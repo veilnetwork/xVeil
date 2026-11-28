@@ -1345,7 +1345,11 @@ class _MessagingOutbox {
           contactIdentity: true,
         );
       case WireKind.p2pEndpoints:
-        return _owner._realtimeControl._sendP2PBootstrap(peer, wire);
+        return _owner._realtimeControl._sendP2PBootstrap(
+          peer,
+          wire,
+          admitTransport: admitTransport,
+        );
       default:
         return _owner._send(
           peer,

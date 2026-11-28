@@ -1073,6 +1073,7 @@ class MessagingService {
     bool background = false,
     bool cancelOnDispose = false,
     bool boundedCallFallback = false,
+    bool warmDirectRoute = true,
     Future<void>? Function()? prepareTransport,
     bool Function()? admitTransport,
   }) async {
@@ -1108,6 +1109,7 @@ class MessagingService {
         background: background,
         cancelOnDispose: cancelOnDispose,
         boundedCallFallback: boundedCallFallback,
+        warmDirectRoute: warmDirectRoute,
         prepareTransport: prepareTransport,
         admitTransport: admitTransport,
       );
@@ -1126,6 +1128,7 @@ class MessagingService {
         background: background,
         cancelOnDispose: cancelOnDispose,
         boundedCallFallback: boundedCallFallback,
+        warmDirectRoute: warmDirectRoute,
         prepareTransport: prepareTransport,
         admitTransport: admitTransport,
       );
@@ -1164,6 +1167,7 @@ class MessagingService {
     bool background = false,
     bool cancelOnDispose = false,
     bool boundedCallFallback = false,
+    bool warmDirectRoute = true,
     Future<void>? Function()? prepareTransport,
     bool Function()? admitTransport,
   }) async {
@@ -1180,7 +1184,7 @@ class MessagingService {
     // runs beside it for the sake of the next one. Self-throttled on the other
     // side, so calling it from the single egress point is a map lookup per
     // frame. A conversation with no opt-in never reaches the network here.
-    prepareDirectRoute?.call(dst);
+    if (warmDirectRoute) prepareDirectRoute?.call(dst);
     // ADDRESS THE DEVICE A SESSION ACTUALLY ENDS AT, when one is known.
     //
     // `admitted(identity)` answers "some session exists to some device of

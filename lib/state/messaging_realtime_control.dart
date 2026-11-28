@@ -864,12 +864,21 @@ class _MessagingRealtimeControl {
 
   /// Endpoint exchange creates the direct session, so race the pre-admission
   /// contact lane with realtime instead of waiting for a mailbox re-drive.
-  Future<void> _sendP2PBootstrap(NodeId peer, Uint8List wire) async {
+  Future<void> _sendP2PBootstrap(
+    NodeId peer,
+    Uint8List wire, {
+    bool Function()? admitTransport,
+  }) async {
+    // This frame belongs to a route exchange already in progress. Sending it
+    // must not begin another exchange or nudge the mailbox a second time.
+    Future<void> sendContact() => _owner._send(
+      peer,
+      wire,
+      warmDirectRoute: false,
+      admitTransport: admitTransport,
+    );
     if (_owner._transport is! RealtimeTransport) {
-      await _observeSend(
-        _RealtimeControlKind.p2p,
-        () => _owner._send(peer, wire),
-      );
+      await _observeSend(_RealtimeControlKind.p2p, sendContact);
       return;
     }
     await Future.wait<void>([
@@ -878,9 +887,15 @@ class _MessagingRealtimeControl {
         'p2p',
         'bootstrap contact',
         peer,
-        () => _owner._send(peer, wire),
+        sendContact,
       ),
-      _sendRealtimePaths(_RealtimeControlKind.p2p, 'p2p bootstrap', peer, wire),
+      _sendRealtimePaths(
+        _RealtimeControlKind.p2p,
+        'p2p bootstrap',
+        peer,
+        wire,
+        admitTransport: admitTransport,
+      ),
     ]);
   }
 

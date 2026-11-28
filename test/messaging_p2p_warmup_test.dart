@@ -7,6 +7,8 @@ import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
+import 'package:xveil/data/transport/wire_envelope.dart';
+import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/p2p_policy.dart';
 import 'package:xveil/state/messaging.dart';
 
@@ -27,6 +29,7 @@ class _Transport implements VeilTransport {
   final NodeId _me;
   final _inbound = StreamController<InboundMessage>.broadcast();
   _Transport? peer;
+  final sent = <WireKind>[];
 
   @override
   Future<NodeId> nodeId() async => _me;
@@ -43,6 +46,7 @@ class _Transport implements VeilTransport {
     Uint8List payload, {
     bool anonymous = false,
   }) async {
+    sent.add(WireEnvelope.decode(payload).kind);
     peer?._inbound.add(
       InboundMessage(
         src: _me,
@@ -123,6 +127,34 @@ void main() {
     // run this way, and a send must not care.
     await mA.sendRequest(b, 'hi');
     await _pump();
+  });
+
+  test('idle sync and endpoint shares use the route already available', () async {
+    final a = _id(1);
+    final b = _id(2);
+    final transport = _Transport(a);
+    final storage = HiddenVolumeStorage(_memOpener());
+    await storage.open(password: 'a', createIfMissing: true);
+    await storage.upsertContact(Contact(nodeId: b, status: ContactStatus.accepted));
+    final messaging = MessagingService(transport, storage)..start();
+    addTearDown(() async {
+      await messaging.dispose();
+      await transport.dispose();
+      await storage.close();
+    });
+    final warmups = <NodeId>[];
+    messaging.prepareDirectRoute = warmups.add;
+
+    await messaging.reconcileOnConnect();
+    await _pump();
+    expect(transport.sent, contains(WireKind.sync));
+    expect(warmups, isEmpty, reason: 'an empty beacon is maintenance traffic');
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await messaging.sendP2PEndpoints(b, '{"v":1,"ts":$now,"e":[]}', sentAtMs: now);
+    await _pump();
+    expect(transport.sent, contains(WireKind.p2pEndpoints));
+    expect(warmups, isEmpty, reason: 'the ladder already requested the share');
   });
 
   test('a fresh endpoint share retires the one it supersedes', () async {

@@ -519,7 +519,13 @@ class _MessagingPeerSync {
           'xVeil[sync]: -> ${peer.short} hw=${sync.highWater} '
           'holes=${holes.length}',
     );
-    await _owner._send(peer, WireEnvelope.sync(body).encode());
+    // A quiet check can use the existing route. A gap to recover or an
+    // explicit sync can still prepare a direct route alongside the beacon.
+    await _owner._send(
+      peer,
+      WireEnvelope.sync(body).encode(),
+      warmDirectRoute: force || holes.isNotEmpty || retry != null,
+    );
   }
 
   /// Stop waiting for a hole that has not moved for [_holeGiveUpRounds]
