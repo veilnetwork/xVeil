@@ -115,13 +115,13 @@ Future<List<NodeId>> liveMailboxRelayCandidates({
 /// over the peer set, not over whichever subset happened to be connected in the
 /// first seconds.
 ///
-/// A set that has not grown is not handed over again — a repeat changes nothing
-/// and costs a pass. Completing [stopped] cancels the retry timer. An in-flight
+/// Pass new candidates to the mailbox once. Its own timer retries registration
+/// for those candidates, including while the first registration is pending.
+/// Completing [stopped] cancels the discovery timer. An in-flight
 /// lookup is allowed to settle, and its result cannot start registration.
 Future<void> startMailboxWhenCarriersExist({
   required Future<List<NodeId>> Function() candidates,
   required Future<void> Function(List<NodeId>) start,
-  required bool Function() registered,
   required Completer<void> stopped,
   Duration interval = const Duration(seconds: 10),
   int attempts = 30,
@@ -132,9 +132,7 @@ Future<void> startMailboxWhenCarriersExist({
     final relays = await candidates();
     if (stopped.isCompleted) return;
     final fresh = relays.where((r) => !handed.contains(r.hex)).isNotEmpty;
-    // Before registration every non-empty list is worth another try: the relay
-    // may be the same one whose key only now resolves.
-    if (relays.isNotEmpty && (fresh || !registered())) {
+    if (fresh) {
       handed.addAll(relays.map((r) => r.hex));
       await start(relays);
     }

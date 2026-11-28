@@ -403,6 +403,36 @@ void main() {
     expect(client.registeredRelays.length, 3);
   });
 
+  test('retries the same candidate after the startup attempts end', () {
+    fakeAsync((time) {
+      final client = _FakeClient()..resolved = null;
+      const pollInterval = Duration(minutes: 1);
+      final relay = _id(7);
+      final service = MailboxService(
+        client: client,
+        me: _id(1),
+        orchestrator: orch,
+        deliver: (_) async {},
+        drainInterval: pollInterval,
+      );
+      try {
+        unawaited(service.start(relays: [relay]));
+        time.elapse(const Duration(seconds: 29));
+        expect(client.lookups, greaterThanOrEqualTo(4));
+        expect(service.isRegistered, isFalse);
+
+        client.resolved = (key: Uint8List(32), validUntilUnix: 0);
+        time.elapse(pollInterval);
+        expect(service.isRegistered, isTrue);
+        expect(client.registeredRelays, [relay.hex]);
+      } finally {
+        unawaited(service.dispose());
+        unawaited(client.events_.close());
+        time.flushMicrotasks();
+      }
+    });
+  });
+
   test(
     'idle mailbox renews a verified key before its advertisement expires',
     () {

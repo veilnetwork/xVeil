@@ -167,22 +167,17 @@ void main() {
   // arrive after. Measured on a fresh daemon — three sessions established a
   // second after the mailbox had already been handed an empty list.
   group('waiting for somebody to carry', () {
-    NodeId id(int seed) => NodeId(Uint8List.fromList(
-          List<int>.generate(32, (i) => (seed + i) & 0xff),
-        ));
+    NodeId id(int seed) => NodeId(
+      Uint8List.fromList(List<int>.generate(32, (i) => (seed + i) & 0xff)),
+    );
 
     test('keeps asking until a carrier appears, then registers', () async {
       var asked = 0;
-      var registered = false;
       final started = <List<NodeId>>[];
       await startMailboxWhenCarriersExist(
         // Empty twice, exactly like a node that is up before it has peers.
         candidates: () async => ++asked < 3 ? const <NodeId>[] : [id(1)],
-        start: (relays) async {
-          started.add(relays);
-          registered = true;
-        },
-        registered: () => registered,
+        start: (relays) async => started.add(relays),
         stopped: Completer<void>(),
         interval: Duration.zero,
         attempts: 5,
@@ -204,17 +199,11 @@ void main() {
     // be delivered while both sides sat on the same three relays.
     test('hands over the carriers that arrive AFTER registration', () async {
       var asked = 0;
-      var registered = false;
       final started = <List<NodeId>>[];
       await startMailboxWhenCarriersExist(
         // One peer at boot; the rest of the island a few ticks later.
-        candidates: () async =>
-            ++asked < 2 ? [id(1)] : [id(1), id(2), id(3)],
-        start: (relays) async {
-          started.add(relays);
-          registered = true; // the first candidate resolved and stuck
-        },
-        registered: () => registered,
+        candidates: () async => ++asked < 2 ? [id(1)] : [id(1), id(2), id(3)],
+        start: (relays) async => started.add(relays),
         stopped: Completer<void>(),
         interval: Duration.zero,
         attempts: 6,
@@ -225,7 +214,8 @@ void main() {
           [id(1)],
           [id(1), id(2), id(3)],
         ],
-        reason: 'the relays that appeared after the first success never '
+        reason:
+            'the relays that appeared after the first success never '
             'reached the mailbox',
       );
     });
@@ -235,7 +225,6 @@ void main() {
       await startMailboxWhenCarriersExist(
         candidates: () async => const <NodeId>[],
         start: (_) async => started++,
-        registered: () => false,
         stopped: Completer<void>(),
         interval: Duration.zero,
         attempts: 3,
@@ -243,43 +232,52 @@ void main() {
       expect(started, 0);
     });
 
-    test('keeps trying when a start did not register', () async {
-      var asked = 0;
-      await startMailboxWhenCarriersExist(
-        candidates: () async {
-          asked++;
-          return [id(2)];
-        },
-        start: (_) async {},
-        // The relay resolved nothing, so registration did not stick.
-        registered: () => false,
-        stopped: Completer<void>(),
-        interval: Duration.zero,
-        attempts: 4,
-      );
-      expect(asked, 4);
-    });
+    test(
+      'leaves repeated registration of existing candidates to the mailbox',
+      () async {
+        var asked = 0;
+        var started = 0;
+        await startMailboxWhenCarriersExist(
+          candidates: () async {
+            asked++;
+            return [id(2)];
+          },
+          start: (_) async => started++,
+          stopped: Completer<void>(),
+          interval: Duration.zero,
+          attempts: 4,
+        );
+        expect(asked, 4);
+        expect(started, 1);
+      },
+    );
 
-    test('does not register from a lookup completed after cancellation', () async {
-      final lookup = Completer<List<NodeId>>();
-      final stopped = Completer<void>();
-      var starts = 0;
-      var settled = false;
-      final watch = startMailboxWhenCarriersExist(
-        candidates: () => lookup.future,
-        start: (_) async => starts++,
-        registered: () => false,
-        stopped: stopped,
-        interval: Duration.zero,
-        attempts: 1,
-      ).then((_) => settled = true);
-      stopped.complete();
-      await Future<void>.value();
-      expect(settled, isFalse, reason: 'the active lookup still owns its work');
-      lookup.complete([id(1)]);
-      await watch;
-      expect(starts, 0);
-    });
+    test(
+      'does not register from a lookup completed after cancellation',
+      () async {
+        final lookup = Completer<List<NodeId>>();
+        final stopped = Completer<void>();
+        var starts = 0;
+        var settled = false;
+        final watch = startMailboxWhenCarriersExist(
+          candidates: () => lookup.future,
+          start: (_) async => starts++,
+          stopped: stopped,
+          interval: Duration.zero,
+          attempts: 1,
+        ).then((_) => settled = true);
+        stopped.complete();
+        await Future<void>.value();
+        expect(
+          settled,
+          isFalse,
+          reason: 'the active lookup still owns its work',
+        );
+        lookup.complete([id(1)]);
+        await watch;
+        expect(starts, 0);
+      },
+    );
 
     test('cancellation wakes the watch and removes its retry timer', () {
       fakeAsync((clock) {
@@ -293,7 +291,6 @@ void main() {
               return [];
             },
             start: (_) async {},
-            registered: () => false,
             stopped: stopped,
           ).then<void>((_) => settled = true),
         );
@@ -320,7 +317,6 @@ void main() {
           return [id(3)];
         },
         start: (_) async {},
-        registered: () => false,
         stopped: Completer<void>()..complete(),
         interval: Duration.zero,
         attempts: 50,

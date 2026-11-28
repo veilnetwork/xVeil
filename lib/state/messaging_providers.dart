@@ -135,29 +135,37 @@ final messagingServiceProvider = Provider<MessagingService>((ref) {
   /// Asked again on each start because discovery is not instant: at the first
   /// call the node may have nobody yet, and the reconnect below is exactly the
   /// moment it does.
-  Future<void> startWithLiveRelays(MailboxService m) =>
-      startMailboxWhenCarriersExist(
-        candidates: () async {
-          var found = const <PeerInfo>[];
-          final relays = await liveMailboxRelayCandidates(
-            peers: () async => found = await transport.peers(),
-            configured: configuredRelays,
-          );
-          devLog(() {
-            final active = found.where((p) => p.isActive);
-            int count(bool? flag) =>
-                active.where((p) => p.relayCapable == flag).length;
-            return 'xVeil[mailbox]: candidates — ${configuredRelays.length} '
-                'configured + ${relays.length - configuredRelays.length} '
-                'discovered (active peers relay=${count(true)} '
-                'not=${count(false)} unknown=${count(null)})';
-          });
-          return relays;
-        },
-        start: (relays) => m.start(relays: relays),
-        registered: () => m.isRegistered,
-        stopped: providerDisposed,
-      );
+  Future<void>? mailboxCarrierWatch;
+  Future<void> startWithLiveRelays(MailboxService m) {
+    final activeWatch = mailboxCarrierWatch;
+    if (activeWatch != null) return activeWatch;
+    final watch = startMailboxWhenCarriersExist(
+      candidates: () async {
+        var found = const <PeerInfo>[];
+        final relays = await liveMailboxRelayCandidates(
+          peers: () async => found = await transport.peers(),
+          configured: configuredRelays,
+        );
+        devLog(() {
+          final active = found.where((p) => p.isActive);
+          int count(bool? flag) =>
+              active.where((p) => p.relayCapable == flag).length;
+          return 'xVeil[mailbox]: candidates — ${configuredRelays.length} '
+              'configured + ${relays.length - configuredRelays.length} '
+              'discovered (active peers relay=${count(true)} '
+              'not=${count(false)} unknown=${count(null)})';
+        });
+        return relays;
+      },
+      start: (relays) => m.start(relays: relays),
+      stopped: providerDisposed,
+    );
+    final tracked = watch.whenComplete(() {
+      mailboxCarrierWatch = null;
+    });
+    mailboxCarrierWatch = tracked;
+    return tracked;
+  }
 
   devLog(
     () =>
@@ -267,7 +275,10 @@ final messagingServiceProvider = Provider<MessagingService>((ref) {
       // outbox so messages composed while offline (and any the peer missed) heal.
       unawaited(service.reconcileOnConnect());
       final m = mailbox;
-      if (m != null) unawaited(startWithLiveRelays(m));
+      if (m != null) {
+        m.nudgeDrain();
+        unawaited(startWithLiveRelays(m));
+      }
     }
   });
   return service;

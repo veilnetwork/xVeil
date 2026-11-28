@@ -834,6 +834,17 @@ class MailboxService implements MailboxSink {
     // Expiry is independent of whether recent inbox polls found mail.
     await _renewDuePublisher();
     if (_disposed || _handleDead || backgroundDrainPaused) return;
+    final hadPublisher = _registeredRelay != null;
+    if (!hadPublisher && _startInFlight == null) {
+      // A missed inbox poll and an unpublished inbox have separate schedules.
+      // Try to establish the first publisher even during inbox backoff.
+      await _tryRegister();
+      if (_disposed || _handleDead || backgroundDrainPaused) return;
+      if (_registeredRelay != null) {
+        _drainSkips = 0;
+        _emptyDrainStreak = 0;
+      }
+    }
     // Warm candidate relay KEM keys BEFORE the back-off gate. The registered
     // relay keeps returning our un-openable dead blobs (recovered=empty), which
     // escalates the empty-drain back-off and would SKIP the body below — so if we
@@ -874,16 +885,11 @@ class MailboxService implements MailboxSink {
     var gotMail = false;
     var unreachable = false;
     try {
-      // Keep trying to advertise a mailbox relay until one resolves — a relay's
-      // published key can appear well after we first connect, so this persistent
-      // retry (every drain interval) is what makes us reachable by node_id once
-      // a relay is actually resolvable. Once ONE stuck we are reachable; keep
-      // (bounded) trying to cover the REMAINING candidates too, so every ad
-      // slot carries our KEM key.
-      final registeredOnce = _registeredRelay != null;
-      if ((!registeredOnce || _registerAttempts < _maxRegisterAttempts) &&
+      // Once reachable, use the inbox cadence to fill the remaining ad slots.
+      if (hadPublisher &&
+          _registerAttempts < _maxRegisterAttempts &&
           _relays.any((relay) => !_publisherRegistrations.containsKey(relay))) {
-        if (registeredOnce) _registerAttempts++;
+        _registerAttempts++;
         await _tryRegister();
       }
       // Deduped union: the relay we registered at + the candidate relays whose
