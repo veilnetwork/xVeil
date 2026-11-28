@@ -126,6 +126,18 @@ void main() {
     expect(await pendingIds(), contains(startsWith('p2p:ep:')));
   });
 
+  test('a fresh queue stamp does not renew an old endpoint share', () async {
+    final sharedAt = clock.subtract(const Duration(minutes: 31));
+    final frameId = 'p2p:ep:${sharedAt.millisecondsSinceEpoch}';
+    await enqueue(frameId);
+    expect(await pendingIds(), contains(frameId));
+
+    await flush();
+
+    expect(await pendingIds(), isNot(contains(frameId)));
+    expect(transport.sends, isEmpty);
+  });
+
   /// The expiry must be about what the frame CARRIES, not about age. A
   /// message someone sent while their peer was in a drawer for a day is user
   /// data, and the entire contract of a durable queue is that it is still

@@ -1621,7 +1621,7 @@ class _MessagingOutbox {
   /// with nothing in the design that would ever have stopped.
   static const _endpointMaxAge = Duration(minutes: 30);
 
-  /// Drop a replication frame that has been queued past [_replicationMaxAge].
+  /// Drop expired replication state and direct endpoint announcements.
   ///
   /// This is what stops the pile-up at the source rather than reacting to it:
   /// a peer that stops accepting no longer leaves an unbounded, permanent
@@ -1632,18 +1632,27 @@ class _MessagingOutbox {
     final isReplication = MessagingService._isReplicationFrame(frame.frameId);
     final isEndpoints = frame.frameId.startsWith(_kP2PEndpointFramePrefix);
     if (!isReplication && !isEndpoints) return false;
-    final at = frame.enqueuedAtMs;
-    if (at == null) return false;
-    final age = _owner._now().difference(
-      DateTime.fromMillisecondsSinceEpoch(at),
-    );
+    var at = frame.enqueuedAtMs;
+    if (isEndpoints) {
+      // Legacy rows can acquire a queue stamp on load. The address list
+      // still describes the time at which we first advertised it.
+      final sharedAt = int.tryParse(
+        frame.frameId.substring(_kP2PEndpointFramePrefix.length),
+      );
+      if (sharedAt != null && sharedAt > 0 && (at == null || sharedAt < at)) {
+        at = sharedAt;
+      }
+    }
+    if (at == null || at <= 0) return false;
+    final ageMs = _owner._now().millisecondsSinceEpoch - at;
     final maxAge = isEndpoints ? _endpointMaxAge : _replicationMaxAge;
-    if (age <= maxAge) return false;
+    if (ageMs <= maxAge.inMilliseconds) return false;
     devLog(
       () =>
           'xVeil[durable]: dropping stale '
           '${isEndpoints ? 'endpoints' : 'replication'} fid=${frame.frameId} '
-          'dst=${frame.peerHex.substring(0, 8)} age=${age.inMinutes}m',
+          'dst=${frame.peerHex.substring(0, 8)} '
+          'age=${ageMs ~/ Duration.millisecondsPerMinute}m',
     );
     _owner._retireOutboxFrame(frame.peerHex, frame.frameId);
     return true;
