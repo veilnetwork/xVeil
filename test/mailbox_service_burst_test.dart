@@ -63,6 +63,8 @@ class _FakeOrchestrator implements MailboxOrchestrator {
 
   int drains = 0;
   final List<List<DrainedMessage>> queued = [];
+  final relayPolls = <List<NodeId>>[];
+  Object? nextDrainError;
 
   /// When set, a drain blocks here until the test releases it — so a wake can
   /// be delivered while a pass is genuinely in flight.
@@ -79,8 +81,12 @@ class _FakeOrchestrator implements MailboxOrchestrator {
     Future<bool> Function(DrainedMessage message)? onMessage,
   }) async {
     drains++;
+    relayPolls.add(knownRelays.toList());
     final held = gate;
     if (held != null) await held.future;
+    final error = nextDrainError;
+    nextDrainError = null;
+    if (error != null) throw error;
     final out = queued.isEmpty ? const <DrainedMessage>[] : queued.removeAt(0);
     // The real orchestrator hands each message up as it opens, BEFORE the loop
     // ends, and the service now delivers from here rather than from the
@@ -576,6 +582,79 @@ void main() {
       greaterThanOrEqualTo(3),
       reason: 'wake must drain now and keep the burst cadence',
     );
+  });
+
+  test('known deposit wakes fetch only from their own relays', () {
+    fakeAsync((time) {
+      final client = _FakeClient();
+      final service = MailboxService(
+        client: client,
+        me: _id(1),
+        orchestrator: orch,
+        deliver: (_) async {},
+        relayKeyCache: InMemoryRelayKeyCache(),
+      )..hotDrainInterval = const Duration(milliseconds: 10);
+      final first = _id(7);
+      final second = _id(8);
+      void wake(NodeId relay) {
+        client.events_.add(
+          VeilEvent(
+            kind: VeilEventKind.mailboxWake,
+            rawKind: 5,
+            payload: relay.bytes,
+          ),
+        );
+        time.flushMicrotasks();
+      }
+
+      unawaited(service.start(relays: [first, second]));
+      time.elapse(const Duration(seconds: 1));
+      expect(orch.relayPolls.single, unorderedEquals([first, second]));
+      orch.relayPolls.clear();
+
+      wake(_id(9));
+      expect(orch.relayPolls, isEmpty);
+
+      final gate = Completer<void>();
+      orch.gate = gate;
+      wake(first);
+      expect(orch.relayPolls, [
+        [first],
+      ]);
+      wake(second);
+      wake(second);
+      expect(orch.relayPolls, [
+        [first],
+      ]);
+      orch.gate = null;
+      gate.complete();
+      time.elapse(const Duration(milliseconds: 300));
+      expect(orch.relayPolls, [
+        [first],
+        [second],
+      ]);
+
+      time.elapse(const Duration(seconds: 3));
+      expect(
+        orch.relayPolls.skip(2).map((poll) => poll.single),
+        unorderedEquals([first, second]),
+        reason: 'one follow-up per relay covers coalesced wake notifications',
+      );
+      time.elapse(const Duration(seconds: 3));
+      expect(orch.relayPolls, hasLength(4));
+      orch.relayPolls.clear();
+
+      // A relay can drop its session just after sending a wake. Fall back to
+      // the existing full poll promptly when the targeted fetch cannot run.
+      orch.nextDrainError = StateError('named relay unavailable');
+      wake(second);
+      expect(orch.relayPolls[0], [second]);
+      expect(orch.relayPolls[1], unorderedEquals([first, second]));
+
+      unawaited(service.dispose());
+      unawaited(client.events_.close());
+      time.flushMicrotasks();
+    });
   });
 
   group('the idle cadence and its ceiling', () {

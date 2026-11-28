@@ -314,48 +314,58 @@ class MailboxService implements MailboxSink {
     // us pings our live session (MAILBOX_WAKE event) — drain immediately
     // instead of waiting out the poll schedule. Best-effort; relay-debounced.
     _wakeSub ??= _client.events().listen((ev) {
-      if (ev.kind == VeilEventKind.mailboxWake) onDepositWake();
+      if (ev.kind != VeilEventKind.mailboxWake) return;
+      if (ev.payload.isEmpty) {
+        onDepositWake();
+      } else if (ev.payload.length == 32) {
+        onDepositWake(relay: NodeId(ev.payload));
+      }
     });
     unawaited(_drainTick()); // don't wait a full interval for the first drain
   }
 
   StreamSubscription<VeilEvent>? _wakeSub;
 
-  /// A wake that arrived while a drain was already in flight.
-  ///
-  /// [_drainTick] drops such a tick, which is right for a TIMER tick (the pass
-  /// under way is already doing that work) and wrong for a wake: a wake is a
-  /// relay saying a specific deposit just landed, and the pass under way may be
-  /// past its fetch rounds and unable to see it. Dropping it cost the whole
-  /// remainder of that pass plus a poll interval — measured as the slow mode of
-  /// a bimodal delivery time on the stand, ~8-10s against ~2.8s when the wake
-  /// found the node idle. Remembered here and spent the moment the pass ends.
-  bool _wakePending = false;
+  // Wakes received during a fetch need another pass. Null represents a full
+  // poll for a legacy wake or an unreachable named relay.
+  final _pendingWakeRelays = <NodeId?>{};
+  final _wakeFollowups = <NodeId, Timer>{};
+  // Relays coalesce wakes for two seconds. One fetch after that window covers
+  // a second deposit that landed after the immediate fetch had finished.
+  static const _wakeFollowupDelay = Duration(seconds: 2);
 
   /// A relay told us a deposit just landed ([VeilEventKind.mailboxWake]) —
-  /// authoritative "you have mail", so drain NOW (no nudge debounce; the relay
-  /// already debounces per receiver) and open the burst window for the rest of
-  /// the exchange.
-  void onDepositWake() {
+  /// Fetch from that relay immediately. An older local daemon supplies no
+  /// relay ID, so keep the full drain and burst window for that event.
+  void onDepositWake({NodeId? relay}) {
     if (backgroundDrainPaused ||
         _disposed ||
         _handleDead ||
         _drainTimer == null) {
       return;
     }
-    _heat();
-    _drainSkips = 0;
-    _emptyDrainStreak = 0;
-    _armDrainLoop();
-    if (_draining) {
-      _wakePending = true;
-      devLog(
-        () =>
-            'xVeil[mailbox]: deposit wake during a drain — queued for its end',
-      );
+    if (relay == null) {
+      _heat();
+      _drainSkips = 0;
+      _emptyDrainStreak = 0;
+      _armDrainLoop();
+    } else if (!_relays.contains(relay) &&
+        !_publisherRegistrations.containsKey(relay)) {
       return;
+    } else {
+      _wakeFollowups.remove(relay)?.cancel();
+      _wakeFollowups[relay] = Timer(_wakeFollowupDelay, () {
+        _wakeFollowups.remove(relay);
+        if (!backgroundDrainPaused && !_disposed && !_handleDead) {
+          _queueWakeDrain(relay);
+        }
+      });
     }
-    devLog(() => 'xVeil[mailbox]: deposit wake — draining now');
+    _queueWakeDrain(relay);
+  }
+
+  void _queueWakeDrain(NodeId? relay) {
+    _pendingWakeRelays.add(relay);
     unawaited(_drainTick());
   }
 
@@ -775,7 +785,12 @@ class MailboxService implements MailboxSink {
     _draining = true;
     final completion = Completer<void>();
     _drainCompletion = completion;
-    return _runDrainTick().whenComplete(() {
+    final wakeRelays = _pendingWakeRelays.whereType<NodeId>().toList();
+    final targetedWake =
+        wakeRelays.isNotEmpty && !_pendingWakeRelays.contains(null);
+    _pendingWakeRelays.clear();
+    final drain = targetedWake ? _runWakeDrain(wakeRelays) : _runDrainTick();
+    return drain.whenComplete(() {
       _draining = false;
       if (identical(_drainCompletion, completion)) _drainCompletion = null;
       if (!completion.isCompleted) completion.complete();
@@ -783,15 +798,37 @@ class MailboxService implements MailboxSink {
       // for. Spend it now rather than making it wait out a poll interval. Only
       // a wake does this: it is evidence of a specific deposit, where a timer
       // tick is just the schedule.
-      if (_wakePending) {
-        _wakePending = false;
-        if (!_disposed && !_handleDead && !backgroundDrainPaused) {
-          devLog(() => 'xVeil[mailbox]: spending the wake queued mid-drain');
-          unawaited(_drainTick());
-        }
-      }
+      if (_pendingWakeRelays.isNotEmpty) unawaited(_drainTick());
     });
   }
+
+  Future<void> _runWakeDrain(List<NodeId> relays) async {
+    // The named relay can serve the deposit without waiting for publisher
+    // renewal or lookups for unrelated relays. Keep the scheduled wider poll
+    // in place for any missed wake and keep its idle back-off independent.
+    try {
+      await _drainRelays(relays);
+    } catch (_) {
+      for (final relay in relays) {
+        _wakeFollowups.remove(relay)?.cancel();
+      }
+      onDepositWake();
+    }
+  }
+
+  Future<List<DrainedMessage>> _drainRelays(List<NodeId> relays) =>
+      _orchestrator.drain(
+        me: _me,
+        authCookie: Uint8List(0), // ignored on the network path
+        ourCertVersion: _ourCertVersion,
+        knownRelays: relays,
+        shouldContinue: () =>
+            !backgroundDrainPaused && !_disposed && !_handleDead,
+        // The messaging layer deduplicates by content ID. Deliver each blob
+        // as soon as it opens, while the orchestrator drains the backlog.
+        alreadyHave: (_) async => false,
+        onMessage: _deliverDrained,
+      );
 
   Future<void> _runDrainTick() async {
     // Expiry is independent of whether recent inbox polls found mail.
@@ -871,30 +908,7 @@ class MailboxService implements MailboxSink {
             'xVeil[mailbox]: drain start relays='
             '${drainSet.values.map((r) => r.short).join(",")} hot=$_isHot',
       );
-      final recovered = await _orchestrator.drain(
-        me: _me,
-        authCookie: Uint8List(0), // ignored on the network path
-        ourCertVersion: _ourCertVersion,
-        knownRelays: drainSet.values.toList(),
-        // Cooperative preemption: FETCH itself is an IPC/network future and
-        // cannot be force-cancelled safely, but the orchestrator checks this
-        // before/after every round. Starting a call therefore bounds an
-        // already-running 16-round backlog drain to its current round instead
-        // of letting it perturb video for another ~50 seconds.
-        shouldContinue: () =>
-            !backgroundDrainPaused && !_disposed && !_handleDead,
-        // Dedup is enforced downstream by the messaging layer (it stores by the
-        // same content id), so we re-deliver everything the relay returns and
-        // let that gate duplicates — keeps this layer storage-free.
-        alreadyHave: (_) async => false,
-        // Deliver as each blob opens, rather than when the loop ends. The
-        // rounds after the one that produced a message are hunting a BACKLOG:
-        // they re-fetch, meet the relay still serving the blob whose ack is in
-        // flight, and wait for the removal to land. Correct work — but it is
-        // about mail we do not have yet, and holding the batch until it
-        // finished made every message wait out the search for its successors.
-        onMessage: _deliverDrained,
-      );
+      final recovered = await _drainRelays(drainSet.values.toList());
       devLog(
         () =>
             'xVeil[mailbox]: drain done recovered=${recovered.length} '
@@ -960,6 +974,11 @@ class MailboxService implements MailboxSink {
     if (!_disposeSignal.isCompleted) _disposeSignal.complete();
     _drainTimer?.cancel();
     _drainTimer = null;
+    for (final timer in _wakeFollowups.values) {
+      timer.cancel();
+    }
+    _wakeFollowups.clear();
+    _pendingWakeRelays.clear();
     await _wakeSub?.cancel();
     _wakeSub = null;
     await _startInFlight;
