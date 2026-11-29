@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
@@ -55,7 +55,7 @@ void main() {
   });
 
   testWidgets(
-    'a message arriving while the chat is open is recorded as shown',
+    'a chat that stays open records incoming messages as shown only in the foreground',
     (tester) async {
       final backing = FakeKvLogStore();
       final storage = _MarkCountingStorage(backing);
@@ -108,6 +108,31 @@ void main() {
             'a message shown while the chat is open must be recorded as shown, '
             'or its read-after window never starts',
       );
+
+      final beforeBackground = storage.marks;
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        SystemChannels.lifecycle.name,
+        const StringCodec().encodeMessage(AppLifecycleState.paused.toString()),
+        null,
+      );
+      controller.add([
+        _msg('first', base),
+        _msg('second', base.add(const Duration(minutes: 1))),
+        _msg('third', base.add(const Duration(minutes: 2))),
+      ]);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      final whileBackground = storage.marks;
+
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        SystemChannels.lifecycle.name,
+        const StringCodec().encodeMessage(AppLifecycleState.resumed.toString()),
+        null,
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(whileBackground, beforeBackground);
+      expect(storage.marks, beforeBackground + 1);
     },
   );
 

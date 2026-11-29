@@ -149,7 +149,8 @@ class ChatScreen extends ConsumerStatefulWidget {
   ConsumerState<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends ConsumerState<ChatScreen> {
+class _ChatScreenState extends ConsumerState<ChatScreen>
+    with WidgetsBindingObserver {
   /// The identity this screen was opened under.
   ///
   /// A chat is one identity's conversation with one contact, and this screen
@@ -479,13 +480,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     // Taken here, not on first use: "first use" can be after a switch.
     _storage = ref.read(storageProvider);
     _messaging = ref.read(messagingServiceProvider);
+    WidgetsBinding.instance.addObserver(this);
     // Show/hide the "jump to latest" button as the user scrolls.
     _scroll.addListener(_onScrollChanged);
     // Opening the chat clears its unread badge (marks read up to the latest
     // message). Deferred so the first frame isn't blocked.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        _messaging.markRead(widget.peerHex);
+        if (_canReportRead) unawaited(_messaging.markRead(widget.peerHex));
         // Apply this chat's retention policy on open, so an expired message
         // disappears even without a periodic sweep (no-op when unlimited).
         _messaging.pruneConversation(NodeId.fromHex(widget.peerHex));
@@ -555,6 +557,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _resentReset?.cancel();
     _chatSearchDebounce?.cancel();
     _highlightTimer?.cancel();
@@ -573,6 +576,22 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   /// The newest message this screen has already reported as shown.
   int _shownThroughMs = 0;
 
+  bool get _canReportRead {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return (lifecycle == null || lifecycle == AppLifecycleState.resumed) &&
+        _stillOurs();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_canReportRead) return;
+      _noteShownWhileOpen(ref.read(messagesProvider(widget.peerHex)).value);
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   /// Record that a message which arrived while this chat was OPEN was shown.
   ///
   /// The read-after window is measured from the moment this device first
@@ -588,7 +607,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   /// device mirror, and this listener fires on every provider tick — including
   /// the one `markRead` itself causes, which is also what stops it looping.
   void _noteShownWhileOpen(List<Message>? messages) {
-    if (messages == null || messages.isEmpty) return;
+    if (!_canReportRead || messages == null || messages.isEmpty) return;
     var newest = 0;
     for (final m in messages) {
       final ms = m.timestamp.millisecondsSinceEpoch;
