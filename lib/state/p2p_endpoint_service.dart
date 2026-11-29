@@ -43,7 +43,7 @@ NodeId? routeIncludingMaster({
 /// when it did not.
 typedef P2PPunchResult = ({bool connected, String reason});
 
-typedef _BootEndpointShare = ({
+typedef _AutomaticEndpointShare = ({
   List<String> uris,
   String? device,
   DateTime startedAt,
@@ -106,22 +106,22 @@ class P2PEndpointService {
        _selfNode = selfNode,
        // ignore: prefer_initializing_formals — public `nudgeDrain:` → private field.
        _nudgeDrain = nudgeDrain,
-       _bootShares = nodeBoot == null ? {} : _sharesFor(nodeBoot),
+       _automaticShares = nodeBoot == null ? {} : _sharesFor(nodeBoot),
        _now = now ?? DateTime.now;
 
   static Future<bool> _notOwnDevice(NodeId peer) async => false;
 
   static Future<List<NodeId>> _noPeers() async => const [];
 
-  static final _sharesByBoot = Expando<Map<String, _BootEndpointShare>>();
+  static final _sharesByBoot = Expando<Map<String, _AutomaticEndpointShare>>();
 
-  static Map<String, _BootEndpointShare> _sharesFor(Object boot) =>
+  static Map<String, _AutomaticEndpointShare> _sharesFor(Object boot) =>
       _sharesByBoot[boot] ??= {};
 
   // The UI can replace this service while the same node is coming online.
-  // Only boot announcements share this short window across instances.
-  final Map<String, _BootEndpointShare> _bootShares;
-  static const _bootShareWindow = Duration(seconds: 2);
+  // Boot announcements and automatic chat warm-ups share the mutual offer.
+  final Map<String, _AutomaticEndpointShare> _automaticShares;
+  static const _automaticShareWindow = Duration(seconds: 2);
 
   final MessagingService _messaging;
   final Future<bool> Function(NodeId peer) _localAllowsP2P;
@@ -415,7 +415,7 @@ class P2PEndpointService {
     NodeId peer, {
     required bool force,
     required bool requestReshare,
-    bool atBoot = false,
+    bool coalesceAutomatic = false,
   }) async {
     if (_disposed) return;
     if (!_lanListenEnabled()) return; // loopback bind — nothing dialable
@@ -462,19 +462,22 @@ class P2PEndpointService {
       if (requestReshare) 'r': 1,
       'd': ?myDevice,
     });
-    if (!atBoot) {
+    if (!coalesceAutomatic) {
       await _messaging.sendP2PEndpoints(peer, body, sentAtMs: ts);
       return;
     }
     while (!_disposed) {
       final startedAt = _now();
-      final previous = _bootShares[peer.hex];
+      _automaticShares.removeWhere(
+        (_, share) =>
+            startedAt.difference(share.startedAt).abs() > _automaticShareWindow,
+      );
+      final previous = _automaticShares[peer.hex];
       if (previous == null ||
-          startedAt.difference(previous.startedAt).abs() > _bootShareWindow ||
           previous.device != myDevice ||
           !listEquals(previous.uris, uris)) {
         final sent = _messaging.sendP2PEndpoints(peer, body, sentAtMs: ts);
-        _bootShares[peer.hex] = (
+        _automaticShares[peer.hex] = (
           uris: uris,
           device: myDevice,
           startedAt: startedAt,
@@ -488,8 +491,8 @@ class P2PEndpointService {
       } catch (_) {
         // The original announcer reports its error. This instance can retry.
       }
-      if (identical(_bootShares[peer.hex]?.sent, previous.sent)) {
-        _bootShares.remove(peer.hex);
+      if (identical(_automaticShares[peer.hex]?.sent, previous.sent)) {
+        _automaticShares.remove(peer.hex);
       }
     }
   }
@@ -550,10 +553,6 @@ class P2PEndpointService {
       );
     }
     if (peers.isEmpty) return;
-    final now = _now();
-    _bootShares.removeWhere(
-      (_, share) => now.difference(share.startedAt).abs() > _bootShareWindow,
-    );
     devLog(
       () =>
           'xVeil[p2p]: announcing our endpoints to '
@@ -566,7 +565,7 @@ class P2PEndpointService {
           peer,
           force: true,
           requestReshare: true,
-          atBoot: true,
+          coalesceAutomatic: true,
         );
       } catch (e) {
         // One unreachable contact must not stop the rest being told.
@@ -645,7 +644,7 @@ class P2PEndpointService {
             'xVeil[p2p]: messaging warm — running the ladder for '
             '${peer.short}',
       );
-      final ok = await ensureReady(peer);
+      final ok = await _ensureReady(peer, coalesceAutomatic: true);
       devLog(
         () =>
             'xVeil[p2p]: messaging warm for ${peer.short} '
@@ -679,22 +678,35 @@ class P2PEndpointService {
   Future<bool> ensureReady(
     NodeId peer, {
     Duration budget = const Duration(milliseconds: 2500),
+  }) => _ensureReady(peer, budget: budget);
+
+  Future<bool> _ensureReady(
+    NodeId peer, {
+    Duration budget = const Duration(milliseconds: 2500),
+    bool coalesceAutomatic = false,
   }) async {
     if (_disposed) return false;
     if (!await _localAllowsP2P(peer)) return false;
     if (_disposed) return false;
 
+    Future<void> share() => _shareEndpoints(
+      peer,
+      force: true,
+      requestReshare: true,
+      coalesceAutomatic: coalesceAutomatic,
+    );
+
     // Rung 1 — existing admitted session short-circuits (idempotent). Still
     // force a mutual reshare so the peer's own renewal has fresh endpoints.
     if (await _contactAdmitted(peer)) {
       _fallbackReason.remove(peer.hex);
-      unawaited(maybeShare(peer, force: true, requestReshare: true));
+      unawaited(share());
       return true;
     }
 
     // Force a mutual, throttle-bypassing endpoint exchange before dialing:
     // both sides must reshare fresh endpoints at call time.
-    await maybeShare(peer, force: true, requestReshare: true);
+    await share();
     // The peer's reply may only be reachable via the mailbox (no session yet
     // means live copies arrive unauthenticated and are dropped) — kick a
     // drain so the exchange settles in seconds, not on the idle back-off.

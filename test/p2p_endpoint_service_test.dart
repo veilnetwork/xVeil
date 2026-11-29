@@ -1648,6 +1648,23 @@ void _messagingWarmTests() {
       expect(replacement.messaging.sentEndpoints, hasLength(1));
     });
 
+    test('startup chat warm-up reuses the boot endpoint offer', () async {
+      final peer = _peer(1);
+      final boot = Object();
+      final announcer = _Harness(nodeBoot: boot)..accepted = [peer];
+      await announcer.svc.announceLocalEndpoints();
+
+      final chat = _Harness(nodeBoot: boot)..messagingAllows = true;
+      var admissionReads = 0;
+      chat.admissionHandler = () async => ++admissionReads > 1;
+      await chat.svc.warmForMessaging(peer);
+      await pumpEventQueue();
+
+      expect(admissionReads, greaterThan(1));
+      expect(announcer.messaging.sentEndpoints, hasLength(1));
+      expect(chat.messaging.sentEndpoints, isEmpty);
+    });
+
     test(
       'a replacement retries when the old pipeline refused the share',
       () async {
