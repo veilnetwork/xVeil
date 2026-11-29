@@ -2063,13 +2063,8 @@ void main() {
   });
 
   test(
-    'a LIVE inbound frame nudges the mailbox to drain (cut the idle-drain '
-    'latency when the peer is reachable but the introduce is dropped)',
+    'a live chat message nudges the mailbox to drain older peer deposits',
     () async {
-      // A live frame over the transport proves the peer is reachable now — the
-      // service must kick a drain so a message it stashed surfaces promptly
-      // instead of on the ~30s idle back-off. The mailbox drain path
-      // (deliverInbound) must NOT nudge (it is not the live transport).
       final wire = WireEnvelope.message(
         'hello',
         id: 'live1',
@@ -2086,7 +2081,7 @@ void main() {
       expect(
         sink.nudges,
         greaterThanOrEqualTo(1),
-        reason: 'a live transport frame nudges the drain',
+        reason: 'an authenticated live message nudges the drain',
       );
 
       final before = sink.nudges;
@@ -2105,6 +2100,50 @@ void main() {
       );
     },
   );
+
+  test('contact handshakes still prompt an immediate mailbox poll', () async {
+    for (final frame in [
+      const WireEnvelope.request('hello', id: 'live-request'),
+      const WireEnvelope.accept(contactRequestId: 'live-request'),
+    ]) {
+      tA.inject(
+        InboundMessage(
+          src: b,
+          payload: frame.encode(),
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+    }
+    await pumpEventQueue();
+    expect(sink.nudges, 2);
+  });
+
+  test('live maintenance frames leave the mailbox idle', () async {
+    await mA.acceptContact(b);
+    for (final frame in [
+      const WireEnvelope.ack('receipt'),
+      const WireEnvelope.sync('{}'),
+      const WireEnvelope.p2pEndpoints('{}'),
+      const WireEnvelope.callSignal('{}'),
+    ]) {
+      tA.inject(
+        InboundMessage(
+          src: b,
+          payload: frame.encode(),
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+    }
+    tA.inject(
+      InboundMessage(
+        src: b,
+        payload: const WireEnvelope.message('unverified').encode(),
+        provenance: SenderProvenance.claimed,
+      ),
+    );
+    await pumpEventQueue();
+    expect(sink.nudges, 0);
+  });
 
   test('a call offer never enters mailbox', () async {
     await mA.acceptContact(b);

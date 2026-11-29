@@ -1781,25 +1781,30 @@ class MessagingService {
     _started = true;
     _expiryLifecycle.request();
     _ownHistory.start();
-    // LIVE transport frames only (the mailbox drain feeds [deliverInbound]
-    // directly, not this). A frame from a peer proves it is reachable NOW, so
-    // nudge the mailbox to drain promptly: on the desktop→phone path the live
-    // rendezvous introduce is often dropped (cookie_unknown) while the sender's
-    // other live frames (acks / sync beacons) still land — without the nudge the
-    // stashed message surfaces only on the next idle drain (~30 s measured);
-    // with it, within the debounce window. Debounced + no-op without a mailbox.
+    // Contact handshakes can still have a mailbox copy. A new chat item
+    // also gives an older peer's nearby deposits an immediate chance to
+    // arrive. Receipts and synchronization run continuously in the
+    // background and carry no evidence that a relay has mail waiting.
     //
     // The handler is deliberately NOT awaited here — a stream listener cannot
     // apply back-pressure to a datagram transport anyway — so the frame goes
     // through [inboundAdmission], which bounds what the un-awaited queue may
     // hold and DROPS the rest (audit XV-05).
     void receive(InboundMessage m) {
-      _mailboxDelivery.nudgeDrain();
       var coalesceReplay = false;
+      var checkMailbox = false;
       if (m.provenance.isAuthenticated &&
           m.payload.length <= inboundAdmission.maxKnownPeerBytes) {
         try {
           final envelope = WireEnvelope.decode(m.payload);
+          checkMailbox = switch (envelope.kind) {
+            WireKind.request ||
+            WireKind.accept ||
+            WireKind.message ||
+            WireKind.fileMeta ||
+            WireKind.contentManifest => true,
+            _ => false,
+          };
           coalesceReplay =
               envelope.kind == WireKind.groupEntry ||
               envelope.kind == WireKind.groupEntryChunk ||
@@ -1820,7 +1825,10 @@ class MessagingService {
       if (inboundAdmission.coalescedFrames != coalescedBefore) {
         _persistCoalescedRatchet();
       }
-      if (admitted != null) unawaited(admitted);
+      if (admitted != null) {
+        if (checkMailbox) _mailboxDelivery.nudgeDrain();
+        unawaited(admitted);
+      }
     }
 
     unawaited(retryPendingMessageDeletions());
@@ -1830,7 +1838,6 @@ class MessagingService {
       _realtimeSub = (transport as RealtimeInboundTransport)
           .realtimeMessages()
           .listen((message) {
-            _mailboxDelivery.nudgeDrain();
             final admitted = _realtimeControl.admission.admit(
               message,
               known: _senderIsKnown(message),
