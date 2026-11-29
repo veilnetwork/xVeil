@@ -251,8 +251,9 @@ class MailboxService implements MailboxSink {
   }
 
   /// Advertise mailbox hosts from [relays] and begin draining. The network
-  /// transport checks for a signed FETCH response before registration. Safe
-  /// to call again after reconnect. The drain timer is only armed once.
+  /// transport checks for a signed FETCH response before registration.
+  /// Refreshing a fully registered set keeps the existing drain schedule.
+  /// Use [nudgeDrain] to check mail immediately when connectivity returns.
   Future<void> start({required List<NodeId> relays}) {
     if (_handleDead || _disposed) return Future<void>.value();
     final running = _startInFlight;
@@ -266,9 +267,25 @@ class MailboxService implements MailboxSink {
   }
 
   Future<void> _start(List<NodeId> relays) async {
+    final candidateIds = relays.map((relay) => relay.hex).toSet();
+    if (_drainTimer != null &&
+        candidateIds.isNotEmpty &&
+        candidateIds.length == _relays.length) {
+      final nowUnix = _now().millisecondsSinceEpoch ~/ 1000;
+      if (_relays.every((relay) {
+        final expiry = _publisherRegistrations[relay]?.validUntilUnix;
+        return candidateIds.contains(relay.hex) &&
+            expiry != null &&
+            (expiry == 0 || expiry > nowUnix);
+      })) {
+        // Rediscovery of the same registered relays does not advance the
+        // idle polling schedule. Reconnects and deposit wakes have their
+        // own explicit drain signals.
+        return;
+      }
+    }
     // Keep the mailbox candidates in a stable order across restarts.
     _relays = relaysByXorDistance(_me, relays);
-    final candidateIds = _relays.map((relay) => relay.hex).toSet();
     _relayProbeRetryAfter.removeWhere((id, _) => !candidateIds.contains(id));
     // Prefer the relay we registered at LAST session (persisted) so we re-pick
     // the SAME relay first instead of drifting to another resolvable candidate —

@@ -434,6 +434,46 @@ void main() {
   });
 
   test(
+    'refreshing the same registered relays does not spend idle drain ticks',
+    () {
+      fakeAsync((time) {
+        final client = _FakeClient();
+        final service = MailboxService(
+          client: client,
+          me: _id(1),
+          orchestrator: orch,
+          deliver: (_) async {},
+          relayKeyCache: InMemoryRelayKeyCache(),
+        );
+        final first = _id(7);
+        final second = _id(8);
+        try {
+          unawaited(service.start(relays: [first, second]));
+          time.elapse(const Duration(milliseconds: 500));
+          expect(orch.drains, 1);
+
+          // Discovery can report the same carriers repeatedly without an idle
+          // timer tick. A reconnect has its own explicit drain signal.
+          for (var retry = 0; retry < 3; retry++) {
+            unawaited(service.start(relays: [second, first]));
+            time.flushMicrotasks();
+          }
+          expect(orch.drains, 1);
+
+          service.nudgeDrain();
+          time.flushMicrotasks();
+          expect(orch.drains, 2);
+          expect(orch.relayPolls.last.toSet(), {first, second});
+        } finally {
+          unawaited(service.dispose());
+          unawaited(client.events_.close());
+          time.flushMicrotasks();
+        }
+      });
+    },
+  );
+
+  test(
     'idle mailbox renews a verified key before its advertisement expires',
     () {
       fakeAsync((time) {
