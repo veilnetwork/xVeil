@@ -155,6 +155,19 @@ void main() {
     await _pump();
     expect(transport.sent, contains(WireKind.p2pEndpoints));
     expect(warmups, isEmpty, reason: 'the ladder already requested the share');
+
+    transport.sent.clear();
+    final inbound = WireEnvelope.p2pEndpoints('{"v":1,"ts":$now,"e":[]}');
+    transport._inbound.add(
+      InboundMessage(
+        src: b,
+        payload: inbound.withFrameId('p2p:ep:$now').encode(),
+        provenance: SenderProvenance.sessionPeer,
+      ),
+    );
+    await _pump();
+    expect(transport.sent, contains(WireKind.ack));
+    expect(warmups, isEmpty, reason: 'the receipt must not start a new share');
   });
 
   test('a fresh endpoint share retires the one it supersedes', () async {

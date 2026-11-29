@@ -1337,8 +1337,14 @@ class MessagingService {
   }) async {
     if (admitTransport?.call() == false) return;
     final ack = WireEnvelope.ack(id).encode();
-    Future<void> sendAck(NodeId destination) =>
-        _send(destination, ack, admitTransport: admitTransport);
+    // The endpoint exchange already tries to establish the direct route.
+    // Its receipt should not start another exchange on the receiving device.
+    Future<void> sendAck(NodeId destination) => _send(
+      destination,
+      ack,
+      warmDirectRoute: !id.startsWith(_kP2PEndpointFramePrefix),
+      admitTransport: admitTransport,
+    );
     final viaReply = !direct && m.replyId != 0;
     // [timeline] which ACK path we took (reply = fast one-time circuit; direct =
     // durable resolve+circuit). id + path enum only — no body/keys. A repeat
