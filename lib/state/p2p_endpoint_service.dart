@@ -236,6 +236,7 @@ class P2PEndpointService {
       } catch (_) {
         live = false;
       }
+      if (_disposed) return;
       if (live) {
         final previous = _liveDevice[peer.hex];
         _liveDevice[peer.hex] = device;
@@ -585,11 +586,10 @@ class P2PEndpointService {
             'xVeil[p2p]: messaging warm for ${peer.short} '
             '${ok ? "got a direct session" : "stayed on the relay path"}',
       );
-      // Only on success, and only here: the ladder is the one place that knows
-      // a route appeared where there was none. Telling the outbox on a failed
-      // warm would rewind a backoff that is doing its job.
-      if (ok) onDirectSessionUp?.call(peer);
+      // The outbox can start retrying as soon as the callback fires. Publish
+      // the admitted device first so those attempts use the recovered route.
       await _refreshRoute(peer);
+      if (ok && !_disposed) onDirectSessionUp?.call(peer);
     } catch (e) {
       // Best-effort by construction: the conversation is already delivering
       // over the mailbox, and a warm that throws must not touch that.

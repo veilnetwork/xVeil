@@ -1502,26 +1502,35 @@ void _messagingWarmTests() {
     expect(h.svc.knownEndpoints(contact).single, contains('192.168.1.44'));
   });
 
-  test('a ladder that GETS a direct session tells the outbox', () async {
+  test('a direct session publishes its device before waking the outbox', () async {
     final h = _Harness()..messagingAllows = true;
-    final woken = <String>[];
-    h.svc.onDirectSessionUp = (peer) => woken.add(peer.hex);
+    addTearDown(h.svc.dispose);
+    final peer = _peer(0x31);
+    final device = _peer(0x32);
+    h.messaging.onP2PEndpoints!(
+      peer,
+      jsonEncode({
+        'v': 1,
+        'ts': 1,
+        'd': device.hex,
+        'e': [_inviteUri(0x31)],
+      }),
+    );
+    await pumpEventQueue();
+    final woken = <(NodeId, NodeId?)>[];
+    h.svc.onDirectSessionUp = (peer) => woken.add((peer, h.svc.routeFor(peer)));
 
     // Admission has to ARRIVE DURING the ladder, which is the whole case:
     // `warmForMessaging` returns early when a session already exists, and a
     // peer that never becomes reachable is the control below.
-    final peer = _peer(0x31);
     Timer(const Duration(milliseconds: 350), () => h.admitted = true);
 
     await h.svc.warmForMessaging(peer);
 
     expect(
       woken,
-      [peer.hex],
-      reason:
-          'the ladder is the only thing that knows a route appeared where '
-          'there was none — nothing else reports it, and the queue waits out '
-          'minutes of backoff beside a working direct route',
+      [(peer, device)],
+      reason: 'a retry started by the callback must see the admitted device',
     );
   });
 
