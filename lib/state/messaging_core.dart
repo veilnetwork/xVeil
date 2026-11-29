@@ -1734,12 +1734,8 @@ class MessagingService {
 
   void onAppResumed() => _mailboxDelivery.nudgeDrain();
 
-  /// The endpoint exchange between MY OWN devices rides the mailbox when no
-  /// session exists yet (live copies arrive unauthenticated and are dropped),
-  /// so the ladder's reply is gated on the next drain. Kick one so the
-  /// exchange settles in seconds instead of the idle back-off (measured:
-  /// ~5.5 min reboot recovery, most of it waiting out drain cycles).
-  /// Debounced downstream — safe to call per ladder run.
+  /// Check for contact handshakes and legacy deposits after a reconnect or
+  /// during call-time endpoint recovery. The mailbox debounces requests.
   void nudgeMailboxDrain() => _mailboxDelivery.nudgeDrain();
 
   /// Recover pre-upgrade mail without reviving a call after its live route or

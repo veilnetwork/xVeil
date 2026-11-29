@@ -102,6 +102,7 @@ class _Harness {
   final List<String> joined = [];
   Future<void> Function(String uri)? joinHandler;
   Future<bool> Function()? admissionHandler;
+  void Function()? onNudgeDrain;
   DateTime now = DateTime.utc(2026, 7, 18, 12);
 
   /// Contacts the boot-time announce should reach.
@@ -191,6 +192,7 @@ class _Harness {
           }
         : null,
     now: () => now,
+    nudgeDrain: () => onNudgeDrain?.call(),
   )..start();
 }
 
@@ -682,6 +684,13 @@ void main() {
       await pumpEventQueue();
       await h.svc.warmForMessaging(identity);
       expect(h.svc.routeFor(identity), device);
+      await pumpEventQueue();
+      h.messaging.sentEndpoints.clear();
+      h.now = h.now.add(const Duration(minutes: 3));
+      await h.svc.warmForMessaging(identity);
+      await pumpEventQueue();
+      expect(h.messaging.sentEndpoints, isEmpty);
+
       h.punchCalls.clear();
       expect(
         await h.svc.ensureReady(
@@ -690,6 +699,8 @@ void main() {
         ),
         true,
       );
+      await pumpEventQueue();
+      expect(h.messaging.sentEndpoints.map((entry) => entry.$1), [identity]);
       expect(
         h.punchCalls,
         isEmpty,
@@ -1656,13 +1667,30 @@ void _messagingWarmTests() {
 
       final chat = _Harness(nodeBoot: boot)..messagingAllows = true;
       var admissionReads = 0;
-      chat.admissionHandler = () async => ++admissionReads > 1;
+      chat.admissionHandler = () async => ++admissionReads > 2;
       await chat.svc.warmForMessaging(peer);
       await pumpEventQueue();
 
-      expect(admissionReads, greaterThan(1));
+      expect(admissionReads, greaterThan(2));
       expect(announcer.messaging.sentEndpoints, hasLength(1));
       expect(chat.messaging.sentEndpoints, isEmpty);
+    });
+
+    test('only call-time recovery nudges the legacy endpoint mailbox', () async {
+      final h = _Harness()..messagingAllows = true;
+      var nudges = 0;
+      h.onNudgeDrain = () => nudges++;
+      var admissionReads = 0;
+      h.admissionHandler = () async => ++admissionReads > 2;
+      final contact = _peer(1);
+      await h.svc.warmForMessaging(contact);
+      expect(h.messaging.sentEndpoints, hasLength(1));
+      expect(nudges, 0);
+
+      h.admissionHandler = () async => false;
+      await h.svc.ensureReady(contact, budget: Duration.zero);
+      expect(h.messaging.sentEndpoints, hasLength(2));
+      expect(nudges, 1);
     });
 
     test(

@@ -142,9 +142,7 @@ class P2PEndpointService {
   /// shared identity key. Null falls back to the identity invite's id.
   final Future<NodeId> Function()? _selfNode;
 
-  /// Kick a mailbox drain (debounced downstream). The ladder's exchange
-  /// rides the mailbox whenever no session exists yet; without the kick the
-  /// peer's reply waits out the idle drain back-off.
+  /// Prompt a mailbox check for an older peer's reply during call recovery.
   final void Function()? _nudgeDrain;
   final Future<void> Function(String uri) _joinEndpoint;
   final Future<({bool admitted, bool hasCert})> Function(Uint8List peer)
@@ -644,7 +642,7 @@ class P2PEndpointService {
             'xVeil[p2p]: messaging warm — running the ladder for '
             '${peer.short}',
       );
-      final ok = await _ensureReady(peer, coalesceAutomatic: true);
+      final ok = await _ensureReady(peer, automatic: true);
       devLog(
         () =>
             'xVeil[p2p]: messaging warm for ${peer.short} '
@@ -683,7 +681,7 @@ class P2PEndpointService {
   Future<bool> _ensureReady(
     NodeId peer, {
     Duration budget = const Duration(milliseconds: 2500),
-    bool coalesceAutomatic = false,
+    bool automatic = false,
   }) async {
     if (_disposed) return false;
     if (!await _localAllowsP2P(peer)) return false;
@@ -693,24 +691,23 @@ class P2PEndpointService {
       peer,
       force: true,
       requestReshare: true,
-      coalesceAutomatic: coalesceAutomatic,
+      coalesceAutomatic: automatic,
     );
 
-    // Rung 1 — existing admitted session short-circuits (idempotent). Still
-    // force a mutual reshare so the peer's own renewal has fresh endpoints.
+    // An existing physical-device route satisfies an automatic warm-up.
+    // At call time, refresh the peer's endpoints for its side of the ladder.
     if (await _contactAdmitted(peer)) {
       _fallbackReason.remove(peer.hex);
-      unawaited(share());
+      if (!automatic) unawaited(share());
       return true;
     }
 
     // Force a mutual, throttle-bypassing endpoint exchange before dialing:
     // both sides must reshare fresh endpoints at call time.
     await share();
-    // The peer's reply may only be reachable via the mailbox (no session yet
-    // means live copies arrive unauthenticated and are dropped) — kick a
-    // drain so the exchange settles in seconds, not on the idle back-off.
-    _nudgeDrain?.call();
+    // Keep the call-time check for replies deposited by older peers.
+    // Background endpoint exchanges use the live transport and its outbox.
+    if (!automatic) _nudgeDrain?.call();
 
     // Rung 2 — host/LAN dial: redeem the peer's shared endpoints (also
     // REGISTERS the peer with the daemon, a precondition for the punch) and
