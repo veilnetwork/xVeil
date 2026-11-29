@@ -162,7 +162,7 @@ class _Fixture {
     );
   }
 
-  String queue(NodeId peer) {
+  String queue(NodeId peer, {Duration age = Duration.zero}) {
     final id = 'pending-${peer.short}';
     finish(
       storage.appendMessage(
@@ -171,7 +171,7 @@ class _Fixture {
           conversationId: peer.hex,
           direction: MessageDirection.outgoing,
           body: 'pending retry',
-          timestamp: clock,
+          timestamp: clock.subtract(age),
           author: _id(1).hex,
           seq: 1,
         ),
@@ -229,6 +229,43 @@ Future<void> _withFixture(
 }
 
 void main() {
+  test(
+    'fresh short messages try both routes at the next retry ticks then back off',
+    () => _withFixture((f) {
+      final peer = _id(2);
+      final id = f.queue(peer);
+      expect(f.transport.relayRetries, [(peer: peer, id: id)]);
+      for (var attempt = 2; attempt <= 4; attempt++) {
+        f.time.elapse(const Duration(seconds: 3));
+        expect(f.copies(id), attempt);
+      }
+      expect(f.transport.relayRetries, [
+        (peer: peer, id: id),
+        (peer: peer, id: id),
+      ]);
+      f.time.elapse(const Duration(seconds: 23));
+      expect(f.copies(id), 4);
+      f.time.elapse(const Duration(seconds: 1));
+      expect(f.copies(id), 5);
+    }),
+  );
+
+  for (final anonymous in [false, true]) {
+    test(
+      'the early retry window leaves ${anonymous ? 'anonymous' : 'older'} messages on the normal backoff',
+      () => _withFixture((f) {
+        final id = f.queue(
+          _id(2),
+          age: anonymous ? Duration.zero : const Duration(minutes: 1),
+        );
+        f.time.elapse(const Duration(seconds: 6));
+        expect(f.copies(id), 2);
+        f.time.elapse(const Duration(seconds: 3));
+        expect(f.copies(id), 3);
+      }, anonymous: anonymous),
+    );
+  }
+
   for (final anonymous in [false, true]) {
     test(
       'message retry selects the relay only for non-anonymous sends ($anonymous)',

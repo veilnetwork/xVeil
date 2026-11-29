@@ -169,6 +169,8 @@ class _MessagingMessageDelivery {
   final Map<String, DateTime> _lastReconnectAt = {};
 
   static const _retryInterval = Duration(seconds: 3);
+  static const _earlyRetryGap = Duration(milliseconds: 2500);
+  static const _earlyRetryWindow = Duration(seconds: 12);
   static const _maxRetryBackoff = Duration(seconds: 24);
   static const _reconnectThreshold = Duration(minutes: 2);
   static const _reconnectInterval = Duration(minutes: 15);
@@ -365,7 +367,7 @@ class _MessagingMessageDelivery {
     _lastNudgeAt[peerHex] = at;
     if (silenceEnded) _lastRecoveryNudgeAt[peerHex] = at;
     // The message ladder below keeps the wall clock it was stamped with.
-    final now = DateTime.now();
+    final now = wall.clock.now();
     var nudged = false;
     for (final id in silenceEnded ? _retryBackoff.keys.toList() : <String>[]) {
       final backoff = _retryBackoff[id]!;
@@ -388,7 +390,7 @@ class _MessagingMessageDelivery {
   void onOverlayRestored() {
     if (_retryBackoff.isEmpty) return;
     final at = _owner._now();
-    final now = DateTime.now();
+    final now = wall.clock.now();
     final peers = <String>{};
     for (final entry in _retryBackoff.entries) {
       final backoff = entry.value;
@@ -441,7 +443,8 @@ class _MessagingMessageDelivery {
   }
 
   Future<void> _runConversationPass() async {
-    if (_owner._disposed || _owner.backgroundStashPaused ||
+    if (_owner._disposed ||
+        _owner.backgroundStashPaused ||
         _owner._expiryLifecycle.pending) {
       return;
     }
@@ -528,7 +531,7 @@ class _MessagingMessageDelivery {
         continue;
       }
 
-      final now = DateTime.now();
+      final now = wall.clock.now();
       final backoff = _retryBackoff[message.id];
       if (backoff != null && now.isBefore(backoff.nextAt)) continue;
 
@@ -589,6 +592,11 @@ class _MessagingMessageDelivery {
       if (!isCurrent()) return;
       if (_hasDeliveryReceipt(peer.hex, message.id)) continue;
       final eligibility = _StoredPostEligibility(_owner, peer, message);
+      final canAlternate =
+          !message.isFile &&
+          !_owner._anonymous &&
+          _owner._transport is RelayRetryTransport &&
+          wire.length <= RelayRetryTransport.maxPayloadBytes;
       var admitted = false;
       bool admitTransport() {
         if (!isCurrent() ||
@@ -601,13 +609,25 @@ class _MessagingMessageDelivery {
           // can take the retry, once even for a fragmented message.
           admitted = true;
           final count = (backoff?.count ?? 0) + 1;
-          final delayMs =
-              (_retryInterval.inMilliseconds * (1 << (count - 1).clamp(0, 10)))
-                  .clamp(0, _maxRetryBackoff.inMilliseconds);
-          final now = DateTime.now();
+          final now = wall.clock.now();
+          // Give both routes another chance while a fresh message is still
+          // interactive. Leave room for admission and polling jitter so a
+          // deadline just past the next tick does not add a whole interval.
+          final early =
+              canAlternate &&
+              count <= 3 &&
+              now.difference(message.timestamp) <= _earlyRetryWindow;
+          final delay = early
+              ? _earlyRetryGap
+              : Duration(
+                  milliseconds:
+                      (_retryInterval.inMilliseconds *
+                              (1 << (count - 1).clamp(0, 10)))
+                          .clamp(0, _maxRetryBackoff.inMilliseconds),
+                );
           _retryBackoff[message.id] = (
             count: count,
-            nextAt: now.add(Duration(milliseconds: delayMs)),
+            nextAt: now.add(delay),
             peer: peer.hex,
           );
           diagnosticJournal.record(
@@ -633,7 +653,7 @@ class _MessagingMessageDelivery {
             wire,
             // Alternate routes while waiting for a receipt. A live direct
             // session may still point to the recipient's old network.
-            retryViaRelay: !message.isFile && (backoff?.count ?? 0).isEven,
+            retryViaRelay: canAlternate && (backoff?.count ?? 0).isEven,
             prepareTransport: () =>
                 isCurrent() && !_hasDeliveryReceipt(peer.hex, message.id)
                 ? eligibility.prepare()
@@ -654,7 +674,9 @@ class _MessagingMessageDelivery {
   }
 
   Future<bool> _canRetry(NodeId peer, Message message) async {
-    if (await _owner._storage.isMessageDeleted(peer.hex, message.id)) return false;
+    if (await _owner._storage.isMessageDeleted(peer.hex, message.id)) {
+      return false;
+    }
     final setting = await _owner.disappearingOf(peer);
     return !_owner._disposed &&
         !_owner.backgroundStashPaused &&
