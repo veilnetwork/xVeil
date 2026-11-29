@@ -13,11 +13,12 @@ import 'package:xveil/state/messaging.dart';
 
 NodeId _id(int tag) => NodeId(Uint8List(32)..fillRange(0, 32, tag));
 
-class _Transport implements VeilTransport {
+class _Transport implements VeilTransport, RelayRetryTransport {
   final inbound = StreamController<InboundMessage>.broadcast();
   final sessions = StreamController<int>.broadcast();
   final messagesSent = <({NodeId peer, String? id})>[];
   final framesSent = <({NodeId peer, String? id})>[];
+  final relayRetries = <({NodeId peer, String? id})>[];
 
   @override
   Future<NodeId> nodeId() async => _id(1);
@@ -33,6 +34,12 @@ class _Transport implements VeilTransport {
       messagesSent.add((peer: peer, id: frame.id));
     }
     // Deliberately lose delivery and ACKs; retries retain their original ID.
+  }
+
+  @override
+  Future<void> sendRetryViaRelay(NodeId peer, Uint8List bytes) {
+    relayRetries.add((peer: peer, id: WireEnvelope.decode(bytes).id));
+    return send(peer, bytes);
   }
 
   @override
@@ -96,7 +103,7 @@ class _Fixture {
     time.elapse(Duration.zero);
   }
 
-  void open() {
+  void open({bool anonymous = false}) {
     finish(storage.open(password: 'fixture', createIfMissing: true));
     for (final peer in [_id(2), _id(3)]) {
       finish(
@@ -105,7 +112,12 @@ class _Fixture {
         ),
       );
     }
-    service = MessagingService(transport, storage, now: () => clock)..start();
+    service = MessagingService(
+      transport,
+      storage,
+      anonymous: anonymous,
+      now: () => clock,
+    )..start();
     drain();
   }
 
@@ -201,11 +213,14 @@ class _Fixture {
   }
 }
 
-Future<void> _withFixture(void Function(_Fixture) run) async {
+Future<void> _withFixture(
+  void Function(_Fixture) run, {
+  bool anonymous = false,
+}) async {
   late _Fixture fixture;
   try {
     fakeAsync((time) {
-      fixture = _Fixture(time)..open();
+      fixture = _Fixture(time)..open(anonymous: anonymous);
       run(fixture);
     });
   } finally {
@@ -214,12 +229,35 @@ Future<void> _withFixture(void Function(_Fixture) run) async {
 }
 
 void main() {
+  for (final anonymous in [false, true]) {
+    test(
+      'message retry selects the relay only for non-anonymous sends ($anonymous)',
+      () => _withFixture((f) {
+        final peer = _id(2), device = _id(9);
+        f.service.routeFor = (_) => device;
+        expect(f.finish(f.service.sendText(peer, 'stand message')), isTrue);
+        final first = f.transport.messagesSent.single;
+        expect(first.peer, device);
+        expect(f.transport.relayRetries, isEmpty);
+
+        f.finish(f.service.flushOutbox());
+        expect(f.copies(first.id!), 2);
+        expect(f.transport.messagesSent.last.peer, anonymous ? device : peer);
+        expect(f.transport.relayRetries, hasLength(anonymous ? 0 : 1));
+      }, anonymous: anonymous),
+    );
+  }
+
   test(
     'a restored local overlay retries queued messages once',
     () => _withFixture((f) {
       final peer = _id(2), other = _id(3);
       f.reportSessions(1);
       final id = f.queue(peer), otherId = f.queue(other);
+      expect(f.transport.relayRetries, [
+        (peer: peer, id: id),
+        (peer: other, id: otherId),
+      ]);
 
       f.reportSessions(2);
       f.reportSessions(0);
@@ -229,6 +267,7 @@ void main() {
       f.reportSessions(1);
       expect(f.copies(id), 2);
       expect(f.copies(otherId), 2);
+      expect(f.transport.relayRetries, hasLength(2));
       f.hear(peer);
       f.routeUp(other);
       for (var i = 0; i < 5; i++) {

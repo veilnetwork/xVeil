@@ -189,6 +189,7 @@ class VeilFlutterTransport
         DeviceRealtimeTransport,
         RelayRealtimeTransport,
         CallFallbackTransport,
+        RelayRetryTransport,
         RealtimeInboundTransport,
         StreamTransport,
         P2PStreamTransport,
@@ -1295,11 +1296,16 @@ class VeilFlutterTransport
   Future<void> sendCallFallback(NodeId dst, Uint8List payload) =>
       _send(dst, payload, anonymous: false, boundedReliable: true);
 
+  @override
+  Future<void> sendRetryViaRelay(NodeId dst, Uint8List payload) =>
+      _send(dst, payload, anonymous: false, retryViaRelay: true);
+
   Future<void> _send(
     NodeId dst,
     Uint8List payload, {
     required bool anonymous,
     bool boundedReliable = false,
+    bool retryViaRelay = false,
   }) {
     // ADDRESSED AT OUR OWN IDENTITY: a sync to our other devices, and NO live
     // path can carry one today. Checked before the anonymous branch, because
@@ -1363,6 +1369,7 @@ class VeilFlutterTransport
         dstEndpointId: veilChatEndpointId,
         data: payload,
         boundedReliable: boundedReliable,
+        retryViaRelay: retryViaRelay,
       ),
     );
   }

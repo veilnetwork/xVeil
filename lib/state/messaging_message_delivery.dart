@@ -631,6 +631,9 @@ class _MessagingMessageDelivery {
           ._send(
             peer,
             wire,
+            // Alternate routes while waiting for a receipt. A live direct
+            // session may still point to the recipient's old network.
+            retryViaRelay: !message.isFile && (backoff?.count ?? 0).isEven,
             prepareTransport: () =>
                 isCurrent() && !_hasDeliveryReceipt(peer.hex, message.id)
                 ? eligibility.prepare()

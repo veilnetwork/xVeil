@@ -294,6 +294,14 @@ abstract interface class CallFallbackTransport {
   Future<void> sendCallFallback(NodeId dst, Uint8List payload);
 }
 
+/// A bounded retry of an unacknowledged non-anonymous message. Prefer a
+/// reliable relay that is independent of the direct route to [dst].
+abstract interface class RelayRetryTransport {
+  static const maxPayloadBytes = 4096;
+
+  Future<void> sendRetryViaRelay(NodeId dst, Uint8List payload);
+}
+
 /// Optional latency-critical inbound control surface.
 ///
 /// Production binds call control to a dedicated app endpoint. Keep that stream

@@ -1073,6 +1073,7 @@ class MessagingService {
     bool background = false,
     bool cancelOnDispose = false,
     bool boundedCallFallback = false,
+    bool retryViaRelay = false,
     bool warmDirectRoute = true,
     Future<void>? Function()? prepareTransport,
     bool Function()? admitTransport,
@@ -1109,6 +1110,7 @@ class MessagingService {
         background: background,
         cancelOnDispose: cancelOnDispose,
         boundedCallFallback: boundedCallFallback,
+        retryViaRelay: retryViaRelay,
         warmDirectRoute: warmDirectRoute,
         prepareTransport: prepareTransport,
         admitTransport: admitTransport,
@@ -1128,6 +1130,7 @@ class MessagingService {
         background: background,
         cancelOnDispose: cancelOnDispose,
         boundedCallFallback: boundedCallFallback,
+        retryViaRelay: retryViaRelay,
         warmDirectRoute: warmDirectRoute,
         prepareTransport: prepareTransport,
         admitTransport: admitTransport,
@@ -1167,6 +1170,7 @@ class MessagingService {
     bool background = false,
     bool cancelOnDispose = false,
     bool boundedCallFallback = false,
+    bool retryViaRelay = false,
     bool warmDirectRoute = true,
     Future<void>? Function()? prepareTransport,
     bool Function()? admitTransport,
@@ -1205,11 +1209,21 @@ class MessagingService {
     // route. For a pinned call reply, use that device only when it is the
     // caller's device; another live device cannot answer this call for them.
     // Otherwise keep the identity for the seal and mailbox fallback.
-    final directRoute = requireIdentityAddress ? null : routeFor?.call(dst);
-    final replyDevice = requireIdentityAddress
+    final sourceTransport = _transport;
+    final relayRetry =
+        retryViaRelay &&
+            !_anonymous &&
+            !wantReply &&
+            payload.length <= RelayRetryTransport.maxPayloadBytes &&
+            sourceTransport is RelayRetryTransport
+        ? sourceTransport as RelayRetryTransport
+        : null;
+    final identityAddress = requireIdentityAddress || relayRetry != null;
+    final directRoute = identityAddress ? null : routeFor?.call(dst);
+    final replyDevice = identityAddress
         ? null
         : _realtimeControl.routeCallPayload(dst, payload);
-    final routed = requireIdentityAddress
+    final routed = identityAddress
         ? dst
         : replyDevice == null
         ? directRoute ?? dst
@@ -1263,8 +1277,9 @@ class MessagingService {
     }
     if (admitTransport?.call() == false) return false;
     final sw = Stopwatch()..start();
-    final sourceTransport = _transport;
-    if (boundedCallFallback &&
+    if (relayRetry != null) {
+      await relayRetry.sendRetryViaRelay(dst, payload);
+    } else if (boundedCallFallback &&
         !_anonymous &&
         !wantReply &&
         sourceTransport is CallFallbackTransport) {
