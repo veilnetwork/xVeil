@@ -15,6 +15,7 @@ NodeId _id(int tag) => NodeId(Uint8List(32)..fillRange(0, 32, tag));
 
 class _Transport implements VeilTransport {
   final inbound = StreamController<InboundMessage>.broadcast();
+  final sessions = StreamController<int>.broadcast();
   final messagesSent = <({NodeId peer, String? id})>[];
   final framesSent = <({NodeId peer, String? id})>[];
 
@@ -41,11 +42,14 @@ class _Transport implements VeilTransport {
   @override
   Stream<InboundMessage> messages() => inbound.stream;
   @override
-  Stream<int> sessionCount() => Stream.value(0);
+  Stream<int> sessionCount() => sessions.stream;
   @override
   Future<List<PeerInfo>> peers() async => const [];
   @override
-  Future<void> dispose() => inbound.close();
+  Future<void> dispose() async {
+    await inbound.close();
+    await sessions.close();
+  }
 }
 
 /// Actual service/storage/ingress, with timers parked so a periodic retry
@@ -190,6 +194,11 @@ class _Fixture {
     service.onDirectSessionUp(peer);
     drain();
   }
+
+  void reportSessions(int count) {
+    transport.sessions.add(count);
+    drain();
+  }
 }
 
 Future<void> _withFixture(void Function(_Fixture) run) async {
@@ -205,6 +214,33 @@ Future<void> _withFixture(void Function(_Fixture) run) async {
 }
 
 void main() {
+  test(
+    'a restored local overlay retries queued messages once',
+    () => _withFixture((f) {
+      final peer = _id(2), other = _id(3);
+      f.reportSessions(1);
+      final id = f.queue(peer), otherId = f.queue(other);
+
+      f.reportSessions(2);
+      f.reportSessions(0);
+      expect(f.copies(id), 1);
+      expect(f.copies(otherId), 1);
+
+      f.reportSessions(1);
+      expect(f.copies(id), 2);
+      expect(f.copies(otherId), 2);
+      f.hear(peer);
+      f.routeUp(other);
+      for (var i = 0; i < 5; i++) {
+        f.reportSessions(0);
+        f.reportSessions(1);
+      }
+      expect(f.copies(id), 2);
+      expect(f.copies(otherId), 2);
+      expect(f.time.elapsed, Duration.zero);
+    }),
+  );
+
   test(
     'early reachability keeps the control retry due at the end of grace',
     () => _withFixture((f) {

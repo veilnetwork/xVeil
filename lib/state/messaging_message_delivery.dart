@@ -383,6 +383,35 @@ class _MessagingMessageDelivery {
     if (nudged) unawaited(_owner._retryFlush());
   }
 
+  /// A complete local disconnect may account for every unacknowledged send.
+  /// Give pending messages an early retry when the first session returns.
+  void onOverlayRestored() {
+    if (_retryBackoff.isEmpty) return;
+    final at = _owner._now();
+    final now = DateTime.now();
+    final peers = <String>{};
+    for (final entry in _retryBackoff.entries) {
+      final backoff = entry.value;
+      final last = _lastRecoveryNudgeAt[backoff.peer];
+      if (last != null && at.difference(last) < _retryInterval) continue;
+      peers.add(backoff.peer);
+      if (backoff.nextAt.isAfter(now)) {
+        _retryBackoff[entry.key] = (
+          count: backoff.count,
+          nextAt: now,
+          peer: backoff.peer,
+        );
+      }
+    }
+    if (peers.isEmpty) return;
+    // Share the recovery cooldown with peer-specific route and inbound hints.
+    for (final peer in peers) {
+      _lastNudgeAt[peer] = at;
+      _lastRecoveryNudgeAt[peer] = at;
+    }
+    unawaited(_owner._retryFlush());
+  }
+
   /// Re-drive durable control frames, reconciliation beacons and ordinary
   /// messages. Public callers continue to use [MessagingService.flushOutbox].
   Future<void> flush({bool waitForAckStatus = true}) async {

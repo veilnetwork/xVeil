@@ -1833,7 +1833,10 @@ class MessagingService {
       if (_disposed || count < 0) return;
       final recovered = previousSessionCount == 0 && count > 0;
       previousSessionCount = count;
-      if (recovered) _outbox.onOverlayRestored();
+      if (recovered) {
+        _outbox.onOverlayRestored();
+        _messageDelivery.onOverlayRestored();
+      }
     }, onError: (Object _) {});
     unawaited(_loadFilePolicy()); // this identity's auto-download policy (A1)
     // Serve inbound bulk file streams (S2). The transport-scoped broker keeps
