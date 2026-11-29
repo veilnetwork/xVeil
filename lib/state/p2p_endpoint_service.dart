@@ -43,6 +43,13 @@ NodeId? routeIncludingMaster({
 /// when it did not.
 typedef P2PPunchResult = ({bool connected, String reason});
 
+typedef _BootEndpointShare = ({
+  List<String> uris,
+  String? device,
+  DateTime startedAt,
+  Future<bool> sent,
+});
+
 /// P2P direct-session establishment, app side (real-P2P epic, layer 1+2).
 ///
 /// The native admission gate (`veil_media_open_direct_channel` →
@@ -88,6 +95,7 @@ class P2PEndpointService {
     this._listenTransports,
     this._attemptHolePunch,
     DateTime Function()? now,
+    Object? nodeBoot,
     // ignore: prefer_initializing_formals -- public parameter, private field.
   }) : _myTransportIdentity = myTransportIdentity,
        _localAddresses = localAddresses ?? _defaultLocalAddresses,
@@ -98,11 +106,22 @@ class P2PEndpointService {
        _selfNode = selfNode,
        // ignore: prefer_initializing_formals — public `nudgeDrain:` → private field.
        _nudgeDrain = nudgeDrain,
+       _bootShares = nodeBoot == null ? {} : _sharesFor(nodeBoot),
        _now = now ?? DateTime.now;
 
   static Future<bool> _notOwnDevice(NodeId peer) async => false;
 
   static Future<List<NodeId>> _noPeers() async => const [];
+
+  static final _sharesByBoot = Expando<Map<String, _BootEndpointShare>>();
+
+  static Map<String, _BootEndpointShare> _sharesFor(Object boot) =>
+      _sharesByBoot[boot] ??= {};
+
+  // The UI can replace this service while the same node is coming online.
+  // Only boot announcements share this short window across instances.
+  final Map<String, _BootEndpointShare> _bootShares;
+  static const _bootShareWindow = Duration(seconds: 2);
 
   final MessagingService _messaging;
   final Future<bool> Function(NodeId peer) _localAllowsP2P;
@@ -390,6 +409,13 @@ class P2PEndpointService {
     NodeId peer, {
     bool force = false,
     bool requestReshare = false,
+  }) => _shareEndpoints(peer, force: force, requestReshare: requestReshare);
+
+  Future<void> _shareEndpoints(
+    NodeId peer, {
+    required bool force,
+    required bool requestReshare,
+    bool atBoot = false,
   }) async {
     if (_disposed) return;
     if (!_lanListenEnabled()) return; // loopback bind — nothing dialable
@@ -428,6 +454,7 @@ class P2PEndpointService {
     } catch (_) {
       myDevice = null;
     }
+    if (_disposed) return;
     final body = jsonEncode({
       'v': 1,
       'ts': ts,
@@ -435,7 +462,36 @@ class P2PEndpointService {
       if (requestReshare) 'r': 1,
       'd': ?myDevice,
     });
-    await _messaging.sendP2PEndpoints(peer, body, sentAtMs: ts);
+    if (!atBoot) {
+      await _messaging.sendP2PEndpoints(peer, body, sentAtMs: ts);
+      return;
+    }
+    while (!_disposed) {
+      final startedAt = _now();
+      final previous = _bootShares[peer.hex];
+      if (previous == null ||
+          startedAt.difference(previous.startedAt).abs() > _bootShareWindow ||
+          previous.device != myDevice ||
+          !listEquals(previous.uris, uris)) {
+        final sent = _messaging.sendP2PEndpoints(peer, body, sentAtMs: ts);
+        _bootShares[peer.hex] = (
+          uris: uris,
+          device: myDevice,
+          startedAt: startedAt,
+          sent: sent,
+        );
+        await sent;
+        return;
+      }
+      try {
+        if (await previous.sent) return;
+      } catch (_) {
+        // The original announcer reports its error. This instance can retry.
+      }
+      if (identical(_bootShares[peer.hex]?.sent, previous.sent)) {
+        _bootShares.remove(peer.hex);
+      }
+    }
   }
 
   /// Tell every accepted contact where to find us, because we just moved.
@@ -494,6 +550,10 @@ class P2PEndpointService {
       );
     }
     if (peers.isEmpty) return;
+    final now = _now();
+    _bootShares.removeWhere(
+      (_, share) => now.difference(share.startedAt).abs() > _bootShareWindow,
+    );
     devLog(
       () =>
           'xVeil[p2p]: announcing our endpoints to '
@@ -502,7 +562,12 @@ class P2PEndpointService {
     for (final peer in peers.take(max)) {
       if (_disposed) return;
       try {
-        await maybeShare(peer, force: true, requestReshare: true);
+        await _shareEndpoints(
+          peer,
+          force: true,
+          requestReshare: true,
+          atBoot: true,
+        );
       } catch (e) {
         // One unreachable contact must not stop the rest being told.
         devLog(() => 'xVeil[p2p]: announce to ${peer.short} failed: $e');
@@ -1309,6 +1374,7 @@ final p2pEndpointServiceProvider = Provider<P2PEndpointService?>((ref) {
   if (transport is! VeilFlutterTransport || stack == null) return null;
   final svc = P2PEndpointService(
     messaging,
+    nodeBoot: stack,
     localAllowsP2P: (peer) =>
         ref.read(p2pPolicyProvider.notifier).allowsPeer(peer),
     messagingAllowsP2P: (peer) =>

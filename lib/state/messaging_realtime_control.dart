@@ -1054,12 +1054,12 @@ class _MessagingRealtimeControl {
     );
   }
 
-  Future<void> sendP2PEndpoints(
+  Future<bool> sendP2PEndpoints(
     NodeId peer,
     String bodyJson, {
     required int sentAtMs,
   }) async {
-    if (_owner._disposed) return;
+    if (_owner._disposed) return false;
     // MY OWN DEVICE bypasses the contact gate but not the accepted-cache:
     // a sibling is never a contact, and this silent return was the reason a
     // sibling's ladder ran to the punch with nothing exchanged — the frame
@@ -1068,7 +1068,7 @@ class _MessagingRealtimeControl {
     Object? consentEpoch;
     if (!ownDevice) {
       consentEpoch = await _acceptedContactEpoch(peer);
-      if (!_cacheAccepted(peer, consentEpoch)) return;
+      if (!_cacheAccepted(peer, consentEpoch)) return false;
     }
     devLog(
       () =>
@@ -1088,10 +1088,10 @@ class _MessagingRealtimeControl {
     // only ever produce a drop. Endpoints are, in this file's own words,
     // ephemeral runtime facts — the newest set is the only one worth sending.
     await _retireEarlierEndpointFrames(peer);
-    if (_owner._disposed) return;
+    if (_owner._disposed) return false;
     if (!ownDevice && !_consentCurrent(peer, consentEpoch)) {
       consentEpoch = await _acceptedContactEpoch(peer);
-      if (!_cacheAccepted(peer, consentEpoch)) return;
+      if (!_cacheAccepted(peer, consentEpoch)) return false;
     }
     final envelope = WireEnvelope.p2pEndpoints(bodyJson);
     await _owner.sendDurable(
@@ -1102,6 +1102,7 @@ class _MessagingRealtimeControl {
       awaitLive: false,
       startLiveBeforeEnqueue: true,
     );
+    return true;
   }
 
   /// Drop this peer's pending endpoint frames from the outbox. Best-effort:

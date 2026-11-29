@@ -31,6 +31,7 @@ BootstrapInvite _identity() => BootstrapInvite(
 class _FakeMessaging implements MessagingService {
   final List<(NodeId, String)> sentEndpoints = [];
   final Map<String, NodeId> verifiedDevices = {};
+  Future<bool> Function()? acceptEndpointShare;
 
   @override
   NodeId? identityOfDevice(NodeId device) => verifiedDevices[device.hex];
@@ -39,12 +40,13 @@ class _FakeMessaging implements MessagingService {
   void Function(NodeId peer, String bodyJson)? onP2PEndpoints;
 
   @override
-  Future<void> sendP2PEndpoints(
+  Future<bool> sendP2PEndpoints(
     NodeId peer,
     String bodyJson, {
     required int sentAtMs,
   }) async {
     sentEndpoints.add((peer, bodyJson));
+    return await acceptEndpointShare?.call() ?? true;
   }
 
   @override
@@ -62,11 +64,13 @@ class _Harness {
     this.punchResult = (connected: false, reason: 'hole punch timed out'),
     this.admitOnJoin = false,
     this.transportIdentity,
+    this.nodeBoot,
   }) : addresses = addresses ?? ['192.168.1.70', '10.0.0.5'] {
     svc; // force the late-final service (attaches onP2PEndpoints)
   }
 
   final _FakeMessaging messaging = _FakeMessaging();
+  final Object? nodeBoot;
   final BootstrapInvite? transportIdentity;
   final Set<String> registeredTransportPeers = {};
   bool allows;
@@ -133,6 +137,7 @@ class _Harness {
 
   late final P2PEndpointService svc = P2PEndpointService(
     messaging,
+    nodeBoot: nodeBoot,
     localAllowsP2P: (_) async {
       policyReads++;
       return allows;
@@ -1614,6 +1619,66 @@ void _messagingWarmTests() {
       for (final (_, body) in h.messaging.sentEndpoints) {
         expect((jsonDecode(body) as Map)['r'], 1);
       }
+    });
+
+    test('a replacement service reuses the same boot announcement', () async {
+      final peer = _peer(1);
+      final boot = Object();
+      final first = _Harness(nodeBoot: boot)..accepted = [peer];
+      final replacement = _Harness(nodeBoot: boot)..accepted = [peer];
+      final entered = Completer<void>();
+      final sent = Completer<bool>();
+      first.messaging.acceptEndpointShare = () {
+        entered.complete();
+        return sent.future;
+      };
+
+      final announce = first.svc.announceLocalEndpoints();
+      await entered.future;
+      first.svc.dispose();
+      final duplicate = replacement.svc.announceLocalEndpoints();
+      await Future<void>.delayed(Duration.zero);
+      expect(replacement.messaging.sentEndpoints, isEmpty);
+      sent.complete(true);
+      await Future.wait([announce, duplicate]);
+
+      expect(first.messaging.sentEndpoints, hasLength(1));
+      expect(replacement.messaging.sentEndpoints, isEmpty);
+      await replacement.svc.maybeShare(peer, force: true, requestReshare: true);
+      expect(replacement.messaging.sentEndpoints, hasLength(1));
+    });
+
+    test(
+      'a replacement retries when the old pipeline refused the share',
+      () async {
+        final peer = _peer(1);
+        final boot = Object();
+        final first = _Harness(nodeBoot: boot)..accepted = [peer];
+        first.messaging.acceptEndpointShare = () async => false;
+        await first.svc.announceLocalEndpoints();
+        first.svc.dispose();
+
+        final replacement = _Harness(nodeBoot: boot)..accepted = [peer];
+        await replacement.svc.announceLocalEndpoints();
+        expect(replacement.messaging.sentEndpoints, hasLength(1));
+      },
+    );
+
+    test('a changed address or new node still announces immediately', () async {
+      final peer = _peer(1);
+      final boot = Object();
+      final first = _Harness(nodeBoot: boot)..accepted = [peer];
+      await first.svc.announceLocalEndpoints();
+      first.svc.dispose();
+
+      final moved = _Harness(nodeBoot: boot, addresses: ['192.168.1.70'])
+        ..accepted = [peer];
+      await moved.svc.announceLocalEndpoints();
+      expect(moved.messaging.sentEndpoints, hasLength(1));
+
+      final newNode = _Harness(nodeBoot: Object())..accepted = [peer];
+      await newNode.svc.announceLocalEndpoints();
+      expect(newNode.messaging.sentEndpoints, hasLength(1));
     });
 
     test('a loopback bind announces nothing', () async {

@@ -2617,8 +2617,9 @@ class MessagingService {
   /// here we only re-assert the contact gate. Durable with a live leg, keyed by
   /// [sentAtMs] so a refreshed endpoint set is a NEW frame (the old one may
   /// still be un-acked in the outbox); the receiver treats each frame
-  /// idempotently and stale addresses simply fail to dial.
-  Future<void> sendP2PEndpoints(
+  /// idempotently and stale addresses simply fail to dial. Returns whether the
+  /// active pipeline accepted the share for sending.
+  Future<bool> sendP2PEndpoints(
     NodeId peer,
     String bodyJson, {
     required int sentAtMs,
