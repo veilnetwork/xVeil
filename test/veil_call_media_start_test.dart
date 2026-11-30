@@ -776,6 +776,12 @@ class _OutputChoiceEngine extends _Engine {
   final bool hasDefault;
   final selected = <String>[];
   String? rejected;
+  String? unusableAtStart;
+  String? activeOutput;
+  bool stopAccepted = true;
+  int audioStarts = 0;
+  int audioStops = 0;
+  bool _playoutStarted = true;
 
   @override
   List<MediaDevice> listAudioOutputs() => [
@@ -792,8 +798,29 @@ class _OutputChoiceEngine extends _Engine {
   @override
   bool selectAudioOutput(String id) {
     selected.add(id);
-    return id != rejected;
+    if (id == rejected) return false;
+    activeOutput = id;
+    return true;
   }
+
+  @override
+  bool startAudio({bool send = true, bool recv = true}) {
+    audioStarts++;
+    return _playoutStarted =
+        unusableAtStart == null || activeOutput != unusableAtStart;
+  }
+
+  @override
+  bool stopAudio() {
+    audioStops++;
+    return stopAccepted;
+  }
+
+  @override
+  Map<String, dynamic> getStats() => {
+    ...super.getStats(),
+    'audio_playout_start_result': _playoutStarted ? 1 : 0,
+  };
 }
 
 class _InputChoiceEngine extends _Engine {
@@ -2020,6 +2047,57 @@ void main() {
         await controller.stop();
       }
     });
+  }
+
+  for (final failure in ['selection', 'playout', 'muted', 'stop']) {
+    test(
+      'a saved speaker failure uses a verified fallback: $failure',
+      () async {
+        final key = 'call.playout.speaker.${Platform.operatingSystem}';
+        SharedPreferences.setMockInitialValues({key: 'chosen speaker'});
+        final engine = _OutputChoiceEngine()
+          ..rejected = failure == 'selection' ? '2' : null
+          ..unusableAtStart = failure == 'selection' ? null : '2'
+          ..stopAccepted = failure != 'stop';
+        final controller = VeilCallMediaController(
+          _Transport(),
+          engineFactory:
+              ({required veilChan, required localId, required peerId}) =>
+                  engine,
+        );
+        try {
+          final call = _call().copyWith(micOn: failure != 'muted');
+          expect(await controller.start(call), failure != 'stop');
+          expect(
+            engine.audioStarts,
+            failure == 'playout' || failure == 'muted' ? 2 : 1,
+          );
+          if (failure == 'muted') {
+            expect(engine.mutes, isNotEmpty);
+            expect(engine.mutes, everyElement(isTrue));
+          }
+          expect(engine.audioStops, failure == 'selection' ? 0 : 1);
+          expect(
+            engine.selected,
+            failure == 'stop' ? ['2'] : ['2', 'system-default'],
+          );
+          if (failure != 'stop') {
+            expect(
+              (await controller.listSpeakers())
+                  .singleWhere((d) => d.selected)
+                  .id,
+              'system-default',
+            );
+          }
+          expect(
+            (await SharedPreferences.getInstance()).getString(key),
+            'chosen speaker',
+          );
+        } finally {
+          await controller.stop();
+        }
+      },
+    );
   }
 
   test(

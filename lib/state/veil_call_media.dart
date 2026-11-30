@@ -2171,7 +2171,10 @@ class VeilCallMediaController implements CallMediaController {
         _activeCall?.callId == call.callId;
     await _restoreMicrophonePreference(engine, isCurrent: currentEngine);
     if (!currentEngine()) return false;
-    await _restoreSpeakerPreference(engine, isCurrent: currentEngine);
+    final systemOutput = await _restoreSpeakerPreference(
+      engine,
+      isCurrent: currentEngine,
+    );
     if (!currentEngine()) return false;
     // Liveness signal for the call FSM: poll rx_pkts so it can tell the peer's
     // media is still arriving even when the durable signaling heartbeat lags.
@@ -2543,10 +2546,27 @@ class VeilCallMediaController implements CallMediaController {
     // Select communication/headset routing before opening the physical streams.
     await callAudioRouter.useDefaultFor(call.media);
     if (!currentEngine()) return false;
-    final nativeAudioOk = engine.startAudio(send: true, recv: true);
-    final startupStats = nativeAudioOk
+    var nativeAudioOk = engine.startAudio(send: true, recv: true);
+    var startupStats = nativeAudioOk
         ? const <String, dynamic>{}
         : engine.getStats();
+    if (call.media.audio &&
+        !nativeAudioOk &&
+        startupStats['audio_playout_start_result'] == 0 &&
+        systemOutput != null &&
+        _selectedSpeakerId != null &&
+        _selectedSpeakerId != systemOutput) {
+      // The selected device may accept configuration and still fail to open.
+      // Complete teardown before retrying on the OS output: a partial native
+      // start can leave capture and streams running.
+      if (engine.stopAudio() && _applySpeakerSelection(engine, systemOutput)) {
+        devLog(() => 'xVeil[call-media]: retrying audio on the system output');
+        nativeAudioOk = engine.startAudio(send: true, recv: true);
+        startupStats = nativeAudioOk
+            ? const <String, dynamic>{}
+            : engine.getStats();
+      }
+    }
     final audioStart = callAudioStartState(
       started: nativeAudioOk,
       stats: startupStats,
@@ -3332,26 +3352,40 @@ class VeilCallMediaController implements CallMediaController {
   /// Ids are not stable across reboots or replugs; the label is what a person
   /// recognised when they picked it. Mirrors the microphone, which has done
   /// this since it had a picker at all — the output had neither.
-  Future<void> _restoreSpeakerPreference(
+  Future<String?> _restoreSpeakerPreference(
     VeilMediaEngine engine, {
     required bool Function() isCurrent,
   }) async {
-    if (!isCurrent()) return;
+    if (!isCurrent()) return null;
     _selectedSpeakerId = null;
     final preferred = _preferredSpeakerLabel;
     final devices = await listSpeakers();
-    if (!isCurrent()) return;
-    final chosen =
-        devices
-            .where((device) => preferred != null && device.label == preferred)
-            .firstOrNull ??
-        devices.where((device) => device.followsSystem).firstOrNull;
-    if (chosen == null) return;
+    if (!isCurrent()) return null;
+    final systemOutput = devices
+        .where((device) => device.followsSystem)
+        .firstOrNull
+        ?.id;
+    final chosen = devices
+        .where((device) => preferred != null && device.label == preferred)
+        .firstOrNull
+        ?.id;
+    if (chosen != null && _applySpeakerSelection(engine, chosen)) {
+      return systemOutput;
+    }
+    if (systemOutput != null && systemOutput != chosen) {
+      _applySpeakerSelection(engine, systemOutput);
+    }
+    return systemOutput;
+  }
+
+  bool _applySpeakerSelection(VeilMediaEngine engine, String id) {
     try {
-      if (engine.selectAudioOutput(chosen.id)) {
-        _selectedSpeakerId = chosen.id;
-      }
-    } catch (_) {}
+      if (!engine.selectAudioOutput(id)) return false;
+      _selectedSpeakerId = id;
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   @override
@@ -3550,8 +3584,7 @@ class VeilCallMediaController implements CallMediaController {
     }
     if (chosen == null) return false;
     try {
-      if (!engine.selectAudioOutput(id)) return false;
-      _selectedSpeakerId = id;
+      if (!_applySpeakerSelection(engine, id)) return false;
       _preferredSpeakerLabel = chosen.followsSystem ? null : chosen.label;
       final prefs = await preferencesOwner.preferences;
       if (chosen.followsSystem) {
