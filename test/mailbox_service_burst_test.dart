@@ -553,6 +553,36 @@ void main() {
     });
   });
 
+  test('brief relay disappearance does not restart empty inbox polling', () {
+    fakeAsync((time) {
+      final client = _FakeClient();
+      final service = MailboxService(
+        client: client,
+        me: _id(1),
+        orchestrator: orch,
+        deliver: (_) async {},
+        relayKeyCache: InMemoryRelayKeyCache(),
+      );
+      final first = _id(7), second = _id(8);
+      try {
+        unawaited(service.start(relays: [first, second]));
+        time.elapse(const Duration(milliseconds: 500));
+        expect(orch.relayPolls.single.toSet(), {first, second});
+
+        unawaited(service.start(relays: [first]));
+        time.flushMicrotasks();
+        unawaited(service.start(relays: [first, second]));
+        time.flushMicrotasks();
+        expect(orch.relayPolls, hasLength(1));
+        expect(client.lookups, 2);
+      } finally {
+        unawaited(service.dispose());
+        unawaited(client.events_.close());
+        time.flushMicrotasks();
+      }
+    });
+  });
+
   test(
     'an expired registration recovers without republishing a cached key',
     () {

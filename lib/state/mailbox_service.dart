@@ -283,10 +283,10 @@ class MailboxService implements MailboxSink {
         return;
       }
     }
-    // Retired candidates cannot satisfy the warm/registration budget of the
-    // replacement set. Keep the existing drain anchor for outstanding mail.
+    // Give a changed candidate set its own retry budget. Retain already
+    // warmed keys so a relay moving briefly out of view does not turn every
+    // discovery change into an extra inbox poll.
     if (candidatesChanged) {
-      _warmedRelays.removeWhere((id) => !candidateIds.contains(id));
       _warmAttempts = 0;
       _registerAttempts = 0;
     }
@@ -901,8 +901,11 @@ class MailboxService implements MailboxSink {
     // warmed there, we'd never discover the relay the deposit actually landed on
     // once back-off kicks in. One-hop resolves, bounded, and self-limiting once
     // every candidate is warmed.
+    final unwarmed = _relays
+        .where((relay) => !_warmedRelays.contains(relay.hex))
+        .length;
     if (_registeredRelay != null &&
-        _warmedRelays.length < _relays.length &&
+        unwarmed > 0 &&
         _warmAttempts < _maxWarmAttempts) {
       _warmAttempts++;
       // EVERY unwarmed candidate this pass, not one. One-per-tick stretched
@@ -914,11 +917,11 @@ class MailboxService implements MailboxSink {
       // this loop's predecessor caused came from stacking the lookups AND
       // the 8s own-ad self-resolve into one tick — a short breather between
       // lookups keeps the isolate responsive without giving up coverage.
-      for (var left = _relays.length - _warmedRelays.length; left > 0; left--) {
+      for (var left = unwarmed; left > 0; left--) {
         final before = _warmedRelays.length;
         await _warmNextCandidate();
         if (_disposed || _handleDead) return;
-        if (_warmedRelays.length >= _relays.length) break;
+        if (_relays.every((relay) => _warmedRelays.contains(relay.hex))) break;
         if (_warmedRelays.length == before) {
           // No progress — the candidate did not resolve. Stop the pass here
           // (the next tick retries) instead of burning the remaining lookups
