@@ -206,6 +206,7 @@ class MailboxService implements MailboxSink {
   bool _disposed = false;
   final Completer<void> _disposeSignal = Completer<void>();
   Future<void>? _startInFlight;
+  Completer<void>? _registrationAdmission;
   Completer<void>? _drainCompletion;
   // Relay candidates kept so the periodic tick can KEEP retrying registration
   // until one resolves (a relay's published key can appear minutes after we
@@ -305,6 +306,18 @@ class MailboxService implements MailboxSink {
     if (preferred != null && _relays.any((r) => r.hex == preferred.hex)) {
       _relays = [preferred, ..._relays.where((r) => r.hex != preferred.hex)];
     }
+    _eventSub ??= _client.events().listen((event) {
+      if (event.kind == VeilEventKind.sessionAdmitted && event.payload.isEmpty) {
+        final admission = _registrationAdmission;
+        if (admission != null && !admission.isCompleted) admission.complete();
+      } else if (event.kind == VeilEventKind.mailboxWake) {
+        if (event.payload.isEmpty) {
+          onDepositWake();
+        } else if (event.payload.length == 32) {
+          onDepositWake(relay: NodeId(event.payload));
+        }
+      }
+    });
     devLog(
       () =>
           'xVeil[mailbox]: start — ${relays.length} relay candidate(s), '
@@ -331,29 +344,19 @@ class MailboxService implements MailboxSink {
       attempt++
     ) {
       if (backoffSecs[attempt] > 0) {
-        await Future.any<void>([
-          Future<void>.delayed(Duration(seconds: backoffSecs[attempt])),
-          _disposeSignal.future,
-        ]);
+        await _waitForRegistrationRetry(
+          Duration(seconds: backoffSecs[attempt]),
+          listenForAdmission: attempt == backoffSecs.length - 1,
+        );
       }
       if (_disposed || _handleDead) return;
+      if (_registeredRelay != null) break;
       await _tryRegister();
     }
     if (_disposed || _handleDead) return;
     devLog(() => 'xVeil[mailbox]: start done — registered=$isRegistered');
     final firstDrain = _drainTimer == null;
     if (firstDrain) _armDrainLoop();
-    // In-network deposit wake: a mailbox relay that just STORED a deposit for
-    // us pings our live session (MAILBOX_WAKE event) — drain immediately
-    // instead of waiting out the poll schedule. Best-effort; relay-debounced.
-    _wakeSub ??= _client.events().listen((ev) {
-      if (ev.kind != VeilEventKind.mailboxWake) return;
-      if (ev.payload.isEmpty) {
-        onDepositWake();
-      } else if (ev.payload.length == 32) {
-        onDepositWake(relay: NodeId(ev.payload));
-      }
-    });
     if (firstDrain) {
       unawaited(_drainTick());
     } else if (candidatesChanged || _unpolledRelays.isNotEmpty) {
@@ -362,7 +365,38 @@ class MailboxService implements MailboxSink {
     }
   }
 
-  StreamSubscription<VeilEvent>? _wakeSub;
+  Future<void> _waitForRegistrationRetry(
+    Duration delay, {
+    required bool listenForAdmission,
+  }) async {
+    final scheduled = Completer<void>();
+    final timer = Timer(delay, scheduled.complete);
+    final admission = listenForAdmission ? Completer<void>() : null;
+    _registrationAdmission = admission;
+    try {
+      await Future.any<void>([
+        scheduled.future,
+        _disposeSignal.future,
+        if (admission != null) admission.future,
+      ]);
+      if (admission?.isCompleted == true &&
+          !scheduled.isCompleted &&
+          !_disposed &&
+          !_handleDead) {
+        // A just-admitted session can supply the missing anonymous reply
+        // path. Try once early and keep the original retry if it fails.
+        await _tryRegister();
+        if (_registeredRelay == null && !_handleDead) {
+          await Future.any<void>([scheduled.future, _disposeSignal.future]);
+        }
+      }
+    } finally {
+      timer.cancel();
+      _registrationAdmission = null;
+    }
+  }
+
+  StreamSubscription<VeilEvent>? _eventSub;
 
   // Wakes received during a fetch need another pass. Null represents a full
   // poll for a legacy wake or an unreachable named relay.
@@ -965,7 +999,7 @@ class MailboxService implements MailboxSink {
       if (_shouldYieldScheduledDrain) return;
     }
     final drainSet = <NodeId>{
-      if (_registeredRelay case final relay?) relay,
+      ?_registeredRelay,
       ..._relays.where((relay) => _warmedRelays.contains(relay.hex)),
     };
     // Discovery can reveal a backlog on a new relay at any time. Check it
@@ -1067,8 +1101,8 @@ class MailboxService implements MailboxSink {
     }
     _wakeFollowups.clear();
     _pendingWakeRelays.clear();
-    await _wakeSub?.cancel();
-    _wakeSub = null;
+    await _eventSub?.cancel();
+    _eventSub = null;
     await _startInFlight;
     await _drainCompletion?.future;
   }

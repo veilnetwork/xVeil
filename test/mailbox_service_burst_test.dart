@@ -433,6 +433,57 @@ void main() {
     });
   });
 
+  for (final readyOnAdmission in [true, false]) {
+    test(
+      'session admission advances the final startup retry '
+      '(relay ready: $readyOnAdmission)',
+      () {
+        fakeAsync((time) {
+          final client = _FakeClient();
+          var proofs = 0;
+          final service = MailboxService(
+            client: client,
+            me: _id(1),
+            orchestrator: orch,
+            deliver: (_) async {},
+            confirmRelay: (_, _) async {
+              final ready = ++proofs >= (readyOnAdmission ? 4 : 5);
+              if (!ready) throw StateError('no anonymous reply path');
+              return true;
+            },
+          );
+          try {
+            unawaited(service.start(relays: [_id(7)]));
+            time.elapse(const Duration(seconds: 15));
+            expect(proofs, 3);
+            expect(service.isRegistered, isFalse);
+
+            final admission = VeilEvent(
+              kind: VeilEventKind.sessionAdmitted,
+              rawKind: VeilEventKind.sessionAdmitted.wireByte,
+              payload: Uint8List(0),
+            );
+            client.events_.add(admission);
+            time.flushMicrotasks();
+            expect(proofs, 4);
+            expect(service.isRegistered, readyOnAdmission);
+
+            client.events_.add(admission);
+            time.elapse(const Duration(seconds: 12));
+            expect(proofs, 4);
+            time.elapse(const Duration(seconds: 1));
+            expect(proofs, readyOnAdmission ? 4 : 5);
+            expect(service.isRegistered, isTrue);
+          } finally {
+            unawaited(service.dispose());
+            unawaited(client.events_.close());
+            time.flushMicrotasks();
+          }
+        });
+      },
+    );
+  }
+
   test(
     'refreshing the same registered relays does not spend idle drain ticks',
     () {
