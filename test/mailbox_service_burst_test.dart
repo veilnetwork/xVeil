@@ -525,7 +525,7 @@ void main() {
     },
   );
 
-  test('a replacement relay is warmed even when the previous set was full', () {
+  test('a replacement relay drains immediately without polling the old ones', () {
     fakeAsync((time) {
       final client = _FakeClient();
       final service = MailboxService(
@@ -540,11 +540,48 @@ void main() {
         unawaited(service.start(relays: [first, second]));
         time.elapse(const Duration(milliseconds: 500));
         expect(orch.relayPolls.single.toSet(), {first, second});
+        orch.queued.add([_mail()]);
         unawaited(service.start(relays: [second, replacement]));
         time.elapse(const Duration(milliseconds: 500));
         expect(orch.relayPolls, hasLength(2));
-        expect(orch.relayPolls.last, containsAll([second, replacement]));
+        expect(orch.relayPolls.last, [replacement]);
+        expect(orch.verdicts, [true]);
         expect(client.lookups, 3);
+      } finally {
+        unawaited(service.dispose());
+        unawaited(client.events_.close());
+        time.flushMicrotasks();
+      }
+    });
+  });
+
+  test('an empty discovery poll preserves the wider polling schedule', () {
+    fakeAsync((time) {
+      final client = _FakeClient();
+      final service = MailboxService(
+        client: client,
+        me: _id(1),
+        orchestrator: orch,
+        deliver: (_) async {},
+        relayKeyCache: InMemoryRelayKeyCache(),
+      );
+      final first = _id(7), second = _id(8), third = _id(9);
+      try {
+        unawaited(service.start(relays: [first]));
+        time.flushMicrotasks();
+        time.elapse(const Duration(seconds: 10));
+        unawaited(service.start(relays: [first, second]));
+        time.flushMicrotasks();
+        time.elapse(const Duration(seconds: 10));
+        unawaited(service.start(relays: [first, second, third]));
+        time.flushMicrotasks();
+        expect(orch.relayPolls, [[first], [second], [third]]);
+
+        time.elapse(const Duration(seconds: 149));
+        expect(orch.relayPolls, hasLength(3));
+        time.elapse(const Duration(seconds: 12));
+        expect(orch.relayPolls, hasLength(4));
+        expect(orch.relayPolls.last.toSet(), {first, second, third});
       } finally {
         unawaited(service.dispose());
         unawaited(client.events_.close());
