@@ -216,6 +216,11 @@ class P2PEndpointService {
   /// instead of overwriting it.
   final Map<String, Map<String, NodeId>> _contactDevices = {};
 
+  /// The verified device that owns a contact's latest transport-key offer.
+  /// The identity lookup still exposes those addresses, while dialing uses
+  /// the device's one lane for both unsolicited shares and call warm-ups.
+  final Map<String, NodeId> _contactEndpointOwner = {};
+
   /// Last time we SENT our endpoints to a peer (reply throttle).
   final Map<String, DateTime> _lastSharedAt = {};
 
@@ -712,7 +717,13 @@ class P2PEndpointService {
     // Rung 2 — host/LAN dial: redeem the peer's shared endpoints (also
     // REGISTERS the peer with the daemon, a precondition for the punch) and
     // give the cheap same-network route a short window to admit.
-    unawaited(_dialPeer(peer));
+    final endpointOwner = _contactEndpointOwner[peer.hex];
+    unawaited(
+      _dialPeer(
+        endpointOwner ?? peer,
+        presentsIdentity: endpointOwner == null ? null : peer,
+      ),
+    );
     // Real elapsed time, not the injectable wall clock: the poll is bounded
     // by actual delays, and a frozen test clock must not turn it into an
     // infinite loop.
@@ -911,6 +922,7 @@ class P2PEndpointService {
             return;
           }
           _peerEndpointTs[peer.hex] = ts;
+          _contactEndpointOwner.remove(peer.hex);
           _rememberPeerEndpoints(peer.hex, uris);
           // ALSO under the device that declared it, when one did.
           //
@@ -956,6 +968,10 @@ class P2PEndpointService {
               _peerEndpointTs[device.hex] = ts;
               _rememberPeerEndpoints(device.hex, uris);
               (_contactDevices[peer.hex] ??= {})[device.hex] = device;
+              if (verifiedDevice &&
+                  uris.every((uri) => _invitePresents(uri, device))) {
+                _contactEndpointOwner[peer.hex] = device;
+              }
               devLog(
                 () =>
                     'xVeil[p2p]: …and filed under device ${device.short} of '
@@ -973,13 +989,17 @@ class P2PEndpointService {
           // theirs. The reply never re-requests a reshare, so the exchange
           // settles in one round trip each way rather than ping-ponging.
           unawaited(maybeShare(peer, force: reshareRequested));
-          await _dialPeer(peer);
+          final endpointOwner = _contactEndpointOwner[peer.hex];
+          await _dialPeer(
+            endpointOwner ?? peer,
+            presentsIdentity: endpointOwner == null ? null : peer,
+          );
           // Every device of this contact we hold an address for, not only the
           // one that spoke last. A session to each is what lets delivery
           // survive the device that held the old one going away.
           for (final device in [...?_contactDevices[peer.hex]?.values]) {
-            if (_disposed) return;
-            if (device == peer) continue;
+            if (_disposed || _peerEndpointTs[peer.hex] != ts) return;
+            if (device == endpointOwner) continue;
             await _dialPeer(device, presentsIdentity: peer);
           }
           return;
@@ -1148,6 +1168,11 @@ class P2PEndpointService {
             return;
           }
           changed = _dialing[key] = Completer<void>();
+        }
+        if (presentsIdentity == null &&
+            _contactEndpointOwner.containsKey(key)) {
+          // A new authenticated offer moved contact dialing to its device.
+          return;
         }
         await _dialEndpointBatch(
           peer,

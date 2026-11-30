@@ -260,6 +260,33 @@ void main() {
     },
   );
 
+  test('a contact share joins each physical endpoint once when dial fails', () {
+    fakeAsync((time) {
+      final h = _Harness();
+      final identity = _peer(0x71);
+      final device = _peer(0x72);
+      final endpoints = [
+        _inviteUri(0x72, host: '192.0.2.9'),
+        _inviteUri(0x72, host: '192.0.2.10'),
+      ];
+      h.messaging.verifiedDevices[device.hex] = identity;
+      h.messaging.onP2PEndpoints!(
+        identity,
+        jsonEncode({'v': 1, 'ts': 7, 'd': device.hex, 'e': endpoints}),
+      );
+      time.flushMicrotasks();
+      unawaited(
+        h.svc.ensureReady(identity, budget: const Duration(milliseconds: 1)),
+      );
+      time.elapse(const Duration(seconds: 8));
+
+      expect(h.joined, endpoints);
+      expect(h.svc.knownEndpoints(identity), endpoints);
+      expect(h.svc.knownEndpoints(device), endpoints);
+      h.svc.dispose();
+    });
+  });
+
   test('transport invite must name this running node before sharing', () async {
     final h = _Harness(
       transportIdentity: BootstrapInvite.parse(_inviteUri(0x41)),
