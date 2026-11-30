@@ -451,6 +451,8 @@ void main() {
           unawaited(service.start(relays: [first, second]));
           time.elapse(const Duration(milliseconds: 500));
           expect(orch.drains, 1);
+          expect(client.lookups, 2, reason: 'reuse both confirmed cached keys');
+          expect(orch.relayPolls.single.toSet(), {first, second});
 
           // Discovery can report the same carriers repeatedly without an idle
           // timer tick. A reconnect has its own explicit drain signal.
@@ -522,6 +524,34 @@ void main() {
       });
     },
   );
+
+  test('a replacement relay is warmed even when the previous set was full', () {
+    fakeAsync((time) {
+      final client = _FakeClient();
+      final service = MailboxService(
+        client: client,
+        me: _id(1),
+        orchestrator: orch,
+        deliver: (_) async {},
+        relayKeyCache: InMemoryRelayKeyCache(),
+      );
+      final first = _id(7), second = _id(8), replacement = _id(9);
+      try {
+        unawaited(service.start(relays: [first, second]));
+        time.elapse(const Duration(milliseconds: 500));
+        expect(orch.relayPolls.single.toSet(), {first, second});
+        unawaited(service.start(relays: [second, replacement]));
+        time.elapse(const Duration(milliseconds: 500));
+        expect(orch.relayPolls, hasLength(2));
+        expect(orch.relayPolls.last, containsAll([second, replacement]));
+        expect(client.lookups, 3);
+      } finally {
+        unawaited(service.dispose());
+        unawaited(client.events_.close());
+        time.flushMicrotasks();
+      }
+    });
+  });
 
   test(
     'an expired registration recovers without republishing a cached key',

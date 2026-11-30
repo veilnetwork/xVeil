@@ -268,21 +268,27 @@ class MailboxService implements MailboxSink {
 
   Future<void> _start(List<NodeId> relays) async {
     final candidateIds = relays.map((relay) => relay.hex).toSet();
-    if (_drainTimer != null &&
-        candidateIds.isNotEmpty &&
-        candidateIds.length == _relays.length) {
+    final candidatesChanged =
+        candidateIds.length != _relays.length ||
+        _relays.any((relay) => !candidateIds.contains(relay.hex));
+    if (_drainTimer != null && candidateIds.isNotEmpty && !candidatesChanged) {
       final nowUnix = _now().millisecondsSinceEpoch ~/ 1000;
       if (_relays.every((relay) {
         final expiry = _publisherRegistrations[relay]?.validUntilUnix;
-        return candidateIds.contains(relay.hex) &&
-            expiry != null &&
-            (expiry == 0 || expiry > nowUnix);
+        return expiry != null && (expiry == 0 || expiry > nowUnix);
       })) {
         // Rediscovery of the same registered relays does not advance the
         // idle polling schedule. Reconnects and deposit wakes have their
         // own explicit drain signals.
         return;
       }
+    }
+    // Retired candidates cannot satisfy the warm/registration budget of the
+    // replacement set. Keep the existing drain anchor for outstanding mail.
+    if (candidatesChanged) {
+      _warmedRelays.removeWhere((id) => !candidateIds.contains(id));
+      _warmAttempts = 0;
+      _registerAttempts = 0;
     }
     // Keep the mailbox candidates in a stable order across restarts.
     _relays = relaysByXorDistance(_me, relays);
@@ -302,6 +308,13 @@ class MailboxService implements MailboxSink {
           'xVeil[mailbox]: start — ${relays.length} relay candidate(s), '
           'me=${_me.short}, alreadyRegistered=$isRegistered',
     );
+    if (candidatesChanged &&
+        _registeredRelay != null &&
+        !backgroundDrainPaused) {
+      // Resolve and confirm new publishers before the drain warms their
+      // keys. The same authenticated key can serve both operations.
+      await _tryRegister();
+    }
     // Resolving a relay's KEM key is a DHT FIND_VALUE; right after the node
     // connects its routing table is barely warm, so the first attempt often
     // returns null even though the relay DOES advertise an entry. A quick
@@ -632,21 +645,41 @@ class MailboxService implements MailboxSink {
     if (unwarmed.isEmpty) return;
     final relay = unwarmed[_warmCursor++ % unwarmed.length];
     try {
+      // Registering a publisher already resolved and confirmed this key. A
+      // matching, unexpired cache entry can carry the drain without a second
+      // network lookup on the same connection.
+      final registered = _publisherRegistrations[relay];
+      if (registered != null) {
+        Uint8List? cached;
+        try {
+          cached = await cache.get(relay);
+        } catch (_) {
+          // A cache read failure still permits the ordinary network lookup.
+        }
+        if (_disposed || _handleDead) return;
+        if (cached != null &&
+            constantTimeBytesEquality.equals(registered.key, cached)) {
+          _recordWarmedRelay(relay);
+          return;
+        }
+      }
       final resolved = await _client.lookupRelayX25519(relay.bytes);
       final kem = resolved?.key;
       if (kem != null && kem.length == 32) {
         await cache.put(relay, kem, validUntilUnix: resolved!.validUntilUnix);
-        if (_warmedRelays.add(relay.hex)) {
-          // A NEWLY-warmed relay just entered the drain union — drain promptly to
-          // check it instead of waiting out the escalated empty-drain back-off
-          // accrued while only the registered relay's dead blobs came back.
-          _drainSkips = 0;
-          _emptyDrainStreak = 0;
-        }
+        _recordWarmedRelay(relay);
       }
     } catch (_) {
       // best-effort — fetch() skips a relay without a known key
     }
+  }
+
+  void _recordWarmedRelay(NodeId relay) {
+    if (!_warmedRelays.add(relay.hex)) return;
+    // Give a newly covered inbox an immediate turn even if the old set had
+    // been empty long enough to back off.
+    _drainSkips = 0;
+    _emptyDrainStreak = 0;
   }
 
   // Debounce so a burst of inbound frames triggers at most one extra drain per
