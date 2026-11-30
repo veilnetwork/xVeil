@@ -431,7 +431,7 @@ class MailboxService implements MailboxSink {
   /// keeps running even after the bounded initial registration attempts.
   Future<void> _tryRegister() async {
     for (final relay in _relays) {
-      if (_disposed || _handleDead) return;
+      if (_disposed || _handleDead || _pendingWakeRelays.isNotEmpty) return;
       if (!_publisherRegistrations.containsKey(relay)) await _register(relay);
     }
   }
@@ -880,16 +880,24 @@ class MailboxService implements MailboxSink {
         onMessage: _deliverDrained,
       );
 
+  // Let the drain completion hand off to a queued deposit wake before doing
+  // more maintenance or starting an unrelated inbox sweep.
+  bool get _shouldYieldScheduledDrain =>
+      _disposed ||
+      _handleDead ||
+      backgroundDrainPaused ||
+      _pendingWakeRelays.isNotEmpty;
+
   Future<void> _runDrainTick() async {
     // Expiry is independent of whether recent inbox polls found mail.
     await _renewDuePublisher();
-    if (_disposed || _handleDead || backgroundDrainPaused) return;
+    if (_shouldYieldScheduledDrain) return;
     final hadPublisher = _registeredRelay != null;
     if (!hadPublisher && _startInFlight == null) {
       // A missed inbox poll and an unpublished inbox have separate schedules.
       // Try to establish the first publisher even during inbox backoff.
       await _tryRegister();
-      if (_disposed || _handleDead || backgroundDrainPaused) return;
+      if (_shouldYieldScheduledDrain) return;
       if (_registeredRelay != null) {
         _drainSkips = 0;
         _emptyDrainStreak = 0;
@@ -918,9 +926,10 @@ class MailboxService implements MailboxSink {
       // the 8s own-ad self-resolve into one tick — a short breather between
       // lookups keeps the isolate responsive without giving up coverage.
       for (var left = unwarmed; left > 0; left--) {
+        if (_shouldYieldScheduledDrain) return;
         final before = _warmedRelays.length;
         await _warmNextCandidate();
-        if (_disposed || _handleDead) return;
+        if (_shouldYieldScheduledDrain) return;
         if (_relays.every((relay) => _warmedRelays.contains(relay.hex))) break;
         if (_warmedRelays.length == before) {
           // No progress — the candidate did not resolve. Stop the pass here
@@ -935,16 +944,17 @@ class MailboxService implements MailboxSink {
       _drainSkips--;
       return; // in backoff after empty/failed drains — don't stall the IPC
     }
+    // Once reachable, use the inbox cadence to fill the remaining ad slots.
+    if (hadPublisher &&
+        _registerAttempts < _maxRegisterAttempts &&
+        _relays.any((relay) => !_publisherRegistrations.containsKey(relay))) {
+      _registerAttempts++;
+      await _tryRegister();
+      if (_shouldYieldScheduledDrain) return;
+    }
     var gotMail = false;
     var unreachable = false;
     try {
-      // Once reachable, use the inbox cadence to fill the remaining ad slots.
-      if (hadPublisher &&
-          _registerAttempts < _maxRegisterAttempts &&
-          _relays.any((relay) => !_publisherRegistrations.containsKey(relay))) {
-        _registerAttempts++;
-        await _tryRegister();
-      }
       // Deduped union: the relay we registered at + the candidate relays whose
       // KEM key we have warmed. The deposit lands on whichever relay our freshest
       // KEM ad named, and on this network that is ALWAYS one of the bundled

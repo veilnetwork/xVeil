@@ -787,6 +787,49 @@ void main() {
     });
   });
 
+  test('a wake during publisher renewal precedes the scheduled sweep', () {
+    fakeAsync((time) {
+      var now = DateTime.utc(2026, 1, 1);
+      final client = _FakeClient();
+      final service = MailboxService(
+        client: client,
+        me: _id(1),
+        orchestrator: orch,
+        deliver: (_) async {},
+        relayKeyCache: InMemoryRelayKeyCache(now: () => now),
+        now: () => now,
+      );
+      final first = _id(7);
+      final second = _id(8);
+      try {
+        unawaited(service.start(relays: [first, second]));
+        time.elapse(const Duration(milliseconds: 500));
+        expect(orch.relayPolls.single, unorderedEquals([first, second]));
+        orch.relayPolls.clear();
+        expect(client.lookups, 2);
+
+        now = now.add(const Duration(minutes: 16));
+        final renewal = Completer<({Uint8List key, int validUntilUnix})?>();
+        client.lookupBlock = renewal;
+        service.nudgeDrain();
+        time.flushMicrotasks();
+        expect(client.lookups, 3);
+        service.onDepositWake(relay: second);
+        expect(orch.relayPolls, isEmpty);
+
+        renewal.complete(client.resolved);
+        time.flushMicrotasks();
+        expect(orch.relayPolls, [
+          [second],
+        ]);
+      } finally {
+        unawaited(service.dispose());
+        unawaited(client.events_.close());
+        time.flushMicrotasks();
+      }
+    });
+  });
+
   group('the idle cadence and its ceiling', () {
     test('an idle client polls a minute apart, not ten seconds', () {
       // The wake ping delivers; the poll is the net under it. Measured on a
