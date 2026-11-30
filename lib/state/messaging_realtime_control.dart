@@ -643,7 +643,6 @@ class _MessagingRealtimeControl {
   void _noteInbound(NodeId peer) {
     _owner._peerSync.noteInbound(peer);
     _owner._nudgeRetries(peer.hex);
-    _owner.noteInboundFromPeer(peer);
   }
 
   Future<void> sendRealtime(

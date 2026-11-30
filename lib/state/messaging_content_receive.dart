@@ -32,10 +32,14 @@ extension _MessagingContentReceive on MessagingService {
     // Surface the file as an OFFER first — metadata only (name/size + the
     // contentId to fetch), NO blob yet — idempotent on the sender's per-send
     // msgId. The receiver decides whether to download (anti-spam + disk control).
-    if (!await _surfaceFileOffer(peer, m, route: 'manifest')) {
+    final admission = await _surfaceFileOffer(peer, m, route: 'manifest');
+    if (admission == _FileOfferAdmission.rejected) {
       await _ackFileOffer(peer, m.msgId ?? m.contentId, device: device);
       return;
     }
+    final fresh =
+        admission == _FileOfferAdmission.inserted ||
+        _contentAvailability.isNewOfferSource(peer, m.contentId, device);
     _contentAvailability.noteHolderDevice(m.contentId, peer, device);
     await _ackFileOffer(peer, m.msgId ?? m.contentId, device: device);
 
@@ -74,12 +78,11 @@ extension _MessagingContentReceive on MessagingService {
     // Retain the manifest so the user (or auto-download) can fetch on demand.
     _contentAvailability.rememberManifest(peer, m);
 
-    // A fresh manifest proves the content is obtainable again — clear any
-    // terminal "gone" mark before the resume driver looks at it.
+    // The holder is advertising the content again. Clear any terminal
+    // "gone" mark before the resume driver looks at it.
     unawaited(_clearContentGone(m.contentId));
-    // A durable (cross-restart) pending download exists for this content and
-    // the holder just proved it's online — nudge the auto-resume driver.
-    unawaited(_resumeOnOfferSignal(m.contentId, manifest: m));
+    unawaited(_downloadResume.onOffer(m.contentId, fresh: fresh, manifest: m));
+    if (!fresh && _downloadResume.isPaused(m.contentId)) return;
 
     // A user download was PARKED waiting for this manifest (re-advertise after a
     // restart) → start it now with its destination (sink for unencrypted-to-file,
@@ -206,6 +209,7 @@ extension _MessagingContentReceive on MessagingService {
     if (ref != null) {
       final cid = ref.contentId;
       if (!_groupPullSourceAllowed(peer, cid)) return;
+      final fresh = _contentAvailability.isNewOfferSource(peer, cid, null);
       _contentAvailability.rememberRef(peer, ref);
       _warmStreamPeer(peer, contentId: cid);
       devLog(
@@ -214,6 +218,7 @@ extension _MessagingContentReceive on MessagingService {
             '${cid.substring(0, 12)} <- ${peer.short}',
       );
       unawaited(_clearContentGone(cid));
+      unawaited(_downloadResume.onOffer(cid, fresh: fresh));
       return;
     }
     final manifest = ContentManifest.fromJson(decoded);
@@ -221,6 +226,11 @@ extension _MessagingContentReceive on MessagingService {
         !_groupPullSourceAllowed(peer, manifest.contentId)) {
       return;
     }
+    final fresh = _contentAvailability.isNewOfferSource(
+      peer,
+      manifest.contentId,
+      null,
+    );
     _rememberOfferedManifest(peer, manifest);
     _warmStreamPeer(peer, contentId: manifest.contentId);
     devLog(
@@ -229,6 +239,13 @@ extension _MessagingContentReceive on MessagingService {
           '${manifest.contentId.substring(0, 12)} <- ${peer.short}',
     );
     unawaited(_clearContentGone(manifest.contentId));
+    unawaited(
+      _downloadResume.onOffer(
+        manifest.contentId,
+        fresh: fresh,
+        manifest: manifest,
+      ),
+    );
   }
 
   String? _groupScopedManifestContentId(String body) {
@@ -260,7 +277,7 @@ extension _MessagingContentReceive on MessagingService {
           'size=${ref.size} msg=${ref.msgId?.substring(0, 8)} '
           '<- ${peer.short}',
     );
-    final admitted = await _surfaceFileOfferFields(
+    final admission = await _surfaceFileOfferFields(
       peer,
       route: 'ref',
       contentId: cid,
@@ -272,7 +289,10 @@ extension _MessagingContentReceive on MessagingService {
       thumb: ref.thumb,
     );
     await _ackFileOffer(peer, ref.msgId ?? cid, device: device);
-    if (!admitted) return;
+    if (admission == _FileOfferAdmission.rejected) return;
+    final fresh =
+        admission == _FileOfferAdmission.inserted ||
+        _contentAvailability.isNewOfferSource(peer, cid, device);
     _contentAvailability.noteHolderDevice(cid, peer, device);
 
     if (await _storage.hasFile(cid)) {
@@ -286,10 +306,9 @@ extension _MessagingContentReceive on MessagingService {
       return;
     }
     _contentAvailability.rememberRef(peer, ref);
-    // A fresh ref proves the content is obtainable again.
     unawaited(_clearContentGone(cid));
-    // A durable pending download exists and its holder just showed up online.
-    unawaited(_resumeOnOfferSignal(cid));
+    unawaited(_downloadResume.onOffer(cid, fresh: fresh));
+    if (!fresh && _downloadResume.isPaused(cid)) return;
     if (_contentAvailability.hasPending(cid)) {
       unawaited(_resumePendingFromManifestRef(peer, cid, ref));
       return;

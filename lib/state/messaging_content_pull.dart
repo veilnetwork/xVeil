@@ -2533,7 +2533,7 @@ extension _MessagingContentPull on MessagingService {
   /// content surfaces as a NEW message (A); a re-delivery of the SAME (deleted)
   /// event stays gone. The "downloaded" state is derived from hasFile(contentId),
   /// so no message rewrite is needed when the blob later lands.
-  Future<bool> _surfaceFileOffer(
+  Future<_FileOfferAdmission> _surfaceFileOffer(
     NodeId peer,
     ContentManifest m, {
     required String route,
@@ -2571,7 +2571,7 @@ extension _MessagingContentPull on MessagingService {
     return any ? false : null;
   }
 
-  Future<bool> _surfaceFileOfferFields(
+  Future<_FileOfferAdmission> _surfaceFileOfferFields(
     NodeId peer, {
 
     /// Which arrival produced this row. Four different ones can, and the id a
@@ -2590,14 +2590,21 @@ extension _MessagingContentPull on MessagingService {
     // The manifest's seq is a peer's number like any other — the single funnel
     // for both the full manifest and the compact ref, so neither route can
     // land an out-of-range slot.
-    if (!isAcceptableWireSeq(seq)) return false;
+    if (!isAcceptableWireSeq(seq)) return _FileOfferAdmission.rejected;
     final msgIdOrContent = msgId ?? contentId; // legacy sender → hash id
-    if (await _inboundExpiry.post(peer, msgIdOrContent, _wireSentAtMs(ts), seq)) {
-      return false;
+    if (await _inboundExpiry.post(
+      peer,
+      msgIdOrContent,
+      _wireSentAtMs(ts),
+      seq,
+    )) {
+      return _FileOfferAdmission.rejected;
     }
     // A rejected/deleted event must not become permission to auto-download.
     // Keep this decision per message, never as a global content-ID ban.
-    if (await _storage.isMessageDeleted(peer.hex, msgIdOrContent)) return false;
+    if (await _storage.isMessageDeleted(peer.hex, msgIdOrContent)) {
+      return _FileOfferAdmission.rejected;
+    }
     // No msgId means this row would be keyed by the CONTENT HASH, and four
     // different arrivals can surface a file. When one of them carries the
     // sender's per-send id and another does not, the two keys disagree and the
@@ -2625,7 +2632,9 @@ extension _MessagingContentPull on MessagingService {
             'via=$route — already surfaced under the sender\'s own id, and '
             'this arrival carries none <- ${peer.short}',
       );
-      return existing;
+      return existing
+          ? _FileOfferAdmission.existing
+          : _FileOfferAdmission.rejected;
     }
     if (await _mirrorStoredMessageIfPresent(peer, msgIdOrContent)) {
       devLog(
@@ -2633,7 +2642,7 @@ extension _MessagingContentPull on MessagingService {
             'xVeil[content]: offer skip ${contentId.substring(0, 12)} '
             'msg ${msgIdOrContent.substring(0, 8)} already stored <- ${peer.short}',
       );
-      return true; // live existing offer may still need its bytes
+      return _FileOfferAdmission.existing;
     }
     if (await _storage.isMessageDeleted(peer.hex, msgIdOrContent)) {
       devLog(
@@ -2641,7 +2650,7 @@ extension _MessagingContentPull on MessagingService {
             'xVeil[content]: offer skip ${contentId.substring(0, 12)} '
             'msg ${msgIdOrContent.substring(0, 8)} deleted <- ${peer.short}',
       );
-      return false; // deliberately deleted
+      return _FileOfferAdmission.rejected;
     }
     final stored = await _store(
       peer,
@@ -2660,7 +2669,7 @@ extension _MessagingContentPull on MessagingService {
       // bound as every other wire stamp, not a bare fromMillisecondsSinceEpoch.
       timestamp: _wireSentAtMs(ts) ?? _now(),
     );
-    if (stored == null) return false;
+    if (stored == null) return _FileOfferAdmission.rejected;
     _emitIncoming(
       peer,
       '📎 $name',
@@ -2677,9 +2686,11 @@ extension _MessagingContentPull on MessagingService {
                     "hash, so an arrival that HAS one becomes a SECOND row)" : ""}'
           '(${size}B) <- ${peer.short}',
     );
-    return true;
+    return _FileOfferAdmission.inserted;
   }
 }
+
+enum _FileOfferAdmission { rejected, existing, inserted }
 
 /// The peer answered the marked request with a legacy manifest-only response.
 class _LegacyContentStream implements Exception {

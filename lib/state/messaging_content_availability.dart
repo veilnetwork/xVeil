@@ -247,6 +247,29 @@ class _MessagingContentAvailability {
   NodeId streamTargetFor(NodeId holder, String contentId) =>
       _holderDevices[contentId]?[holder.hex] ?? holder;
 
+  bool isNewOfferSource(NodeId holder, String contentId, NodeId? device) {
+    final known =
+        offered[contentId]?.peers.containsKey(holder.hex) == true ||
+        offeredRefs[contentId]?.peers.containsKey(holder.hex) == true;
+    return !known ||
+        (device != null &&
+            device != holder &&
+            streamTargetFor(holder, contentId) != device);
+  }
+
+  bool matchesHolderRoute(
+    String contentId,
+    String holder,
+    NodeId peer,
+    NodeId? device,
+  ) {
+    final target = _holderDevices[contentId]?[holder];
+    if (holder == peer.hex) {
+      return device == null || target == null || target == device;
+    }
+    return target == peer;
+  }
+
   Future<void> clearSession() async {
     cancelReoffers();
     for (final wait in _reofferWaits.values) {

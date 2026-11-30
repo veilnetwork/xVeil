@@ -710,7 +710,7 @@ void main() {
 
   for (final answersReoffers in [false, true]) {
     test(
-      'zero-byte retries exhaust the attempt budget '
+      'zero-byte retries stay paused '
       '${answersReoffers ? 'even when the holder reoffers' : 'while offline'}',
       () async {
         final bytes = _rnd(4096, 14);
@@ -750,14 +750,22 @@ void main() {
         expect(mB.autoResumeTicks, 7);
         expect(await mB.pendingAutoResumeContentIds(), contains(cid));
         expect(states, contains(ContentResumeState.paused));
+        expect(
+          (await mB.contentResumeState.first)[cid],
+          ContentResumeState.paused,
+        );
         if (answersReoffers) {
           expect(tA.sendsTo[b.hex], greaterThan(senderFrames));
-        } else {
-          // A chat may open only after the download has already paused.
+          // A delayed duplicate of the offer supplies no new path for bytes.
+          final before = tA.sendsTo[b.hex]!;
+          expect(await mB.requestContentReoffer(a, cid), isTrue);
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          expect(tA.sendsTo[b.hex], greaterThan(before));
           expect(
             (await mB.contentResumeState.first)[cid],
             ContentResumeState.paused,
           );
+          expect(mB.autoResumeTicks, 7);
         }
 
         final received = mB.contentReceived.firstWhere(
@@ -771,7 +779,11 @@ void main() {
             .firstWhere((s) => !s.containsKey(cid));
         tB.streamOpensFail = false;
         healLink();
-        expect(await mB.requestContentReoffer(a, cid), isTrue);
+        if (answersReoffers) {
+          mB.onDirectSessionUp(a);
+        } else {
+          expect(await mA.sendText(b, 'Back online'), isTrue);
+        }
         await resumed.timeout(const Duration(seconds: 10));
         await received.timeout(const Duration(seconds: 10));
         await removed.timeout(const Duration(seconds: 10));
@@ -837,7 +849,8 @@ void main() {
 
       final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
       healLink();
-      expect(await mB.requestContentReoffer(a, cid), isTrue);
+      // The same bytes reach the chat as a genuinely new send.
+      expect(await offerToB(data, 'partial.bin'), cid);
       expect(
         (await received.timeout(const Duration(seconds: 15))).savedToPath,
         path,

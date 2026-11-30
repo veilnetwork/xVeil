@@ -1824,7 +1824,8 @@ class MessagingService {
       final admitted = inboundAdmission.admit(
         m,
         known: _senderIsKnown(m),
-        handle: (message) => _onInbound(message, waitForReceipts: false),
+        handle: (message) =>
+            _onInbound(message, waitForReceipts: false, live: true),
         coalesceIdentical: coalesceReplay,
       );
       if (inboundAdmission.coalescedFrames != coalescedBefore) {
@@ -1949,8 +1950,10 @@ class MessagingService {
   /// same news, earlier, and was the one source that never reported it. Frames
   /// sent moments ago are left alone by the nudge's own grace window so their
   /// ack can still land.
-  void onDirectSessionUp(NodeId peer) =>
-      _messageDelivery.nudge(peer.hex, force: true);
+  void onDirectSessionUp(NodeId peer) {
+    _messageDelivery.nudge(peer.hex, force: true);
+    _downloadResume.noteHolderReachable(peer);
+  }
 
   /// Our node (re)connected — reconcile now. Clear the per-peer gap-fill throttle
   /// so the [WireKind.sync] beacon fires IMMEDIATELY for every peer (a reconnect
@@ -2417,7 +2420,11 @@ class MessagingService {
   bool _senderIsKnown(InboundMessage m) =>
       m.provenance.isAuthenticated || _realtimeControl.isAccepted(m.src);
 
-  Future<void> _onInbound(InboundMessage m, {bool waitForReceipts = true}) {
+  Future<void> _onInbound(
+    InboundMessage m, {
+    bool waitForReceipts = true,
+    bool live = false,
+  }) {
     diagnosticJournal.record(
       DiagnosticEvent.transportReceived,
       minInterval: const Duration(seconds: 1),
@@ -2434,6 +2441,7 @@ class MessagingService {
     final next = lane.then(
       (_) => _handleInbound(
         m,
+        live: live,
         onReceipt: (done) {
           if (waitForReceipts) receipts.add(done);
         },
@@ -2461,6 +2469,7 @@ class MessagingService {
 
   Future<void> _handleInbound(
     InboundMessage m, {
+    required bool live,
     void Function(Future<void>)? onReceipt,
   }) async {
     // The lane outlives dispose(): cancelling the subscription stops NEW
@@ -2497,8 +2506,6 @@ class MessagingService {
       if (_outbox.noteHeard(device.hex)) silenceEnded = true;
     }
     if (silenceEnded) unawaited(_retryFlush());
-    // ...and revive any parked downloads that list it as a holder.
-    noteInboundFromPeer(m.src);
     try {
       if (isLargeFrame(m.payload)) {
         final joined = await _largeFrames.receive(m);
@@ -2506,6 +2513,7 @@ class MessagingService {
         try {
           await _dispatch(
             joined.message,
+            live: live,
             blockedWhileReassembling: joined.wasBlocked,
             onReceipt: onReceipt,
           );
@@ -2513,7 +2521,7 @@ class MessagingService {
           joined.release();
         }
       } else {
-        await _dispatch(m, onReceipt: onReceipt);
+        await _dispatch(m, live: live, onReceipt: onReceipt);
       }
     } catch (error, stack) {
       // A local failure must not authorize the mailbox to delete every copy.
@@ -4360,19 +4368,6 @@ class MessagingService {
   /// point to a sibling without the bytes.
   void _warmStreamPeer(NodeId peer, {String? contentId}) =>
       _downloadResume.warmPeer(peer, contentId: contentId);
-
-  /// An offer/manifest for a durable-pending content id arrived — the sender
-  /// is provably online, resume soon (the short delay lets an already-running
-  /// pull surface progress, which the liveness check then respects).
-  Future<void> _resumeOnOfferSignal(
-    String contentId, {
-    ContentManifest? manifest,
-  }) => _downloadResume.onOffer(contentId, manifest: manifest);
-
-  /// Any inbound traffic from [peer] proves it is online: revive every PARKED
-  /// pending download that lists it as a holder. Cheap no-op on the hot path
-  /// when nothing is parked (the common case).
-  void noteInboundFromPeer(NodeId peer) => _downloadResume.noteInbound(peer);
 
   /// Sink opener used to re-drive plain-file downloads (injectable for tests;
   /// dart:io stays in the data layer). [resume]=true reopens WITHOUT truncating

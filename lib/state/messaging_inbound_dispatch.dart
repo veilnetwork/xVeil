@@ -186,6 +186,7 @@ extension _MessagingInboundDispatch on MessagingService {
 
   Future<void> _dispatch(
     InboundMessage m, {
+    required bool live,
     bool blockedWhileReassembling = false,
     void Function(Future<void>)? onReceipt,
   }) async {
@@ -405,6 +406,15 @@ extension _MessagingInboundDispatch on MessagingService {
     // only accepted peers reach the durable handlers below.
     final fid = env.frameId;
     if (!_replication.acceptsFrameKind(env.kind, fid)) return;
+    // A live conversation frame or sync beacon can announce a returning
+    // holder. Receipts and repeated manifests can be replies to a stale
+    // download attempt, and mailbox deliveries can predate the pause.
+    if (live &&
+        m.provenance.isAuthenticated &&
+        existing?.status == ContactStatus.accepted &&
+        (env.kind == WireKind.message || env.kind == WireKind.sync)) {
+      _downloadResume.noteHolderReachable(m.src, device: m.srcDevice);
+    }
     final callSignal = env.kind == WireKind.callSignal
         ? CallSignal.tryDecode(env.body)
         : null;
@@ -1569,6 +1579,7 @@ extension _MessagingInboundDispatch on MessagingService {
         }
         final mine = await myOtherDevices?.call() ?? const <NodeId>[];
         if (_disposed || !mine.contains(device)) return;
+        if (live) _downloadResume.noteHolderReachable(device);
         _ownHistory.wake(device);
         if (_outbox.noteHeard(device.hex)) unawaited(_retryFlush());
         // A sibling that is back may have erased what this device still

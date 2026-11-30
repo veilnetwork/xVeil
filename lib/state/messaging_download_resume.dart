@@ -567,12 +567,8 @@ class _MessagingDownloadResume {
     }
     var index = 0;
     for (final contentId in pending.keys.toList(growable: false)) {
-      // A parked download is waiting for evidence that a holder came back —
-      // an offer, or an inbound frame from one. Reconnecting is not that
-      // evidence: a holder we may no longer pull from is no more reachable
-      // for being online. Re-arming them here is what kept an impossible
-      // download cycling forever, since every reconnect also cleared the
-      // backoff that was supposed to end it.
+      // Reconnecting our own node does not establish a route to the holder.
+      // Keep paused downloads idle until fresh evidence for that holder.
       if (_parked.contains(contentId)) continue;
       _schedule(contentId, after: initial + stagger * index++);
     }
@@ -598,14 +594,21 @@ class _MessagingDownloadResume {
     );
   }
 
-  Future<void> onOffer(String contentId, {ContentManifest? manifest}) async {
+  bool isPaused(String contentId) => _parked.contains(contentId);
+
+  Future<void> onOffer(
+    String contentId, {
+    required bool fresh,
+    ContentManifest? manifest,
+  }) async {
     if (_owner._disposed) return;
     if (!(await _pendingDownloads()).containsKey(contentId)) return;
     if (manifest != null) {
       unawaited(_owner._persistServeManifest(manifest));
     }
-    // Retries solicit offers themselves. A holder can answer every request
-    // while the transfer still gets no bytes, so keep its active backoff.
+    // A reply to our own reoffer has the same metadata and does not establish
+    // a new file route. Keep the pause even if that reply arrived very late.
+    if (isPaused(contentId) && !fresh) return;
     _unpark(contentId);
     if (_timers.containsKey(contentId)) return;
     _schedule(contentId, after: const Duration(seconds: 3));
@@ -624,40 +627,40 @@ class _MessagingDownloadResume {
     return false;
   }
 
-  void noteInbound(NodeId peer) {
-    if (_owner._disposed || _parked.isEmpty) return;
-    final peerHex = peer.hex;
-    // Not ourselves. A node hears its own traffic — a self-addressed frame, a
-    // loopback of its own send — and that is no evidence a holder came back.
-    // Where our own id sits in a download's recorded holders, this un-parked
-    // it every twenty seconds: the resume then found no eligible source
-    // (ourselves being the one thing we never pull from) and parked again,
-    // round and round, for as long as the app ran.
-    unawaited(() async {
-      if (peerHex == await _owner._selfHex()) return;
-      _noteInboundFrom(peerHex, peer);
-    }());
+  void noteHolderReachable(NodeId peer, {NodeId? device}) {
+    if (!_canResume || _parked.isEmpty) return;
+    unawaited(
+      _wakeHolder(peer, device).catchError((Object error) {
+        devLog(
+          () => 'xVeil[content]: holder wake deferred (${error.runtimeType})',
+        );
+      }),
+    );
   }
 
-  void _noteInboundFrom(String peerHex, NodeId peer) {
-    unawaited(() async {
-      final pending = await _pendingDownloads();
-      for (final contentId in _parked.toList(growable: false)) {
-        final intent = pending[contentId];
-        if (intent == null) {
-          _parked.remove(contentId);
-          continue;
-        }
-        if (!intent.peers.contains(peerHex)) continue;
-        _unpark(contentId);
-        devLog(
-          () =>
-              'xVeil[content]: holder ${peer.short} is alive — un-parking '
-              '${contentId.substring(0, 12)}',
-        );
-        _schedule(contentId, after: const Duration(seconds: 2));
+  Future<void> _wakeHolder(NodeId peer, NodeId? device) async {
+    // A looped-back self-addressed frame cannot make a holder reachable.
+    if (peer.hex == await _owner._selfHex() || !_canResume) return;
+    final pending = await _pendingDownloads();
+    if (!_canResume) return;
+    for (final contentId in _parked.toList(growable: false)) {
+      final intent = pending[contentId];
+      if (intent == null) {
+        _parked.remove(contentId);
+        continue;
       }
-    }());
+      final matching = intent.peers.any(
+        (holder) => _owner._contentAvailability.matchesHolderRoute(
+          contentId,
+          holder,
+          peer,
+          device,
+        ),
+      );
+      if (!matching) continue;
+      _unpark(contentId);
+      _schedule(contentId, after: const Duration(seconds: 2));
+    }
   }
 
   void _schedule(String contentId, {Duration? after, bool backoff = false}) {
@@ -679,7 +682,7 @@ class _MessagingDownloadResume {
           () =>
               'xVeil[content]: auto-resume PARKED '
               '${contentId.substring(0, 12)} after $attempt fruitless attempts — '
-              'will retry on the next offer/inbound from a holder',
+              'waiting for a new offer or a holder to come online',
         );
         return;
       }
@@ -756,12 +759,17 @@ class _MessagingDownloadResume {
         _schedule(contentId, after: liveGrace * 2);
         return;
       }
-      final peers = <NodeId>[];
+      final recorded = <NodeId>[];
       for (final hex in intent.peers) {
         try {
-          peers.add(NodeId.fromHex(hex));
+          recorded.add(NodeId.fromHex(hex));
         } catch (_) {}
       }
+      final peers = _owner._uniquePeers([
+        ...recorded,
+        ...?_owner._offered[contentId]?.peers.values,
+        ...?_owner._offeredRefs[contentId]?.peers.values,
+      ]);
       // Nobody left we are allowed to ask. This is not a slow download, it is
       // an impossible one: every recorded holder has since stopped being a
       // source we may pull from (contact removed, membership gone). Retrying
