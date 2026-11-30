@@ -15,6 +15,7 @@ NodeId _id(int seed) => NodeId(Uint8List.fromList(List.filled(32, seed)));
 class _Transport implements VeilTransport {
   final inbound = StreamController<InboundMessage>.broadcast();
   final blocked = <String, Completer<void>>{};
+  final blockedPeers = <NodeId, Completer<void>>{};
   final sent = <({NodeId peer, String id})>[];
   final activeByPeer = <String, int>{};
   final peakByPeer = <String, int>{};
@@ -36,7 +37,7 @@ class _Transport implements VeilTransport {
     activeByPeer[dst.hex] = count;
     if (count > (peakByPeer[dst.hex] ?? 0)) peakByPeer[dst.hex] = count;
     try {
-      await blocked[id]?.future;
+      await (blocked[id] ?? blockedPeers[dst])?.future;
     } finally {
       active--;
       activeByPeer[dst.hex] = activeByPeer[dst.hex]! - 1;
@@ -82,7 +83,10 @@ void main() {
     runs = [];
   });
   tearDown(() async {
-    for (final gate in transport.blocked.values) {
+    for (final gate in [
+      ...transport.blocked.values,
+      ...transport.blockedPeers.values,
+    ]) {
       if (!gate.isCompleted) gate.complete();
     }
     await Future.wait(runs);
@@ -102,6 +106,59 @@ void main() {
   }
 
   void flush() => runs.add(service.debugFlushOutboxFrames());
+
+  test('an in-progress first acceptance owns its outbox retry', () async {
+    final peer = _id(2);
+    var clock = DateTime.now();
+    service = MessagingService(transport, storage, now: () => clock)
+      ..liveLegDeadline = const Duration(milliseconds: 20);
+    await storage.upsertContact(
+      Contact(nodeId: peer, status: ContactStatus.pendingIncoming),
+    );
+    final first = transport.blockedPeers[peer] = Completer<void>();
+    await service.acceptContact(peer);
+    await _until(() => transport.sent.length == 1);
+    final id = transport.sent.single.id;
+
+    clock = clock.add(const Duration(seconds: 21));
+    await queue(_id(3), 'edit:healthy');
+    await service.debugFlushOutboxFrames();
+    expect(transport.sent.map((frame) => frame.id), [id, 'edit:healthy']);
+    expect(
+      transport.active,
+      1,
+      reason: 'the first transport leg still owns it',
+    );
+
+    first.complete();
+    await _until(() => transport.active == 0);
+    await service.debugFlushOutboxFrames();
+    expect(transport.sent.map((frame) => frame.id), [id, 'edit:healthy', id]);
+    expect(transport.peakByPeer[peer.hex], 1);
+  });
+
+  test('a repeated approval coalesces with an active outbox retry', () async {
+    final peer = _id(2);
+    service.liveLegDeadline = const Duration(milliseconds: 20);
+    await storage.upsertContact(
+      Contact(nodeId: peer, status: ContactStatus.accepted),
+    );
+    final id = 'accept:${peer.hex}:stored';
+    await storage.enqueueOutboxFrame(
+      id,
+      peer.hex,
+      const WireEnvelope.accept().withFrameId(id).encode(),
+    );
+    transport.blocked[id] = Completer<void>();
+    await service.debugFlushOutboxFrames();
+    expect(transport.sent.map((frame) => frame.id), [id]);
+    expect(transport.active, 1);
+
+    await service.acceptContact(peer);
+    expect(transport.sent.map((frame) => frame.id), [id]);
+    expect((await storage.pendingOutboxFrames()).single.frameId, id);
+    expect(transport.peakByPeer[peer.hex], 1);
+  });
 
   test(
     'a stalled recipient cannot hold a healthy recipient behind it',

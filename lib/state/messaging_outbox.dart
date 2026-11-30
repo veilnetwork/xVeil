@@ -103,6 +103,13 @@ class _MessagingOutbox {
   // passes, so late operations cannot pile up behind repeated deadlines.
   final _activeLivePeers = <String, _LiveOutboxAttempt>{};
 
+  bool hasActiveLiveFrame(OutboxFrame frame) =>
+      _activeLivePeers[frame.peerHex]?.frameId == frame.frameId;
+
+  bool _sendingInitialAcceptance(OutboxFrame frame) =>
+      frame.frameId.startsWith('accept:') &&
+      _owner._contactResponseQueue.isActive(frame.frameId);
+
   void _invalidateCandidate(String peerHex, String frameId) {
     _flushSnapshot?.invalidate(_key(peerHex, frameId));
     final attempt = _activeLivePeers[peerHex];
@@ -1151,7 +1158,10 @@ class _MessagingOutbox {
       }
       final now = _owner._now();
       if (!snapshot.contains(frame.peerHex, frame.frameId)) continue;
-      if (_activeLivePeers.containsKey(frame.peerHex)) continue;
+      if (_activeLivePeers.containsKey(frame.peerHex) ||
+          _sendingInitialAcceptance(frame)) {
+        continue;
+      }
       final backoff = _liveBackoff[_key(frame.peerHex, frame.frameId)];
       if (backoff != null && _owner._retryNow().isBefore(backoff.nextAt)) {
         continue;
@@ -1254,6 +1264,9 @@ class _MessagingOutbox {
       return true;
     }
     if (!inSnapshot()) return true;
+    // The initial response can have started while this candidate was waiting
+    // for a worker or storage. Leave its retry budget intact until it settles.
+    if (_sendingInitialAcceptance(entry.frame)) return true;
     final peerHex = entry.frame.peerHex;
     if (_activeLivePeers.containsKey(peerHex)) return false;
     final now = _owner._retryNow();

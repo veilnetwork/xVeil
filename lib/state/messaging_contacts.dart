@@ -425,7 +425,9 @@ class _MessagingContacts {
             wire,
             isCurrent: consentCurrent,
           );
-          if (skipLive) return;
+          // A retained response can have been selected by the outbox before
+          // this initial-send job reached the transport.
+          if (skipLive || _owner._outbox.hasActiveLiveFrame(frame)) return;
           _owner._outbox.recordQueued(frameId, peer.hex);
           await _owner._send(
             peer,

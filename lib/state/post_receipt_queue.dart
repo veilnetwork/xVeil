@@ -23,6 +23,11 @@ class PostReceiptQueue {
   int get pendingJobs => _jobs.length;
   int get pendingBytes => _bytes;
 
+  bool isActive(Object key) {
+    final job = _jobs[key];
+    return job != null && identical(_active[job.lane], job);
+  }
+
   Future<void> submit({
     required Object key,
     String lane = '',
