@@ -149,7 +149,10 @@ class NotificationService {
   /// Order teardown against posts for the same OS id. Queue immediately when
   /// an owner retires, so its late cancellation cannot erase a successor post.
   Future<void> cancelAfterPosts(int id) {
-    final result = (_posts[id] ?? Future<void>.value()).then((_) => cancel(id));
+    final result = (_posts[id] ?? Future<void>.value()).then((_) async {
+      await _initializing;
+      await cancel(id);
+    });
     late final Future<void> tail;
     void release() {
       if (identical(_posts[id], tail)) _posts.remove(id);

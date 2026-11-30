@@ -1555,6 +1555,29 @@ void main() {
   );
 
   testWidgets(
+    'resuming to present a call clears only alerts owned by the chat binder',
+    (tester) async {
+      await mount(tester);
+      final messageId = notificationIdForIncomingMessage('');
+      const nativeIncomingCallId = 0xfee6;
+
+      try {
+        notifications.visible.addAll({
+          messageId: 'message',
+          kNotificationIdClearRequests: 'request',
+          nativeIncomingCallId: 'incoming call',
+        });
+        await lifecycle(tester, foreground);
+
+        expect(notifications.visible, {nativeIncomingCallId: 'incoming call'});
+      } finally {
+        await cleanup(tester);
+      }
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.android}),
+  );
+
+  testWidgets(
     'a visible inactive window does not post incoming messages',
     (tester) async {
       await mount(tester, minimize: false);

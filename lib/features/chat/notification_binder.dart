@@ -883,8 +883,13 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
     }
     if (state == AppLifecycleState.resumed) {
       _clearRequestGeneration++;
-      // Back in the app — the unread is visible in-app; clear posted alerts.
-      unawaited(ref.read(notificationServiceProvider).cancelAll());
+      // The unread is now visible in-app. Calling can bring an Android
+      // window forward too, so leave alerts owned by the call service to it.
+      final notifications = ref.read(notificationServiceProvider);
+      unawaited(
+        notifications.cancelAfterPosts(notificationIdForIncomingMessage('')),
+      );
+      unawaited(notifications.cancelAfterPosts(kNotificationIdClearRequests));
       unawaited(_requestNotificationPermission());
       // And drain the mailbox promptly: after a background stint the idle
       // back-off can be minutes deep, and "open the app" is exactly when the
