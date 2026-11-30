@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/error_journal.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/serve_source.dart' show NewPlainDownload;
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
@@ -168,6 +169,30 @@ void main() {
       expect(target.readAsStringSync(), 'keep this file');
     },
   );
+
+  test('a refused download intent releases its fresh reservation', () async {
+    final dir = Directory.systemTemp.createTempSync('xveil-refused-save-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final target = File('${dir.path}/destination');
+    final download = NewPlainDownload.open(target.path);
+    final contentId = cid(74);
+    (kv as _RefusedMetadata).refuse = true;
+    await expectLater(
+      service.downloadContentToFile(
+        peer,
+        contentId,
+        target.path,
+        destinationIdentity: download.identity,
+        write: (_, _) async => fail('the intent was never saved'),
+        close: download.handle.close,
+        discardOnIntentWriteFailure: download.discard,
+      ),
+      throwsStateError,
+    );
+    expect(await service.pendingAutoResumeContentIds(), isEmpty);
+    expect(transport.sends, 0);
+    expect(target.existsSync(), isFalse);
+  });
 
   test('cancel leaves a replacement at the old path alone', () async {
     final dir = Directory.systemTemp.createTempSync('xveil-resume-cancel-');

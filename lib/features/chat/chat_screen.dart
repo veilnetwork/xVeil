@@ -1184,46 +1184,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       final r = await _messaging.downloadContent(_peer, cid);
       if (mounted && r == ContentDownloadResult.requestedReoffer) {
         _snack(AppL10n.of(context).fileRequestingResend);
-        _watchDownloadFailure(cid);
       }
     } catch (_) {
       if (mounted) _snack(AppL10n.of(context).chatFileSaveFailed);
     }
-  }
-
-  /// After a re-advertise REQUEST, react if it times out (the sender no longer
-  /// serves the file): tell the user to ask for a re-send, and delete the empty
-  /// destination file an unencrypted download had already created.
-  void _watchDownloadFailure(String cid, {VoidCallback? discard}) {
-    final messaging = _messaging;
-    final terminal = Completer<bool>();
-    late final StreamSubscription<String> failureSubscription;
-    late final StreamSubscription<String> cancellationSubscription;
-
-    failureSubscription = messaging.contentDownloadFailed.listen((failedCid) {
-      if (failedCid == cid && !terminal.isCompleted) {
-        terminal.complete(true);
-      }
-    });
-    cancellationSubscription = messaging.contentDownloadCancelled.listen((
-      cancelledCid,
-    ) {
-      if (cancelledCid == cid && !terminal.isCompleted) {
-        terminal.complete(false);
-      }
-    });
-
-    terminal.future
-        .then((failed) async {
-          await failureSubscription.cancel();
-          await cancellationSubscription.cancel();
-          if (!failed) return;
-          discard?.call();
-          if (mounted) _snack(AppL10n.of(context).fileReofferFailed);
-        })
-        .catchError((_) {
-          /* stream closed before any failure */
-        });
   }
 
   /// Ask where to put a LARGE offered file: the encrypted in-app tier, or a plain
@@ -1320,10 +1284,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     final raf = download.handle;
     final svc = _messaging;
-    _watchDownloadFailure(cid, discard: download.discard);
     // Snackbar once the streamed plaintext file is fully written.
     svc.contentReceived
-        .firstWhere((e) => e.contentId == cid && e.savedToPath != null)
+        .firstWhere((e) => e.contentId == cid && e.savedToPath == dest)
         .then((e) {
           if (!mounted || !_stillOurs()) return;
           if (Platform.isAndroid || Platform.isIOS) {
@@ -1350,6 +1313,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         cid,
         dest,
         destinationIdentity: download.identity,
+        discardOnIntentWriteFailure: download.discard,
         write: (offset, bytes) async {
           await raf.setPosition(offset);
           await raf.writeFrom(bytes);
@@ -1362,9 +1326,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         _snack(l.fileRequestingResend);
       }
     } catch (_) {
-      // The service closes a sink whose resume intent could not be saved;
-      // its failure event also owns cleanup of this incomplete destination.
-      if (mounted) _snack(l.chatFileSaveFailed);
+      if (_stillOurs()) _snack(l.chatFileSaveFailed);
     }
   }
 

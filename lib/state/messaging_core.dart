@@ -3875,6 +3875,8 @@ class MessagingService {
   /// the app. On completion the file is closed and a [contentReceived] event
   /// fires carrying [savedPath]. If the manifest handle is gone, the sender is
   /// asked to re-advertise (the sink is held until it arrives or times out).
+  /// [discardOnIntentWriteFailure] is for a newly reserved file. The callback
+  /// runs after closing its sink if saving the resume intent fails.
   Future<ContentDownloadResult> downloadContentToFile(
     NodeId peer,
     String contentId,
@@ -3882,6 +3884,7 @@ class MessagingService {
     required Future<void> Function(int offset, Uint8List bytes) write,
     required Future<void> Function() close,
     String? destinationIdentity,
+    void Function()? discardOnIntentWriteFailure,
   }) async {
     destinationIdentity ??= plainDownloadDestinationIdentity(savedPath);
     Future<void>? closing;
@@ -3924,6 +3927,7 @@ class MessagingService {
           destinationIdentity: destinationIdentity,
           peers: [peer],
           failedClose: closeSink,
+          discardOnIntentWriteFailure: discardOnIntentWriteFailure,
         ),
       )) {
         return ContentDownloadResult.noOffer;
@@ -4281,6 +4285,7 @@ class MessagingService {
     String? destinationIdentity,
     required Iterable<NodeId> peers,
     Future<void> Function()? failedClose,
+    void Function()? discardOnIntentWriteFailure,
   }) async {
     try {
       await _downloadResume.record(
@@ -4318,8 +4323,10 @@ class MessagingService {
         _forgetFetchSavePath(contentId, owner: preparation.token);
         try {
           await failedClose();
+          if (preparation.isCurrent()) discardOnIntentWriteFailure?.call();
         } catch (_) {}
       }
+      if (!preparation.isCurrent()) return false;
       if (!_contentFailed.isClosed) _contentFailed.add(contentId);
       throw StateError('Download request could not be saved');
     }

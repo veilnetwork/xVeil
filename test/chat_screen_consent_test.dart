@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
+import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +13,7 @@ import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/loopback_transport.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/file_download_policy.dart';
 import 'package:xveil/features/chat/chat_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/media_ffi.dart';
@@ -50,6 +54,22 @@ Widget _host(
 );
 
 Contact _c(ContactStatus s) => Contact(nodeId: NodeId.fromHex(_hex), status: s);
+
+class _DownloadPicker extends FilePickerPlatform {
+  _DownloadPicker(this.path);
+  final String path;
+
+  @override
+  Future<String?> saveFile({
+    String? dialogTitle,
+    String? fileName,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Uint8List? bytes,
+    bool lockParentWindow = false,
+  }) async => path;
+}
 
 class _CountingStorage extends HiddenVolumeStorage {
   _CountingStorage(FakeKvLogStore backing)
@@ -282,6 +302,90 @@ void main() {
     expect(find.byIcon(Icons.download_done_outlined), findsOneWidget);
     expect(find.byIcon(Icons.download_outlined), findsNothing);
   });
+
+  testWidgets(
+    'a reoffer timeout preserves the selected plaintext file',
+    (tester) async {
+      final dir = Directory.systemTemp.createTempSync('xveil-chat-resume-');
+      final file = File('${dir.path}/large.bin');
+      final picker = FilePickerPlatform.instance;
+      FilePickerPlatform.instance = _DownloadPicker(file.path);
+      final storage = _CountingStorage(FakeKvLogStore());
+      final transport = LoopbackTransport();
+      final messaging = MessagingService(transport, storage);
+      addTearDown(() {
+        FilePickerPlatform.instance = picker;
+        dir.deleteSync(recursive: true);
+      });
+      final contact = _c(ContactStatus.accepted);
+      await storage.open(password: 'test', createIfMissing: true);
+      await storage.upsertContact(contact);
+      await messaging.setFileDownloadPolicy(
+        messaging.fileDownloadPolicy.copyWith(
+          largeFileMode: LargeFileMode.open,
+        ),
+      );
+      final cid = 'a' * 64;
+      await tester.pumpWidget(
+        _host(
+          contact,
+          storage: storage,
+          messaging: messaging,
+          messages: [
+            Message(
+              id: 'large-offer',
+              conversationId: _hex,
+              direction: MessageDirection.incoming,
+              body: 'large.bin',
+              timestamp: DateTime(2026, 1, 1),
+              fileContentId: cid,
+              fileName: 'large.bin',
+              fileSize: 64 * 1024 * 1024,
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final failures = <String>[];
+      final failureSub = messaging.contentDownloadFailed.listen(failures.add);
+      try {
+        await tester.tap(find.text('large.bin'));
+        await tester.pump();
+        expect(await messaging.pendingAutoResumeContentIds(), [cid]);
+        // The destination may already contain data from an interrupted pull.
+        file.writeAsBytesSync([11, 22, 33]);
+        await tester.pump(const Duration(seconds: 21));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+        expect(failures, [cid]);
+        expect(await messaging.pendingAutoResumeContentIds(), [cid]);
+        expect(file.existsSync(), isTrue);
+        expect(file.readAsBytesSync(), [11, 22, 33]);
+        expect(
+          find.text(
+            AppL10n.of(
+              tester.element(find.byType(ChatScreen)),
+            ).fileReofferFailed,
+          ),
+          findsNothing,
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        final cleanup = () async {
+          await failureSub.cancel();
+          await messaging.dispose();
+          await transport.dispose();
+          await storage.close();
+        }();
+        // Drain callbacks from the fake clock and the native file close.
+        await tester.pump();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+        await cleanup;
+      }
+    },
+    skip: Platform.isAndroid || Platform.isIOS,
+  );
 
   testWidgets('a sticker blob is not re-read on every messages rebuild', (
     tester,
