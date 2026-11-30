@@ -1348,6 +1348,7 @@ class MessagingService {
     String id, {
     bool direct = false,
     bool repeat = false,
+    bool storedPost = false,
     List<NodeId>? ownDeviceTargets,
     bool Function()? admitTransport,
   }) async {
@@ -1355,12 +1356,14 @@ class MessagingService {
     final ack = WireEnvelope.ack(id).encode();
     // The endpoint exchange already tries to establish the direct route.
     // Its receipt should not start another exchange on the receiving device.
-    Future<void> sendAck(NodeId destination) => _send(
-      destination,
-      ack,
-      warmDirectRoute: !id.startsWith(_kP2PEndpointFramePrefix),
-      admitTransport: admitTransport,
-    );
+    Future<void> sendAck(NodeId destination, {bool retryViaRelay = false}) =>
+        _send(
+          destination,
+          ack,
+          warmDirectRoute: !id.startsWith(_kP2PEndpointFramePrefix),
+          retryViaRelay: retryViaRelay,
+          admitTransport: admitTransport,
+        );
     final viaReply = !direct && m.replyId != 0;
     // [timeline] which ACK path we took (reply = fast one-time circuit; direct =
     // durable resolve+circuit). id + path enum only — no body/keys. A repeat
@@ -1423,7 +1426,12 @@ class MessagingService {
     // linked device, the master re-driving 12 frames 76 times a minute and the
     // linked device drowning.
     if (device != null && device != m.src) {
-      await sendAck(device);
+      // On a relay path, let a small stored-post receipt use an independent
+      // first hop. Losing it makes the sender retry the whole stored post.
+      await sendAck(
+        device,
+        retryViaRelay: storedPost && m.provenance.isAuthenticated,
+      );
       return;
     }
     // A frame that did NOT name its device is answered at every device of that

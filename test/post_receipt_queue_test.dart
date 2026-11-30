@@ -59,6 +59,16 @@ class _ReplyLink extends _Link {
   }
 }
 
+class _RelayRetryLink extends _Link implements RelayRetryTransport {
+  final relayDestinations = <NodeId>[];
+
+  @override
+  Future<void> sendRetryViaRelay(NodeId dst, Uint8List payload) {
+    relayDestinations.add(dst);
+    return send(dst, payload);
+  }
+}
+
 void main() {
   test(
     'a retry keeps its direct ACK distinct from a parked one-time reply',
@@ -294,7 +304,8 @@ void main() {
   test(
     'receipts for one identity remain addressed to their original physical devices',
     () async {
-      final r = await _rig();
+      final link = _RelayRetryLink();
+      final r = await _rig(transport: link);
       Future<void> receive(NodeId device) => r.service.deliverInbound(
         InboundMessage(
           src: _id(2),
@@ -315,6 +326,7 @@ void main() {
       await Future.wait([first, second]);
       expect(r.link.acknowledgements, ['shared', 'shared']);
       expect(r.link.destinations, [_id(4), _id(5)]);
+      expect(link.relayDestinations, [_id(4), _id(5)]);
       expect(await r.storage.loadMessages(_id(2).hex), hasLength(1));
     },
   );

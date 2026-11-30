@@ -61,7 +61,9 @@ extension _MessagingInboundDispatch on MessagingService {
     bool direct = false,
     Object? contactEpoch,
   }) async {
-    if (id != null) await _ackTo(message, id, direct: direct);
+    if (id != null) {
+      await _ackTo(message, id, direct: direct, storedPost: true);
+    }
     if (fid != null && fid != id) {
       await _ackFrame(
         message,
