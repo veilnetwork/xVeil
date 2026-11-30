@@ -69,7 +69,6 @@ class _MessagingDownloadResume {
   final Map<String, int> _activePullCount = {};
 
   StreamSubscription<String>? _failedSub;
-  StreamSubscription<({String contentId, int done, int total})>? _progressSub;
   StreamSubscription<({String contentId, String name, String? savedToPath})>?
   _receivedSub;
 
@@ -467,6 +466,15 @@ class _MessagingDownloadResume {
     _persistedManifests.remove(contentId);
   }
 
+  // The UI can display bytes verified on disk and bytes read from the wire
+  // before they are verified. Neither has advanced the saved download.
+  void noteSavedProgress(String contentId) {
+    if (!_canResume || _pendingCache?.containsKey(contentId) != true) return;
+    _progressAt[contentId] = DateTime.now();
+    _attempts.remove(contentId);
+    _parked.remove(contentId);
+  }
+
   Future<void> _removePending(
     String contentId, {
     bool Function(_PendingDownload)? matches,
@@ -493,16 +501,6 @@ class _MessagingDownloadResume {
       diagnosticJournal.record(DiagnosticEvent.downloadFailed);
       if ((await _pendingDownloads()).containsKey(contentId)) {
         _schedule(contentId, backoff: true);
-      }
-    });
-    _progressSub ??= _owner.contentProgress.listen((event) async {
-      // Start markers and manifest headers can both report zero bytes. A
-      // failed retry must not replenish its own retry budget.
-      if (!_canResume || event.done <= 0) return;
-      if ((await _pendingDownloads()).containsKey(event.contentId)) {
-        _progressAt[event.contentId] = DateTime.now();
-        _attempts.remove(event.contentId);
-        _parked.remove(event.contentId);
       }
     });
     _receivedSub ??= _owner.contentReceived.listen((event) {
@@ -902,8 +900,6 @@ class _MessagingDownloadResume {
     _timers.clear();
     await _failedSub?.cancel();
     _failedSub = null;
-    await _progressSub?.cancel();
-    _progressSub = null;
     await _receivedSub?.cancel();
     _receivedSub = null;
     await _writeChain;

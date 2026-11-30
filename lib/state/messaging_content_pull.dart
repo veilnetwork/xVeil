@@ -1250,13 +1250,16 @@ extension _MessagingContentPull on MessagingService {
     void recordPulled(
       ({NodeId peer, ContentManifest manifest, List<int> pieces}) pulled,
     ) {
+      if (!isCurrent()) return;
       completionPeer = pulled.peer;
       completionManifest = pulled.manifest;
       verifiedSources[pulled.peer.hex] = pulled.peer;
+      final previousBytes = completedBytes;
       for (final piece in pulled.pieces) {
         if (!completed.add(piece)) continue;
         completedBytes += manifest.pieceLength(piece);
       }
+      if (completedBytes > previousBytes) _downloadResume.noteSavedProgress(cid);
       emitProgress();
     }
 
@@ -2014,6 +2017,9 @@ extension _MessagingContentPull on MessagingService {
               );
             }
             committedPieces++;
+            if (isCurrent() && piece.isNotEmpty) {
+              _downloadResume.noteSavedProgress(cid);
+            }
             if (acc.length > pieceLen) {
               buf.add(Uint8List.sublistView(acc, pieceLen));
               bufLen = acc.length - pieceLen;
@@ -2421,6 +2427,7 @@ extension _MessagingContentPull on MessagingService {
           (sink != null && !_ownsFetchSavePath(f.contentId, sink))) {
         return;
       }
+      if (piece.isNotEmpty) _downloadResume.noteSavedProgress(f.contentId);
       devLog(
         () =>
             'xVeil[content]: piece ${f.pieceIndex} VERIFIED+'

@@ -753,6 +753,73 @@ void main() {
     );
   }
 
+  test(
+    'rereading an existing piece does not keep a stalled download retrying',
+    () async {
+      final data = _rnd(700000, 88);
+      final cid = await offerToB(data, 'partial.bin');
+      final dir = await Directory.systemTemp.createTemp(
+        'xveil-resume-partial-',
+      );
+      addTearDown(() => dir.delete(recursive: true));
+      final path = '${dir.path}/partial.bin';
+      const pieceSize = 256 * 1024;
+      final partial = data.sublist(0, pieceSize);
+      await File(path).writeAsBytes(partial, flush: true);
+
+      cutLink();
+      await mB.downloadContentToFile(
+        a,
+        cid,
+        path,
+        write: (_, _) async => fail('the offline transfer wrote a piece'),
+        close: () async {},
+      );
+      expect(await mB.pendingAutoResumeContentIds(), contains(cid));
+      await mB.dispose();
+
+      mB = _makeService(tB, sB)
+        ..downloadResumeStartDelay = Duration.zero
+        ..downloadResumeBackoffBase = const Duration(milliseconds: 15)
+        ..downloadResumeBackoffCap = const Duration(milliseconds: 15)
+        ..downloadResumeLiveGrace = Duration.zero;
+      var failures = 0;
+      var scans = 0;
+      final eightFailures = Completer<void>();
+      final failureSub = mB.contentDownloadFailed
+          .where((id) => id == cid)
+          .listen((_) {
+            if (++failures == 8) eightFailures.complete();
+          });
+      final progressSub = mB.contentProgress
+          .where((e) => e.contentId == cid)
+          .listen((e) {
+            if (e.done == pieceSize) scans++;
+          });
+      addTearDown(failureSub.cancel);
+      addTearDown(progressSub.cancel);
+      mB.start();
+
+      await eightFailures.future.timeout(const Duration(seconds: 15));
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(scans, 8);
+      expect(failures, 8);
+      expect(mB.autoResumeTicks, 8);
+      expect(await File(path).readAsBytes(), partial);
+      expect(await mB.pendingAutoResumeContentIds(), contains(cid));
+
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+      healLink();
+      expect(await mB.requestContentReoffer(a, cid), isTrue);
+      expect(
+        (await received.timeout(const Duration(seconds: 15))).savedToPath,
+        path,
+      );
+      expect(await File(path).readAsBytes(), data);
+    },
+    timeout: const Timeout(Duration(minutes: 1)),
+  );
+
   test('a download whose only holder is no longer a source parks, and a '
       'reconnect does not wake it', () async {
     final data = _rnd(4096, 71);
