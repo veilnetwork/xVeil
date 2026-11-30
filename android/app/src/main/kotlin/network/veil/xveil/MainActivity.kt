@@ -37,6 +37,10 @@ import io.flutter.plugin.common.MethodChannel
  * capture stream. Camera maps to CAMERA for the video path.
  */
 class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
+    private companion object {
+        const val DOCUMENT_EXPORT_PICKER = "xveil.document_export.picker"
+    }
+
     private val channelName = "xveil/media_permissions"
     private val pipChannelName = "xveil/pip"
     private val pipEventsChannelName = "xveil/pip_events"
@@ -71,6 +75,7 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
     private var pipAspect = Rational(16, 9)
     private var previousCallVolumeStream: Int? = null
     private var documentExport: DocumentExport? = null
+    private var documentExportPicker: String? = null
     private var quickUnlock: NativeQuickUnlock? = null
     private var reusedBackgroundEngine = false
     private var discardBackgroundEngine = false
@@ -82,10 +87,28 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        documentExportPicker = savedInstanceState?.getString(DOCUMENT_EXPORT_PICKER)
         // Flutter's own callback can be disabled when it has no predictive
         // back transition. Still let Dart handle the Back action in that case.
         onBackPressedDispatcher.addCallback(this, forwardBackToFlutter)
         super.onCreate(savedInstanceState)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        // The picker can outlive this window. Persist only its request ID.
+        outState.putString(DOCUMENT_EXPORT_PICKER, documentExportPicker)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun launchDocumentExport(intent: Intent, pickerId: String) {
+        check(documentExportPicker == null)
+        documentExportPicker = pickerId
+        try {
+            startActivityForResult(intent, DocumentExport.REQUEST_CODE)
+        } catch (failure: Exception) {
+            documentExportPicker = null
+            throw failure
+        }
     }
 
     override fun createFlutterFragment(): FlutterFragment {
@@ -199,8 +222,9 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
         }
         mediaPermissions.close()
         mediaPermissions = createMediaPermissionQueue()
-        documentExport?.dispose()
-        documentExport = DocumentExport(this, flutterEngine.dartExecutor.binaryMessenger)
+        val exportPlugin = flutterEngine.plugins.get(DocumentExportPlugin::class.java)
+            as? DocumentExportPlugin ?: DocumentExportPlugin().also { flutterEngine.plugins.add(it) }
+        documentExport = exportPlugin.exporter.also { it.attachHost(this, ::launchDocumentExport) }
         nativeCallCamera = NativeCallCamera(this, flutterEngine.renderer)
         nativeCallVideoRenderer = NativeCallVideoRenderer(flutterEngine.renderer)
         // FLAG_SECURE, driven PER ROUTE from Dart (core/secure_screen.dart).
@@ -623,7 +647,7 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
         CallScreenActivity.detachHost(this)
         quickUnlock?.dispose()
         mediaPermissions.close()
-        documentExport?.dispose()
+        documentExport?.detachHost(this)
         callNetworkOwner?.retire()
         callNetworkOwner = null
         callNetworkEngine = null
@@ -1010,7 +1034,7 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
             callNetworkEngine = null
         }
         mediaPermissions.close()
-        documentExport?.dispose()
+        documentExport?.detachHost(this)
         documentExport = null
         nativeCallCamera?.stop()
         nativeCallCamera = null
@@ -1034,7 +1058,12 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (documentExport?.onActivityResult(requestCode, resultCode, data) == true) return
+        if (requestCode == DocumentExport.REQUEST_CODE) {
+            val pickerId = documentExportPicker
+            documentExportPicker = null
+            if (pickerId != null) documentExport?.onPickerResult(pickerId, resultCode, data)
+            return
+        }
         super.onActivityResult(requestCode, resultCode, data)
     }
 

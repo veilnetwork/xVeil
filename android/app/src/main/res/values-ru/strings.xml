@@ -3,4 +3,6 @@
     <string name="screen_share_channel_name">Демонстрация экрана</string>
     <string name="screen_share_channel_description">Показывает, когда xVeil демонстрирует экран</string>
     <string name="screen_share_notification_text">Демонстрация экрана включена</string>
+    <string name="document_export_interrupted">Сохранение прервалось. Повторите сохранение.</string>
+    <string name="document_export_interrupted_partial">Сохранение прервалось. В выбранной папке мог остаться неполный файл.</string>
 </resources>

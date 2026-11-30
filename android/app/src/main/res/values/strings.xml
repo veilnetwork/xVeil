@@ -6,4 +6,6 @@
     <string name="call_mic_channel_name">Ongoing call</string>
     <string name="call_mic_channel_description">Keeps the microphone available while a call is active</string>
     <string name="call_mic_notification_text">Call in progress</string>
+    <string name="document_export_interrupted">Export was interrupted. Save the file again.</string>
+    <string name="document_export_interrupted_partial">Export was interrupted. An incomplete file may remain in the selected folder.</string>
 </resources>

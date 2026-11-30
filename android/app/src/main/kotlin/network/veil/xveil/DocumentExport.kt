@@ -1,6 +1,7 @@
 package network.veil.xveil
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Handler
@@ -8,34 +9,53 @@ import android.os.Looper
 import android.provider.DocumentsContract
 import android.system.ErrnoException
 import android.system.OsConstants
+import android.widget.Toast
+import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.OutputStream
-import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** A bounded stream into the document explicitly selected by the person.
- * URIs never cross into Dart and no plaintext scratch file is created.
- * All provider I/O is serialized off the UI thread; a write is acknowledged
- * only after OutputStream.write has returned, so Dart provides backpressure.
+/** Keeps the export alive when a retained engine gets a new Android window. */
+internal class DocumentExportPlugin : FlutterPlugin {
+    lateinit var exporter: DocumentExport
+        private set
+
+    override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        exporter = DocumentExport(binding.applicationContext, binding.binaryMessenger)
+    }
+
+    override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        exporter.dispose()
+    }
+}
+
+/** Streams to the selected document without exposing its URI or staging plaintext.
+ * Provider I/O is serialized off the UI thread. A write is acknowledged once the
+ * provider accepts the bytes, so Dart provides backpressure.
  */
-class DocumentExport(owner: Activity, messenger: BinaryMessenger) {
+internal class DocumentExport(private val context: Context, messenger: BinaryMessenger) {
     companion object {
         const val REQUEST_CODE = 0x5845
         const val MAX_CHUNK = 256 * 1024
     }
-    private val activity = WeakReference(owner)
-    private val resolver = owner.applicationContext.contentResolver
+    private val resolver = context.contentResolver
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
     private val channel = MethodChannel(messenger, "xveil/document_export")
-    private var pending: MethodChannel.Result? = null
+    private var host: Activity? = null
+    private var launchPicker: ((Intent, String) -> Unit)? = null
+    private var pending: PickerRequest? = null
     private var current: Session? = null
     private var working = 0
     private var disposed = false
+
+    private class PickerRequest(val result: MethodChannel.Result) {
+        val id = UUID.randomUUID().toString()
+    }
 
     private class Session(val uri: Uri, var output: OutputStream?) {
         val id = UUID.randomUUID().toString()
@@ -46,6 +66,17 @@ class DocumentExport(owner: Activity, messenger: BinaryMessenger) {
     }
 
     init { channel.setMethodCallHandler(::handle) }
+
+    fun attachHost(owner: Activity, launch: (Intent, String) -> Unit) {
+        host = owner
+        launchPicker = launch
+    }
+
+    fun detachHost(owner: Activity) {
+        if (host !== owner) return
+        host = null
+        launchPicker = null
+    }
 
     private fun error(result: MethodChannel.Result, stage: String, partial: Boolean = false) {
         // Provider exceptions often include account-bearing URIs and paths.
@@ -67,21 +98,22 @@ class DocumentExport(owner: Activity, messenger: BinaryMessenger) {
             if (pending != null || current != null || working != 0) {
                 error(result, "busy"); return
             }
-            val owner = activity.get()
+            val launch = launchPicker
             val name = call.argument<Any>("name") as? String
-            if (owner == null || name.isNullOrEmpty() || name.length > 200 ||
+            if (launch == null || name.isNullOrEmpty() || name.length > 200 ||
                 name == "." || name == ".." ||
                 name.any { it == '/' || it == '\\' || it == '\u0000' || it == '\n' || it == '\r' }) {
                 error(result, "open"); return
             }
-            pending = result
+            val request = PickerRequest(result)
+            pending = request
             try {
-                owner.startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "application/octet-stream"
                     putExtra(Intent.EXTRA_TITLE, name)
                     addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                }, REQUEST_CODE)
+                }, request.id)
             } catch (_: SecurityException) { pending = null; error(result, "permission") }
             catch (_: Exception) { pending = null; error(result, "open") }
             return
@@ -146,16 +178,24 @@ class DocumentExport(owner: Activity, messenger: BinaryMessenger) {
         }
     }
 
-    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode != REQUEST_CODE) return false
-        val result = pending ?: return true
-        // Keep pending set while opening: another picker must not enter.
+    fun onPickerResult(pickerId: String, resultCode: Int, data: Intent?) {
+        if (disposed) return
         val uri = data?.data
+        val request = pending?.takeIf { it.id == pickerId }
+        if (request == null) {
+            // Android can restore a picker after the owning engine has gone.
+            if (resultCode == Activity.RESULT_OK && uri?.scheme == "content") {
+                discardInterruptedExport(uri)
+            }
+            return
+        }
+        val result = request.result
+        // Keep pending set while opening: another picker must not enter.
         if (resultCode != Activity.RESULT_OK || uri == null) {
-            pending = null; result.success(null); return true
+            pending = null; result.success(null); return
         }
         if (uri.scheme != "content") {
-            pending = null; error(result, "open"); return true
+            pending = null; error(result, "open"); return
         }
         working++
         io.execute {
@@ -172,7 +212,7 @@ class DocumentExport(owner: Activity, messenger: BinaryMessenger) {
             }
             main.post {
                 working--
-                if (disposed || pending !== result) {
+                if (disposed || pending !== request) {
                     // dispose already completed the pending reply.
                     io.execute { discard(session) }
                 } else {
@@ -183,7 +223,33 @@ class DocumentExport(owner: Activity, messenger: BinaryMessenger) {
                 settleDisposed()
             }
         }
-        return true
+    }
+
+    private fun discardInterruptedExport(uri: Uri) {
+        working++
+        io.execute {
+            // A restored CREATE_DOCUMENT result identifies a new document.
+            // Leave it alone if anything has written to it or size is unknown.
+            val removed = try {
+                val size = DocumentsContract.Document.COLUMN_SIZE
+                val empty = DocumentsContract.isDocumentUri(context, uri) &&
+                    resolver.query(uri, arrayOf(size), null, null, null)?.use {
+                        it.moveToFirst() && !it.isNull(0) && it.getLong(0) == 0L
+                    } == true
+                empty && DocumentsContract.deleteDocument(resolver, uri)
+            } catch (_: Exception) {
+                false
+            }
+            main.post {
+                working--
+                Toast.makeText(
+                    context,
+                    if (removed) R.string.document_export_interrupted else R.string.document_export_interrupted_partial,
+                    Toast.LENGTH_LONG,
+                ).show()
+                settleDisposed()
+            }
+        }
     }
 
     private fun discard(session: Session): Boolean {
@@ -205,7 +271,9 @@ class DocumentExport(owner: Activity, messenger: BinaryMessenger) {
         if (disposed) return
         disposed = true
         channel.setMethodCallHandler(null)
-        pending?.let { error(it, "closed") }
+        host = null
+        launchPicker = null
+        pending?.let { error(it.result, "closed") }
         pending = null
         current?.let { session ->
             session.aborted.set(true)
