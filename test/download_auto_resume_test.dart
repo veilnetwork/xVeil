@@ -86,6 +86,7 @@ class _StreamLink implements VeilTransport, StreamTransport {
   final NodeId _me;
   final _in = StreamController<InboundMessage>.broadcast();
   _StreamLink? peer;
+  bool streamOpensFail = false;
   final _accepts =
       <({ReliableStream stream, NodeId src, SenderProvenance provenance})>[];
   Completer<void>? _acceptWaiter;
@@ -138,6 +139,7 @@ class _StreamLink implements VeilTransport, StreamTransport {
   Future<ReliableStream?> openStream(NodeId dst) async {
     openStreamAttempts[dst.hex] = (openStreamAttempts[dst.hex] ?? 0) + 1;
     onStreamOpen?.call();
+    if (streamOpensFail) return null;
     final p = peer;
     if (p == null) return null;
     final aToB = _Chan(), bToA = _Chan();
@@ -699,33 +701,57 @@ void main() {
     expect(await sB.loadFile(cid), data);
   }, timeout: const Timeout(Duration(minutes: 1)));
 
-  test('zero-byte retries exhaust backoff and park the download', () async {
-    final cid = await offerToB(_rnd(4096, 14), 'no-progress.bin');
-    mB
-      ..downloadResumeLiveGrace = Duration.zero
-      ..downloadResumeBackoffBase = const Duration(milliseconds: 1)
-      ..downloadResumeBackoffCap = const Duration(milliseconds: 1);
-    cutLink();
-    var failures = 0;
-    final exhausted = Completer<void>();
-    final failureSub = mB.contentDownloadFailed.where((id) => id == cid).listen(
-      (_) {
-        if (++failures == 8) exhausted.complete();
+  for (final answersReoffers in [false, true]) {
+    test(
+      'zero-byte retries park the download '
+      '${answersReoffers ? 'even when the holder reoffers' : 'while offline'}',
+      () async {
+        final bytes = _rnd(4096, 14);
+        final cid = await offerToB(bytes, 'no-progress.bin');
+        mB
+          ..downloadResumeLiveGrace = Duration.zero
+          ..downloadResumeBackoffBase = const Duration(milliseconds: 10)
+          ..downloadResumeBackoffCap = const Duration(milliseconds: 10);
+        if (answersReoffers) {
+          tB.streamOpensFail = true;
+        } else {
+          cutLink();
+        }
+        final senderFrames = tA.sendsTo[b.hex] ?? 0;
+        var failures = 0;
+        final exhausted = Completer<void>();
+        final failureSub = mB.contentDownloadFailed
+            .where((id) => id == cid)
+            .listen((_) {
+              if (++failures == 8) exhausted.complete();
+            });
+        addTearDown(failureSub.cancel);
+
+        expect(
+          await mB.downloadContentFromAny([a], cid),
+          ContentDownloadResult.noOffer,
+        );
+        await exhausted.future.timeout(const Duration(seconds: 5));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+
+        expect(failures, 8);
+        expect(mB.autoResumeTicks, 7);
+        expect(await mB.pendingAutoResumeContentIds(), contains(cid));
+        if (answersReoffers) {
+          expect(tA.sendsTo[b.hex], greaterThan(senderFrames));
+        }
+
+        final received = mB.contentReceived.firstWhere(
+          (e) => e.contentId == cid,
+        );
+        tB.streamOpensFail = false;
+        healLink();
+        expect(await mB.requestContentReoffer(a, cid), isTrue);
+        await received.timeout(const Duration(seconds: 10));
+        expect(await sB.loadFile(cid), bytes);
       },
     );
-    addTearDown(failureSub.cancel);
-
-    expect(
-      await mB.downloadContentFromAny([a], cid),
-      ContentDownloadResult.noOffer,
-    );
-    await exhausted.future.timeout(const Duration(seconds: 5));
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-
-    expect(failures, 8);
-    expect(mB.autoResumeTicks, 7);
-    expect(await mB.pendingAutoResumeContentIds(), contains(cid));
-  });
+  }
 
   test('a download whose only holder is no longer a source parks, and a '
       'reconnect does not wake it', () async {

@@ -581,8 +581,9 @@ class _MessagingDownloadResume {
     if (manifest != null) {
       unawaited(_owner._persistServeManifest(manifest));
     }
-    _parked.remove(contentId);
-    _attempts.remove(contentId);
+    // Retries solicit offers themselves. A holder can answer every request
+    // while the transfer still gets no bytes, so keep its active backoff.
+    if (_parked.remove(contentId)) _attempts.remove(contentId);
     if (_timers.containsKey(contentId)) return;
     _schedule(contentId, after: const Duration(seconds: 3));
   }
