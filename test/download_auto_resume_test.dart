@@ -670,8 +670,15 @@ void main() {
     final mB2 = _makeService(tB, sB);
     _shrinkResumeDelays(mB2);
     final got = mB2.contentReceived.first;
+    final restored = mB2.contentResumeState.firstWhere(
+      (s) => s.containsKey(cid),
+    );
     mB2.start();
     try {
+      expect(
+        (await restored.timeout(const Duration(seconds: 5)))[cid],
+        ContentResumeState.retrying,
+      );
       final ev = await got.timeout(const Duration(seconds: 20));
       expect(ev.contentId, cid);
       expect(await sB.loadFile(cid), data);
@@ -703,7 +710,7 @@ void main() {
 
   for (final answersReoffers in [false, true]) {
     test(
-      'zero-byte retries park the download '
+      'zero-byte retries exhaust the attempt budget '
       '${answersReoffers ? 'even when the holder reoffers' : 'while offline'}',
       () async {
         final bytes = _rnd(4096, 14);
@@ -718,6 +725,11 @@ void main() {
           cutLink();
         }
         final senderFrames = tA.sendsTo[b.hex] ?? 0;
+        final states = <ContentResumeState?>[];
+        final resumeSub = mB.contentResumeState.listen(
+          (s) => states.add(s[cid]),
+        );
+        addTearDown(resumeSub.cancel);
         var failures = 0;
         final exhausted = Completer<void>();
         final failureSub = mB.contentDownloadFailed
@@ -737,17 +749,32 @@ void main() {
         expect(failures, 8);
         expect(mB.autoResumeTicks, 7);
         expect(await mB.pendingAutoResumeContentIds(), contains(cid));
+        expect(states, contains(ContentResumeState.paused));
         if (answersReoffers) {
           expect(tA.sendsTo[b.hex], greaterThan(senderFrames));
+        } else {
+          // A chat may open only after the download has already paused.
+          expect(
+            (await mB.contentResumeState.first)[cid],
+            ContentResumeState.paused,
+          );
         }
 
         final received = mB.contentReceived.firstWhere(
           (e) => e.contentId == cid,
         );
+        final resumed = mB.contentResumeState.firstWhere(
+          (s) => s[cid] == ContentResumeState.retrying,
+        );
+        final removed = mB.contentResumeState
+            .skip(1)
+            .firstWhere((s) => !s.containsKey(cid));
         tB.streamOpensFail = false;
         healLink();
         expect(await mB.requestContentReoffer(a, cid), isTrue);
+        await resumed.timeout(const Duration(seconds: 10));
         await received.timeout(const Duration(seconds: 10));
+        await removed.timeout(const Duration(seconds: 10));
         expect(await sB.loadFile(cid), bytes);
       },
     );

@@ -7226,6 +7226,12 @@ abstract class AppL10n {
   /// **'Resuming…'**
   String get fileResuming;
 
+  /// No description provided for @fileDownloadPaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Download paused'**
+  String get fileDownloadPaused;
+
   /// No description provided for @fileGoneAskResend.
   ///
   /// In en, this message translates to:

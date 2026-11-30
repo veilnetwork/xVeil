@@ -4183,6 +4183,9 @@ class AppL10nEs extends AppL10n {
   String get fileResuming => 'Reanudando…';
 
   @override
+  String get fileDownloadPaused => 'Descarga en pausa';
+
+  @override
   String get fileGoneAskResend =>
       'El remitente ya no tiene este archivo: pídele que lo envíe otra vez.';
 

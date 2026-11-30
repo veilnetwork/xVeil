@@ -4177,6 +4177,9 @@ class AppL10nRu extends AppL10n {
   String get fileResuming => 'Догрузка…';
 
   @override
+  String get fileDownloadPaused => 'Загрузка приостановлена';
+
+  @override
   String get fileGoneAskResend =>
       'У отправителя больше нет этого файла — попросите отправить его заново.';
 

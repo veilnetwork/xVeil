@@ -1710,6 +1710,7 @@
   "fileDownloading": "Descargando",
   "fileRequestingResend": "Pidiendo el archivo al remitente…",
   "fileResuming": "Reanudando…",
+  "fileDownloadPaused": "Descarga en pausa",
   "fileGoneAskResend": "El remitente ya no tiene este archivo: pídele que lo envíe otra vez.",
   "fileReofferFailed": "No se pudo obtener el archivo: pide al remitente que lo reenvíe.",
   "addIdentityTitle": "Añadir una identidad",

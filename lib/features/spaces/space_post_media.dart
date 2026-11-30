@@ -22,8 +22,7 @@ import '../../l10n/app_localizations.dart';
 import '../../state/group_service_providers.dart';
 import '../../state/messaging.dart'
     show
-        contentProgressProvider,
-        contentResumingProvider,
+        contentDownloadStatusProvider,
         kMaxIncomingFileBytes,
         messagingServiceProvider;
 import '../../state/providers.dart';
@@ -547,13 +546,9 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
 
   @override
   Widget build(BuildContext context) {
-    final progress = ref.watch(
-      contentProgressProvider.select((items) => items[_cid]),
+    final (progress: progress, pending: downloading, :paused) = ref.watch(
+      contentDownloadStatusProvider(_cid),
     );
-    final resuming = ref.watch(
-      contentResumingProvider.select((items) => items.contains(_cid)),
-    );
-    final downloading = progress != null || resuming;
     if (downloading && widget.media.kind == 'image') {
       _imageReadAttempted = false;
     } else if (_image == null && widget.media.kind == 'image') {
@@ -622,6 +617,7 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
                               child: Center(
                                 child: downloading
                                     ? CancelableDownloadProgress(
+                                        paused: paused,
                                         progress: progress,
                                         onCancel: () => unawaited(
                                           ref
@@ -655,7 +651,11 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
                                 ),
                                 Text(
                                   downloading
-                                      ? progress == null
+                                      ? paused
+                                            ? AppL10n.of(
+                                                context,
+                                              ).fileDownloadPaused
+                                            : progress == null
                                             ? AppL10n.of(context).fileResuming
                                             : '${(progress * 100).round()}%'
                                       : _formatBytes(widget.media.size),
@@ -664,7 +664,7 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
                               ],
                             ),
                           ),
-                          if (_busy)
+                          if (_busy && !downloading)
                             const SizedBox.square(
                               dimension: 24,
                               child: CircularProgressIndicator(
@@ -673,6 +673,7 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
                             )
                           else if (downloading)
                             CancelableDownloadProgress(
+                              paused: paused,
                               progress: progress,
                               onCancel: () => unawaited(
                                 ref

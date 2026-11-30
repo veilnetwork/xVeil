@@ -72,7 +72,8 @@ class _MessagingDownloadResume {
   StreamSubscription<({String contentId, String name, String? savedToPath})>?
   _receivedSub;
 
-  final _resuming = StreamController<Set<String>>.broadcast();
+  final _resumeChanges =
+      StreamController<Map<String, ContentResumeState>>.broadcast();
   final _destinationNeedsSelection = StreamController<String>.broadcast();
   final _destinationAccessDenied = StreamController<String>.broadcast();
   final _reportedAccessDenied = <String>{};
@@ -81,7 +82,7 @@ class _MessagingDownloadResume {
 
   Stream<String> get destinationNeedsSelection =>
       _destinationNeedsSelection.stream;
-  Set<String> _lastResuming = const {};
+  Map<String, ContentResumeState> _lastResumeState = const {};
 
   Duration startDelay = const Duration(seconds: 8);
   Duration backoffBase = const Duration(seconds: 10);
@@ -98,7 +99,15 @@ class _MessagingDownloadResume {
     Future<VeilPlainFileSink?> Function(String path, {bool resume}) value,
   ) => _testPlainFileSinkOpener = value;
 
-  Stream<Set<String>> get resuming => _resuming.stream;
+  Stream<Map<String, ContentResumeState>> get resumeState =>
+      Stream.multi((events) {
+        final subscription = _resumeChanges.stream.listen(
+          events.add,
+          onDone: events.close,
+        );
+        events.onCancel = subscription.cancel;
+        events.add(_lastResumeState);
+      });
 
   /// Replace suspended preparation and manifest waits before choosing a new sink.
   void beginUserRequest(String contentId) {
@@ -108,6 +117,7 @@ class _MessagingDownloadResume {
     _owner._contentAvailability.cancelReoffers(contentId);
     _owner._contentAvailability.retireReofferWait(contentId);
     _owner._cancelledDownloads.remove(contentId);
+    _unpark(contentId);
   }
 
   _DownloadPreparation? prepare(
@@ -300,7 +310,9 @@ class _MessagingDownloadResume {
         }
       }
       _pendingReadFailed = false;
-      return _pendingCache = map;
+      _pendingCache = map;
+      _emitResumeState();
+      return map;
     } catch (error, stack) {
       // Leave the durable bytes intact. Background readers can stay idle, but
       // a new request must not overwrite an unreadable registry with an empty
@@ -351,20 +363,32 @@ class _MessagingDownloadResume {
           _report('download-resume-layout', cause: error, stack: stack);
         }
       }
-      _emitResuming(map.keys.toSet());
+      _emitResumeState();
     });
     _writeChain = write.then<void>((_) {}, onError: (_) {});
     return write;
   }
 
-  void _emitResuming(Set<String> pending) {
-    if (_resuming.isClosed) return;
-    if (pending.length == _lastResuming.length &&
-        pending.containsAll(_lastResuming)) {
+  void _emitResumeState() {
+    if (_resumeChanges.isClosed) return;
+    final next = {
+      for (final id in _pendingCache?.keys ?? const <String>[])
+        id: _parked.contains(id)
+            ? ContentResumeState.paused
+            : ContentResumeState.retrying,
+    };
+    if (next.length == _lastResumeState.length &&
+        next.entries.every((e) => _lastResumeState[e.key] == e.value)) {
       return;
     }
-    _lastResuming = pending;
-    _resuming.add(pending);
+    _lastResumeState = Map.unmodifiable(next);
+    _resumeChanges.add(_lastResumeState);
+  }
+
+  void _unpark(String contentId) {
+    if (!_parked.remove(contentId)) return;
+    _attempts.remove(contentId);
+    _emitResumeState();
   }
 
   Future<void> record(
@@ -472,7 +496,7 @@ class _MessagingDownloadResume {
     if (!_canResume || _pendingCache?.containsKey(contentId) != true) return;
     _progressAt[contentId] = DateTime.now();
     _attempts.remove(contentId);
-    _parked.remove(contentId);
+    _unpark(contentId);
   }
 
   Future<void> _removePending(
@@ -513,6 +537,7 @@ class _MessagingDownloadResume {
           if (path != null && event.savedToPath == null) {
             // The container copy can satisfy this external save without
             // waiting for the next network retry.
+            _unpark(event.contentId);
             _schedule(event.contentId);
           }
           return false;
@@ -581,7 +606,7 @@ class _MessagingDownloadResume {
     }
     // Retries solicit offers themselves. A holder can answer every request
     // while the transfer still gets no bytes, so keep its active backoff.
-    if (_parked.remove(contentId)) _attempts.remove(contentId);
+    _unpark(contentId);
     if (_timers.containsKey(contentId)) return;
     _schedule(contentId, after: const Duration(seconds: 3));
   }
@@ -624,8 +649,7 @@ class _MessagingDownloadResume {
           continue;
         }
         if (!intent.peers.contains(peerHex)) continue;
-        _parked.remove(contentId);
-        _attempts.remove(contentId);
+        _unpark(contentId);
         devLog(
           () =>
               'xVeil[content]: holder ${peer.short} is alive — un-parking '
@@ -645,7 +669,7 @@ class _MessagingDownloadResume {
       final attempt = (_attempts[contentId] ?? 0) + 1;
       _attempts[contentId] = attempt;
       if (attempt >= _resumeParkAfterAttempts) {
-        _parked.add(contentId);
+        if (_parked.add(contentId)) _emitResumeState();
         diagnosticJournal.record(
           DiagnosticEvent.downloadParked,
           values: {DiagnosticMetric.attempt: attempt},
@@ -754,7 +778,7 @@ class _MessagingDownloadResume {
           await _anyEligibleSource(peers, contentId, isCurrent);
       if (!isCurrent()) return;
       if (!eligible) {
-        _parked.add(contentId);
+        if (_parked.add(contentId)) _emitResumeState();
         diagnosticJournal.record(
           DiagnosticEvent.downloadParked,
           values: {DiagnosticMetric.sources: peers.length},
@@ -903,7 +927,7 @@ class _MessagingDownloadResume {
     await _receivedSub?.cancel();
     _receivedSub = null;
     await _writeChain;
-    await _resuming.close();
+    await _resumeChanges.close();
     await _destinationNeedsSelection.close();
     await _destinationAccessDenied.close();
   }

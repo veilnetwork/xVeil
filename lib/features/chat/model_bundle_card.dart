@@ -34,6 +34,7 @@ class ModelBundleCard extends ConsumerStatefulWidget {
     required this.downloaded,
     this.sizeBytes,
     this.progress,
+    this.paused = false,
     this.onDownload,
   });
 
@@ -42,6 +43,7 @@ class ModelBundleCard extends ConsumerStatefulWidget {
   final bool downloaded;
   final int? sizeBytes;
   final double? progress;
+  final bool paused;
   final VoidCallback? onDownload;
 
   @override
@@ -241,17 +243,25 @@ class _ModelBundleCardState extends ConsumerState<ModelBundleCard> {
             // the only offer is to fetch them.
             FilledButton.tonalIcon(
               onPressed: widget.onDownload,
-              icon: widget.progress != null
+              icon: widget.paused
+                  ? const Icon(Icons.cancel_outlined, size: 18)
+                  : widget.progress != null
                   ? SizedBox(
                       width: 16,
                       height: 16,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        value: widget.progress,
+                        value: widget.progress == 0 ? null : widget.progress,
                       ),
                     )
                   : const Icon(Icons.download_outlined, size: 18),
-              label: Text(l.modelBundleDownload),
+              label: Text(
+                widget.paused
+                    ? l.fileDownloadPaused
+                    : widget.progress != null
+                    ? l.actionCancel
+                    : l.modelBundleDownload,
+              ),
             )
           else
             FilledButton.tonalIcon(

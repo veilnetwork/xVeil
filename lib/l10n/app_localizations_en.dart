@@ -4140,6 +4140,9 @@ class AppL10nEn extends AppL10n {
   String get fileResuming => 'Resuming…';
 
   @override
+  String get fileDownloadPaused => 'Download paused';
+
+  @override
   String get fileGoneAskResend =>
       'The sender no longer has this file — ask them to send it again.';
 

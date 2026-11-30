@@ -355,21 +355,20 @@ final contentProgressProvider =
       (ref) => ContentProgressNotifier(ref.watch(messagingServiceProvider)),
     );
 
-/// The set of contentIds with a background auto-resume record (queued /
-/// retrying — the sender may be offline). Drives the file bubble's "resuming…"
-/// hint for a parked download, which shows NO [contentProgress] until a pull
-/// actually starts moving bytes.
-class ContentResumingNotifier extends StateNotifier<Set<String>> {
-  ContentResumingNotifier(MessagingService svc)
-    : this.forStream(svc.contentResuming);
+/// Durable requests remain visible whether they are retrying or paused.
+class ContentResumeNotifier
+    extends StateNotifier<Map<String, ContentResumeState>> {
+  ContentResumeNotifier(MessagingService svc)
+    : this.forStream(svc.contentResumeState);
 
   @visibleForTesting
-  ContentResumingNotifier.forStream(Stream<Set<String>> resuming)
-    : super(const {}) {
+  ContentResumeNotifier.forStream(
+    Stream<Map<String, ContentResumeState>> resuming,
+  ) : super(const {}) {
     _sub = resuming.listen((s) => state = s);
   }
 
-  StreamSubscription<Set<String>>? _sub;
+  StreamSubscription<Map<String, ContentResumeState>>? _sub;
 
   @override
   void dispose() {
@@ -378,10 +377,35 @@ class ContentResumingNotifier extends StateNotifier<Set<String>> {
   }
 }
 
-final contentResumingProvider =
-    StateNotifierProvider<ContentResumingNotifier, Set<String>>(
-      (ref) => ContentResumingNotifier(ref.watch(messagingServiceProvider)),
-    );
+final contentResumeStateProvider =
+    StateNotifierProvider<
+      ContentResumeNotifier,
+      Map<String, ContentResumeState>
+    >((ref) => ContentResumeNotifier(ref.watch(messagingServiceProvider)));
+
+final contentDownloadStatusProvider = Provider.autoDispose
+    .family<({double? progress, bool pending, bool paused}), String?>((
+      ref,
+      contentId,
+    ) {
+      if (contentId == null) {
+        return (progress: null, pending: false, paused: false);
+      }
+      final resume = ref.watch(
+        contentResumeStateProvider.select((states) => states[contentId]),
+      );
+      if (resume == ContentResumeState.paused) {
+        return (progress: null, pending: true, paused: true);
+      }
+      final progress = ref.watch(
+        contentProgressProvider.select((items) => items[contentId]),
+      );
+      return (
+        progress: progress,
+        pending: progress != null || resume != null,
+        paused: false,
+      );
+    });
 
 Stream<T> _messagingSnapshots<T>(
   Stream<void> changes,

@@ -89,24 +89,26 @@ void main() {
     expect(notifier.state['c2'], 0.1);
   });
 
-  group('ContentResumingNotifier', () {
-    test('mirrors the set of queued/retrying auto-resume contentIds', () async {
-      final resuming = StreamController<Set<String>>.broadcast();
-      final n = ContentResumingNotifier.forStream(resuming.stream);
+  group('ContentResumeNotifier', () {
+    test('tracks retrying, paused, and removed requests', () async {
+      final resuming =
+          StreamController<Map<String, ContentResumeState>>.broadcast();
+      final n = ContentResumeNotifier.forStream(resuming.stream);
       addTearDown(() async {
         n.dispose();
         await resuming.close();
       });
       expect(n.state, isEmpty);
 
-      resuming.add({'a', 'b'});
+      const active = {'a': ContentResumeState.retrying};
+      const paused = {'a': ContentResumeState.paused};
+      resuming.add(active);
       await Future<void>.delayed(Duration.zero);
-      expect(n.state, {'a', 'b'});
+      expect(n.state, active);
 
-      // 'a' completed / started progressing → drops out of the parked set.
-      resuming.add({'b'});
+      resuming.add(paused);
       await Future<void>.delayed(Duration.zero);
-      expect(n.state, {'b'});
+      expect(n.state, paused);
 
       resuming.add(const {});
       await Future<void>.delayed(Duration.zero);

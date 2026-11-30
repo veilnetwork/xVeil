@@ -14,6 +14,7 @@ import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/loopback_transport.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/file_download_policy.dart';
+import 'package:xveil/features/chat/cancelable_download_progress.dart';
 import 'package:xveil/features/chat/chat_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/media_ffi.dart';
@@ -28,6 +29,8 @@ Widget _host(
   Stream<List<Message>>? messagesStream,
   HiddenVolumeStorage? storage,
   MessagingService? messaging,
+  Stream<Map<String, ContentResumeState>>? resumeState,
+  Stream<({String contentId, int done, int total})>? progress,
   bool pushedChat = false,
 }) => ProviderScope(
   overrides: [
@@ -38,6 +41,15 @@ Widget _host(
     if (storage != null) singleSpaceStorageProvider.overrideWithValue(storage),
     if (messaging != null)
       messagingServiceProvider.overrideWithValue(messaging),
+    if (resumeState != null)
+      contentResumeStateProvider.overrideWith(
+        (ref) => ContentResumeNotifier.forStream(resumeState),
+      ),
+    if (progress != null)
+      contentProgressProvider.overrideWith(
+        (ref) =>
+            ContentProgressNotifier.forStreams(progress, const Stream.empty()),
+      ),
   ],
   child: MaterialApp(
     localizationsDelegates: AppL10n.localizationsDelegates,
@@ -302,6 +314,71 @@ void main() {
     expect(find.byIcon(Icons.download_done_outlined), findsOneWidget);
     expect(find.byIcon(Icons.download_outlined), findsNothing);
   });
+
+  testWidgets(
+    'paused file replaces stale progress and shows progress again after resume',
+    (tester) async {
+      const cid = 'fixture-content';
+      final resume =
+          StreamController<Map<String, ContentResumeState>>.broadcast();
+      final progress =
+          StreamController<
+            ({String contentId, int done, int total})
+          >.broadcast();
+      addTearDown(resume.close);
+      addTearDown(progress.close);
+      await tester.pumpWidget(
+        _host(
+          _c(ContactStatus.accepted),
+          resumeState: resume.stream,
+          progress: progress.stream,
+          messages: [
+            Message(
+              id: 'offer',
+              conversationId: _hex,
+              direction: MessageDirection.incoming,
+              body: 'document.pdf',
+              timestamp: DateTime(2026, 1, 1),
+              fileContentId: cid,
+              fileName: 'document.pdf',
+            ),
+          ],
+        ),
+      );
+      await tester.pump();
+      final indicator = find.byType(CancelableDownloadProgress);
+      resume.add({cid: ContentResumeState.retrying});
+      progress.add((contentId: cid, done: 1, total: 4));
+      await tester.pump();
+      expect(
+        tester.widget<CancelableDownloadProgress>(indicator).progress,
+        0.25,
+      );
+      resume.add({cid: ContentResumeState.paused});
+      await tester.pump();
+      expect(find.text('Download paused'), findsOneWidget);
+      expect(
+        tester.widget<CancelableDownloadProgress>(indicator).paused,
+        isTrue,
+      );
+      expect(
+        find.descendant(
+          of: indicator,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsNothing,
+      );
+      resume.add({cid: ContentResumeState.retrying});
+      progress.add((contentId: cid, done: 2, total: 4));
+      await tester.pump();
+      expect(find.text('Download paused'), findsNothing);
+      expect(
+        tester.widget<CancelableDownloadProgress>(indicator).progress,
+        0.5,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets(
     'a reoffer timeout preserves the selected plaintext file',

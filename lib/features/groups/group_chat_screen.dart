@@ -38,8 +38,7 @@ import '../../state/messaging.dart'
     show
         MessagingService,
         conversationsProvider,
-        contentProgressProvider,
-        contentResumingProvider,
+        contentDownloadStatusProvider,
         kMaxIncomingFileBytes,
         messagingServiceProvider;
 import '../../state/notifications.dart' show activeConversationProvider;
@@ -2224,11 +2223,9 @@ class _GroupFileAttachment extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final cid = attachment.cid;
     if (cid == null) return const SizedBox.shrink();
-    final progress = ref.watch(contentProgressProvider.select((m) => m[cid]));
-    final resuming = ref.watch(
-      contentResumingProvider.select((ids) => ids.contains(cid)),
+    final (progress: progress, pending: downloading, :paused) = ref.watch(
+      contentDownloadStatusProvider(cid),
     );
-    final downloading = progress != null || resuming;
     void cancel() => _cancelGroupContentDownload(ref, cid);
     final isVideo = attachment.kind == 'video';
     Uint8List? thumb;
@@ -2273,6 +2270,7 @@ class _GroupFileAttachment extends ConsumerWidget {
                       if (downloading)
                         Center(
                           child: CancelableDownloadProgress(
+                            paused: paused,
                             progress: progress,
                             onCancel: cancel,
                             size: 42,
@@ -2347,6 +2345,8 @@ class _GroupFileAttachment extends ConsumerWidget {
                       Text(
                         !downloading
                             ? _formatGroupBytes(attachment.w)
+                            : paused
+                            ? AppL10n.of(context).fileDownloadPaused
                             : progress == null
                             ? AppL10n.of(context).fileResuming
                             : '${(progress * 100).round()}%',
@@ -2360,6 +2360,7 @@ class _GroupFileAttachment extends ConsumerWidget {
                 const SizedBox(width: 8),
                 if (downloading)
                   CancelableDownloadProgress(
+                    paused: paused,
                     progress: progress,
                     onCancel: cancel,
                     size: 22,
@@ -2381,7 +2382,7 @@ class _GroupFileAttachment extends ConsumerWidget {
 
 /// A ref-form image (content path): renders the FULL bytes from the file
 /// store once fetched, else the in-message thumb with a download affordance /
-/// live progress ring on top. Completion flips [contentProgressProvider]
+/// live progress ring on top. Completion updates [contentDownloadStatusProvider]
 /// (entry removed) → rebuild → the store now holds the blob → full render.
 class _GroupRefImage extends ConsumerStatefulWidget {
   const _GroupRefImage({required this.attachment, this.onFetch});
@@ -2446,11 +2447,9 @@ class _GroupRefImageState extends ConsumerState<_GroupRefImage> {
   @override
   Widget build(BuildContext context) {
     final cid = _cid;
-    final progress = ref.watch(contentProgressProvider.select((m) => m[cid]));
-    final resuming = ref.watch(
-      contentResumingProvider.select((ids) => ids.contains(cid)),
+    final (progress: progress, pending: downloading, :paused) = ref.watch(
+      contentDownloadStatusProvider(cid),
     );
-    final downloading = progress != null || resuming;
     final downloadEnded = _wasDownloading && !downloading;
     _wasDownloading = downloading;
     final last = _lastAttemptAt;
@@ -2492,6 +2491,7 @@ class _GroupRefImageState extends ConsumerState<_GroupRefImage> {
         if (_full == null && downloading)
           Center(
             child: CancelableDownloadProgress(
+              paused: paused,
               progress: progress,
               onCancel: cancel,
               size: 40,
@@ -2534,13 +2534,9 @@ class _GroupVoiceRow extends ConsumerWidget {
     final active = play.isActive(messageRef);
     final playing = play.isPlaying(messageRef);
     final cid = attachment.cid;
-    final fetching = cid == null
-        ? null
-        : ref.watch(contentProgressProvider.select((m) => m[cid]));
-    final resuming =
-        cid != null &&
-        ref.watch(contentResumingProvider.select((ids) => ids.contains(cid)));
-    final downloading = fetching != null || resuming;
+    final (progress: fetching, pending: downloading, :paused) = ref.watch(
+      contentDownloadStatusProvider(cid),
+    );
     // durationMs rides in the attachment's `w` (see _toggleVoiceRecording).
     final label = active
         ? formatVoiceDuration(Duration(milliseconds: play.positionMs))
@@ -2585,6 +2581,7 @@ class _GroupVoiceRow extends ConsumerWidget {
               },
               icon: downloading
                   ? CancelableDownloadProgress(
+                      paused: paused,
                       progress: fetching,
                       onCancel: () => _cancelGroupContentDownload(ref, cid!),
                       size: 24,
@@ -2637,13 +2634,9 @@ class _GroupVnoteCircle extends ConsumerWidget {
     final active = play.isActive(messageRef);
     final playing = play.isPlaying(messageRef);
     final cid = attachment.cid;
-    final fetching = cid == null
-        ? null
-        : ref.watch(contentProgressProvider.select((m) => m[cid]));
-    final resuming =
-        cid != null &&
-        ref.watch(contentResumingProvider.select((ids) => ids.contains(cid)));
-    final downloading = fetching != null || resuming;
+    final (progress: fetching, pending: downloading, :paused) = ref.watch(
+      contentDownloadStatusProvider(cid),
+    );
     final label = active
         ? formatVoiceDuration(Duration(milliseconds: play.positionMs))
         : formatVoiceDuration(Duration(milliseconds: attachment.w));
@@ -2691,6 +2684,7 @@ class _GroupVnoteCircle extends ConsumerWidget {
                         Center(
                           child: downloading
                               ? CancelableDownloadProgress(
+                                  paused: paused,
                                   progress: fetching,
                                   onCancel: () =>
                                       _cancelGroupContentDownload(ref, cid!),

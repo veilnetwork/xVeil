@@ -10,6 +10,7 @@ class CancelableDownloadProgress extends StatelessWidget {
     super.key,
     required this.progress,
     required this.onCancel,
+    this.paused = false,
     this.size = 36,
     this.strokeWidth = 2.5,
     this.color,
@@ -17,6 +18,7 @@ class CancelableDownloadProgress extends StatelessWidget {
 
   final double? progress;
   final VoidCallback onCancel;
+  final bool paused;
   final double size;
   final double strokeWidth;
   final Color? color;
@@ -24,30 +26,43 @@ class CancelableDownloadProgress extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final resolved = color ?? Theme.of(context).colorScheme.primary;
+    final l = AppL10n.of(context);
+    final target = InkResponse(
+      onTap: onCancel,
+      radius: size / 2 + 6,
+      customBorder: const CircleBorder(),
+      child: SizedBox.square(
+        dimension: size,
+        child: paused
+            ? Icon(Icons.cancel_outlined, size: size, color: resolved)
+            : Stack(
+                alignment: Alignment.center,
+                children: [
+                  SizedBox.expand(
+                    child: CircularProgressIndicator(
+                      value: progress == null || progress == 0
+                          ? null
+                          : progress,
+                      strokeWidth: strokeWidth,
+                      color: resolved,
+                    ),
+                  ),
+                  Icon(Icons.close_rounded, size: size * 0.48, color: resolved),
+                ],
+              ),
+      ),
+    );
     return Semantics(
       button: true,
-      label: AppL10n.of(context).actionCancel,
-      child: InkResponse(
-        onTap: onCancel,
-        radius: size / 2 + 6,
-        customBorder: const CircleBorder(),
-        child: SizedBox.square(
-          dimension: size,
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              SizedBox.expand(
-                child: CircularProgressIndicator(
-                  value: progress == null || progress == 0 ? null : progress,
-                  strokeWidth: strokeWidth,
-                  color: resolved,
-                ),
-              ),
-              Icon(Icons.close_rounded, size: size * 0.48, color: resolved),
-            ],
-          ),
-        ),
-      ),
+      label: paused ? l.fileDownloadPaused : l.actionCancel,
+      hint: paused ? l.actionCancel : null,
+      child: paused
+          ? Tooltip(
+              message: l.fileDownloadPaused,
+              excludeFromSemantics: true,
+              child: target,
+            )
+          : target,
     );
   }
 }

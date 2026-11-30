@@ -458,6 +458,9 @@ enum ContentDownloadResult {
   noOffer,
 }
 
+/// Retry state for a saved download request.
+enum ContentResumeState { retrying, paused }
+
 /// A live byte source the SENDER serves a large file from directly — the user's
 /// ORIGINAL file on disk — instead of a stored/duplicated copy. [read] returns
 /// exactly [length] bytes at [offset]; [close] releases the underlying handle

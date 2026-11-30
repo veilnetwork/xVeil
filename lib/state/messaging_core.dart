@@ -4265,12 +4265,10 @@ class MessagingService {
   Future<List<String>> pendingAutoResumeContentIds() =>
       _downloadResume.pendingContentIds();
 
-  /// contentIds with a durable auto-resume record right now (queued / retrying
-  /// in the background — the sender may be offline). Distinct from
-  /// [contentProgress], which fires only while a pull is ACTIVELY moving bytes;
-  /// a parked resume shows no progress, so the UI would otherwise look idle.
-  /// The UI shows "resuming…" when a cid is here but has no live progress.
-  Stream<Set<String>> get contentResuming => _downloadResume.resuming;
+  /// Current durable requests and their retry state, including paused downloads
+  /// waiting for new evidence that a holder is available.
+  Stream<Map<String, ContentResumeState>> get contentResumeState =>
+      _downloadResume.resumeState;
   Stream<String> get contentDownloadDestinationAccessDenied =>
       _downloadResume.destinationAccessDenied;
 
