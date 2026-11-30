@@ -400,6 +400,89 @@ void main() {
     }),
   );
 
+  for (final (onTimer, acknowledged) in [
+    (true, false),
+    (false, false),
+    (true, true),
+  ]) {
+    test(
+      'contact acceptance recovery during a ${onTimer ? 'periodic' : 'manual'} '
+      'outbox pass respects receipt=$acknowledged',
+      () => _withFixture((f) {
+        final peer = _id(2), other = _id(3);
+        const requestId = '00000000-0000-4000-8000-000000000001';
+        final control = f.queueControl(other);
+        f.clock = f.clock.add(const Duration(seconds: 20));
+        f.finish(
+          f.storage.upsertContact(
+            Contact(
+              nodeId: peer,
+              status: ContactStatus.pendingIncoming,
+              incomingRequestId: requestId,
+            ),
+          ),
+        );
+        f.finish(f.service.acceptContact(peer));
+        final acceptance = f
+            .finish(f.storage.pendingOutboxFrames())
+            .singleWhere((frame) => frame.peerHex == peer.hex);
+        expect(
+          WireEnvelope.decode(acceptance.wire).contactRequestId,
+          requestId,
+        );
+        expect(f.frameCopies(acceptance.frameId), 1);
+
+        f.clock = f.clock.add(const Duration(seconds: 11));
+        final hold = Completer<void>();
+        f.transport.onSend = (_, frame) =>
+            frame.frameId == control ? hold.future : null;
+        Future<void>? manual;
+        try {
+          if (onTimer) {
+            f.time.elapse(const Duration(seconds: 3));
+          } else {
+            manual = f.service.flushOutbox();
+            f.drain();
+          }
+          expect(f.frameCopies(control), 2, reason: 'control send is parked');
+          final elapsed = f.time.elapsed;
+          for (var i = 0; i < 3; i++) {
+            f.routeUp(peer);
+          }
+          expect(f.frameCopies(acceptance.frameId), 1);
+          if (acknowledged) {
+            f.finish(
+              f.service.deliverInbound(
+                InboundMessage(
+                  src: peer,
+                  provenance: SenderProvenance.sessionPeer,
+                  payload: WireEnvelope.ack(acceptance.frameId).encode(),
+                ),
+              ),
+            );
+            expect(
+              f.finish(f.storage.containsOutboxFrame(acceptance)),
+              isFalse,
+            );
+          }
+          hold.complete();
+          if (manual != null) f.finish(manual);
+          f.drain();
+          expect(f.frameCopies(acceptance.frameId), acknowledged ? 1 : 2);
+          expect(
+            f.frameCopies(control),
+            2,
+            reason: 'other peer kept its grace',
+          );
+          expect(f.time.elapsed, elapsed, reason: 'no periodic tick fired');
+        } finally {
+          if (!hold.isCompleted) hold.complete();
+          f.drain();
+        }
+      }),
+    );
+  }
+
   test(
     'early reachability keeps the control retry due at the end of grace',
     () => _withFixture((f) {

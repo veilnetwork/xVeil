@@ -82,6 +82,8 @@ class _LiveOutboxAttempt {
   bool invalidated = false;
 }
 
+enum _OutboxRecovery { callsOnly, full }
+
 /// Durable control-frame persistence, deduplication, acknowledgement and
 /// bounded live re-drive.
 ///
@@ -96,7 +98,7 @@ class _MessagingOutbox {
   final _retirements = AsyncTasks();
 
   _OutboxFlushSnapshot? _flushSnapshot;
-  bool _overlayCallFlushPending = false;
+  _OutboxRecovery? _pendingRecovery;
 
   // A wait deadline does not cancel the underlying transport future. Keep
   // the recipient occupied until that future actually settles, across flush
@@ -391,7 +393,8 @@ class _MessagingOutbox {
   /// An early signal must still schedule that earlier retry: otherwise a
   /// short recovery burst ending before grace expires leaves the frame on
   /// its full backoff until another inbound arrives. The periodic flush owns
-  /// future deadlines; return whether any frame becomes due right now.
+  /// future deadlines. Start or retain an immediate pass for newly due frames.
+  /// Return whether the service should also wake its other retry work.
   bool nudge(String peerHex) {
     final now = _owner._retryNow();
     var nudged = false;
@@ -410,6 +413,7 @@ class _MessagingOutbox {
         if (!nextAt.isAfter(now)) nudged = true;
       }
     }
+    if (nudged) unawaited(_flushAfterRecovery(_OutboxRecovery.full));
     return nudged;
   }
 
@@ -858,34 +862,43 @@ class _MessagingOutbox {
       }
       hasWaitingCall = true;
     }
-    if (hasWaitingCall) unawaited(_flushOverlayCalls());
+    if (hasWaitingCall) {
+      unawaited(_flushAfterRecovery(_OutboxRecovery.callsOnly));
+    }
   }
 
-  Future<void> _flushOverlayCalls() async {
+  Future<void> _flushAfterRecovery(_OutboxRecovery recovery) async {
     try {
-      await flush(callsOnly: true);
+      await _flushPass(recovery: recovery);
     } catch (_) {
       // The periodic flush will retry.
     }
   }
 
-  Future<void> flush({bool callsOnly = false}) async {
+  Future<void> flush() => _flushPass();
+
+  Future<void> _flushPass({_OutboxRecovery? recovery}) async {
     // The periodic timer outlives lock/unlock; a deliberately closed volume is
     // not an error and must not wake its worker every three seconds.
     if (!_owner._storage.isOpen || _owner._disposed) return;
     if (_flushSnapshot != null) {
-      if (callsOnly) _overlayCallFlushPending = true;
+      // The active snapshot may have passed the newly reachable frame.
+      // A full wake subsumes a call-only wake, in either arrival order.
+      if (recovery != null && _pendingRecovery != _OutboxRecovery.full) {
+        _pendingRecovery = recovery;
+      }
       return;
     }
     final snapshot = _OutboxFlushSnapshot();
     _flushSnapshot = snapshot;
     try {
-      await _flush(snapshot, callsOnly: callsOnly);
+      await _flush(snapshot, callsOnly: recovery == _OutboxRecovery.callsOnly);
     } finally {
       _flushSnapshot = null;
-      if (_overlayCallFlushPending) {
-        _overlayCallFlushPending = false;
-        unawaited(_flushOverlayCalls());
+      final pending = _pendingRecovery;
+      _pendingRecovery = null;
+      if (pending != null) {
+        unawaited(_flushAfterRecovery(pending));
       }
     }
   }
@@ -1565,6 +1578,7 @@ class _MessagingOutbox {
           'xVeil[durable]: ${peerHex.substring(0, 8)} answered after '
           '${now.difference(heard).inMinutes}m of silence — its queue is due now',
     );
+    unawaited(_flushAfterRecovery(_OutboxRecovery.full));
     return true;
   }
 
@@ -1998,7 +2012,7 @@ class _MessagingOutbox {
 
   void dispose() {
     _callReceiptKeys.clear();
-    _overlayCallFlushPending = false;
+    _pendingRecovery = null;
     _flushSnapshot?.cancel();
     _activeLivePeers.clear();
     for (final timer in _fastCallRetryTimers.values) {
