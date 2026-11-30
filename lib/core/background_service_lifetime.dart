@@ -86,7 +86,7 @@ class BackgroundServiceActions {
     final microphone = AndroidMicrophoneLifetime.current();
     final network = CallNetworkActivity.shared;
     return BackgroundServiceActions(
-      start: VeilBackground.start,
+      start: () => VeilBackground.start(keepNodeAlive: true),
       stop: VeilBackground.stop,
       sealResources: () {
         microphone.sealAdmission();

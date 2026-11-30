@@ -67,6 +67,17 @@ void main() {
     secureScreen.debugReset();
   });
 
+  test('reapplies existing holders after an Android window change', () async {
+    final screen = SecureScreen();
+    final holder = Object();
+    await screen.hold(holder);
+    await screen.reapplyForNewWindow();
+    expect(secureCalls, [true, true]);
+    expect(screen.holderCount, 1);
+    await screen.release(holder);
+    expect(secureCalls, [true, true, false]);
+  });
+
   group('a platform that refuses is retried, not believed', () {
     // audit report10 X-06. The flag used to be told to the platform only on the
     // transition into engaged, and a PlatformException there was swallowed: the

@@ -22,6 +22,47 @@ void main() {
       expect(verifier.destroy, returnsNormally);
     },
   );
+  test('a retained window requires startup-scoped credentials', () async {
+    final first = _Storage(), second = _Storage();
+    final container = ProviderContainer(
+      overrides: [storageProvider.overrideWithValue(first)],
+    );
+    addTearDown(container.dispose);
+    final verifier = ScreenLockVerifier.forPassword('window password');
+    addTearDown(verifier.destroy);
+    final lock = container.read(screenLockProvider.notifier);
+    expect(lock.guardBackgroundWindow(), isFalse);
+    lock.rememberVerifier(verifier);
+    const nodes = [0, 1, 2, 5];
+    expect(
+      await lock.configureQuickUnlock(
+        password: 'window password',
+        grid: 3,
+        nodes: nodes,
+        system: false,
+        reason: 'test',
+      ),
+      isTrue,
+    );
+    expect(lock.guardBackgroundWindow(), isTrue);
+    final previousWindow = lock.backgroundWindowSession;
+    expect(previousWindow, isNotNull);
+    expect(lock.guardBackgroundWindow(), isTrue);
+    expect(lock.backgroundWindowSession, isNot(same(previousWindow)));
+    expect(lock.tryUnlockPattern(nodes, grid: 3), isFalse);
+    expect(lock.tryUnlock('wrong password'), isFalse);
+
+    container.updateOverrides([storageProvider.overrideWithValue(second)]);
+    final newView = container.read(screenLockProvider);
+    expect(newView.locked, isTrue);
+    expect(newView.backgroundReentry, isTrue);
+    expect(lock.tryUnlock('window password'), isFalse);
+    lock.rememberVerifier(verifier);
+    expect(lock.tryUnlock('window password'), isTrue);
+    expect(lock.backgroundWindowSession, isNull);
+    expect(container.read(screenLockProvider).locked, isFalse);
+    await Future<void>.delayed(Duration.zero);
+  });
   test(
     'storage rebuild cannot inherit a password without explicit session restoration',
     () async {

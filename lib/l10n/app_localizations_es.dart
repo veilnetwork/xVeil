@@ -3662,7 +3662,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get settingsKeepNodeBackgroundHint =>
-      'Sigue recibiendo mensajes con la aplicación minimizada o la pantalla apagada. Muestra una notificación permanente y gasta más batería.';
+      'Recibe mensajes con la ventana cerrada. La sesión sigue en memoria y xVeil comprueba el acceso al volver a abrir la aplicación. Android muestra una notificación permanente y puede aumentar el consumo de batería.';
 
   @override
   String get settingsFolderPanel => 'Panel de carpetas';
@@ -5550,7 +5550,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get networkBackgroundHint =>
-      'Solo en Android. Mantiene vivo el nodo —tu proxy y la entrega de mensajes entrantes— después de que salgas de la aplicación. Requiere una notificación permanente (para que se vea que la aplicación está funcionando) y gasta más batería.';
+      'Solo en Android. Mantiene activos el nodo, el proxy y la entrega de mensajes con la ventana cerrada. La sesión sigue en memoria y xVeil comprueba el acceso al volver a abrir la aplicación. Android muestra una notificación permanente y puede aumentar el consumo de batería.';
 
   @override
   String get networkBackgroundAllowTitle =>
@@ -7830,7 +7830,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get networkBackgroundOfferBody =>
-      'Sin esto Android detiene xVeil en cuanto se apaga la pantalla: el nodo se para, dejan de llegar mensajes y la aplicación sigue pareciendo correcta. Algunos teléfonos (Xiaomi, Samsung) esconden además un “Inicio automático” en los ajustes de la propia aplicación que también debe estar activado.\n\nPuedes activarlo más tarde en cualquier momento: Ajustes → Red overlay → Funcionar en segundo plano.';
+      'Permite la actividad en segundo plano para recibir mensajes con la ventana de xVeil cerrada. La sesión sigue en memoria y xVeil comprueba el acceso al volver a abrir la aplicación. Android muestra una notificación permanente y puede aumentar el consumo de batería. En algunos teléfonos también debes quitar las restricciones de batería o activar el inicio automático.\n\nPuedes cambiar esta opción en Ajustes → Red overlay → Funcionar en segundo plano.';
 
   @override
   String get networkBackgroundNeverAsk => 'No volver a preguntar';

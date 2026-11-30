@@ -23,6 +23,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterFragment
 import io.flutter.embedding.android.FlutterFragmentActivity
+import io.flutter.embedding.android.FlutterView
 import io.flutter.embedding.engine.FlutterEngine
 import com.veil.veil_flutter.CallScreenActivity
 import com.veil.veil_flutter.CallActionCapability
@@ -71,8 +72,8 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
     private var previousCallVolumeStream: Int? = null
     private var documentExport: DocumentExport? = null
     private var quickUnlock: NativeQuickUnlock? = null
-    private var defaultNetworkObserver: DefaultNetworkObserver? = null
-    private var defaultNetworkEngine: FlutterEngine? = null
+    private var reusedBackgroundEngine = false
+    private var discardBackgroundEngine = false
 
     private val forwardBackToFlutter = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
@@ -92,7 +93,52 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
         return BackFlutterFragment().apply { arguments = defaults.arguments }
     }
 
+    override fun provideFlutterEngine(context: Context): FlutterEngine? =
+        BackgroundNodeEngine.claim().also { reusedBackgroundEngine = it != null }
+
     class BackFlutterFragment : FlutterFragment() {
+        override fun shouldDestroyEngineWithHost(): Boolean {
+            val engine = flutterEngine ?: return super.shouldDestroyEngineWithHost()
+            val host = activity as? MainActivity ?: return super.shouldDestroyEngineWithHost()
+            return host.discardBackgroundEngine || !BackgroundNodeEngine.detach(engine)
+        }
+
+        override fun attachToEngineAutomatically(): Boolean =
+            (activity as? MainActivity)?.reusedBackgroundEngine != true
+
+        override fun onViewCreated(view: android.view.View, savedInstanceState: Bundle?) {
+            super.onViewCreated(view, savedInstanceState)
+            val host = activity as? MainActivity ?: return
+            if (!host.reusedBackgroundEngine) return
+            val target = view as FlutterView
+            val engine = flutterEngine ?: return
+            check(!target.isAttachedToFlutterEngine)
+            fun current() =
+                activity === host && view === this.view && flutterEngine === engine &&
+                    !host.isFinishing && !host.discardBackgroundEngine
+            val deadline = Runnable {
+                if (current()) {
+                    host.discardBackgroundEngine = true
+                    host.finishAndRemoveTask()
+                    // An unresponsive isolate cannot certify the old nodes
+                    // stopped or the profile released its native handles.
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                }
+            }
+            target.postDelayed(deadline, BackgroundNodeEngine.HANDOFF_TIMEOUT_MS)
+            fun resolved(safe: Boolean) {
+                target.removeCallbacks(deadline)
+                if (!current()) return
+                if (safe) target.attachToFlutterEngine(engine) else deadline.run()
+            }
+            MethodChannel(engine.dartExecutor.binaryMessenger, BackgroundNodeEngine.CHANNEL)
+                .invokeMethod("prepare", null, object : MethodChannel.Result {
+                    override fun success(result: Any?) = resolved(result == true)
+                    override fun error(code: String, message: String?, details: Any?) = resolved(false)
+                    override fun notImplemented() = resolved(false)
+                })
+        }
+
         override fun popSystemNavigator(): Boolean {
             val host = activity as? MainActivity ?: return super.popSystemNavigator()
             // Dart has already handled nested routes and dialogs. Preserve its
@@ -127,9 +173,9 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
             }
         }
 
-        defaultNetworkObserver?.dispose()
-        defaultNetworkObserver = DefaultNetworkObserver(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
-        defaultNetworkEngine = flutterEngine
+        if (!flutterEngine.plugins.has(DefaultNetworkMonitorPlugin::class.java)) {
+            flutterEngine.plugins.add(DefaultNetworkMonitorPlugin())
+        }
         quickUnlock?.dispose()
         quickUnlock = NativeQuickUnlock(this, flutterEngine.dartExecutor.binaryMessenger)
         CallScreenActivity.attachHost(this)
@@ -958,11 +1004,6 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        if (defaultNetworkEngine === flutterEngine) {
-            defaultNetworkObserver?.dispose()
-            defaultNetworkObserver = null
-            defaultNetworkEngine = null
-        }
         if (callNetworkEngine === flutterEngine) {
             callNetworkOwner?.retire()
             callNetworkOwner = null

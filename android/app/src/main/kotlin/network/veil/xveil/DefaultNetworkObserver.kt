@@ -7,9 +7,24 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+
+/** The default-network subscription belongs to the running node's engine. */
+internal class DefaultNetworkMonitorPlugin : FlutterPlugin {
+    private var observer: DefaultNetworkObserver? = null
+
+    override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        observer = DefaultNetworkObserver(binding.applicationContext, binding.binaryMessenger)
+    }
+
+    override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        observer?.dispose()
+        observer = null
+    }
+}
 
 /** Engine-owned observer; no windows, permissions, network requests or identifiers. */
 internal class DefaultNetworkObserver(context: Context, messenger: BinaryMessenger) : EventChannel.StreamHandler {

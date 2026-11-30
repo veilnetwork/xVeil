@@ -12,6 +12,7 @@ import 'package:xveil/core/quick_unlock_vault.dart';
 import 'package:xveil/domain/identity.dart';
 import 'package:xveil/domain/storage_locator.dart';
 import 'package:xveil/domain/storage_protection.dart';
+import 'package:xveil/features/lock/startup_quick_unlock.dart';
 import 'package:xveil/features/settings/quick_unlock_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/app_controller.dart';
@@ -43,6 +44,22 @@ class _LockedApp extends AppController {
   AppState build() => const AppState(AppPhase.locked);
 }
 
+class _PendingAuthenticationStore extends RetirementSecretStore {
+  final requested = Completer<void>();
+  final proceed = Completer<void>();
+
+  @override
+  Future<String?> readAuthenticated(
+    String key,
+    String reason,
+    LocalScreenAuthentication authentication,
+  ) async {
+    requested.complete();
+    await proceed.future;
+    return super.readAuthenticated(key, reason, authentication);
+  }
+}
+
 class _ConsentStore extends InMemorySharedPreferencesStore {
   _ConsentStore() : super.empty();
   String? refuse;
@@ -67,6 +84,59 @@ class _ConsentStore extends InMemorySharedPreferencesStore {
 }
 
 void main() {
+  for (final (consent, replaceWindow) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
+    testWidgets('retained window requires its saved consent and current reply '
+        '(consent=$consent, replaced=$replaceWindow)', (tester) async {
+      const locator = LegacyStorageLocator();
+      SharedPreferences.setMockInitialValues({
+        startupUnlockConsentKey(locator): consent,
+      });
+      final auth = RetirementAuthentication();
+      final store = _PendingAuthenticationStore();
+      final vault = QuickUnlockVault(store, 'background-window', auth);
+      await vault.configure(password: 'window password', system: true);
+      final c = ProviderContainer(
+        overrides: [
+          appControllerProvider.overrideWith(_App.new),
+          storageProvider.overrideWithValue(_Storage()),
+          quickUnlockVaultProvider.overrideWithValue(vault),
+          localScreenAuthenticationProvider.overrideWithValue(auth),
+          storageAccessLocatorProvider.overrideWithValue(locator),
+        ],
+      );
+      addTearDown(c.dispose);
+      final lock = c.read(screenLockProvider.notifier);
+      lock.rememberPassword('window password');
+      expect(lock.guardBackgroundWindow(), isTrue);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: c,
+          child: const MaterialApp(
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: Scaffold(
+              body: StartupQuickUnlock(
+                allowAutomatic: false,
+                backgroundReentry: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byIcon(Icons.fingerprint));
+      await tester.pump();
+      expect(store.requested.isCompleted, consent);
+      if (replaceWindow) expect(lock.guardBackgroundWindow(), isTrue);
+      store.proceed.complete();
+      await tester.pumpAndSettle();
+      expect(c.read(screenLockProvider).locked, !consent || replaceWindow);
+    });
+  }
+
   for (final enable in [false, true]) {
     testWidgets('changing managed A consent preserves B (enable=$enable)', (
       tester,

@@ -90,6 +90,7 @@ class ScreenLockState {
   const ScreenLockState({
     this.timeout = ScreenLockTimeout.off,
     this.locked = false,
+    this.backgroundWindow,
     this.wrongPassword = false,
     this.patternGrid,
     this.systemAuthentication = false,
@@ -102,6 +103,8 @@ class ScreenLockState {
   /// Whether the password prompt is over the app right now. Nothing behind it
   /// is torn down — see [ScreenLockController].
   final bool locked;
+  final Object? backgroundWindow;
+  bool get backgroundReentry => backgroundWindow != null;
 
   /// Whether the last thing SUBMITTED was compared and came back no.
   ///
@@ -114,6 +117,8 @@ class ScreenLockState {
   ScreenLockState copyWith({
     ScreenLockTimeout? timeout,
     bool? locked,
+    Object? backgroundWindow,
+    bool clearBackgroundWindow = false,
     bool? wrongPassword,
     int? patternGrid,
     bool clearPattern = false,
@@ -123,6 +128,9 @@ class ScreenLockState {
     patternGrid: clearPattern ? null : patternGrid ?? this.patternGrid,
     systemAuthentication: systemAuthentication ?? this.systemAuthentication,
     locked: locked ?? this.locked,
+    backgroundWindow: clearBackgroundWindow
+        ? null
+        : backgroundWindow ?? this.backgroundWindow,
     wrongPassword: wrongPassword ?? this.wrongPassword,
   );
 }
@@ -154,6 +162,7 @@ class ScreenLockController extends Notifier<ScreenLockState> {
   Object _session = Object();
   bool _authInFlight = false;
   bool _configurationInFlight = false;
+  Object? _protectedBackgroundWindow;
   bool get systemPromptActive => _authInFlight;
   static const _quickKey = 'screen_lock_quick.v1';
   DateTime? _leftForegroundAt;
@@ -189,7 +198,12 @@ class ScreenLockController extends Notifier<ScreenLockState> {
     _storage = storage;
     _load(storage);
     ref.onDispose(() => storage.isOpen);
-    return const ScreenLockState();
+    // A background-window challenge survives a storage view switch. Only
+    // the access owner may restore its verifier after that switch.
+    return ScreenLockState(
+      locked: _protectedBackgroundWindow != null,
+      backgroundWindow: _protectedBackgroundWindow,
+    );
   }
 
   Future<void> _load(Storage storage) async {
@@ -285,8 +299,10 @@ class ScreenLockController extends Notifier<ScreenLockState> {
     _patternVerifier = null;
     _verifier = null;
     _leftForegroundAt = null;
+    _protectedBackgroundWindow = null;
     state = state.copyWith(
       locked: false,
+      clearBackgroundWindow: true,
       wrongPassword: false,
       clearPattern: true,
       systemAuthentication: false,
@@ -315,6 +331,21 @@ class ScreenLockController extends Notifier<ScreenLockState> {
       _lock();
     }
   }
+
+  /// A new Android window is a sign-in, independent of the screen timeout.
+  /// Revoke responses accepted for the previous window before exposing pixels.
+  bool guardBackgroundWindow() {
+    _session = Object();
+    if (_verifier == null) return false;
+    _lock();
+    final window = Object();
+    _protectedBackgroundWindow = window;
+    state = state.copyWith(backgroundWindow: window, wrongPassword: false);
+    return true;
+  }
+
+  Object? get backgroundWindowSession =>
+      state.backgroundReentry ? _session : null;
 
   void _lock() {
     // Nothing to unlock with means nothing to lock: a session opened by a path
@@ -410,7 +441,12 @@ class ScreenLockController extends Notifier<ScreenLockState> {
     }
     _failures = 0;
     _blockedUntil = Duration.zero;
-    state = state.copyWith(locked: false, wrongPassword: false);
+    _protectedBackgroundWindow = null;
+    state = state.copyWith(
+      locked: false,
+      clearBackgroundWindow: true,
+      wrongPassword: false,
+    );
     return true;
   }
 
@@ -426,7 +462,7 @@ class ScreenLockController extends Notifier<ScreenLockState> {
 
   bool tryUnlockPattern(List<int> nodes, {int? grid}) {
     final candidateGrid = grid ?? state.patternGrid;
-    if (!state.locked) return false;
+    if (!state.locked || state.backgroundReentry) return false;
     if (throttleRemaining > Duration.zero) {
       state = state.copyWith(wrongPassword: false);
       return false;
@@ -528,6 +564,7 @@ class ScreenLockController extends Notifier<ScreenLockState> {
 
   Future<bool> tryUnlockSystem(String reason) async {
     if (!state.locked ||
+        state.backgroundReentry ||
         !state.systemAuthentication ||
         _verifier == null ||
         _authInFlight ||

@@ -61,6 +61,14 @@ class SecureScreen {
     return _holders.remove(holder) ? _sync() : Future<void>.value();
   }
 
+  /// The next Android window has its own flag even when the Flutter engine
+  /// and its existing holders survive the previous window.
+  Future<void> reapplyForNewWindow() async {
+    await _syncing;
+    _applied = null;
+    await _sync();
+  }
+
   Future<void> _sync() {
     if (_syncing case final pending?) return pending;
     if (_applied == engaged) return Future<void>.value();

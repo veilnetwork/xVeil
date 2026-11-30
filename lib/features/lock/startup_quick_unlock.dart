@@ -8,15 +8,23 @@ import '../../core/local_authentication.dart';
 import '../../state/app_controller.dart';
 import '../../state/identity_guard.dart';
 import '../../state/providers.dart' show prefsProvider;
+import '../../state/screen_lock_controller.dart';
 import '../../state/startup_unlock.dart';
 import '../../state/storage_router_providers.dart';
 import 'android_biometric_prompt.dart';
 import 'pattern_pad.dart';
 
 class StartupQuickUnlock extends ConsumerStatefulWidget {
-  const StartupQuickUnlock({super.key, this.allowAutomatic = true});
+  const StartupQuickUnlock({
+    super.key,
+    this.allowAutomatic = true,
+    this.backgroundReentry = false,
+    this.enabled = true,
+  });
 
   final bool allowAutomatic;
+  final bool backgroundReentry;
+  final bool enabled;
 
   @override
   ConsumerState<StartupQuickUnlock> createState() => _StartupQuickUnlockState();
@@ -32,11 +40,15 @@ class _StartupQuickUnlockState extends ConsumerState<StartupQuickUnlock> {
     List<int> nodes = const [],
     bool automatic = false,
   }) async {
-    if (_busy) return;
+    if (_busy || !widget.enabled) return;
     final lease = ref.leaseIdentity();
     final app = ref.read(appControllerProvider.notifier);
     final vault = ref.read(quickUnlockVaultProvider);
     final locator = ref.read(storageAccessLocatorProvider);
+    final screenLock = widget.backgroundReentry
+        ? ref.read(screenLockProvider.notifier)
+        : null;
+    final windowSession = screenLock?.backgroundWindowSession;
     final l = AppL10n.of(context);
     final authentication = ref.read(localScreenAuthenticationProvider);
     final system = grid == null;
@@ -45,7 +57,10 @@ class _StartupQuickUnlockState extends ConsumerState<StartupQuickUnlock> {
         mounted &&
         ref.holdsIdentity(lease) &&
         ref.read(storageAccessLocatorProvider) == locator &&
-        ref.read(appControllerProvider).phase == AppPhase.locked;
+        (widget.backgroundReentry
+            ? windowSession != null &&
+                  identical(windowSession, screenLock?.backgroundWindowSession)
+            : ref.read(appControllerProvider).phase == AppPhase.locked);
     String? failureMessage(
       LocalAuthenticationFailure? failure,
     ) => switch (failure) {
@@ -79,6 +94,10 @@ class _StartupQuickUnlockState extends ConsumerState<StartupQuickUnlock> {
             system ? authentication.lastFailure : null,
           ),
         );
+      } else if (screenLock != null) {
+        if (!screenLock.tryUnlock(password)) {
+          setState(() => _failure = failureMessage(null));
+        }
       } else {
         await app.unlock(password);
       }
@@ -125,6 +144,7 @@ class _StartupQuickUnlockState extends ConsumerState<StartupQuickUnlock> {
     final l = AppL10n.of(context);
     final offerAutomatically =
         defaultTargetPlatform == TargetPlatform.android &&
+        widget.enabled &&
         widget.allowAutomatic &&
         !_interacted &&
         (ref.watch(startupUnlockOptionsProvider).asData?.value.system ?? false);
@@ -136,12 +156,12 @@ class _StartupQuickUnlockState extends ConsumerState<StartupQuickUnlock> {
         child: Column(
           children: [
             OutlinedButton.icon(
-              onPressed: _busy ? null : () => _unlock(),
+              onPressed: _busy || !widget.enabled ? null : () => _unlock(),
               icon: const Icon(Icons.fingerprint),
               label: Text(l.quickUnlockSystem),
             ),
             UnlockPattern(
-              enabled: !_busy,
+              enabled: !_busy && widget.enabled,
               onOpened: () => setState(() => _interacted = true),
               submit: (grid, nodes) => _unlock(grid: grid, nodes: nodes),
             ),

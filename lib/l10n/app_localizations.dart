@@ -6311,7 +6311,7 @@ abstract class AppL10n {
   /// No description provided for @settingsKeepNodeBackgroundHint.
   ///
   /// In en, this message translates to:
-  /// **'Keeps receiving messages when the app is minimised or the screen is off. Shows a persistent notification and uses more battery.'**
+  /// **'Receive messages with the window closed. Your session stays in memory and xVeil checks sign-in when you reopen it. Android shows a persistent notification and battery use may increase.'**
   String get settingsKeepNodeBackgroundHint;
 
   /// No description provided for @settingsFolderPanel.
@@ -9587,7 +9587,7 @@ abstract class AppL10n {
   /// No description provided for @networkBackgroundHint.
   ///
   /// In en, this message translates to:
-  /// **'Android only. Keeps the node — your proxy and incoming-message delivery — alive after you switch away from the app. Requires a persistent notification (so it\'s visible the app is running) and uses more battery.'**
+  /// **'Android only. Keep the node, proxy, and message delivery running when the window is closed. Your session stays in memory and xVeil checks sign-in when you reopen it. Android shows a persistent notification and battery use may increase.'**
   String get networkBackgroundHint;
 
   /// No description provided for @networkBackgroundAllowTitle.
@@ -13445,7 +13445,7 @@ abstract class AppL10n {
   /// Explains explicit consent to the foreground service, its visible notification and battery cost, the separate OS exemption, and where to change the choice later.
   ///
   /// In en, this message translates to:
-  /// **'Keep receiving messages when xVeil is in the background. Allow enables a foreground service with a persistent notification and additional battery use. Android may also ask to remove battery restrictions. Some phones need Autostart enabled in their app settings.\n\nYou can change this later: Settings → Overlay network → Run in the background.'**
+  /// **'Allow background work to receive messages when the xVeil window is closed. Your session stays in memory and xVeil checks sign-in when you reopen it. Android shows a persistent notification and battery use may increase. On some phones, you may also need to remove battery restrictions or enable Autostart.\n\nChange your choice in Settings → Overlay network → Keep running in background.'**
   String get networkBackgroundOfferBody;
 
   /// Dismisses the start-up background-permission offer permanently. The setting itself stays reachable in Settings → Overlay network.
