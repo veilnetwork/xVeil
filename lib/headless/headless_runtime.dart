@@ -426,7 +426,6 @@ class HeadlessRuntime {
               return relays;
             },
             start: (relays) => started.start(relays: relays),
-            registered: () => started.isRegistered,
             stopped: mailboxDiscoveryStopped,
           ),
         );
