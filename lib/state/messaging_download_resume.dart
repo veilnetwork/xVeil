@@ -496,7 +496,9 @@ class _MessagingDownloadResume {
       }
     });
     _progressSub ??= _owner.contentProgress.listen((event) async {
-      if (!_canResume) return;
+      // Start markers and manifest headers can both report zero bytes. A
+      // failed retry must not replenish its own retry budget.
+      if (!_canResume || event.done <= 0) return;
       if ((await _pendingDownloads()).containsKey(event.contentId)) {
         _progressAt[event.contentId] = DateTime.now();
         _attempts.remove(event.contentId);

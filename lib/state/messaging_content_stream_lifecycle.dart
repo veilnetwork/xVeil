@@ -222,47 +222,37 @@ class _MessagingContentStreamLifecycle {
     await Future.wait([for (final stream in streams) _abort(stream)]);
   }
 
-  /// Return promptly when this service starts closing even if a native stream
-  /// open is still parked. The native future cannot be cancelled, so a stream
-  /// that arrives later is asynchronously aborted instead of leaking a handle
-  /// or being adopted by the disposed service.
+  /// Bound one transport attempt so the caller can try another route. The
+  /// native future cannot be cancelled, so a handle returned after timeout or
+  /// service shutdown is aborted.
   Future<ReliableStream?> awaitOpen(
-    Future<ReliableStream?> pending, {
-    Duration? timeout,
+    Future<ReliableStream?> Function() open, {
+    required Duration timeout,
   }) async {
-    final outcome = pending.then<_StreamOpenOutcome>(
-      _StreamOpenOutcome.value,
-      onError: (Object error, StackTrace stackTrace) =>
-          _StreamOpenOutcome.error(error, stackTrace),
+    if (_closing) return null;
+    final outcome = Future<ReliableStream?>.sync(open).then<_StreamOpenOutcome>(
+      (stream) => _StreamOpenOutcome(stream: stream),
+      onError: (Object error) {
+        devLog(() => 'xVeil[content]: transport stream open failed: $error');
+        return const _StreamOpenOutcome();
+      },
     );
-    if (_closing) {
-      unawaited(_abortLateOpen(outcome));
-      return null;
-    }
-    Timer? timeoutTimer;
     final timeoutSignal = Completer<_StreamOpenOutcome>();
-    if (timeout != null) {
-      timeoutTimer = Timer(
-        timeout,
-        () => timeoutSignal.complete(_StreamOpenOutcome.cancelled()),
-      );
-    }
+    const retired = _StreamOpenOutcome(cancelled: true);
+    final timeoutTimer = Timer(timeout, () => timeoutSignal.complete(retired));
     late final _StreamOpenOutcome result;
     try {
       result = await Future.any([
         outcome,
-        _closingSignal.future.then((_) => _StreamOpenOutcome.cancelled()),
-        if (timeout != null) timeoutSignal.future,
+        _closingSignal.future.then((_) => retired),
+        timeoutSignal.future,
       ]);
     } finally {
-      timeoutTimer?.cancel();
+      timeoutTimer.cancel();
     }
     if (result.cancelled) {
       unawaited(_abortLateOpen(outcome));
       return null;
-    }
-    if (result.error != null) {
-      Error.throwWithStackTrace(result.error!, result.stackTrace!);
     }
     final stream = result.stream;
     if (_closing && stream != null) {
@@ -314,25 +304,9 @@ class _MessagingContentStreamLifecycle {
 }
 
 class _StreamOpenOutcome {
-  const _StreamOpenOutcome._({
-    this.stream,
-    this.error,
-    this.stackTrace,
-    this.cancelled = false,
-  });
-
-  factory _StreamOpenOutcome.value(ReliableStream? stream) =>
-      _StreamOpenOutcome._(stream: stream);
-
-  factory _StreamOpenOutcome.error(Object error, StackTrace stackTrace) =>
-      _StreamOpenOutcome._(error: error, stackTrace: stackTrace);
-
-  factory _StreamOpenOutcome.cancelled() =>
-      const _StreamOpenOutcome._(cancelled: true);
+  const _StreamOpenOutcome({this.stream, this.cancelled = false});
 
   final ReliableStream? stream;
-  final Object? error;
-  final StackTrace? stackTrace;
   final bool cancelled;
 }
 

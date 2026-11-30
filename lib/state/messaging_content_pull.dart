@@ -1741,15 +1741,17 @@ extension _MessagingContentPull on MessagingService {
     try {
       if (useP2P) {
         stream = await _contentStreams.awaitOpen(
-          (t as P2PStreamTransport).openP2PStream(peer),
+          () => (t as P2PStreamTransport).openP2PStream(peer),
+          timeout: _streamRequestTimeout,
         );
         openedDirect = stream != null;
       }
       if (_disposed || _contentStreams.closing) return null;
       stream ??= await _contentStreams.awaitOpen(
-        (t as StreamTransport).openStream(
+        () => (t as StreamTransport).openStream(
           _contentAvailability.streamTargetFor(peer, cid),
         ),
+        timeout: _streamRequestTimeout,
       );
     } finally {
       slowLog.cancel();
@@ -2160,14 +2162,14 @@ extension _MessagingContentPull on MessagingService {
       var openedDirect = false;
       if (useP2P) {
         stream = await _contentStreams.awaitOpen(
-          (t as P2PStreamTransport).openP2PStream(peer),
+          () => (t as P2PStreamTransport).openP2PStream(peer),
           timeout: timeout ?? _streamRequestTimeout,
         );
         openedDirect = stream != null;
       }
       if (_disposed || _contentStreams.closing) return null;
       stream ??= await _contentStreams.awaitOpen(
-        streamTransport.openStream(
+        () => streamTransport.openStream(
           _contentAvailability.streamTargetFor(peer, cid),
         ),
         timeout: timeout ?? _streamRequestTimeout,

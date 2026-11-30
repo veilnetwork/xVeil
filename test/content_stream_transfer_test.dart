@@ -461,6 +461,8 @@ class _StreamLink
   int openedStreamCount = 0;
   int p2pOpenStreamAttemptCount = 0;
   int p2pOpenedStreamCount = 0;
+  Future<void> Function()? beforeP2POpen;
+  int localP2PStreamCloses = 0;
 
   /// What this node knows about the initiator of a DIRECT stream open. Both of
   /// veil's open paths authenticate today, so the honest default is
@@ -583,6 +585,8 @@ class _StreamLink
   @override
   Future<ReliableStream?> openP2PStream(NodeId dst) async {
     p2pOpenStreamAttemptCount++;
+    final prepare = beforeP2POpen;
+    if (prepare != null) await prepare();
     final p = routes[dst.hex] ?? peer;
     if (p == null) return null;
     p2pOpenedStreamCount++;
@@ -610,7 +614,10 @@ class _StreamLink
     final w = p._p2pAcceptWaiter;
     p._p2pAcceptWaiter = null;
     w?.complete();
-    return _PipeEnd(aToB, bToA);
+    return _OnCloseStream(
+      _PipeEnd(aToB, bToA),
+      onClose: () => localP2PStreamCloses++,
+    );
   }
 
   @override
@@ -2056,6 +2063,56 @@ void main() {
       reason: 'allowed P2P should not fall back to anonymous stream',
     );
   });
+
+  for (final stalled in [true, false]) {
+    test('direct file stream falls back when its first open '
+        '${stalled ? 'stalls' : 'throws'}', () async {
+      await mB.dispose();
+      mB = MessagingService(
+        tB,
+        sB,
+        contentPacing: Duration.zero,
+        p2pStreamAllowed: (_) async => true,
+        streamRequestTimeout: const Duration(milliseconds: 100),
+      )..start();
+      final data = _rnd(180000, 72);
+      final cid = await advertiseFromA(data, name: 'direct-fallback.bin');
+      final gate = Completer<void>();
+      tB.beforeP2POpen = () async {
+        if (stalled) {
+          await gate.future;
+        } else {
+          throw StateError('direct route lost');
+        }
+      };
+      addTearDown(() {
+        if (!gate.isCompleted) gate.complete();
+      });
+
+      final got = Completer<void>();
+      final received = mB.contentReceived
+          .where((event) => event.contentId == cid)
+          .listen((_) {
+            if (!got.isCompleted) got.complete();
+          });
+      addTearDown(received.cancel);
+      expect(
+        await mB.downloadContent(a, cid).timeout(const Duration(seconds: 2)),
+        ContentDownloadResult.started,
+      );
+      await got.future.timeout(const Duration(seconds: 4));
+      expect(await sB.loadFile(cid), data);
+      expect(tB.p2pOpenStreamAttemptCount, 1);
+      expect(tB.openStreamAttemptCount, 1);
+
+      if (stalled) {
+        expect(tB.p2pOpenedStreamCount, 0);
+        gate.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(tB.localP2PStreamCloses, 1);
+      }
+    });
+  }
 
   // Audit X/V-01, the serving half. Unlike a datagram piece serve — whose
   // bytes go to the NAMED node, so a spoofer spends our bandwidth and receives
