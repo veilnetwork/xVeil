@@ -369,6 +369,7 @@ class _CallOverlayState extends ConsumerState<CallOverlay>
     }
     if (!canMinimize || _mode == _OverlayMode.full) {
       return Positioned.fill(
+        bottom: MediaQuery.viewInsetsOf(context).bottom,
         child: Material(
           color: const Color(0xF20E1116),
           child: SafeArea(

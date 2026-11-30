@@ -756,21 +756,27 @@ void main() {
     }
     expect(tester.takeException(), isNull);
 
-    // Split-screen can reduce the available height while the call is ringing.
-    // The actions must stay on screen even if the media labels need scrolling.
-    tester.view.physicalSize = const Size(390, 430);
+    // Both split-screen and a keyboard over the chat can reduce the visible
+    // height while the call is ringing. The actions must stay reachable.
     tester.platformDispatcher.textScaleFactorTestValue = 2;
-    await tester.pumpAndSettle();
-    final screenLabel = find.text(l.callScreen);
-    await tester.ensureVisible(screenLabel);
-    await tester.pumpAndSettle();
-    expect(screenLabel.hitTestable(), findsOneWidget);
-    for (final key in ['call-accept', 'call-decline']) {
-      final button = find.byKey(ValueKey(key));
-      expect(button.hitTestable(), findsOneWidget, reason: key);
-      expect(tester.getRect(button).bottom, lessThanOrEqualTo(430));
+    for (final (height, keyboard) in [(430.0, 0.0), (830.0, 400.0)]) {
+      tester.view.physicalSize = Size(390, height);
+      tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+      await tester.pumpAndSettle();
+      final screenLabel = find.text(l.callScreen);
+      await tester.ensureVisible(screenLabel);
+      await tester.pumpAndSettle();
+      expect(screenLabel.hitTestable(), findsOneWidget);
+      for (final key in ['call-accept', 'call-decline']) {
+        final button = find.byKey(ValueKey(key));
+        expect(button.hitTestable(), findsOneWidget, reason: key);
+        expect(
+          tester.getRect(button).bottom,
+          lessThanOrEqualTo(height - keyboard),
+        );
+      }
+      expect(tester.takeException(), isNull);
     }
-    expect(tester.takeException(), isNull);
   });
 
   testWidgets('the call screen says when the peer mutes, and unsays it', (
