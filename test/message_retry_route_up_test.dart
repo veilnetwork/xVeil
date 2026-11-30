@@ -19,6 +19,7 @@ class _Transport implements VeilTransport, RelayRetryTransport {
   final messagesSent = <({NodeId peer, String? id})>[];
   final framesSent = <({NodeId peer, String? id})>[];
   final relayRetries = <({NodeId peer, String? id})>[];
+  Future<void>? Function(NodeId peer, WireEnvelope frame)? onSend;
 
   @override
   Future<NodeId> nodeId() async => _id(1);
@@ -33,6 +34,8 @@ class _Transport implements VeilTransport, RelayRetryTransport {
     if (frame.kind == WireKind.message) {
       messagesSent.add((peer: peer, id: frame.id));
     }
+    final handoff = onSend?.call(peer, frame);
+    if (handoff != null) await handoff;
     // Deliberately lose delivery and ACKs; retries retain their original ID.
   }
 
@@ -163,6 +166,13 @@ class _Fixture {
   }
 
   String queue(NodeId peer, {Duration age = Duration.zero}) {
+    final id = appendPending(peer, age: age);
+    finish(service.flushOutbox());
+    expect(copies(id), 1, reason: 'the message must already be on its ladder');
+    return id;
+  }
+
+  String appendPending(NodeId peer, {Duration age = Duration.zero}) {
     final id = 'pending-${peer.short}';
     finish(
       storage.appendMessage(
@@ -177,8 +187,6 @@ class _Fixture {
         ),
       ),
     );
-    finish(service.flushOutbox());
-    expect(copies(id), 1, reason: 'the message must already be on its ladder');
     return id;
   }
 
@@ -314,6 +322,81 @@ void main() {
       expect(f.copies(id), 2);
       expect(f.copies(otherId), 2);
       expect(f.time.elapsed, Duration.zero);
+    }),
+  );
+
+  for (final onTimer in [true, false]) {
+    for (final direct in [true, false]) {
+      test(
+        '${direct ? 'direct route' : 'overlay'} recovery is retained during a '
+        '${onTimer ? 'periodic' : 'manual'} pass',
+        () => _withFixture((f) {
+          final peer = _id(2), other = _id(3);
+          f.reportSessions(1);
+          final id = f.queue(peer);
+          final otherId = f.appendPending(other);
+          final hold = Completer<void>();
+          f.transport.onSend = (dst, frame) =>
+              dst == other && frame.id == otherId ? hold.future : null;
+
+          Future<void>? manual;
+          try {
+            if (onTimer) {
+              f.time.elapse(const Duration(seconds: 3));
+            } else {
+              manual = f.service.flushOutbox();
+              f.drain();
+            }
+            final beforeRecovery = onTimer ? 2 : 1;
+            expect(f.copies(id), beforeRecovery);
+            expect(f.copies(otherId), 1);
+            final elapsed = f.time.elapsed;
+            for (var i = 0; i < 3; i++) {
+              if (direct) {
+                f.routeUp(peer);
+              } else {
+                f.reportSessions(0);
+                f.reportSessions(1);
+              }
+            }
+            expect(f.copies(id), beforeRecovery, reason: 'the pass is active');
+
+            hold.complete();
+            if (manual != null) f.finish(manual);
+            f.drain();
+            expect(f.copies(id), beforeRecovery + 1);
+            expect(f.time.elapsed, elapsed, reason: 'no periodic tick fired');
+          } finally {
+            if (!hold.isCompleted) hold.complete();
+            f.drain();
+          }
+        }),
+      );
+    }
+  }
+
+  test(
+    'message recovery can run while only a control retry is still active',
+    () => _withFixture((f) {
+      final peer = _id(2), other = _id(3);
+      final id = f.queue(peer);
+      final control = f.queueControl(other);
+      final hold = Completer<void>();
+      f.transport.onSend = (_, frame) =>
+          frame.frameId == control ? hold.future : null;
+      try {
+        f.clock = f.clock.add(const Duration(seconds: 30));
+        f.time.elapse(const Duration(seconds: 3));
+        expect(f.copies(id), 2);
+        expect(f.frameCopies(control), 2, reason: 'control send is parked');
+
+        f.routeUp(peer);
+        expect(f.copies(id), 3, reason: 'the conversation lane has finished');
+        expect(f.frameCopies(control), 2, reason: 'control retry stayed alone');
+      } finally {
+        hold.complete();
+        f.drain();
+      }
     }),
   );
 

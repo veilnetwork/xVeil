@@ -110,6 +110,7 @@ class _MessagingMessageDelivery {
   // Coalesce timer/reconnect/manual passes. A later caller starts no duplicate
   // jobs and need not wait behind another caller's unfinished journal write.
   Future<void>? _conversationPass;
+  bool _conversationRetryPending = false;
   final Map<String, Object> _activeMessageSends = {};
   static const _retryPeerLanes = 4;
 
@@ -381,8 +382,12 @@ class _MessagingMessageDelivery {
       }
     }
     // Durable control frames use the same alive-now rewind as messages.
-    if (_owner._outbox.nudge(peerHex)) nudged = true;
-    if (nudged) unawaited(_owner._retryFlush());
+    final controlNudged = _owner._outbox.nudge(peerHex);
+    if (nudged) {
+      _retryAfterRecovery();
+    } else if (controlNudged) {
+      unawaited(_owner._retryFlush());
+    }
   }
 
   /// A complete local disconnect may account for every unacknowledged send.
@@ -411,7 +416,24 @@ class _MessagingMessageDelivery {
       _lastNudgeAt[peer] = at;
       _lastRecoveryNudgeAt[peer] = at;
     }
+    _retryAfterRecovery();
+  }
+
+  void _retryAfterRecovery() {
+    if (_owner._disposed) return;
+    _conversationRetryPending = true;
     unawaited(_owner._retryFlush());
+    // The timer's pass may still be waiting on an independent outbox leg.
+    // An idle conversation pass can handle recovery without waiting for it.
+    if (_conversationPass == null) unawaited(_flushRecoveredConversations());
+  }
+
+  Future<void> _flushRecoveredConversations() async {
+    try {
+      await _flushConversations();
+    } catch (error) {
+      devLog(() => 'xVeil[retry]: recovery pass failed (${error.runtimeType})');
+    }
   }
 
   /// Re-drive durable control frames, reconciliation beacons and ordinary
@@ -432,11 +454,19 @@ class _MessagingMessageDelivery {
   }
 
   Future<void> _flushConversations() {
-    final pending = _conversationPass;
-    if (pending != null) return Future<void>.value();
+    if (_conversationPass != null || _owner._disposed) {
+      return Future<void>.value();
+    }
+    _conversationRetryPending = false;
     late final Future<void> work;
     work = _runConversationPass().whenComplete(() {
-      if (identical(_conversationPass, work)) _conversationPass = null;
+      if (!identical(_conversationPass, work)) return;
+      _conversationPass = null;
+      // The active pass may already have visited the recovered peer. Retain
+      // one follow-up for all such signals, using the normal retry fences.
+      if (_conversationRetryPending && !_owner._disposed) {
+        unawaited(_flushRecoveredConversations());
+      }
     });
     _conversationPass = work;
     return work;
