@@ -528,7 +528,12 @@ void main() {
       final peer = _id(2);
       await queue(2, 'ordinary-message');
       service.backgroundStashPaused = true;
-      await sendAttachment('manifest', peer);
+      // The upload and periodic maintenance may be driven from different
+      // zones. The retry grace uses the service's elapsed-time clock.
+      await withClock(
+        Clock.fixed(testNow!.add(const Duration(hours: 1))),
+        () => sendAttachment('manifest', peer),
+      );
       final original = (await storage.loadMessages(
         peer.hex,
       )).singleWhere((message) => message.isFile);

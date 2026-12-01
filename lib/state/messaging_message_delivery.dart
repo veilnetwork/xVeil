@@ -135,7 +135,7 @@ class _MessagingMessageDelivery {
     _callFileOffers[(peer.hex, id)] = (
       peer: peer,
       epoch: epoch,
-      firstRetryAt: wall.clock.now().add(_retryInterval),
+      firstRetryAt: _owner._retryNow().add(_retryInterval),
     );
   }
 
@@ -559,6 +559,7 @@ class _MessagingMessageDelivery {
   Future<void> _retryCallFileOffers() async {
     // At most one offer per pass. Call signaling and media retain their
     // budget, and no contact scan, history sync or mailbox work is needed.
+    final retryNow = _owner._retryNow();
     final now = wall.clock.now();
     for (final entry in _callFileOffers.entries.toList()) {
       if (_owner._disposed || !_owner.backgroundStashPaused) return;
@@ -575,7 +576,7 @@ class _MessagingMessageDelivery {
         _callFileOffers.remove(entry.key);
         continue;
       }
-      if (now.isBefore(pending.firstRetryAt) ||
+      if (retryNow.isBefore(pending.firstRetryAt) ||
           _activeMessageSends.containsKey(peerHex) ||
           (_retryBackoff[id]?.nextAt.isAfter(now) ?? false)) {
         continue;
