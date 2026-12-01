@@ -631,8 +631,11 @@ class _MessagingOutbox {
     bool awaitLive = true,
     bool startLiveBeforeEnqueue = false,
     bool waitForFastRetry = true,
+    bool Function()? canPublish,
+    void Function()? onEnqueued,
   }) async {
-    bool current() => _pieceRequestCurrent(peer.hex, frameId);
+    bool current() =>
+        canPublish?.call() != false && _pieceRequestCurrent(peer.hex, frameId);
     if (!current()) return;
     final wire = envelope.withFrameId(frameId).encode();
     if (envelope.kind == WireKind.edit &&
@@ -705,22 +708,27 @@ class _MessagingOutbox {
         Future<void>.delayed(const Duration(milliseconds: 100)),
       ]);
     }
-    await enqueue(peer, frameId, wire);
-    if (earlyLive != null) {
-      _sendingUnpersisted.remove(unpersistedKey);
-      if (_ackedWhileUnpersisted.remove(unpersistedKey)) {
-        // Confirmed while we were still writing it. Retire the row we have
-        // just created — persisting first instead would put the encrypted
-        // store back in front of call setup, which is the latency this flag
-        // exists to avoid.
-        retire(peer.hex, frameId);
-        return;
+    var acknowledgedEarly = false;
+    try {
+      if (!current()) return;
+      await enqueue(peer, frameId, wire);
+      onEnqueued?.call();
+    } finally {
+      if (earlyLive != null) {
+        _sendingUnpersisted.remove(unpersistedKey);
+        acknowledgedEarly = _ackedWhileUnpersisted.remove(unpersistedKey);
       }
     }
-    if (!current()) {
+    if (acknowledgedEarly) {
+      // The peer acknowledged the live copy while we were persisting it.
+      retire(peer.hex, frameId);
+      return;
+    }
+    if (!_pieceRequestCurrent(peer.hex, frameId)) {
       await _retirePersisted(peer.hex, frameId);
       return;
     }
+    if (canPublish?.call() == false) return;
     // Enqueue can wait behind encrypted-store I/O. Expiry cleanup is part of
     // this durable handoff, even when a silent peer gets no live leg (or its
     // live leg is detached). Do not rely on tryLive to retire the stored body.
@@ -1833,9 +1841,9 @@ class _MessagingOutbox {
   ///
   /// The frame says "these are my dial addresses right now". Delivered an hour
   /// later it does not merely fail to help — it tells the peer to dial an
-  /// address that has probably moved. `_retireEarlierEndpointFrames` clears the
-  /// superseded ones whenever a NEW set is sent, which covers every peer we
-  /// still talk to; this covers the one we do not. A phone was measured
+  /// address that has probably moved. A newly persisted share supersedes the
+  /// earlier ones for a peer we still talk to. This covers the other peers.
+  /// A phone was measured
   /// re-driving a single endpoint frame to a peer its own P2P policy refused,
   /// with nothing in the design that would ever have stopped.
   static const _endpointMaxAge = Duration(minutes: 30);

@@ -86,6 +86,8 @@ class _MessagingRealtimeControl {
   final Set<String> _acceptedPeers = {};
   static final _initialConsentEpoch = Object();
   final Map<String, Object> _consentEpochs = {};
+  final Map<String, int> _latestEndpointShare = {};
+  final Map<String, int> _publishedEndpointShare = {};
   Future<void> _inboundChain = Future<void>.value();
 
   // Early sends and both retry schedules share one submission per path for
@@ -1086,59 +1088,95 @@ class _MessagingRealtimeControl {
       consentEpoch = await _acceptedContactEpoch(peer);
       if (!_cacheAccepted(peer, consentEpoch)) return false;
     }
-    devLog(
-      () =>
-          'xVeil[p2p]: out endpoints to=${peer.short} '
-          '(${bodyJson.length} B)',
-    );
-    // Retire every EARLIER endpoint frame for this peer first.
-    //
-    // Each share is keyed by its timestamp, so a refreshed set is a new frame
-    // and the old one stays in the outbox, re-driven every few seconds until
-    // acked. That was tolerable while only a call ever shared endpoints. Now a
-    // conversation does, and on the stand two such frames were still being
-    // re-driven minutes later — a superseded address list, retried forever.
-    //
-    // Superseding is what makes them moot: the receiver rejects an older set by
-    // timestamp anyway ("drop endpoints … stale ts"), so re-driving one can
-    // only ever produce a drop. Endpoints are, in this file's own words,
-    // ephemeral runtime facts — the newest set is the only one worth sending.
-    await _retireEarlierEndpointFrames(peer);
     if (_owner._disposed) return false;
-    if (!ownDevice && !_consentCurrent(peer, consentEpoch)) {
-      consentEpoch = await _acceptedContactEpoch(peer);
-      if (!_cacheAccepted(peer, consentEpoch)) return false;
-    }
-    final envelope = WireEnvelope.p2pEndpoints(bodyJson);
-    await _owner.sendDurable(
-      peer,
-      '$_kP2PEndpointFramePrefix$sentAtMs',
-      envelope,
-      liveSender: (wire) => _sendP2PBootstrap(peer, wire),
-      awaitLive: false,
-      startLiveBeforeEnqueue: true,
-    );
-    return true;
-  }
+    final peerHex = peer.hex;
+    final previous = _latestEndpointShare[peerHex];
+    if (previous != null && sentAtMs <= previous) return false;
+    _latestEndpointShare[peerHex] = sentAtMs;
+    bool latest() => _latestEndpointShare[peerHex] == sentAtMs;
+    bool allowed() => ownDevice || _consentCurrent(peer, consentEpoch);
+    bool canPublish() => !_owner._disposed && latest() && allowed();
 
-  /// Drop this peer's pending endpoint frames from the outbox. Best-effort:
-  /// failing to read the outbox must not stop us sending fresh endpoints, which
-  /// is the useful half.
-  Future<void> _retireEarlierEndpointFrames(NodeId peer) async {
+    var published = false;
     try {
-      final pending = await _owner._storage.pendingOutboxFrames();
-      for (final frame in pending) {
-        if (frame.peerHex == peer.hex &&
-            frame.frameId.startsWith(_kP2PEndpointFramePrefix)) {
-          _owner._retireOutboxFrame(peer.hex, frame.frameId);
-        }
+      final queued = await _queuedEndpointShares(peer);
+      if (_owner._disposed || !latest()) return false;
+      if (queued.any((entry) => entry.timestamp >= sentAtMs)) return false;
+      if (!ownDevice && !_consentCurrent(peer, consentEpoch)) {
+        consentEpoch = await _acceptedContactEpoch(peer);
+        if (!_cacheAccepted(peer, consentEpoch)) return false;
       }
-    } catch (e) {
+      if (!canPublish()) return false;
+      final frameId = '$_kP2PEndpointFramePrefix$sentAtMs';
       devLog(
         () =>
-            'xVeil[p2p]: could not retire earlier endpoint frames for '
-            '${peer.short} (non-fatal): $e',
+            'xVeil[p2p]: out endpoints to=${peer.short} '
+            '(${bodyJson.length} B)',
       );
+      await _owner._outbox.send(
+        peer,
+        frameId,
+        WireEnvelope.p2pEndpoints(bodyJson),
+        liveSender: (wire) =>
+            _sendP2PBootstrap(peer, wire, admitTransport: canPublish),
+        awaitLive: false,
+        startLiveBeforeEnqueue: true,
+        canPublish: canPublish,
+        onEnqueued: () {
+          published = true;
+          final last = _publishedEndpointShare[peerHex];
+          if (last == null || last < sentAtMs) {
+            _publishedEndpointShare[peerHex] = sentAtMs;
+          }
+        },
+      );
+      if (!published || _owner._disposed) return false;
+      if (!allowed() || _publishedEndpointShare[peerHex] != sentAtMs) {
+        await _owner._outbox._retirePersisted(peerHex, frameId);
+        return false;
+      }
+      // Retire only behind a committed replacement. Read again for older
+      // writes that settled while this share was being published.
+      for (final entry in await _queuedEndpointShares(peer)) {
+        if (entry.timestamp < sentAtMs) {
+          _owner._retireOutboxFrame(peerHex, entry.frameId);
+        }
+      }
+      return canPublish();
+    } finally {
+      if (!published && latest()) {
+        if (previous == null) {
+          _latestEndpointShare.remove(peerHex);
+        } else {
+          _latestEndpointShare[peerHex] = previous;
+        }
+      }
+    }
+  }
+
+  Future<List<({String frameId, int timestamp})>> _queuedEndpointShares(
+    NodeId peer,
+  ) async {
+    try {
+      final queued = <({String frameId, int timestamp})>[];
+      for (final frame in await _owner._storage.pendingOutboxFrames()) {
+        if (frame.peerHex != peer.hex ||
+            !frame.frameId.startsWith(_kP2PEndpointFramePrefix)) {
+          continue;
+        }
+        final timestamp = int.tryParse(
+          frame.frameId.substring(_kP2PEndpointFramePrefix.length),
+        );
+        if (timestamp != null) {
+          queued.add((frameId: frame.frameId, timestamp: timestamp));
+        }
+      }
+      return queued;
+    } catch (error) {
+      devLog(
+        () => 'xVeil[p2p]: could not list earlier endpoint shares: $error',
+      );
+      return const [];
     }
   }
 }

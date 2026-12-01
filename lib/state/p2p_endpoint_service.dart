@@ -223,6 +223,7 @@ class P2PEndpointService {
 
   /// Last time we SENT our endpoints to a peer (reply throttle).
   final Map<String, DateTime> _lastSharedAt = {};
+  int _lastEndpointTimestamp = 0;
 
   /// Last time we asked whether the device we are ADDRESSING still holds a
   /// session. Its own clock, far shorter than the warm throttle, because the
@@ -444,13 +445,21 @@ class P2PEndpointService {
     final at = _lastSharedAt[peer.hex];
     final now = _now();
     if (!force && at != null && now.difference(at) < _shareThrottle) return;
+    // Order overlapping mints by when they started, including two starts
+    // in the same millisecond.
+    final wallTimestamp = now.millisecondsSinceEpoch;
+    final ts = wallTimestamp > _lastEndpointTimestamp
+        ? wallTimestamp
+        : _lastEndpointTimestamp + 1;
+    _lastEndpointTimestamp = ts;
     final uris = await _mintLocalUris();
     if (uris.isEmpty) return;
     // AGAIN, after the mint. The policy answer above may already belong to
     // the identity that replaced ours.
     if (_disposed) return;
-    _lastSharedAt[peer.hex] = now;
-    final ts = now.millisecondsSinceEpoch;
+    if (_lastSharedAt[peer.hex]?.isAfter(now) != true) {
+      _lastSharedAt[peer.hex] = now;
+    }
     // WHICH DEVICE THIS IS. Mail between my own devices is sealed AS the
     // identity, and both devices publish under the identity's key, so nothing
     // else in this frame can tell one sibling from another: the wire source is

@@ -1603,6 +1603,23 @@ void _messagingWarmTests() {
     expect(h.svc.knownEndpoints(contact).single, contains('192.168.1.44'));
   });
 
+  test(
+    'forced endpoint shares in the same millisecond have distinct timestamps',
+    () async {
+      final h = _Harness();
+      addTearDown(h.svc.dispose);
+      final peer = _peer(0x31);
+      await h.svc.maybeShare(peer, force: true);
+      await h.svc.maybeShare(peer, force: true);
+      final stamps = [
+        for (final (_, body) in h.messaging.sentEndpoints)
+          (jsonDecode(body) as Map)['ts'],
+      ];
+      final now = h.now.millisecondsSinceEpoch;
+      expect(stamps, [now, now + 1]);
+    },
+  );
+
   test('a direct session publishes its device before waking the outbox', () async {
     final h = _Harness()..messagingAllows = true;
     addTearDown(h.svc.dispose);

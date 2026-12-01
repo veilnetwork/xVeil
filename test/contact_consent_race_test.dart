@@ -28,6 +28,7 @@ class _Held extends HiddenVolumeStorage {
   bool holdInsideBlock = false, _holdBlockRead = false;
   bool holdRemoteAccept = false;
   bool holdBlockReply = false;
+  Future<void> Function(String frameId)? beforeOutboxWrite;
   final remoteAcceptEntered = Completer<void>();
   String? writeFault;
   int reads = 0;
@@ -41,6 +42,17 @@ class _Held extends HiddenVolumeStorage {
       await release.future;
     }
     return frames;
+  }
+
+  @override
+  Future<void> enqueueOutboxFrame(
+    String frameId,
+    String peerHex,
+    Uint8List wire,
+  ) async {
+    final prepare = beforeOutboxWrite;
+    if (prepare != null) await prepare(frameId);
+    await super.enqueueOutboxFrame(frameId, peerHex, wire);
   }
 
   @override
@@ -335,6 +347,131 @@ void main() {
       },
       skip: native && Platform.environment['XVEIL_HV_DYLIB'] == null,
     );
+    for (final blockedWrite in [false, true]) {
+      test('a newer endpoint share survives a delayed old share '
+          '(blocked write=$blockedWrite, native=$native)', () async {
+        final f = await _fixture(native);
+        final p = id(2);
+        await f.storage.upsertContact(
+          Contact(nodeId: p, status: ContactStatus.accepted),
+        );
+        if (blockedWrite) {
+          f.storage.beforeOutboxWrite = (frameId) async {
+            if (frameId != 'p2p:ep:1000') return;
+            f.storage.entered.complete();
+            await f.storage.release.future;
+          };
+        } else {
+          f.storage.holdOutbox = true;
+        }
+        final old = f.service.sendP2PEndpoints(
+          p,
+          '{"v":1,"ts":1000,"e":["old"]}',
+          sentAtMs: 1000,
+        );
+        await f.storage.entered.future;
+        expect(
+          await f.service.sendP2PEndpoints(
+            p,
+            '{"v":1,"ts":2000,"e":["new"]}',
+            sentAtMs: 2000,
+          ),
+          isTrue,
+        );
+        f.storage.release.complete();
+        expect(await old, isFalse);
+        expect((await f.storage.pendingOutboxFrames()).map((f) => f.frameId), [
+          'p2p:ep:2000',
+        ]);
+        expect(
+          f.wire.sent
+              .where((e) => e.kind == WireKind.p2pEndpoints)
+              .map((e) => e.frameId),
+          [if (blockedWrite) 'p2p:ep:1000', 'p2p:ep:2000'],
+        );
+        final reopened = MessagingService(f.wire, f.storage);
+        addTearDown(reopened.dispose);
+        expect(
+          await reopened.sendP2PEndpoints(p, '{}', sentAtMs: 1500),
+          isFalse,
+        );
+        expect((await f.storage.pendingOutboxFrames()).map((f) => f.frameId), [
+          'p2p:ep:2000',
+        ]);
+      }, skip: native && Platform.environment['XVEIL_HV_DYLIB'] == null);
+    }
+
+    test(
+      'a failed endpoint write keeps the last queued share native=$native',
+      () async {
+        final f = await _fixture(native);
+        final p = id(2);
+        await f.storage.upsertContact(
+          Contact(nodeId: p, status: ContactStatus.accepted),
+        );
+        expect(
+          await f.service.sendP2PEndpoints(p, '{}', sentAtMs: 1000),
+          isTrue,
+        );
+        f.storage.beforeOutboxWrite = (frameId) async {
+          if (frameId == 'p2p:ep:2000') {
+            throw StateError('injected enqueue failure');
+          }
+        };
+        await expectLater(
+          f.service.sendP2PEndpoints(p, '{}', sentAtMs: 2000),
+          throwsStateError,
+        );
+        expect((await f.storage.pendingOutboxFrames()).map((f) => f.frameId), [
+          'p2p:ep:1000',
+        ]);
+        f.storage.beforeOutboxWrite = null;
+        expect(
+          await f.service.sendP2PEndpoints(p, '{}', sentAtMs: 2000),
+          isTrue,
+        );
+        expect((await f.storage.pendingOutboxFrames()).map((f) => f.frameId), [
+          'p2p:ep:2000',
+        ]);
+      },
+      skip: native && Platform.environment['XVEIL_HV_DYLIB'] == null,
+    );
+    test('an older endpoint write remains queued while a replacement fails '
+        'native=$native', () async {
+      final f = await _fixture(native);
+      final p = id(2);
+      await f.storage.upsertContact(
+        Contact(nodeId: p, status: ContactStatus.accepted),
+      );
+      final oldEntered = Completer<void>(), releaseOld = Completer<void>();
+      final newEntered = Completer<void>(), releaseNew = Completer<void>();
+      addTearDown(() {
+        if (!releaseOld.isCompleted) releaseOld.complete();
+        if (!releaseNew.isCompleted) releaseNew.complete();
+      });
+      f.storage.beforeOutboxWrite = (frameId) async {
+        if (frameId == 'p2p:ep:1000') {
+          oldEntered.complete();
+          await releaseOld.future;
+        } else if (frameId == 'p2p:ep:2000') {
+          newEntered.complete();
+          await releaseNew.future;
+          throw StateError('injected enqueue failure');
+        }
+      };
+      final old = f.service.sendP2PEndpoints(p, '{}', sentAtMs: 1000);
+      await oldEntered.future;
+      final newer = f.service.sendP2PEndpoints(p, '{}', sentAtMs: 2000);
+      final failed = expectLater(newer, throwsStateError);
+      await newEntered.future;
+      releaseOld.complete();
+      await old;
+      releaseNew.complete();
+      await failed;
+      expect((await f.storage.pendingOutboxFrames()).map((f) => f.frameId), [
+        'p2p:ep:1000',
+      ]);
+    }, skip: native && Platform.environment['XVEIL_HV_DYLIB'] == null);
     test(
       'an unrelated block does not invalidate an accepted read native=$native',
       () async {
