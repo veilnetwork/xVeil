@@ -148,51 +148,46 @@ void main() {
   });
 
   test('every announcement of the identity document carries the owner mark', () {
-    // WHY A SOURCE GUARD. The fold keeps the newest event per (kind, key), so
-    // a single unmarked re-announcement from the master retires its own mark
-    // and drops every linked device back to addressing the identity — silently,
-    // and with no failing behaviour anywhere until someone measures the wire.
-    // The sites are far apart (the sync bridge, the devices screen, the soak
-    // hook) and a fourth is one copy-paste away, so the guard is on the shape
-    // of the call rather than on any one caller's behaviour.
-    final roots = [Directory('lib')];
-    final sites = <String>[];
-    final unmarked = <String>[];
-    for (final root in roots) {
-      for (final entity in root.listSync(recursive: true)) {
-        if (entity is! File || !entity.path.endsWith('.dart')) continue;
-        final lines = entity.readAsLinesSync();
-        for (var i = 0; i < lines.length; i++) {
-          if (!lines[i].contains('kind: DeviceSyncKind.identityDoc,')) continue;
-          final where = '${entity.path}:${i + 1}';
-          sites.add(where);
-          // The payload follows the kind within a couple of lines in every
-          // shape this call takes.
-          final window = lines
-              .sublist(i, (i + 6).clamp(0, lines.length))
-              .join('\n');
-          if (!window.contains("if (ownsGroup) 'o': true")) {
-            unmarked.add(where);
-          }
-        }
-      }
+    // The newest journal row replaces the previous owner mark. Require one
+    // writer so every entry point applies the same live-node and owner checks.
+    const publisher = 'lib/state/group_service.dart';
+    final event = RegExp(r'kind:\s*DeviceSyncKind\.identityDoc\s*,');
+    final sites = <String>[
+      for (final entity in Directory('lib').listSync(recursive: true))
+        if (entity is File && entity.path.endsWith('.dart'))
+          for (final _ in event.allMatches(entity.readAsStringSync()))
+            entity.path.replaceAll(Platform.pathSeparator, '/'),
+    ];
+    expect(
+      sites,
+      [publisher],
+      reason: 'Identity document rows must go through the shared publisher.',
+    );
+    final source = File(publisher).readAsStringSync();
+    final start = source.indexOf(
+      'Future<bool> announceCurrentIdentityDocument(',
+    );
+    final end = source.indexOf('Future<List<bool>> postDeviceEvents(', start);
+    final announcement = source.substring(start, end);
+    expect(
+      announcement,
+      matches(
+        RegExp(
+          r"kind:\s*DeviceSyncKind\.identityDoc,[^}]*if \(ownsGroup\) 'o': true",
+        ),
+      ),
+      reason: 'The current owner must keep its device address in the journal.',
+    );
+    for (final caller in [
+      'lib/state/device_sync_bridge.dart',
+      'lib/features/settings/devices_screen.dart',
+      'lib/debug/soak_hook.dart',
+    ]) {
+      expect(
+        File(caller).readAsStringSync(),
+        matches(RegExp(r'\.announceCurrentIdentityDocument\s*\(')),
+        reason: '$caller must use the shared publisher.',
+      );
     }
-    // VACUITY: a guard that finds no sites proves nothing. The count is the
-    // assertion's subject, so a site that disappears is news too.
-    expect(
-      sites.length,
-      greaterThanOrEqualTo(3),
-      reason:
-          'the scan found ${sites.length} announcement sites — it used to find '
-          'three, so either the guard stopped matching or a caller was lost',
-    );
-    expect(
-      unmarked,
-      isEmpty,
-      reason:
-          'these announce the identity document without the owner mark, so a '
-          'master running them retires its own address and every linked device '
-          'falls back to the mailbox',
-    );
   });
 }
