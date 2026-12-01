@@ -38,12 +38,19 @@ void main() {
       }
       Future<Map?> state(ProcessDevice d) async =>
           (await d.checked('/call_state'))['call'] as Map?;
-      int count(Map? s) =>
-          (s?['mediaStats'] as Map?)?['audio_rx_pkts'] as int? ?? 0;
-      int video(Map? s) =>
-          (s?['mediaStats'] as Map?)?['remote_frames'] as int? ?? 0;
-      int epoch(Map? s) =>
-          (s?['mediaStats'] as Map?)?['audio_rtt_route_epoch'] as int? ?? -1;
+      Map? stats(Map? s) => s?['mediaStats'] as Map?;
+      int count(Map? s) => stats(s)?['audio_rx_pkts'] as int? ?? 0;
+      int video(Map? s) => stats(s)?['remote_frames'] as int? ?? 0;
+      int epoch(Map? s) => stats(s)?['audio_rtt_route_epoch'] as int? ?? -1;
+      int? engineEpoch(Map? s) => stats(s)?['media_epoch'] as int?;
+      bool freshAudio(Map? s) {
+        final age = stats(s)?['audio_rx_native_age_ms'];
+        return stats(s)?['worker_stalled'] == 0 &&
+            age is int &&
+            age >= 0 &&
+            age < 1000;
+      }
+
       Future<String> describe() async => jsonEncode([
         for (final d in [a, c])
           await state(d).then(
@@ -52,8 +59,19 @@ void main() {
               'status': s?['status'],
               'rx': count(s),
               'epoch': epoch(s),
+              'engineEpoch': engineEpoch(s),
+              'handovers': stats(s)?['route_handovers'],
               'localPosture': s?['localPosture'],
               'video': video(s),
+              for (final key in [
+                'audio_tx_packet_duration_ms',
+                'audio_tx_payload_pkts',
+                'audio_tx_rtp_attempts',
+                'audio_tx_rtp_drops',
+                'audio_rx_native_age_ms',
+                'audio_interruption_count',
+              ])
+                key: stats(s)?[key],
             },
           ),
       ]);
@@ -78,6 +96,8 @@ void main() {
               inMode(right, 'p2p') &&
               count(left) >= 10 &&
               count(right) >= 10 &&
+              freshAudio(left) &&
+              freshAudio(right) &&
               video(left) > 0 &&
               video(right) > 0;
         },
@@ -86,8 +106,19 @@ void main() {
         describe: describe,
       );
       E2eLog.line('DIRECT_INITIAL ${await describe()}');
-      final initialA = count(await state(a));
-      final initialC = count(await state(c));
+      final initialLeft = await state(a), initialRight = await state(c);
+      final initialEngineA = engineEpoch(initialLeft);
+      final initialEngineC = engineEpoch(initialRight);
+      expect(initialEngineA, isNotNull);
+      expect(initialEngineC, isNotNull);
+      void expectSameEngines(Map? left, Map? right, int handovers) {
+        expect(engineEpoch(left), initialEngineA, reason: 'A rebuilt media');
+        expect(engineEpoch(right), initialEngineC, reason: 'C rebuilt media');
+        expect(stats(left)?['route_handovers'], handovers);
+        expect(stats(right)?['route_handovers'], handovers);
+      }
+
+      expectSameEngines(initialLeft, initialRight, 0);
       final watch = Stopwatch()..start();
       final recovery = await c.call('/call_relay_recovery');
       expect(recovery['ok'], isTrue);
@@ -101,6 +132,7 @@ void main() {
         describe: describe,
       );
       final relayLeft = await state(a), relayRight = await state(c);
+      expectSameEngines(relayLeft, relayRight, 1);
       await waitUntil(
         () async {
           final left = await state(a), right = await state(c);
@@ -108,6 +140,8 @@ void main() {
               inMode(right, 'relay') &&
               count(left) > count(relayLeft) &&
               count(right) > count(relayRight) &&
+              freshAudio(left) &&
+              freshAudio(right) &&
               video(left) > video(relayLeft) &&
               video(right) > video(relayRight);
         },
@@ -123,8 +157,8 @@ void main() {
           final left = await state(a), right = await state(c);
           return inMode(left, 'p2p') &&
               inMode(right, 'p2p') &&
-              count(left) > initialA &&
-              count(right) > initialC &&
+              count(left) > count(initialLeft) &&
+              count(right) > count(initialRight) &&
               epoch(left) >= 2 &&
               epoch(right) >= 2;
         },
@@ -132,6 +166,7 @@ void main() {
         describe: describe,
       );
       final returnedLeft = await state(a), returnedRight = await state(c);
+      expectSameEngines(returnedLeft, returnedRight, 2);
       final returnMs = watch.elapsedMilliseconds;
       E2eLog.line('DIRECT_RESTORED $returnMs ${await describe()}');
       await waitUntil(
@@ -141,6 +176,8 @@ void main() {
               inMode(right, 'p2p') &&
               count(left) > count(returnedLeft) &&
               count(right) > count(returnedRight) &&
+              freshAudio(left) &&
+              freshAudio(right) &&
               video(left) > video(returnedLeft) &&
               video(right) > video(returnedRight);
         },
