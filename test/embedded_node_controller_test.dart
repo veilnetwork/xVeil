@@ -5,15 +5,18 @@ import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/node_controller.dart';
 
 class _Node implements EmbeddedNode {
-  _Node({this.stopsCleanly = true});
+  _Node({this.stopsCleanly = true, this.stopResult});
 
   final bool stopsCleanly;
+  final Future<bool>? stopResult;
   int stops = 0;
 
   @override
-  bool stop({Duration budget = const Duration(seconds: 10)}) {
+  Future<bool> stopAsync({
+    Duration budget = const Duration(seconds: 10),
+  }) async {
     stops++;
-    return stopsCleanly;
+    return stopResult ?? stopsCleanly;
   }
 
   @override
@@ -104,6 +107,63 @@ void main() {
     expect(probes, 1);
 
     await controller.stop();
+    expect(node.stops, 1);
+    expect(controller.current.phase, NodePhase.stopped);
+  });
+
+  test('concurrent stops wait for the same native exit', () async {
+    final exit = Completer<bool>();
+    final node = _Node(stopResult: exit.future);
+    var started = false;
+    final controller = EmbeddedNodeController(
+      appSocketPath: 'unused',
+      starter: () {
+        started = true;
+        return node;
+      },
+      readinessProbe: () async => started,
+    );
+    addTearDown(controller.dispose);
+    await controller.start();
+
+    var completed = 0;
+    final firstStop = controller.stop().then((_) => completed++);
+    final secondStop = controller.stop().then((_) => completed++);
+    await Future<void>.delayed(Duration.zero);
+    final completedBeforeExit = completed;
+    final phaseBeforeExit = controller.current.phase;
+    exit.complete(true);
+    await Future.wait([firstStop, secondStop]);
+
+    expect(completedBeforeExit, 0);
+    expect(phaseBeforeExit, NodePhase.connected);
+    expect(node.stops, 1);
+    expect(controller.current.phase, NodePhase.stopped);
+  });
+
+  test('stop supersedes a retry waiting for a failed node to exit', () async {
+    final exit = Completer<bool>();
+    final node = _Node(stopResult: exit.future);
+    var starts = 0;
+    final controller = EmbeddedNodeController(
+      appSocketPath: 'unused',
+      starter: () {
+        starts++;
+        return node;
+      },
+      configure: (_) async => throw StateError('configuration rejected'),
+      readinessProbe: () async => false,
+    );
+    addTearDown(controller.dispose);
+    await controller.start();
+    expect(controller.current.phase, NodePhase.error);
+
+    final retry = controller.start();
+    final stopping = controller.stop();
+    exit.complete(true);
+    await Future.wait([retry, stopping]);
+
+    expect(starts, 1);
     expect(node.stops, 1);
     expect(controller.current.phase, NodePhase.stopped);
   });

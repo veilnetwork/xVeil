@@ -430,6 +430,7 @@ typedef _ApplyConfigNative =
 typedef _ApplyConfigDart =
     int Function(Pointer<Void>, Pointer<Uint8>, int, Pointer<Pointer<Utf8>>);
 typedef _ConfigTarget = ({int node, int apply, int free});
+typedef _StopTarget = ({int node, int stop, bool bounded, int milliseconds});
 //   int veil_node_reload_identity(const VeilNode*, char** err_out);
 typedef _ReloadIdentityNative =
     Int32 Function(Pointer<Void>, Pointer<Pointer<Utf8>>);
@@ -520,6 +521,8 @@ class EmbeddedNode {
   final Pointer<Void> _handle;
   final DynamicLibrary _dl;
   bool _stopped = false;
+  bool _stopConfirmed = false;
+  Future<bool>? _asyncStop;
 
   /// Provision a fresh node identity IN-PROCESS (generate keypair + mine the
   /// PoW nonce) and return its config as TOML — **nothing is written to disk**.
@@ -2956,29 +2959,66 @@ class EmbeddedNode {
 
   /// Stop the node. Returns whether its thread actually finished.
   ///
-  /// `false` means the budget passed and the native side DETACHED the thread:
-  /// the node may still hold its sockets and its network identity, and nothing
-  /// can be retried — the handle is consumed either way, so a second call with
-  /// the same pointer would be a double free (report9 X-17). The answer exists
-  /// so a caller can stop saying "locked" when it is not.
+  /// An unconfirmed exit can leave the node holding sockets and its network
+  /// identity. The native stop consumes the handle even if the exit times out.
+  /// While [stopAsync] is pending this also returns false.
   ///
-  /// The bounded entry point is looked up rather than assumed. A build running
-  /// against an older `libveilclient_ffi` has only the unbounded
-  /// `veil_node_stop`, and looking up a symbol that library does not export
-  /// fails at `dlsym` — a crash on the lock path, in exchange for a bound.
+  /// Older libraries export only the unbounded `veil_node_stop`. Use
+  /// [stopAsync] when the calling isolate needs to stay responsive.
   bool stop({Duration budget = const Duration(seconds: 10)}) {
-    if (_stopped) return true;
+    if (_stopped) return _stopConfirmed;
     _stopped = true;
-    if (_dl.providesSymbol('veil_node_stop_timeout')) {
-      final boundedStop = _dl
-          .lookupFunction<_StopTimeoutNative, _StopTimeoutDart>(
-            'veil_node_stop_timeout',
-          );
-      return boundedStop(_handle, budget.inMilliseconds) == 0;
+    return _stopConfirmed = _stopNative(_stopTarget(budget));
+  }
+
+  /// Stops the node without blocking the caller's isolate. Concurrent calls
+  /// await the same native result. Keep the native library loaded until then.
+  Future<bool> stopAsync({Duration budget = const Duration(seconds: 10)}) {
+    final pending = _asyncStop;
+    if (pending != null) return pending;
+    if (_stopped) return Future.value(_stopConfirmed);
+    _stopped = true;
+    return _asyncStop = _stopOnWorker(budget);
+  }
+
+  Future<bool> _stopOnWorker(Duration budget) async {
+    final target = _stopTarget(budget);
+    return _stopConfirmed = await _stopInIsolate(target);
+  }
+
+  _StopTarget _stopTarget(Duration budget) {
+    // Keep the worker bound to the exact library that created the node.
+    final bounded = _dl.providesSymbol('veil_node_stop_timeout');
+    final address = bounded
+        ? _dl
+              .lookup<NativeFunction<_StopTimeoutNative>>(
+                'veil_node_stop_timeout',
+              )
+              .address
+        : _dl.lookup<NativeFunction<_StopNative>>('veil_node_stop').address;
+    return (
+      node: _handle.address,
+      stop: address,
+      bounded: bounded,
+      milliseconds: budget.inMilliseconds,
+    );
+  }
+
+  static Future<bool> _stopInIsolate(_StopTarget target) =>
+      Isolate.run(() => _stopNative(target));
+
+  static bool _stopNative(_StopTarget target) {
+    final handle = Pointer<Void>.fromAddress(target.node);
+    if (target.bounded) {
+      final stop = Pointer<NativeFunction<_StopTimeoutNative>>.fromAddress(
+        target.stop,
+      ).asFunction<_StopTimeoutDart>();
+      return stop(handle, target.milliseconds) == 0;
     }
-    // Older library: the unbounded join is all there is. It returns when the
-    // node is down, so "finished" is the honest answer for this path.
-    _dl.lookupFunction<_StopNative, _StopDart>('veil_node_stop')(_handle);
+    final stop = Pointer<NativeFunction<_StopNative>>.fromAddress(
+      target.stop,
+    ).asFunction<_StopDart>();
+    stop(handle);
     return true;
   }
 }
@@ -3054,6 +3094,7 @@ class EmbeddedNodeController implements NodeController {
   final _status = StreamController<NodeStatus>.broadcast();
   NodeStatus _current = NodeStatus.stopped;
   EmbeddedNode? _node;
+  Future<void>? _nodeStop;
   Future<void>? _configurationDone;
   int _generation = 0;
   bool _disposed = false;
@@ -3072,6 +3113,7 @@ class EmbeddedNodeController implements NodeController {
   Future<void> start() async {
     if (_disposed ||
         _lastStopAbandoned ||
+        _nodeStop != null ||
         _current.phase == NodePhase.starting ||
         _current.phase == NodePhase.connected) {
       return;
@@ -3082,7 +3124,11 @@ class EmbeddedNodeController implements NodeController {
     try {
       // A caller can inspect the failed boot's sockets before calling stop.
       // On retry, retire that owned node before probing or replacing it.
-      _stopOwnedNode();
+      final stopping = _stopOwnedNode();
+      if (stopping != null) {
+        await stopping;
+        if (generation != _generation) return;
+      }
       if (_lastStopAbandoned) {
         _emit(
           const NodeStatus(
@@ -3168,7 +3214,7 @@ class EmbeddedNodeController implements NodeController {
     // `test/background_tier_is_not_driven_test.dart` (report17).
   }
 
-  /// True when the last [stop] left a node thread running behind it.
+  /// True while the exit of a node being stopped remains unconfirmed.
   ///
   /// The teardown that abandoned it cannot try again — see
   /// [EmbeddedNode.stop] — so this is what the app has instead: a fact it can
@@ -3176,37 +3222,47 @@ class EmbeddedNodeController implements NodeController {
   bool get lastStopWasAbandoned => _lastStopAbandoned;
   bool _lastStopAbandoned = false;
 
-  void _stopOwnedNode() {
+  Future<void>? _stopOwnedNode() {
+    final pending = _nodeStop;
+    if (pending != null) return pending;
     final node = _node;
+    if (node == null) return null;
     _node = null;
-    if (node != null) {
-      // Stop consumes the handle. Treat an exception as an unconfirmed exit.
-      _lastStopAbandoned = true;
-      _lastStopAbandoned = !node.stop();
-      if (_lastStopAbandoned) {
-        devLog(
-          () =>
-              'xVeil[node]: stop did not finish in its budget — the thread was '
-              'detached and the node may still hold its sockets',
-        );
-      }
+    return _nodeStop = _finishNodeStop(node).whenComplete(() {
+      _nodeStop = null;
+    });
+  }
+
+  Future<void> _finishNodeStop(EmbeddedNode node) async {
+    // Stop consumes the handle. Treat an exception as an unconfirmed exit.
+    _lastStopAbandoned = true;
+    _lastStopAbandoned = !await node.stopAsync();
+    if (_lastStopAbandoned) {
+      devLog(
+        () =>
+            'xVeil[node]: stop could not confirm exit — '
+            'the node may still hold its sockets',
+      );
     }
   }
 
   @override
   Future<void> stop() async {
-    ++_generation;
+    final generation = ++_generation;
     try {
-      _stopOwnedNode();
+      final stopping = _stopOwnedNode();
+      if (stopping != null) await stopping;
     } finally {
-      _emit(
-        _lastStopAbandoned
-            ? const NodeStatus(
-                phase: NodePhase.error,
-                message: 'native node shutdown could not be confirmed',
-              )
-            : NodeStatus.stopped,
-      );
+      if (generation == _generation) {
+        _emit(
+          _lastStopAbandoned
+              ? const NodeStatus(
+                  phase: NodePhase.error,
+                  message: 'native node shutdown could not be confirmed',
+                )
+              : NodeStatus.stopped,
+        );
+      }
     }
   }
 
