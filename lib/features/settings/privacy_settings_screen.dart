@@ -134,12 +134,15 @@ class PrivacySettingsScreen extends ConsumerWidget {
         ],
       ),
     );
-    if (choice == null) return;
-    // The switch may have happened while the dialog was open: nothing
-    // unmounts in all-online mode, so this would set B's posture from a
-    // question put to A.
-    if (!ref.holdsIdentity(lease)) return;
-    await ref.read(screenLockProvider.notifier).setTimeout(choice);
+    if (choice == null || !context.mounted || !ref.holdsIdentity(lease)) return;
+    final saved = await ref
+        .read(screenLockProvider.notifier)
+        .setTimeout(choice);
+    if (!saved && context.mounted && ref.holdsIdentity(lease)) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(l.settingsScreenLockSaveFailed)));
+    }
   }
 
   @override

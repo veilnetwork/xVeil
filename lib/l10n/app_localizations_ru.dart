@@ -3570,6 +3570,10 @@ class AppL10nRu extends AppL10n {
   String get settingsScreenLock => 'Блокировать экран в фоне';
 
   @override
+  String get settingsScreenLockSaveFailed =>
+      'Не удалось сохранить настройку блокировки экрана. Прежняя настройка всё ещё действует.';
+
+  @override
   String get settingsScreenLockHint =>
       'Снова спрашивать пароль, если приложение было свёрнуто. Сообщения продолжают приходить, уведомления работают — закрыт только экран.';
 

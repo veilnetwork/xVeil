@@ -3535,6 +3535,10 @@ class AppL10nEn extends AppL10n {
   String get settingsScreenLock => 'Lock the screen in the background';
 
   @override
+  String get settingsScreenLockSaveFailed =>
+      'Could not save the screen lock setting. The previous setting is still active.';
+
+  @override
   String get settingsScreenLockHint =>
       'Ask for the password again after the app has been away. Messages keep arriving and notifications keep working — only the screen is covered.';
 

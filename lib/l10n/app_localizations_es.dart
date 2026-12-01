@@ -3568,6 +3568,10 @@ class AppL10nEs extends AppL10n {
   String get settingsScreenLock => 'Bloquear la pantalla en segundo plano';
 
   @override
+  String get settingsScreenLockSaveFailed =>
+      'No se pudo guardar el ajuste de bloqueo de pantalla. El ajuste anterior sigue activo.';
+
+  @override
   String get settingsScreenLockHint =>
       'Vuelve a pedir la contraseña después de que la aplicación haya estado fuera de foco. Los mensajes siguen llegando y las notificaciones siguen funcionando: solo se tapa la pantalla.';
 

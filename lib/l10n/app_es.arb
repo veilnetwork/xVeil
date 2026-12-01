@@ -1469,6 +1469,7 @@
   "screenLockTitle": "Bloqueado",
   "screenLockWait": "Demasiados intentos. Inténtalo de nuevo en {seconds} s",
   "settingsScreenLock": "Bloquear la pantalla en segundo plano",
+  "settingsScreenLockSaveFailed": "No se pudo guardar el ajuste de bloqueo de pantalla. El ajuste anterior sigue activo.",
   "settingsScreenLockHint": "Vuelve a pedir la contraseña después de que la aplicación haya estado fuera de foco. Los mensajes siguen llegando y las notificaciones siguen funcionando: solo se tapa la pantalla.",
   "screenLockOff": "Desactivado",
   "screenLockImmediately": "De inmediato",

@@ -152,10 +152,9 @@ class ScreenLockController extends Notifier<ScreenLockState> {
   @visibleForTesting
   DateTime Function() now = DateTime.now;
 
-  /// The persisted read is async, so a user who changes the setting while it is
-  /// still in flight would otherwise have their choice overwritten by the old
-  /// value a moment later.
-  bool _userSet = false;
+  // Keep late reads from overwriting a timeout saved while they were in flight.
+  int _timeoutRevision = 0;
+  Object _settingsSession = Object();
 
   ScreenLockVerifier? _verifier;
   ScreenLockVerifier? _patternVerifier;
@@ -184,13 +183,7 @@ class ScreenLockController extends Notifier<ScreenLockState> {
   ScreenLockState build() {
     // Same shape as the other in-container policies: watching storage makes
     // this reload when all-online switches the active identity's space.
-    //
-    // Reset here, and NOT only in the field initializer: Riverpod reuses the
-    // notifier instance across an invalidation, so a `_userSet` left standing
-    // from the previous identity makes [_load] return early and the new
-    // identity's persisted choice never lands — it reads as `off` while the
-    // user believes it is set. Caught by the reload test below.
-    _userSet = false;
+    _settingsSession = Object();
     _session = Object();
     _verifier = null;
     _patternVerifier = null;
@@ -208,6 +201,7 @@ class ScreenLockController extends Notifier<ScreenLockState> {
 
   Future<void> _load(Storage storage) async {
     final mine = ++_loadGeneration;
+    final timeoutRevision = _timeoutRevision;
     try {
       final raw = await storage.getSetting(kScreenLockTimeoutSettingKey);
       final quickRaw = await storage.getSetting(_quickKey);
@@ -223,14 +217,16 @@ class ScreenLockController extends Notifier<ScreenLockState> {
       // generation. A separate "is this still my storage" check was written
       // here first and removed — nothing could redden it, and a guard that
       // cannot fail is a guard nobody can trust.
-      if (mine != _loadGeneration || _userSet) return;
+      if (mine != _loadGeneration || !ref.mounted) return;
       final grid = quick?['grid'];
       final verifier = ScreenLockVerifier.fromJson(quick?['pattern']);
       _patternVerifier = (grid == 3 || grid == 4 || grid == 5)
           ? verifier
           : null;
       state = state.copyWith(
-        timeout: screenLockTimeoutFromName(raw),
+        timeout: timeoutRevision == _timeoutRevision
+            ? screenLockTimeoutFromName(raw)
+            : null,
         patternGrid: _patternVerifier == null ? null : grid as int,
         clearPattern: _patternVerifier == null,
         systemAuthentication: quick?['system'] == true,
@@ -256,25 +252,24 @@ class ScreenLockController extends Notifier<ScreenLockState> {
   ///
   /// Called from `AppController._enterSession`, i.e. from the one moment the
   /// container has answered — not from a rebuild that may never come.
-  Future<void> reloadTimeout() {
-    // Whatever the previous session chose must not veto the space that just
-    // opened: this IS the moment its stored value became readable, so the
-    // container wins. The in-flight guard inside [_load] still protects a user
-    // who changes the setting while this read is running.
-    _userSet = false;
-    return _load(_storage);
-  }
+  Future<void> reloadTimeout() => _load(_storage);
 
-  Future<void> setTimeout(ScreenLockTimeout value) async {
+  /// Apply the timeout after it has been saved. A refused write leaves the
+  /// previous setting active.
+  Future<bool> setTimeout(ScreenLockTimeout value) async {
+    final session = _settingsSession;
     final storage = _storage;
-    _userSet = true;
-    state = state.copyWith(timeout: value);
     try {
-      // Into the storage this choice was made under.
       await storage.putSetting(kScreenLockTimeoutSettingKey, value.name);
     } catch (_) {
-      // Persist best-effort; the live setting already applies.
+      return false;
     }
+    if (ref.mounted && identical(session, _settingsSession)) {
+      _timeoutRevision++;
+      state = state.copyWith(timeout: value);
+      _lockIfDue(_leftForegroundAt);
+    }
+    return true;
   }
 
   /// Called from [AppController.unlock] once the container is open. This is the
@@ -295,6 +290,7 @@ class ScreenLockController extends Notifier<ScreenLockState> {
   /// has nothing left to guard and must not carry a verifier into the next one.
   void forgetSession() {
     _session = Object();
+    _settingsSession = Object();
     _loadGeneration++;
     _patternVerifier = null;
     _verifier = null;
@@ -314,7 +310,6 @@ class ScreenLockController extends Notifier<ScreenLockState> {
   /// user who flips to another app for two seconds under a 15-minute setting
   /// does not come back to a prompt.
   void onLeftForeground() {
-    if (state.timeout == ScreenLockTimeout.off) return;
     _leftForegroundAt ??= now();
     if (state.timeout == ScreenLockTimeout.immediately) _lock();
   }
@@ -323,6 +318,10 @@ class ScreenLockController extends Notifier<ScreenLockState> {
   void onReturnedToForeground() {
     final left = _leftForegroundAt;
     _leftForegroundAt = null;
+    _lockIfDue(left);
+  }
+
+  void _lockIfDue(DateTime? left) {
     if (left == null || state.locked) return;
     if (screenLockDue(
       timeout: state.timeout,

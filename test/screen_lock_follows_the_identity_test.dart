@@ -73,6 +73,71 @@ void main() {
     );
   });
 
+  test('a timeout saved for A cannot override B after switching', () async {
+    final a = _GatedStorage(await opened('a'));
+    final b = await opened('b');
+    await b.putSetting(
+      kScreenLockTimeoutSettingKey,
+      ScreenLockTimeout.immediately.name,
+    );
+    Storage active = a;
+    final container = ProviderContainer(
+      overrides: [storageProvider.overrideWith((ref) => active)],
+    );
+    addTearDown(container.dispose);
+    final controller = container.read(screenLockProvider.notifier);
+    await pumpEventQueue();
+    a.release(0);
+
+    final writeGate = a.timeoutWriteGate = Completer<void>();
+    final save = controller.setTimeout(ScreenLockTimeout.fifteenMinutes);
+    active = b;
+    container.invalidate(storageProvider);
+    container.read(screenLockProvider);
+    await pumpEventQueue();
+    expect(
+      container.read(screenLockProvider).timeout,
+      ScreenLockTimeout.immediately,
+    );
+
+    writeGate.complete();
+    expect(await save, isTrue);
+    expect(
+      container.read(screenLockProvider).timeout,
+      ScreenLockTimeout.immediately,
+    );
+    expect(
+      await a.inner.getSetting(kScreenLockTimeoutSettingKey),
+      'fifteenMinutes',
+    );
+  });
+
+  test('a timeout saved while away applies to that background visit', () async {
+    final storage = _GatedStorage(await opened('a'));
+    final container = ProviderContainer(
+      overrides: [storageProvider.overrideWithValue(storage)],
+    );
+    addTearDown(container.dispose);
+    final controller = container.read(screenLockProvider.notifier);
+    controller.rememberPassword('a');
+    await pumpEventQueue();
+    final writeGate = storage.timeoutWriteGate = Completer<void>();
+    final save = controller.setTimeout(ScreenLockTimeout.immediately);
+    controller.onLeftForeground();
+    expect(container.read(screenLockProvider).locked, isFalse);
+
+    writeGate.complete();
+    expect(await save, isTrue);
+    expect(container.read(screenLockProvider).locked, isTrue);
+    // The older read completes with the value it captured before the write.
+    storage.release(0);
+    await pumpEventQueue();
+    expect(
+      container.read(screenLockProvider).timeout,
+      ScreenLockTimeout.immediately,
+    );
+  });
+
   test('and the later of two loads of ONE identity wins', () async {
     // `build` reads a shut container and `reloadTimeout` reads it once it
     // opens. The second is the one that can answer, so it must not be
@@ -129,6 +194,7 @@ class _GatedStorage implements Storage {
 
   final HiddenVolumeStorage inner;
   final List<Completer<void>> _gates = [];
+  Completer<void>? timeoutWriteGate;
 
   /// Let the `n`-th parked read finish.
   void release(int n) {
@@ -148,8 +214,10 @@ class _GatedStorage implements Storage {
   }
 
   @override
-  Future<void> putSetting(String key, String value) =>
-      inner.putSetting(key, value);
+  Future<void> putSetting(String key, String value) async {
+    if (key == kScreenLockTimeoutSettingKey) await timeoutWriteGate?.future;
+    await inner.putSetting(key, value);
+  }
 
   /// Touched by the controller's dispose hook, which is what makes the
   /// provider rebuild on a switch.

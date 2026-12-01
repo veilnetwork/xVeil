@@ -6134,6 +6134,12 @@ abstract class AppL10n {
   /// **'Lock the screen in the background'**
   String get settingsScreenLock;
 
+  /// No description provided for @settingsScreenLockSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save the screen lock setting. The previous setting is still active.'**
+  String get settingsScreenLockSaveFailed;
+
   /// No description provided for @settingsScreenLockHint.
   ///
   /// In en, this message translates to:

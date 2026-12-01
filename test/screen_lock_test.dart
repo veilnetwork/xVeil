@@ -126,6 +126,20 @@ SpaceOpener _memory() {
   return ({required password, required bool create}) => store;
 }
 
+class _TimeoutWriteStorage extends HiddenVolumeStorage {
+  _TimeoutWriteStorage() : super(_memory());
+
+  bool refuseTimeout = false;
+
+  @override
+  Future<void> putSetting(String key, String value) async {
+    if (key == kScreenLockTimeoutSettingKey && refuseTimeout) {
+      throw StateError('Storage rejected the timeout');
+    }
+    await super.putSetting(key, value);
+  }
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
@@ -1410,6 +1424,63 @@ void main() {
       );
     });
   });
+
+  testWidgets(
+    'a failed timeout write keeps the saved setting and can be retried',
+    (tester) async {
+      final storage = _TimeoutWriteStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      await storage.putSetting(
+        kScreenLockTimeoutSettingKey,
+        ScreenLockTimeout.immediately.name,
+      );
+      storage.refuseTimeout = true;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [storageProvider.overrideWithValue(storage)],
+          child: const MaterialApp(
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: PrivacySettingsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final row = find.byKey(const ValueKey('screen-lock-timeout'));
+      final container = ProviderScope.containerOf(tester.element(row));
+      final controller = container.read(screenLockProvider.notifier);
+      controller.rememberPassword('pw');
+
+      Future<void> chooseOff() async {
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(ListTile, 'Off').last);
+        await tester.pumpAndSettle();
+      }
+
+      await chooseOff();
+      expect(
+        container.read(screenLockProvider).timeout,
+        ScreenLockTimeout.immediately,
+      );
+      expect(
+        find.text(
+          'Could not save the screen lock setting. The previous setting is still active.',
+        ),
+        findsOneWidget,
+      );
+      controller.onLeftForeground();
+      expect(container.read(screenLockProvider).locked, isTrue);
+      expect(controller.tryUnlock('pw'), isTrue);
+
+      storage.refuseTimeout = false;
+      await chooseOff();
+      expect(container.read(screenLockProvider).timeout, ScreenLockTimeout.off);
+      await controller.reloadTimeout();
+      expect(container.read(screenLockProvider).timeout, ScreenLockTimeout.off);
+      expect(await storage.getSetting(kScreenLockTimeoutSettingKey), 'off');
+    },
+  );
 
   group('the refusal happens where it counts', () {
     late ProviderContainer container;
