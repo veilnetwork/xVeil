@@ -855,10 +855,16 @@ extension _MessagingContentPull on MessagingService {
     String cid,
     _ContentManifestRef ref,
   ) async {
-    if (!_contentAvailability.hasPending(cid)) return;
-    final discovered = await _fetchManifestFromRef(peer, cid, ref, [peer]);
-    if (discovered == null || !_contentAvailability.hasPending(cid)) return;
-    final (holder, manifest) = discovered;
+    final pending = _contentAvailability.pendingDownload(cid);
+    if (pending == null || !await _eligiblePullSource(peer, cid)) return;
+    final manifest = await _readManifestHeader(
+      peer,
+      cid,
+      ref: ref,
+      selectionFinished: pending.retired,
+    );
+    if (manifest == null || pending.retired.isCompleted || _disposed) return;
+    _rememberOfferedManifest(peer, manifest);
     final sink = _contentAvailability.takePending(cid);
     devLog(
       () =>
@@ -866,7 +872,7 @@ extension _MessagingContentPull on MessagingService {
           '${cid.substring(0, 12)} — resuming the parked download',
     );
     await _beginDownloadWithManifest(
-      holder,
+      peer,
       cid,
       manifest,
       sink,

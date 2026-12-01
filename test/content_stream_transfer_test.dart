@@ -1175,6 +1175,109 @@ void main() {
     },
   );
 
+  for (final openingStalled in [true, false]) {
+    test('a late compact offer probe cannot consume a replacement save '
+        '(native open stalled=$openingStalled)', () async {
+      final data = _rnd(100000, 980);
+      const name = 'replacement-compact-save.bin';
+      tA.peer = null;
+      tB.holdReoffers = true;
+      final cid = await advertiseFromA(data, name: name);
+      const oldPath = '/virtual/old-compact-save.bin';
+      const newPath = '/virtual/new-compact-save.bin';
+      var oldCloses = 0;
+      var newWrites = 0;
+      final saved = Uint8List(data.length);
+      tB.openStreamFailures = 10;
+      expect(
+        await mB.downloadContentToFile(
+          a,
+          cid,
+          oldPath,
+          write: (_, _) async => fail('old destination received bytes'),
+          close: () async => oldCloses++,
+        ),
+        ContentDownloadResult.requestedReoffer,
+      );
+
+      final stalled = Completer<void>();
+      final release = Completer<void>();
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+      });
+      if (openingStalled) {
+        tB.beforeStreamOpen = (_) async {
+          if (stalled.isCompleted) return;
+          stalled.complete();
+          await release.future;
+        };
+      } else {
+        tA.acceptStreamWrappers.add(
+          (stream) => _GateWriteStream(
+            stream,
+            chunkBytes: 4,
+            onBlocked: (probe) {
+              stalled.complete();
+              unawaited(release.future.then((_) => probe.release()));
+            },
+          ),
+        );
+      }
+      Future<void> deliverRef() => mB.deliverInbound(
+        InboundMessage(
+          src: a,
+          payload: contentManifestEnvelope(
+            jsonEncode({
+              'ref': 1,
+              'id': cid,
+              'name': name,
+              'size': data.length,
+            }),
+          ).encode(),
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+      tB.openStreamFailures = 0;
+      await deliverRef();
+      await stalled.future.timeout(const Duration(seconds: 2));
+      tB.openStreamFailures = 10;
+      final received = mB.contentReceived.firstWhere(
+        (event) => event.contentId == cid && event.savedToPath == newPath,
+      );
+      received.ignore();
+      expect(
+        await mB.downloadContentToFile(
+          a,
+          cid,
+          newPath,
+          write: (offset, bytes) async {
+            newWrites++;
+            saved.setRange(offset, offset + bytes.length, bytes);
+          },
+          close: () async {},
+        ),
+        ContentDownloadResult.requestedReoffer,
+      );
+      final attempts = tB.openStreamAttemptCount;
+      tB.openStreamFailures = 0;
+      if (openingStalled) release.complete();
+      final closing = Stopwatch()..start();
+      while (tB.localStreamCloses == 0 &&
+          closing.elapsed < const Duration(seconds: 2)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(tB.localStreamCloses, 1);
+      expect(tB.openStreamAttemptCount, attempts);
+      expect(oldCloses, 1);
+      expect(newWrites, 0);
+
+      if (!release.isCompleted) release.complete();
+      await deliverRef();
+      await received.timeout(const Duration(seconds: 3));
+      expect(saved, data);
+    });
+  }
+
   test('slow file sink never overflows a bounded receive queue', () async {
     tB.receiveQueueLimit = ContentStreamCredit.windowBytes;
     final data = _rnd(4 * 1024 * 1024 + 19, 911);

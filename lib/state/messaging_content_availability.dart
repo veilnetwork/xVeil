@@ -5,6 +5,8 @@ typedef _ContentManifestRefOffer = ({
   Map<String, NodeId> peers,
 });
 
+typedef _ParkedContentDownload = ({_FetchSink? sink, Completer<void> retired});
+
 typedef _ReofferRequest = ({
   NodeId peer,
   NodeId device,
@@ -47,7 +49,7 @@ class _MessagingContentAvailability {
 
   /// Downloads parked until a manifest/ref reappears, or until an already
   /// active encrypted fetch completes and can be exported to this sink.
-  final Map<String, _FetchSink?> _pending = {};
+  final Map<String, _ParkedContentDownload> _pending = {};
   final Map<String, ({Timer timer, Object? saveOwner})> _reofferWaits = {};
   final Set<Future<void>> _pendingCloses = {};
 
@@ -103,20 +105,24 @@ class _MessagingContentAvailability {
 
   bool hasPending(String contentId) => _pending.containsKey(contentId);
 
+  _ParkedContentDownload? pendingDownload(String contentId) =>
+      _pending[contentId];
+
   _FetchSink? takePending(String contentId) {
     _reofferWaits.remove(contentId)?.timer.cancel();
-    return _pending.remove(contentId);
+    final pending = _pending.remove(contentId);
+    pending?.retired.complete();
+    return pending?.sink;
   }
 
   /// A save waiting for a verified in-store copy from an active fetch.
   _FetchSink? takeParkedFileSave(String contentId) =>
-      _reofferWaits.containsKey(contentId) ? null : _pending.remove(contentId);
+      _reofferWaits.containsKey(contentId) ? null : takePending(contentId);
 
   void holdPending(String contentId, _FetchSink? sink) {
-    _reofferWaits.remove(contentId)?.timer.cancel();
-    final previous = _pending[contentId];
+    final previous = takePending(contentId);
     if (previous != null && previous != sink) _closeLater(previous);
-    _pending[contentId] = sink;
+    _pending[contentId] = (sink: sink, retired: Completer<void>());
   }
 
   Future<void> discardPending(String contentId) async {
@@ -302,7 +308,9 @@ class _MessagingContentAvailability {
     }
     _reofferWaits.clear();
     final sinks = Set<_FetchSink>.identity();
-    for (final sink in _pending.values) {
+    for (final pending in _pending.values) {
+      pending.retired.complete();
+      final sink = pending.sink;
       if (sink != null) sinks.add(sink);
     }
     _pending.clear();
