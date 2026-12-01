@@ -8360,15 +8360,42 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get callLockScreenAllowed =>
-      'Полноэкранные звонки разрешены. Уведомления и фоновая работа узла тоже должны быть включены.';
+      'Полноэкранные звонки разрешены. Для приёма звонков при закрытом окне включите фоновую работу узла.';
 
   @override
   String get callLockScreenPermissionHint =>
-      'Разрешите полноэкранные звонки в настройках системы. Проверьте, что уведомления о входящих вызовах включены.';
+      'Полноэкранные звонки отключены в настройках Android.';
+
+  @override
+  String get callLockScreenPermissionUnknown =>
+      'Не удалось проверить разрешение на полноэкранные звонки.';
 
   @override
   String get callLockScreenSettingsFailed =>
-      'Не удалось открыть настройки. Разрешите полноэкранные уведомления для xVeil в настройках Android.';
+      'Не удалось открыть настройки уведомлений о звонках в Android.';
+
+  @override
+  String get callAlertSettingsTitle => 'Уведомления о входящих звонках';
+
+  @override
+  String get callAlertSettingsEnabled =>
+      'Android разрешает уведомления о входящих звонках.';
+
+  @override
+  String get callAlertSettingsAppBlocked =>
+      'Уведомления xVeil отключены в настройках Android.';
+
+  @override
+  String get callAlertSettingsChannelBlocked =>
+      'Канал уведомлений о входящих звонках отключён в Android.';
+
+  @override
+  String get callAlertSettingsChannelReduced =>
+      'В Android снижена важность уведомлений о звонках. Для полноэкранного вызова нужна высокая важность.';
+
+  @override
+  String get callAlertSettingsUnknown =>
+      'Не удалось проверить уведомления о входящих звонках в настройках Android.';
 
   @override
   String get inviteShareTab => 'Поделиться';

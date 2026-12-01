@@ -14331,20 +14331,62 @@ abstract class AppL10n {
   /// No description provided for @callLockScreenAllowed.
   ///
   /// In en, this message translates to:
-  /// **'Full-screen calls allowed. Notifications and the background node must also be enabled.'**
+  /// **'Full-screen calls allowed. Keep the node running in the background to receive calls when the app is closed.'**
   String get callLockScreenAllowed;
 
   /// No description provided for @callLockScreenPermissionHint.
   ///
   /// In en, this message translates to:
-  /// **'Allow full-screen calls in system settings. Check that incoming call notifications are enabled.'**
+  /// **'Full-screen calls are disabled in Android settings.'**
   String get callLockScreenPermissionHint;
+
+  /// No description provided for @callLockScreenPermissionUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'xVeil could not check full-screen call permission.'**
+  String get callLockScreenPermissionUnknown;
 
   /// No description provided for @callLockScreenSettingsFailed.
   ///
   /// In en, this message translates to:
-  /// **'Could not open settings. Allow full-screen notifications for xVeil in Android settings.'**
+  /// **'Could not open Android call notification settings.'**
   String get callLockScreenSettingsFailed;
+
+  /// No description provided for @callAlertSettingsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Incoming call notifications'**
+  String get callAlertSettingsTitle;
+
+  /// No description provided for @callAlertSettingsEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Android allows incoming call notifications.'**
+  String get callAlertSettingsEnabled;
+
+  /// No description provided for @callAlertSettingsAppBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Android notifications for xVeil are off.'**
+  String get callAlertSettingsAppBlocked;
+
+  /// No description provided for @callAlertSettingsChannelBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'The Android notification channel for incoming calls is off.'**
+  String get callAlertSettingsChannelBlocked;
+
+  /// No description provided for @callAlertSettingsChannelReduced.
+  ///
+  /// In en, this message translates to:
+  /// **'Android has lowered the importance of incoming call notifications. Full-screen calls need high importance.'**
+  String get callAlertSettingsChannelReduced;
+
+  /// No description provided for @callAlertSettingsUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'xVeil could not check incoming call notifications in Android settings.'**
+  String get callAlertSettingsUnknown;
 
   /// No description provided for @inviteShareTab.
   ///

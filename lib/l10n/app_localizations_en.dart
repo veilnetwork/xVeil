@@ -8289,15 +8289,42 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get callLockScreenAllowed =>
-      'Full-screen calls allowed. Notifications and the background node must also be enabled.';
+      'Full-screen calls allowed. Keep the node running in the background to receive calls when the app is closed.';
 
   @override
   String get callLockScreenPermissionHint =>
-      'Allow full-screen calls in system settings. Check that incoming call notifications are enabled.';
+      'Full-screen calls are disabled in Android settings.';
+
+  @override
+  String get callLockScreenPermissionUnknown =>
+      'xVeil could not check full-screen call permission.';
 
   @override
   String get callLockScreenSettingsFailed =>
-      'Could not open settings. Allow full-screen notifications for xVeil in Android settings.';
+      'Could not open Android call notification settings.';
+
+  @override
+  String get callAlertSettingsTitle => 'Incoming call notifications';
+
+  @override
+  String get callAlertSettingsEnabled =>
+      'Android allows incoming call notifications.';
+
+  @override
+  String get callAlertSettingsAppBlocked =>
+      'Android notifications for xVeil are off.';
+
+  @override
+  String get callAlertSettingsChannelBlocked =>
+      'The Android notification channel for incoming calls is off.';
+
+  @override
+  String get callAlertSettingsChannelReduced =>
+      'Android has lowered the importance of incoming call notifications. Full-screen calls need high importance.';
+
+  @override
+  String get callAlertSettingsUnknown =>
+      'xVeil could not check incoming call notifications in Android settings.';
 
   @override
   String get inviteShareTab => 'Share';

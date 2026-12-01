@@ -8390,15 +8390,42 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get callLockScreenAllowed =>
-      'Se permiten llamadas a pantalla completa. Activa también las notificaciones y el nodo en segundo plano.';
+      'Se permiten llamadas a pantalla completa. Mantén activo el nodo en segundo plano para recibir llamadas con la aplicación cerrada.';
 
   @override
   String get callLockScreenPermissionHint =>
-      'Permite llamadas a pantalla completa en los ajustes del sistema. Comprueba que las notificaciones de llamadas estén activadas.';
+      'Las llamadas a pantalla completa están desactivadas en los ajustes de Android.';
+
+  @override
+  String get callLockScreenPermissionUnknown =>
+      'xVeil no pudo comprobar el permiso para llamadas a pantalla completa.';
 
   @override
   String get callLockScreenSettingsFailed =>
-      'No se pudieron abrir los ajustes. Permite las notificaciones a pantalla completa de xVeil en Android.';
+      'No se pudieron abrir los ajustes de notificaciones de llamadas de Android.';
+
+  @override
+  String get callAlertSettingsTitle => 'Notificaciones de llamadas entrantes';
+
+  @override
+  String get callAlertSettingsEnabled =>
+      'Android permite las notificaciones de llamadas entrantes.';
+
+  @override
+  String get callAlertSettingsAppBlocked =>
+      'Las notificaciones de xVeil están desactivadas en los ajustes de Android.';
+
+  @override
+  String get callAlertSettingsChannelBlocked =>
+      'El canal de notificaciones de llamadas entrantes está desactivado en Android.';
+
+  @override
+  String get callAlertSettingsChannelReduced =>
+      'La importancia de las notificaciones de llamadas es menor en Android. Las llamadas a pantalla completa necesitan una importancia alta.';
+
+  @override
+  String get callAlertSettingsUnknown =>
+      'xVeil no pudo comprobar las notificaciones de llamadas entrantes en los ajustes de Android.';
 
   @override
   String get inviteShareTab => 'Compartir';

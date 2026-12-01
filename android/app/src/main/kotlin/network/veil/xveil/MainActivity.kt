@@ -204,15 +204,18 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
         CallScreenActivity.attachHost(this)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xveil/call_screen").setMethodCallHandler { call, result ->
             when (call.method) {
-                "allowed" -> result.success(CallScreenActivity.fullScreenAllowed(this))
+                "status" -> result.success(mapOf(
+                    "fullScreen" to CallScreenActivity.fullScreenPermission(this),
+                    "fullScreenConfigurable" to (Build.VERSION.SDK_INT >= 34),
+                    "notifications" to VeilDaemonService.incomingNotificationStatus(this),
+                ))
                 "request" -> {
                     try {
-                        if (Build.VERSION.SDK_INT >= 34) {
+                        if (call.argument<String>("target") != "notifications" && Build.VERSION.SDK_INT >= 34) {
                             startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
                                 android.net.Uri.parse("package:$packageName")))
                         } else {
-                            startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName))
+                            startActivity(VeilDaemonService.incomingNotificationSettings(this))
                         }
                         result.success(true)
                     } catch (_: Exception) { result.success(false) }
