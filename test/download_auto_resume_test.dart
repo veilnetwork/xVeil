@@ -222,10 +222,19 @@ class _ObservedResumeStorage extends HiddenVolumeStorage {
   _ObservedResumeStorage(super.opener);
   void Function(Uint8List)? onRegistryWrite;
   Future<void> Function()? beforeRegistryWrite;
+  Future<void> Function(NodeId)? afterContactLookup;
   void Function()? onForbiddenRead;
   String? refuseSavedPathFor;
   bool refuseNextRegistryRead = false;
   int registryReads = 0;
+
+  @override
+  Future<Contact?> getContact(NodeId nodeId) async {
+    final contact = await super.getContact(nodeId);
+    final hook = afterContactLookup;
+    if (hook != null) await hook(nodeId);
+    return contact;
+  }
 
   @override
   Future<void> putSetting(String key, String value) async {
@@ -991,6 +1000,91 @@ void main() {
       expect(await sB.loadFile(cid), data);
       expect(mB.autoResumeTicks, 1);
     });
+  }
+
+  for (final (plaintext, holderReturned) in [
+    (false, true),
+    (true, true),
+    (false, false),
+  ]) {
+    test(
+      '${plaintext ? 'file' : 'stored'} download checks a holder wake during source selection '
+      '(holder returned: $holderReturned)',
+      () async {
+        await mB.dispose();
+        final storage = _ObservedResumeStorage(_mem());
+        await storage.open(password: 'b', createIfMissing: true);
+        sB = storage;
+        mB = _makeService(tB, sB)..start();
+        const accepted = ContactStatus.accepted;
+        await sB.upsertContact(Contact(nodeId: a, status: accepted));
+        final data = _rnd(400000, 118);
+        final cid = await offerToB(data, 'recover-during-source-check.bin');
+        await sB.upsertContact(
+          Contact(nodeId: a, status: ContactStatus.blocked),
+        );
+        cutLink();
+        if (!holderReturned) {
+          tB.sessionCounts.add(0);
+          await pumpEventQueue();
+        }
+
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        addTearDown(() {
+          if (!release.isCompleted) release.complete();
+        });
+        storage.afterContactLookup = (peer) async {
+          if (peer != a || entered.isCompleted) return;
+          entered.complete();
+          await release.future;
+        };
+        final directory = Directory.systemTemp.createTempSync(
+          'xveil-source-wake-',
+        );
+        addTearDown(() => directory.deleteSync(recursive: true));
+        final file = File('${directory.path}/download.bin');
+        final receiver = plaintext ? file.openSync(mode: FileMode.write) : null;
+        final first = receiver == null
+            ? mB.downloadContentFromAny([a], cid)
+            : mB.downloadContentToFileFromAny(
+                [a],
+                cid,
+                file.path,
+                write: (_, _) async =>
+                    fail('the stale lookup cannot start a pull'),
+                close: () async => receiver.closeSync(),
+              );
+        await entered.future.timeout(const Duration(seconds: 2));
+        healLink();
+        if (holderReturned) {
+          await sB.upsertContact(Contact(nodeId: a, status: accepted));
+          mB.onDirectSessionUp(a);
+        } else {
+          tB.sessionCounts.add(1);
+        }
+        await pumpEventQueue();
+        release.complete();
+
+        expect(await first, ContentDownloadResult.noOffer);
+        final state = (await mB.contentResumeState.first)[cid];
+        if (!holderReturned) {
+          expect(state, ContentResumeState.paused);
+          expect(tB.openStreamAttempts[a.hex] ?? 0, 0);
+          return;
+        }
+        expect(state, ContentResumeState.retrying);
+        final received = await mB.contentReceived
+            .firstWhere((event) => event.contentId == cid)
+            .timeout(const Duration(seconds: 6));
+        expect(received.savedToPath, plaintext ? file.path : null);
+        expect(
+          plaintext ? await file.readAsBytes() : await sB.loadFile(cid),
+          data,
+        );
+        expect(mB.autoResumeTicks, 1);
+      },
+    );
   }
 
   test('a recovered holder can retry after the last offline failure', () async {

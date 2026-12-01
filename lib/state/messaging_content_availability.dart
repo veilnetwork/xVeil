@@ -145,8 +145,9 @@ class _MessagingContentAvailability {
   ContentDownloadResult requestReofferFromAny(
     Iterable<NodeId> peers,
     String contentId,
-    _FetchSink? sink,
-  ) {
+    _FetchSink? sink, {
+    int unavailableCandidates = 0,
+  }) {
     if (_owner._cancelledDownloads.contains(contentId)) {
       if (sink != null) {
         _owner._forgetFetchSavePath(contentId, owner: sink.saveOwner);
@@ -160,7 +161,10 @@ class _MessagingContentAvailability {
         _owner._forgetFetchSavePath(contentId, owner: sink.saveOwner);
         _closeLater(sink);
       }
-      _owner._downloadResume.pauseWithoutSources(contentId, 0);
+      _owner._downloadResume.pauseWithoutSources(
+        contentId,
+        unavailableCandidates,
+      );
       return ContentDownloadResult.noOffer;
     }
     devLog(

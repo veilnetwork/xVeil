@@ -84,7 +84,8 @@ class _MessagingDownloadResume {
   final Map<String, _ScheduledDownloadResume> _timers = {};
   final Map<String, int> _attempts = {};
   final Map<String, DateTime> _progressAt = {};
-  final Map<String, DateTime> _sourceWakeDuringPull = {};
+  final Map<String, ({DateTime latest, DateTime? holder})> _sourceWakeDuringPull =
+      {};
   // Identity tokens fence resumptions still awaiting an external opener/read.
   // A stale continuation may close its own sink, never retire a newer slot.
   final Map<String, Object> _inFlight = {};
@@ -686,15 +687,11 @@ class _MessagingDownloadResume {
       if (!_canResume) return;
       diagnosticJournal.record(DiagnosticEvent.downloadFailed);
       if ((await _pendingDownloads()).containsKey(contentId)) {
-        final wake = _sourceWakeDuringPull.remove(contentId);
-        final recentlyReachable =
-            wake != null &&
-            wall.clock.now().difference(wake) <= _owner._streamRequestTimeout;
         _schedule(
           contentId,
           backoff: true,
           sourceFailure: true,
-          sourceRestored: recentlyReachable,
+          sourceRestored: _takeRecentSourceWake(contentId),
         );
       }
     });
@@ -759,7 +756,7 @@ class _MessagingDownloadResume {
       if (isPaused(contentId) || !_hasSourceRetryOrActiveAttempt(contentId)) {
         continue;
       }
-      _wakeDownloadForSource(contentId, delay);
+      _wakeDownloadForSource(contentId, delay, fromHolder: false);
       delay += const Duration(seconds: 2);
     }
   }
@@ -793,6 +790,18 @@ class _MessagingDownloadResume {
     if (!_canResume ||
         _owner._cancelledDownloads.contains(contentId) ||
         _pendingCache?.containsKey(contentId) != true) {
+      return;
+    }
+    // Eligibility was checked across awaits. A holder can become available
+    // before that check returns, with no second wake after we pause.
+    if (_takeRecentSourceWake(contentId, holderOnly: true)) {
+      _unpark(contentId);
+      _schedule(
+        contentId,
+        after: const Duration(seconds: 2),
+        sourceFailure: true,
+        earlierOnly: true,
+      );
       return;
     }
     if (!_park(contentId)) return;
@@ -902,7 +911,18 @@ class _MessagingDownloadResume {
       _inFlight.containsKey(contentId) ||
       pullActive(contentId);
 
-  void _wakeDownloadForSource(String contentId, Duration delay) {
+  bool _takeRecentSourceWake(String contentId, {bool holderOnly = false}) {
+    final wake = _sourceWakeDuringPull.remove(contentId);
+    final at = holderOnly ? wake?.holder : wake?.latest;
+    return at != null &&
+        wall.clock.now().difference(at) <= _owner._streamRequestTimeout;
+  }
+
+  void _wakeDownloadForSource(
+    String contentId,
+    Duration delay, {
+    bool fromHolder = true,
+  }) {
     if (!_canResume || _owner._cancelledDownloads.contains(contentId)) return;
     final sourceRetry = _timers[contentId]?.sourceFailure == true;
     if (!isPaused(contentId) &&
@@ -910,7 +930,11 @@ class _MessagingDownloadResume {
         _downloadAttemptActive(contentId)) {
       // The active attempt may be bound to the old route. Preserve the hint
       // for its failure handler without opening a second stream.
-      _sourceWakeDuringPull[contentId] = wall.clock.now();
+      final now = wall.clock.now();
+      _sourceWakeDuringPull[contentId] = (
+        latest: now,
+        holder: fromHolder ? now : _sourceWakeDuringPull[contentId]?.holder,
+      );
       return;
     }
     _unpark(contentId);

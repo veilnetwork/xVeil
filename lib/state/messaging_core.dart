@@ -4180,8 +4180,12 @@ class MessagingService {
         () => _eligibleCurrentDownloadSources(contentId, candidates),
       );
       if (sources.isEmpty) {
-        _downloadResume.pauseWithoutSources(contentId, candidates.length);
-        return _requestReofferFromAny(sources, contentId, sink);
+        return _contentAvailability.requestReofferFromAny(
+          sources,
+          contentId,
+          sink,
+          unavailableCandidates: candidates.length,
+        );
       }
       final offered = _offered[contentId];
       final offeredRef = _offeredRefs[contentId];
