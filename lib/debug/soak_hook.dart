@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data' show BytesBuilder, Uint8List;
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:math';
 import 'dart:ui' as ui;
 
@@ -451,7 +450,8 @@ Future<PurgeFilesOutcome> runPurgeFiles({
 ///   POST /call_select_device?kind=camera|microphone|screen|window&id=OPAQUE_ID
 ///
 /// If [path] is omitted for /download_file, the file is downloaded into the
-/// encrypted app tier. If present, bytes are written unencrypted to that path.
+/// encrypted app tier. If present, a new plaintext file is reserved at that
+/// path. A partial download keeps its destination for resume.
 /// `peer=any` uses all accepted contacts as candidate holders; `peers` can add
 /// an explicit comma-separated/repeated holder list.
 class DebugSoakHookHost extends ConsumerStatefulWidget {
@@ -7017,86 +7017,98 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
     if (path == null || path.isEmpty) {
       final alreadyHeld = await ref.read(storageProvider).hasFile(cid);
       final wait = alreadyHeld ? null : _waitDownload(svc, cid, timeout);
-      final result = peers.length == 1
-          ? await svc.downloadContent(primaryPeer, cid)
-          : await svc.downloadContentFromAny(peers, cid);
-      if (result == ContentDownloadResult.noOffer) {
+      try {
+        final result = peers.length == 1
+            ? await svc.downloadContent(primaryPeer, cid)
+            : await svc.downloadContentFromAny(peers, cid);
+        if (result == ContentDownloadResult.noOffer) {
+          return _json(req, {
+            'ok': false,
+            'mode': 'encrypted',
+            'result': result.name,
+            'contentId': cid,
+            'sources': [for (final p in peers) p.hex],
+            'error': 'no live offer',
+          }, status: 409);
+        }
+        final done = wait == null ? _DownloadWait.done() : await wait.result;
+        if (!done.ok) {
+          return _json(req, {
+            'ok': false,
+            'mode': 'encrypted',
+            'result': result.name,
+            'contentId': cid,
+            'sources': [for (final p in peers) p.hex],
+            'error': done.error,
+            'done': done.done,
+            'total': done.total,
+          }, status: done.timedOut ? 504 : 409);
+        }
         return _json(req, {
-          'ok': false,
+          'ok': true,
           'mode': 'encrypted',
           'result': result.name,
           'contentId': cid,
           'sources': [for (final p in peers) p.hex],
-          'error': 'no live offer',
-        }, status: 409);
-      }
-      final done = wait == null ? _DownloadWait.done() : await wait;
-      if (!done.ok) {
-        return _json(req, {
-          'ok': false,
-          'mode': 'encrypted',
-          'result': result.name,
-          'contentId': cid,
-          'sources': [for (final p in peers) p.hex],
-          'error': done.error,
           'done': done.done,
           'total': done.total,
-        }, status: done.timedOut ? 504 : 409);
+        });
+      } finally {
+        wait?.cancel();
       }
-      return _json(req, {
-        'ok': true,
-        'mode': 'encrypted',
-        'result': result.name,
-        'contentId': cid,
-        'sources': [for (final p in peers) p.hex],
-        'done': done.done,
-        'total': done.total,
-      });
     }
 
     final out = File(path);
     await out.parent.create(recursive: true);
-    final tmp = File(
-      '$path.part-${DateTime.now().microsecondsSinceEpoch}-${Isolate.current.hashCode}',
-    );
-    final raf = await tmp.open(mode: FileMode.write);
-    var handedOff = false;
-    var rafClosed = false;
-    var committed = false;
+    final NewPlainDownload download;
     try {
-      final wait = _waitDownload(svc, cid, timeout, savedPath: path);
-      Future<void> write(int offset, Uint8List bytes) async {
-        await raf.setPosition(offset);
-        await raf.writeFrom(bytes);
-      }
+      download = NewPlainDownload.open(path);
+    } on PathExistsException {
+      return _json(req, {
+        'ok': false,
+        'mode': 'plain-file',
+        'path': path,
+        'error': 'destination already exists',
+      }, status: 409);
+    }
 
-      Future<void> close() async {
-        if (rafClosed) return;
-        rafClosed = true;
-        await raf.close();
-        if (!await tmp.exists()) return;
-        if (await out.exists()) {
-          await out.delete();
-        }
-        await tmp.rename(path);
-        committed = true;
-      }
+    final raf = download.handle;
+    final wait = _waitDownload(svc, cid, timeout, savedPath: path);
+    Future<void>? closing;
+    Future<void> close() => closing ??= raf.close();
+    Future<void> write(int offset, Uint8List bytes) async {
+      await raf.setPosition(offset);
+      await raf.writeFrom(bytes);
+    }
 
-      final result = peers.length == 1
-          ? await svc.downloadContentToFile(
-              primaryPeer,
-              cid,
-              path,
-              write: write,
-              close: close,
-            )
-          : await svc.downloadContentToFileFromAny(
-              peers,
-              cid,
-              path,
-              write: write,
-              close: close,
-            );
+    try {
+      final ContentDownloadResult result;
+      try {
+        result = peers.length == 1
+            ? await svc.downloadContentToFile(
+                primaryPeer,
+                cid,
+                path,
+                write: write,
+                close: close,
+                destinationIdentity: download.identity,
+                discardOnIntentWriteFailure: download.discard,
+              )
+            : await svc.downloadContentToFileFromAny(
+                peers,
+                cid,
+                path,
+                write: write,
+                close: close,
+                destinationIdentity: download.identity,
+                discardOnIntentWriteFailure: download.discard,
+              );
+      } catch (_) {
+        try {
+          await close();
+        } catch (_) {}
+        rethrow;
+      }
       if (result == ContentDownloadResult.noOffer) {
         return _json(req, {
           'ok': false,
@@ -7108,8 +7120,19 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
           'error': 'no live offer',
         }, status: 409);
       }
-      final done = await wait;
-      final size = await _fileLengthIfExists(out);
+      final done = await wait.result;
+      final identity = download.identity;
+      if (identity != null &&
+          plainDownloadDestinationIdentity(path, reportFailure: true) !=
+              identity) {
+        return _json(req, {
+          'ok': false,
+          'mode': 'plain-file',
+          'path': path,
+          'error': 'destination changed',
+        }, status: 409);
+      }
+      final size = done.ok ? await out.length() : await _fileLengthIfExists(out);
       if (!done.ok) {
         return _json(req, {
           'ok': false,
@@ -7137,7 +7160,6 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
           'size': size,
         }, status: 409);
       }
-      handedOff = true;
       return _json(req, {
         'ok': true,
         'mode': 'plain-file',
@@ -7150,22 +7172,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
         'size': size,
       });
     } finally {
-      if (!handedOff) {
-        try {
-          if (!rafClosed) {
-            rafClosed = true;
-            await raf.close();
-          }
-        } catch (_) {}
-        try {
-          await tmp.delete();
-        } catch (_) {}
-        if (committed) {
-          try {
-            await out.delete();
-          } catch (_) {}
-        }
-      }
+      wait.cancel();
     }
   }
 
@@ -9125,7 +9132,7 @@ class _DownloadWait {
   final bool timedOut;
 }
 
-Future<_DownloadWait> _waitDownload(
+({Future<_DownloadWait> result, void Function() cancel}) _waitDownload(
   MessagingService svc,
   String cid,
   Duration timeout, {
@@ -9181,7 +9188,10 @@ Future<_DownloadWait> _waitDownload(
     );
   });
 
-  return completer.future;
+  return (
+    result: completer.future,
+    cancel: () => finish(const _DownloadWait(ok: false)),
+  );
 }
 
 Map<String, Object?>? _identityJson(AppState state) {

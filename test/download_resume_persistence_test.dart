@@ -170,29 +170,58 @@ void main() {
     },
   );
 
-  test('a refused download intent releases its fresh reservation', () async {
-    final dir = Directory.systemTemp.createTempSync('xveil-refused-save-');
-    addTearDown(() => dir.deleteSync(recursive: true));
-    final target = File('${dir.path}/destination');
-    final download = NewPlainDownload.open(target.path);
-    final contentId = cid(74);
-    (kv as _RefusedMetadata).refuse = true;
-    await expectLater(
-      service.downloadContentToFile(
-        peer,
-        contentId,
-        target.path,
-        destinationIdentity: download.identity,
-        write: (_, _) async => fail('the intent was never saved'),
-        close: download.handle.close,
-        discardOnIntentWriteFailure: download.discard,
-      ),
-      throwsStateError,
-    );
-    expect(await service.pendingAutoResumeContentIds(), isEmpty);
-    expect(transport.sends, 0);
-    expect(target.existsSync(), isFalse);
-  });
+  for (final (multiple, replaced) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
+    test('a refused download intent only releases its reservation '
+        '(multiple=$multiple, replaced=$replaced)', () async {
+      final dir = Directory.systemTemp.createTempSync('xveil-refused-save-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final target = File('${dir.path}/destination');
+      final download = NewPlainDownload.open(target.path);
+      final contentId = cid(74);
+      (kv as _RefusedMetadata).refuse = true;
+
+      Future<void> write(int offset, Uint8List bytes) async =>
+          fail('the intent was never saved');
+      Future<void> close() async {
+        await download.handle.close();
+        if (replaced) {
+          target.renameSync('${dir.path}/original');
+          target.writeAsStringSync('keep the replacement');
+        }
+      }
+
+      final result = multiple
+          ? service.downloadContentToFileFromAny(
+              [peer],
+              contentId,
+              target.path,
+              destinationIdentity: download.identity,
+              write: write,
+              close: close,
+              discardOnIntentWriteFailure: download.discard,
+            )
+          : service.downloadContentToFile(
+              peer,
+              contentId,
+              target.path,
+              destinationIdentity: download.identity,
+              write: write,
+              close: close,
+              discardOnIntentWriteFailure: download.discard,
+            );
+      await expectLater(result, throwsStateError);
+      expect(await service.pendingAutoResumeContentIds(), isEmpty);
+      expect(transport.sends, 0);
+      expect(target.existsSync(), replaced);
+      if (replaced) {
+        expect(target.readAsStringSync(), 'keep the replacement');
+      }
+    });
+  }
 
   test('cancel leaves a replacement at the old path alone', () async {
     final dir = Directory.systemTemp.createTempSync('xveil-resume-cancel-');

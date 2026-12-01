@@ -13,6 +13,7 @@ set -euo pipefail
 #   - with SOAK_UNLOCK_PASSWORD=..., unlocks both apps through the debug hook;
 #   - with SOAK_AUTO_TRANSFER=1, creates a test payload and drives a full
 #     phone<->desktop send/download through those hooks;
+#   - preserves existing destinations unless SOAK_CLEAN_DEST=1 is set;
 #   - with SOAK_DOWNLOAD_PEER=any or SOAK_DOWNLOAD_PEERS=hex,hex, makes the
 #     receiver pull from every accepted/explicit holder instead of one sender;
 #   - optionally runs SOAK_TRIGGER_CMD to send/download without UI clicks;
@@ -72,7 +73,7 @@ SOAK_UNLOCK_TIMEOUT_MS="${SOAK_UNLOCK_TIMEOUT_MS:-$SOAK_WAIT_READY_MS}"
 SOAK_BOOT_WAIT_SEC="${SOAK_BOOT_WAIT_SEC:-}"
 SOAK_HOOK_WAIT_SEC="${SOAK_HOOK_WAIT_SEC:-}"
 SOAK_EXIT_AFTER_TRANSFER="${SOAK_EXIT_AFTER_TRANSFER:-$SOAK_AUTO_TRANSFER}"
-SOAK_CLEAN_DEST="${SOAK_CLEAN_DEST:-1}"
+SOAK_CLEAN_DEST="${SOAK_CLEAN_DEST:-0}"
 SOAK_STREAM_RANGE_ENABLED="${SOAK_STREAM_RANGE_ENABLED:-}"
 # Back-compat/typo guard: several historical scratchpad commands used the
 # shorter SOAK_STREAM_RANGE_PARALLEL name. Treat it as an alias so a requested
@@ -300,15 +301,17 @@ prepare_auto_transfer() {
     source_was_defaulted=1
   fi
 
+  local destination_stamp
+  destination_stamp="$(date +%Y%m%d-%H%M%S)-$$"
   if [[ -n "$SOAK_DEST_PATH" ]]; then
     auto_dest_path="$SOAK_DEST_PATH"
   elif [[ "$SOAK_SENDER" == "android" ]]; then
-    auto_dest_path="$LOG_DIR/download-$SOAK_NAME"
+    auto_dest_path="$LOG_DIR/download-$destination_stamp-$SOAK_NAME"
   else
     # Scoped storage denies the raw /sdcard/Android/data path even to the app
     # itself on current Android; the app-internal files dir works for the app
     # and is monitorable via run-as (debug build).
-    auto_dest_path="/data/user/0/$APP_ID/files/soak/download-$SOAK_NAME"
+    auto_dest_path="/data/user/0/$APP_ID/files/soak/download-$destination_stamp-$SOAK_NAME"
   fi
 
   local generate="$SOAK_GENERATE_SOURCE"

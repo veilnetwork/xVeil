@@ -302,16 +302,10 @@ void main() {
                       previousC = rx(cc);
                       // The sink writes only verified pieces. Never publish the
                       // private path, content ID, source bytes or their hash.
-                      await for (final entry in target.parent.list()) {
-                        if (entry is! File ||
-                            !entry.path.startsWith('${target.path}.part-')) {
-                          continue;
-                        }
-                        final length = (await entry.stat()).size;
-                        if (length > savedBytes) {
-                          savedBytes = length;
-                          lastFileProgressMs = transfer.elapsedMilliseconds;
-                        }
+                      final length = (await target.stat()).size;
+                      if (length > savedBytes) {
+                        savedBytes = length;
+                        lastFileProgressMs = transfer.elapsedMilliseconds;
                       }
                       expect(
                         transfer.elapsedMilliseconds - lastFileProgressMs,

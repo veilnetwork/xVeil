@@ -4035,6 +4035,8 @@ class MessagingService {
   /// augments that list with live offers and persisted incoming file-offer
   /// messages. The app storage remains empty; successful completion only records
   /// [savedPath] as an external plaintext destination.
+  /// As in [downloadContentToFile], the caller can release a fresh reservation
+  /// with [discardOnIntentWriteFailure] after its sink closes.
   Future<ContentDownloadResult> downloadContentToFileFromAny(
     Iterable<NodeId> peers,
     String contentId,
@@ -4046,6 +4048,7 @@ class MessagingService {
     Future<Uint8List?> Function(int offset, int length)? read,
     bool userInitiated = true,
     String? destinationIdentity,
+    void Function()? discardOnIntentWriteFailure,
   }) => _downloadContentToFileFromAny(
     peers,
     contentId,
@@ -4054,6 +4057,7 @@ class MessagingService {
     userInitiated: userInitiated,
     destinationIdentity:
         destinationIdentity ?? plainDownloadDestinationIdentity(savedPath),
+    discardOnIntentWriteFailure: discardOnIntentWriteFailure,
   );
 
   Future<ContentDownloadResult> _downloadContentToFileFromAny(
@@ -4064,6 +4068,7 @@ class MessagingService {
     required bool userInitiated,
     bool localCopyOnly = false,
     String? destinationIdentity,
+    void Function()? discardOnIntentWriteFailure,
   }) async {
     Future<void>? closing;
     Future<void> closeSink() =>
@@ -4111,6 +4116,7 @@ class MessagingService {
           destinationIdentity: destinationIdentity,
           peers: candidates,
           failedClose: closeSink,
+          discardOnIntentWriteFailure: discardOnIntentWriteFailure,
         ),
       )) {
         return ContentDownloadResult.noOffer;
