@@ -45,7 +45,7 @@ void main() {
     // switched-to identity's node to a callback that belongs to the one
     // being left behind.
     expectBefore(
-      bridge,
+      bridge.substring(bridge.indexOf('case DeviceSyncKind.identityDoc:')),
       'identical(ref.read(groupServiceProvider), svc)',
       'ref.read(realStackProvider)',
     );
@@ -55,9 +55,7 @@ void main() {
     // The announcement says "I hold this merge". A node that did not take the
     // document does not hold it, and the other devices then stop sending —
     // the divergence this whole exchange exists to end becomes permanent.
-    final adopted = bridge.indexOf(
-      'if (changed == SovereignDocumentAdoption.adopted) {',
-    );
+    final adopted = bridge.indexOf('case DeviceSyncKind.identityDoc:');
     expect(adopted, isNot(-1), reason: 'the apply moved; re-anchor this test');
     final block = bridge.substring(
       adopted,
@@ -66,23 +64,24 @@ void main() {
 
     expectBefore(
       block,
-      'refreshSovereignIdentity(svc.storage)',
-      'announceIdentityDocument()',
-    );
-    expect(
-      block,
-      contains('!await stack.refreshSovereignIdentity(svc.storage)'),
-      reason: 'the answer is thrown away, so a refusal is announced anyway',
+      'adoption != SovereignDocumentAdoption.alreadyHeld',
+      'await stack.refreshSovereignDocument(',
     );
     expectBefore(
       block,
-      'refreshSovereignIdentity(svc.storage)',
+      'await stack.refreshSovereignDocument(',
+      'if (confirmed == null ||',
+    );
+    final confirmed = block.substring(block.indexOf('if (confirmed == null ||'));
+    expectBefore(
+      confirmed,
       '!identical(ref.read(realStackProvider), stack)',
+      'throw const DeviceSyncApplyDeferred()',
     );
     expectBefore(
-      block,
-      '!identical(ref.read(realStackProvider), stack)',
-      'announceIdentityDocument()',
+      confirmed,
+      'throw const DeviceSyncApplyDeferred()',
+      'confirmed: (stack: stack, document: confirmed)',
     );
   });
 }

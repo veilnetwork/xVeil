@@ -16,6 +16,7 @@ import '../domain/profile_avatar.dart';
 import 'dart:async';
 import 'dart:ui' show Locale;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'dart:convert';
@@ -25,7 +26,6 @@ import 'dart:typed_data';
 import '../core/log.dart';
 import '../core/async_tasks.dart';
 import '../core/ids.dart';
-import '../data/node/sovereign_identity_material.dart';
 import '../data/veil_stack.dart';
 import '../domain/call_log.dart';
 import '../domain/chat.dart'
@@ -216,13 +216,16 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
   // a revocation tombstone announced by the master sat unapplied on the
   // sibling forever.
   NodeId? announceDevice;
+  Future<void> announcementTail = Future<void>.value();
 
-  Future<void> announceIdentityDocument() async {
-    final raw = await readSovereignMaterial(svc.storage);
-    if (raw == null) return; // mined identity, or nothing provisioned
-    final files = decodeSovereignIdentity(raw);
-    final doc = files?[kIdentityDocumentFile];
-    if (doc == null || doc.isEmpty) return;
+  Future<void> postIdentityDocument(
+    ({RealVeilStack stack, Uint8List document})? confirmed,
+  ) async {
+    if (tasks.isClosed) return;
+    final doc =
+        confirmed?.document ??
+        await RealVeilStack.storedSovereignDocument(svc.storage);
+    if (doc == null) return; // mined identity, or nothing provisioned
     announceDevice ??= await svc.resolveMyDevice();
     // WHICH DEVICE THE IDENTITY ANSWERS ON, said by the only device entitled to
     // say it.
@@ -240,6 +243,23 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
     final documentB64 = base64.encode(doc);
     final current = (await svc
         .deviceSyncState())[(DeviceSyncKind.identityDoc, key)];
+    if (confirmed != null) {
+      // Another sibling may have stored a newer document while this post
+      // waited. Announce only the version the current node acknowledged.
+      final stored = await RealVeilStack.storedSovereignDocument(
+        svc.storage,
+        strict: true,
+      );
+      if (tasks.isClosed ||
+          !identical(ref.read(groupServiceProvider), svc) ||
+          !identical(ref.read(realStackProvider), confirmed.stack)) {
+        throw const DeviceSyncApplyDeferred();
+      }
+      if (!listEquals(doc, stored)) {
+        throw StateError('identity document changed before announcement');
+      }
+    }
+    if (tasks.isClosed) return;
     if (!identityDocumentAnnouncementNeeded(
       current,
       documentB64: documentB64,
@@ -247,7 +267,7 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
     )) {
       return;
     }
-    await svc.postDeviceEvent(
+    final posted = await svc.postDeviceEvent(
       DeviceSyncEvent(
         kind: DeviceSyncKind.identityDoc,
         key: key,
@@ -255,6 +275,17 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
         payload: {'d': documentB64, if (ownsGroup) 'o': true},
       ),
     );
+    if (!posted && confirmed != null) {
+      throw StateError('could not record the refreshed identity document');
+    }
+  }
+
+  Future<void> announceIdentityDocument({
+    ({RealVeilStack stack, Uint8List document})? confirmed,
+  }) {
+    final work = announcementTail.then((_) => postIdentityDocument(confirmed));
+    announcementTail = work.then<void>((_) {}, onError: (_, _) {});
+    return work;
   }
 
   tasks.start(() => announceIdentityDocument());
@@ -1200,7 +1231,7 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
             // The merge is native and handles both directions: append this
             // device when the incoming document does not name it, adopt when
             // it does. It refuses a document of another identity outright.
-            final changed = await RealVeilStack.adoptSovereignDocument(
+            final adoption = await RealVeilStack.adoptSovereignDocument(
               svc.storage,
               document: doc,
               // Brief, and removed by the call itself. The same material
@@ -1209,55 +1240,53 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
               // in the platform temp directory on every deferred boot.
               stagingBase: Directory.systemTemp.path,
             );
-            if (changed == SovereignDocumentAdoption.adopted ||
-                changed == SovereignDocumentAdoption.alreadyHeld) {
-              if (tasks.isClosed ||
-                  !identical(ref.read(groupServiceProvider), svc)) {
-                return;
-              }
-              await svc.refreshOwnIdentityDocument?.call();
+            if (adoption != SovereignDocumentAdoption.adopted &&
+                adoption != SovereignDocumentAdoption.alreadyHeld) {
+              return;
             }
-            // Answer ONLY when something changed. The other device then holds
-            // a document naming us both, receives ours, finds nothing new in
-            // it, and the exchange stops — otherwise two devices would trade
-            // identical documents for as long as they are both running.
-            if (changed == SovereignDocumentAdoption.adopted) {
-              // STILL OURS? The adoption above is native work behind an await,
-              // and an all-online switch can land inside it: this callback
-              // belongs to the group service of the identity that received the
-              // document, while `realStackProvider` is re-pointed by the
-              // switch. Reading the stack now could hand us the OTHER
-              // identity's node — and then its private runtime directory would
-              // be given this identity's document and device key
-              // (report17 XV17-M13). The stack refuses that on its own too;
-              // this is the cheaper half, and it also stops us announcing on
-              // behalf of an identity that is no longer the one running.
-              if (tasks.isClosed ||
-                  !identical(ref.read(groupServiceProvider), svc)) {
-                return;
-              }
-              // The running node re-reads it, then we answer. Without the
-              // re-read this device would announce a merge its own registry
-              // does not reflect.
-              final stack = ref.read(realStackProvider);
-              if (stack != null &&
-                  !await stack.refreshSovereignIdentity(svc.storage)) {
-                // The node did not take the document. Announcing here is the
-                // one thing the re-read exists to prevent: telling the other
-                // devices we hold a merge our own registry does not reflect.
-                devLog(
-                  () =>
-                      'xVeil[identity]: the running node did not re-read the '
-                      'merged document — not announcing it',
-                );
-                return;
-              }
+            if (tasks.isClosed ||
+                !identical(ref.read(groupServiceProvider), svc)) {
+              throw const DeviceSyncApplyDeferred();
+            }
+            await svc.refreshOwnIdentityDocument?.call();
+            if (tasks.isClosed ||
+                !identical(ref.read(groupServiceProvider), svc)) {
+              throw const DeviceSyncApplyDeferred();
+            }
+            // A previous attempt can have saved this document but lost its
+            // runtime or journal acknowledgement. Retry both stages. The node
+            // and the journal each recognize their last applied version.
+            final stack = ref.read(realStackProvider);
+            if (stack == null) throw const DeviceSyncApplyDeferred();
+            Future<void> completeAdoption() async {
               if (tasks.isClosed ||
                   !identical(ref.read(groupServiceProvider), svc) ||
                   !identical(ref.read(realStackProvider), stack)) {
-                return;
+                throw const DeviceSyncApplyDeferred();
               }
-              await announceIdentityDocument();
+              final confirmed = await stack.refreshSovereignDocument(
+                svc.storage,
+              );
+              if (confirmed == null ||
+                  tasks.isClosed ||
+                  !identical(ref.read(groupServiceProvider), svc) ||
+                  !identical(ref.read(realStackProvider), stack)) {
+                throw const DeviceSyncApplyDeferred();
+              }
+              await announceIdentityDocument(
+                confirmed: (stack: stack, document: confirmed),
+              );
+            }
+
+            try {
+              await completeAdoption();
+            } on DeviceSyncApplyDeferred {
+              rethrow;
+            } on Object {
+              // Exact duplicates usually stay in the group journal without
+              // triggering its live stream a second time.
+              await Future<void>.delayed(const Duration(milliseconds: 250));
+              await completeAdoption();
             }
           };
         });

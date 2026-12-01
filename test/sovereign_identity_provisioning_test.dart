@@ -626,10 +626,8 @@ void main() {
       },
     );
 
-    // THE LOOP-BREAKER. Two devices answer each other's announcements; the
-    // moment one receives a document it already holds, nothing changes and it
-    // must fall quiet. Reporting success here instead would have them trading
-    // identical documents for as long as both are running.
+    // Replayed documents leave storage untouched. The bridge separately
+    // reconciles the running node and any pending announcement.
     test(
       'a merge that yields what we already hold reports no change',
       () async {
@@ -647,7 +645,6 @@ void main() {
         expect(
           ok,
           SovereignDocumentAdoption.alreadyHeld,
-          reason: 'nothing changed, so nothing to announce',
         );
         expect(await readSovereignMaterial(storage), before);
       },
@@ -718,31 +715,6 @@ void main() {
       );
       expect(addr, isNull);
     });
-  });
-
-  test('every adoption outcome says whether it is announced (XV17-L5)', () {
-    // The contract this enum replaced was a bool, and the prose promised
-    // true/false long after the type changed — which is how four native tests
-    // came to match on a value that no longer existed. An exhaustive switch is
-    // what makes a FIFTH outcome a compile error here rather than a silent
-    // fall-through at the call site that decides what to tell the other
-    // devices.
-    bool announcedOnward(SovereignDocumentAdoption o) => switch (o) {
-      SovereignDocumentAdoption.adopted => true,
-      SovereignDocumentAdoption.alreadyHeld => false,
-      SovereignDocumentAdoption.nothingOffered => false,
-      SovereignDocumentAdoption.refused => false,
-    };
-
-    for (final outcome in SovereignDocumentAdoption.values) {
-      expect(
-        announcedOnward(outcome),
-        outcome == SovereignDocumentAdoption.adopted,
-        reason:
-            'only a document that CHANGED the stored material is announced; '
-            'anything else keeps two devices trading identical documents',
-      );
-    }
   });
 
   // A HYBRID identity's material is past what one setting record holds, and

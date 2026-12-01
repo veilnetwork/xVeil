@@ -1566,9 +1566,8 @@ class SovereignDocumentRefused implements Exception {
 
 /// Take in a ceremony partner's identity document, or end the ceremony.
 ///
-/// Returns whether the running node needs to be handed the new material
-/// (adopted); false means this device already held exactly that document, or
-/// none was offered, and there is nothing to publish.
+/// Returns whether the ceremony changed the stored material. The running
+/// node's acknowledgement is a separate step.
 ///
 /// Throws [SovereignDocumentRefused] when the document was NOT taken in. That
 /// case used to be indistinguishable from "nothing changed" — the same `false`
@@ -1626,7 +1625,7 @@ enum SovereignDocumentAdoption {
   /// Merged, and the material written.
   adopted,
 
-  /// Already exactly what this device holds. Nothing to do, nothing wrong.
+  /// The merged material already exists in storage.
   alreadyHeld,
 
   /// No document was offered.
@@ -1726,6 +1725,7 @@ class RealVeilStack {
   /// as read-only.
   final EmbeddedNode? embeddedNode;
   final String? identityDir;
+  crypto.Digest? _acknowledgedSovereignDigest;
   Future<void>? _identityRefreshes;
   Future<void>? _identityDirectoryInUse;
   bool _disposing = false;
@@ -2305,8 +2305,11 @@ class RealVeilStack {
   /// One reader, because the ceremony moves this document in BOTH directions —
   /// out with the device-link invite and back with the link token — and two
   /// copies of "where the document lives" is one copy too many.
-  static Future<Uint8List?> storedSovereignDocument(Storage storage) async {
-    final raw = await readSovereignMaterial(storage);
+  static Future<Uint8List?> storedSovereignDocument(
+    Storage storage, {
+    bool strict = false,
+  }) async {
+    final raw = await readSovereignMaterial(storage, strict: strict);
     if (raw == null) return null;
     final doc = decodeSovereignIdentity(raw)?[kIdentityDocumentFile];
     return (doc == null || doc.isEmpty) ? null : doc;
@@ -2353,8 +2356,13 @@ class RealVeilStack {
   /// and then every single mailbox deposit failed with `connection closed`, for
   /// the rest of the session. `reloadIdentity` is the same re-read with none of
   /// the rest of it.
-  Future<bool> refreshSovereignIdentity(Storage storage) {
-    if (_disposing) return Future.value(false);
+  Future<bool> refreshSovereignIdentity(Storage storage) async =>
+      await refreshSovereignDocument(storage) != null;
+
+  /// The document the running node acknowledged, including an unchanged one
+  /// already accepted by a previous refresh.
+  Future<Uint8List?> refreshSovereignDocument(Storage storage) {
+    if (_disposing) return Future.value(null);
     // Read storage inside the queue so a late write cannot supersede a newer
     // document. Keep the queue usable after failures while reporting them to
     // the caller that requested the refresh.
@@ -2365,15 +2373,15 @@ class RealVeilStack {
     return refresh;
   }
 
-  Future<bool> _refreshSovereignIdentity(Storage storage) async {
+  Future<Uint8List?> _refreshSovereignIdentity(Storage storage) async {
     final node = embeddedNode;
     final dir = identityDir;
-    if (_disposing || node == null || dir == null) return false;
+    if (_disposing || node == null || dir == null) return null;
     final raw = await readSovereignMaterial(storage, strict: true);
-    if (_disposing || raw == null) return false;
+    if (_disposing || raw == null) return null;
     final files = decodeSovereignIdentity(raw);
     if (files == null || missingSovereignIdentityFiles(files).isNotEmpty) {
-      return false;
+      return null;
     }
     // A caller can resume after an identity switch. Match this device's
     // per-identity instance id before writing any material to the directory.
@@ -2383,17 +2391,27 @@ class RealVeilStack {
             'xVeil[identity]: refusing to re-read — the material belongs to '
             'another identity than the node running in this directory',
       );
-      return false;
+      return null;
     }
+    final document = files[kIdentityDocumentFile]!;
+    final encoded = utf8.encode(raw);
+    final digest = crypto.sha256.convert(encoded);
+    wipeSecretBytes(encoded);
+    if (digest == _acknowledgedSovereignDigest) return document;
+
     final settled = Completer<void>();
     _identityDirectoryInUse = settled.future;
+    // A failed request may have installed the new document before losing its
+    // response. From the first write onward only a fresh ACK proves the state.
+    _acknowledgedSovereignDigest = null;
     try {
       await materialiseSovereignIdentity(dir, files, createDirectory: false);
-      if (_disposing) return false;
+      if (_disposing) return null;
       await node.reloadIdentity();
-      if (_disposing) return false;
+      if (_disposing) return null;
+      _acknowledgedSovereignDigest = digest;
       devLog(() => 'xVeil[identity]: document re-read by the running node');
-      return true;
+      return document;
     } finally {
       _identityDirectoryInUse = null;
       settled.complete();
@@ -2718,13 +2736,9 @@ class RealVeilStack {
   /// promised true/false long after the type changed — which is how four
   /// native tests came to match on a bool that no longer existed:
   ///
-  ///   * [SovereignDocumentAdoption.adopted] — merged, and the material
-  ///     written. The only answer that should be announced onward: two devices
-  ///     answer each other's documents, and it is this distinction that stops
-  ///     the exchange echoing forever.
-  ///   * [SovereignDocumentAdoption.alreadyHeld] — the document is exactly
-  ///     what this device already has. Nothing to do, nothing wrong, and
-  ///     nothing to announce; this is where the echo stops.
+  ///   * [SovereignDocumentAdoption.adopted] — merged, and the material written.
+  ///   * [SovereignDocumentAdoption.alreadyHeld] — the merge did not change
+  ///     storage. A prior attempt may still need to update the running node.
   ///   * [SovereignDocumentAdoption.nothingOffered] — no document was given.
   ///   * [SovereignDocumentAdoption.refused] — NOT taken in: the document does
   ///     not name this device, this device has no material to merge under (the
@@ -2935,14 +2949,9 @@ class RealVeilStack {
         return SovereignDocumentAdoption.refused;
       }
       final encoded = encodeSovereignIdentity(merged);
-      // Already what we hold: a device answering our announcement with the
-      // document we sent it. Saying "nothing changed" is what ends the
-      // exchange instead of trading identical documents forever.
+      // Avoid rewriting an unchanged document, including a retry after the
+      // storage commit completed.
       if (encoded == storedRaw) return SovereignDocumentAdoption.alreadyHeld;
-      // Past that check the material is genuinely new, so it is stored and the
-      // answer is `adopted` — the one outcome a caller announces onward. The
-      // comment above used to be repeated here, over the opposite branch,
-      // which read as if this path were also the quiet one (report17 XV17-L5).
       await writeSovereignMaterial(storage, encoded);
       devLog(
         () =>

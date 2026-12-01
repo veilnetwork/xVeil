@@ -288,6 +288,30 @@ void main() {
     },
   );
 
+  test('a stored document still retries until the node acknowledges it', () async {
+    final lease = await RuntimeDirLease.acquire(base.path);
+    await materialiseSovereignIdentity(lease.path, _material(1));
+    final storage = FakeSettingStorage();
+    await writeSovereignMaterial(storage, encodeSovereignIdentity(_material(2)));
+    var requests = 0;
+    final stack = RealVeilStack.overParts(
+      controller: _Controller(),
+      transport: _Transport(),
+      myInvite: _invite(),
+      runtimeLease: lease,
+      embeddedNode: _ReloadNode(() async {
+        if (++requests == 1) throw StateError('admin response lost');
+      }),
+    );
+    addTearDown(stack.dispose);
+
+    await expectLater(stack.refreshSovereignDocument(storage), throwsStateError);
+    expect(await RealVeilStack.storedSovereignDocument(storage), [2]);
+    expect(await stack.refreshSovereignDocument(storage), [2]);
+    expect(await stack.refreshSovereignDocument(storage), [2]);
+    expect(requests, 2);
+  });
+
   test('a start that fails after claiming the directory leaves nothing behind',
       () async {
     // Every failure inside the boot — the readiness check, the IPC connect,
