@@ -42,6 +42,46 @@ bool mediaSenderUsesIdentity({
   required bool sessionAdmitted,
 }) => !relay && sessionAdmitted;
 
+@visibleForTesting
+Stream<int> observeOverlaySessionCount({
+  required Stream<VeilEvent> Function() changes,
+  required Future<int> Function() snapshot,
+}) => Stream.multi((output) {
+  var observedCount = false;
+  var retired = false;
+  // Subscribe before reading the IPC snapshot. A handover can start and
+  // finish during that read, and the broadcast cannot replay its events.
+  try {
+    final subscription = changes().listen(
+      (event) {
+        final count = event.sessionCount;
+        if (count == null) return;
+        observedCount = true;
+        output.add(count);
+      },
+      onError: output.addError,
+      onDone: () {
+        retired = true;
+        output.close();
+      },
+    );
+    output.onCancel = () {
+      retired = true;
+      return subscription.cancel();
+    };
+  } catch (error, stack) {
+    output.addError(error, stack);
+    output.close();
+    return;
+  }
+  // Joining the event subscription's shutdown must not join an IPC read.
+  unawaited(
+    Future<int>.sync(snapshot).then<void>((count) {
+      if (!retired && !observedCount) output.add(count);
+    }, onError: (Object _, StackTrace _) {}),
+  );
+});
+
 /// Decide the path BEFORE anonymity does.
 ///
 /// The ordering is the whole point, and getting it wrong is what a comment
@@ -1664,22 +1704,10 @@ class VeilFlutterTransport
       });
 
   @override
-  Stream<int> sessionCount() async* {
-    // The events stream only emits on a CHANGE, so a UI subscribing AFTER the
-    // node's sessions came up showed 0 until the next change ("0 nodes" while
-    // actually connected). Seed with the current active-peer count first — now
-    // that peers() runs off-isolate this no longer blocks the UI — then follow
-    // live changes.
-    try {
-      yield (await peers()).where((p) => p.isActive).length;
-    } catch (_) {
-      // ignore — fall through to the live stream
-    }
-    yield* _client
-        .events()
-        .where((e) => e.kind == VeilEventKind.sessionsChanged)
-        .map((e) => e.sessionCount ?? 0);
-  }
+  Stream<int> sessionCount() => observeOverlaySessionCount(
+    changes: _client.events,
+    snapshot: () async => (await peers()).where((peer) => peer.isActive).length,
+  );
 
   @override
   Stream<void> get overlaySessionAdmissions => _client

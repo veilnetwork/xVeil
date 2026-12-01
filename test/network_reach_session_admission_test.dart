@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -24,7 +25,40 @@ class _Application extends AppController {
   );
 }
 
+class _Node extends Fake implements NodeController {
+  final changes = StreamController<NodeStatus>.broadcast(sync: true);
+
+  @override
+  var current = const NodeStatus(phase: NodePhase.starting);
+
+  @override
+  Stream<NodeStatus> status() => changes.stream;
+
+  void connect() {
+    current = const NodeStatus(phase: NodePhase.connected);
+    changes.add(current);
+  }
+}
+
 void main() {
+  test('node status keeps a transition during the first notification', () async {
+    final node = _Node();
+    final container = ProviderContainer(
+      overrides: [nodeControllerProvider.overrideWithValue(node)],
+    );
+    addTearDown(node.changes.close);
+    addTearDown(container.dispose);
+    final observed = <NodePhase>[];
+    container.listen(nodeStatusProvider, (_, next) {
+      final phase = next.asData?.value.phase;
+      if (phase == null) return;
+      observed.add(phase);
+      if (phase == NodePhase.starting) node.connect();
+    });
+    await pumpEventQueue();
+    expect(observed, [NodePhase.starting, NodePhase.connected]);
+  });
+
   testWidgets(
     'network banner can remount after its cached controller changes',
     (tester) async {

@@ -522,12 +522,10 @@ final seedEntriesProvider = FutureProvider<List<BootstrapInvite>>((ref) async {
   }
 });
 
-/// Live node status, surfaced to the network UI. Emits the controller's current
-/// snapshot FIRST, then its event stream — so a screen that subscribes after the
-/// node already reached `connected` (e.g. the deniable boot finished before the
-/// network tab was opened) shows the real status instead of being stuck on the
-/// stream's pre-subscription default ("connecting").
-final nodeStatusProvider = StreamProvider<NodeStatus>((ref) async* {
+/// Live node status for the network UI. Emits the controller's current
+/// snapshot and later events, including a transition during the first
+/// notification. A screen opened after boot starts with the actual state.
+final nodeStatusProvider = StreamProvider<NodeStatus>((ref) {
   // Follow the controller's lifecycle inputs directly. A paused, always-alive
   // stream can outlive the home route during maintenance. Watching its cached
   // derived controller makes remount flush that dependency and invalidate this
@@ -535,8 +533,15 @@ final nodeStatusProvider = StreamProvider<NodeStatus>((ref) async* {
   // controller owner, but rebuild from its state inputs instead of that edge.
   if (ref.watch(realStackProvider) == null) ref.watch(nodeBootStateProvider);
   final node = ref.read(nodeControllerProvider);
-  yield node.current;
-  yield* node.status();
+  return Stream.multi((events) {
+    final subscription = node.status().listen(
+      events.add,
+      onError: events.addError,
+      onDone: events.close,
+    );
+    events.onCancel = subscription.cancel;
+    events.add(node.current);
+  });
 });
 
 /// Live count of the node's connected peers (active overlay sessions), from the
