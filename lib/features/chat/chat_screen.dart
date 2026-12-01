@@ -1282,7 +1282,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
       return;
     }
-    final raf = download.handle;
     final svc = _messaging;
     // Snackbar once the streamed plaintext file is fully written.
     svc.contentReceived
@@ -1314,13 +1313,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         dest,
         destinationIdentity: download.identity,
         discardOnIntentWriteFailure: download.discard,
-        write: (offset, bytes) async {
-          await raf.setPosition(offset);
-          await raf.writeFrom(bytes);
-        },
-        close: () async {
-          await raf.close();
-        },
+        write: download.write,
+        close: download.close,
       );
       if (_stillOurs() && r == ContentDownloadResult.requestedReoffer) {
         _snack(l.fileRequestingResend);

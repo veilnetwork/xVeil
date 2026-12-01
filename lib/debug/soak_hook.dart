@@ -7072,14 +7072,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
       }, status: 409);
     }
 
-    final raf = download.handle;
     final wait = _waitDownload(svc, cid, timeout, savedPath: path);
-    Future<void>? closing;
-    Future<void> close() => closing ??= raf.close();
-    Future<void> write(int offset, Uint8List bytes) async {
-      await raf.setPosition(offset);
-      await raf.writeFrom(bytes);
-    }
 
     try {
       final ContentDownloadResult result;
@@ -7089,8 +7082,8 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
                 primaryPeer,
                 cid,
                 path,
-                write: write,
-                close: close,
+                write: download.write,
+                close: download.close,
                 destinationIdentity: download.identity,
                 discardOnIntentWriteFailure: download.discard,
               )
@@ -7098,14 +7091,14 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
                 peers,
                 cid,
                 path,
-                write: write,
-                close: close,
+                write: download.write,
+                close: download.close,
                 destinationIdentity: download.identity,
                 discardOnIntentWriteFailure: download.discard,
               );
       } catch (_) {
         try {
-          await close();
+          await download.close();
         } catch (_) {}
         rethrow;
       }
@@ -7121,10 +7114,8 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
         }, status: 409);
       }
       final done = await wait.result;
-      final identity = download.identity;
-      if (identity != null &&
-          plainDownloadDestinationIdentity(path, reportFailure: true) !=
-              identity) {
+      if (plainDownloadDestinationIdentity(path, reportFailure: true) !=
+          download.identity) {
         return _json(req, {
           'ok': false,
           'mode': 'plain-file',
@@ -7132,7 +7123,9 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
           'error': 'destination changed',
         }, status: 409);
       }
-      final size = done.ok ? await out.length() : await _fileLengthIfExists(out);
+      final size = done.ok
+          ? await out.length()
+          : await _fileLengthIfExists(out);
       if (!done.ok) {
         return _json(req, {
           'ok': false,

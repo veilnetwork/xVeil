@@ -287,44 +287,39 @@ Future<VeilPinnedOpen> veilOpenPinnedSource(
 /// A fresh download owns just the file it created. Keep the selected name
 /// for resume and verify the object before cleaning up a failed download.
 final class NewPlainDownload {
-  NewPlainDownload._(this._file, this._identity, this.handle);
+  NewPlainDownload._(this.path, this.identity, this._sink);
 
-  final File _file;
-  final String? _identity;
-  final RandomAccessFile handle;
-  String? get identity => _identity;
+  final String path;
+  final String identity;
+  final VeilPlainFileSink _sink;
 
   static NewPlainDownload open(String path) {
-    final file = File(path);
-    file.createSync(exclusive: true);
-    final identity = plainDownloadDestinationIdentity(path);
-    RandomAccessFile? handle;
-    try {
-      // Keep the exclusive reservation intact and support positioned writes.
-      handle = file.openSync(mode: FileMode.append);
-      if (identity != null &&
-          identity != plainDownloadDestinationIdentity(path)) {
-        throw FileSystemException('Download destination changed', path);
-      }
-      return NewPlainDownload._(file, identity, handle);
-    } catch (_) {
-      try {
-        handle?.closeSync();
-      } on FileSystemException {
-        // The admission error is more actionable than the close error.
-      }
-      discardPlainDownloadDestination(file.path, identity);
-      rethrow;
+    if (path.contains('\u0000')) {
+      throw FileSystemException('Invalid download destination', path);
     }
+    final io = Platform.isWindows
+        ? _openWindowsDownloadIo(path, null)
+        : _openPosixDownloadIo(path, null);
+    if (io == null) {
+      throw FileSystemException('Could not verify the new download', path);
+    }
+    return NewPlainDownload._(
+      path,
+      io.identity,
+      _plainDownloadSink(path, io, resume: false),
+    );
   }
 
-  void discard() => discardPlainDownloadDestination(_file.path, _identity);
+  Future<void> write(int offset, Uint8List bytes) => _sink.write(offset, bytes);
+  Future<void> close() => _sink.close();
+  void discard() => discardPlainDownloadDestination(path, identity);
 }
 
 String? plainDownloadDestinationIdentity(
   String path, {
   bool reportFailure = false,
 }) {
+  if (path.contains('\u0000')) return null;
   if (Platform.isWindows) {
     return _windowsDownloadPathIdentity(path, reportFailure: reportFailure);
   }
@@ -358,7 +353,7 @@ void discardPlainDownloadDestination(String path, String? identity) {
 /// A plaintext WRITE sink over a destination file — offset writes + close,
 /// plus an optional [read] for RESUME verification (read a piece back and
 /// hash-check it so a restart skips already-written pieces). [read] is null on
-/// a fresh (truncating) open — there is nothing prior to trust.
+/// a fresh open because the file was just created.
 typedef VeilPlainFileSink = ({
   Future<void> Function(int offset, Uint8List bytes) write,
   Future<void> Function() close,
@@ -377,35 +372,12 @@ Future<VeilPlainFileSink?> veilPlainFileSinkOpener(
     if (expectedIdentity == null) return null;
     return _openPlainDownloadForResume(path, expectedIdentity);
   }
-  final RandomAccessFile raf;
   try {
     await File(path).parent.create(recursive: true);
-    raf = await File(path).open(mode: FileMode.write);
+    return NewPlainDownload.open(path)._sink;
   } on FileSystemException {
     return null;
   }
-  Future<void> gate = Future<void>.value();
-  var closed = false;
-
-  Future<void> enqueue(Future<void> Function() operation) {
-    final pending = gate.then((_) => operation());
-    gate = pending.then((_) {}, onError: (_) {});
-    return pending;
-  }
-
-  return (
-    write: (offset, bytes) => enqueue(() async {
-      if (closed) return;
-      await raf.setPosition(offset);
-      await raf.writeFrom(bytes);
-    }),
-    close: () => enqueue(() async {
-      if (closed) return;
-      closed = true;
-      await raf.close();
-    }),
-    read: null,
-  );
 }
 
 /// Read EXACTLY [length] bytes at [offset], looping until satisfied or EOF

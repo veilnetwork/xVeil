@@ -853,6 +853,10 @@ class _MessagingDownloadResume {
         _schedule(contentId, after: liveGrace * 2);
         return;
       }
+      if (path != null && !await _checkPlainDestination(intent, isCurrent)) {
+        return;
+      }
+      if (!isCurrent()) return;
       var peers = await _owner._downloadSourceCandidates(
         contentId,
         intent.peers,
@@ -934,33 +938,46 @@ class _MessagingDownloadResume {
     }
   }
 
+  Future<bool> _checkPlainDestination(
+    _PendingDownload intent,
+    bool Function() isCurrent,
+  ) async {
+    final contentId = intent.contentId;
+    final path = intent.savedPath!;
+    final expected = intent.destinationIdentity;
+    if (_testPlainFileSinkOpener != null ||
+        (expected != null &&
+            plainDownloadDestinationIdentity(path, reportFailure: true) ==
+                expected)) {
+      return true;
+    }
+    await _removePending(
+      contentId,
+      matches: (current) => isCurrent() && identical(current, intent),
+    );
+    if (isCurrent()) {
+      _destinationNeedsSelection.add(contentId);
+      if (!_owner._contentCancelled.isClosed) {
+        _owner._contentCancelled.add(contentId);
+      }
+      _owner._signal();
+    }
+    return false;
+  }
+
   Future<void> _resumePlainFile(
     _PendingDownload intent,
     List<NodeId> peers,
     bool Function() isCurrent, {
     bool localCopyOnly = false,
   }) async {
+    if (!await _checkPlainDestination(intent, isCurrent) || !isCurrent()) {
+      return;
+    }
     final contentId = intent.contentId;
     final path = intent.savedPath!;
     final testOpener = _testPlainFileSinkOpener;
     final expected = intent.destinationIdentity;
-    if (testOpener == null &&
-        (expected == null ||
-            plainDownloadDestinationIdentity(path, reportFailure: true) !=
-                expected)) {
-      await _removePending(
-        contentId,
-        matches: (current) => isCurrent() && identical(current, intent),
-      );
-      if (isCurrent()) {
-        _destinationNeedsSelection.add(contentId);
-        if (!_owner._contentCancelled.isClosed) {
-          _owner._contentCancelled.add(contentId);
-        }
-        _owner._signal();
-      }
-      return;
-    }
     final sink = testOpener == null
         ? await veilPlainFileSinkOpener(
             path,
@@ -975,6 +992,9 @@ class _MessagingDownloadResume {
       return;
     }
     if (sink == null) {
+      if (!await _checkPlainDestination(intent, isCurrent) || !isCurrent()) {
+        return;
+      }
       // A vanished mount or temporarily unavailable save-panel grant is not
       // completion or cancellation. Keep the durable destination and verified
       // bytes; the caller applies the same bounded retry/parking policy as for

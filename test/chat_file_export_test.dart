@@ -67,30 +67,40 @@ void main() {
     },
   );
 
-  test('large download reserves a new name and leaves a replacement alone', () {
-    final dir = Directory.systemTemp.createTempSync('xveil-plain-');
-    addTearDown(() => dir.deleteSync(recursive: true));
-    final target = File('${dir.path}/target')..writeAsStringSync('original');
-    expect(
-      () => NewPlainDownload.open(target.path),
-      throwsA(isA<PathExistsException>()),
-    );
-    expect(target.readAsStringSync(), 'original');
+  test(
+    'large download reserves a new name and leaves a replacement alone',
+    () async {
+      final dir = Directory.systemTemp.createTempSync('xveil-plain-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final target = File('${dir.path}/target')..writeAsStringSync('original');
+      expect(
+        () => NewPlainDownload.open(target.path),
+        throwsA(isA<PathExistsException>()),
+      );
+      expect(target.readAsStringSync(), 'original');
+      expect(await veilPlainFileSinkOpener(target.path), isNull);
+      expect(target.readAsStringSync(), 'original');
 
-    final path = '${dir.path}/incoming';
-    final download = NewPlainDownload.open(path);
-    download.handle
-      ..setPositionSync(2)
-      ..writeByteSync(99)
-      ..setPositionSync(0)
-      ..writeByteSync(97)
-      ..closeSync();
-    expect(File(path).readAsBytesSync(), [97, 0, 99]);
-    File(path).renameSync('${dir.path}/saved');
-    File(path).writeAsStringSync('replacement');
-    download.discard();
-    expect(File(path).readAsStringSync(), 'replacement');
-  });
+      final path = '${dir.path}/incoming';
+      final download = NewPlainDownload.open(path);
+      addTearDown(download.close);
+      await download.write(2, Uint8List.fromList([99]));
+      await download.write(0, Uint8List.fromList([97]));
+      final moved = File(path).renameSync('${dir.path}/saved');
+      final replacement = File(path)..writeAsStringSync('replacement');
+      await expectLater(
+        download.write(1, Uint8List.fromList([98])),
+        throwsA(isA<FileSystemException>().having((e) => e.path, 'path', path)),
+      );
+      await expectLater(
+        download.close(),
+        throwsA(isA<FileSystemException>().having((e) => e.path, 'path', path)),
+      );
+      download.discard();
+      expect(moved.readAsBytesSync(), [97, 0, 99]);
+      expect(replacement.readAsStringSync(), 'replacement');
+    },
+  );
 
   test(
     'Android large attachment uses picker, bounded writes and awaited close',

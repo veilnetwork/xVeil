@@ -141,9 +141,9 @@ void main() {
     service = MessagingService(transport, s, plainFileStream: true);
   }
 
-  test(
-    'cold resume asks for a new destination after a file is replaced',
-    () async {
+  for (final blockedSource in [false, true]) {
+    test('cold resume asks for a new destination after replacement '
+        '(blocked source=$blockedSource)', () async {
       final dir = Directory.systemTemp.createTempSync('xveil-resume-choice-');
       addTearDown(() => dir.deleteSync(recursive: true));
       final path = '${dir.path}/destination';
@@ -157,6 +157,11 @@ void main() {
         close: () async {},
       );
       expect(await service.pendingAutoResumeContentIds(), [contentId]);
+      if (blockedSource) {
+        await s.upsertContact(
+          Contact(nodeId: peer, status: ContactStatus.blocked),
+        );
+      }
       await restart();
       target.renameSync('${dir.path}/previous');
       target.writeAsStringSync('keep this file');
@@ -167,8 +172,8 @@ void main() {
       expect(await choice.timeout(const Duration(seconds: 5)), contentId);
       expect(await service.pendingAutoResumeContentIds(), isEmpty);
       expect(target.readAsStringSync(), 'keep this file');
-    },
-  );
+    });
+  }
 
   for (final (multiple, replaced) in [
     (false, false),
@@ -187,7 +192,7 @@ void main() {
       Future<void> write(int offset, Uint8List bytes) async =>
           fail('the intent was never saved');
       Future<void> close() async {
-        await download.handle.close();
+        await download.close();
         if (replaced) {
           target.renameSync('${dir.path}/original');
           target.writeAsStringSync('keep the replacement');
