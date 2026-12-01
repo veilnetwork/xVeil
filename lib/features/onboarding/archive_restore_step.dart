@@ -18,6 +18,7 @@
 // No file is read here. Real IO inside `testWidgets` does not fail, it hangs,
 // so the reading is the caller's and this widget is handed what was read.
 
+import 'dart:io';
 import 'dart:typed_data';
 import '../../domain/sovereign_secret.dart';
 
@@ -27,6 +28,7 @@ import '../../core/log.dart';
 import '../../data/node/sovereign_identity_material.dart'
     show isRecoveryCertificate;
 import '../../domain/data_transfer.dart';
+import '../common/archive_error_text.dart';
 import 'credential_check.dart';
 import '../../l10n/app_localizations.dart';
 
@@ -189,14 +191,17 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
         setState(() {
           if (!badPassword) _preview = null;
           _needsPassword = badPassword;
-          _bad = !badPassword;
+          _bad =
+              e is! TransferException &&
+              e is! TransferReadFailure &&
+              e is! FileSystemException;
           _badReason = switch (e) {
-            TransferException(failure: TransferFailure.badPassword) =>
-              l.transferBadPassword,
-            TransferReadFailure(:final error) => l.transferArchiveReadFailed(
-              error.path ?? '',
-              error.osError?.message ?? error.message,
+            TransferException(:final failure) => archiveFailureText(l, failure),
+            TransferReadFailure(:final error) => archiveReadFailureText(
+              l,
+              error,
             ),
+            final FileSystemException error => archiveReadFailureText(l, error),
             _ => e.toString(),
           };
         });

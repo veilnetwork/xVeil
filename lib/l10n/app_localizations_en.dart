@@ -7997,6 +7997,10 @@ class AppL10nEn extends AppL10n {
   String get transferNotAnArchive => 'That file is not an xVeil archive.';
 
   @override
+  String get transferUnsupportedVersion =>
+      'This xVeil archive uses an unsupported format version.';
+
+  @override
   String get transferCorrupt => 'The archive is damaged.';
 
   @override

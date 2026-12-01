@@ -154,6 +154,43 @@ void main() {
       );
     });
 
+    for (final (label, fields) in <(String, Map<String, Object?>)>[
+      ('an out-of-range future date', {'created': 8640000000000001}),
+      ('an out-of-range past date', {'created': -8640000000000001}),
+      ('a null version number', {'v': null}),
+      ('a version number encoded as a decimal', {'v': 1.0}),
+      ('a null seal', {'seal': null}),
+      ('an impossible Argon2id memory layout', {
+        'seal': cheap().toJson()..['m'] = 7,
+      }),
+    ]) {
+      test('$label is refused as a damaged header', () async {
+        final head = {...headerFor().toJson(), ...fields};
+        await expectLater(
+          DataTransferReader.open(
+            Stream.value(body('$kDataTransferMagic\n${jsonEncode(head)}\n')),
+          ),
+          corruptRecord,
+        );
+      });
+    }
+
+    test('a future header version remains an unsupported archive', () async {
+      final head = headerFor().toJson()..['v'] = 2;
+      await expectLater(
+        DataTransferReader.open(
+          Stream.value(body('$kDataTransferMagic\n${jsonEncode(head)}\n')),
+        ),
+        throwsA(
+          isA<TransferException>().having(
+            (error) => error.failure,
+            'failure',
+            TransferFailure.unsupportedVersion,
+          ),
+        ),
+      );
+    });
+
     test('a complete metadata line still has a size limit', () async {
       final bytes = BytesBuilder()
         ..add(body('$kDataTransferMagic\n'))

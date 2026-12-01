@@ -3197,6 +3197,7 @@
   "transferBadPassword": "Неверный пароль или архив изменён.",
   "transferTruncated": "Архив неполон — копирование не завершилось.",
   "transferNotAnArchive": "Это не архив xVeil.",
+  "transferUnsupportedVersion": "Этот архив xVeil использует неподдерживаемую версию формата.",
   "transferCorrupt": "Архив повреждён.",
   "settingsTransferHint": "Перенести всё на другое устройство через файл",
   "transferTooLarge": "Архив описывает запись гораздо большую, чем xVeil когда-либо пишет, поэтому он не прочитан.",

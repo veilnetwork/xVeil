@@ -8065,6 +8065,10 @@ class AppL10nRu extends AppL10n {
   String get transferNotAnArchive => 'Это не архив xVeil.';
 
   @override
+  String get transferUnsupportedVersion =>
+      'Этот архив xVeil использует неподдерживаемую версию формата.';
+
+  @override
   String get transferCorrupt => 'Архив повреждён.';
 
   @override

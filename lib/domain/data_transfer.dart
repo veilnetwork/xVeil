@@ -50,6 +50,7 @@ import 'device_sync.dart';
 /// First line of every archive. The digit is the format generation: a reader
 /// that does not know it refuses the file whole rather than guessing.
 const String kDataTransferMagic = 'XVEILBK1';
+const int _transferHeaderVersion = 1;
 
 /// Plaintext bytes per sealed chunk (1 MiB).
 ///
@@ -312,7 +313,14 @@ class TransferSeal {
         chunk > kTransferMaxChunkBytes) {
       return null;
     }
-    final saltBytes = Uint8List.fromList(base64.decode(salt));
+    // Each Argon2id lane needs at least eight blocks.
+    if (m < 8 * p) return null;
+    final Uint8List saltBytes;
+    try {
+      saltBytes = base64.decode(salt);
+    } on FormatException {
+      return null;
+    }
     if (saltBytes.isEmpty) return null;
     return TransferSeal(
       salt: saltBytes,
@@ -332,6 +340,9 @@ class TransferSeal {
 /// a password" before asking for one. Nothing secret goes in here; the
 /// fingerprint is a public node id.
 class TransferHeader {
+  // DateTime accepts up to 100 million days on either side of the Unix epoch.
+  static const _maxCreatedMs = 8640000000000000;
+
   const TransferHeader({
     required this.createdMs,
     required this.nodeIdHex,
@@ -365,7 +376,7 @@ class TransferHeader {
   bool get isSealed => seal != null;
 
   Map<String, dynamic> toJson() => {
-    'v': 1,
+    'v': _transferHeaderVersion,
     'created': createdMs,
     'node': nodeIdHex,
     if (label != null) 'label': label,
@@ -378,9 +389,15 @@ class TransferHeader {
 
   static TransferHeader? fromJson(Object? raw) {
     if (raw is! Map) return null;
-    if (raw['v'] != 1) return null;
+    final version = raw['v'];
+    if (version is! int || version != _transferHeaderVersion) return null;
     final created = raw['created'], node = raw['node'];
-    if (created is! int || node is! String) return null;
+    if (created is! int ||
+        created < -_maxCreatedMs ||
+        created > _maxCreatedMs ||
+        node is! String) {
+      return null;
+    }
     // A node id, not "some non-empty string". The reader is the only place
     // that can insist on this, and everything downstream assumes it: the
     // import compares it against this device's id, and the screen shows its
@@ -397,7 +414,7 @@ class TransferHeader {
     final seal = sealRaw == null ? null : TransferSeal.fromJson(sealRaw);
     // A `seal` that is present but unreadable must not degrade into "open":
     // that would hand the caller a body it cannot parse and call it plaintext.
-    if (sealRaw != null && seal == null) return null;
+    if (raw.containsKey('seal') && seal == null) return null;
     final fileBytes = raw['fileBytes'];
     return TransferHeader(
       createdMs: created,
@@ -726,14 +743,19 @@ class DataTransferReader {
     if (headerLine == null) {
       throw const TransferException(TransferFailure.truncated, 'no header');
     }
-    final TransferHeader? header;
+    final Object? raw;
     try {
-      header = TransferHeader.fromJson(jsonDecode(headerLine));
-    } catch (_) {
+      raw = jsonDecode(headerLine);
+    } on FormatException {
       throw const TransferException(TransferFailure.corrupt, 'header');
     }
-    if (header == null) {
+    final version = raw is Map ? raw['v'] : null;
+    if (version is int && version != _transferHeaderVersion) {
       throw const TransferException(TransferFailure.unsupportedVersion);
+    }
+    final header = TransferHeader.fromJson(raw);
+    if (header == null) {
+      throw const TransferException(TransferFailure.corrupt, 'header');
     }
     return DataTransferReader._(
       feed,

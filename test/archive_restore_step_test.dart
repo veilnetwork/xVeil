@@ -145,11 +145,12 @@ void main() {
     await tester.pumpAndSettle();
     await pick(tester);
 
-    expect(find.text(AppL10nEn().onboardArchiveBad), findsOneWidget);
+    expect(find.text(AppL10nEn().onboardArchiveBad), findsNothing);
     expect(
-      find.textContaining('operation not permitted'),
+      find.text(
+        AppL10nEn().transferArchiveReadFailed('/x', 'operation not permitted'),
+      ),
       findsOneWidget,
-      reason: 'the reason is what makes the report actionable',
     );
   });
 

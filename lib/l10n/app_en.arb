@@ -3694,6 +3694,7 @@
   "transferBadPassword": "Wrong password, or the archive was edited.",
   "transferTruncated": "The archive is incomplete — the copy did not finish.",
   "transferNotAnArchive": "That file is not an xVeil archive.",
+  "transferUnsupportedVersion": "This xVeil archive uses an unsupported format version.",
   "transferCorrupt": "The archive is damaged.",
   "settingsTransferHint": "Move everything to another device through a file",
   "transferTooLarge": "The archive describes a record far larger than xVeil ever writes, so it was not read.",

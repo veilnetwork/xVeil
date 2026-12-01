@@ -3215,6 +3215,7 @@
   "transferBadPassword": "Contraseña incorrecta o el archivo fue modificado.",
   "transferTruncated": "El archivo está incompleto: la copia no terminó.",
   "transferNotAnArchive": "Ese archivo no es un archivo de xVeil.",
+  "transferUnsupportedVersion": "Este archivo de xVeil usa una versión de formato no compatible.",
   "transferCorrupt": "El archivo está dañado.",
   "settingsTransferHint": "Mover todo a otro dispositivo mediante un archivo",
   "transferTooLarge": "El archivo describe un registro mucho mayor de lo que xVeil escribe, así que no se leyó.",

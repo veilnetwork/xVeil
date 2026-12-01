@@ -27,6 +27,7 @@ import '../../data/storage/storage.dart';
 import '../../domain/data_transfer.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
+import '../common/archive_error_text.dart';
 import '../common/shown_cause.dart';
 import '../common/document_export_review.dart';
 import '../../state/data_export.dart';
@@ -433,11 +434,12 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
 
   String _importErrorText(AppL10n l, Object error, String? path) =>
       switch (error) {
-        final TransferReadFailure error => l.transferArchiveReadFailed(
-          path ?? error.error.path ?? '',
-          error.error.osError?.message ?? error.error.message,
+        TransferReadFailure(:final error) => archiveReadFailureText(
+          l,
+          error,
+          path: path,
         ),
-        TransferException(:final failure) => _archiveFormatFailure(l, failure),
+        TransferException(:final failure) => archiveFailureText(l, failure),
         ImportRefused(:final reason) => _importRefusalText(l, reason),
         _ => shownCause(error, kind: 'transfer'),
       };
@@ -463,16 +465,6 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
         ImportRefusal.otherIdentity => l.transferRefusedOtherIdentity,
         ImportRefusal.identityWouldBeReplaced => l.transferRefusedHasIdentity,
         ImportRefusal.noAppliers => l.transferRefusedNotReady,
-      };
-
-  String _archiveFormatFailure(AppL10n l, TransferFailure failure) =>
-      switch (failure) {
-        TransferFailure.badPassword => l.transferBadPassword,
-        TransferFailure.truncated => l.transferTruncated,
-        TransferFailure.notAnArchive ||
-        TransferFailure.unsupportedVersion => l.transferNotAnArchive,
-        TransferFailure.corrupt => l.transferCorrupt,
-        TransferFailure.recordTooLarge => l.transferTooLarge,
       };
 
   Future<String?> _askPassword({required String title}) => showDialog<String>(

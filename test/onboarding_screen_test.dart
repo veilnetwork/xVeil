@@ -55,12 +55,16 @@ void main() {
       final file = File('${directory.path}/archive.xveilbk');
       const password = 'fixture archive password';
 
-      Future<void> writeArchive(String nodeId, String password) async {
+      Future<void> writeArchive(
+        String nodeId,
+        String password, {
+        int createdMs = 1,
+      }) async {
         final bytes = BytesBuilder();
         final writer = await DataTransferWriter.open(
           sink: (chunk) async => bytes.add(chunk),
           header: TransferHeader(
-            createdMs: 1,
+            createdMs: createdMs,
             nodeIdHex: nodeId,
             includesIdentity: true,
             includesFiles: false,
@@ -85,7 +89,7 @@ void main() {
       }
 
       final originalNodeId = 'ab' * 32;
-      await writeArchive(originalNodeId, password);
+      await writeArchive(originalNodeId, password, createdMs: 8640000000000001);
       final picker = MethodChannelFilePicker();
       final savedPicker = FilePickerPlatform.instance;
       FilePickerPlatform.instance = picker;
@@ -131,14 +135,6 @@ void main() {
         await tester.tap(find.text(l().onboardArchivePick));
       }
 
-      await startRestore();
-      await tester.pump();
-      expect(find.byType(LinearProgressIndicator), findsOneWidget);
-      await tester.tap(find.byIcon(Icons.arrow_back));
-      await tester.pumpAndSettle();
-      expect(restore, findsOneWidget);
-      await startRestore();
-
       Future<void> waitForText(String text) async {
         final finder = find.text(text);
         for (var i = 0; i < 75 && finder.evaluate().isEmpty; i++) {
@@ -151,6 +147,23 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      await startRestore();
+      await waitForText(l().transferCorrupt);
+      expect(find.text(l().onboardArchiveUnlock), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      file.writeAsStringSync('$kDataTransferMagic\n{"v":2}\n');
+      await tester.tap(find.text(l().onboardArchivePick));
+      await waitForText(l().transferUnsupportedVersion);
+      expect(find.text(l().transferCorrupt), findsNothing);
+      await writeArchive(originalNodeId, password);
+      await tester.tap(find.text(l().onboardArchivePick));
+      await tester.pump();
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.arrow_back));
+      await tester.pumpAndSettle();
+      expect(restore, findsOneWidget);
+      await startRestore();
       await waitForText(l().onboardArchiveUnlock);
       expect(find.text(l().onboardArchiveBad), findsNothing);
       file.renameSync('${directory.path}/original.xveilbk');
@@ -170,7 +183,7 @@ void main() {
       );
       expect(find.textContaining('bc' * 8), findsNothing);
       expect(find.text(l().onboardArchiveUnlock), findsNothing);
-      expect(pickCalls, 2);
+      expect(pickCalls, 4);
       await tester.tap(find.text(l().onboardArchiveContinue));
       await tester.pumpAndSettle();
       expect(find.text(l().onboardArchiveTitle), findsNothing);

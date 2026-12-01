@@ -13848,6 +13848,12 @@ abstract class AppL10n {
   /// **'That file is not an xVeil archive.'**
   String get transferNotAnArchive;
 
+  /// No description provided for @transferUnsupportedVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'This xVeil archive uses an unsupported format version.'**
+  String get transferUnsupportedVersion;
+
   /// No description provided for @transferCorrupt.
   ///
   /// In en, this message translates to:
