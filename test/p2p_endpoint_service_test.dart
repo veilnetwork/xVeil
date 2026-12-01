@@ -1577,6 +1577,100 @@ void _messagingWarmTests() {
     );
   });
 
+  test(
+    'an admitted contact device wakes the outbox once per route change',
+    () async {
+      final h = _Harness()..messagingAllows = true;
+      addTearDown(h.svc.dispose);
+      final peer = _peer(0x51);
+      final first = _peer(0x52), second = _peer(0x53);
+      for (final (device, timestamp) in [(first, 1), (second, 2)]) {
+        h.messaging.onP2PEndpoints!(
+          peer,
+          jsonEncode({
+            'v': 1,
+            'ts': timestamp,
+            'd': device.hex,
+            'e': [_inviteUri(0x51)],
+          }),
+        );
+        await pumpEventQueue();
+      }
+
+      final wakes = <(NodeId, NodeId?)>[];
+      h.svc.onDirectSessionUp = (peer) =>
+          wakes.add((peer, h.svc.routeFor(peer)));
+      h.admittedDevices.addAll([peer.hex, first.hex]);
+      await h.svc.warmForMessaging(peer);
+      expect(h.svc.routeFor(peer), first);
+      expect(wakes, [(peer, first)]);
+
+      h.admittedDevices
+        ..remove(first.hex)
+        ..add(second.hex);
+      h.now = h.now.add(const Duration(seconds: 25));
+      await h.svc.warmForMessaging(peer);
+      expect(h.svc.routeFor(peer), second);
+      expect(wakes, [(peer, first), (peer, second)]);
+
+      h.now = h.now.add(const Duration(minutes: 3));
+      await h.svc.warmForMessaging(peer);
+      expect(wakes, [(peer, first), (peer, second)]);
+
+      h.messagingAllows = false;
+      h.admittedDevices
+        ..remove(second.hex)
+        ..add(first.hex);
+      h.now = h.now.add(const Duration(seconds: 25));
+      await h.svc.warmForMessaging(peer);
+      expect(wakes, [(peer, first), (peer, second)]);
+    },
+  );
+
+  test(
+    'an unavailable admission lookup preserves the last observed route',
+    () async {
+      final h = _Harness()
+        ..messagingAllows = true
+        ..admitted = true;
+      addTearDown(h.svc.dispose);
+      final peer = _peer(0x51), device = _peer(0x52);
+      h.messaging.onP2PEndpoints!(
+        peer,
+        jsonEncode({
+          'v': 1,
+          'ts': 1,
+          'd': device.hex,
+          'e': [_inviteUri(0x51)],
+        }),
+      );
+      await pumpEventQueue();
+      await h.svc.warmForMessaging(peer);
+      expect(h.svc.routeFor(peer), device);
+      final offers = h.messaging.sentEndpoints.length;
+
+      h.admissionHandler = () async =>
+          throw StateError('admission read failed');
+      h.now = h.now.add(const Duration(seconds: 25));
+      await h.svc.warmForMessaging(peer);
+      expect(h.svc.routeFor(peer), device);
+      expect(h.messaging.sentEndpoints, hasLength(offers));
+
+      // The device check and identity lookup can succeed before a later,
+      // per-device read inside route selection fails.
+      var reads = 0;
+      h.admissionHandler = () async {
+        if (++reads <= 2) return true;
+        throw StateError('route selection read failed');
+      };
+      h.now = h.now.add(const Duration(minutes: 3));
+      await h.svc.warmForMessaging(peer);
+      expect(reads, 3);
+      expect(h.svc.routeFor(peer), device);
+      expect(h.messaging.sentEndpoints, hasLength(offers));
+    },
+  );
+
   test('a ladder that FAILS leaves the backoff alone', () async {
     // The control. Without it the guard above also passes for a warm that
     // rewinds on every attempt — which would turn a peer we genuinely cannot

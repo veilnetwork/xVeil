@@ -247,20 +247,17 @@ class P2PEndpointService {
   /// answering is FORGOTTEN here rather than left standing: keeping a stale
   /// choice is precisely the failure this exists to end, and falling back to
   /// the identity is what the app did before any of this.
-  Future<void> _refreshRoute(NodeId peer) async {
-    final devices = _contactDevices[peer.hex];
-    if (devices == null || devices.isEmpty) return;
-    for (final device in devices.values) {
-      if (_disposed) return;
-      bool live;
-      try {
-        live = await _admitted(device);
-      } catch (_) {
-        live = false;
-      }
-      if (_disposed) return;
-      if (live) {
-        final previous = _liveDevice[peer.hex];
+  Future<NodeId?> _refreshRoute(NodeId peer) async {
+    final devices = _contactDevices[peer.hex]?.values.toList(growable: false);
+    if (devices == null || devices.isEmpty) return null;
+    final previous = routeFor(peer);
+    var previousUnconfirmed = false;
+    for (final device in devices) {
+      if (_disposed) return null;
+      final live = await _observeAdmission(device);
+      if (_disposed || routeFor(peer) != previous) return null;
+      if (live == null && device == previous) previousUnconfirmed = true;
+      if (live == true) {
         _liveDevice[peer.hex] = device;
         if (previous != device) {
           devLog(
@@ -269,10 +266,10 @@ class P2PEndpointService {
                 '${device.short}',
           );
         }
-        return;
+        return previous == device ? null : device;
       }
     }
-    if (_liveDevice.remove(peer.hex) != null) {
+    if (!previousUnconfirmed && _liveDevice.remove(peer.hex) != null) {
       // A ROUTE THAT JUST DISAPPEARED IS THE ONE MOMENT THE LADDER IS WORTH
       // RE-RUNNING, and the throttle is what stops it.
       //
@@ -295,6 +292,27 @@ class P2PEndpointService {
             'the identity, and the next frame may re-run the ladder',
       );
     }
+    return null;
+  }
+
+  Future<bool> _refreshMessagingRoute(
+    NodeId peer, {
+    bool sessionOpened = false,
+  }) async {
+    final changedTo = await _refreshRoute(peer);
+    if (changedTo == null && !sessionOpened) return false;
+    final route = changedTo ?? routeFor(peer);
+    try {
+      if (!_disposed &&
+          await _messagingAllowsP2P(peer) &&
+          !_disposed &&
+          routeFor(peer) == route) {
+        onDirectSessionUp?.call(peer);
+      }
+    } catch (error) {
+      devLog(() => 'xVeil[p2p]: route notification failed: $error');
+    }
+    return changedTo != null;
   }
 
   /// The name to ADDRESS [peer] by, when a live session names one.
@@ -305,7 +323,7 @@ class P2PEndpointService {
   /// frame takes and nothing about how it is sealed.
   NodeId? routeFor(NodeId peer) => _liveDevice[peer.hex];
 
-  /// Told when a peer that had NO direct route acquires one.
+  /// Told when a messaging route is acquired or moves to another device.
   ///
   /// The ladder is fire-and-forget by design — a chat must not wait on it — so
   /// the frame that triggered a warm goes out the old way and only the NEXT
@@ -612,17 +630,12 @@ class P2PEndpointService {
       final checked = _lastRouteCheckAt[peer.hex];
       if (checked == null || now.difference(checked) >= _routeCheckThrottle) {
         _lastRouteCheckAt[peer.hex] = now;
-        bool live;
-        try {
-          live = await _admitted(routed);
-        } catch (_) {
-          // A lookup that THREW says nothing about the session. Dropping a
-          // working route on it would turn a transient FFI failure into a
-          // conversation back on the mailbox.
-          live = true;
-        }
+        final live = await _observeAdmission(routed);
         if (_disposed) return;
-        if (!live) await _refreshRoute(peer);
+        // A failed observation leaves the previous route intact.
+        if (live == null) return;
+        if (!live && await _refreshMessagingRoute(peer)) return;
+        if (_disposed) return;
       }
     }
     final last = _lastWarmAt[peer.hex];
@@ -639,7 +652,7 @@ class P2PEndpointService {
       // it only on the ladder's success path left that answer to go stale for
       // as long as the session lasted.
       if (await _admitted(peer)) {
-        await _refreshRoute(peer);
+        await _refreshMessagingRoute(peer);
         return;
       }
       devLog(
@@ -655,8 +668,7 @@ class P2PEndpointService {
       );
       // The outbox can start retrying as soon as the callback fires. Publish
       // the admitted device first so those attempts use the recovered route.
-      await _refreshRoute(peer);
-      if (ok && !_disposed) onDirectSessionUp?.call(peer);
+      await _refreshMessagingRoute(peer, sessionOpened: ok);
     } catch (e) {
       // Best-effort by construction: the conversation is already delivering
       // over the mailbox, and a warm that throws must not touch that.
@@ -799,13 +811,16 @@ class P2PEndpointService {
     return _admitted(peer);
   }
 
-  Future<bool> _admitted(NodeId peer) async {
+  Future<bool> _admitted(NodeId peer) async =>
+      await _observeAdmission(peer) ?? false;
+
+  Future<bool?> _observeAdmission(NodeId peer) async {
     try {
       final s = await _pnetStatus(peer.bytes);
       return s.admitted;
     } catch (e) {
       devLog(() => 'xVeil[p2p]: pnet status failed for ${peer.short}: $e');
-      return false;
+      return null;
     }
   }
 
