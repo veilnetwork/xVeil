@@ -634,6 +634,7 @@ class CallService {
   int? _pendingRelayAtMs;
   CallTransportKind? _outgoingProposal;
   bool _directSessionUnavailable = false;
+  Completer<void>? _pendingAnswerSettlement;
   int _mediaOperationEpoch = 0;
   Object? _livenessProbeToken;
   ({int epoch, (int, int?) networkVersion, DateTime until})? _mediaRepair;
@@ -1542,11 +1543,13 @@ class CallService {
     // The answer is authenticated under the shared identity, but native media
     // packets are attributed to the physical device that picked up. Carry its
     // address explicitly so the caller opens the media channel for that device.
+    final settlement = Completer<void>();
     try {
       final answerDevice = c.localPosture == CallPosture.direct
           ? await _readCallReplyDevice()
           : null;
       if (!stillAccepting()) return CallSetupResult.ignored;
+      _pendingAnswerSettlement = settlement;
       final sendAnswer = _sendCallSignal(
         c.peer,
         CallSignal(
@@ -1563,11 +1566,19 @@ class CallService {
       if (transport == CallTransportKind.p2p) {
         unawaited(_peerReachableWithoutBlockingSignal(c.peer));
       }
-      await sendAnswer;
+      // The live answer can reach the caller ahead of its outbox write. A
+      // selection for this exact endpoint proves delivery and can start media.
+      await Future.any<void>([sendAnswer, settlement.future]);
     } catch (error) {
       if (!stillAccepting()) return CallSetupResult.ignored;
-      _endCallSetup(_current!, error, notifyPeer: true);
-      return CallSetupResult.failed;
+      if (!settlement.isCompleted) {
+        _endCallSetup(_current!, error, notifyPeer: true);
+        return CallSetupResult.failed;
+      }
+    } finally {
+      if (identical(_pendingAnswerSettlement, settlement)) {
+        _settlePendingAnswer();
+      }
     }
     if (!stillAccepting()) return CallSetupResult.ignored;
     // Device fan-out: the ring may still be sounding on this identity's other
@@ -1577,6 +1588,12 @@ class CallService {
     unawaited(_notifySiblings(c, CallEndReason.answeredElsewhere));
     unawaited(_startMedia());
     return CallSetupResult.submitted;
+  }
+
+  void _settlePendingAnswer() {
+    final pending = _pendingAnswerSettlement;
+    _pendingAnswerSettlement = null;
+    pending?.complete();
   }
 
   Future<bool> _readCallSetupPolicy(NodeId peer) async {
@@ -3930,7 +3947,10 @@ class CallService {
       return;
     }
     if (call.direction != CallDirection.incoming || call.peer != peer) return;
-    if (callAnswerEndpoint(call.callId, call.localMediaKey) == selected) return;
+    if (callAnswerEndpoint(call.callId, call.localMediaKey) == selected) {
+      _settlePendingAnswer();
+      return;
+    }
     _rememberFinished(peer, signal.callId);
     // Both devices can already be connecting/active when sibling hush arrives.
     // Only the caller that accepted an answer elects the winner; local sibling
@@ -4806,6 +4826,7 @@ class CallService {
     CallEndReason reason, {
     CallEndOrigin origin = CallEndOrigin.unspecified,
   }) {
+    _settlePendingAnswer();
     _cancelRingTimeout();
     _cancelHeartbeat();
     _resetLateP2P();
@@ -4913,6 +4934,7 @@ class CallService {
   void dispose() {
     final disposedCallId = _current?.callId;
     _disposed = true;
+    _settlePendingAnswer();
     _resetLateP2P();
     // Cleared here, not left behind: it is what those post-await checks read.
     _current = null;

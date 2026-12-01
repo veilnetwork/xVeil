@@ -757,6 +757,100 @@ void main() {
     },
   );
 
+  for (final failWrite in [false, true]) {
+    test('a caller-selected answer starts media before its outbox write '
+        'finishes (failWrite=$failWrite)', () async {
+      final caller = NodeId.fromHex('a' * 64);
+      final callee = NodeId.fromHex('b' * 64);
+      final outgoing = _FakeMessaging(), incoming = _FakeMessaging();
+      final callerService = CallService(outgoing, media: _FakeMedia())..start();
+      final media = _FakeMedia();
+      final calleeService = CallService(incoming, media: media)..start();
+      final answerWrite = Completer<void>();
+      addTearDown(() {
+        calleeService.dispose();
+        callerService.dispose();
+        if (!answerWrite.isCompleted) answerWrite.complete();
+      });
+      final selection = Completer<CallSignal>();
+      outgoing.beforeSend = (signal) async {
+        if (signal.type == CallSignalType.offer) {
+          incoming.onCallSignal!(caller, signal);
+        } else if (signal.type == CallSignalType.answerSelected &&
+            !selection.isCompleted) {
+          selection.complete(signal);
+        }
+      };
+      incoming.beforeSend = (signal) async {
+        if (signal.type == CallSignalType.answer) {
+          outgoing.onCallSignal!(callee, signal);
+          await answerWrite.future;
+        }
+      };
+      await callerService.placeCall(callee, const CallMedia(audio: true));
+      final accepting = calleeService.accept();
+      final selected = await selection.future;
+      await pumpEventQueue();
+      expect(callerService.current?.status, CallStatus.active);
+      expect(calleeService.current?.status, CallStatus.connecting);
+      expect(media.startedWith, isEmpty);
+
+      incoming.onCallSignal!(callee, selected);
+      await pumpEventQueue();
+      expect(media.startedWith, isEmpty, reason: 'wrong sender');
+      incoming.onCallSignal!(caller, selected);
+      incoming.onCallSignal!(caller, selected);
+      await pumpEventQueue();
+      expect(calleeService.current?.status, CallStatus.active);
+      expect(await accepting, CallSetupResult.submitted);
+      expect(media.startedWith, [CallTransportKind.relay]);
+
+      if (failWrite) {
+        answerWrite.completeError(StateError('answer outbox write failed'));
+      } else {
+        answerWrite.complete();
+      }
+      await pumpEventQueue();
+      expect(calleeService.current?.status, CallStatus.active);
+      expect(media.startedWith, [CallTransportKind.relay]);
+      expect(incoming.sent.where((s) => s.type == CallSignalType.end), isEmpty);
+    });
+  }
+
+  test('hangup settles an answer waiting for its outbox write', () async {
+    final caller = NodeId.fromHex('a' * 64);
+    final wire = _FakeMessaging();
+    final media = _FakeMedia();
+    final service = CallService(wire, media: media)..start();
+    final answerWrite = Completer<void>();
+    final writing = Completer<void>();
+    addTearDown(() {
+      service.dispose();
+      if (!answerWrite.isCompleted) answerWrite.complete();
+    });
+    wire.beforeSend = (signal) async {
+      if (signal.type == CallSignalType.answer) {
+        writing.complete();
+        await answerWrite.future;
+      }
+    };
+    wire.onCallSignal!(caller, _diagnosticOffer());
+    CallSetupResult? result;
+    final accepting = service.accept().then((outcome) => result = outcome);
+    await writing.future;
+    await service.hangup();
+    await pumpEventQueue();
+    expect(result, CallSetupResult.ignored);
+    expect(await accepting, CallSetupResult.ignored);
+    await service.placeCall(caller, const CallMedia(audio: true));
+    final replacement = service.current?.callId;
+    answerWrite.complete();
+    await pumpEventQueue();
+    expect(service.current?.callId, replacement);
+    expect(service.current?.status, CallStatus.dialing);
+    expect(media.startedWith, isEmpty);
+  });
+
   test(
     'late competing answer cannot replace the caller selected endpoint',
     () async {
