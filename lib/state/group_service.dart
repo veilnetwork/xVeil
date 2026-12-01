@@ -649,6 +649,16 @@ class _DevicePostWorkingBundle {
   GroupBundle bundle;
 }
 
+typedef _DevicePostScope = ({NodeId groupId, bool Function() isCurrent});
+
+typedef _QueuedDevicePost = ({
+  DeviceSyncEvent event,
+  MediaObject? attachment,
+  Completer<bool> done,
+  bool queueReplication,
+  _DevicePostScope? scope,
+});
+
 class GroupService implements ArchiveGroups {
   GroupService(
     this._storage,
@@ -22035,19 +22045,27 @@ class GroupService implements ArchiveGroups {
     final work = (_identityDocumentPost ?? Future<void>.value()).then((_) async {
       if (!current()) return false;
       final groupId = await deviceGroupIdHex();
-      if (groupId == null || !current()) return false;
+      if (groupId == null) return false;
+      final publicationEpoch = _devicePublicationEpoch;
+      bool groupIsCurrent() =>
+          _devicePublicationEpoch == publicationEpoch &&
+          _devicePublicationPending == null &&
+          _deviceGidCache == groupId &&
+          current();
+
+      if (!groupIsCurrent()) return false;
       final document = await stack.refreshSovereignDocument(_storage);
-      if (document == null || !current()) return false;
+      if (document == null || !groupIsCurrent()) return false;
       final key = ((await resolveMyDevice()) ?? selfId).hex;
       final ownsGroup = await ownsDeviceGroup();
       final previous =
           (await deviceSyncState())[(DeviceSyncKind.identityDoc, key)];
-      if (await deviceGroupIdHex() != groupId || !current()) return false;
+      if (!groupIsCurrent()) return false;
       final stored = await RealVeilStack.storedSovereignDocument(
         _storage,
         strict: true,
       );
-      if (!current() || stored == null || !_listEquals(document, stored)) {
+      if (!groupIsCurrent() || stored == null || !_listEquals(document, stored)) {
         return false;
       }
       final documentB64 = base64Encode(document);
@@ -22058,14 +22076,16 @@ class GroupService implements ArchiveGroups {
       )) {
         return true;
       }
-      return postDeviceEvent(
-        DeviceSyncEvent(
-          kind: DeviceSyncKind.identityDoc,
-          key: key,
-          tsMs: max(_now(), (previous?.tsMs ?? -1) + 1),
-          payload: {'d': documentB64, if (ownsGroup) 'o': true},
-        ),
+      final event = DeviceSyncEvent(
+        kind: DeviceSyncKind.identityDoc,
+        key: key,
+        tsMs: max(_now(), (previous?.tsMs ?? -1) + 1),
+        payload: {'d': documentB64, if (ownsGroup) 'o': true},
       );
+      return _queueDeviceEvents(
+        [(event: event, attachment: null)],
+        scope: (groupId: NodeId.fromHex(groupId), isCurrent: groupIsCurrent),
+      ).single;
     });
     late final Future<void> settled;
     settled = work.then<void>((_) {}, onError: (_, _) {}).whenComplete(() {
@@ -22088,6 +22108,7 @@ class GroupService implements ArchiveGroups {
   List<Future<bool>> _queueDeviceEvents(
     List<({DeviceSyncEvent event, MediaObject? attachment})> events, {
     bool queueReplication = false,
+    _DevicePostScope? scope,
   }) {
     if (events.length > kDevicePostBatch) {
       throw ArgumentError.value(events.length, 'events', 'device post batch exceeds limit');
@@ -22109,6 +22130,7 @@ class GroupService implements ArchiveGroups {
         attachment: item.attachment,
         done: done,
         queueReplication: queueReplication,
+        scope: scope,
       ));
       pending.add(done.future);
     }
@@ -22120,10 +22142,7 @@ class GroupService implements ArchiveGroups {
   }
 
   /// Device events waiting for the drainer, in the order they were posted.
-  final List<
-    ({DeviceSyncEvent event, MediaObject? attachment, Completer<bool> done, bool queueReplication})
-  >
-  _devicePostQueue = [];
+  final List<_QueuedDevicePost> _devicePostQueue = [];
   bool _devicePostDraining = false;
   Future<void>? _devicePostDrain;
 
@@ -22145,19 +22164,30 @@ class GroupService implements ArchiveGroups {
     _devicePostDraining = true;
     try {
       while (_devicePostQueue.isNotEmpty) {
-        final take = _devicePostQueue.length < kDevicePostBatch
-            ? _devicePostQueue.length
-            : kDevicePostBatch;
+        final scope = _devicePostQueue.first.scope;
+        // A scoped announcement can become stale while a draft is being
+        // signed. Keep it separate so discarding it cannot discard other rows.
+        final take = scope != null
+            ? 1
+            : _devicePostQueue
+                  .take(kDevicePostBatch)
+                  .takeWhile((row) => row.scope == null)
+                  .length;
         final batch = _devicePostQueue.sublist(0, take);
         _devicePostQueue.removeRange(0, take);
         List<bool> results;
         try {
-          final hex = _disposed ? null : await deviceGroupIdHex();
-          results = hex == null
+          NodeId? gid = scope?.groupId;
+          if (scope == null && !_disposed) {
+            final hex = await deviceGroupIdHex();
+            if (hex != null) gid = NodeId.fromHex(hex);
+          }
+          final target = gid;
+          results = target == null || scope?.isCurrent() == false
               ? List.filled(batch.length, false)
               : await _serialized(
-                  NodeId.fromHex(hex),
-                  () => _postDeviceBatch(NodeId.fromHex(hex), batch),
+                  target,
+                  () => _postDeviceBatch(target, batch),
                 );
         } catch (_) {
           results = List.filled(batch.length, false);
@@ -22173,12 +22203,12 @@ class GroupService implements ArchiveGroups {
 
   Future<List<bool>> _postDeviceBatch(
     NodeId gid,
-    List<
-      ({DeviceSyncEvent event, MediaObject? attachment, Completer<bool> done, bool queueReplication})
-    >
-    batch,
+    List<_QueuedDevicePost> batch,
   ) async {
-    if (_disposed) return List.filled(batch.length, false);
+    final scope = batch.first.scope;
+    if (_disposed || scope?.isCurrent() == false) {
+      return List.filled(batch.length, false);
+    }
     final start = await load(gid);
     if (start == null) return List.filled(batch.length, false);
     final before = {for (final m in start.messages) m.ref};
@@ -22198,6 +22228,7 @@ class GroupService implements ArchiveGroups {
       );
     }
     final proposed = draft.bundle;
+    if (scope?.isCurrent() == false) return List.filled(batch.length, false);
     if (!proposed.messages.any((m) => !before.contains(m.ref))) return results;
     var working = await _compaction._withoutExpiredDeviceBodies(
       proposed,
@@ -22225,6 +22256,7 @@ class GroupService implements ArchiveGroups {
             _ => false,
           },
         );
+    if (scope?.isCurrent() == false) return List.filled(batch.length, false);
     while (true) {
       // Neither change listeners nor replication may observe this batch until
       // the expiry check AFTER its durable write. Each extra pass removes rows,
@@ -22251,6 +22283,7 @@ class GroupService implements ArchiveGroups {
       if (identical(current, working)) break;
       working = current;
     }
+    if (scope?.isCurrent() == false) return List.filled(batch.length, false);
     final fresh = [
       for (final m in working.messages)
         if (!before.contains(m.ref)) m,

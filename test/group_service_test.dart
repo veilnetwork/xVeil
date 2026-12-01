@@ -19,9 +19,11 @@ import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/file_store.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
+import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/loopback_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
+import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/state/messaging.dart';
 import 'package:xveil/data/transport/veil_mailbox.dart';
 import 'package:xveil/domain/chat.dart';
@@ -239,6 +241,15 @@ class _MessageSigningObserver extends _FakeSigner {
     onSigned?.call(signed);
     return signed;
   }
+}
+
+class _DocumentStack extends Fake implements RealVeilStack {
+  _DocumentStack(this.document);
+
+  final Uint8List document;
+
+  @override
+  Future<Uint8List?> refreshSovereignDocument(Storage storage) async => document;
 }
 
 class _MessageCheckCountingSigner extends _FakeSigner {
@@ -9525,6 +9536,110 @@ void main() {
       );
     }
   });
+
+  test(
+    'a queued identity document cannot land in a replacement device group',
+    () async {
+      final storage = _ControlledGroupWriteStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final target = GroupService(storage, _FakeSigner(bob), myDevice: bob);
+      addTearDown(target.dispose);
+
+      Future<NodeId> receiveGroup(NodeId member, NodeId groupOwner) async {
+        final sourceStorage = FakeHvContainer().storage();
+        await sourceStorage.open(password: 'pw', createIfMissing: true);
+        addTearDown(sourceStorage.close);
+        final source = GroupService(sourceStorage, _FakeSigner(member));
+        addTearDown(source.dispose);
+        expect(
+          await source.linkDevice(bob, sovereign: _FakeSovereign(groupOwner)),
+          isTrue,
+        );
+        final gid = NodeId.fromHex((await source.deviceGroupIdHex())!);
+        final bundle = (await source.load(gid))!;
+        expect(
+          await target.ingestSnapshot(source.snapshotJson(bundle)),
+          isTrue,
+        );
+        return gid;
+      }
+
+      final old = await receiveGroup(owner, sovereign.nodeId);
+      final next = await receiveGroup(carol, _id(10));
+      expect(await target.adoptDeviceGroup(old), isTrue);
+      final document = Uint8List.fromList([1, 2, 3]);
+      Future<void> storeDocument(Uint8List bytes) =>
+          material.writeSovereignMaterial(
+            storage,
+            material.encodeSovereignIdentity({
+              material.kIdentityDocumentFile: bytes,
+            }),
+          );
+      await storeDocument(document);
+
+      final entered = Completer<void>(), release = Completer<void>();
+      storage.callWriteEntered = entered;
+      storage.callWriteRelease = release;
+      final before = target.postDeviceEvent(
+        DeviceSyncEvent(
+          kind: DeviceSyncKind.settingSet,
+          key: 'before',
+          tsMs: 1,
+          payload: const {'v': true},
+        ),
+      );
+      Future<bool>? announcement;
+      Future<bool>? after;
+      try {
+        await entered.future;
+        final queued = target.deviceOutgoing.firstWhere(
+          (event) => event.kind == DeviceSyncKind.identityDoc,
+        );
+        announcement = target.announceCurrentIdentityDocument(
+          _DocumentStack(document),
+          isCurrent: () => true,
+        );
+        await queued;
+        expect(await target.adoptDeviceGroup(next), isTrue);
+        after = target.postDeviceEvent(
+          DeviceSyncEvent(
+            kind: DeviceSyncKind.settingSet,
+            key: 'after',
+            tsMs: 2,
+            payload: const {'v': true},
+          ),
+        );
+      } finally {
+        release.complete();
+      }
+      expect(await before, isTrue);
+      expect(await announcement, isFalse);
+      expect(await after, isTrue);
+      final state = await target.deviceSyncState();
+      expect(state[(DeviceSyncKind.settingSet, 'after')], isNotNull);
+      expect(state[(DeviceSyncKind.identityDoc, bob.hex)], isNull);
+      expect(
+        (await target.load(
+          old,
+        ))!.messages.map((row) => DeviceSyncEvent.fromBody(row.body)?.kind),
+        isNot(contains(DeviceSyncKind.identityDoc)),
+      );
+
+      final replacement = Uint8List.fromList([4, 5, 6]);
+      await storeDocument(replacement);
+      expect(
+        await target.announceCurrentIdentityDocument(
+          _DocumentStack(replacement),
+          isCurrent: () => true,
+        ),
+        isTrue,
+      );
+      final posted = (await target
+          .deviceSyncState())[(DeviceSyncKind.identityDoc, bob.hex)];
+      expect(posted?.payload['d'], base64Encode(replacement));
+    },
+  );
 
   test('gap-fill (brick G1): a member behind by one LOST delta converges from '
       'the sync-vector exchange; the reply carries ONLY the missing entry and '

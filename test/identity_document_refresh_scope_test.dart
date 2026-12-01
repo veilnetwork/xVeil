@@ -83,7 +83,7 @@ void main() {
     expectBefore(
       block,
       '!_listEquals(document, stored)',
-      'return postDeviceEvent(',
+      'return _queueDeviceEvents(',
     );
   });
 
