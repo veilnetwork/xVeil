@@ -2825,18 +2825,14 @@ class MessagingService {
   /// keeps its frames (that is what the back-pressure cap is for), only a
   /// removed one loses them.
   Future<int> dropPendingFramesFor(NodeId peer) async {
-    final List<OutboxFrame> pending;
+    final int dropped;
     try {
-      pending = await _storage.pendingOutboxFrames();
+      dropped = await _outbox.discardRevokedPeer(peer.hex);
     } catch (e) {
-      devLog(() => 'xVeil[durable]: could not read the outbox to drop: $e');
+      devLog(
+        () => 'xVeil[durable]: could not clear the revoked device outbox: $e',
+      );
       return 0;
-    }
-    var dropped = 0;
-    for (final frame in pending) {
-      if (frame.peerHex != peer.hex) continue;
-      _retireOutboxFrame(peer.hex, frame.frameId);
-      dropped++;
     }
     if (dropped > 0) {
       devLog(

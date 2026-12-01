@@ -1985,6 +1985,41 @@ class _MessagingOutbox {
     });
   }
 
+  /// An explicit device revoke makes every queued transfer to that device
+  /// moot. Retire the durable rows together, without waiting for slice ACKs.
+  Future<int> discardRevokedPeer(String peerHex) =>
+      _retirements.runRequired(() async {
+        final pending = await _owner._storage.pendingOutboxFrames();
+        final ids = [
+          for (final frame in pending)
+            if (frame.peerHex == peerHex) frame.frameId,
+        ];
+        if (ids.isEmpty) return 0;
+
+        for (final id in ids) {
+          _invalidateCandidate(peerHex, id);
+          _owner._replication._cancelQueuedGroupFrame(peerHex, id);
+        }
+        try {
+          final retired = await _owner._storage.ackOutboxFrames(
+            ids,
+            fromPeerHex: peerHex,
+          );
+          for (final id in retired) {
+            _forgetRetiredFrame(peerHex, id);
+          }
+          _groupSliceAcks.removeWhere(
+            (key, _) => key.startsWith(_key(peerHex, '')),
+          );
+          return retired.length;
+        } finally {
+          // A flush may have taken another snapshot during the commit.
+          for (final id in ids) {
+            _invalidateCandidate(peerHex, id);
+          }
+        }
+      });
+
   Future<bool> retireGroupTransfer(
     NodeId source,
     String tid, {

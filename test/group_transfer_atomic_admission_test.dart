@@ -73,6 +73,50 @@ void _complete(List<OutboxFrame> frames, String original) {
 }
 
 void main() {
+  test('revocation retires complete transfers for only that device', () async {
+    final memory = FakeKvLogStore();
+    final store = HiddenVolumeStorage(
+      ({required password, required create}) => memory,
+    );
+    expect(
+      await store.open(password: 'fixture', createIfMissing: true),
+      isTrue,
+    );
+    final link = _Link(store);
+    final service = MessagingService(link, store);
+    addTearDown(() async {
+      await service.dispose();
+      await link.dispose();
+      await store.close();
+    });
+    final revoked = _id(2);
+    final retained = _id(3);
+    final body = jsonEncode({'g': [], 'private': 'x' * 29000});
+    for (final peer in [revoked, retained]) {
+      await service.sendGroupSnapshot(
+        peer,
+        'ab' * 32,
+        body,
+        awaitInitialSend: false,
+      );
+    }
+    final before = await store.pendingOutboxFrames();
+    final revokedFrames = before.where((frame) => frame.peerHex == revoked.hex);
+    final retainedFrames = before.where(
+      (frame) => frame.peerHex == retained.hex,
+    );
+    _complete(revokedFrames.toList(), body);
+    _complete(retainedFrames.toList(), body);
+
+    expect(await service.dropPendingFramesFor(revoked), revokedFrames.length);
+    final after = await store.pendingOutboxFrames();
+    expect(
+      after.map((frame) => frame.frameId),
+      retainedFrames.map((frame) => frame.frameId),
+    );
+    _complete(after, body);
+  });
+
   for (final native in [false, true]) {
     for (final initial in [false, true]) {
       for (final mode in [
