@@ -3,9 +3,12 @@ import 'dart:convert';
 
 import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/core/diagnostic_journal.dart';
+import 'package:xveil/data/storage/storage.dart';
+import 'package:xveil/data/transport/fail_closed_transport.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/domain/call.dart';
 import 'package:xveil/domain/call_log.dart';
@@ -14,10 +17,48 @@ import 'package:xveil/state/call_service.dart';
 import 'package:xveil/state/call_media_route_operations.dart';
 import 'package:xveil/state/call_media_receive_activity.dart';
 import 'package:xveil/state/call_slot.dart';
+import 'package:xveil/state/group_service_providers.dart';
 import 'package:xveil/state/messaging.dart';
+import 'package:xveil/state/providers.dart';
 import 'package:xveil/state/veil_call_media.dart';
 
 void main() {
+  test('an app call without a media-capable node ends after answer', () async {
+    final peer = NodeId.fromHex('a' * 64);
+    final wire = _FakeMessaging();
+    final transport = FailClosedTransport();
+    final container = ProviderContainer(
+      overrides: [
+        veilTransportProvider.overrideWithValue(transport),
+        messagingServiceProvider.overrideWithValue(wire),
+        storageProvider.overrideWithValue(_CallHistoryStorage()),
+        groupServiceProvider.overrideWithValue(null),
+      ],
+    );
+    addTearDown(transport.dispose);
+    addTearDown(container.dispose);
+    final service = container.read(callServiceProvider);
+    final ended = service.changes.where((c) => c?.status == CallStatus.ended);
+    final reasons = <CallEndReason?>[];
+    final events = ended.listen((call) => reasons.add(call?.endReason));
+    addTearDown(events.cancel);
+
+    await pumpEventQueue();
+    wire.onCallSignal!(peer, _diagnosticOffer());
+    await pumpEventQueue();
+    expect(service.current?.status, CallStatus.ringing);
+    await service.accept();
+    await pumpEventQueue();
+
+    expect(service.current, isNull);
+    expect(reasons, [CallEndReason.error]);
+    expect(container.read(callSlotProvider).owner, isNull);
+    expect(
+      wire.sent.where((signal) => signal.type == CallSignalType.end),
+      hasLength(1),
+    );
+  });
+
   test('failed heartbeat and mute updates leave the call usable', () {
     fakeAsync((async) {
       final peer = NodeId.fromHex('a' * 64);
@@ -13516,6 +13557,11 @@ class _CompactHealthMedia extends _FakeMedia {
     onCompact?.call(signal);
     return true;
   }
+}
+
+class _CallHistoryStorage extends Fake implements Storage {
+  @override
+  Future<List<CallLogEntry>> callLogEntries() async => [];
 }
 
 CallSignal _diagnosticOffer() => CallSignal(

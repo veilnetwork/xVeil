@@ -341,6 +341,16 @@ abstract class CallMediaController {
   Map<String, Object?> get diagnostics => const {};
 }
 
+/// An app session can exist before its embedded node is available. If an
+/// answer reaches that session, fail setup and release the call slot.
+class _UnavailableCallMediaController extends CallMediaController {
+  @override
+  Future<bool> start(Call call) async => false;
+
+  @override
+  Future<void> stop() async {}
+}
+
 enum _PeerRelayWake { available, requested, used }
 
 enum _LateP2PCheck { discover, reuseAdmission, admissionOnly }
@@ -5017,7 +5027,7 @@ final callServiceProvider = Provider<CallService>((ref) {
   }
   final svc = CallService(
     messaging,
-    media: media,
+    media: media ?? _UnavailableCallMediaController(),
     callSlot: ref.read(callSlotProvider),
     loadFinishedCalls: ref.read(storageProvider).callLogEntries,
     overlaySessions: transport.sessionCount(),
