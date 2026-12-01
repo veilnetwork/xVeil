@@ -23,6 +23,8 @@ import 'package:xveil/state/messaging.dart';
 
 import 'e2e_env.dart';
 
+const _obfs4PskPath = 'assets/prod/obfs4_psk.b64';
+
 ({String? veil, String? hv, Object skip}) _gate() {
   String? present(String key) {
     final raw = Platform.environment[key]?.trim();
@@ -35,14 +37,15 @@ import 'e2e_env.dart';
   final missing = <String>[
     if (veil == null) 'VEIL_FFI_DYLIB',
     if (hv == null) 'HIDDEN_VOLUME_FFI_DYLIB',
+    if (!File(_obfs4PskPath).existsSync()) _obfs4PskPath,
   ];
   return (
     veil: veil,
     hv: hv,
     skip: missing.isEmpty
         ? false
-        : 'live carrier check is gated: set ${missing.join(' + ')} to the '
-              'debug dylibs (see test/e2e/README.md)',
+        : 'live carrier check needs ${missing.join(', ')} '
+              '(see test/e2e/README.md)',
   );
 }
 
@@ -59,6 +62,7 @@ void main() {
       final storage = HiddenVolumeStorage.async(
         workerSpaceOpener('${root.path}/store.hv'),
       );
+      addTearDown(storage.close);
       expect(
         await storage.open(password: 'live-carrier-probe', createIfMissing: true),
         isTrue,
@@ -83,7 +87,7 @@ void main() {
         // refuses to dial one with no key. The first run of this probe left it
         // out and read the result as "discovery found nobody" — it had found
         // three records in four seconds and could not dial any of them.
-        obfs4Psk: File('assets/prod/obfs4_psk.b64').readAsStringSync().trim(),
+        obfs4Psk: File(_obfs4PskPath).readAsStringSync().trim(),
       );
       addTearDown(stack.dispose);
       final transport = stack.transport;

@@ -107,10 +107,11 @@ It runs nightly anyway, in `.github/workflows/nightly.yml`, on a Linux runner wi
 the libraries built from the same tree the way the section above says to build
 them. Everything here except case 10 runs, and `mailbox_carriers_live_test` runs
 without gating the result: it is the one case that leaves the island, so a red
-there can mean somebody else's relay rather than this code. Case 10 is excluded by
-name because it probes a stronger offline guarantee than the accepted architecture
-provides. Nothing here has ever run on Linux before that workflow, so the timings
-below are this machine's, not the runner's.
+there can mean somebody else's relay rather than this code. The live carrier
+check also requires the deployment PSK file at `assets/prod/obfs4_psk.b64`.
+Case 10 is excluded by name because it probes a stronger offline guarantee than
+the accepted architecture provides. Nothing here has ever run on Linux before
+that workflow, so the timings below are this machine's, not the runner's.
 
 Optional knobs:
 
