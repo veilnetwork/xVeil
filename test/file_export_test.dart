@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/posix_file_facts.dart';
 import 'package:xveil/domain/file_export.dart';
 import 'package:xveil/domain/file_names.dart';
 
@@ -137,10 +138,14 @@ void main() {
       file: file,
       size: 4,
       read: source(4),
-      openSink: (staging) {
-        staging.writeAsStringSync('extra');
-        return staging.openWrite(mode: FileMode.append);
-      },
+      wrapWrites: (writes) => (
+        write: (bytes) async {
+          await writes.write(Uint8List.fromList('extra'.codeUnits));
+          await writes.write(bytes);
+        },
+        flush: writes.flush,
+        close: writes.close,
+      ),
     );
     expect(saved, isFalse);
     expect(file.readAsStringSync(), 'prior');
@@ -160,8 +165,15 @@ void main() {
         offsets.add(offset);
         return Uint8List(want);
       },
-      openSink: (staging) =>
-          _HeldWriteSink(staging.openWrite(), firstWrite, release),
+      wrapWrites: (writes) => (
+        write: (bytes) async {
+          if (!firstWrite.isCompleted) firstWrite.complete();
+          await release.future;
+          await writes.write(bytes);
+        },
+        flush: writes.flush,
+        close: writes.close,
+      ),
     );
     try {
       await firstWrite.future;
@@ -192,6 +204,47 @@ void main() {
     expect(file.readAsStringSync(), 'prior');
     expect(dir.listSync(), hasLength(1));
   });
+
+  test(
+    'a substitution during staging creation preserves both existing files',
+    () async {
+      final file = target()..writeAsStringSync('prior');
+      final independent = target('independent')..writeAsStringSync('keep');
+      final moved = target('moved');
+      expect(posixChmod(independent.path, 0x1a4), 0);
+      File? replaced;
+      bool isStaging(String path) =>
+          path.startsWith('${dir.path}/.xveil-part-');
+      void substitute(File staging) => Zone.root.run(() {
+        staging.renameSync(moved.path);
+        replaced = independent.renameSync(staging.path);
+      });
+
+      final saved = await IOOverrides.runZoned<Future<bool>>(
+        () => writeStreamedFile(file: file, size: 4, read: source(4)),
+        createFile: (path) {
+          final local = Zone.root.run(() => File(path));
+          return isStaging(path)
+              ? _FileOnCreate(local, () => substitute(local))
+              : local;
+        },
+        fseGetTypeSync: (path, followLinks) => Zone.root.run(() {
+          if (replaced == null && isStaging(path) && File(path).existsSync()) {
+            substitute(File(path));
+          }
+          return FileSystemEntity.typeSync(path, followLinks: followLinks);
+        }),
+      );
+      expect(replaced, isNotNull);
+      expect(replaced!.existsSync(), isTrue);
+      expect(saved, isFalse);
+      expect(file.readAsStringSync(), 'prior');
+      expect(replaced!.readAsStringSync(), 'keep');
+      expect(posixLstat(replaced!.path)?.permissions, 0x1a4);
+      expect(moved.lengthSync(), 0);
+    },
+    skip: !Platform.isMacOS && !Platform.isLinux,
+  );
 
   test('a replacement staging file is neither published nor deleted', () async {
     final file = target()..writeAsStringSync('prior');
@@ -258,13 +311,7 @@ void main() {
   });
 
   test('a close that fails is a failure, and still cleans up', () async {
-    // `close` is what flushes, so it is a plausible place for the write to go
-    // wrong. Without catching it the exception leaves the `finally` and the
-    // cleanup below it never runs.
-    //
-    // Injected, because it cannot be provoked: on POSIX, taking the file or
-    // its directory away underneath an open sink does not disturb the write —
-    // tried, and the copy completed into an unlinked file.
+    // Fail after closing the real handle to simulate a late filesystem error.
     final file = target();
 
     final ok = await writeStreamedFile(
@@ -272,7 +319,14 @@ void main() {
       size: 2048,
       read: source(2048),
       chunk: 1024,
-      openSink: (f) => _FailingCloseSink(f.openWrite()),
+      wrapWrites: (writes) => (
+        write: writes.write,
+        flush: writes.flush,
+        close: () async {
+          await writes.close();
+          throw const FileSystemException('close failed');
+        },
+      ),
     );
 
     // Reported, not thrown: every caller already handles false, and a copy
@@ -283,6 +337,7 @@ void main() {
       isFalse,
       reason: 'a failed flush left the partial behind',
     );
+    expect(dir.listSync(), isEmpty);
   });
 
   test('an empty item still produces a file', () async {
@@ -344,30 +399,26 @@ void main() {
       expect(dir.listSync(), hasLength(1), reason: 'a temp was left behind');
     });
 
-    test(
-      'an asynchronous sibling refusal leaves the original intact',
-      () async {
-        final file = target('notes.txt')..writeAsStringSync('the original');
-        final opened = <String>[];
+    test('an asynchronous write refusal leaves the original intact', () async {
+      final file = target('notes.txt')..writeAsStringSync('the original');
 
-        await expectLater(
-          writeStreamedFile(
-            file: file,
-            size: 128,
-            read: source(128),
-            openSink: (f) {
-              opened.add(f.path);
-              return _AsyncRefusingSink(f.openWrite());
-            },
+      await expectLater(
+        writeStreamedFile(
+          file: file,
+          size: 128,
+          read: source(128),
+          wrapWrites: (writes) => (
+            write: (_) async =>
+                throw const FileSystemException('Operation not permitted'),
+            flush: writes.flush,
+            close: writes.close,
           ),
-          throwsA(isA<FileSystemException>()),
-        );
-        expect(opened, hasLength(1));
-        expect(opened.single, isNot(file.path));
-        expect(file.readAsStringSync(), 'the original');
-        expect(dir.listSync(), hasLength(1));
-      },
-    );
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(file.readAsStringSync(), 'the original');
+      expect(dir.listSync(), hasLength(1));
+    });
 
     test('the sibling is not at a name anybody could have guessed', () async {
       // Two things at once. A predictable `<target>.xveil-part` can be a
@@ -381,10 +432,11 @@ void main() {
       Future<bool> export() => writeStreamedFile(
         file: file,
         size: 256,
-        read: source(256),
-        openSink: (f) {
-          if (f.path != file.path) names.add(f.path);
-          return f.openWrite();
+        read: (offset, want) {
+          names.add(
+            dir.listSync().singleWhere((entry) => entry.path != file.path).path,
+          );
+          return source(256)(offset, want);
         },
       );
 
@@ -418,12 +470,13 @@ void main() {
           file: file,
           size: 128,
           read: source(128),
-          openSink: (_) =>
+          wrapWrites: (_) =>
               throw const FileSystemException('Operation not permitted'),
         ),
         throwsA(isA<FileSystemException>()),
       );
       expect(file.readAsStringSync(), 'the original');
+      expect(dir.listSync(), hasLength(1));
     });
   });
 
@@ -506,87 +559,36 @@ void main() {
   });
 }
 
-final class _HeldWriteSink implements IOSink {
-  _HeldWriteSink(this._sink, this.firstWrite, this.release);
+final class _FileOnCreate implements File {
+  _FileOnCreate(this._file, this._onCreate);
 
-  final IOSink _sink;
-  final Completer<void> firstWrite;
-  final Completer<void> release;
-
-  @override
-  Future get done => _sink.done;
+  final File _file;
+  final void Function() _onCreate;
 
   @override
-  void add(List<int> data) {
-    _sink.add(data);
-    if (data.isNotEmpty && !firstWrite.isCompleted) firstWrite.complete();
+  String get path => _file.path;
+
+  @override
+  void createSync({bool recursive = false, bool exclusive = false}) {
+    _file.createSync(recursive: recursive, exclusive: exclusive);
+    _onCreate();
   }
 
   @override
-  Future<void> flush() async {
-    if (firstWrite.isCompleted) await release.future;
-    await _sink.flush();
-  }
+  IOSink openWrite({
+    FileMode mode = FileMode.write,
+    Encoding encoding = utf8,
+  }) => _file.openWrite(mode: mode, encoding: encoding);
 
   @override
-  Future<void> close() async {
-    await release.future;
-    await _sink.close();
-  }
+  int lengthSync() => _file.lengthSync();
 
   @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-/// An [IOSink] that writes normally and fails to close.
-class _AsyncRefusingSink implements IOSink {
-  _AsyncRefusingSink(this._inner);
-
-  final IOSink _inner;
+  File renameSync(String newPath) => _file.renameSync(newPath);
 
   @override
-  Future get done => _inner.done;
-
-  /// The shape a real refusal has. `openWrite` returns a sink without having
-  /// opened anything: on a sandboxed macOS build the "Operation not permitted"
-  /// arrives LATER, through the sink, which is why the `try` around the call
-  /// caught nothing and the fallback never ran.
-  @override
-  Future<void> flush() async {
-    throw const FileSystemException('Operation not permitted');
-  }
-
-  @override
-  void add(List<int> data) => _inner.add(data);
-
-  @override
-  Future<void> close() => _inner.close();
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _FailingCloseSink implements IOSink {
-  _FailingCloseSink(this._inner);
-
-  final IOSink _inner;
-
-  @override
-  Future get done => _inner.done;
-
-  @override
-  void add(List<int> data) => _inner.add(data);
-
-  /// Passes through: the export awaits this to make the OPEN happen where a
-  /// refusal can be caught. Failing it here would test the wrong thing.
-  @override
-  Future<void> flush() => _inner.flush();
-
-  @override
-  Future<void> close() async {
-    await _inner.close();
-    throw const FileSystemException('flush failed');
-  }
+  void deleteSync({bool recursive = false}) =>
+      _file.deleteSync(recursive: recursive);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
