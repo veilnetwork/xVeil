@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:veil_flutter/veil_flutter.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
@@ -73,6 +74,54 @@ void main() {
     changes.add(_sessions([0, 1]));
     await pumpEventQueue();
     expect(actual, [1]);
+  });
+
+  test('a failed snapshot recovers even when the session count stays stable', () {
+    fakeAsync((clock) {
+      var attempts = 0;
+      final actual = <int>[];
+      final subscription = observeOverlaySessionCount(
+        changes: () => changes.stream,
+        snapshot: () async {
+          if (++attempts == 1) throw StateError('peers temporarily unavailable');
+          return 3;
+        },
+      ).listen(actual.add);
+
+      clock.flushMicrotasks();
+      expect(attempts, 1);
+      expect(actual, isEmpty);
+      clock.elapse(const Duration(seconds: 1));
+      expect(attempts, 2);
+      expect(actual, [3]);
+      clock.elapse(const Duration(minutes: 1));
+      expect(attempts, 2);
+      unawaited(subscription.cancel());
+      clock.flushMicrotasks();
+    });
+  });
+
+  test('a session event cancels the scheduled snapshot retry', () {
+    fakeAsync((clock) {
+      final actual = <int>[];
+      var attempts = 0;
+      final subscription = observeOverlaySessionCount(
+        changes: () => changes.stream,
+        snapshot: () async {
+          attempts++;
+          throw StateError('peers temporarily unavailable');
+        },
+      ).listen(actual.add);
+
+      clock.flushMicrotasks();
+      changes.add(_sessions([0, 2]));
+      clock.flushMicrotasks();
+      clock.elapse(const Duration(minutes: 1));
+      expect(actual, [2]);
+      expect(attempts, 1);
+      unawaited(subscription.cancel());
+      clock.flushMicrotasks();
+    });
   });
 
   test('cancel does not wait for a stalled snapshot', () async {

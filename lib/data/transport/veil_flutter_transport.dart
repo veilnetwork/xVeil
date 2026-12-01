@@ -50,6 +50,31 @@ Stream<int> observeOverlaySessionCount({
 }) => Stream.multi((output) {
   var observedCount = false;
   var retired = false;
+  Timer? retry;
+  var retrySeconds = 1;
+
+  void retire() {
+    retired = true;
+    retry?.cancel();
+  }
+
+  Future<void> readSnapshot() async {
+    if (retired || observedCount) return;
+    try {
+      final count = await snapshot();
+      if (!retired && !observedCount) output.add(count);
+    } catch (_) {
+      if (retired || observedCount) return;
+      // Session events only report changes. A healthy, steady node may never
+      // emit one after a transient failure reading its first snapshot.
+      retry = Timer(
+        Duration(seconds: retrySeconds),
+        () => unawaited(readSnapshot()),
+      );
+      retrySeconds = (retrySeconds * 2).clamp(1, 30);
+    }
+  }
+
   // Subscribe before reading the IPC snapshot. A handover can start and
   // finish during that read, and the broadcast cannot replay its events.
   try {
@@ -58,16 +83,17 @@ Stream<int> observeOverlaySessionCount({
         final count = event.sessionCount;
         if (count == null) return;
         observedCount = true;
+        retry?.cancel();
         output.add(count);
       },
       onError: output.addError,
       onDone: () {
-        retired = true;
+        retire();
         output.close();
       },
     );
     output.onCancel = () {
-      retired = true;
+      retire();
       return subscription.cancel();
     };
   } catch (error, stack) {
@@ -76,11 +102,7 @@ Stream<int> observeOverlaySessionCount({
     return;
   }
   // Joining the event subscription's shutdown must not join an IPC read.
-  unawaited(
-    Future<int>.sync(snapshot).then<void>((count) {
-      if (!retired && !observedCount) output.add(count);
-    }, onError: (Object _, StackTrace _) {}),
-  );
+  unawaited(readSnapshot());
 });
 
 /// Decide the path BEFORE anonymity does.
