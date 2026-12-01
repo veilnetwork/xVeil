@@ -32,6 +32,15 @@ void main() {
       EmbeddedNodeController? controller;
       veil.VeilClient? client;
       try {
+        // A previous boot can leave discovery files without a listening node.
+        final oldListener = await ServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        final oldPort = oldListener.port;
+        await oldListener.close();
+        await File('${dir.path}/ipc.port').writeAsString('$oldPort');
+        await File('${dir.path}/ipc.token').writeAsString('00' * 32);
         final config = EmbeddedNode.composeConfig(
           identityToml: identity,
           listenTransport: 'quic://127.0.0.1:0',

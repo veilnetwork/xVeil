@@ -2990,9 +2990,11 @@ class EmbeddedNodeController implements NodeController {
     required this.appSocketPath,
     this.lib,
     EmbeddedNode Function()? starter,
+    Future<bool> Function()? readinessProbe,
     this.readinessTimeout = const Duration(seconds: 25),
     this.pollInterval = const Duration(milliseconds: 300),
   }) : _starter = starter,
+       _readinessProbe = readinessProbe ?? veilSocketProbe(appSocketPath),
        assert(
          configPath != null || starter != null,
          'provide a configPath or a custom starter',
@@ -3009,10 +3011,13 @@ class EmbeddedNodeController implements NodeController {
   /// Produces a started [EmbeddedNode]. Defaults to a file-config boot; the
   /// deniable path passes a starter that does startDeferred + applyConfig.
   final EmbeddedNode Function()? _starter;
+  final Future<bool> Function() _readinessProbe;
 
   final _status = StreamController<NodeStatus>.broadcast();
   NodeStatus _current = NodeStatus.stopped;
   EmbeddedNode? _node;
+  int _generation = 0;
+  bool _disposed = false;
 
   @override
   NodeStatus get current => _current;
@@ -3026,38 +3031,66 @@ class EmbeddedNodeController implements NodeController {
 
   @override
   Future<void> start() async {
-    if (_current.phase == NodePhase.starting ||
+    if (_disposed ||
+        _lastStopAbandoned ||
+        _current.phase == NodePhase.starting ||
         _current.phase == NodePhase.connected) {
       return;
     }
+    final generation = ++_generation;
     _emit(const NodeStatus(phase: NodePhase.starting));
 
-    final probe = veilSocketProbe(appSocketPath);
-    if (await probe()) {
-      _emit(const NodeStatus(phase: NodePhase.connected)); // already up
-      return;
-    }
     try {
-      _node = (_starter ?? () => EmbeddedNode.start(configPath!, lib: lib))();
-    } catch (e) {
-      _emit(NodeStatus(phase: NodePhase.error, message: '$e'));
-      return;
-    }
-
-    final deadline = DateTime.now().add(readinessTimeout);
-    while (DateTime.now().isBefore(deadline)) {
-      if (await probe()) {
+      // A caller can inspect the failed boot's sockets before calling stop.
+      // On retry, retire that owned node before probing or replacing it.
+      _stopOwnedNode();
+      if (_lastStopAbandoned) {
+        _emit(
+          const NodeStatus(
+            phase: NodePhase.error,
+            message: 'native node shutdown could not be confirmed',
+          ),
+        );
+        return;
+      }
+      final alreadyReady = await _readinessProbe().timeout(readinessTimeout);
+      // Stop can win while probing an existing node, before we own a handle.
+      if (generation != _generation) return;
+      if (alreadyReady) {
         _emit(const NodeStatus(phase: NodePhase.connected));
         return;
       }
-      await Future<void>.delayed(pollInterval);
+      _node = (_starter ?? () => EmbeddedNode.start(configPath!, lib: lib))();
+
+      final clock = Stopwatch()..start();
+      while (generation == _generation) {
+        final remaining = readinessTimeout - clock.elapsed;
+        if (remaining <= Duration.zero) throw TimeoutException('app IPC probe');
+        final ready = await _readinessProbe().timeout(remaining);
+        if (generation != _generation) return;
+        if (ready) {
+          _emit(const NodeStatus(phase: NodePhase.connected));
+          return;
+        }
+        final untilDeadline = readinessTimeout - clock.elapsed;
+        await Future<void>.delayed(
+          untilDeadline < pollInterval ? untilDeadline : pollInterval,
+        );
+      }
+    } catch (error) {
+      if (generation != _generation) return;
+      final reason = error is TimeoutException
+          ? 'embedded node did not become ready before timeout'
+          : '$error';
+      _emit(
+        NodeStatus(
+          phase: NodePhase.error,
+          message: _lastStopAbandoned
+              ? '$reason. Native node shutdown could not be confirmed.'
+              : reason,
+        ),
+      );
     }
-    _emit(
-      const NodeStatus(
-        phase: NodePhase.error,
-        message: 'embedded node did not become ready before timeout',
-      ),
-    );
   }
 
   @override
@@ -3079,11 +3112,12 @@ class EmbeddedNodeController implements NodeController {
   bool get lastStopWasAbandoned => _lastStopAbandoned;
   bool _lastStopAbandoned = false;
 
-  @override
-  Future<void> stop() async {
+  void _stopOwnedNode() {
     final node = _node;
     _node = null;
     if (node != null) {
+      // Stop consumes the handle. Treat an exception as an unconfirmed exit.
+      _lastStopAbandoned = true;
       _lastStopAbandoned = !node.stop();
       if (_lastStopAbandoned) {
         devLog(
@@ -3093,10 +3127,27 @@ class EmbeddedNodeController implements NodeController {
         );
       }
     }
-    _emit(NodeStatus.stopped);
+  }
+
+  @override
+  Future<void> stop() async {
+    ++_generation;
+    try {
+      _stopOwnedNode();
+    } finally {
+      _emit(
+        _lastStopAbandoned
+            ? const NodeStatus(
+                phase: NodePhase.error,
+                message: 'native node shutdown could not be confirmed',
+              )
+            : NodeStatus.stopped,
+      );
+    }
   }
 
   Future<void> dispose() async {
+    _disposed = true;
     await stop();
     await _status.close();
   }

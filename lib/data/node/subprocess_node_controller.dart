@@ -145,14 +145,13 @@ class SubprocessNodeController implements NodeController {
 
     final deadline = DateTime.now().add(readinessTimeout);
     while (!exited && DateTime.now().isBefore(deadline)) {
-      if (await readinessProbe()) {
-        // Superseded while polling: the stop above already terminated what it
-        // could and told the person the node is down.
-        if (mine != _generation) return;
+      final ready = await readinessProbe();
+      // The node may have exited or been stopped while the probe was pending.
+      if (exited || mine != _generation) return;
+      if (ready) {
         _emit(const NodeStatus(phase: NodePhase.connected));
         return;
       }
-      if (mine != _generation) return;
       await Future<void>.delayed(pollInterval);
     }
     if (mine != _generation) return;

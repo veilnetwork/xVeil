@@ -175,6 +175,26 @@ void main() {
     expect(controller.current.message, contains('exited'));
   });
 
+  test('late readiness cannot hide a child exit', () async {
+    final proc = _FakeProcess();
+    final probe = _ParkedProbe();
+    final controller = _make(_FakeLauncher(proc), probe.call);
+    addTearDown(controller.dispose);
+
+    final starting = controller.start();
+    await probe.polling;
+    final reportedExit = controller.status().firstWhere(
+      (status) => status.phase == NodePhase.error,
+    );
+    proc.exitWith(1);
+    await reportedExit;
+    probe.release(true);
+    await starting;
+
+    expect(controller.current.phase, NodePhase.error);
+    expect(controller.current.message, contains('exited with code 1'));
+  });
+
   test('stop kills the spawned process and reports stopped', () async {
     final proc = _FakeProcess();
     final launcher = _FakeLauncher(proc);

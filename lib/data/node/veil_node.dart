@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import '../transport/bootstrap_invite.dart';
+import 'node_probe.dart';
 import 'process_launcher.dart';
 import 'subprocess_node_controller.dart';
 
@@ -13,20 +14,31 @@ List<String> veilNodeRunArgs(String configPath) => [
   '--foreground',
 ];
 
-/// Readiness probe: the app IPC unix socket exists and accepts a connection.
+/// Checks that the app IPC endpoint accepts a connection. The app client
+/// performs its authenticated handshake when it connects.
 Future<bool> Function() veilSocketProbe(String appSocketPath) {
   return () async {
-    final parent = File(appSocketPath).parent;
-    if (await File('${parent.path}/ipc.port').exists() &&
-        await File('${parent.path}/ipc.token').exists()) {
-      return true;
-    }
-    if (!await File(appSocketPath).exists()) return false;
+    const timeout = Duration(seconds: 1);
     try {
+      final parent = File(appSocketPath).parent;
+      final portFile = File('${parent.path}/ipc.port');
+      if (await portFile.exists() &&
+          await File('${parent.path}/ipc.token').exists()) {
+        // A crash can leave both sidecars behind after the listener has gone.
+        final port = int.tryParse(
+          (await portFile.readAsString()).trim(),
+          radix: 10,
+        );
+        if (port == null || port < 1 || port > 65535) return false;
+        return await probeTcp('127.0.0.1', port, timeout: timeout) ==
+            ProbeResult.reachable;
+      }
+      if (!await File(appSocketPath).exists()) return false;
       final s = await Socket.connect(
         InternetAddress(appSocketPath, type: InternetAddressType.unix),
         0,
-      ).timeout(const Duration(seconds: 1));
+        timeout: timeout,
+      );
       s.destroy();
       return true;
     } catch (_) {
