@@ -8045,6 +8045,9 @@ class AppL10nRu extends AppL10n {
       'Архив принадлежит другой личности. Слияние приписало бы вам чужие сообщения.';
 
   @override
+  String get transferImportProfileSaved => 'Данные профиля сохранены.';
+
+  @override
   String get transferRefusedHasIdentity =>
       'В архиве есть личность, а у этого устройства она уже есть. Импортируйте его на чистую установку.';
 

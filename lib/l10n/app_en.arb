@@ -3688,6 +3688,7 @@
     }
   },
   "transferRefusedOtherIdentity": "This archive belongs to a different identity. Merging it would attribute somebody else’s messages to you.",
+  "transferImportProfileSaved": "Profile information was saved.",
   "transferRefusedHasIdentity": "This archive carries an identity and this device already has one. Import it on a fresh install instead.",
   "transferRefusedNotReady": "The app is not ready to merge yet — open a chat once and try again.",
   "transferBadPassword": "Wrong password, or the archive was edited.",

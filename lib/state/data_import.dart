@@ -41,7 +41,7 @@ import 'device_sync_appliers.dart';
 import 'transferable_settings.dart';
 import 'transferable_files.dart';
 
-/// Why an archive was refused before anything was applied.
+/// Why an archive or one of its identity records was refused.
 enum ImportRefusal {
   /// It belongs to a different identity. Merging two identities' histories
   /// would attribute one person's messages to another; there is no version of
@@ -332,8 +332,9 @@ class DataImporter {
 
   /// Merge [bytes] into the open space.
   ///
-  /// Refuses before applying anything when the archive is not this identity's,
-  /// or when it carries an identity this device would have to replace.
+  /// Refuses an archive for another identity before applying anything.
+  /// An identity record that conflicts with the destination stops the merge
+  /// and reports any work admitted before that record.
   /// [stillOurs], when given, is checked before admitting work: false stops
   /// the import where it stands.
   ///
@@ -443,6 +444,7 @@ class DataImporter {
     var settingsKept = 0;
     var settingsRefused = 0;
     var identityAdopted = false;
+    var nodeConfigWritten = false;
     var credentialAdopted = false;
     var profileFilled = false;
     var unknown = 0;
@@ -560,6 +562,7 @@ class DataImporter {
           }
           if (held.isEmpty) {
             await _storage.saveNodeConfig(incoming);
+            nodeConfigWritten = true;
           }
           identityAdopted = true;
 
@@ -694,14 +697,23 @@ class DataImporter {
       if (!mayApply()) break;
     }
 
-    } on ImportRefused {
-      rethrow;
+    } on ImportRefused catch (error, stack) {
+      if (syncEvents == 0 &&
+          filesAdded == 0 &&
+          settingsFilled == 0 &&
+          groupsRestored == 0 &&
+          !nodeConfigWritten &&
+          !credentialAdopted &&
+          !profileFilled) {
+        rethrow;
+      }
+      recordInterruption(error, stack);
     } catch (error, stack) {
       recordInterruption(error, stack);
     }
 
-    // Archive failures still leave readable cloud rows to apply. A destination
-    // failure stops new writes to the storage that just failed.
+    // A read or format error still leaves readable cloud rows to apply.
+    // A destination failure or a conflicting identity stops new writes.
     final recordFailure = interruption?.$1;
     if (mayApply() &&
         (recordFailure == null ||

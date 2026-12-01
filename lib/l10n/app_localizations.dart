@@ -13812,6 +13812,12 @@ abstract class AppL10n {
   /// **'This archive belongs to a different identity. Merging it would attribute somebody else’s messages to you.'**
   String get transferRefusedOtherIdentity;
 
+  /// No description provided for @transferImportProfileSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Profile information was saved.'**
+  String get transferImportProfileSaved;
+
   /// No description provided for @transferRefusedHasIdentity.
   ///
   /// In en, this message translates to:

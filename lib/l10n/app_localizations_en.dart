@@ -7975,6 +7975,9 @@ class AppL10nEn extends AppL10n {
       'This archive belongs to a different identity. Merging it would attribute somebody else’s messages to you.';
 
   @override
+  String get transferImportProfileSaved => 'Profile information was saved.';
+
+  @override
   String get transferRefusedHasIdentity =>
       'This archive carries an identity and this device already has one. Import it on a fresh install instead.';
 

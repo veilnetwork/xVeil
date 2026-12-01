@@ -411,11 +411,7 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
       if (!_stillOurs(owner.lease, l)) return;
       setState(() {
         _busy = null;
-        _error = switch (e.reason) {
-          ImportRefusal.otherIdentity => l.transferRefusedOtherIdentity,
-          ImportRefusal.identityWouldBeReplaced => l.transferRefusedHasIdentity,
-          ImportRefusal.noAppliers => l.transferRefusedNotReady,
-        };
+        _error = _importRefusalText(l, e.reason);
       });
     } on ImportInterrupted catch (e) {
       // The import applies records as it reads them. Show the reported progress
@@ -434,6 +430,7 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
                 l,
                 failure,
               ),
+              ImportRefused(:final reason) => _importRefusalText(l, reason),
               final error => shownCause(error, kind: 'transfer'),
             };
       setState(() {
@@ -466,12 +463,24 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
     AppL10n l,
     String reason,
     DataImportReport report,
-  ) => l.transferImportInterrupted(
-    reason,
-    report.syncEvents,
-    report.filesAdded,
-    report.settingsFilled,
-  );
+  ) {
+    final summary = l.transferImportInterrupted(
+      reason,
+      report.syncEvents,
+      report.filesAdded,
+      report.settingsFilled,
+    );
+    return report.profileFilled
+        ? '$summary\n${l.transferImportProfileSaved}'
+        : summary;
+  }
+
+  String _importRefusalText(AppL10n l, ImportRefusal reason) =>
+      switch (reason) {
+        ImportRefusal.otherIdentity => l.transferRefusedOtherIdentity,
+        ImportRefusal.identityWouldBeReplaced => l.transferRefusedHasIdentity,
+        ImportRefusal.noAppliers => l.transferRefusedNotReady,
+      };
 
   String _archiveFormatFailure(AppL10n l, TransferFailure failure) =>
       switch (failure) {

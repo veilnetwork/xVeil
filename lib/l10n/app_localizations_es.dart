@@ -8073,6 +8073,9 @@ class AppL10nEs extends AppL10n {
       'Este archivo pertenece a otra identidad. Fusionarlo te atribuiría mensajes ajenos.';
 
   @override
+  String get transferImportProfileSaved => 'Se guardaron los datos del perfil.';
+
+  @override
   String get transferRefusedHasIdentity =>
       'El archivo trae una identidad y este dispositivo ya tiene una. Impórtalo en una instalación nueva.';
 

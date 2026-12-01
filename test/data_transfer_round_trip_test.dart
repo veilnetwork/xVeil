@@ -1501,26 +1501,115 @@ void main() {
     expect(target.settings, isEmpty);
   });
 
-  test('an archive carrying an identity is refused by a device that has one', () async {
-    final archive = await _exportOf(_deviceWithHistory(), includeIdentity: true);
-    final target = _Space(nodeConfig: '[identity]\nkey = "mine"\n');
+  test(
+    'a conflicting key in an exported archive reports the profile already saved',
+    () async {
+      final archive = await _exportOf(
+        _deviceWithHistory(),
+        includeIdentity: true,
+      );
+      final target = _Space(nodeConfig: '[identity]\nkey = "mine"\n');
 
-    await expectLater(
-      DataImporter(
-        storage: target,
-        appliers: _Collector().appliers,
-        selfNodeIdHex: hexOf(1),
-      ).run(bytes: Stream.value(archive)),
-      throwsA(
-        isA<ImportRefused>().having(
-          (e) => e.reason,
-          'reason',
-          ImportRefusal.identityWouldBeReplaced,
+      await expectLater(
+        DataImporter(
+          storage: target,
+          appliers: _Collector().appliers,
+          selfNodeIdHex: hexOf(1),
+        ).run(bytes: Stream.value(archive)),
+        throwsA(
+          isA<ImportInterrupted>()
+              .having((e) => e.partial.profileFilled, 'saved profile', isTrue)
+              .having(
+                (e) => e.cause,
+                'reason',
+                isA<ImportRefused>().having(
+                  (e) => e.reason,
+                  'reason',
+                  ImportRefusal.identityWouldBeReplaced,
+                ),
+              ),
         ),
-      ),
-    );
-    expect(target.nodeConfig, contains('mine'), reason: 'never replaced');
-  });
+      );
+      expect(target.nodeConfig, contains('mine'), reason: 'never replaced');
+      expect(
+        target.profile?.displayName,
+        _deviceWithHistory().profile?.displayName,
+      );
+      expect(target.settings, isEmpty);
+    },
+  );
+
+  test(
+    'a late key refusal settles prior sync work and discards buffered cloud rows',
+    () async {
+      final out = BytesBuilder();
+      final writer = await DataTransferWriter.open(
+        sink: (bytes) async => out.add(bytes),
+        header: TransferHeader(
+          createdMs: 1,
+          nodeIdHex: hexOf(1),
+          includesIdentity: true,
+          includesFiles: false,
+        ),
+      );
+      final sync = DeviceSyncEvent(
+        kind: DeviceSyncKind.contactUp,
+        key: hexOf(3),
+        tsMs: 1,
+        payload: const {},
+      );
+      for (final event in [
+        sync,
+        _cloudRow(DeviceSyncKind.cloudEntry, 'queued'),
+      ]) {
+        await writer.add(
+          TransferRecord(
+            kind: TransferRecordKind.sync,
+            meta: {'b': event.toBody()},
+          ),
+        );
+      }
+      await writer.add(
+        TransferRecord(
+          kind: TransferRecordKind.identity,
+          payload: utf8.encode('[identity]\nkey = "different"'),
+        ),
+      );
+      await writer.add(
+        const TransferRecord(
+          kind: TransferRecordKind.setting,
+          meta: {'key': 'nickname:claimed', 'v': 'later'},
+        ),
+      );
+      await writer.close();
+
+      final cloud = _Cloud({DeviceSyncKind.cloudEntry});
+      final target = _Space(nodeConfig: '[identity]\nkey = "mine"');
+      final delivered = <DeviceSyncEvent>[];
+      var settled = false;
+      final appliers = DeviceSyncAppliers()
+        ..register(delivered.add, settle: () async => settled = true);
+      await expectLater(
+        DataImporter(
+          storage: target,
+          appliers: appliers,
+          selfNodeIdHex: hexOf(1),
+          cloud: [cloud],
+        ).run(bytes: Stream.value(out.takeBytes())),
+        throwsA(
+          isA<ImportInterrupted>()
+              .having((e) => e.partial.syncEvents, 'dispatched entries', 1)
+              .having((e) => e.partial.cloudRowsAdopted, 'saved cloud rows', 0)
+              .having((e) => e.cause, 'original refusal', isA<ImportRefused>()),
+        ),
+      );
+      expect(settled, isTrue);
+      expect(delivered.map((event) => event.key), [sync.key]);
+      expect(cloud.adopted, isEmpty);
+      expect(target.nodeConfig, '[identity]\nkey = "mine"');
+      expect(target.settings, isEmpty);
+    },
+  );
 
   test('a fresh device adopts the identity the archive carries', () async {
     final archive = await _exportOf(_deviceWithHistory(), includeIdentity: true);
@@ -1919,7 +2008,21 @@ void main() {
           appliers: _Collector().appliers,
           selfNodeIdHex: '',
         ).run(bytes: Stream.value(archive)),
-        throwsA(isA<ImportRefused>()),
+        throwsA(
+          isA<ImportInterrupted>()
+              .having((e) => e.partial.profileFilled, 'saved profile', isTrue)
+              .having(
+                (e) => e.partial.identityAdopted,
+                'saved node config',
+                isTrue,
+              )
+              .having(
+                (e) => e.partial.credentialAdopted,
+                'credential replaced',
+                isFalse,
+              )
+              .having((e) => e.cause, 'original refusal', isA<ImportRefused>()),
+        ),
       );
       expect(
         target.files[kSovereignBundleSetting]!.last,

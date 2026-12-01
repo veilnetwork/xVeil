@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:file_picker/src/platform/file_picker_method_channel.dart';
 import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
@@ -249,74 +250,127 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
 
-  testWidgets(
-    'switching identity during import shows an interrupted merge with progress',
-    (tester) async {
-      await tester.binding.setSurfaceSize(const Size(800, 1100));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      await mount(tester, (_) async => null);
-      container
-          .read(deviceSyncAppliersProvider)
-          .register((_) async => app.ours = false, settle: () async {});
-      final header = TransferHeader(
-        createdMs: 1,
-        nodeIdHex: app.state.identity!.nodeId.hex,
-        includesIdentity: false,
-        includesFiles: false,
-      );
-      final event = DeviceSyncEvent(
-        kind: DeviceSyncKind.contactUp,
-        key: '1' * 64,
-        tsMs: 1,
-        payload: const {},
-      );
-      final bytes = utf8.encode(
-        '$kDataTransferMagic\n${jsonEncode(header.toJson())}\n'
-        '${jsonEncode({'k': 'sync', 'b': event.toBody()})}\n'
-        '{"k":"setting","key":"nickname:claimed","v":"should not land"}\n'
-        '{"k":"end"}\n',
-      );
-      final original = FilePickerPlatform.instance;
-      final picker = MethodChannelFilePicker();
-      FilePickerPlatform.instance = picker;
-      final messenger = tester.binding.defaultBinaryMessenger;
-      final directory = Directory.systemTemp.createTempSync('xveil_import_');
-      final file = File('${directory.path}/archive.xveilbk')
-        ..writeAsBytesSync(bytes);
-      messenger.setMockMethodCallHandler(picker.methodChannel, (_) async {
-        return [
-          {'name': 'archive.xveilbk', 'path': file.path, 'size': bytes.length},
-        ];
-      });
-      addTearDown(() {
-        messenger.setMockMethodCallHandler(picker.methodChannel, null);
-        FilePickerPlatform.instance = original;
-        directory.deleteSync(recursive: true);
-      });
-
-      Future<void> waitFor(Finder finder) async {
-        for (var i = 0; i < 50 && finder.evaluate().isEmpty; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+  for (final (label, switchesIdentity) in [
+    ('switching identity', true),
+    ('refusing a conflicting key', false),
+  ]) {
+    testWidgets(
+      '$label during import shows an interrupted merge with progress',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(800, 1100));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await mount(tester, (_) async => null);
+        final storage = container.read(storageProvider);
+        const currentKey = '[identity]\nkey = "fixture-current"';
+        if (!switchesIdentity) await storage.saveNodeConfig(currentKey);
+        container.read(deviceSyncAppliersProvider).register((_) {
+          if (switchesIdentity) app.ours = false;
+        }, settle: () async {});
+        final event = DeviceSyncEvent(
+          kind: DeviceSyncKind.contactUp,
+          key: '1' * 64,
+          tsMs: 1,
+          payload: const {},
+        );
+        final out = BytesBuilder();
+        final writer = await DataTransferWriter.open(
+          sink: (bytes) async => out.add(bytes),
+          header: TransferHeader(
+            createdMs: 1,
+            nodeIdHex: app.state.identity!.nodeId.hex,
+            includesIdentity: !switchesIdentity,
+            includesFiles: false,
+          ),
+        );
+        await writer.add(
+          TransferRecord(
+            kind: TransferRecordKind.sync,
+            meta: {'b': event.toBody()},
+          ),
+        );
+        if (!switchesIdentity) {
+          await writer.add(
+            const TransferRecord(
+              kind: TransferRecordKind.profile,
+              meta: {'displayName': 'Saved profile'},
+            ),
           );
-          await tester.pump(const Duration(milliseconds: 16));
+          await writer.add(
+            TransferRecord(
+              kind: TransferRecordKind.identity,
+              payload: utf8.encode('[identity]\nkey = "fixture-incoming"'),
+            ),
+          );
         }
-        expect(finder, findsOneWidget);
-        await tester.pumpAndSettle();
-      }
+        await writer.add(
+          const TransferRecord(
+            kind: TransferRecordKind.setting,
+            meta: {'key': 'nickname:claimed', 'v': 'should not land'},
+          ),
+        );
+        await writer.close();
+        final bytes = out.takeBytes();
+        final original = FilePickerPlatform.instance;
+        final picker = MethodChannelFilePicker();
+        FilePickerPlatform.instance = picker;
+        final messenger = tester.binding.defaultBinaryMessenger;
+        final directory = Directory.systemTemp.createTempSync('xveil_import_');
+        final file = File('${directory.path}/archive.xveilbk')
+          ..writeAsBytesSync(bytes);
+        messenger.setMockMethodCallHandler(picker.methodChannel, (_) async {
+          return [
+            {
+              'name': 'archive.xveilbk',
+              'path': file.path,
+              'size': bytes.length,
+            },
+          ];
+        });
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(picker.methodChannel, null);
+          FilePickerPlatform.instance = original;
+          directory.deleteSync(recursive: true);
+        });
 
-      await tester.tap(find.text(l.transferImportPick));
-      await waitFor(find.text(l.transferImportConfirmTitle));
-      await tester.tap(find.text(l.transferImportAction));
-      await waitFor(
-        find.text(
-          l.transferImportInterrupted(l.transferIdentitySwitched, 1, 0, 0),
-        ),
-      );
-      expect(find.text(l.transferImportDone(1, 0, 0)), findsNothing);
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
-    },
-    variant: TargetPlatformVariant.only(TargetPlatform.android),
-  );
+        Future<void> waitFor(Finder finder) async {
+          for (var i = 0; i < 50 && finder.evaluate().isEmpty; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            );
+            await tester.pump(const Duration(milliseconds: 16));
+          }
+          expect(finder, findsOneWidget);
+          await tester.pumpAndSettle();
+        }
+
+        await tester.tap(find.text(l.transferImportPick));
+        await waitFor(find.text(l.transferImportConfirmTitle));
+        await tester.tap(find.text(l.transferImportAction));
+        final summary = l.transferImportInterrupted(
+          switchesIdentity
+              ? l.transferIdentitySwitched
+              : l.transferRefusedHasIdentity,
+          1,
+          0,
+          0,
+        );
+        await waitFor(
+          find.text(
+            switchesIdentity
+                ? summary
+                : '$summary\n${l.transferImportProfileSaved}',
+          ),
+        );
+        if (!switchesIdentity) {
+          expect(await storage.loadNodeConfig(), currentKey);
+          expect((await storage.loadProfile())?.displayName, 'Saved profile');
+        }
+        expect(await storage.getSetting('nickname:claimed'), isNull);
+        expect(find.text(l.transferImportDone(1, 0, 0)), findsNothing);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
 }
