@@ -171,6 +171,47 @@ void main() {
     });
   });
 
+  test(
+    'a lost policy reply cannot leave a reverted preference unapplied',
+    () async {
+      final reply = Completer<void>();
+      final actions = <Object>[];
+      var reduceOnMetered = false;
+      var nodeEconomy = false;
+      final observer = NetworkReconnect.observations(
+        current: () async => const NetworkObservation(
+          NetworkAttachment.cellular,
+          revision: 1,
+          metered: true,
+        ),
+        changes: const Stream.empty(),
+        resolveDiscoveryEconomy: (_) => reduceOnMetered,
+        setDiscoveryEconomy: (enabled) async {
+          nodeEconomy = enabled;
+          actions.add(enabled);
+          if (enabled) await reply.future;
+        },
+        notify: (attachment, _) async => actions.add(attachment),
+      );
+      try {
+        await observer.start();
+        await _flush();
+        reduceOnMetered = true;
+        observer.refreshDiscoveryEconomy();
+        expect(nodeEconomy, isTrue);
+        reduceOnMetered = false;
+        observer.refreshDiscoveryEconomy();
+        reply.completeError(TimeoutException('discovery policy reply lost'));
+        await _flush();
+
+        expect(nodeEconomy, isFalse);
+        expect(actions, [false, NetworkAttachment.cellular, true, false]);
+      } finally {
+        await observer.dispose();
+      }
+    },
+  );
+
   test('a policy update in flight cannot apply an obsolete handover', () async {
     final events = StreamController<NetworkObservation>(sync: true);
     final firstPolicy = Completer<void>();

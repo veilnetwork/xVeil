@@ -143,6 +143,9 @@ class NetworkReconnect {
             await setDiscoveryEconomy?.call(economy);
             _appliedEconomy = economy;
           } catch (_) {
+            // The node may have applied the command before its reply was
+            // lost. Reassert the latest choice even if it matches an old ACK.
+            _appliedEconomy = null;
             // Policy failure must not block network recovery.
             economyFailed = true;
             devLog(() => 'xVeil[net]: discovery policy update failed');
