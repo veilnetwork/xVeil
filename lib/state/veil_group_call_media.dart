@@ -494,13 +494,17 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
   int _screenSelectionEpoch = 0;
   Future<void> _tail = Future<void>.value();
   int _sessionRequestEpoch = 0;
+  Completer<MediaPermissionStatus>? _startPermissionCancellation;
 
   MediaPermissionStatus? _microphonePermission;
   MediaPermissionStatus? _cameraPermission;
   MediaPermissionStatus? get microphonePermission => _microphonePermission;
   MediaPermissionStatus? get cameraPermission => _cameraPermission;
 
-  Future<MediaPermissionStatus> _permission({required bool camera}) async {
+  Future<MediaPermissionStatus> _permission({
+    required bool camera,
+    Future<MediaPermissionStatus>? cancellation,
+  }) async {
     final request = camera ? _requestCamera : _requestMicrophone;
     final result = request == null
         ? (camera
@@ -511,10 +515,36 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
                 ? MediaPermissionStatus.allowed
                 : MediaPermissionStatus.denied,
           );
-    return result.timeout(
+    final pending = cancellation == null
+        ? result
+        : Future.any([result, cancellation]);
+    return pending.timeout(
       const Duration(seconds: 5),
       onTimeout: () => MediaPermissionStatus.unavailable,
     );
+  }
+
+  Future<MediaPermissionStatus> _waitForStartPermission({
+    required bool camera,
+  }) async {
+    final cancellation = _startPermissionCancellation =
+        Completer<MediaPermissionStatus>();
+    try {
+      return await _permission(
+        camera: camera,
+        cancellation: cancellation.future,
+      );
+    } finally {
+      _startPermissionCancellation = null;
+    }
+  }
+
+  int _supersedeSessionRequest() {
+    final request = ++_sessionRequestEpoch;
+    final cancellation = _startPermissionCancellation;
+    _startPermissionCancellation = null;
+    cancellation?.complete(MediaPermissionStatus.unavailable);
+    return request;
   }
 
   void onCaptureAccessGranted({required bool camera}) {
@@ -586,7 +616,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
 
   @override
   Future<bool> start(GroupCall call) {
-    final request = ++_sessionRequestEpoch;
+    final request = _supersedeSessionRequest();
     _cameraOwner = GroupCallCameraFailure(
       groupId: call.groupId,
       channelId: call.channelId,
@@ -625,14 +655,14 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     _microphonePermission = null;
     _cameraPermission = null;
     if (call.media.audio && call.micOn) {
-      final status = await _permission(camera: false);
+      final status = await _waitForStartPermission(camera: false);
       if (!isCurrent()) return false;
       _microphonePermission = status;
     }
     if (call.media.video &&
         call.cameraOn &&
         MacMediaPermissions.hasPermissionBridge) {
-      final status = await _permission(camera: true);
+      final status = await _waitForStartPermission(camera: true);
       if (!isCurrent()) return false;
       _cameraPermission = status;
     }
@@ -1795,9 +1825,9 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
 
   @override
   Future<void> stop() {
-    // Record hangup before waiting for an old start's permission/IPC future.
-    // The lock serializes cleanup, but must not authorize late capture.
-    _sessionRequestEpoch++;
+    // Let the old start leave the operation lane even if the OS prompt is
+    // still visible. Native media teardown remains serialized below.
+    _supersedeSessionRequest();
     // Clear at the request boundary, not in delayed cleanup: a queued newer
     // call may already have installed its own intent by the time cleanup runs.
     _cameraState.clear();
@@ -1805,7 +1835,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     _startedWithoutCamera = false;
     _microphoneState.clear();
     _audioEnabled = false;
-    // Peer opens/permissions can still own the lifecycle lane. Quiesce audio
+    // Peer opens can still own the lifecycle lane. Quiesce audio
     // at the request boundary rather than waiting for that work to return.
     final engine = _engine;
     _stopEngineAudio(engine);

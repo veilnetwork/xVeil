@@ -4413,6 +4413,78 @@ void main() {
     );
   }
 
+  for (final camera in [false, true]) {
+    test(
+      'group leave frees the call slot with ${camera ? 'camera' : 'mic'} permission pending',
+      () async {
+        final self = _id(1), groups = _CameraIntentGroups(_id(1));
+        final slot = CallSlot(), engines = <_FakeEngine>[];
+        final permission = Completer<bool>(), entered = Completer<void>();
+        Future<bool> requestPermission({required bool video}) async {
+          if (camera != video || entered.isCompleted) return true;
+          entered.complete();
+          return permission.future;
+        }
+
+        final controller = VeilGroupCallMediaController(
+          _FakeTransport(self),
+          roomMediaSecret: _room(),
+          engineFactory: (_) {
+            final engine = _FakeEngine();
+            engines.add(engine);
+            return engine;
+          },
+          requestMicrophone: () => requestPermission(video: false),
+          requestCamera: () => requestPermission(video: true),
+          networkActivity: CallNetworkActivity(setActive: (_) async => false),
+        );
+        final service = GroupCallService(
+          groups,
+          media: controller,
+          callSlot: slot,
+        )..start();
+        addTearDown(() async {
+          if (!permission.isCompleted) permission.complete(false);
+          await service.dispose();
+          await groups.close();
+        });
+        final media = CallMedia(audio: true, video: camera);
+        expect(await service.startCall(_id(9), media), isTrue);
+        await entered.future.timeout(const Duration(seconds: 1));
+        final oldCallId = service.current?.callId;
+        expect(slot.owner, CallSlotOwner.group);
+        expect(engines, isEmpty);
+
+        await service.leave();
+        await pumpEventQueue();
+        expect(service.current?.status, GroupCallStatus.ended);
+        expect(slot.owner, isNull);
+        expect(permission.isCompleted, isFalse);
+
+        expect(await service.startCall(_id(9), media), isTrue);
+        await pumpEventQueue();
+        expect(service.current?.status, GroupCallStatus.active);
+        expect(service.current?.callId, isNot(oldCallId));
+        expect(engines, hasLength(1));
+        final newPermission = camera
+            ? controller.cameraPermission
+            : controller.microphonePermission;
+        permission.complete(false);
+        await pumpEventQueue();
+        expect(service.current?.status, GroupCallStatus.active);
+        expect(engines, hasLength(1));
+        expect(
+          camera
+              ? controller.cameraPermission
+              : controller.microphonePermission,
+          newPermission,
+        );
+      },
+      skip:
+          camera && !Platform.isMacOS && !Platform.isIOS && !Platform.isAndroid,
+    );
+  }
+
   for (final ending in ['leave', 'dispose']) {
     test('group $ending stops audio while peer open retains slot', () async {
       final self = _id(1), groups = _CameraOutcomeGroups(_id(1));
