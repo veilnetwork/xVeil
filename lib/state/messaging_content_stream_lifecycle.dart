@@ -10,8 +10,14 @@ typedef _InboundContentStreamHandler =
       ReliableStream stream,
     );
 
-/// One accept loop per transport, independent of a particular
-/// [MessagingService] instance.
+enum _InboundContentRoute { anonymous, direct }
+
+typedef _AcceptContentStream =
+    Future<({ReliableStream stream, NodeId src, SenderProvenance provenance})?>
+    Function();
+
+/// One accept loop per route on a transport, independent of a particular
+/// [MessagingService] instance. The two routes have separate native queues.
 ///
 /// Riverpod can replace a messaging service synchronously while its previous
 /// async `dispose()` is still unwinding.  When every service owns its own
@@ -30,7 +36,9 @@ class _InboundContentStreamBroker {
 
   final StreamTransport _transport;
   _InboundContentStreamLeaseState? _current;
-  Future<void>? _loop;
+  final _accepting = <_InboundContentRoute>{};
+  static const _acceptTimeout = Duration(seconds: 2);
+  static const _acceptRetryDelay = Duration(milliseconds: 200);
 
   _InboundContentStreamLease attach({
     required bool acceptP2P,
@@ -53,65 +61,71 @@ class _InboundContentStreamBroker {
   }
 
   void _ensureLoops() {
-    if (_loop != null) return;
-    late final Future<void> loop;
-    loop = _run().whenComplete(() {
-      if (identical(_loop, loop)) _loop = null;
-      if (_current != null) _ensureLoops();
-    });
-    _loop = loop;
-    unawaited(loop);
+    _startLoop(
+      _InboundContentRoute.anonymous,
+      () => _transport.acceptStream(timeout: _acceptTimeout),
+    );
+    final transport = _transport;
+    if (transport is P2PStreamTransport) {
+      final direct = transport as P2PStreamTransport;
+      _startLoop(
+        _InboundContentRoute.direct,
+        () => direct.acceptP2PStream(timeout: _acceptTimeout),
+      );
+    }
   }
 
-  Future<void> _run() async {
-    while (_current != null) {
-      final transport = _transport;
-      final p2pTransport = transport is P2PStreamTransport
-          ? transport as P2PStreamTransport
-          : null;
-      if ((_current?.acceptP2P ?? false) && p2pTransport != null) {
-        try {
-          final accepted = await p2pTransport.acceptP2PStream(
-            timeout: const Duration(milliseconds: 250),
-          );
-          if (accepted != null) {
-            final lease = _current;
-            if (lease == null || !lease.acceptP2P) {
-              await _abort(accepted.stream);
-            } else {
-              try {
-                lease.onP2P(accepted.src, accepted.provenance, accepted.stream);
-              } catch (_) {
-                await _abort(accepted.stream);
-              }
-            }
-            continue;
-          }
-        } catch (e) {
-          if (_current == null) return;
-          devLog(() => 'xVeil[content]: acceptP2PStream error: $e');
-          await Future<void>.delayed(const Duration(milliseconds: 200));
-        }
-      }
+  void _startLoop(_InboundContentRoute route, _AcceptContentStream accept) {
+    if (_handler(route) == null || !_accepting.add(route)) return;
+    unawaited(
+      _run(route, accept).whenComplete(() {
+        _accepting.remove(route);
+        // A new lease can arrive while a disabled route is unwinding.
+        _startLoop(route, accept);
+      }),
+    );
+  }
+
+  _InboundContentStreamHandler? _handler(_InboundContentRoute route) {
+    final lease = _current;
+    if (lease == null) return null;
+    return switch (route) {
+      _InboundContentRoute.anonymous => lease.onAnonymous,
+      _InboundContentRoute.direct => lease.acceptP2P ? lease.onP2P : null,
+    };
+  }
+
+  Future<void> _run(
+    _InboundContentRoute route,
+    _AcceptContentStream accept,
+  ) async {
+    while (_handler(route) != null) {
+      final waiting = Stopwatch()..start();
       try {
-        final accepted = await transport.acceptStream(
-          timeout: const Duration(seconds: 2),
-        );
-        if (accepted == null) continue;
-        final lease = _current;
-        if (lease == null) {
-          await _abort(accepted.stream);
+        final accepted = await accept();
+        if (accepted == null) {
+          // A closed native queue can answer immediately instead of waiting
+          // for the timeout. Avoid polling it in a tight loop.
+          final delay = _acceptRetryDelay - waiting.elapsed;
+          if (delay > Duration.zero && _handler(route) != null) {
+            await Future<void>.delayed(delay);
+          }
           continue;
         }
+        final handler = _handler(route);
         try {
-          lease.onAnonymous(accepted.src, accepted.provenance, accepted.stream);
+          if (handler == null) {
+            await _abort(accepted.stream);
+          } else {
+            handler(accepted.src, accepted.provenance, accepted.stream);
+          }
         } catch (_) {
           await _abort(accepted.stream);
         }
       } catch (e) {
-        if (_current == null) return;
-        devLog(() => 'xVeil[content]: acceptStream error: $e');
-        await Future<void>.delayed(const Duration(milliseconds: 200));
+        if (_handler(route) == null) return;
+        devLog(() => 'xVeil[content]: ${route.name} stream accept failed: $e');
+        await Future<void>.delayed(_acceptRetryDelay);
       }
     }
   }

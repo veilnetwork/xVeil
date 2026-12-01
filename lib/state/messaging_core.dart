@@ -1874,9 +1874,9 @@ class MessagingService {
     }, onError: (Object _) {});
     unawaited(_loadFilePolicy()); // this identity's auto-download policy (A1)
     // Serve inbound bulk file streams (S2). The transport-scoped broker keeps
-    // exactly one native accept loop across synchronous identity/service
-    // replacements, so a disposed service cannot steal the replacement's first
-    // stream while its old 2-second accept is still parked.
+    // one native accept loop per route across synchronous service
+    // replacements, so a disposed service cannot take the replacement's
+    // first stream while its accept is still pending.
     if (transport is StreamTransport) {
       final streamTransport = transport as StreamTransport;
       _contentStreams.attach(

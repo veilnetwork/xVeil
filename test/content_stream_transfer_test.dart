@@ -486,6 +486,10 @@ class _StreamLink
   int localStreamCloses = 0;
   int activeAnonymousAccepts = 0;
   int maxConcurrentAnonymousAccepts = 0;
+  int activeP2PAccepts = 0;
+  int maxConcurrentP2PAccepts = 0;
+  Future<void> Function()? beforeAnonymousAccept;
+  Future<void> Function()? beforeP2PAccept;
   final List<String> warmedPeers = [];
   Completer<void>? _acceptWaiter;
   Completer<void>? _p2pAcceptWaiter;
@@ -632,6 +636,8 @@ class _StreamLink
       maxConcurrentAnonymousAccepts = activeAnonymousAccepts;
     }
     try {
+      final beforeAccept = beforeAnonymousAccept;
+      if (beforeAccept != null) await beforeAccept();
       if (_accepts.isEmpty) {
         try {
           await (_acceptWaiter = Completer<void>()).future.timeout(timeout);
@@ -650,14 +656,22 @@ class _StreamLink
   acceptP2PStream({
     Duration timeout = const Duration(milliseconds: 250),
   }) async {
-    if (_p2pAccepts.isEmpty) {
-      try {
-        await (_p2pAcceptWaiter = Completer<void>()).future.timeout(timeout);
-      } catch (_) {
-        return null;
+    activeP2PAccepts++;
+    maxConcurrentP2PAccepts = max(maxConcurrentP2PAccepts, activeP2PAccepts);
+    try {
+      final beforeAccept = beforeP2PAccept;
+      if (beforeAccept != null) await beforeAccept();
+      if (_p2pAccepts.isEmpty) {
+        try {
+          await (_p2pAcceptWaiter = Completer<void>()).future.timeout(timeout);
+        } catch (_) {
+          return null;
+        }
       }
+      return _p2pAccepts.isEmpty ? null : _p2pAccepts.removeAt(0);
+    } finally {
+      activeP2PAccepts--;
     }
-    return _p2pAccepts.isEmpty ? null : _p2pAccepts.removeAt(0);
   }
 }
 
@@ -806,10 +820,8 @@ void main() {
           (stream) => _RecordingStream(stream, anonymousRequest),
         );
 
-        // The listener previously waited for anonymous streams. Let it pick
-        // up the newly enabled direct listener before starting the fault.
-        bool acceptingDirect() =>
-            tA.activeAnonymousAccepts == 0 && tA._p2pAcceptWaiter != null;
+        // Make sure the direct listener can serve the synthetic fault.
+        bool acceptingDirect() => tA.activeP2PAccepts == 1;
         final ready = Stopwatch()..start();
         while (!acceptingDirect() &&
             ready.elapsed < const Duration(seconds: 4)) {
@@ -1794,6 +1806,94 @@ void main() {
         data,
         reason: 'pulled + verified the whole',
       );
+    },
+  );
+
+  for (final directDownload in [true, false]) {
+    final route = directDownload ? 'direct' : 'anonymous';
+    test(
+      'the $route download completes while the other accept waits',
+      () async {
+        await mA.dispose();
+        await mB.dispose();
+        // Start on a fresh transport so there is no accept from setUp already
+        // parked in the anonymous receiver.
+        tA = _StreamLink(a)..peer = tB;
+        tB.peer = tA;
+        final acceptEntered = Completer<void>();
+        final releaseAccept = Completer<void>();
+        Future<void> holdAccept() async {
+          if (!acceptEntered.isCompleted) acceptEntered.complete();
+          await releaseAccept.future;
+        }
+
+        if (directDownload) {
+          tA.beforeAnonymousAccept = holdAccept;
+        } else {
+          tA.beforeP2PAccept = holdAccept;
+        }
+        addTearDown(() => releaseAccept.complete());
+        mA = MessagingService(
+          tA,
+          sA,
+          contentPacing: Duration.zero,
+          p2pStreamAllowed: (_) async => true,
+        )..start();
+        mB = MessagingService(
+          tB,
+          sB,
+          contentPacing: Duration.zero,
+          p2pStreamAllowed: (_) async => directDownload,
+        )..start();
+        await acceptEntered.future.timeout(const Duration(seconds: 2));
+        final bytes = _rnd(100000, 761);
+        final cid = await advertiseFromA(
+          bytes,
+          name: 'independent-accepts.bin',
+        );
+        final got = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+        got.ignore();
+        expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+        await got.timeout(const Duration(seconds: 2));
+        expect(await sB.loadFile(cid), bytes);
+        expect(tB.p2pOpenedStreamCount, directDownload ? 1 : 0);
+        expect(tB.openedStreamCount, directDownload ? 0 : 1);
+        expect(tA.maxConcurrentAnonymousAccepts, 1);
+        expect(tA.maxConcurrentP2PAccepts, 1);
+      },
+    );
+  }
+
+  test(
+    'a parked direct accept follows the replacement service policy',
+    () async {
+      await mA.dispose();
+      final waiting = Completer<void>();
+      final release = Completer<void>();
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+      });
+      tA.beforeP2PAccept = () async {
+        if (!waiting.isCompleted) waiting.complete();
+        await release.future;
+      };
+      mA = MessagingService(tA, sA, p2pStreamAllowed: (_) async => true)
+        ..start();
+      await waiting.future.timeout(const Duration(seconds: 3));
+
+      await mA.dispose();
+      mA = MessagingService(tA, sA)..start();
+      final direct = (await tB.openP2PStream(a))!;
+      addTearDown(direct.abort);
+      release.complete();
+
+      final received = await direct
+          .read(maxBytes: 1)
+          .timeout(const Duration(seconds: 2));
+      expect(received, isEmpty);
+      expect(tA.activeP2PAccepts, 0);
+      expect(tA.maxConcurrentP2PAccepts, 1);
+      expect(tA.maxConcurrentAnonymousAccepts, 1);
     },
   );
 
