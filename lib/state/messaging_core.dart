@@ -5143,6 +5143,7 @@ class _ActiveRangeTask {
   final Completer<void> retired;
   final Stopwatch lastChunk;
   int payloadTicks = 0;
+  int receivedBytes = 0;
   Future<void>? hedge;
   final finished = Completer<void>();
   final _streams = <ReliableStream>{};

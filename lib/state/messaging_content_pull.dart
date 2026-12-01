@@ -1161,13 +1161,6 @@ extension _MessagingContentPull on MessagingService {
       }
     }
 
-    if (!_contentProgress.isClosed && completedBytes > 0) {
-      _contentProgress.add((
-        contentId: cid,
-        done: completedBytes.clamp(0, manifest.size).toInt(),
-        total: manifest.size,
-      ));
-    }
     if (pending.isEmpty) {
       if (sink != null) {
         return _finishPlainFile(
@@ -1416,10 +1409,6 @@ extension _MessagingContentPull on MessagingService {
     var swarmPayloadTick = 0;
     int otherRangeTick(_ActiveRangeTask task) =>
         swarmPayloadTick - task.payloadTicks;
-    void notePayloadChunk(_ActiveRangeTask task) {
-      swarmPayloadTick++;
-      task.payloadTicks++;
-    }
 
     final activeTasks = <_ActiveRangeTask>{};
     unawaited(retired.future.then((_) {
@@ -1429,13 +1418,45 @@ extension _MessagingContentPull on MessagingService {
     }));
     var activeHedges = 0;
 
+    final sinceProgress = Stopwatch();
+    var lastDisplayedBytes = 0;
     void emitProgress() {
-      if (!isCurrent() || _contentProgress.isClosed) return;
+      if (!isCurrent() || _contentProgress.isClosed || manifest.size <= 0) {
+        return;
+      }
+      var receivedBytes = completedBytes;
+      for (final task in activeTasks) {
+        if (!task.isFinished) receivedBytes += task.receivedBytes;
+      }
+      // Only successful finalization can report full completion.
+      final displayBytes = receivedBytes.clamp(0, manifest.size - 1);
+      if (displayBytes <= lastDisplayedBytes) return;
+      if (lastDisplayedBytes > 0 &&
+          displayBytes - lastDisplayedBytes < 1024 * 1024 &&
+          sinceProgress.elapsed < const Duration(seconds: 1)) {
+        return;
+      }
       _contentProgress.add((
         contentId: cid,
-        done: completedBytes.clamp(0, manifest.size).toInt(),
+        done: displayBytes,
         total: manifest.size,
       ));
+      lastDisplayedBytes = displayBytes;
+      sinceProgress
+        ..reset()
+        ..start();
+    }
+
+    emitProgress();
+
+    void notePayloadChunk(_ActiveRangeTask task, int received) {
+      if (task.isFinished) return;
+      swarmPayloadTick++;
+      task.payloadTicks++;
+      // The hedge and original receive overlapping prefixes of the same range.
+      if (received <= task.receivedBytes) return;
+      task.receivedBytes = received;
+      emitProgress();
     }
 
     void recordPulled(
@@ -1501,7 +1522,7 @@ extension _MessagingContentPull on MessagingService {
           writePiece: writePiece,
           beforeStreamOpen: beforeStreamOpen,
           otherRangeTick: () => otherRangeTick(hedge),
-          onPayloadChunk: () => notePayloadChunk(hedge),
+          onPayloadChunk: (received) => notePayloadChunk(hedge, received),
         );
         // A failed hedge is not a transfer failure: the original worker still
         // owns the range's retry/requeue budget, so do not shrink the adaptive
@@ -1557,8 +1578,8 @@ extension _MessagingContentPull on MessagingService {
             writePiece: writePiece,
             beforeStreamOpen: beforeStreamOpen,
             otherRangeTick: () => otherRangeTick(tracked),
-            onPayloadChunk: () {
-              notePayloadChunk(tracked);
+            onPayloadChunk: (received) {
+              notePayloadChunk(tracked, received);
               tracked.lastChunk
                 ..reset()
                 ..start();
@@ -1651,7 +1672,7 @@ extension _MessagingContentPull on MessagingService {
     required Future<void> Function(int pieceIndex, Uint8List piece) writePiece,
     Future<void> Function()? beforeStreamOpen,
     required int Function() otherRangeTick,
-    required void Function() onPayloadChunk,
+    required void Function(int received) onPayloadChunk,
   }) async {
     final cid = expected.contentId;
     if (pieceIndices.isEmpty) return null;
@@ -1742,7 +1763,7 @@ extension _MessagingContentPull on MessagingService {
     required int lastPiece,
     Future<void> Function()? beforeStreamOpen,
     required int Function() otherRangeTick,
-    required void Function() onPayloadChunk,
+    required void Function(int received) onPayloadChunk,
   }) async {
     final cid = expected.contentId;
     final idle =
@@ -1876,7 +1897,7 @@ extension _MessagingContentPull on MessagingService {
           }
           out.add(chunk);
           got += chunk.length;
-          onPayloadChunk();
+          onPayloadChunk(got);
           silence
             ..reset()
             ..start();

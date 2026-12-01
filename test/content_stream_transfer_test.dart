@@ -3502,7 +3502,7 @@ void main() {
         contentPacing: Duration.zero,
         plainFileStream: true,
         streamRangeStallAbandon: const Duration(milliseconds: 300),
-        streamRangeHedgeAfter: const Duration(milliseconds: 300),
+        streamRangeHedgeAfter: const Duration(milliseconds: 1100),
         streamRangeParallelism: 2,
         streamRangeTargetBytes: 1024 * 1024,
       )..start();
@@ -3527,6 +3527,11 @@ void main() {
 
       final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
       received.ignore();
+      final progress = <int>[];
+      final subscription = mB.contentProgress
+          .where((e) => e.contentId == cid)
+          .listen((e) => progress.add(e.done));
+      addTearDown(subscription.cancel);
       final downloading = mB.downloadContent(a, cid);
       try {
         final original = await originalBlocked.future.timeout(
@@ -3537,6 +3542,9 @@ void main() {
         // Wait past the 500 ms poll of the early stall detector.
         await Future<void>.delayed(const Duration(milliseconds: 800));
         expect(tB.localStreamCloses, 0);
+        expect(progress.where((bytes) => bytes > 0), isNotEmpty);
+        expect(progress.every((bytes) => bytes <= 100 * 1024), isTrue);
+        expect(await sB.hasFile(cid), isFalse);
         original.release();
         expect(await downloading, ContentDownloadResult.started);
         await received.timeout(const Duration(seconds: 3));
@@ -5055,6 +5063,14 @@ void main() {
 
   test('STREAM download to an UNENCRYPTED file writes the plaintext + nothing '
       'in the app', () async {
+    await mB.dispose();
+    mB = MessagingService(
+      tB,
+      sB,
+      contentPacing: Duration.zero,
+      plainFileStream: true,
+      streamRangeParallelism: 2,
+    )..start();
     final data = _rnd(400000, 9);
     final cid = ContentManifest.fromBytes('clip.bin', data).contentId;
     await mB.setFileDownloadPolicy(
@@ -5075,7 +5091,16 @@ void main() {
     });
     final dest = '${dir.path}/clip.bin';
     final raf = await File(dest).open(mode: FileMode.write);
+    final closing = Completer<void>();
+    final allowClose = Completer<void>();
+    final completed = Completer<void>();
+    final subscription = mB.contentProgress
+        .where((e) => e.contentId == cid && e.done == data.length)
+        .take(1)
+        .listen((_) => completed.complete());
+    addTearDown(subscription.cancel);
     final got = mB.contentReceived.first;
+    got.ignore();
     final r = await mB.downloadContentToFile(
       a,
       cid,
@@ -5085,11 +5110,21 @@ void main() {
         await raf.writeFrom(bytes);
       },
       close: () async {
+        closing.complete();
+        await allowClose.future;
         await raf.close();
       },
     );
-    expect(r, ContentDownloadResult.started);
+    try {
+      expect(r, ContentDownloadResult.started);
+      await closing.future.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(Duration.zero);
+      expect(completed.isCompleted, isFalse);
+    } finally {
+      allowClose.complete();
+    }
     final ev = await got.timeout(const Duration(seconds: 20));
+    await completed.future.timeout(const Duration(seconds: 5));
     expect(ev.savedToPath, dest);
     expect(await File(dest).readAsBytes(), data);
     expect(

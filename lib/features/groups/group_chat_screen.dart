@@ -2369,7 +2369,7 @@ class _GroupFileAttachment extends ConsumerWidget {
                             ? AppL10n.of(context).fileDownloadPaused
                             : progress == null
                             ? AppL10n.of(context).fileResuming
-                            : '${(progress * 100).round()}%',
+                            : '${(progress * 100).floor()}%',
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
                           color: scheme.onSurfaceVariant,
                         ),

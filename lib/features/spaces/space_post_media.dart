@@ -655,7 +655,7 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
                                               ).fileDownloadPaused
                                             : progress == null
                                             ? AppL10n.of(context).fileResuming
-                                            : '${(progress * 100).round()}%'
+                                            : '${(progress * 100).floor()}%'
                                       : _formatBytes(widget.media.size),
                                   style: Theme.of(context).textTheme.labelSmall,
                                 ),

@@ -2138,7 +2138,7 @@ class _Bubble extends ConsumerWidget {
                                     // every holder said GONE; else the file size.
                                     if (progress != null)
                                       Text(
-                                        '${l.fileDownloading} ${(progress * 100).round()}%',
+                                        '${l.fileDownloading} ${(progress * 100).floor()}%',
                                         style: Theme.of(context)
                                             .textTheme
                                             .labelSmall
