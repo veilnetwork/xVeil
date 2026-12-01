@@ -11,6 +11,7 @@ import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/state/messaging.dart';
 
 NodeId _id(int s) => NodeId(Uint8List.fromList(List.filled(32, s)));
@@ -85,6 +86,20 @@ class _PieceStore extends HiddenVolumeStorage {
   _PieceStore() : super(_mem());
 
   bool rejectPiecesAfterFirst = false;
+  bool rejectManifest = false;
+
+  @override
+  Future<void> storeFile(
+    String fileId,
+    Uint8List bytes, {
+    String? name,
+    List<String> retireHints = const [],
+  }) async {
+    if (rejectManifest && fileId.startsWith(kContentManifestFilePrefix)) {
+      throw StateError('Storage rejected the attachment manifest');
+    }
+    await super.storeFile(fileId, bytes, name: name, retireHints: retireHints);
+  }
 
   @override
   Future<void> storeFilePiece(
@@ -201,6 +216,46 @@ void main() {
     expect(await sA.hasFile(id), isTrue);
     expect(tA.offers, 1);
   });
+
+  for (final bare in [false, true]) {
+    test(
+      'a refused attachment manifest prevents publication (bare=$bare)',
+      () async {
+        final data = rnd(1024 * 1024 + 1, 23);
+        const name = 'manifest-unavailable.bin';
+        final cid = ContentManifest.fromBytes(
+          name,
+          data,
+          pieceSize: MessagingService.adaptivePieceSize(data.length),
+        ).contentId;
+        Future<void> send() async {
+          if (bare) {
+            expect(await mA.sendContent(b, data, name), cid);
+          } else {
+            await mA.sendFile(b, data, name);
+          }
+        }
+
+        sA.rejectManifest = true;
+        await expectLater(send(), throwsStateError);
+        expect(await sA.hasFile(cid), isTrue);
+        expect(await sA.loadMessages(b.hex), isEmpty);
+        expect(tA.offers, 0);
+
+        sA.rejectManifest = false;
+        await send();
+        expect(tA.offers, 1);
+        final raw = await sA.loadFile('$kContentManifestFilePrefix$cid');
+        final stored = ContentManifest.fromJson(
+          jsonDecode(utf8.decode(raw!)) as Map<String, dynamic>,
+        );
+        expect(stored?.contentId, cid);
+        if (!bare) {
+          expect((await waitFiles(sB, a, 1)).single.fileContentId, cid);
+        }
+      },
+    );
+  }
 
   // A content offer carries the sender's event slot in the manifest, so that
   // number reaches storage by a route of its own — and takes the same bound as

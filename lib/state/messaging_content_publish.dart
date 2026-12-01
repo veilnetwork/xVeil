@@ -148,6 +148,7 @@ extension _MessagingContentPublish on MessagingService {
     ContentManifest manifest, {
     ServeSource? source,
     _ServedRecord? sourceRecord,
+    bool manifestAlreadyStored = false,
     required _ContentMessagePublication? post,
   }) async {
     final cid = manifest.contentId;
@@ -166,7 +167,7 @@ extension _MessagingContentPublish on MessagingService {
       sourceRecord: sourceRecord,
       servedAt: _now(),
     );
-    await _persistServeManifest(serveManifest);
+    if (!manifestAlreadyStored) await _persistServeManifest(serveManifest);
     _evictServing();
     _ensureContentTimer();
     final mid = manifest.msgId;
@@ -596,13 +597,16 @@ extension _MessagingContentPublish on MessagingService {
         : (source: _guardServedReads(cid, source, record), owned: false);
   }
 
-  Future<void> _persistServeManifest(ContentManifest manifest) async {
-    try {
-      await _storage.storeFile(
-        'mf:${manifest.contentId}',
+  Future<void> _writeServeManifest(ContentManifest manifest) =>
+      _storage.storeFile(
+        '$kContentManifestFilePrefix${manifest.contentId}',
         Uint8List.fromList(utf8.encode(_contentManifestJson(manifest))),
         name: 'manifest',
       );
+
+  Future<void> _persistServeManifest(ContentManifest manifest) async {
+    try {
+      await _writeServeManifest(manifest);
     } catch (e) {
       devLog(
         () =>
@@ -610,6 +614,16 @@ extension _MessagingContentPublish on MessagingService {
             '${manifest.contentId.substring(0, 12)}: $e',
       );
     }
+  }
+
+  Future<void> _stageStoredOffer(
+    ContentManifest manifest,
+    Uint8List bytes,
+  ) async {
+    // A cold sender needs both the pieces and their manifest. Stage both
+    // before recording a message or advertising it to the recipient.
+    await _storeServedBlob(manifest, bytes);
+    await _writeServeManifest(manifest);
   }
 
   bool _sameServeSource(ServeSource a, ServeSource b) =>
@@ -635,8 +649,13 @@ extension _MessagingContentPublish on MessagingService {
     );
     final contact = await _storage.getContact(dst);
     if (contact?.status == ContactStatus.accepted) {
-      await _storeServedBlob(manifest, bytes);
-      await _advertiseStored(dst, manifest, post: null);
+      await _stageStoredOffer(manifest, bytes);
+      await _advertiseStored(
+        dst,
+        manifest,
+        manifestAlreadyStored: true,
+        post: null,
+      );
     }
     return manifest.contentId;
   }
@@ -800,9 +819,7 @@ extension _MessagingContentPublish on MessagingService {
       chunkBytes: MessagingService._contentChunkBytes,
     );
     final cid = base.contentId;
-    // Publish only after all pieces can be served. A retry reuses pieces the
-    // store already accepted.
-    await _storeServedBlob(base, bytes);
+    await _stageStoredOffer(base, bytes);
     // Fresh per-send msgId = a NEW event each send (the (author,seq) event is the
     // identity, NOT the byte-hash → re-send surfaces, even after a delete).
     // fileId = contentId binds the message to its hash-keyed blob.
@@ -832,6 +849,7 @@ extension _MessagingContentPublish on MessagingService {
         ts: stored.timestamp.millisecondsSinceEpoch,
         thumbB64: thumb,
       ),
+      manifestAlreadyStored: true,
       post: (message: stored, epoch: epoch),
     );
   }
