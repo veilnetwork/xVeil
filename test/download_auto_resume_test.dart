@@ -1071,6 +1071,65 @@ void main() {
     });
   }
 
+  for (final cancelFirst in [false, true]) {
+    test('a retired range download cannot start a sequential fallback '
+        '(explicit cancellation: $cancelFirst)', () async {
+      await mB.dispose();
+      final storage = _HeldFileLookupStorage(_mem());
+      await storage.open(password: 'b', createIfMissing: true);
+      sB = storage;
+      mB = MessagingService(
+        tB,
+        sB,
+        contentPacing: Duration.zero,
+        streamRangeEnabled: true,
+        streamRangeParallelism: 1,
+        streamPullMaxAttempts: 1,
+      )..start();
+      await sB.upsertContact(
+        Contact(nodeId: a, status: ContactStatus.accepted),
+      );
+      final bytes = _rnd(ContentManifest.defaultPieceSize * 2 + 1, 123);
+      final cid = await offerToB(bytes, 'replace-range-fallback.bin');
+      tB.streamOpensFail = true;
+      expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+      // The range workers have exhausted their opens when the background job
+      // next checks whether another receiver finished storing this content.
+      storage.heldContentId = cid;
+      addTearDown(() {
+        if (!storage.release.isCompleted) storage.release.complete();
+      });
+      await storage.entered.future.timeout(const Duration(seconds: 10));
+
+      final replacementOpened = Completer<void>();
+      final releaseReplacement = Completer<void>();
+      addTearDown(() {
+        if (!releaseReplacement.isCompleted) releaseReplacement.complete();
+      });
+      tB.streamOpensFail = false;
+      tB.beforeStreamOpen = () {
+        if (replacementOpened.isCompleted) return null;
+        replacementOpened.complete();
+        return releaseReplacement.future;
+      };
+      if (cancelFirst) await mB.cancelContentDownload(cid);
+      expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+      await replacementOpened.future.timeout(const Duration(seconds: 3));
+      final opens = tB.openStreamAttempts[a.hex];
+      storage.release.complete();
+      await pumpEventQueue();
+      expect(tB.openStreamAttempts[a.hex], opens);
+      expect(await sB.hasFile(cid), isFalse);
+
+      final received = mB.contentReceived.firstWhere(
+        (event) => event.contentId == cid,
+      );
+      releaseReplacement.complete();
+      await received.timeout(const Duration(seconds: 5));
+      expect(await sB.loadFile(cid), bytes);
+    });
+  }
+
   for (final (plaintext, holderReturned) in [
     (false, true),
     (true, true),

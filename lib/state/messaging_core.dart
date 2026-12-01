@@ -5150,16 +5150,18 @@ class _PendingDownload {
 /// restarts on every payload chunk the owning worker receives, so an idle
 /// worker can duplicate the quietest range on a fresh stream.
 class _ActiveRangeTask {
-  _ActiveRangeTask(this.pieces, this.peer) : lastChunk = Stopwatch()..start();
+  _ActiveRangeTask(this.pieces, this.peer, this.retired)
+    : lastChunk = Stopwatch()..start();
 
   final List<int> pieces;
   final NodeId peer;
+  final Completer<void> retired;
   final Stopwatch lastChunk;
   Future<void>? hedge;
   final finished = Completer<void>();
   final _streams = <ReliableStream>{};
 
-  bool get isFinished => finished.isCompleted;
+  bool get isFinished => finished.isCompleted || retired.isCompleted;
 
   bool track(ReliableStream stream) {
     if (isFinished) {
@@ -5171,7 +5173,7 @@ class _ActiveRangeTask {
   }
 
   void finish() {
-    if (isFinished) return;
+    if (finished.isCompleted) return;
     finished.complete();
     for (final stream in _streams) {
       unawaited(_MessagingContentStreamLifecycle._abort(stream));

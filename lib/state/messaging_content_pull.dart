@@ -403,52 +403,56 @@ extension _MessagingContentPull on MessagingService {
     String cid,
     ContentManifest manifest,
     Iterable<NodeId> peers,
-  ) async {
-    if (_transport is! StreamTransport) {
-      return false;
-    }
-    if (!_streamRangeEnabled || manifest.pieceCount < 2) {
-      devLog(
-        () =>
-            'xVeil[content]: swarm-range disabled '
-            '${cid.substring(0, 12)}, using sequential stream',
-      );
-      return _pullStream(preferred, cid, null, retryPeers: peers);
-    }
-    final sources = await _eligibleStreamSources(
-      _orderedPullPeers(preferred, peers),
-      contentId: cid,
-    );
-    if (sources.isEmpty) return false;
-    if (sources.length < 2 &&
-        !_explicitRangeFanout &&
-        !await _hasStoredPiece(manifest)) {
-      // ONE source and a FRESH download: a single whole-file stream beats the
-      // range swarm — ranges pay per-stream opens + manifest rounds + a fresh
-      // congestion ramp each (measured 64 MiB device A/B: sequential
-      // 11.2-13.7s vs ranged p4 14-21s / p1 23-100s), and the sequential pull
-      // already resumes at piece granularity on retry. The range swarm still
-      // wins when it can fan out over DIFFERENT holders, and still handles a
-      // PARTIALLY stored blob (it skips locally verified pieces; the
-      // sequential stream would re-fetch them). An explicit
-      // XVEIL_STREAM_RANGE_PARALLELISM keeps forcing the swarm path.
-      devLog(
-        () =>
-            'xVeil[content]: swarm-range single-source '
-            '${cid.substring(0, 12)}, using sequential stream',
-      );
-      if (await _pullStream(preferred, cid, null, retryPeers: peers)) {
+  ) async =>
+      await _contentStreams.withPullOperation<bool>(cid, (retired) async {
+        if (_transport is! StreamTransport) {
+          return false;
+        }
+        if (!_streamRangeEnabled || manifest.pieceCount < 2) {
+          devLog(
+            () =>
+                'xVeil[content]: swarm-range disabled '
+                '${cid.substring(0, 12)}, using sequential stream',
+          );
+          return _pullStream(preferred, cid, null, retryPeers: peers);
+        }
+        final sources = await _eligibleStreamSources(
+          _orderedPullPeers(preferred, peers),
+          contentId: cid,
+        );
+        if (retired.isCompleted || sources.isEmpty) return false;
+        if (sources.length < 2 &&
+            !_explicitRangeFanout &&
+            !await _hasStoredPiece(manifest)) {
+          if (retired.isCompleted) return false;
+          // ONE source and a FRESH download: a single whole-file stream beats the
+          // range swarm — ranges pay per-stream opens + manifest rounds + a fresh
+          // congestion ramp each (measured 64 MiB device A/B: sequential
+          // 11.2-13.7s vs ranged p4 14-21s / p1 23-100s), and the sequential pull
+          // already resumes at piece granularity on retry. The range swarm still
+          // wins when it can fan out over DIFFERENT holders, and still handles a
+          // PARTIALLY stored blob (it skips locally verified pieces; the
+          // sequential stream would re-fetch them). An explicit
+          // XVEIL_STREAM_RANGE_PARALLELISM keeps forcing the swarm path.
+          devLog(
+            () =>
+                'xVeil[content]: swarm-range single-source '
+                '${cid.substring(0, 12)}, using sequential stream',
+          );
+          if (await _pullStream(preferred, cid, null, retryPeers: peers)) {
+            return true;
+          }
+          // No stream could be opened RIGHT NOW (route flap at tap time). The
+          // range swarm keeps retrying opens with backoff, so fall through to it
+          // instead of degrading to the datagram path.
+        }
+        if (retired.isCompleted) return false;
+        _contentStreams.runPull(
+          () => _runSwarmPullThenFallback(preferred, cid, manifest, sources),
+        );
         return true;
-      }
-      // No stream could be opened RIGHT NOW (route flap at tap time). The
-      // range swarm keeps retrying opens with backoff, so fall through to it
-      // instead of degrading to the datagram path.
-    }
-    _contentStreams.runPull(
-      () => _runSwarmPullThenFallback(preferred, cid, manifest, sources),
-    );
-    return true;
-  }
+      }) ??
+      false;
 
   /// True if ANY piece of [manifest] is already in the blob store (a partial
   /// earlier download). Cheap for a fresh download: every lookup misses and
@@ -494,66 +498,74 @@ extension _MessagingContentPull on MessagingService {
     Iterable<NodeId> peers,
     _FetchSink sink,
     String savedPath,
-  ) async {
-    if (_transport is! StreamTransport ||
-        !_streamRangeEnabled ||
-        manifest.pieceCount < 2) {
-      if (await _tryCompletePlainFileFromDisk(manifest, sink)) return true;
-      if (_transport is! StreamTransport) return false;
-      devLog(
-        () =>
-            'xVeil[content]: swarm-range-to-file disabled '
-            '${cid.substring(0, 12)}, using sequential stream',
-      );
-      return _pullStream(
-        preferred,
-        cid,
-        sink,
-        savedPath: savedPath,
-        retryPeers: peers,
-      );
-    }
-    final sources = await _eligibleStreamSources(
-      _orderedPullPeers(preferred, peers),
-      contentId: cid,
-    );
-    if (sources.isEmpty) return _tryCompletePlainFileFromDisk(manifest, sink);
-    // A RESUME (sink.read != null) MUST take the range path even for one
-    // source: only the range swarm hash-verifies pieces off disk and skips the
-    // ones already written. The sequential stream would re-fetch from byte 0,
-    // defeating the resume.
-    final isResume = sink.read != null;
-    if (sources.length < 2 && !_explicitRangeFanout && !isResume) {
-      // See _pullSwarmStream: one source → sequential whole-file stream (a FRESH
-      // sink download has no partially stored pieces to skip). Falls through to
-      // the range swarm when no stream opens right now.
-      devLog(
-        () =>
-            'xVeil[content]: swarm-range-to-file single-source '
-            '${cid.substring(0, 12)}, using sequential stream',
-      );
-      if (await _pullStream(
-        preferred,
-        cid,
-        sink,
-        savedPath: savedPath,
-        retryPeers: peers,
-      )) {
+  ) async =>
+      await _contentStreams.withPullOperation<bool>(cid, (retired) async {
+        if (_transport is! StreamTransport ||
+            !_streamRangeEnabled ||
+            manifest.pieceCount < 2) {
+          if (await _tryCompletePlainFileFromDisk(manifest, sink)) return true;
+          if (retired.isCompleted || _transport is! StreamTransport) {
+            return false;
+          }
+          devLog(
+            () =>
+                'xVeil[content]: swarm-range-to-file disabled '
+                '${cid.substring(0, 12)}, using sequential stream',
+          );
+          return _pullStream(
+            preferred,
+            cid,
+            sink,
+            savedPath: savedPath,
+            retryPeers: peers,
+          );
+        }
+        final sources = await _eligibleStreamSources(
+          _orderedPullPeers(preferred, peers),
+          contentId: cid,
+        );
+        if (retired.isCompleted) return false;
+        if (sources.isEmpty) {
+          return _tryCompletePlainFileFromDisk(manifest, sink);
+        }
+        // A RESUME (sink.read != null) MUST take the range path even for one
+        // source: only the range swarm hash-verifies pieces off disk and skips the
+        // ones already written. The sequential stream would re-fetch from byte 0,
+        // defeating the resume.
+        final isResume = sink.read != null;
+        if (sources.length < 2 && !_explicitRangeFanout && !isResume) {
+          // See _pullSwarmStream: one source → sequential whole-file stream (a FRESH
+          // sink download has no partially stored pieces to skip). Falls through to
+          // the range swarm when no stream opens right now.
+          devLog(
+            () =>
+                'xVeil[content]: swarm-range-to-file single-source '
+                '${cid.substring(0, 12)}, using sequential stream',
+          );
+          if (await _pullStream(
+            preferred,
+            cid,
+            sink,
+            savedPath: savedPath,
+            retryPeers: peers,
+          )) {
+            return true;
+          }
+        }
+        if (retired.isCompleted) return false;
+        _contentStreams.runPull(
+          () => _runSwarmFileThenFallback(
+            preferred,
+            cid,
+            manifest,
+            sources,
+            sink,
+            savedPath,
+          ),
+        );
         return true;
-      }
-    }
-    _contentStreams.runPull(
-      () => _runSwarmFileThenFallback(
-        preferred,
-        cid,
-        manifest,
-        sources,
-        sink,
-        savedPath,
-      ),
-    );
-    return true;
-  }
+      }) ??
+      false;
 
   Future<List<NodeId>> _eligibleStreamSources(
     Iterable<NodeId> peers, {
@@ -924,32 +936,40 @@ extension _MessagingContentPull on MessagingService {
     ContentManifest manifest,
     List<NodeId> peers,
   ) async {
-    if (await _pullSwarmPiecesToCompletion(peers, manifest) ||
-        await _storage.hasFile(cid)) {
-      return;
-    }
-    if (_cancelledDownloads.contains(cid)) return;
-    devLog(
-      () =>
-          'xVeil[content]: swarm-range failed ${cid.substring(0, 12)}, '
-          'falling back to sequential stream',
-    );
-    final fallbackPeers = _orderedPullPeers(preferred, [
-      ...peers,
-      ...await _contentSourcePeers(preferred: preferred, contentId: cid),
-    ]);
-    for (final peer in fallbackPeers) {
-      final contact = await _storage.getContact(peer);
-      if (contact == null || contact.status != ContactStatus.accepted) continue;
-      final ok = await _pullStreamToCompletion(peer, cid);
-      if (ok == true || await _storage.hasFile(cid)) return;
-      if (_cancelledDownloads.contains(cid)) return;
-    }
-    final ok = await _pullStreamToCompletion(preferred, cid);
-    if (ok == true || await _storage.hasFile(cid)) return;
-    if (!_cancelledDownloads.contains(cid) && !_contentFailed.isClosed) {
-      _contentFailed.add(cid);
-    }
+    await _contentStreams.withPullOperation<void>(cid, (retired) async {
+      bool current() =>
+          !retired.isCompleted &&
+          !_disposed &&
+          !_cancelledDownloads.contains(cid);
+      if (await _pullSwarmPiecesToCompletion(peers, manifest) || !current()) {
+        return;
+      }
+      if (await _storage.hasFile(cid) || !current()) return;
+      devLog(
+        () =>
+            'xVeil[content]: swarm-range failed ${cid.substring(0, 12)}, '
+            'falling back to sequential stream',
+      );
+      final fallbackPeers = _orderedPullPeers(preferred, [
+        ...peers,
+        ...await _contentSourcePeers(preferred: preferred, contentId: cid),
+      ]);
+      if (!current()) return;
+      for (final peer in fallbackPeers) {
+        final contact = await _storage.getContact(peer);
+        if (!current()) return;
+        if (contact == null || contact.status != ContactStatus.accepted) {
+          continue;
+        }
+        final ok = await _pullStreamToCompletion(peer, cid);
+        if (ok == true || !current()) return;
+        if (await _storage.hasFile(cid) || !current()) return;
+      }
+      final ok = await _pullStreamToCompletion(preferred, cid);
+      if (ok == true || !current()) return;
+      if (await _storage.hasFile(cid) || !current()) return;
+      if (!_contentFailed.isClosed) _contentFailed.add(cid);
+    });
   }
 
   Future<void> _runSwarmFileThenFallback(
@@ -960,74 +980,85 @@ extension _MessagingContentPull on MessagingService {
     _FetchSink sink,
     String savedPath,
   ) async {
-    var ok = false;
-    try {
-      ok = await _pullSwarmPiecesToCompletion(peers, manifest, sink: sink);
-      if (ok || !_ownsFetchSavePath(cid, sink)) return;
-      devLog(
-        () =>
-            'xVeil[content]: swarm-range-to-file failed '
-            '${cid.substring(0, 12)}, falling back to sequential stream',
-      );
-      final fallbackPeers = _orderedPullPeers(preferred, [
-        ...peers,
-        ...await _contentSourcePeers(preferred: preferred, contentId: cid),
-      ]);
-      for (final peer in fallbackPeers) {
-        final contact = await _storage.getContact(peer);
-        if (!_ownsFetchSavePath(cid, sink)) return;
-        if (contact == null || contact.status != ContactStatus.accepted) {
-          continue;
+    await _contentStreams.withPullOperation<void>(cid, (retired) async {
+      bool current() => !retired.isCompleted && _ownsFetchSavePath(cid, sink);
+      var ok = false;
+      try {
+        ok = await _pullSwarmPiecesToCompletion(peers, manifest, sink: sink);
+        if (ok || !current()) return;
+        devLog(
+          () =>
+              'xVeil[content]: swarm-range-to-file failed '
+              '${cid.substring(0, 12)}, falling back to sequential stream',
+        );
+        final fallbackPeers = _orderedPullPeers(preferred, [
+          ...peers,
+          ...await _contentSourcePeers(preferred: preferred, contentId: cid),
+        ]);
+        if (!current()) return;
+        for (final peer in fallbackPeers) {
+          final contact = await _storage.getContact(peer);
+          if (!current()) return;
+          if (contact == null || contact.status != ContactStatus.accepted) {
+            continue;
+          }
+          ok =
+              await _pullStreamToCompletion(
+                peer,
+                cid,
+                sink: sink,
+                savedPath: savedPath,
+                closeSinkOnFailure: false,
+              ) ==
+              true;
+          if (ok || !current()) return;
         }
-        ok =
-            await _pullStreamToCompletion(
-              peer,
-              cid,
-              sink: sink,
-              savedPath: savedPath,
-              closeSinkOnFailure: false,
-            ) ==
-            true;
-        if (ok || !_ownsFetchSavePath(cid, sink)) return;
-      }
-    } finally {
-      if (!ok) {
-        try {
-          await sink.close();
-        } catch (_) {}
-        if (_ownsFetchSavePath(cid, sink) && !_contentFailed.isClosed) {
-          _contentFailed.add(cid);
+      } finally {
+        if (!ok) {
+          try {
+            await sink.close();
+          } catch (_) {}
+          if (current() && !_contentFailed.isClosed) {
+            _contentFailed.add(cid);
+          }
+          _forgetFetchSavePath(cid, owner: sink.saveOwner);
         }
-        _forgetFetchSavePath(cid, owner: sink.saveOwner);
       }
-    }
+    });
   }
 
   Future<bool> _pullSwarmPiecesToCompletion(
     Iterable<NodeId> peers,
     ContentManifest manifest, {
     _FetchSink? sink,
-  }) async {
-    _pullStarted(manifest.contentId);
-    try {
-      return await _pullSwarmPiecesToCompletionInner(
-        peers,
-        manifest,
-        sink: sink,
-      );
-    } finally {
-      _pullEnded(manifest.contentId);
-    }
-  }
+  }) async =>
+      await _contentStreams.withPullOperation<bool>(manifest.contentId, (
+        retired,
+      ) async {
+        _pullStarted(manifest.contentId);
+        try {
+          return await _pullSwarmPiecesToCompletionInner(
+            peers,
+            manifest,
+            retired: retired,
+            sink: sink,
+          );
+        } finally {
+          _pullEnded(manifest.contentId);
+        }
+      }) ??
+      false;
 
   Future<bool> _pullSwarmPiecesToCompletionInner(
     Iterable<NodeId> peers,
     ContentManifest manifest, {
+    required Completer<void> retired,
     _FetchSink? sink,
   }) async {
     final cid = manifest.contentId;
     bool isCurrent() =>
         !_disposed &&
+        !retired.isCompleted &&
         !_cancelledDownloads.contains(cid) &&
         (sink == null || _ownsFetchSavePath(cid, sink));
     if (!isCurrent()) return false;
@@ -1113,14 +1144,16 @@ extension _MessagingContentPull on MessagingService {
           sink,
           reseed: true,
           verifiedOnDisk: true,
+          stillCurrent: isCurrent,
         );
       }
-      if (!await _storage.hasFile(cid)) return false;
+      if (!await _storage.hasFile(cid) || !isCurrent()) return false;
       if (!await _finishReceived(
         sourceList().first,
         manifest,
         null,
         verifiedSources: const <NodeId>[],
+        stillCurrent: isCurrent,
       )) {
         return false;
       }
@@ -1153,6 +1186,7 @@ extension _MessagingContentPull on MessagingService {
     Future<void> sinkWriteTail = Future<void>.value();
 
     Future<void> writePiece(int pieceIndex, Uint8List piece) {
+      if (!isCurrent()) throw const _DownloadPreparationRetired();
       if (sink == null) {
         return _storage.storeFilePiece(
           cid,
@@ -1353,6 +1387,11 @@ extension _MessagingContentPull on MessagingService {
     var swarmPayloadTick = 0;
     int swarmTick() => swarmPayloadTick;
     final activeTasks = <_ActiveRangeTask>{};
+    unawaited(retired.future.then((_) {
+      for (final task in activeTasks) {
+        task.finish();
+      }
+    }));
     var activeHedges = 0;
 
     void emitProgress() {
@@ -1470,7 +1509,7 @@ extension _MessagingContentPull on MessagingService {
           await Future<void>.delayed(const Duration(milliseconds: 200));
           continue;
         }
-        final tracked = _ActiveRangeTask(task.pieces, task.peer);
+        final tracked = _ActiveRangeTask(task.pieces, task.peer, retired);
         activeTasks.add(tracked);
         activeRangeWorkers++;
         ({NodeId peer, ContentManifest manifest, List<int> pieces})? pulled;
@@ -1492,13 +1531,16 @@ extension _MessagingContentPull on MessagingService {
           );
         } finally {
           activeRangeWorkers--;
+        }
+        try {
+          // A hedge still owns this range until it succeeds or fails. Keep
+          // the task registered while that stream can still be active.
+          if (pulled == null) await tracked.hedge;
+        } finally {
+          tracked.finish();
           activeTasks.remove(tracked);
         }
         if (pulled == null) {
-          // The hedge still owns this range until it succeeds or fails. Keep
-          // another worker from requeueing the same pieces in the meantime.
-          await tracked.hedge;
-          tracked.finish();
           if (!isCurrent()) return;
           if (task.pieces.every(completed.contains)) {
             // A hedge finished this range while the original attempt was
@@ -1517,7 +1559,6 @@ extension _MessagingContentPull on MessagingService {
           );
           continue;
         }
-        tracked.finish();
         noteRangeSuccess(task.bytes);
         recordPulled(pulled);
       }
@@ -1546,11 +1587,13 @@ extension _MessagingContentPull on MessagingService {
       );
       return false;
     }
+    if (!isCurrent()) return false;
     if (!await _finishReceived(
       completionPeer ?? sourceList().first,
       completionManifest ?? manifest,
       sink,
       verifiedSources: verifiedSources.values,
+      stillCurrent: isCurrent,
     )) {
       return false;
     }
@@ -1589,6 +1632,7 @@ extension _MessagingContentPull on MessagingService {
     var failed = false;
     try {
       if (beforeStreamOpen != null) await beforeStreamOpen();
+      if (task.isFinished) return null;
       final stream = await _openInitialPullStream(
         peer,
         cid,
@@ -1705,6 +1749,7 @@ extension _MessagingContentPull on MessagingService {
         if (current == null && beforeStreamOpen != null) {
           await beforeStreamOpen();
         }
+        if (task.isFinished) break;
         if (current == null) {
           final reopened = alternate
               ? await _openInitialPullStream(
@@ -2287,7 +2332,13 @@ extension _MessagingContentPull on MessagingService {
               bufLen = 0;
             }
           }
-          if (!isCurrent() || !await _finishReceived(attemptPeer, m, sink)) {
+          if (!isCurrent() ||
+              !await _finishReceived(
+                attemptPeer,
+                m,
+                sink,
+                stillCurrent: isCurrent,
+              )) {
             lastError = StateError('download finalization failed');
             break;
           }
@@ -2532,10 +2583,12 @@ extension _MessagingContentPull on MessagingService {
     required bool reseed,
     NodeId? receiptPeer,
     bool verifiedOnDisk = false,
+    bool Function()? stillCurrent,
   }) async {
     final cid = manifest.contentId;
     final savedPath = _fetchSavePath[cid]?.path;
-    bool isCurrent() => _ownsFetchSavePath(cid, sink);
+    bool isCurrent() =>
+        stillCurrent?.call() != false && _ownsFetchSavePath(cid, sink);
 
     bool fail(Object error) {
       if (isCurrent()) {
@@ -2617,8 +2670,10 @@ extension _MessagingContentPull on MessagingService {
     NodeId peer,
     ContentManifest m,
     _FetchSink? sink, {
+    required bool Function() stillCurrent,
     Iterable<NodeId>? verifiedSources,
   }) async {
+    if (!stillCurrent()) return false;
     final ackId = m.msgId ?? m.contentId;
     final actualSources = verifiedSources ?? <NodeId>[peer];
     final groupScoped = actualSources.any(
@@ -2630,6 +2685,7 @@ extension _MessagingContentPull on MessagingService {
         sink,
         reseed: true,
         receiptPeer: groupScoped ? null : peer,
+        stillCurrent: stillCurrent,
       );
     }
     devLog(
@@ -2643,11 +2699,13 @@ extension _MessagingContentPull on MessagingService {
     // device pulled from the other became an unread "incoming" row in a chat
     // with that device, mirrored back to the device it came from.
     final fromSibling = await _isSiblingDevice(peer);
+    if (!stillCurrent()) return false;
     final persisted = await _persistReceivedContent(
       peer,
       m,
       surfaceOffer: !groupScoped && !fromSibling,
     );
+    if (!stillCurrent()) return false;
     if (persisted && !groupScoped) {
       _queueContentReceipt(peer, ackId);
     }
@@ -2664,6 +2722,7 @@ extension _MessagingContentPull on MessagingService {
     if (persisted && await _consumeParkedPlainFileSave(m.contentId)) {
       return true;
     }
+    if (!stillCurrent()) return false;
     _publishContentReceived(m.contentId, m.name);
     return persisted;
   }
