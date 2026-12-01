@@ -175,18 +175,22 @@ void main() {
     });
   }
 
-  for (final (multiple, replaced) in [
-    (false, false),
-    (true, false),
-    (true, true),
+  for (final (multiple, replaced, cached) in [
+    (false, false, false),
+    (true, false, false),
+    (true, true, false),
+    (false, false, true),
+    (true, true, true),
   ]) {
     test('a refused download intent only releases its reservation '
-        '(multiple=$multiple, replaced=$replaced)', () async {
+        '(multiple=$multiple, replaced=$replaced, cached=$cached)', () async {
       final dir = Directory.systemTemp.createTempSync('xveil-refused-save-');
       addTearDown(() => dir.deleteSync(recursive: true));
       final target = File('${dir.path}/destination');
       final download = NewPlainDownload.open(target.path);
       final contentId = cid(74);
+      final bytes = Uint8List.fromList([1, 2, 3]);
+      if (cached) await s.storeFile(contentId, bytes);
       (kv as _RefusedMetadata).refuse = true;
 
       Future<void> write(int offset, Uint8List bytes) async =>
@@ -225,6 +229,7 @@ void main() {
       if (replaced) {
         expect(target.readAsStringSync(), 'keep the replacement');
       }
+      if (cached) expect(await s.loadFile(contentId), bytes);
     });
   }
 
@@ -303,24 +308,29 @@ void main() {
       final bytes = Uint8List.fromList([1, 3, 5, 7]);
       final id = ContentManifest.fromBytes('fixture.bin', bytes).contentId;
       const path = '/virtual/same-destination.bin';
-      Future<ContentDownloadResult> save() => service.downloadContentToFile(
-        peer,
-        id,
-        path,
-        write: (_, data) async => expect(data, bytes),
-        close: () async {},
-      );
+      final refused = kv as _RefusedMetadata;
+      Future<ContentDownloadResult> save({bool refuseRetirement = false}) =>
+          service.downloadContentToFile(
+            peer,
+            id,
+            path,
+            write: (_, data) async => expect(data, bytes),
+            close: () async {
+              if (refuseRetirement) refused.refuse = true;
+            },
+          );
 
       expect(await save(), ContentDownloadResult.requestedReoffer);
       await s.storeFile(id, bytes);
-      final refused = kv as _RefusedMetadata;
-      refused.refuse = true;
       const delay = Duration(seconds: 7);
       service.downloadResumeBackoffBase = delay;
       void Function()? runLateRetry;
       await runZoned(
         () async {
-          expect(await save(), ContentDownloadResult.started);
+          expect(
+            await save(refuseRetirement: true),
+            ContentDownloadResult.started,
+          );
           await pumpEventQueue();
         },
         zoneSpecification: ZoneSpecification(
@@ -349,6 +359,84 @@ void main() {
       expect(await service.pendingAutoResumeContentIds(), [id]);
     },
   );
+
+  for (final multiple in [false, true]) {
+    for (final interrupted in [false, true]) {
+      test('export from the container replaces a pending destination '
+          '(multiple=$multiple, interrupted=$interrupted)', () async {
+        final bytes = Uint8List.fromList([1, 3, 5, 7]);
+        final id = ContentManifest.fromBytes('fixture.bin', bytes).contentId;
+        final dir = Directory.systemTemp.createTempSync('xveil-export-choice-');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final old = File('${dir.path}/old.bin')..writeAsStringSync('partial');
+        final target = File('${dir.path}/new.bin');
+        expect(
+          await service.downloadContentToFile(
+            peer,
+            id,
+            old.path,
+            write: (_, _) async => fail('the source is offline'),
+            close: () async {},
+          ),
+          ContentDownloadResult.requestedReoffer,
+        );
+        await s.storeFile(id, bytes);
+        final sink = NewPlainDownload.open(target.path);
+        Future<void> write(int offset, Uint8List data) async {
+          if (interrupted) {
+            throw const FileSystemException(
+              'Destination temporarily unavailable',
+            );
+          }
+          await sink.write(offset, data);
+        }
+
+        final result = multiple
+            ? await service.downloadContentToFileFromAny(
+                [peer],
+                id,
+                target.path,
+                write: write,
+                close: sink.close,
+              )
+            : await service.downloadContentToFile(
+                peer,
+                id,
+                target.path,
+                write: write,
+                close: sink.close,
+              );
+        expect(
+          result,
+          interrupted
+              ? ContentDownloadResult.noOffer
+              : ContentDownloadResult.started,
+        );
+        await restart();
+
+        if (interrupted) {
+          final entries =
+              jsonDecode(utf8.decode((await s.loadFile(registry))!)) as List;
+          expect(entries.single['path'], target.path);
+          service.downloadResumeStartDelay = Duration.zero;
+          final received = service.contentReceived.firstWhere(
+            (event) => event.contentId == id,
+          );
+          service.start();
+          expect(
+            (await received.timeout(const Duration(seconds: 5))).savedToPath,
+            target.path,
+          );
+          await restart();
+        }
+
+        expect(await service.pendingAutoResumeContentIds(), isEmpty);
+        expect(await service.contentSavedPath(id), target.path);
+        expect(await target.readAsBytes(), bytes);
+        expect(await old.readAsString(), 'partial');
+      });
+    }
+  }
 
   for (final storedManifest in [false, true]) {
     for (final cancelDuringRead in [false, true]) {

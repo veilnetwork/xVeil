@@ -3959,16 +3959,13 @@ class MessagingService {
             'xVeil[content]: user download-to-file (unencrypted) '
             '${contentId.substring(0, 12)} -> $savedPath',
       );
-      _warmStreamPeer(peer, contentId: contentId);
       unawaited(_clearContentGone(contentId));
       _markContentDownloadStarted(contentId);
-      if (await preparation.wait(() => _storage.hasFile(contentId))) {
-        return await preparation.wait(
-              () => _exportStoredContentToSink(contentId, sink, savedPath),
-            )
-            ? ContentDownloadResult.started
-            : ContentDownloadResult.noOffer;
-      }
+      final hasStoredCopy = await preparation.wait(
+        () => _storage.hasFile(contentId),
+      );
+      // The selected path supersedes any previous request even when the
+      // container already holds a copy.
       if (!await preparation.wait(
         () => _recordPendingDownload(
           contentId,
@@ -3983,6 +3980,14 @@ class MessagingService {
       )) {
         return ContentDownloadResult.noOffer;
       }
+      if (hasStoredCopy) {
+        return await preparation.wait(
+              () => _exportStoredContentToSink(contentId, sink, savedPath),
+            )
+            ? ContentDownloadResult.started
+            : ContentDownloadResult.noOffer;
+      }
+      _warmStreamPeer(peer, contentId: contentId);
       final retryPeers = await preparation.wait(
         () => _contentSourcePeers(preferred: peer, contentId: contentId),
       );
@@ -4132,30 +4137,37 @@ class MessagingService {
             '${contentId.substring(0, 12)} -> $savedPath',
       );
       _markContentDownloadStarted(contentId);
-      if (localCopyOnly ||
-          await preparation.wait(() => _storage.hasFile(contentId))) {
+      final hasStoredCopy =
+          localCopyOnly ||
+          await preparation.wait(() => _storage.hasFile(contentId));
+      final candidates = hasStoredCopy
+          ? peers
+          : await preparation.wait(
+              () => _downloadSourceCandidates(contentId, peers),
+            );
+      // An automatic local export already has a durable request. An explicit
+      // save must replace it before touching the destination.
+      if ((userInitiated || !hasStoredCopy) &&
+          !await preparation.wait(
+            () => _recordPendingDownload(
+              contentId,
+              preparation: preparation,
+              mode: _PendingDownload.modeFile,
+              savedPath: savedPath,
+              destinationIdentity: destinationIdentity,
+              peers: candidates,
+              failedClose: closeSink,
+              discardOnIntentWriteFailure: discardOnIntentWriteFailure,
+            ),
+          )) {
+        return ContentDownloadResult.noOffer;
+      }
+      if (hasStoredCopy) {
         return await preparation.wait(
               () => _exportStoredContentToSink(contentId, sink, savedPath),
             )
             ? ContentDownloadResult.started
             : ContentDownloadResult.noOffer;
-      }
-      final candidates = await preparation.wait(
-        () => _downloadSourceCandidates(contentId, peers),
-      );
-      if (!await preparation.wait(
-        () => _recordPendingDownload(
-          contentId,
-          preparation: preparation,
-          mode: _PendingDownload.modeFile,
-          savedPath: savedPath,
-          destinationIdentity: destinationIdentity,
-          peers: candidates,
-          failedClose: closeSink,
-          discardOnIntentWriteFailure: discardOnIntentWriteFailure,
-        ),
-      )) {
-        return ContentDownloadResult.noOffer;
       }
       final activeFetch = _contentFetching.active(contentId);
       if (activeFetch != null && activeFetch.sink == null) {

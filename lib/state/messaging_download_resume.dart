@@ -614,7 +614,6 @@ class _MessagingDownloadResume {
     _DownloadCompletion completion,
   ) async {
     bool isCurrent() =>
-        !_owner._disposed &&
         identical(_completions[contentId], completion) &&
         identical(_pendingCache?[contentId], completion.intent);
 
@@ -1236,8 +1235,8 @@ class _MessagingDownloadResume {
     _cancellations.clear();
     for (final completion in _completions.values) {
       completion.retry?.cancel();
+      completion.retry = null;
     }
-    _completions.clear();
     _inFlight.clear();
     _preparations.clear();
     for (final scheduled in _timers.values) {
@@ -1247,7 +1246,10 @@ class _MessagingDownloadResume {
     _sourceWakeDuringPull.clear();
     await _failedSub?.cancel();
     _failedSub = null;
+    // Let completion writes already queued before shutdown retire their exact
+    // entries. Failed writes cannot schedule another retry after disposal.
     await _writeChain;
+    _completions.clear();
     await _resumeChanges.close();
     await _destinationNeedsSelection.close();
     await _destinationAccessDenied.close();
