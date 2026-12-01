@@ -176,6 +176,7 @@ class _MessagingContentStreamLifecycle {
   final Set<ReliableStream> _serveStreams = Set<ReliableStream>.identity();
   final Set<Future<void>> _serveJobs = <Future<void>>{};
   final Map<String, Set<_TrackedPullStream>> _pullStreams = {};
+  final Map<String, _ContentPullOperation> _pullOperations = {};
   final Set<Future<void>> _pullJobs = <Future<void>>{};
 
   bool get closing => _closing;
@@ -234,7 +235,33 @@ class _MessagingContentStreamLifecycle {
     return tracked;
   }
 
+  /// Tie route selection, transport opens and sequential pulls to retirement.
+  Future<T?> withPullOperation<T>(
+    String contentId,
+    Future<T?> Function(Completer<void> retired) run,
+  ) async {
+    if (_closing) return null;
+    final operation = _pullOperations.putIfAbsent(
+      contentId,
+      _ContentPullOperation.new,
+    );
+    operation.users++;
+    try {
+      return await run(operation.retired);
+    } finally {
+      if (--operation.users == 0 &&
+          identical(_pullOperations[contentId], operation)) {
+        retirePull(contentId);
+      }
+    }
+  }
+
+  void retirePull(String contentId) {
+    _pullOperations.remove(contentId)?.retired.complete();
+  }
+
   Future<void> abortPulls(String contentId) async {
+    retirePull(contentId);
     final streams = _pullStreams[contentId]?.toList(growable: false);
     if (streams == null) return;
     await Future.wait([for (final stream in streams) _abort(stream)]);
@@ -286,6 +313,9 @@ class _MessagingContentStreamLifecycle {
     if (_closing) return;
     _closing = true;
     _closingSignal.complete();
+    for (final contentId in _pullOperations.keys.toList(growable: false)) {
+      retirePull(contentId);
+    }
     _lease?.close();
     _lease = null;
 
@@ -328,6 +358,11 @@ class _StreamOpenOutcome {
 
   final ReliableStream? stream;
   final bool cancelled;
+}
+
+class _ContentPullOperation {
+  final retired = Completer<void>();
+  int users = 0;
 }
 
 /// Registers a receive-side stream until it closes or aborts. This gives a

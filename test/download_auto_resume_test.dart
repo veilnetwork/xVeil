@@ -67,17 +67,25 @@ class _Chan {
 }
 
 class _PipeEnd implements ReliableStream {
-  _PipeEnd(this._w, this._r);
+  _PipeEnd(this._w, this._r, {this.onWrite, this.onAbort});
   final _Chan _w; // I write here (peer reads)
   final _Chan _r; // I read here
+  final void Function()? onWrite;
+  final void Function()? onAbort;
   @override
-  Future<void> write(Uint8List data) async => _w.add(data);
+  Future<void> write(Uint8List data) async {
+    onWrite?.call();
+    _w.add(data);
+  }
   @override
   Future<Uint8List> read({int maxBytes = 65536}) => _r.take(maxBytes);
   @override
   Future<void> close() async => _w.close();
   @override
-  Future<void> abort() async => _w.close();
+  Future<void> abort() async {
+    onAbort?.call();
+    _w.close();
+  }
 }
 
 /// Datagram + reliable-stream loopback link between two peers. Setting [peer]
@@ -149,11 +157,14 @@ class _StreamLink implements VeilTransport, StreamTransport {
   /// Stream opens per destination — lets a test say WHO was contacted.
   final openStreamAttempts = <String, int>{};
   void Function()? onStreamOpen;
+  void Function(int openNumber)? onStreamWrite;
+  void Function(int openNumber)? onStreamAbort;
   Future<void>? Function()? beforeStreamOpen;
 
   @override
   Future<ReliableStream?> openStream(NodeId dst) async {
-    openStreamAttempts[dst.hex] = (openStreamAttempts[dst.hex] ?? 0) + 1;
+    final openNumber = (openStreamAttempts[dst.hex] ?? 0) + 1;
+    openStreamAttempts[dst.hex] = openNumber;
     onStreamOpen?.call();
     final before = beforeStreamOpen?.call();
     if (before != null) await before;
@@ -171,7 +182,12 @@ class _StreamLink implements VeilTransport, StreamTransport {
     final w = p._acceptWaiter;
     p._acceptWaiter = null;
     w?.complete();
-    return _PipeEnd(aToB, bToA);
+    return _PipeEnd(
+      aToB,
+      bToA,
+      onWrite: () => onStreamWrite?.call(openNumber),
+      onAbort: () => onStreamAbort?.call(openNumber),
+    );
   }
 
   @override
@@ -999,6 +1015,59 @@ void main() {
       await received.timeout(const Duration(seconds: 7));
       expect(await sB.loadFile(cid), data);
       expect(mB.autoResumeTicks, 1);
+    });
+  }
+
+  for (final cancelFirst in [false, true]) {
+    test('an old stream open cannot send after a new download starts '
+        '(explicit cancellation: $cancelFirst)', () async {
+      final bytes = _rnd(4096, 121);
+      final cid = await offerToB(bytes, 'replace-pending-stream-open.bin');
+      final oldStarted = Completer<void>(), newStarted = Completer<void>();
+      final oldGate = Completer<void>(), newGate = Completer<void>();
+        final oldAborted = Completer<void>();
+      var opens = 0;
+      final writes = <int>[];
+      tB.beforeStreamOpen = () {
+        switch (++opens) {
+          case 1:
+            oldStarted.complete();
+            return oldGate.future;
+          case 2:
+            newStarted.complete();
+            return newGate.future;
+          default:
+            return null;
+        }
+      };
+      tB.onStreamWrite = writes.add;
+        tB.onStreamAbort = (openNumber) {
+          if (openNumber == 1 && !oldAborted.isCompleted) oldAborted.complete();
+        };
+      addTearDown(() {
+        if (!oldGate.isCompleted) oldGate.complete();
+        if (!newGate.isCompleted) newGate.complete();
+      });
+
+      final old = mB.downloadContent(a, cid);
+      await oldStarted.future.timeout(const Duration(seconds: 3));
+      if (cancelFirst) await mB.cancelContentDownload(cid);
+      final replacement = mB.downloadContent(a, cid);
+      await newStarted.future.timeout(const Duration(seconds: 3));
+      oldGate.complete();
+      expect(await old, ContentDownloadResult.noOffer);
+        await oldAborted.future.timeout(const Duration(seconds: 3));
+      await pumpEventQueue();
+      expect(writes, isEmpty, reason: 'the replacement has not opened yet');
+      expect(await sB.hasFile(cid), isFalse);
+
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+      newGate.complete();
+      expect(await replacement, ContentDownloadResult.started);
+      await received.timeout(const Duration(seconds: 5));
+      expect(await sB.loadFile(cid), bytes);
+      expect(writes, isNotEmpty);
+      expect(writes, everyElement(2));
     });
   }
 

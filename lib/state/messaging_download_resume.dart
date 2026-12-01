@@ -141,6 +141,7 @@ class _MessagingDownloadResume {
     _inFlight.remove(contentId);
     _preparations.remove(contentId);
     _sourceWakeDuringPull.remove(contentId);
+    _owner._contentStreams.retirePull(contentId);
     _owner._contentAvailability.cancelReoffers(contentId);
     _owner._contentAvailability.retireReofferWait(contentId);
     _owner._cancelledDownloads.remove(contentId);

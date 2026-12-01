@@ -271,23 +271,48 @@ extension _MessagingContentPull on MessagingService {
     String? savedPath,
     Iterable<NodeId> retryPeers = const [],
   }) async {
-    if (_transport is! StreamTransport) return false;
-    final peers = _orderedPullPeers(peer, retryPeers);
-    final sources = peers.length > 1
-        ? await _eligibleStreamSources(peers, contentId: cid)
-        : peers;
-    final initial = await _selectContentSource<ReliableStream>(
-      sources,
-      (peer, finished) =>
-          _openInitialPullStream(peer, cid, selectionFinished: finished),
-      discard: _MessagingContentStreamLifecycle._abort,
-    );
-    if (initial == null) return false;
-    final (source, stream) = initial;
-    _contentStreams.runPull(() async {
-      await _runPull(source, cid, sink, stream, savedPath, retryPeers: sources);
+    final opened = await _contentStreams.withPullOperation<bool>(cid, (
+      retired,
+    ) async {
+      if (_transport is! StreamTransport) return false;
+      final peers = _orderedPullPeers(peer, retryPeers);
+      final sources = peers.length > 1
+          ? await _eligibleStreamSources(peers, contentId: cid)
+          : peers;
+      if (retired.isCompleted) return false;
+      final initial = await _selectContentSource<ReliableStream>(
+        sources,
+        (peer, finished) => _openInitialPullStream(
+          peer,
+          cid,
+          selectionFinished: finished,
+          stop: retired,
+        ),
+        discard: _MessagingContentStreamLifecycle._abort,
+      );
+      if (initial == null) return false;
+      final (source, stream) = initial;
+      if (retired.isCompleted) {
+        await _MessagingContentStreamLifecycle._abort(stream);
+        return false;
+      }
+      _contentStreams.runPull(() async {
+        await _contentStreams.withPullOperation<bool>(
+          cid,
+          (retired) => _runPull(
+            source,
+            cid,
+            sink,
+            stream,
+            savedPath,
+            retired: retired,
+            retryPeers: sources,
+          ),
+        );
+      });
+      return true;
     });
-    return true;
+    return opened ?? false;
   }
 
   Future<(NodeId, T)?> _selectContentSource<T>(
@@ -354,19 +379,24 @@ extension _MessagingContentPull on MessagingService {
     _FetchSink? sink,
     String? savedPath,
     bool closeSinkOnFailure = true,
-  }) async {
-    final stream = await _openInitialPullStream(peer, cid);
+  }) => _contentStreams.withPullOperation<bool>(cid, (retired) async {
+    final stream = await _openInitialPullStream(peer, cid, stop: retired);
     if (stream == null) return null;
+    if (retired.isCompleted) {
+      await _MessagingContentStreamLifecycle._abort(stream);
+      return null;
+    }
     return _runPull(
       peer,
       cid,
       sink,
       stream,
       savedPath,
+      retired: retired,
       emitFailure: false,
       closeSinkOnFailure: closeSinkOnFailure,
     );
-  }
+  });
 
   Future<bool> _pullSwarmStream(
     NodeId preferred,
@@ -1854,15 +1884,23 @@ extension _MessagingContentPull on MessagingService {
     Completer<void>? stop,
     bool anonymousOnly = false,
     Duration? timeout,
-  }) async {
-    final retire = stop ?? selectionFinished;
+  }) => _contentStreams.withPullOperation<_TrackedPullStream>(cid, (
+    opening,
+  ) async {
+    final retire = Future.any<void>([
+      opening.future,
+      if (stop != null) stop.future,
+      if (selectionFinished != null) selectionFinished.future,
+    ]);
     final budget = timeout ?? _streamRequestTimeout;
     bool canOpen() =>
         !_disposed &&
         !_contentStreams.closing &&
         !_cancelledDownloads.contains(cid) &&
         !_contentAvailability.isGoneSource(cid, peer.hex) &&
-        retire?.isCompleted != true;
+        !opening.isCompleted &&
+        stop?.isCompleted != true &&
+        selectionFinished?.isCompleted != true;
     if (!canOpen()) return null;
     final t = _transport;
     if (t is! StreamTransport) return null;
@@ -1909,7 +1947,7 @@ extension _MessagingContentPull on MessagingService {
         stream = await _contentStreams.awaitOpen(
           () => (t as P2PStreamTransport).openP2PStream(peer),
           timeout: budget,
-          stop: retire?.future,
+          stop: retire,
         );
         openedDirect = stream != null;
       }
@@ -1919,7 +1957,7 @@ extension _MessagingContentPull on MessagingService {
             _contentAvailability.streamTargetFor(peer, cid),
           ),
           timeout: budget,
-          stop: retire?.future,
+          stop: retire,
         );
       }
     } finally {
@@ -1972,7 +2010,7 @@ extension _MessagingContentPull on MessagingService {
           '${openedDirect ? 'direct-session' : 'anonymous'})',
     );
     return tracked;
-  }
+  });
 
   Future<bool> _runPull(
     NodeId peer,
@@ -1980,12 +2018,14 @@ extension _MessagingContentPull on MessagingService {
     _FetchSink? sink,
     ReliableStream initialStream,
     String? savedPath, {
+    required Completer<void> retired,
     bool emitFailure = true,
     Iterable<NodeId> retryPeers = const [],
     bool closeSinkOnFailure = true,
   }) async {
     bool isCurrent() =>
         !_disposed &&
+        !retired.isCompleted &&
         !_cancelledDownloads.contains(cid) &&
         (sink == null || _ownsFetchSavePath(cid, sink));
     if (!isCurrent()) {
@@ -2055,11 +2095,18 @@ extension _MessagingContentPull on MessagingService {
                       attemptPeer,
                       cid,
                       anonymousOnly: true,
+                      stop: retired,
                     )
-                  : await _openRetryStream(attemptPeer, cid, attempt));
+                  : await _openRetryStream(
+                      attemptPeer,
+                      cid,
+                      attempt,
+                      stop: retired,
+                    ));
           if (current == null) {
             throw StateError('stream retry-open unavailable');
           }
+          if (!isCurrent()) throw const _DownloadPreparationRetired();
           final opened = current;
           openedDirect = opened is _TrackedPullStream && opened.direct;
           canSwitchRoute = true;
@@ -2328,8 +2375,7 @@ extension _MessagingContentPull on MessagingService {
         } catch (_) {}
       }
       if (!ok &&
-          !_cancelledDownloads.contains(cid) &&
-          (sink == null || _ownsFetchSavePath(cid, sink)) &&
+          isCurrent() &&
           emitFailure &&
           !_contentFailed.isClosed) {
         _contentFailed.add(cid);
@@ -2347,11 +2393,17 @@ extension _MessagingContentPull on MessagingService {
     int attempt, {
     Duration? timeout,
     Completer<void>? stop,
-  }) async {
+  }) => _contentStreams.withPullOperation<_TrackedPullStream>(cid, (
+    opening,
+  ) async {
+    final retire = stop == null
+        ? opening.future
+        : Future.any<void>([opening.future, stop.future]);
     bool canOpen() =>
         !_disposed &&
         !_contentStreams.closing &&
         !_cancelledDownloads.contains(cid) &&
+        !opening.isCompleted &&
         stop?.isCompleted != true &&
         !_contentAvailability.isGoneSource(cid, peer.hex);
     if (!canOpen()) return null;
@@ -2371,11 +2423,7 @@ extension _MessagingContentPull on MessagingService {
           confirmationTimeout: timeout ?? _streamRequestTimeout,
           isWanted: canOpen,
         );
-        if (stop == null) {
-          await reoffer;
-        } else {
-          await Future.any<void>([reoffer.then((_) {}), stop.future]);
-        }
+        await Future.any<void>([reoffer.then((_) {}), retire]);
       } catch (error) {
         devLog(
           () =>
@@ -2409,7 +2457,7 @@ extension _MessagingContentPull on MessagingService {
         stream = await _contentStreams.awaitOpen(
           () => (t as P2PStreamTransport).openP2PStream(peer),
           timeout: timeout ?? _streamRequestTimeout,
-          stop: stop?.future,
+          stop: retire,
         );
         openedDirect = stream != null;
       }
@@ -2419,7 +2467,7 @@ extension _MessagingContentPull on MessagingService {
             _contentAvailability.streamTargetFor(peer, cid),
           ),
           timeout: timeout ?? _streamRequestTimeout,
-          stop: stop?.future,
+          stop: retire,
         );
       }
       if (stream == null) return null;
@@ -2442,7 +2490,7 @@ extension _MessagingContentPull on MessagingService {
       );
       return null;
     }
-  }
+  });
 
   // The bytes and destination are already committed. A receipt can update
   // the sender's message status, but it cannot decide the local outcome.
