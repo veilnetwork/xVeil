@@ -1907,6 +1907,57 @@ void main() {
     },
   );
 
+  for (final firstRealtime in [true, false]) {
+    test(
+      'different endpoint offers with one timestamp survive cross-lane dedup '
+      '(realtime first=$firstRealtime)',
+      () async {
+        final messaging = MessagingService(transport, storage)..start();
+        addTearDown(messaging.dispose);
+        final received = <String>[];
+        final firstReceived = Completer<void>();
+        final bothReceived = Completer<void>();
+        messaging.onP2PEndpoints = (_, body) {
+          received.add(body);
+          if (received.length == 1) firstReceived.complete();
+          if (received.length == 2) bothReceived.complete();
+        };
+        InboundMessage offer(NodeId device, String address) => InboundMessage(
+          src: peer,
+          srcDevice: device,
+          provenance: SenderProvenance.sessionPeer,
+          payload: WireEnvelope.p2pEndpoints(
+            '{"v":1,"ts":456,"d":"${device.hex}","e":["$address"]}',
+          ).withFrameId('p2p:ep:456').encode(),
+        );
+        final first = offer(_id(3), 'first');
+        final second = offer(_id(4), 'second');
+        Future<void> deliver(
+          InboundMessage message, {
+          required bool realtime,
+        }) async {
+          if (realtime) {
+            transport.realtimeInbound.add(message);
+          } else {
+            await messaging.deliverInbound(message);
+          }
+        }
+
+        await deliver(first, realtime: firstRealtime);
+        await firstReceived.future.timeout(const Duration(seconds: 1));
+        await deliver(second, realtime: !firstRealtime);
+        await bothReceived.future.timeout(const Duration(seconds: 1));
+        await deliver(first, realtime: !firstRealtime);
+        await deliver(second, realtime: !firstRealtime);
+        await Future<void>.delayed(Duration.zero);
+        expect(received, [
+          WireEnvelope.decode(first.payload).body,
+          WireEnvelope.decode(second.payload).body,
+        ]);
+      },
+    );
+  }
+
   test('dedicated realtime inbound stream reaches call signaling', () async {
     final messaging = MessagingService(transport, storage)..start();
     addTearDown(messaging.dispose);

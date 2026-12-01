@@ -1,5 +1,10 @@
 part of 'messaging_core.dart';
 
+// Two devices of one identity may share endpoints at the same timestamp.
+// Keep the wire ID for ACKs and deduplicate the actual announcement locally.
+String _endpointFrameDedupId(String frameId, String body) =>
+    '$frameId:${crypto.sha256.convert(utf8.encode(body))}';
+
 // Stable diagnostic codes, independent of peer/call/frame identifiers. Append
 // stages instead of reordering them; dispatched means handed to the callback,
 // not accepted by the FSM or received by a remote endpoint.
@@ -282,7 +287,10 @@ class _MessagingRealtimeControl {
       _owner._noteAuthenticatedDevice(message);
       final frameId = envelope.frameId;
       if (frameId != null) {
-        final fresh = _owner._outbox.remember(message.src.hex, frameId);
+        final fresh = _owner._outbox.remember(
+          message.src.hex,
+          _endpointFrameDedupId(frameId, envelope.body),
+        );
         unawaited(_owner._ackFrame(message, frameId));
         if (!fresh) return;
       }

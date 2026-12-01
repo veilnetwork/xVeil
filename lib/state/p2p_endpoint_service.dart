@@ -181,8 +181,8 @@ class P2PEndpointService {
   /// ephemeral runtime facts, not durable contact state).
   final Map<String, List<String>> _peerEndpoints = {};
 
-  /// ts of the newest applied frame per peer — re-drives/out-of-order folds
-  /// strictly newer, so a stale mailbox delivery can't regress fresh addresses.
+  /// Newest applied timestamp for each identity and physical device.
+  /// Out-of-order delivery cannot replace a newer address for the same key.
   final Map<String, int> _peerEndpointTs = {};
 
   /// The device of a contact a live session actually terminates at.
@@ -864,9 +864,7 @@ class P2PEndpointService {
         List<String> uris;
         int ts;
         bool reshareRequested;
-        // Which of MY OWN devices sent this, when the sender says so. Read
-        // only on the own-sender path below; an ordinary contact is dialed by
-        // the identity its invite presents and nothing here changes that.
+        // The sender's device, when the frame names one.
         String? declaredDevice;
         try {
           final m = jsonDecode(bodyJson);
@@ -922,42 +920,14 @@ class P2PEndpointService {
           me = _myIdentity().nodeId;
         }
         final ownSender = peer == me || await _isOwnDevice(peer);
+        if (_disposed) return;
         if (!ownSender) {
-          // The ordinary contact path, byte-for-byte as it always was:
-          // stored under the wire source, candidate validity judged at dial
-          // ([_invitePresents]), one symmetric reply to the sender.
-          final prevTs = _peerEndpointTs[peer.hex] ?? 0;
-          if (ts <= prevTs) {
-            // stale re-drive/out-of-order
-            devLog(
-              () =>
-                  'xVeil[p2p]: drop endpoints from ${peer.short} '
-                  '(stale ts $ts <= $prevTs)',
-            );
-            return;
-          }
-          _peerEndpointTs[peer.hex] = ts;
-          _contactEndpointOwner.remove(peer.hex);
-          _rememberPeerEndpoints(peer.hex, uris);
-          // ALSO under the device that declared it, when one did.
-          //
-          // The identity slot above is kept byte-for-byte: it is what every
-          // existing dial, reply and test reads, and a contact on an older
-          // build declares nothing. This is the additional copy, and it is
-          // the only one that survives the peer's OTHER device sharing next
-          // — the identity slot holds whichever spoke last.
-          //
-          // Its own timestamp, because the guard is about one device's shares
-          // arriving out of order. Judged against the identity's would make
-          // the second device's newer share bury the first device's address,
-          // which is the failure this exists to stop.
           NodeId? declared;
           if (declaredDevice != null) {
             try {
               declared = NodeId.fromHex(declaredDevice);
             } catch (_) {
-              // A malformed claim is no claim: the identity slot above already
-              // holds the address, so nothing is lost by ignoring it.
+              // Keep processing the identity-level addresses.
               declared = null;
             }
           }
@@ -974,25 +944,37 @@ class P2PEndpointService {
               return false;
             }
           });
-          if (device != null &&
-              device != peer &&
-              device != me &&
-              (verifiedDevice || legacyIdentityCandidates)) {
-            final prevDeviceTs = _peerEndpointTs[device.hex] ?? 0;
-            if (ts > prevDeviceTs) {
-              _peerEndpointTs[device.hex] = ts;
-              _rememberPeerEndpoints(device.hex, uris);
-              (_contactDevices[peer.hex] ??= {})[device.hex] = device;
-              if (verifiedDevice &&
-                  uris.every((uri) => _invitePresents(uri, device))) {
-                _contactEndpointOwner[peer.hex] = device;
-              }
-              devLog(
-                () =>
-                    'xVeil[p2p]: …and filed under device ${device.short} of '
-                    '${peer.short} (${_contactDevices[peer.hex]!.length} known)',
-              );
+          // Each device owns its own timeline. Preserve the newest identity
+          // address as the fallback for callers that know only the contact.
+          final updatesIdentity = ts > (_peerEndpointTs[peer.hex] ?? 0);
+          final updatedDevice =
+              device != null &&
+                  device != peer &&
+                  device != me &&
+                  ts > (_peerEndpointTs[device.hex] ?? 0) &&
+                  (verifiedDevice || legacyIdentityCandidates)
+              ? device
+              : null;
+          if (!updatesIdentity && updatedDevice == null) {
+            devLog(() => 'xVeil[p2p]: drop stale endpoints from ${peer.short}');
+            return;
+          }
+          if (updatesIdentity) {
+            _peerEndpointTs[peer.hex] = ts;
+            if (updatedDevice != null &&
+                verifiedDevice &&
+                uris.every((uri) => _invitePresents(uri, updatedDevice))) {
+              _contactEndpointOwner[peer.hex] = updatedDevice;
+            } else {
+              _contactEndpointOwner.remove(peer.hex);
             }
+            _rememberPeerEndpoints(peer.hex, uris);
+          }
+          if (updatedDevice != null) {
+            _peerEndpointTs[updatedDevice.hex] = ts;
+            _rememberPeerEndpoints(updatedDevice.hex, uris);
+            (_contactDevices[peer.hex] ??= {})[updatedDevice.hex] =
+                updatedDevice;
           }
           devLog(
             () =>
@@ -1004,6 +986,10 @@ class P2PEndpointService {
           // theirs. The reply never re-requests a reshare, so the exchange
           // settles in one round trip each way rather than ping-ponging.
           unawaited(maybeShare(peer, force: reshareRequested));
+          if (!updatesIdentity) {
+            await _dialPeer(updatedDevice!, presentsIdentity: peer);
+            return;
+          }
           final endpointOwner = _contactEndpointOwner[peer.hex];
           await _dialPeer(
             endpointOwner ?? peer,

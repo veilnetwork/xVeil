@@ -1528,6 +1528,64 @@ void _messagingWarmTests() {
     );
   });
 
+  for (final secondStamp in [100, 200]) {
+    test('a second device is reachable with its own endpoint timestamp '
+        '(timestamp=$secondStamp)', () {
+      fakeAsync((time) {
+        final h = _Harness()..messagingAllows = true;
+        final peer = _peer(0x51);
+        final first = _peer(0x52), second = _peer(0x53);
+        h.messaging.verifiedDevices
+          ..[first.hex] = peer
+          ..[second.hex] = peer;
+        h.admittedDevices.addAll([peer.hex, first.hex]);
+        final firstUri = _inviteUri(0x52, host: '192.0.2.52');
+        final secondUri = _inviteUri(0x53, host: '192.0.2.53');
+        h.joinHandler = (uri) async {
+          if (uri == secondUri) h.admittedDevices.add(second.hex);
+        };
+
+        void offer(NodeId device, int stamp, String uri) {
+          h.messaging.onP2PEndpoints!(
+            peer,
+            jsonEncode({
+              'v': 1,
+              'ts': stamp,
+              'd': device.hex,
+              'e': [uri],
+            }),
+          );
+          time.flushMicrotasks();
+        }
+
+        try {
+          offer(first, 200, firstUri);
+          unawaited(h.svc.warmForMessaging(peer));
+          time.flushMicrotasks();
+          expect(h.svc.routeFor(peer), first);
+
+          offer(second, secondStamp, secondUri);
+          time.elapse(const Duration(milliseconds: 400));
+          expect(h.joined, [secondUri]);
+          expect(h.svc.knownEndpoints(peer), [firstUri]);
+          expect(h.svc.knownEndpoints(second), [secondUri]);
+
+          offer(second, secondStamp - 1, _inviteUri(0x53, host: '192.0.2.99'));
+          expect(h.svc.knownEndpoints(second), [secondUri]);
+
+          h.admittedDevices.remove(first.hex);
+          h.now = h.now.add(const Duration(seconds: 25));
+          unawaited(h.svc.warmForMessaging(peer));
+          time.flushMicrotasks();
+          expect(h.svc.routeFor(peer), second);
+        } finally {
+          h.svc.dispose();
+          time.flushMicrotasks();
+        }
+      });
+    });
+  }
+
   test('a share that declares no device still files under the identity', () async {
     // CONTROL for the whole mechanism: an older build sends no `d`, and must
     // keep working byte-for-byte.

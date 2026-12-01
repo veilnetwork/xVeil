@@ -573,7 +573,10 @@ extension _MessagingInboundDispatch on MessagingService {
         final reprocessSafely =
             env.kind == WireKind.cloudDocumentChunk ||
             env.kind == WireKind.pieceRequest;
-        if (!_outbox.remember(m.src.hex, fid) && !reprocessSafely) {
+        final dedupId = env.kind == WireKind.p2pEndpoints
+            ? _endpointFrameDedupId(fid, env.body)
+            : fid;
+        if (!_outbox.remember(m.src.hex, dedupId) && !reprocessSafely) {
           // A re-drive of a frame this device already took. Ordinary — except
           // when the first take DID NOT achieve what it was for, which is
           // exactly the device-linking case: the snapshot is processed once,
