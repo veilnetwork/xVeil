@@ -7954,7 +7954,7 @@ class AppL10nEn extends AppL10n {
     int files,
     int settings,
   ) {
-    return 'The archive stopped part-way: $reason Merged before that: $events entries, $files files, $settings settings. Nothing is lost — merging the same archive again is safe and picks up what is missing.';
+    return 'Import was interrupted. $reason Sent for merging: $events entries. Saved: $files files and $settings settings.';
   }
 
   @override

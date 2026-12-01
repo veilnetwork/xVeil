@@ -8052,7 +8052,7 @@ class AppL10nEs extends AppL10n {
     int files,
     int settings,
   ) {
-    return 'El archivo se interrumpió a medias: $reason Antes de eso se fusionaron: $events entradas, $files archivos, $settings ajustes. No se pierde nada: volver a fusionar el mismo archivo es seguro y recoge lo que falta.';
+    return 'Se interrumpió la importación. $reason Entradas enviadas para combinar: $events. Archivos guardados: $files. Ajustes guardados: $settings.';
   }
 
   @override

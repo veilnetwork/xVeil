@@ -401,15 +401,13 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
         };
       });
     } on ImportInterrupted catch (e) {
-      // NOT THE SAME AS A FILE THAT NEVER OPENED. A streaming import applies as
-      // it reads, so a truncated archive leaves real changes behind — and
-      // saying only "the archive is incomplete" hides both that and the fact
-      // that trying again is safe (report27 X10).
+      // The import applies records as it reads them. Show the reported progress
+      // together with the reason it stopped.
       if (!mounted) return;
       final why = switch (e.cause) {
         final TransferReadFailure error => _archiveReadFailure(l, path, error),
         TransferException(:final failure) => _archiveFormatFailure(l, failure),
-        _ => l.transferNotAnArchive,
+        final error => shownCause(error, kind: 'transfer'),
       };
       setState(() {
         _busy = null;

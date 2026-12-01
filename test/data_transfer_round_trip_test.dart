@@ -143,6 +143,15 @@ class _Space implements Storage {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _ProfileWriteFailureSpace extends _Space {
+  _ProfileWriteFailureSpace(this.error);
+
+  final FileSystemException error;
+
+  @override
+  Future<void> saveProfile(UserProfile p) async => throw error;
+}
+
 /// Production GC inventory excludes legacy UUID attachments.
 class _GcInventorySpace extends _Space {
   @override
@@ -294,6 +303,19 @@ class _Cloud implements ArchiveCloud {
 
 DeviceSyncEvent _cloudRow(DeviceSyncKind kind, String key) =>
     DeviceSyncEvent(kind: kind, key: key, tsMs: 7000, payload: const {});
+
+class _CloudWriteFailure extends _Cloud {
+  _CloudWriteFailure(this.error) : super({DeviceSyncKind.cloudEntry});
+
+  final FileSystemException error;
+  int attempts = 0;
+
+  @override
+  Future<int> adoptArchivedCloudEvents(List<DeviceSyncEvent> events) async {
+    attempts++;
+    throw error;
+  }
+}
 
 Future<Uint8List> _exportOf(
   _Space space, {
@@ -513,6 +535,115 @@ void main() {
       ),
     );
   });
+
+  test('a destination write failure retains saved archive settings', () async {
+    final header = TransferHeader(
+      createdMs: 1,
+      nodeIdHex: hexOf(1),
+      includesIdentity: false,
+      includesFiles: false,
+    );
+    final archive = utf8.encode(
+      '$kDataTransferMagic\n${jsonEncode(header.toJson())}\n'
+      '{"k":"setting","key":"nickname:claimed","v":"fixture"}\n'
+      '{"k":"profile","displayName":"should not be applied"}\n'
+      '{"k":"end"}\n',
+    );
+    const refused = FileSystemException(
+      'write failed',
+      '/storage/profile',
+      OSError('No space left on device', 28),
+    );
+    final storage = _ProfileWriteFailureSpace(refused);
+    final appliers = DeviceSyncAppliers();
+    var settled = false;
+    appliers.register((_) {}, settle: () async => settled = true);
+
+    await expectLater(
+      DataImporter(
+        storage: storage,
+        appliers: appliers,
+        selfNodeIdHex: hexOf(1),
+      ).run(bytes: Stream.value(archive)),
+      throwsA(
+        isA<ImportInterrupted>()
+            .having(
+              (error) => error.partial.settingsFilled,
+              'saved settings',
+              1,
+            )
+            .having(
+              (error) => error.partial.profileFilled,
+              'saved profile',
+              false,
+            )
+            .having((error) => error.cause, 'write refusal', same(refused)),
+      ),
+    );
+    expect(settled, isTrue);
+    expect(storage.settings, {'nickname:claimed': 'fixture'});
+    expect(storage.profile, isNull);
+  });
+
+  for (final truncated in [false, true]) {
+    test('a cloud destination write failure retains import progress '
+        '(truncated: $truncated)', () async {
+      final archive = await _exportOf(
+        _Space()..settings['nickname:claimed'] = 'fixture',
+        cloud: [
+          _Cloud(
+            {DeviceSyncKind.cloudEntry},
+            [_cloudRow(DeviceSyncKind.cloudEntry, 'item')],
+          ),
+        ],
+      );
+      final lines = utf8.decode(archive).trimRight().split('\n');
+      expect(jsonDecode(lines.last), containsPair('k', 'end'));
+      final input = truncated
+          ? utf8.encode('${lines.take(lines.length - 1).join('\n')}\n')
+          : archive;
+      const refused = FileSystemException('cloud write failed');
+      final cloud = _CloudWriteFailure(refused);
+      final appliers = DeviceSyncAppliers();
+      var settled = false;
+      appliers.register((_) {}, settle: () async => settled = true);
+
+      await expectLater(
+        DataImporter(
+          storage: _Space(),
+          appliers: appliers,
+          selfNodeIdHex: hexOf(1),
+          cloud: [cloud],
+        ).run(bytes: Stream.value(input)),
+        throwsA(
+          isA<ImportInterrupted>()
+              .having(
+                (error) => error.partial.settingsFilled,
+                'saved settings',
+                1,
+              )
+              .having(
+                (error) => error.partial.cloudRowsAdopted,
+                'saved cloud rows',
+                0,
+              )
+              .having(
+                (error) => error.cause,
+                'first failure',
+                truncated
+                    ? isA<TransferException>().having(
+                        (error) => error.failure,
+                        'failure',
+                        TransferFailure.truncated,
+                      )
+                    : same(refused),
+              ),
+        ),
+      );
+      expect(cloud.attempts, 1);
+      expect(settled, isTrue);
+    });
+  }
 
   test(
     'malformed metadata retains the report of applied archive settings',

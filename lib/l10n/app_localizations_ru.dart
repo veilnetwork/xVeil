@@ -8024,7 +8024,7 @@ class AppL10nRu extends AppL10n {
     int files,
     int settings,
   ) {
-    return 'Архив оборвался на полпути: $reason До этого объединено: $events записей, файлов $files, настроек $settings. Ничего не потеряно — повторное объединение того же архива безопасно и доберёт остальное.';
+    return 'Импорт прерван. $reason Передано на объединение записей: $events. Сохранено файлов: $files, настроек: $settings.';
   }
 
   @override

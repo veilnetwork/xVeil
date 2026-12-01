@@ -30,6 +30,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../core/error_journal.dart';
 import '../data/node/sovereign_identity_material.dart'
     show kSovereignBundleSetting, readSovereignCredential;
 import '../data/storage/storage.dart';
@@ -55,27 +56,19 @@ enum ImportRefusal {
   noAppliers,
 }
 
-/// The archive stopped part-way, and this is what had already been applied.
+/// The import stopped part-way, and this is what had already been applied.
 ///
 /// A streaming import is not atomic and is not meant to be: records are
 /// applied as they arrive, which is what lets an archive larger than memory be
-/// merged at all. What was missing is the other half of that bargain — when a
-/// truncated or damaged archive stops the loop, the person was shown the same
-/// bare failure they would get for a file that was never readable, with
-/// nothing to say that part of it had landed and nothing to say whether trying
-/// again was safe (report27 X10).
-///
-/// It is. Every record this import applies is idempotent: a device-sync event
-/// is ranked newest-wins against what is already there, a file is addressed by
-/// the hash of its own bytes, and a setting this device already has is kept.
-/// So the remedy is to say what happened and let them retry.
+/// merged at all. A failed read or write can leave already admitted records
+/// behind. Keep their counts with the cause so the caller can report both.
 class ImportInterrupted implements Exception {
   const ImportInterrupted(this.partial, this.cause);
 
-  /// What had been applied when the archive stopped.
+  /// What had been admitted or recorded when the import stopped.
   final DataImportReport partial;
 
-  /// The archive format or read failure that interrupted the import.
+  /// The archive or destination failure that interrupted the import.
   final Object cause;
 
   @override
@@ -459,6 +452,20 @@ class DataImporter {
       cloudRowsRefused: cloudRowsRefused,
     );
 
+    (Exception, StackTrace)? interruption;
+    void recordInterruption(Exception error, StackTrace stack) {
+      if (interruption == null) {
+        interruption = (error, stack);
+        return;
+      }
+      errorJournal.record(
+        kind: 'import-settlement',
+        error: error,
+        stack: stack,
+        atMs: DateTime.now().millisecondsSinceEpoch,
+      );
+    }
+
     try {
       await for (final record in reader.records(password: password)) {
       if (stillOurs != null && !stillOurs()) {
@@ -668,48 +675,38 @@ class DataImporter {
       }
     }
 
-    } catch (e) {
-      if (e is! TransferException && e is! TransferReadFailure) rethrow;
-      // STOPPED PART-WAY, and it says so with what landed. A streaming import
-      // applies as it reads — that is what lets an archive larger than memory
-      // be merged — so a truncated or damaged file leaves real changes behind.
-      // They used to be reported as the same bare failure a file that was
-      // never readable gets (report27 X10).
-      //
-      // Settled first: the writes already queued belong to this import and the
-      // counts have to describe them.
-      await flushCloud();
-      await _appliers.settleAll();
-      throw ImportInterrupted(soFar(), e);
+    } on ImportRefused {
+      rethrow;
+    } on Exception catch (error, stack) {
+      recordInterruption(error, stack);
     }
 
-    await flushCloud();
+    // Archive failures still leave readable cloud rows to apply. A destination
+    // failure stops new writes to the storage that just failed.
+    final recordFailure = interruption?.$1;
+    if (recordFailure == null ||
+        recordFailure is TransferException ||
+        recordFailure is TransferReadFailure) {
+      try {
+        await flushCloud();
+      } on Exception catch (error, stack) {
+        recordInterruption(error, stack);
+      }
+    }
 
     // The appliers queue their writes behind per-slot chains; delivery only
-    // means "decided". Waiting here is what lets the screen say "merged" and
-    // have it be true — and [DeviceSyncAppliers.unconfirmed] is what stops it
-    // claiming that for appliers which cannot report at all.
-    await _appliers.settleAll();
+    // means "decided". Settle admitted work before counting writes on either
+    // outcome, including when a separate cloud write failed.
+    try {
+      await _appliers.settleAll();
+    } on Exception catch (error, stack) {
+      recordInterruption(error, stack);
+    }
 
-    return DataImportReport(
-      syncEvents: syncEvents,
-      filesAdded: filesAdded,
-      filesAlreadyHere: filesHere,
-      settingsFilled: settingsFilled,
-      settingsKept: settingsKept,
-      settingsRefused: settingsRefused,
-      identityAdopted: identityAdopted,
-      credentialAdopted: credentialAdopted,
-      profileFilled: profileFilled,
-      unknownRecords: unknown,
-      unconfirmedAppliers: _appliers.unconfirmed,
-      // Read after `settleAll`, which is the only point at which the queues
-      // have stopped moving.
-      failedApplies: _appliers.failedApplies,
-      groupsRestored: groupsRestored,
-      groupsRefused: groupsRefused,
-      cloudRowsAdopted: cloudRowsAdopted,
-      cloudRowsRefused: cloudRowsRefused,
-    );
+    final report = soFar();
+    if (interruption case (final error, final stack)) {
+      Error.throwWithStackTrace(ImportInterrupted(report, error), stack);
+    }
+    return report;
   }
 }

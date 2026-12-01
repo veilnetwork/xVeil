@@ -13780,7 +13780,7 @@ abstract class AppL10n {
   /// No description provided for @transferImportInterrupted.
   ///
   /// In en, this message translates to:
-  /// **'The archive stopped part-way: {reason} Merged before that: {events} entries, {files} files, {settings} settings. Nothing is lost — merging the same archive again is safe and picks up what is missing.'**
+  /// **'Import was interrupted. {reason} Sent for merging: {events} entries. Saved: {files} files and {settings} settings.'**
   String transferImportInterrupted(
     String reason,
     int events,
