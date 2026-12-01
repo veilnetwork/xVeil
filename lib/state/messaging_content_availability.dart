@@ -1,10 +1,5 @@
 part of 'messaging_core.dart';
 
-typedef _ContentManifestOffer = ({
-  ContentManifest manifest,
-  Map<String, NodeId> peers,
-});
-
 typedef _ContentManifestRefOffer = ({
   _ContentManifestRef ref,
   Map<String, NodeId> peers,
@@ -36,7 +31,7 @@ class _MessagingContentAvailability {
   /// remains the source of truth across restart. Full manifests and compact
   /// refs share ONE cap so alternating frame kinds cannot double the budget.
   static const _maxOffers = 256;
-  final Map<String, _ContentManifestOffer> offered = {};
+  final Map<String, Map<NodeId, ContentManifest>> offered = {};
   final Map<String, _ContentManifestRefOffer> offeredRefs = {};
   final Set<String> _offerOrder = {};
 
@@ -201,14 +196,31 @@ class _MessagingContentAvailability {
 
   void rememberManifest(NodeId peer, ContentManifest manifest) {
     final contentId = manifest.contentId;
-    final existing = offered[contentId];
-    offered[contentId] = (
-      manifest: manifest,
-      peers: {if (existing != null) ...existing.peers, peer.hex: peer},
-    );
-    // A full verified manifest dominates a compact ref for the same bytes.
-    final replacedRef = offeredRefs.remove(contentId) != null;
-    if (existing == null || replacedRef) {
+    final holders = offered[contentId];
+    final hashes = holders?.values.firstOrNull?.pieceHashes;
+    // The content id authenticates the piece hashes. Share them across
+    // holders while keeping each holder's wire layout and message identity.
+    final received = hashes == null
+        ? manifest
+        : ContentManifest(
+            name: manifest.name,
+            size: manifest.size,
+            pieceSize: manifest.pieceSize,
+            pieceHashes: hashes,
+            contentId: contentId,
+            chunkBytes: manifest.chunkBytes,
+            msgId: manifest.msgId,
+            author: manifest.author,
+            seq: manifest.seq,
+            ts: manifest.ts,
+            thumbB64: manifest.thumbB64,
+          );
+    offered[contentId] = {...?holders, peer: received};
+    // Keep references from other holders that have not sent a full manifest.
+    final refs = offeredRefs[contentId]?.peers;
+    refs?.remove(peer.hex);
+    if (refs?.isEmpty == true) offeredRefs.remove(contentId);
+    if (hashes == null) {
       _offerOrder
         ..remove(contentId)
         ..add(contentId);
@@ -228,8 +240,12 @@ class _MessagingContentAvailability {
   }
 
   void removeOfferPeer(String contentId, NodeId peer) {
-    offered[contentId]?.peers.remove(peer.hex);
-    offeredRefs[contentId]?.peers.remove(peer.hex);
+    final holders = offered[contentId];
+    holders?.remove(peer);
+    if (holders?.isEmpty == true) offered.remove(contentId);
+    final refs = offeredRefs[contentId]?.peers;
+    refs?.remove(peer.hex);
+    if (refs?.isEmpty == true) offeredRefs.remove(contentId);
   }
 
   void forgetOffer(String contentId) {
@@ -258,7 +274,7 @@ class _MessagingContentAvailability {
 
   bool isNewOfferSource(NodeId holder, String contentId, NodeId? device) {
     final known =
-        offered[contentId]?.peers.containsKey(holder.hex) == true ||
+        offered[contentId]?.containsKey(holder) == true ||
         offeredRefs[contentId]?.peers.containsKey(holder.hex) == true;
     return !known ||
         (device != null &&
@@ -620,45 +636,124 @@ class _MessagingContentAvailability {
     ];
   }
 
+  bool isGoneSource(String contentId, String peerHex) =>
+      _goneSources[contentId]?.contains(peerHex) ?? false;
+
   Future<void> onContentGone(NodeId peer, String contentId) async {
-    if (contentId.isEmpty) return;
+    if (contentId.length != 64 || _owner._disposed) return;
     if (await _owner._storage.hasFile(contentId)) return;
+    final fetching = _owner._contentFetching;
+    final stored = await _owner._storedContentSourcePeers(contentId);
+    if (_owner._disposed) return;
+    final holders = offered[contentId];
+    final refs = offeredRefs[contentId]?.peers;
+    if (fetching.active(contentId)?.peer != peer &&
+        holders?.containsKey(peer) != true &&
+        refs?.containsKey(peer.hex) != true &&
+        !stored.contains(peer) &&
+        !_reofferRequests.values.any(
+          (request) => request.contentId == contentId && request.peer == peer,
+        )) {
+      return;
+    }
     devLog(
       () =>
           'xVeil[content]: content-GONE '
           '${contentId.substring(0, 12)} <- ${peer.short}',
     );
-    (_goneSources[contentId] ??= {}).add(peer.hex);
+    final gone = _goneSources[contentId] ??= {};
+    if (!gone.add(peer.hex)) return;
+    for (final request in _reofferRequests.values) {
+      if (request.contentId != contentId || request.peer != peer) continue;
+      final receipt = request.receipt;
+      if (receipt != null && !receipt.isCompleted) receipt.complete(false);
+    }
     removeOfferPeer(contentId, peer);
-    final remaining = filterGoneSources(
+    fetching.waitForHolderManifest(contentId, peer);
+    final current = fetching.active(contentId);
+    final destination = _owner._fetchSavePath[contentId];
+    final liveManifests = offered[contentId];
+    final liveRefs = offeredRefs[contentId]?.peers;
+    bool stillGone() =>
+        !_owner._disposed &&
+        identical(_goneSources[contentId], gone) &&
+        gone.contains(peer.hex);
+    final candidates = await _owner._eligiblePullSources(
+      filterGoneSources(contentId, [
+        ...?liveManifests?.keys,
+        ...?liveRefs?.values,
+        if (current != null) current.peer,
+        ...stored,
+      ]),
       contentId,
-      await _owner._contentSourcePeers(preferred: peer, contentId: contentId),
     );
+    if (!stillGone()) return;
+    final remaining = filterGoneSources(contentId, candidates);
     if (remaining.isNotEmpty) {
-      devLog(
-        () =>
-            'xVeil[content]: ${contentId.substring(0, 12)} still has '
-            '${remaining.length} candidate holder(s) — keep trying',
-      );
+      bool awaitingHolder() =>
+          stillGone() &&
+          fetching.active(contentId) == current &&
+          current?.peer == peer;
+      if (!awaitingHolder()) return;
+      final available = offered[contentId];
+      for (final candidate in remaining) {
+        final manifest = available?[candidate];
+        if (manifest == null) continue;
+        final contact = await _owner._storage.getContact(candidate);
+        if (!awaitingHolder()) return;
+        if (contact?.status != ContactStatus.accepted ||
+            isGoneSource(contentId, candidate.hex)) {
+          continue;
+        }
+        fetching.refreshManifest(candidate, manifest);
+        return;
+      }
+      // Some holders are only known from chat history or a compact ref.
+      // Preserve the reassembler while they supply their own manifest.
+      for (final candidate in filterGoneSources(contentId, remaining)) {
+        unawaited(
+          requestContentReoffer(
+            candidate,
+            contentId,
+            isWanted: awaitingHolder,
+          ).then<void>((_) {}, onError: _reportReofferFailure),
+        );
+      }
       return;
     }
-    forgetOffer(contentId);
+    bool canFinish() =>
+        stillGone() &&
+        fetching.active(contentId) == current &&
+        identical(offered[contentId], liveManifests) &&
+        identical(offeredRefs[contentId]?.peers, liveRefs) &&
+        _owner._fetchSavePath[contentId] == destination;
+    if (!canFinish()) return;
     await _owner._storage.putSetting(
       'gone:$contentId',
       _owner._now().toIso8601String(),
     );
+    if (!canFinish()) return;
+    forgetOffer(contentId);
     _owner._completePendingDownload(contentId);
-    await discardPending(contentId);
-    await _owner._contentFetching.discard(contentId);
+    final closingPending = discardPending(contentId);
+    final closingActive = fetching.discard(contentId);
     _owner._forgetFetchSavePath(contentId);
     if (!_owner._contentFailed.isClosed) {
       _owner._contentFailed.add(contentId);
     }
     _owner._signal();
+    await closingPending;
+    await closingActive;
   }
 
-  Future<void> clearContentGone(String contentId) async {
-    _goneSources.remove(contentId);
+  Future<void> clearContentGone(String contentId, {NodeId? peer}) async {
+    if (peer == null) {
+      _goneSources.remove(contentId);
+    } else {
+      final gone = _goneSources[contentId];
+      gone?.remove(peer.hex);
+      if (gone?.isEmpty == true) _goneSources.remove(contentId);
+    }
     if (((await _owner._storage.getSetting('gone:$contentId')) ?? '')
         .isNotEmpty) {
       await _owner._storage.putSetting('gone:$contentId', '');

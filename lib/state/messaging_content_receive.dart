@@ -66,8 +66,9 @@ extension _MessagingContentReceive on MessagingService {
     // stand a file sat undelivered while its offer was re-sent 94 times, and
     // the log could not say whether the handler skipped it here, held it
     // already, or fell through to the policy. Say it.
+    _contentAvailability.rememberManifest(peer, m);
+    unawaited(_contentAvailability.clearContentGone(m.contentId, peer: peer));
     if (_contentFetching.refreshManifest(peer, m)) {
-      _contentAvailability.rememberManifest(peer, m);
       devLog(
         () =>
             'xVeil[content]: ${m.contentId.substring(0, 12)} re-advertised '
@@ -76,12 +77,6 @@ extension _MessagingContentReceive on MessagingService {
       );
       return;
     }
-    // Retain the manifest so the user (or auto-download) can fetch on demand.
-    _contentAvailability.rememberManifest(peer, m);
-
-    // The holder is advertising the content again. Clear any terminal
-    // "gone" mark before the resume driver looks at it.
-    unawaited(_clearContentGone(m.contentId));
     unawaited(_downloadResume.onOffer(m.contentId, fresh: fresh, manifest: m));
     if (!fresh && _downloadResume.isPaused(m.contentId)) return;
 
@@ -218,7 +213,7 @@ extension _MessagingContentReceive on MessagingService {
             'xVeil[content]: group holder ref '
             '${cid.substring(0, 12)} <- ${peer.short}',
       );
-      unawaited(_clearContentGone(cid));
+      unawaited(_contentAvailability.clearContentGone(cid, peer: peer));
       unawaited(_downloadResume.onOffer(cid, fresh: fresh));
       return;
     }
@@ -239,7 +234,9 @@ extension _MessagingContentReceive on MessagingService {
           'xVeil[content]: group holder manifest '
           '${manifest.contentId.substring(0, 12)} <- ${peer.short}',
     );
-    unawaited(_clearContentGone(manifest.contentId));
+    unawaited(
+      _contentAvailability.clearContentGone(manifest.contentId, peer: peer),
+    );
     unawaited(
       _downloadResume.onOffer(
         manifest.contentId,
@@ -307,7 +304,7 @@ extension _MessagingContentReceive on MessagingService {
       return;
     }
     _contentAvailability.rememberRef(peer, ref);
-    unawaited(_clearContentGone(cid));
+    unawaited(_contentAvailability.clearContentGone(cid, peer: peer));
     unawaited(_downloadResume.onOffer(cid, fresh: fresh));
     if (!fresh && _downloadResume.isPaused(cid)) return;
     if (_contentAvailability.hasPending(cid)) {

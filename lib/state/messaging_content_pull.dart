@@ -93,6 +93,7 @@ extension _MessagingContentPull on MessagingService {
   }
 
   Future<bool> _eligiblePullSource(NodeId peer, String contentId) async {
+    if (_contentAvailability.isGoneSource(contentId, peer.hex)) return false;
     // Never ourselves. A node has no stream to itself worth opening: if we
     // held the bytes we would not be fetching them, so the probe can only
     // fail. It used to, once per retry, forever — a native stream opened and
@@ -147,13 +148,6 @@ extension _MessagingContentPull on MessagingService {
     return out;
   }
 
-  NodeId _offerPeer(
-    ({ContentManifest manifest, Map<String, NodeId> peers}) offered, {
-    required NodeId preferred,
-  }) =>
-      offered.peers[preferred.hex] ??
-      (offered.peers.isNotEmpty ? offered.peers.values.first : preferred);
-
   List<NodeId> _offerPeers({
     required NodeId preferred,
     required String contentId,
@@ -161,7 +155,7 @@ extension _MessagingContentPull on MessagingService {
     final out = <String, NodeId>{preferred.hex: preferred};
     final offered = _offered[contentId];
     if (offered != null) {
-      for (final peer in offered.peers.values) {
+      for (final peer in offered.keys) {
         out[peer.hex] = peer;
       }
     }
@@ -226,7 +220,7 @@ extension _MessagingContentPull on MessagingService {
       await _withSiblingsForOwnIdentity(
         _uniquePeers([
           ...peers,
-          ...?_offered[contentId]?.peers.values,
+          ...?_offered[contentId]?.keys,
           ...?_offeredRefs[contentId]?.peers.values,
           ...stored,
         ]),
@@ -963,7 +957,7 @@ extension _MessagingContentPull on MessagingService {
       final offered = _offered[cid];
       final accepted = await _eligibleStreamSources([
         ...initialPeers,
-        if (offered != null) ...offered.peers.values,
+        if (offered != null) ...offered.keys,
         ...await _storedContentSourcePeers(cid),
       ], contentId: cid);
       for (final peer in accepted) {
@@ -1736,7 +1730,11 @@ extension _MessagingContentPull on MessagingService {
     NodeId peer,
     String cid,
   ) async {
-    if (_disposed || _cancelledDownloads.contains(cid)) return null;
+    if (_disposed ||
+        _cancelledDownloads.contains(cid) ||
+        _contentAvailability.isGoneSource(cid, peer.hex)) {
+      return null;
+    }
     final t = _transport;
     if (t is! StreamTransport) return null;
     final sw = Stopwatch()..start();
@@ -1803,7 +1801,8 @@ extension _MessagingContentPull on MessagingService {
       );
       return null;
     }
-    if (_cancelledDownloads.contains(cid)) {
+    if (_cancelledDownloads.contains(cid) ||
+        _contentAvailability.isGoneSource(cid, peer.hex)) {
       await stream.abort();
       return null;
     }
@@ -1878,6 +1877,11 @@ extension _MessagingContentPull on MessagingService {
             : peers[(attempt - 1) % peers.length];
         var attemptFailed = false;
         try {
+          if (_contentAvailability.isGoneSource(cid, attemptPeer.hex)) {
+            current = attemptStream;
+            attemptFailed = true;
+            continue;
+          }
           current =
               attemptStream ??
               await _openRetryStream(attemptPeer, cid, attempt);
@@ -2119,9 +2123,11 @@ extension _MessagingContentPull on MessagingService {
           } catch (_) {}
         }
 
-        await Future<void>.delayed(
-          MessagingService._streamPullRetryDelay(attempt),
-        );
+        if (!_contentAvailability.isGoneSource(cid, attemptPeer.hex)) {
+          await Future<void>.delayed(
+            MessagingService._streamPullRetryDelay(attempt),
+          );
+        }
       }
     } finally {
       _pullEnded(cid);
@@ -2157,7 +2163,11 @@ extension _MessagingContentPull on MessagingService {
     int attempt, {
     Duration? timeout,
   }) async {
-    if (_disposed || _cancelledDownloads.contains(cid)) return null;
+    bool canOpen() =>
+        !_disposed &&
+        !_cancelledDownloads.contains(cid) &&
+        !_contentAvailability.isGoneSource(cid, peer.hex);
+    if (!canOpen()) return null;
     final t = _transport;
     if (t is! StreamTransport) return null;
     final streamTransport = t as StreamTransport;
@@ -2172,6 +2182,7 @@ extension _MessagingContentPull on MessagingService {
           peer,
           cid,
           confirmationTimeout: timeout ?? _streamRequestTimeout,
+          isWanted: canOpen,
         );
       } catch (error) {
         devLog(
@@ -2180,7 +2191,7 @@ extension _MessagingContentPull on MessagingService {
               '${cid.substring(0, 12)} -> ${peer.short}: $error',
         );
       }
-      if (_disposed || _cancelledDownloads.contains(cid)) return null;
+      if (!canOpen()) return null;
     }
     final ownDevice = await isOwnDevice?.call(peer) ?? false;
     final useP2P =
@@ -2216,7 +2227,7 @@ extension _MessagingContentPull on MessagingService {
         timeout: timeout ?? _streamRequestTimeout,
       );
       if (stream == null) return null;
-      if (_cancelledDownloads.contains(cid)) {
+      if (!canOpen()) {
         await stream.abort();
         return null;
       }

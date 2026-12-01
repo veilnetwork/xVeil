@@ -6,7 +6,7 @@ typedef _ActiveContentFetch = ({
   NodeId peer,
   String name,
   _FetchSink? sink,
-  String requestId,
+  String? requestId,
 });
 
 /// Owns receive-side datagram reassembly and plaintext sink handles.
@@ -53,22 +53,43 @@ class _MessagingContentFetching {
     final current = _entries[cid];
     if (current == null) return false;
     final transfer = current.xfer.withChunkLayout(manifest);
+    final oldRequest = current.requestId;
     final keepRequest =
-        peer == current.peer && identical(transfer, current.xfer);
+        oldRequest != null &&
+        peer == current.peer &&
+        identical(transfer, current.xfer);
     final refreshed = (
       manifest: manifest,
       xfer: transfer,
       peer: peer,
       name: manifest.name,
       sink: current.sink,
-      requestId: keepRequest ? current.requestId : _newRequestId(cid),
+      requestId: keepRequest ? oldRequest : _newRequestId(cid),
     );
     _entries[cid] = refreshed;
     if (!keepRequest) {
-      _owner._retireOutboxFrame(current.peer.hex, current.requestId);
+      if (oldRequest != null) {
+        _owner._retireOutboxFrame(current.peer.hex, oldRequest);
+      }
       unawaited(_reRequestOne(refreshed));
     }
     return true;
+  }
+
+  void waitForHolderManifest(String contentId, NodeId peer) {
+    final current = _entries[contentId];
+    if (current == null || current.peer != peer) return;
+    final requestId = current.requestId;
+    if (requestId == null) return;
+    _entries[contentId] = (
+      manifest: current.manifest,
+      xfer: current.xfer,
+      peer: current.peer,
+      name: current.name,
+      sink: current.sink,
+      requestId: null,
+    );
+    _owner._retireOutboxFrame(peer.hex, requestId);
   }
 
   String add(
@@ -126,6 +147,7 @@ class _MessagingContentFetching {
     if (fetch == null ||
         fetch.requestId != frameId ||
         fetch.peer.hex != peerHex ||
+        _owner._contentAvailability.isGoneSource(cid, peerHex) ||
         _owner._cancelledDownloads.contains(cid)) {
       return false;
     }
@@ -137,11 +159,12 @@ class _MessagingContentFetching {
     _activity.remove(contentId);
     _cancelQuiescent(contentId);
     final fetch = _entries.remove(contentId);
-    if (fetch != null) {
+    final requestId = fetch?.requestId;
+    if (fetch != null && requestId != null) {
       // Done, discarded or stale — either way stop asking. This is the single
       // removal point for a fetch, which is why the retire belongs here rather
       // than at each of its callers.
-      _owner._retireOutboxFrame(fetch.peer.hex, fetch.requestId);
+      _owner._retireOutboxFrame(fetch.peer.hex, requestId);
     }
     return fetch;
   }
@@ -211,14 +234,15 @@ class _MessagingContentFetching {
   /// on the same durable frame id, so however often they fire the outbox keeps
   /// ONE row per content rather than a queue of stale bitmaps.
   Future<void> _reRequestOne(_ActiveContentFetch fetch) async {
-    if (!ownsRequest(fetch.peer.hex, fetch.requestId)) return;
+    final requestId = fetch.requestId;
+    if (requestId == null || !ownsRequest(fetch.peer.hex, requestId)) return;
     // Window the re-request to a few unverified pieces and ask for only their
     // missing chunks. This keeps both the request and sender burst bounded.
     final pieces = fetch.xfer.nextUnverifiedPieces(
       MessagingService._reRequestPieceWindow,
     );
     if (pieces.isEmpty) return;
-    if (!_writingRequests.add(fetch.requestId)) return;
+    if (!_writingRequests.add(requestId)) return;
     final bitmaps = {
       for (final piece in pieces) piece: fetch.xfer.missingChunkBitmap(piece),
     };
@@ -243,7 +267,7 @@ class _MessagingContentFetching {
     try {
       await _owner.sendDurable(
         fetch.peer,
-        fetch.requestId,
+        requestId,
         pieceRequestEnvelope(
           contentId: fetch.manifest.contentId,
           bitmaps: bitmaps,
@@ -255,7 +279,7 @@ class _MessagingContentFetching {
         () => 'xVeil[content]: chunk request deferred (${error.runtimeType})',
       );
     } finally {
-      _writingRequests.remove(fetch.requestId);
+      _writingRequests.remove(requestId);
     }
   }
 

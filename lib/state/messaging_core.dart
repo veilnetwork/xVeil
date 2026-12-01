@@ -3393,7 +3393,7 @@ class MessagingService {
 
   /// RAM-only handles for offered-but-not-yet-downloaded files. Full manifests
   /// and compact refs share one bounded registry in [_contentAvailability].
-  Map<String, _ContentManifestOffer> get _offered =>
+  Map<String, Map<NodeId, ContentManifest>> get _offered =>
       _contentAvailability.offered;
   Map<String, _ContentManifestRefOffer> get _offeredRefs =>
       _contentAvailability.offeredRefs;
@@ -3646,10 +3646,13 @@ class MessagingService {
         () => _contentSourcePeers(preferred: peer, contentId: contentId),
       );
       final offered = _offered[contentId];
-      if (offered != null &&
+      final holder = offered?.containsKey(peer) == true
+          ? peer
+          : offered?.keys.firstOrNull;
+      final manifest = offered?[holder];
+      if (manifest != null &&
           await preparation.wait(
-            () =>
-                _pullSwarmStream(peer, contentId, offered.manifest, retryPeers),
+            () => _pullSwarmStream(peer, contentId, manifest, retryPeers),
           )) {
         return ContentDownloadResult.started;
       }
@@ -3676,13 +3679,10 @@ class MessagingService {
         return ContentDownloadResult.started;
       }
       // Datagram fallback (transport has no streams — e.g. a loopback fake).
-      if (offered == null) {
+      if (manifest == null || holder == null) {
         return _requestReofferFromAny(retryPeers, contentId, null);
       }
-      await preparation.wait(
-        () =>
-            _beginFetch(_offerPeer(offered, preferred: peer), offered.manifest),
-      );
+      await preparation.wait(() => _beginFetch(holder, manifest));
       return ContentDownloadResult.started;
     } on _DownloadPreparationRetired {
       return ContentDownloadResult.noOffer;
@@ -3790,23 +3790,26 @@ class MessagingService {
         // the compatibility fallback if every advertised holder fails.
         final advertisedSources = [
           for (final source in sources)
-            if (offered.peers.containsKey(source.hex)) source,
+            if (offered.containsKey(source)) source,
         ];
+        final swarmManifest = offered[advertisedSources.firstOrNull];
         if (_transport is! StreamTransport) {
           for (final source in advertisedSources) {
             final contact = await preparation.wait(
               () => _storage.getContact(source),
             );
             if (contact?.status != ContactStatus.accepted) continue;
-            await preparation.wait(() => _beginFetch(source, offered.manifest));
+            final manifest = offered[source];
+            if (manifest == null) continue;
+            await preparation.wait(() => _beginFetch(source, manifest));
             return ContentDownloadResult.started;
           }
         }
-        if (advertisedSources.isNotEmpty &&
+        if (swarmManifest != null &&
             await preparation.wait(
               () => _pullSwarmPiecesToCompletion(
                 advertisedSources,
-                offered.manifest,
+                swarmManifest,
               ),
             )) {
           return ContentDownloadResult.started;
@@ -3968,13 +3971,17 @@ class MessagingService {
         return ContentDownloadResult.started;
       }
       final offered = _offered[contentId];
-      if (offered != null) {
+      final holder = offered?.containsKey(peer) == true
+          ? peer
+          : offered?.keys.firstOrNull;
+      final manifest = offered?[holder];
+      if (holder != null && manifest != null) {
         if (_plainFileStream &&
             await preparation.wait(
               () => _pullSwarmStreamToFile(
-                _offerPeer(offered, preferred: peer),
+                holder,
                 contentId,
-                offered.manifest,
+                manifest,
                 retryPeers,
                 sink,
                 savedPath,
@@ -3982,13 +3989,7 @@ class MessagingService {
             )) {
           return ContentDownloadResult.started;
         }
-        await preparation.wait(
-          () => _beginFetch(
-            _offerPeer(offered, preferred: peer),
-            offered.manifest,
-            sink: sink,
-          ),
-        );
+        await preparation.wait(() => _beginFetch(holder, manifest, sink: sink));
         return ContentDownloadResult.started;
       }
       final offeredRef = _offeredRefs[contentId];
@@ -4147,17 +4148,17 @@ class MessagingService {
       }
       final offered = _offered[contentId];
       final offeredRef = _offeredRefs[contentId];
-      if (offered != null) {
-        final preferred = sources.firstWhere(
-          (source) => offered.peers.containsKey(source.hex),
-          orElse: () => sources.first,
-        );
+      final preferred = sources
+          .where((source) => offered?.containsKey(source) ?? false)
+          .firstOrNull;
+      final manifest = offered?[preferred];
+      if (preferred != null && manifest != null) {
         if (_plainFileStream &&
             await preparation.wait(
               () => _pullSwarmStreamToFile(
                 preferred,
                 contentId,
-                offered.manifest,
+                manifest,
                 sources,
                 sink,
                 savedPath,
@@ -4166,7 +4167,7 @@ class MessagingService {
           return ContentDownloadResult.started;
         }
         await preparation.wait(
-          () => _beginFetch(preferred, offered.manifest, sink: sink),
+          () => _beginFetch(preferred, manifest, sink: sink),
         );
         return ContentDownloadResult.started;
       }
@@ -4598,8 +4599,8 @@ class MessagingService {
   Future<void> _onContentGone(NodeId peer, String contentId) =>
       _contentAvailability.onContentGone(peer, contentId);
 
-  /// A fresh offer/manifest proves the content is obtainable again (the sender
-  /// re-sent it) — clear the terminal mark and this session's gone set.
+  /// An explicit retry clears the terminal mark and lets all holders answer
+  /// again. A new advertisement only clears its own holder's mark.
   Future<void> _clearContentGone(String contentId) =>
       _contentAvailability.clearContentGone(contentId);
 

@@ -433,9 +433,9 @@ class _MessagingDownloadResume {
       );
     }, isCurrent: isCurrent);
     if (!isCurrent()) return;
-    final offered = _owner._offered[contentId];
-    if (offered != null) {
-      unawaited(_owner._persistServeManifest(offered.manifest));
+    final manifest = _owner._offered[contentId]?.values.firstOrNull;
+    if (manifest != null) {
+      unawaited(_owner._persistServeManifest(manifest));
     }
   }
 

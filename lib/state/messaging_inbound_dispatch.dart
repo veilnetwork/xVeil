@@ -44,6 +44,7 @@ const _contactPrivilegedKinds = <WireKind>{
   WireKind.disappearingSet,
   WireKind.profileAvatar,
   WireKind.contentReoffer,
+  WireKind.contentGone,
 };
 
 /// Serialized, fail-closed dispatch for authenticated durable wire frames.

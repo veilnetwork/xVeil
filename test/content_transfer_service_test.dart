@@ -302,9 +302,9 @@ void main() {
     );
   });
 
-  test(
-    'a different chunk layout keeps verified pieces during source handoff',
-    () async {
+  for (final gone in [false, true]) {
+    test('a different chunk layout keeps verified pieces during source handoff '
+        '(holder lost its copy=$gone)', () async {
       final alternate = _id(3);
       await sB.upsertContact(
         Contact(nodeId: alternate, status: ContactStatus.accepted),
@@ -351,15 +351,42 @@ void main() {
         );
       }
 
+      if (gone) {
+        await mB.setFileDownloadPolicy(
+          mB.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
+        );
+        await deliver(
+          alternate,
+          contentManifestEnvelope(jsonEncode(replacement.toJson())),
+        );
+      }
       await deliver(a, contentManifestEnvelope(jsonEncode(original.toJson())));
+      OutboxFrame? retired;
+      if (gone) {
+        expect(
+          await mB.downloadContent(a, original.contentId),
+          ContentDownloadResult.started,
+        );
+        retired = await waitForRequest(a);
+      }
       await chunk(a, original, 0, 0);
       await chunk(a, original, 0, 1);
       await chunk(a, original, 1, 0);
-      await deliver(
-        alternate,
-        contentManifestEnvelope(jsonEncode(replacement.toJson())),
-      );
+      if (gone) {
+        await deliver(a, contentGoneEnvelope(original.contentId));
+      } else {
+        await deliver(
+          alternate,
+          contentManifestEnvelope(jsonEncode(replacement.toJson())),
+        );
+      }
       final current = await waitForRequest(alternate);
+      if (retired != null) {
+        expect(
+          (await sB.pendingOutboxFrames()).map((f) => f.frameId),
+          isNot(contains(retired.frameId)),
+        );
+      }
       final request = parsePieceRequest(WireEnvelope.decode(current.wire).body);
       expect(request.bitmaps, {
         1: Uint8List.fromList([0xff]),
@@ -374,8 +401,9 @@ void main() {
       }
       await received.future.timeout(const Duration(seconds: 3));
       expect(await sB.loadFile(replacement.contentId), data);
-    },
-  );
+      expect(await mB.isContentUnavailable(replacement.contentId), isFalse);
+    });
+  }
 
   test(
     'a stalled first datagram request leaves the incoming chat lane free',
