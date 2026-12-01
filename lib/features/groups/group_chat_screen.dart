@@ -32,6 +32,7 @@ import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/group_service_providers.dart';
 import '../../state/group_call_service.dart';
+import '../../state/call_slot.dart';
 import '../../state/media_availability.dart';
 import '../../data/storage/storage.dart';
 import '../../state/messaging.dart'
@@ -907,13 +908,30 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
 
   Future<void> _startGroupCall({required bool video}) async {
     final calls = ref.read(groupCallServiceProvider);
+    final before = calls?.current;
     final started = await calls?.startCall(
       _gid,
       CallMedia(audio: true, video: video),
     );
-    if (started != true && mounted) {
-      _snack(AppL10n.of(context).groupCallBusy);
+    if (started == true ||
+        !mounted ||
+        !identical(calls, ref.read(groupCallServiceProvider))) {
+      return;
     }
+    final after = calls?.current;
+    if (after != null &&
+        !identical(before, after) &&
+        after.groupId == _gid &&
+        after.endReason == CallEndReason.error) {
+      // The room overlay reports failures after the connecting screen opened.
+      return;
+    }
+    final l = AppL10n.of(context);
+    _snack(
+      ref.read(callSlotProvider).owner != null
+          ? l.groupCallBusy
+          : l.groupCallConnectionFailed,
+    );
   }
 
   /// Pick a sticker from the user's library and post it inline (kind='sticker'
@@ -1644,9 +1662,7 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
           },
         ),
         actions: [
-          // No engine, no group call. Without this gate a start attempt fails
-          // inside the FSM and the only feedback is `groupCallBusy` — a build
-          // that cannot do calls at all telling everyone the call is busy.
+          // Show call controls when this build has a media engine.
           if (_channelId == null && _mediaAvailable) ...[
             IconButton(
               key: const ValueKey('group-call-start-audio'),

@@ -15,8 +15,12 @@ import 'package:xveil/domain/group_reaction.dart';
 import 'package:xveil/domain/space_post.dart';
 import 'package:xveil/domain/space_channel.dart';
 import 'package:xveil/domain/space_retention.dart';
+import 'package:xveil/features/calls/group_call_overlay.dart';
 import 'package:xveil/features/groups/group_chat_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
+import 'package:xveil/state/app_controller.dart';
+import 'package:xveil/state/call_slot.dart';
+import 'package:xveil/state/group_call_service.dart';
 import 'package:xveil/state/group_service_providers.dart';
 import 'package:xveil/state/group_epoch_service.dart';
 import 'package:xveil/state/media_ffi.dart';
@@ -122,6 +126,11 @@ class _Signer implements GroupSigner {
     required Uint8List message,
     required Uint8List signature,
   }) => true;
+}
+
+class _CallTestApp extends AppController {
+  @override
+  AppState build() => const AppState(AppPhase.ready);
 }
 
 void main() {
@@ -554,8 +563,7 @@ void main() {
 
     expect(find.byKey(const ValueKey('composer-video-note')), findsNothing);
     expect(find.byKey(const ValueKey('composer-voice-note')), findsNothing);
-    // Starting a group call is gated on the same answer: without it the
-    // attempt fails inside the FSM and the only feedback is "busy".
+    // Starting a group call requires the same media engine.
     expect(find.byKey(const ValueKey('group-call-start-audio')), findsNothing);
     expect(find.byKey(const ValueKey('group-call-start-video')), findsNothing);
     // The rest of the composer is unaffected.
@@ -568,6 +576,75 @@ void main() {
       findsOneWidget,
     );
   });
+  for (final scenario in ['admission', 'busy', 'signal']) {
+    testWidgets('group chat reports the call setup failure ($scenario)', (
+      tester,
+    ) async {
+      final slot = CallSlot();
+      final competing = scenario == 'busy'
+          ? slot.acquire(CallSlotOwner.direct)
+          : null;
+      final (storage, service, calls, groupId) = (await tester.runAsync(
+        () async {
+          final storage = FakeHvContainer().storage();
+          await storage.open(password: 'pw', createIfMissing: true);
+          final self = NodeId(Uint8List.fromList(List<int>.filled(32, 9)));
+          final service = GroupService(storage, _Signer(self));
+          final emptyStorage = FakeHvContainer().storage();
+          await emptyStorage.open(password: 'pw', createIfMissing: true);
+          final emptyGroups = GroupService(emptyStorage, _Signer(self));
+          final calls = GroupCallService(
+            scenario == 'signal' ? service : emptyGroups,
+            callSlot: slot,
+          );
+          addTearDown(() async {
+            await calls.dispose();
+            await emptyGroups.dispose();
+            await service.dispose();
+            await emptyStorage.close();
+            await storage.close();
+            slot.release(competing);
+          });
+          final groupId = await service.createGroup('Voice test');
+          return (storage, service, calls, groupId);
+        },
+      ))!;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appControllerProvider.overrideWith(_CallTestApp.new),
+            storageProvider.overrideWithValue(storage),
+            groupServiceProvider.overrideWithValue(service),
+            groupCallServiceProvider.overrideWithValue(calls),
+            callSlotProvider.overrideWithValue(slot),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: GroupChatScreen(groupIdHex: groupId.hex),
+            builder: (_, child) =>
+                Stack(children: [?child, const GroupCallOverlay()]),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('group-call-start-audio')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          scenario == 'busy'
+              ? 'Another call is already active'
+              : 'Could not connect to the group call.',
+        ),
+        findsOneWidget,
+      );
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(find.byType(SnackBar), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   // ERASING, from the menu a member actually has. The engine is pinned in
   // group_service_test; what is pinned here is that the menu reaches it, in
   // the order the person is told — erase here, THEN offer to ask.

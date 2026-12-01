@@ -27,6 +27,13 @@ class _FakeGroups implements GroupService {
   /// When set, [broadcastGroupCallSignal] records the signal only after the
   /// gate completes — models the slow per-member durable fan-out.
   Completer<void>? sendGate;
+  String? failNextAt;
+
+  void _maybeFail(String stage) {
+    if (failNextAt != stage) return;
+    failNextAt = null;
+    throw StateError('test group setup failure at $stage');
+  }
 
   /// One-shot refusal; later broadcasts can complete independently.
   _PendingSend? refuseNextSend;
@@ -64,12 +71,15 @@ class _FakeGroups implements GroupService {
   Stream<GroupCallSignal> get groupCallIncoming => _incoming.stream;
 
   @override
-  Future<GroupState?> stateOf(NodeId groupId) async =>
-      GroupState.genesis(_selfId);
+  Future<GroupState?> stateOf(NodeId groupId) async {
+    _maybeFail('state');
+    return GroupState.genesis(_selfId);
+  }
 
   @override
   Future<({int? channelEpoch, Set<NodeId> recipients})?>
   currentVoiceChannelAdmission(NodeId groupId, NodeId? channelId) async {
+    _maybeFail('admission');
     final gate = excludeOnceGate;
     if (gate != null) {
       excludeOnceGate = null;
@@ -95,6 +105,7 @@ class _FakeGroups implements GroupService {
     CallMedia? media,
     CallEndReason? reason,
   }) async {
+    _maybeFail(type.name);
     final refusal = refuseNextSend;
     if (refusal != null) {
       refuseNextSend = null;
@@ -699,6 +710,159 @@ void main() {
     );
     await ringing;
   }
+
+  for (final join in [false, true]) {
+    for (final stage in ['state', 'admission', 'signal']) {
+      test(
+        'group ${join ? 'join' : 'start'} can retry after $stage throws',
+        () async {
+          final groups = _FakeGroups(NodeId.fromHex('a' * 64));
+          final media = _GatedMedia();
+          final slot = CallSlot();
+          final service = GroupCallService(groups, media: media, callSlot: slot)
+            ..start();
+          addTearDown(() async {
+            await service.dispose();
+            await groups.close();
+          });
+          if (join) await ring(service, groups);
+          groups.failNextAt = stage == 'signal'
+              ? (join ? 'join' : 'announce')
+              : stage;
+          Future<bool> start() =>
+              service.startCall(groupId, const CallMedia(audio: true));
+
+          expect(await (join ? service.join() : start()), isFalse);
+          await pumpEventQueue();
+          expect(media.starts, 0);
+          if (join && stage != 'signal') {
+            expect(service.current?.status, GroupCallStatus.ringing);
+            expect(slot.owner, CallSlotOwner.group);
+            expect(await service.join(), isTrue);
+          } else {
+            expect(slot.owner, isNull);
+            expect(service.current?.isLive, isNot(true));
+            expect(await (join ? service.joinRoom(groupId) : start()), isTrue);
+          }
+          await pumpEventQueue();
+          expect(service.current?.status, GroupCallStatus.active);
+          expect(media.starts, 1);
+        },
+      );
+    }
+  }
+
+  test('a second accept can only join a ringing room once', () async {
+    final groups = _FakeGroups(NodeId.fromHex('a' * 64));
+    final media = _GatedMedia();
+    final service = GroupCallService(groups, media: media)..start();
+    final gate = Completer<void>();
+    addTearDown(() async {
+      if (!gate.isCompleted) gate.complete();
+      await service.dispose();
+      await groups.close();
+    });
+    await ring(service, groups);
+    groups.admitOnceGate = gate;
+    final first = service.join();
+    await pumpEventQueue();
+    expect(groups.admitOnceGate, isNull);
+    expect(await service.join(), isTrue);
+    await pumpEventQueue();
+    gate.complete();
+    expect(await first, isFalse);
+    expect(media.starts, 1);
+    expect(
+      groups.sent.where((signal) => signal == GroupCallSignalType.join),
+      hasLength(1),
+    );
+  });
+
+  test(
+    'outgoing admission leaves the call slot available during the read',
+    () async {
+      final groups = _FakeGroups(NodeId.fromHex('a' * 64));
+      final slot = CallSlot();
+      final service = GroupCallService(groups, callSlot: slot)..start();
+      final gate = groups.admitOnceGate = Completer<void>();
+      CallSlotLease? competing;
+      addTearDown(() async {
+        if (!gate.isCompleted) gate.complete();
+        slot.release(competing);
+        await service.dispose();
+        await groups.close();
+      });
+
+      final starting = service.startCall(groupId, const CallMedia(audio: true));
+      await pumpEventQueue();
+      expect(groups.admitOnceGate, isNull);
+      competing = slot.acquire(CallSlotOwner.direct);
+      expect(competing, isNotNull);
+      gate.complete();
+      expect(await starting, isFalse);
+      expect(groups.sent, isEmpty);
+      expect(slot.owner, CallSlotOwner.direct);
+    },
+  );
+
+  testWidgets('a deferred banner join eventually stops ringing', (
+    tester,
+  ) async {
+    final groups = _FakeGroups(NodeId.fromHex('a' * 64));
+    final slot = CallSlot();
+    final service = GroupCallService(groups, callSlot: slot)..start();
+    addTearDown(() async {
+      await service.dispose();
+      await groups.close();
+    });
+
+    await ring(service, groups);
+    await service.decline();
+    groups.failNextAt = 'admission';
+    expect(await service.joinRoom(groupId), isFalse);
+    expect(service.current?.status, GroupCallStatus.ringing);
+    await tester.pump(kGroupCallRingTimeout);
+    expect(service.current?.endReason, CallEndReason.timeout);
+    expect(slot.owner, isNull);
+  });
+
+  test(
+    'a late join refusal cannot end a new attempt in the same room',
+    () async {
+      final groups = _FakeGroups(NodeId.fromHex('a' * 64));
+      final media = _GatedMedia();
+      final slot = CallSlot();
+      final service = GroupCallService(groups, media: media, callSlot: slot)
+        ..start();
+      final refusal = _PendingSend(), gate = Completer<void>();
+      addTearDown(() async {
+        if (!refusal.release.isCompleted) refusal.release.complete();
+        if (!gate.isCompleted) gate.complete();
+        await service.dispose();
+        await groups.close();
+      });
+      await ring(service, groups);
+      groups.refuseNextSend = refusal;
+      final first = service.join();
+      await refusal.entered.future;
+      final room = service.current?.callId;
+      await service.leave();
+      await pumpEventQueue();
+      groups.sendGate = gate;
+      final second = service.joinRoom(groupId);
+      await pumpEventQueue();
+      expect(service.current?.callId, room);
+      expect(service.current?.status, GroupCallStatus.connecting);
+      refusal.release.complete();
+      expect(await first, isFalse);
+      expect(service.current?.status, GroupCallStatus.connecting);
+      gate.complete();
+      expect(await second, isTrue);
+      await pumpEventQueue();
+      expect(service.current?.status, GroupCallStatus.active);
+      expect(media.starts, 1);
+    },
+  );
 
   for (final join in [false, true]) {
     test(

@@ -162,7 +162,7 @@ class GroupCallService {
   StreamSubscription<void>? _screenShareStoppedSubscription;
   StreamSubscription<GroupCallCameraFailure>? _cameraUnavailableSubscription;
   int _cameraOperationEpoch = 0;
-  int _mediaStartEpoch = 0;
+  int _callAttemptEpoch = 0;
   Timer? _ringTimer;
   Timer? _heartbeatTimer;
   Timer? _reannounceTimer;
@@ -308,26 +308,48 @@ class GroupCallService {
     }
   }
 
+  Future<({int membershipEpoch, int? channelEpoch, Set<NodeId> recipients})?>
+  _readCallAdmission(NodeId groupId, NodeId? channelId) async {
+    try {
+      final state = await _groups.stateOf(groupId);
+      if (state == null) return null;
+      final admission = await _groups.currentVoiceChannelAdmission(
+        groupId,
+        channelId,
+      );
+      if (admission == null) return null;
+      return (
+        membershipEpoch: state.epoch,
+        channelEpoch: admission.channelEpoch,
+        recipients: admission.recipients,
+      );
+    } catch (error) {
+      devLog(
+        () => 'xVeil[group-call]: admission read failed (${error.runtimeType})',
+      );
+      return null;
+    }
+  }
+
+  bool get _canStartCall =>
+      !_disposed &&
+      !(_current?.isLive ?? false) &&
+      !_otherCallBusy() &&
+      _callSlot?.owner == null;
+
   Future<bool> startCall(
     NodeId groupId,
     CallMedia media, {
     NodeId? channelId,
   }) async {
-    if (media.isEmpty || (_current?.isLive ?? false) || _otherCallBusy()) {
-      return false;
-    }
-    if (!_takeSlot()) return false;
-    final state = await _groups.stateOf(groupId);
-    final admission = await _groups.currentVoiceChannelAdmission(
-      groupId,
-      channelId,
-    );
-    if (_disposed ||
-        state == null ||
+    if (media.isEmpty || !_canStartCall) return false;
+    final attempt = _callAttemptEpoch;
+    final admission = await _readCallAdmission(groupId, channelId);
+    if (attempt != _callAttemptEpoch ||
         admission == null ||
-        !admission.recipients.contains(_groups.selfId)) {
-      // Only the lease this call took — which is now what `release` means.
-      _releaseSlot();
+        !admission.recipients.contains(_groups.selfId) ||
+        !_canStartCall ||
+        !_takeSlot()) {
       return false;
     }
     final now = _now();
@@ -337,7 +359,7 @@ class GroupCallService {
       channelEpoch: admission.channelEpoch,
       callId: _uuid.v4(),
       initiator: _groups.selfId,
-      membershipEpoch: state.epoch,
+      membershipEpoch: admission.membershipEpoch,
       media: media,
       status: GroupCallStatus.connecting,
       startedAt: now,
@@ -356,24 +378,7 @@ class GroupCallService {
       },
     );
     _set(call);
-    final sent = await _groups.broadcastGroupCallSignal(
-      groupId,
-      channelId: channelId,
-      callId: call.callId,
-      type: GroupCallSignalType.announce,
-      media: media,
-    );
-    // Both success and refusal belong to this call. A late refusal must not
-    // end a replacement room or repeat teardown after the user has left.
-    // This also keeps disposed/ended calls from arming timers (XV19-H1).
-    if (!_stillOn(call)) return false;
-    if (sent == null) {
-      _end(CallEndReason.error, roomOver: true);
-      return false;
-    }
-    _startTimers();
-    unawaited(_startMedia(call.callId));
-    return true;
+    return _connect(call, GroupCallSignalType.announce);
   }
 
   Future<bool> join() async {
@@ -384,14 +389,16 @@ class GroupCallService {
         _otherCallBusy()) {
       return false;
     }
-    final state = await _groups.stateOf(call.groupId);
-    final admission = await _groups.currentVoiceChannelAdmission(
-      call.groupId,
-      call.channelId,
-    );
-    // Admission was read for the ringing call, including an exclusion verdict.
-    if (!_stillOn(call)) return false;
-    if (state == null || admission == null) {
+    final attempt = _callAttemptEpoch;
+    final admission = await _readCallAdmission(call.groupId, call.channelId);
+    final ringing = _current;
+    if (attempt != _callAttemptEpoch ||
+        !_stillOn(call) ||
+        ringing == null ||
+        ringing.status != GroupCallStatus.ringing) {
+      return false;
+    }
+    if (admission == null) {
       // TRANSIENT unavailability: the group snapshot or the (possibly
       // rotated) channel admission simply has not arrived yet — announces
       // and control frames ride the relay and can lag the ring by tens of
@@ -399,10 +406,7 @@ class GroupCallService {
       // "join → ended" on the live stand (2026-07-24). Keep ringing so a
       // retry (user tap, hook, or the next announce) can succeed.
       devLog(
-        () =>
-            'xVeil[group-call]: join deferred — '
-            '${state == null ? 'group state' : 'channel admission'} '
-            'not available yet (still ringing)',
+        () => 'xVeil[group-call]: join deferred while admission is unavailable',
       );
       return false;
     }
@@ -414,16 +418,16 @@ class GroupCallService {
     }
     final now = _now();
     final participants =
-        Map<String, GroupCallParticipant>.from(call.participants)
+        Map<String, GroupCallParticipant>.from(ringing.participants)
           ..[_groups.selfId.hex] = GroupCallParticipant(
             nodeId: _groups.selfId,
-            media: call.media,
+            media: ringing.media,
             joinedAt: now,
             lastSeenAt: now,
             mediaUpdatedAtMs: now.millisecondsSinceEpoch,
           );
-    final joined = call.copyWith(
-      membershipEpoch: state.epoch,
+    final joined = ringing.copyWith(
+      membershipEpoch: admission.membershipEpoch,
       channelEpoch: admission.channelEpoch,
       status: GroupCallStatus.connecting,
       joinedAt: now,
@@ -431,16 +435,29 @@ class GroupCallService {
     );
     _set(joined);
     _cancelRingTimer();
-    final sent = await _groups.broadcastGroupCallSignal(
-      call.groupId,
-      channelId: call.channelId,
-      callId: call.callId,
-      type: GroupCallSignalType.join,
-      media: call.media,
-    );
-    if (!_stillOn(call)) return false;
+    return _connect(joined, GroupCallSignalType.join);
+  }
+
+  Future<bool> _connect(GroupCall call, GroupCallSignalType type) async {
+    final attempt = _callAttemptEpoch;
+    GroupCallSignal? sent;
+    try {
+      sent = await _groups.broadcastGroupCallSignal(
+        call.groupId,
+        channelId: call.channelId,
+        callId: call.callId,
+        type: type,
+        media: call.media,
+      );
+    } catch (error) {
+      devLog(
+        () => 'xVeil[group-call]: ${type.name} failed (${error.runtimeType})',
+      );
+    }
+    // The room ID can be reused by an immediate rejoin after leaving.
+    if (attempt != _callAttemptEpoch || !_stillOn(call)) return false;
     if (sent == null) {
-      _end(CallEndReason.error);
+      _end(CallEndReason.error, roomOver: type == GroupCallSignalType.announce);
       return false;
     }
     _startTimers();
@@ -494,6 +511,7 @@ class GroupCallService {
         },
       ),
     );
+    _armRingTimer();
     return join();
   }
 
@@ -867,7 +885,7 @@ class GroupCallService {
         call.status != GroupCallStatus.connecting) {
       return;
     }
-    final request = ++_mediaStartEpoch;
+    final attempt = _callAttemptEpoch;
     bool ready;
     try {
       ready = await controller.start(call);
@@ -875,7 +893,7 @@ class GroupCallService {
       ready = false;
     }
     final current = _current;
-    if (request != _mediaStartEpoch ||
+    if (attempt != _callAttemptEpoch ||
         !_stillOn(call) ||
         current == null ||
         current.status != GroupCallStatus.connecting) {
@@ -1110,7 +1128,7 @@ class GroupCallService {
   void _end(CallEndReason reason, {bool roomOver = false}) {
     final call = _current;
     if (call == null) return;
-    ++_mediaStartEpoch;
+    ++_callAttemptEpoch;
     _audioExpectedSince.clear();
     _lastMediaRepairJoinAt = null;
     if (roomOver) {
@@ -1245,10 +1263,12 @@ class GroupCallService {
   bool _takeSlot() {
     if (_disposed) return false;
     final slot = _callSlot;
-    if (slot == null) return true;
-    final lease = slot.acquire(CallSlotOwner.group);
-    if (lease == null) return false;
-    _slotLease = lease;
+    if (slot != null) {
+      final lease = slot.acquire(CallSlotOwner.group);
+      if (lease == null) return false;
+      _slotLease = lease;
+    }
+    ++_callAttemptEpoch;
     return true;
   }
 
