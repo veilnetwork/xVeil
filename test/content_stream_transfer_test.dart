@@ -453,6 +453,7 @@ class _StreamLink
       <({ReliableStream stream, NodeId src, SenderProvenance provenance})>[];
   final acceptStreamWrappers =
       <ReliableStream Function(ReliableStream stream)>[];
+  ReliableStream Function(ReliableStream stream)? wrapAcceptedP2P;
   final openStreamWrappers = <ReliableStream Function(ReliableStream stream)>[];
   final openStreamDelays = <String, Duration>{};
   Future<void> Function(NodeId peer)? beforeStreamOpen;
@@ -606,7 +607,7 @@ class _StreamLink
       peerStream = p.acceptStreamWrappers.removeAt(0)(peerStream);
     }
     p._p2pAccepts.add((
-      stream: peerStream,
+      stream: p.wrapAcceptedP2P?.call(peerStream) ?? peerStream,
       src: p2pStreamSrc ?? _me,
       // A direct open IS authenticated in production (remote APP_OPEN rides
       // the OVL1 session it was read from), so an honest fake says so. The
@@ -740,6 +741,109 @@ void main() {
     );
     await Future<void>.delayed(const Duration(milliseconds: 80));
     return cid;
+  }
+
+  for (final scenario in ['header', 'payload', 'range', 'compact offer']) {
+    test(
+      'a stalled direct $scenario uses the anonymous stream to the same holder',
+      () async {
+        await mA.dispose();
+        await mB.dispose();
+        final range = scenario == 'range';
+        final compact = scenario == 'compact offer';
+        final partialPayload = scenario == 'payload' || range;
+        final bytes = _rnd(partialPayload ? 700000 : 100000, 229);
+        const name = 'same-holder-fallback.bin';
+        final cid = ContentManifest.fromBytes(name, bytes).contentId;
+        mA = MessagingService(
+          tA,
+          sA,
+          contentPacing: Duration.zero,
+          p2pStreamAllowed: (_) async => true,
+        )..start();
+        mB = MessagingService(
+          tB,
+          sB,
+          contentPacing: Duration.zero,
+          p2pStreamAllowed: (_) async => true,
+          streamRangeEnabled: range,
+          streamRangeParallelism: range ? 1 : null,
+          streamRangeTargetBytes: 1024 * 1024,
+          streamPullMaxAttempts: 1,
+          streamPayloadIdleTimeout: const Duration(milliseconds: 150),
+        );
+        mB.streamManifestFirstByteTimeout = const Duration(milliseconds: 150);
+        mB.start();
+        if (compact) tA.peer = null;
+        await advertiseFromA(bytes, name: name);
+        if (compact) {
+          tA.peer = tB;
+          await mB.deliverInbound(
+            InboundMessage(
+              src: a,
+              payload: contentManifestEnvelope(
+                jsonEncode({
+                  'ref': 1,
+                  'id': cid,
+                  'name': name,
+                  'size': bytes.length,
+                }),
+              ).encode(),
+              provenance: SenderProvenance.sessionPeer,
+            ),
+          );
+        }
+        var stuckStreams = 0;
+        tA.wrapAcceptedP2P = (stream) {
+          if (stuckStreams++ > 0 && compact) return stream;
+          return _BlackholeWriteStream(
+            stream,
+            passBytes: partialPayload ? 350 * 1024 : 0,
+          );
+        };
+        final anonymousRequest = BytesBuilder(copy: false);
+        tB.openStreamWrappers.add(
+          (stream) => _RecordingStream(stream, anonymousRequest),
+        );
+
+        // The listener previously waited for anonymous streams. Let it pick
+        // up the newly enabled direct listener before starting the fault.
+        bool acceptingDirect() =>
+            tA.activeAnonymousAccepts == 0 && tA._p2pAcceptWaiter != null;
+        final ready = Stopwatch()..start();
+        while (!acceptingDirect() &&
+            ready.elapsed < const Duration(seconds: 4)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(acceptingDirect(), isTrue);
+
+        final received = mB.contentReceived.firstWhere(
+          (e) => e.contentId == cid,
+        );
+        received.ignore();
+        expect(
+          await mB.downloadContent(a, cid).timeout(const Duration(seconds: 4)),
+          ContentDownloadResult.started,
+        );
+        await received.timeout(const Duration(seconds: 4));
+        expect(await sB.loadFile(cid), bytes);
+        expect(tB.p2pOpenedStreamCount, compact ? 2 : 1);
+        expect(tB.localP2PStreamCloses, compact ? 2 : 1);
+        expect(tB.openStreamAttemptsByPeer, {a.hex: 1});
+        final offset = ContentStreamCredit.offset(
+          ByteData.sublistView(anonymousRequest.toBytes()).getUint64(32),
+        );
+        expect(offset, switch (scenario) {
+          'payload' => ContentManifest.defaultPieceSize,
+          'range' => allOf(
+            greaterThan(ContentManifest.defaultPieceSize),
+            lessThan(350 * 1024),
+          ),
+          'compact offer' => bytes.length,
+          _ => 0,
+        });
+      },
+    );
   }
 
   for (final firstSource in ['opening', 'connecting', 'healthy']) {
@@ -2869,6 +2973,7 @@ void main() {
       reason: 'an unauthenticated direct open was served the file anyway',
     );
     expect(await sB.loadFile(secretCid), isNull);
+    expect(tB.openStreamAttemptCount, 0);
     expect(
       tB.p2pOpenStreamAttemptCount,
       greaterThanOrEqualTo(1),

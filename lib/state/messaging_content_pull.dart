@@ -612,14 +612,16 @@ extension _MessagingContentPull on MessagingService {
     _ContentManifestRef? ref,
     Completer<void>? selectionFinished,
     bool legacy = false,
+    bool anonymousOnly = false,
   }) async {
-    var stream = await _openInitialPullStream(
+    final opened = await _openInitialPullStream(
       peer,
       cid,
       selectionFinished: selectionFinished,
+      anonymousOnly: anonymousOnly,
     );
-    if (stream == null) return null;
-    final opened = stream;
+    if (opened == null) return null;
+    ReliableStream stream = opened;
     var reading = true;
     if (selectionFinished != null) {
       unawaited(
@@ -630,6 +632,7 @@ extension _MessagingContentPull on MessagingService {
     }
     var gracefulClose = false;
     var retryLegacy = false;
+    var retryAnonymously = false;
     try {
       // A ref gives us the EOF offset, so its probe only needs a manifest.
       // When the size is unknown, request one byte to avoid a whole-file serve.
@@ -645,7 +648,7 @@ extension _MessagingContentPull on MessagingService {
       // Bound a connected source's silence independently of route/handshake
       // setup. A timeout does not establish that the source refused service.
       final firstByteTimeout =
-          ref == null &&
+          (ref == null || opened.direct) &&
               streamManifestFirstByteTimeout <
                   MessagingService._streamManifestTimeout
           ? streamManifestFirstByteTimeout
@@ -660,7 +663,7 @@ extension _MessagingContentPull on MessagingService {
       final mfBytes = await MessagingService._readExactly(
         stream,
         mfLen,
-      ).timeout(MessagingService._streamManifestTimeout, onTimeout: () => null);
+      ).timeout(MessagingService._streamManifestTimeout);
       if (mfBytes == null) throw StateError('stream manifest truncated');
       final m = ContentManifest.fromJson(
         jsonDecode(utf8.decode(mfBytes)) as Map<String, dynamic>,
@@ -701,6 +704,7 @@ extension _MessagingContentPull on MessagingService {
       return m;
     } catch (e) {
       retryLegacy = e is _LegacyContentStream && !legacy;
+      retryAnonymously = opened.direct && e is TimeoutException;
       if (!retryLegacy && selectionFinished?.isCompleted != true) {
         devLog(
           () =>
@@ -712,19 +716,23 @@ extension _MessagingContentPull on MessagingService {
       reading = false;
       try {
         if (gracefulClose) {
-          await stream?.close();
+          await stream.close();
         } else {
-          await stream?.abort();
+          await stream.abort();
         }
       } catch (_) {}
     }
-    if (!retryLegacy || selectionFinished?.isCompleted == true) return null;
+    if ((!retryLegacy && !retryAnonymously) ||
+        selectionFinished?.isCompleted == true) {
+      return null;
+    }
     return _readManifestHeader(
       peer,
       cid,
       ref: ref,
       selectionFinished: selectionFinished,
-      legacy: true,
+      legacy: legacy || retryLegacy,
+      anonymousOnly: anonymousOnly || retryAnonymously,
     );
   }
 
@@ -1648,6 +1656,7 @@ extension _MessagingContentPull on MessagingService {
     var got = 0;
     Object? lastError;
     var legacy = false;
+    var retryAnonymously = false;
     for (
       var attempt = 1;
       got < rangeLen &&
@@ -1658,23 +1667,37 @@ extension _MessagingContentPull on MessagingService {
       attempt++
     ) {
       final startGot = got;
+      final alternate = retryAnonymously;
+      retryAnonymously = false;
+      var openedDirect = false;
+      var manifestValidated = false;
       try {
         if (current == null && beforeStreamOpen != null) {
           await beforeStreamOpen();
         }
         if (current == null) {
-          final reopened = await _openRetryStream(
-            peer,
-            cid,
-            attempt,
-            timeout: MessagingService._streamRangeRetryOpenTimeout,
-            stop: task.finished,
-          );
+          final reopened = alternate
+              ? await _openInitialPullStream(
+                  peer,
+                  cid,
+                  anonymousOnly: true,
+                  stop: task.finished,
+                  timeout: MessagingService._streamRangeRetryOpenTimeout,
+                )
+              : await _openRetryStream(
+                  peer,
+                  cid,
+                  attempt,
+                  timeout: MessagingService._streamRangeRetryOpenTimeout,
+                  stop: task.finished,
+                );
           if (reopened == null || !task.track(reopened)) {
             throw StateError('range retry-open unavailable');
           }
           current = reopened;
         }
+        final opened = current;
+        openedDirect = opened is _TrackedPullStream && opened.direct;
         final remaining = rangeLen - got;
         final resumeOffset = offset + got;
         final req = _streamRequest(
@@ -1687,7 +1710,11 @@ extension _MessagingContentPull on MessagingService {
         await _writeContentStreamRequest(current, req, cid);
         final lenB = await _readContentManifestPrefix(
           current,
-          MessagingService._streamManifestTimeout,
+          openedDirect &&
+                  streamManifestFirstByteTimeout <
+                      MessagingService._streamManifestTimeout
+              ? streamManifestFirstByteTimeout
+              : MessagingService._streamManifestTimeout,
         );
         final header = _contentStreamHeader(peer, current, req, lenB);
         current = header.stream;
@@ -1696,10 +1723,7 @@ extension _MessagingContentPull on MessagingService {
           throw StateError('bad manifest len');
         }
         final mfBytes = await MessagingService._readExactly(current, mfLen)
-            .timeout(
-              MessagingService._streamManifestTimeout,
-              onTimeout: () => null,
-            );
+            .timeout(MessagingService._streamManifestTimeout);
         if (mfBytes == null) throw StateError('manifest truncated');
         final m = ContentManifest.fromJson(
           jsonDecode(utf8.decode(mfBytes)) as Map<String, dynamic>,
@@ -1720,6 +1744,7 @@ extension _MessagingContentPull on MessagingService {
           throw StateError('manifest changed across range resume');
         }
         manifest ??= m;
+        manifestValidated = true;
         _bulkStreamLog(
           () =>
               'xVeil[content]: swarm-range payload '
@@ -1767,6 +1792,7 @@ extension _MessagingContentPull on MessagingService {
             await current?.abort();
           } catch (_) {}
           current = null;
+          retryAnonymously = alternate;
           attempt--;
           continue;
         }
@@ -1783,6 +1809,13 @@ extension _MessagingContentPull on MessagingService {
           await current?.abort();
         } catch (_) {}
         current = null;
+        if (openedDirect && (manifestValidated || e is TimeoutException)) {
+          // Give this holder's other route a chance before counting an
+          // exhausted attempt, including when no payload arrived at all.
+          retryAnonymously = true;
+          attempt--;
+          continue;
+        }
         // A zero-byte attempt normally means "sender not serving this range" —
         // fail the range so the swarm can requeue it elsewhere. A stall
         // abandon is different: the swarm was demonstrably progressing while
@@ -1814,13 +1847,16 @@ extension _MessagingContentPull on MessagingService {
     return (manifest: m, bytes: out.takeBytes());
   }
 
-  Future<ReliableStream?> _openInitialPullStream(
+  Future<_TrackedPullStream?> _openInitialPullStream(
     NodeId peer,
     String cid, {
     Completer<void>? selectionFinished,
     Completer<void>? stop,
+    bool anonymousOnly = false,
+    Duration? timeout,
   }) async {
     final retire = stop ?? selectionFinished;
+    final budget = timeout ?? _streamRequestTimeout;
     bool canOpen() =>
         !_disposed &&
         !_contentStreams.closing &&
@@ -1838,10 +1874,10 @@ extension _MessagingContentPull on MessagingService {
     // There is nobody to be anonymous FROM between two devices of one person,
     // and the session it rides is the same authenticated session their sync
     // already uses.
-    final ownDevice = await isOwnDevice?.call(peer) ?? false;
     final useP2P =
+        !anonymousOnly &&
         t is P2PStreamTransport &&
-        (ownDevice ||
+        ((await isOwnDevice?.call(peer) ?? false) ||
             (_p2pStreamsEnabled &&
                 !_anonymous &&
                 await _p2pStreamAllowed(peer)));
@@ -1872,7 +1908,7 @@ extension _MessagingContentPull on MessagingService {
       if (useP2P) {
         stream = await _contentStreams.awaitOpen(
           () => (t as P2PStreamTransport).openP2PStream(peer),
-          timeout: _streamRequestTimeout,
+          timeout: budget,
           stop: retire?.future,
         );
         openedDirect = stream != null;
@@ -1882,7 +1918,7 @@ extension _MessagingContentPull on MessagingService {
           () => (t as StreamTransport).openStream(
             _contentAvailability.streamTargetFor(peer, cid),
           ),
-          timeout: _streamRequestTimeout,
+          timeout: budget,
           stop: retire?.future,
         );
       }
@@ -1902,7 +1938,11 @@ extension _MessagingContentPull on MessagingService {
       await _MessagingContentStreamLifecycle._abort(stream);
       return null;
     }
-    final tracked = _trackPullStream(cid, stream);
+    final tracked = _contentStreams.trackPull(
+      cid,
+      stream,
+      direct: openedDirect,
+    );
     if (selectionFinished != null) {
       // The native onion opener may return a handle while still connecting.
       // Only a connected stream wins; the file request goes to the winner.
@@ -1910,7 +1950,7 @@ extension _MessagingContentPull on MessagingService {
         await _waitForContentStreamConnection(
           tracked,
           cid,
-          _streamRequestTimeout - sw.elapsed,
+          budget - sw.elapsed,
           canWait: canOpen,
         );
         if (!canOpen()) {
@@ -1969,6 +2009,7 @@ extension _MessagingContentPull on MessagingService {
         ? peers.length
         : _streamPullMaxAttempts;
     final legacyPeers = <NodeId>{};
+    NodeId? anonymousRetry;
     ContentManifest? resumeManifest;
     var resumePiece = 0;
     _pullStarted(cid);
@@ -1991,10 +2032,16 @@ extension _MessagingContentPull on MessagingService {
         final attemptStream = stream;
         stream = null;
         ReliableStream? current;
-        final attemptPeer = attemptStream != null
-            ? peer
-            : peers[(attempt - 1) % peers.length];
+        final alternate = anonymousRetry;
+        anonymousRetry = null;
+        final attemptPeer =
+            alternate ??
+            (attemptStream != null
+                ? peer
+                : peers[(attempt - 1) % peers.length]);
         var attemptFailed = false;
+        var canSwitchRoute = false;
+        var openedDirect = false;
         try {
           if (_contentAvailability.isGoneSource(cid, attemptPeer.hex)) {
             current = attemptStream;
@@ -2003,10 +2050,19 @@ extension _MessagingContentPull on MessagingService {
           }
           current =
               attemptStream ??
-              await _openRetryStream(attemptPeer, cid, attempt);
+              (alternate != null
+                  ? await _openInitialPullStream(
+                      attemptPeer,
+                      cid,
+                      anonymousOnly: true,
+                    )
+                  : await _openRetryStream(attemptPeer, cid, attempt));
           if (current == null) {
             throw StateError('stream retry-open unavailable');
           }
+          final opened = current;
+          openedDirect = opened is _TrackedPullStream && opened.direct;
+          canSwitchRoute = true;
           devLog(
             () =>
                 'xVeil[content]: stream-pull request '
@@ -2069,10 +2125,7 @@ extension _MessagingContentPull on MessagingService {
             throw StateError('bad manifest len');
           }
           final mfBytes = await MessagingService._readExactly(current, mfLen)
-              .timeout(
-                MessagingService._streamManifestTimeout,
-                onTimeout: () => null,
-              );
+              .timeout(MessagingService._streamManifestTimeout);
           if (mfBytes == null) throw StateError('manifest truncated');
           final m = ContentManifest.fromJson(
             jsonDecode(utf8.decode(mfBytes)) as Map<String, dynamic>,
@@ -2138,6 +2191,7 @@ extension _MessagingContentPull on MessagingService {
             if (!isCurrent()) throw const _DownloadPreparationRetired();
             final pieceLen = m.pieceLength(pi);
             while (bufLen < pieceLen) {
+              canSwitchRoute = true;
               final chunk = await current
                   .read(maxBytes: MessagingService._streamReadChunk)
                   .timeout(
@@ -2154,6 +2208,7 @@ extension _MessagingContentPull on MessagingService {
               readBytes = (readBytes + chunk.length).clamp(0, m.size).toInt();
               emitReadProgress();
             }
+            canSwitchRoute = false;
             final acc = buf.takeBytes(); // clears buf
             final piece = acc.length == pieceLen
                 ? acc
@@ -2198,6 +2253,7 @@ extension _MessagingContentPull on MessagingService {
           attemptFailed = true;
           if (!isCurrent()) break;
           if (e is _LegacyContentStream && legacyPeers.add(attemptPeer)) {
+            anonymousRetry = alternate;
             attempt--;
             continue;
           }
@@ -2228,6 +2284,15 @@ extension _MessagingContentPull on MessagingService {
                 'xVeil[content]: stream-pull attempt $attempt failed '
                 '${cid.substring(0, 12)}: $e',
           );
+          if (openedDirect &&
+              canSwitchRoute &&
+              (payloadStarted || e is TimeoutException)) {
+            // Before the manifest, EOF can be an explicit refusal. Switch
+            // routes on silence, or after the holder started serving the file.
+            anonymousRetry = attemptPeer;
+            attempt--;
+            continue;
+          }
           if (attempt == maxAttempts) {
             break;
           }
@@ -2276,7 +2341,7 @@ extension _MessagingContentPull on MessagingService {
     return ok;
   }
 
-  Future<ReliableStream?> _openRetryStream(
+  Future<_TrackedPullStream?> _openRetryStream(
     NodeId peer,
     String cid,
     int attempt, {
@@ -2368,7 +2433,7 @@ extension _MessagingContentPull on MessagingService {
             '${cid.substring(0, 12)} -> ${peer.short} '
             '(attempt $attempt, ${openedDirect ? 'direct-session' : 'anonymous'})',
       );
-      return _trackPullStream(cid, stream);
+      return _contentStreams.trackPull(cid, stream, direct: openedDirect);
     } catch (e) {
       devLog(
         () =>
@@ -2377,10 +2442,6 @@ extension _MessagingContentPull on MessagingService {
       );
       return null;
     }
-  }
-
-  ReliableStream _trackPullStream(String contentId, ReliableStream stream) {
-    return _contentStreams.trackPull(contentId, stream);
   }
 
   // The bytes and destination are already committed. A receipt can update

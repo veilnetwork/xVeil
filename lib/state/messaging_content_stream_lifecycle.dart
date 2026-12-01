@@ -201,9 +201,13 @@ class _MessagingContentStreamLifecycle {
     unawaited(job.catchError((_) {}));
   }
 
-  ReliableStream trackPull(String contentId, ReliableStream stream) {
+  _TrackedPullStream trackPull(
+    String contentId,
+    ReliableStream stream, {
+    required bool direct,
+  }) {
     late final _TrackedPullStream tracked;
-    tracked = _TrackedPullStream(stream, () {
+    tracked = _TrackedPullStream(stream, direct, () {
       final active = _pullStreams[contentId];
       active?.remove(tracked);
       if (active?.isEmpty ?? false) _pullStreams.remove(contentId);
@@ -316,9 +320,10 @@ class _StreamOpenOutcome {
 /// user cancellation a concrete native handle to interrupt even while Dart is
 /// blocked in [ReliableStream.read].
 class _TrackedPullStream implements ConnectionAwareReliableStream {
-  _TrackedPullStream(this._inner, this._onDone);
+  _TrackedPullStream(this._inner, this.direct, this._onDone);
 
   final ReliableStream _inner;
+  final bool direct;
   final void Function() _onDone;
   bool _done = false;
 
