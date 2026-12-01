@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:typed_data';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/transport/content_stream_credit.dart';
+import 'package:xveil/data/transport/stream_write_idle.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 
 class _Channel {
@@ -47,8 +49,15 @@ class _End implements ReliableStream {
   _End(this.outgoing, this.incoming);
   final _Channel outgoing, incoming;
   int reads = 0, aborts = 0;
+  Future<void>? writeGate;
+
   @override
-  Future<void> write(Uint8List data) async => outgoing.add(data);
+  Future<void> write(Uint8List data) async {
+    final gate = writeGate;
+    if (gate != null) await gate;
+    outgoing.add(data);
+  }
+
   @override
   Future<Uint8List> read({int maxBytes = 65536}) {
     reads++;
@@ -67,6 +76,85 @@ class _End implements ReliableStream {
 
 void main() {
   const idle = Duration(seconds: 2);
+  test('valid credit starts a fresh deadline for the next native write', () {
+    fakeAsync((clock) {
+      const deadline = Duration(seconds: 30);
+      final down = _Channel(), up = _Channel();
+      final source = _End(down, up);
+      final sender = ContentStreamCreditSender(source, ackTimeout: deadline);
+      sender.write(Uint8List(ContentStreamCredit.windowBytes));
+      clock.flushMicrotasks();
+      expect(down.bytes, ContentStreamCredit.windowBytes);
+
+      final gate = Completer<void>();
+      source.writeGate = gate.future;
+      var completed = false;
+      Object? failure;
+      writeStreamWithIdleTimeout(
+        sender,
+        Uint8List(1),
+        idle: deadline,
+        timeoutLabel: 'native write idle',
+      ).then<void>(
+        (_) => completed = true,
+        onError: (Object error) => failure = error,
+      );
+      clock.elapse(const Duration(seconds: 25));
+      expect(source.reads, 1);
+      down.read(ContentStreamCredit.ackBytes);
+      up.add(
+        Uint8List(8)
+          ..buffer.asByteData().setUint64(0, ContentStreamCredit.ackBytes),
+      );
+      clock.elapse(const Duration(seconds: 25));
+      expect(failure, isNull);
+      expect(completed, isFalse);
+
+      gate.complete();
+      clock.flushMicrotasks();
+      expect(completed, isTrue);
+      expect(
+        down.bytes,
+        ContentStreamCredit.windowBytes - ContentStreamCredit.ackBytes + 1,
+      );
+      expect(clock.pendingTimers, isEmpty);
+    });
+  });
+
+  test('waiting for credit uses one deadline even for a partial credit', () {
+    fakeAsync((clock) {
+      const deadline = Duration(seconds: 30);
+      final down = _Channel(), up = _Channel();
+      final source = _End(down, up);
+      final sender = ContentStreamCreditSender(source, ackTimeout: deadline);
+      sender.write(Uint8List(ContentStreamCredit.windowBytes));
+      clock.flushMicrotasks();
+      expect(down.bytes, ContentStreamCredit.windowBytes);
+
+      Object? failure;
+      writeStreamWithIdleTimeout(
+        sender,
+        Uint8List(1),
+        idle: const Duration(seconds: 10),
+        timeoutLabel: 'native write idle',
+      ).then<void>(
+        (_) => fail('the receiver never supplied a complete credit'),
+        onError: (Object error) => failure = error,
+      );
+      clock.elapse(const Duration(seconds: 25));
+      expect(failure, isNull);
+      up.add(Uint8List(1));
+      clock.flushMicrotasks();
+      expect(source.reads, 2);
+      clock.elapse(const Duration(seconds: 5));
+      expect(failure, isA<ContentStreamCreditTimeout>());
+
+      sender.abort();
+      clock.flushMicrotasks();
+      expect(clock.pendingTimers, isEmpty);
+    });
+  });
+
   test(
     'slow consumer bounds manifest and payload without loss or overflow',
     () async {
@@ -234,9 +322,8 @@ void main() {
       throwsA(isA<ContentStreamCreditTimeout>()),
     );
     await Future<void>.delayed(Duration.zero);
-    expect(sender.waitingForCredit, isTrue);
+    expect(source.reads, 2);
     await failed;
-    expect(sender.waitingForCredit, isFalse);
     await expectLater(
       sender.close(),
       throwsA(isA<ContentStreamCreditTimeout>()),

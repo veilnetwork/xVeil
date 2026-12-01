@@ -759,7 +759,7 @@ extension _MessagingContentServer on MessagingService {
       );
     } catch (e) {
       failed = true;
-      _recordStreamServeTimeout(e, stream, stallStage);
+      _recordStreamServeTimeout(e, stallStage);
       if (e is _SourceAccessRevoked && activeCid != null) {
         await _contentAvailability.replyContentGone(peer, activeCid);
       }
@@ -780,7 +780,7 @@ extension _MessagingContentServer on MessagingService {
         }
       } catch (e) {
         if (!failed) {
-          _recordStreamServeTimeout(e, stream, FileServeStallStage.close);
+          _recordStreamServeTimeout(e, FileServeStallStage.close);
         }
       }
     }
@@ -788,15 +788,11 @@ extension _MessagingContentServer on MessagingService {
 
   void _recordStreamServeTimeout(
     Object error,
-    ReliableStream stream,
     FileServeStallStage stage,
   ) {
     if (error is! TimeoutException) return;
     final cause = switch (error) {
       ContentStreamCreditTimeout() => FileServeStallCause.waitingForCredit,
-      StreamWriteIdleTimeout()
-          when stream is ContentStreamCreditSender && stream.waitingForCredit =>
-        FileServeStallCause.waitingForCredit,
       StreamWriteIdleTimeout(hadProgress: true) =>
         FileServeStallCause.partialWrite,
       StreamWriteIdleTimeout() => FileServeStallCause.noWriteProgress,

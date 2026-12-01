@@ -81,36 +81,29 @@ class ContentStreamCreditSender implements ProgressiveReliableStream {
   final Duration ackTimeout;
   int _sent = 0, _confirmed = 0;
   Future<void> _writes = Future<void>.value();
-  bool _waitingForCredit = false;
-  bool get waitingForCredit => _waitingForCredit;
 
   Future<void> _waitForCredit({bool finishing = false}) async {
     final ack = Uint8List(8);
     var got = 0;
     var expired = false;
     // One deadline for this bounded control frame, including partial reads.
-    _waitingForCredit = true;
-    try {
-      await Future<void>.sync(() async {
-        while (got < ack.length) {
-          final bytes = await _inner.read(maxBytes: ack.length - got);
-          if (expired) return;
-          if (bytes.isEmpty || bytes.length > ack.length - got) {
-            throw StateError('content stream credit truncated');
-          }
-          ack.setAll(got, bytes);
-          got += bytes.length;
+    await Future<void>.sync(() async {
+      while (got < ack.length) {
+        final bytes = await _inner.read(maxBytes: ack.length - got);
+        if (expired) return;
+        if (bytes.isEmpty || bytes.length > ack.length - got) {
+          throw StateError('content stream credit truncated');
         }
-      }).timeout(
-        ackTimeout,
-        onTimeout: () {
-          expired = true;
-          throw ContentStreamCreditTimeout(ackTimeout);
-        },
-      );
-    } finally {
-      _waitingForCredit = false;
-    }
+        ack.setAll(got, bytes);
+        got += bytes.length;
+      }
+    }).timeout(
+      ackTimeout,
+      onTimeout: () {
+        expired = true;
+        throw ContentStreamCreditTimeout(ackTimeout);
+      },
+    );
     final consumed = ack.buffer.asByteData().getUint64(0);
     final next = _confirmed + ContentStreamCredit.ackBytes;
     if (consumed > _sent ||
@@ -125,17 +118,26 @@ class ContentStreamCreditSender implements ProgressiveReliableStream {
   Future<void> write(Uint8List data) =>
       writeWithProgress(data, onProgress: (_) {});
 
+  /// Notify the deadline owner when credit starts and when a valid credit
+  /// allows the next native write. A failed credit wait ends the operation.
   @override
   Future<void> writeWithProgress(
     Uint8List data, {
     required void Function(int admittedBytes) onProgress,
-  }) => _writes = _writes.then((_) => _write(data, onProgress));
+    void Function(bool waitingForCredit)? onCreditWait,
+  }) => _writes = _writes.then((_) => _write(data, onProgress, onCreditWait));
 
-  Future<void> _write(Uint8List data, void Function(int) onProgress) async {
+  Future<void> _write(
+    Uint8List data,
+    void Function(int) onProgress,
+    void Function(bool)? onCreditWait,
+  ) async {
     var offset = 0;
     while (offset < data.length) {
       if (_sent - _confirmed == ContentStreamCredit.windowBytes) {
+        onCreditWait?.call(true);
         await _waitForCredit();
+        onCreditWait?.call(false);
       }
       final n = math.min(
         data.length - offset,

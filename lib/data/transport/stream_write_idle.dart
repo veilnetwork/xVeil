@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'content_stream_credit.dart';
 import 'veil_transport.dart';
 
 class StreamWriteIdleTimeout extends TimeoutException {
@@ -46,19 +47,32 @@ Future<void> writeStreamWithIdleTimeout(
     });
   }
 
+  void recordProgress(int bytes) {
+    if (done.isCompleted || bytes <= admitted || bytes > data.length) return;
+    admitted = bytes;
+    arm();
+  }
+
   arm();
-  Future<void>.sync(
-    () => stream.writeWithProgress(
-      data,
-      onProgress: (bytes) {
-        if (done.isCompleted || bytes <= admitted || bytes > data.length) {
-          return;
-        }
-        admitted = bytes;
-        arm();
-      },
-    ),
-  ).then(
+  Future<void>.sync(() {
+    if (stream is ContentStreamCreditSender) {
+      return stream.writeWithProgress(
+        data,
+        onProgress: recordProgress,
+        onCreditWait: (waiting) {
+          // The credit reader owns its own deadline. A valid credit gives the
+          // next native write a full idle interval.
+          if (done.isCompleted) return;
+          if (waiting) {
+            timer?.cancel();
+          } else {
+            arm();
+          }
+        },
+      );
+    }
+    return stream.writeWithProgress(data, onProgress: recordProgress);
+  }).then(
     (_) {
       timer?.cancel();
       if (!done.isCompleted) done.complete();
