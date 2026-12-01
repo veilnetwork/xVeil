@@ -382,6 +382,66 @@ PosixFileFacts? posixDescriptorFacts(int fd) {
   }
 }
 
+final _descriptorChmod = DynamicLibrary.process()
+    .lookupFunction<Int32 Function(Int32, Uint32), int Function(int, int)>(
+      'fchmod',
+    );
+
+/// Set the owner-only mode on the descriptor returned by exclusive creation.
+void posixProtectNewFile(int fd, String path) {
+  final errno = posixErrnoSlot();
+  if (_descriptorChmod(fd, 0x180) != 0) {
+    throw FileSystemException(
+      'Cannot protect the new file',
+      path,
+      OSError('fchmod failed', errno?.value ?? OSError.noErrorCode),
+    );
+  }
+}
+
+/// Write to the descriptor returned by exclusive creation and flush its data.
+void posixWriteNewFile(int fd, String path, List<int> bytes) {
+  final sync = _resolveLibc()?.fsync;
+  if (sync == null) {
+    throw FileSystemException('Cannot flush the new file', path);
+  }
+  final write = DynamicLibrary.process()
+      .lookupFunction<
+        IntPtr Function(Int32, Pointer<Uint8>, UintPtr),
+        int Function(int, Pointer<Uint8>, int)
+      >('write');
+  final errno = posixErrnoSlot();
+  if (bytes.isNotEmpty) {
+    using((arena) {
+      final buffer = arena<Uint8>(bytes.length);
+      buffer.asTypedList(bytes.length).setAll(0, bytes);
+      var offset = 0;
+      while (offset < bytes.length) {
+        final count = write(fd, buffer + offset, bytes.length - offset);
+        final error = count < 0 ? errno?.value : null;
+        if (error == 4) continue; // EINTR
+        if (count <= 0) {
+          throw FileSystemException(
+            'Cannot write the new file',
+            path,
+            OSError('write failed', error ?? OSError.noErrorCode),
+          );
+        }
+        offset += count;
+      }
+    });
+  }
+  while (sync(fd) != 0) {
+    final error = errno?.value;
+    if (error == 4) continue; // EINTR
+    throw FileSystemException(
+      'Cannot flush the new file',
+      path,
+      OSError('fsync failed', error ?? OSError.noErrorCode),
+    );
+  }
+}
+
 /// Apply a mode only to the expected object, through a no-follow handle.
 bool posixSetModeForFile(
   String path,
@@ -397,13 +457,8 @@ bool posixSetModeForFile(
   if (libc == null || open == null || close == null || sync == null) {
     return false;
   }
-  final process = DynamicLibrary.process();
   final apple = Platform.isMacOS || Platform.isIOS;
   try {
-    final chmod = process
-        .lookupFunction<Int32 Function(Int32, Uint32), int Function(int, int)>(
-          'fchmod',
-        );
     return using((arena) {
       // O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK.
       final flags = apple ? 0x1000104 : 0xa0800;
@@ -417,7 +472,7 @@ bool posixSetModeForFile(
             actual.uid == expected.uid &&
             actual.gid == expected.gid &&
             actual.mode == expected.mode &&
-            chmod(fd, mode) == 0 &&
+            _descriptorChmod(fd, mode) == 0 &&
             (applyAcl == null || applyAcl(fd)) &&
             sync(fd) == 0;
       } finally {

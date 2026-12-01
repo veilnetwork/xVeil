@@ -180,10 +180,19 @@ class FileReplacementAccess {
     }
   }
 
-  FileReplacementAccess prepareReplacement(File destination, File temp) {
+  FileReplacementAccess prepareReplacement(
+    File destination,
+    File temp, {
+    String? expectedStagingIdentity,
+  }) {
     checkDestination(destination);
     final previous = posix;
     final staging = capture(temp);
+    if (expectedStagingIdentity != null &&
+        (staging.witness?.identity ?? _temporaryIdentity(temp)) !=
+            expectedStagingIdentity) {
+      throw ManagedFsFailure(ManagedFsFailureKind.changed, path: temp.path);
+    }
     if (staging.witness?.ownerOnly == false) throw _cannotPreservePolicy;
     if (witness == null || _samePolicy(staging)) return staging;
     if (Platform.isWindows) {
@@ -214,12 +223,17 @@ class FileReplacementAccess {
     return ready;
   }
 
-  FileReplacementAccess writeWindowsReplacement(
+  FileReplacementAccess _writeWindowsReplacement(
     File destination,
     File temp,
     String contents,
+    String expectedStagingIdentity,
   ) {
-    final prepared = prepareReplacement(destination, temp);
+    final prepared = prepareReplacement(
+      destination,
+      temp,
+      expectedStagingIdentity: expectedStagingIdentity,
+    );
     windows.writePreferencePayload(
       temp.path,
       prepared.witness!,
@@ -255,7 +269,6 @@ class FileReplacementAccess {
 }
 
 void _verifyPrivateTemporary(File file) {
-  if (!Platform.isWindows && !prefsFilesMustBePrivate()) return;
   try {
     const ManagedFsPlatform().requirePrivateFile(file.path);
   } on ManagedFsFailure catch (error) {
@@ -270,7 +283,7 @@ void _verifyPrivateTemporary(File file) {
   }
 }
 
-File? _reserveTemporary(File file) {
+void _withTemporaryFile(File file, bool Function(File) useCandidate) {
   final legacy = File('${file.path}.tmp');
   final type = FileSystemEntity.typeSync(legacy.path, followLinks: false);
   if (type == FileSystemEntityType.directory) {
@@ -280,10 +293,7 @@ File? _reserveTemporary(File file) {
       path: legacy.path,
     );
   }
-  bool reserve(File candidate) => Platform.isWindows
-      ? windows.createPrivateFile(candidate.path)
-      : PosixSidecarLock.reservePrivate(candidate.path);
-  if (type == FileSystemEntityType.notFound && reserve(legacy)) return legacy;
+  if (type == FileSystemEntityType.notFound && useCandidate(legacy)) return;
   final random = Random.secure();
   for (var attempt = 0; attempt < 8; attempt++) {
     final suffix = List.generate(
@@ -291,19 +301,93 @@ File? _reserveTemporary(File file) {
       (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
     ).join();
     final candidate = File('${legacy.path}-$suffix');
-    if (reserve(candidate)) return candidate;
+    if (useCandidate(candidate)) return;
   }
-  return null;
 }
 
 String? _temporaryIdentity(File file) {
   if (Platform.isWindows) {
     return const ManagedFsPlatform().inspectAcl(file.path).identity;
   }
-  final facts = posixLstat(file.path);
-  return facts == null || !facts.isRegularFile
-      ? null
-      : '${facts.deviceId}:${facts.inode}:${facts.uid}';
+  return _posixTemporaryIdentity(posixLstat(file.path));
+}
+
+String? _posixTemporaryIdentity(PosixFileFacts? facts) =>
+    facts == null || !facts.isRegularFile
+    ? null
+    : '${facts.deviceId}:${facts.inode}:${facts.uid}';
+
+void _requireTemporaryIdentity(File temp, String? expected) {
+  if (expected == null || _temporaryIdentity(temp) != expected) {
+    throw ManagedFsFailure(ManagedFsFailureKind.changed, path: temp.path);
+  }
+}
+
+FileReplacementAccess? _publishPrivatePreferences(
+  File file,
+  FileReplacementAccess access,
+  String contents,
+) {
+  FileReplacementAccess? published;
+  _withTemporaryFile(file, (temp) {
+    String? staged;
+    void publish(FileReplacementAccess prepared) {
+      _requireTemporaryIdentity(temp, staged);
+      temp.renameSync(file.path);
+      staged = null;
+      published = prepared;
+    }
+
+    try {
+      if (Platform.isWindows) {
+        final reserved = windows.createPrivateFile(
+          temp.path,
+          onReserved: (identity) => staged = identity,
+        );
+        if (!reserved) return false;
+        _verifyPrivateTemporary(temp);
+        publish(access._writeWindowsReplacement(file, temp, contents, staged!));
+        return true;
+      }
+      return PosixSidecarLock.reservePrivate(
+        temp.path,
+        onReserved: (fd) {
+          final facts = posixDescriptorFacts(fd);
+          staged = _posixTemporaryIdentity(facts);
+          _requireTemporaryIdentity(temp, staged);
+          final hasInheritedAcl =
+              Platform.isMacOS &&
+              readDarwinStorageAcl(temp.path, facts!)?.isNotEmpty == true;
+          posixProtectNewFile(fd, temp.path);
+          if (hasInheritedAcl) {
+            writePosixStorageAcl(fd, '');
+          }
+          _verifyPrivateTemporary(temp);
+          _requireTemporaryIdentity(temp, staged);
+          // Keep the creation descriptor through publication. Reopening by
+          // name could write to a different file even after a path check.
+          posixWriteNewFile(fd, temp.path, utf8.encode(contents));
+          final prepared = access.prepareReplacement(
+            file,
+            temp,
+            expectedStagingIdentity: staged,
+          );
+          access.checkDestination(file);
+          publish(prepared);
+        },
+      );
+    } finally {
+      try {
+        if (staged != null && _temporaryIdentity(temp) == staged) {
+          temp.deleteSync();
+        }
+      } catch (_) {
+        // A cleanup error must not hide the original save failure.
+      }
+    }
+  });
+  if (published != null) posixFsyncDir(file.parent.path);
+  return published;
 }
 
 /// Inspect the installation-wide choice before using its contents to select
@@ -681,9 +765,6 @@ Future<bool> writePrivateFileAtomically(
   bool requireExpectedAccess = false,
   void Function(StorageAclReplacement)? onAclReplaced,
 }) async {
-  File? temporary;
-  String? staged;
-  const fs = ManagedFsPlatform();
   try {
     _ensurePrivateDir(file.parent);
     final access = FileReplacementAccess.capture(file);
@@ -693,34 +774,8 @@ Future<bool> writePrivateFileAtomically(
                 access.witness?.aclWarning?.fingerprint)) {
       throw ManagedFsFailure(ManagedFsFailureKind.changed, path: file.path);
     }
-    final temp = temporary = _reserveTemporary(file);
-    if (temp == null) return false;
-    staged = _temporaryIdentity(temp);
-    try {
-      fs.makeEmptyFilePrivate(temp.path);
-    } on ManagedFsFailure {
-      _verifyPrivateTemporary(temp);
-      rethrow;
-    }
-    _verifyPrivateTemporary(temp);
-    final FileReplacementAccess prepared;
-    if (Platform.isWindows) {
-      prepared = access.writeWindowsReplacement(file, temp, contents);
-    } else {
-      final handle = await temp.open(mode: FileMode.writeOnly);
-      try {
-        _verifyPrivateTemporary(temp);
-        await handle.writeString(contents);
-        await handle.flush();
-      } finally {
-        await handle.close();
-      }
-      prepared = access.prepareReplacement(file, temp);
-    }
-    await temp.rename(file.path);
-    staged = null;
-    // The rename itself, made durable. Null just means no libc binding here.
-    posixFsyncDir(file.parent.path);
+    final prepared = _publishPrivatePreferences(file, access, contents);
+    if (prepared == null) return false;
     // Read it back. This is the difference between "no call reported an error"
     // and "the bytes are there".
     if (await file.readAsString() != contents) {
@@ -731,15 +786,6 @@ Future<bool> writePrivateFileAtomically(
   } catch (e) {
     onFailure?.call(e);
     devLog(() => 'xVeil[prefs]: could not write ${file.path}: $e');
-    try {
-      if (temporary != null &&
-          staged != null &&
-          _temporaryIdentity(temporary) == staged) {
-        temporary.deleteSync();
-      }
-    } catch (_) {
-      /* the temporary is litter, not a reason to fail differently */
-    }
     return false;
   }
 }
@@ -753,49 +799,14 @@ bool writePrivateFileAtomicallySync(
   bool reportFailure = false,
   void Function(StorageAclReplacement)? onAclReplaced,
 }) {
-  File? temporary;
-  String? staged;
-  const fs = ManagedFsPlatform();
   try {
     _ensurePrivateDir(file.parent);
     final access = FileReplacementAccess.capture(file);
-    final temp = temporary = _reserveTemporary(file);
-    if (temp == null) return false;
-    staged = _temporaryIdentity(temp);
-    try {
-      fs.makeEmptyFilePrivate(temp.path);
-    } on ManagedFsFailure {
-      _verifyPrivateTemporary(temp);
-      rethrow;
-    }
-    _verifyPrivateTemporary(temp);
-    final FileReplacementAccess prepared;
-    if (Platform.isWindows) {
-      prepared = access.writeWindowsReplacement(file, temp, contents);
-    } else {
-      final handle = temp.openSync(mode: FileMode.writeOnly);
-      try {
-        _verifyPrivateTemporary(temp);
-        handle.writeStringSync(contents);
-        handle.flushSync();
-      } finally {
-        handle.closeSync();
-      }
-      prepared = access.prepareReplacement(file, temp);
-    }
-    temp.renameSync(file.path);
-    staged = null;
-    posixFsyncDir(file.parent.path);
-    return file.readAsStringSync() == contents &&
+    final prepared = _publishPrivatePreferences(file, access, contents);
+    return prepared != null &&
+        file.readAsStringSync() == contents &&
         access.checkPublished(file, prepared, onAclReplaced);
   } catch (_) {
-    try {
-      if (temporary != null &&
-          staged != null &&
-          _temporaryIdentity(temporary) == staged) {
-        temporary.deleteSync();
-      }
-    } catch (_) {}
     if (reportFailure) rethrow;
     return false;
   }

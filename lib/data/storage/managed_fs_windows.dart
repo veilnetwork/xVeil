@@ -621,7 +621,8 @@ bool createPrivateDirectory(String path) {
 /// Reserve an empty regular file with a protected DACL from its first instant.
 /// Existing entries are refused. The caller owns the parent and must keep its
 /// grant through publication; this is not a path admission capability.
-bool createPrivateFile(String path) {
+/// [onReserved] receives the file identity from the creation handle.
+bool createPrivateFile(String path, {void Function(String)? onReserved}) {
   final sid = _currentSid();
   final attributes = calloc<win.SECURITY_ATTRIBUTES>();
   final name = path.toNativeUtf16();
@@ -633,7 +634,7 @@ bool createPrivateFile(String path) {
         ..bInheritHandle = 0;
       final handle = win.CreateFile(
         name,
-        win.GENERIC_WRITE,
+        win.GENERIC_WRITE | (onReserved == null ? 0 : win.FILE_READ_ATTRIBUTES),
         win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE,
         attributes,
         win.CREATE_NEW,
@@ -641,7 +642,19 @@ bool createPrivateFile(String path) {
         0,
       );
       if (handle != win.INVALID_HANDLE_VALUE) {
-        win.CloseHandle(handle);
+        try {
+          if (onReserved != null) {
+            using((arena) {
+              final info = arena<win.BY_HANDLE_FILE_INFORMATION>();
+              if (win.GetFileInformationByHandle(handle, info) == 0) {
+                throw ManagedFsFailure(ManagedFsFailureKind.io, path: path);
+              }
+              onReserved(_fileIdentity(info.ref, sid));
+            });
+          }
+        } finally {
+          win.CloseHandle(handle);
+        }
         return true;
       }
       final error = win.GetLastError();

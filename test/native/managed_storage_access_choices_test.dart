@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -95,6 +96,72 @@ void main() {
     expect(target.readAsStringSync(), 'initial');
     expect(sibling.readAsStringSync(), 'keep');
   }, skip: skip);
+
+  for (final sync in [false, true]) {
+    for (final beforeWrite in [true, false]) {
+      test('${sync ? 'sync' : 'async'} save refuses a replaced staging file '
+          '${beforeWrite ? 'before writing' : 'before publishing'}', () async {
+        final target = File('${temp.path}/settings')
+          ..writeAsStringSync('initial');
+        final stage = File('${target.path}.tmp');
+        final moved = File('${temp.path}/moved');
+        final other = File('${temp.path}/other')
+          ..writeAsStringSync('separate file');
+        expect(posixChmod(target.path, 0x180), 0);
+        expect(posixChmod(other.path, 0x180), 0);
+        var movedStage = false;
+        Object? failure;
+        final saved = await IOOverrides.runZoned<Future<bool>>(
+          () async {
+            if (!sync) {
+              return writePrivateFileAtomically(
+                target,
+                'new settings',
+                onFailure: (error) => failure = error,
+              );
+            }
+            try {
+              return writePrivateFileAtomicallySync(
+                target,
+                'new settings',
+                reportFailure: true,
+              );
+            } catch (error) {
+              failure = error;
+              return false;
+            }
+          },
+          fseGetTypeSync: (path, followLinks) => Zone.root.run(() {
+            if (!movedStage &&
+                path == (beforeWrite ? stage.path : target.path) &&
+                stage.existsSync() &&
+                stage.readAsStringSync() ==
+                    (beforeWrite ? '' : 'new settings')) {
+              stage.renameSync(moved.path);
+              other.renameSync(stage.path);
+              movedStage = true;
+            }
+            return FileSystemEntity.typeSync(path, followLinks: followLinks);
+          }),
+        );
+        expect(movedStage, isTrue);
+        expect(saved, isFalse);
+        expect(
+          failure,
+          isA<ManagedFsFailure>()
+              .having(
+                (error) => error.kind,
+                'kind',
+                ManagedFsFailureKind.changed,
+              )
+              .having((error) => error.path, 'path', stage.path),
+        );
+        expect(target.readAsStringSync(), 'initial');
+        expect(stage.readAsStringSync(), 'separate file');
+        expect(moved.readAsStringSync(), beforeWrite ? '' : 'new settings');
+      }, skip: skip);
+    }
+  }
 
   test(
     'a POSIX traversal refusal retains its error and file path',

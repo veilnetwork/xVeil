@@ -223,7 +223,8 @@ final class PosixSidecarLock implements Finalizable {
 
   /// Publish a new empty sidecar with private permissions at creation. A
   /// concurrent publisher can open it as soon as its name becomes visible.
-  static bool reservePrivate(String path) {
+  /// [onReserved] can use the creation descriptor until the callback returns.
+  static bool reservePrivate(String path, {void Function(int fd)? onReserved}) {
     final apple = Platform.isMacOS || Platform.isIOS;
     final lib = DynamicLibrary.process();
     final open = lib
@@ -241,7 +242,13 @@ final class PosixSidecarLock implements Finalizable {
       final flags = 1 | (apple ? 0x1000a00 : 0x800c0);
       final fd = open(name, flags, 0x180);
       if (fd >= 0) {
-        if (close(fd) != 0) {
+        late int closed;
+        try {
+          onReserved?.call(fd);
+        } finally {
+          closed = close(fd);
+        }
+        if (closed != 0) {
           throw const ManagedLeaseFailure(ManagedLeaseFailureKind.invalid);
         }
         return true;
