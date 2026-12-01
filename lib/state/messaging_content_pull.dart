@@ -2241,6 +2241,40 @@ extension _MessagingContentPull on MessagingService {
     return _contentStreams.trackPull(contentId, stream);
   }
 
+  // The bytes and destination are already committed. A receipt can update
+  // the sender's message status, but it cannot decide the local outcome.
+  void _queueContentReceipt(NodeId peer, String ackId) {
+    if (_disposed) return;
+    final epoch = _realtimeControl._consentEpoch(peer);
+    bool current() => _realtimeControl._consentCurrent(peer, epoch);
+    unawaited(
+      _contentReceiptQueue.submit(
+        key: (peer.hex, ackId, epoch),
+        lane: peer.hex,
+        bytes: 256 + 6 * ackId.length,
+        send: () async {
+          if (!current()) return;
+          final contact = await _storage.getContact(peer);
+          if (contact?.status != ContactStatus.accepted &&
+              !await _isSiblingDevice(peer)) {
+            return;
+          }
+          if (!current()) return;
+          devLog(
+            () =>
+                'xVeil[timeline]: content-ack id=$ackId '
+                'via=direct t=${DateTime.now().millisecondsSinceEpoch}',
+          );
+          await _send(
+            peer,
+            WireEnvelope.ack(ackId).encode(),
+            admitTransport: current,
+          );
+        },
+      ),
+    );
+  }
+
   Future<bool> _finishPlainFile(
     ContentManifest manifest,
     _FetchSink sink, {
@@ -2306,17 +2340,7 @@ extension _MessagingContentPull on MessagingService {
     }
     if (!isCurrent()) return false;
     if (receiptPeer != null) {
-      try {
-        await _send(
-          receiptPeer,
-          WireEnvelope.ack(manifest.msgId ?? cid).encode(),
-          admitTransport: isCurrent,
-        );
-      } catch (_) {
-        _forgetFetchSavePath(cid, owner: sink.saveOwner);
-        rethrow;
-      }
-      if (!isCurrent()) return false;
+      _queueContentReceipt(receiptPeer, manifest.msgId ?? cid);
     }
     _forgetFetchSavePath(cid, owner: sink.saveOwner);
     if (reseed && !_contentProgress.isClosed) {
@@ -2378,7 +2402,7 @@ extension _MessagingContentPull on MessagingService {
       surfaceOffer: !groupScoped && !fromSibling,
     );
     if (persisted && !groupScoped) {
-      await _send(peer, WireEnvelope.ack(ackId).encode());
+      _queueContentReceipt(peer, ackId);
     }
     if (persisted) {
       // The holder receipt is live-only observability. The verified blob is
@@ -2481,13 +2505,14 @@ extension _MessagingContentPull on MessagingService {
     if (!fetch.xfer.isComplete) return;
     // Every piece verified AND written → done.
     _contentFetching.take(f.contentId);
+    final groupScoped = _groupPullSourceAllowed(fetch.peer, f.contentId);
     final ackId = fetch.manifest.msgId ?? f.contentId;
     if (sink != null) {
       await _finishPlainFile(
         fetch.manifest,
         sink,
         reseed: false,
-        receiptPeer: fetch.peer,
+        receiptPeer: groupScoped ? null : fetch.peer,
       );
       return;
     }
@@ -2497,7 +2522,6 @@ extension _MessagingContentPull on MessagingService {
           'xVeil[content]: COMPLETE ${f.contentId.substring(0, 12)} '
           '(${fetch.manifest.size}B) streamed to disk',
     );
-    final groupScoped = _groupPullSourceAllowed(fetch.peer, f.contentId);
     final persisted = await _persistReceivedContent(
       fetch.peer,
       fetch.manifest,
@@ -2507,12 +2531,7 @@ extension _MessagingContentPull on MessagingService {
     // file message flips sent->delivered = actually received (a legacy sender
     // without msgId falls back to the contentId — old behaviour).
     if (persisted && !groupScoped) {
-      devLog(
-        () =>
-            'xVeil[timeline]: content-ack id=$ackId '
-            'via=direct t=${DateTime.now().millisecondsSinceEpoch}',
-      );
-      await _send(fetch.peer, WireEnvelope.ack(ackId).encode());
+      _queueContentReceipt(fetch.peer, ackId);
     }
     if (persisted && groupScoped) {
       unawaited(_groupContent.reportVerifiedSources(f.contentId, [fetch.peer]));

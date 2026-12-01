@@ -270,6 +270,12 @@ class MessagingService {
           'xVeil[group]: committed receipt send FAILED (${error.runtimeType}); sender retry retained',
     ),
   );
+  late final _contentReceiptQueue = PostReceiptQueue(
+    maxConcurrent: 2,
+    onError: (error, _) => devLog(
+      () => 'xVeil[content]: delivery receipt send FAILED (${error.runtimeType})',
+    ),
+  );
   late final _groupSourceQueue = PostReceiptQueue(
     maxBytes: 512 * 1024,
     maxConcurrent: 4,
@@ -4938,6 +4944,7 @@ class MessagingService {
     final largeFramesClosed = _largeFrames.close();
     final postReceiptsClosed = _postReceipts.close();
     final groupReceiptsClosed = _groupReceiptQueue.close();
+    final contentReceiptsClosed = _contentReceiptQueue.close();
     final groupSourceClosed = _groupSourceQueue.close();
     final contactResponsesClosed = _contactResponseQueue.close();
     final contactAcceptancesClosed = _contacts.close();
@@ -4977,6 +4984,7 @@ class MessagingService {
     await largeFramesClosed;
     await postReceiptsClosed;
     await groupReceiptsClosed;
+    await contentReceiptsClosed;
     await groupSourceClosed;
     await contactResponsesClosed;
     await contactAcceptancesClosed;

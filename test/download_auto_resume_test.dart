@@ -15,6 +15,7 @@ import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
+import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/state/messaging.dart';
@@ -101,6 +102,7 @@ class _StreamLink implements VeilTransport, StreamTransport {
   /// Frames sent per destination — lets a test count how often a resume tick
   /// actually reached out, which is the thing parking is supposed to stop.
   final sendsTo = <String, int>{};
+  Future<void>? Function(Uint8List)? beforeSend;
 
   @override
   Future<void> send(
@@ -109,6 +111,8 @@ class _StreamLink implements VeilTransport, StreamTransport {
     bool anonymous = false,
   }) async {
     sendsTo[dst.hex] = (sendsTo[dst.hex] ?? 0) + 1;
+    final before = beforeSend?.call(payload);
+    if (before != null) await before;
     peer?._in.add(
       InboundMessage(
         src: _me,
@@ -742,6 +746,87 @@ void main() {
     expect(ev.contentId, cid);
     expect(await sB.loadFile(cid), data);
   }, timeout: const Timeout(Duration(minutes: 1)));
+
+  for (final plaintext in [false, true]) {
+    test('a completed ${plaintext ? 'plaintext' : 'stored'} download survives '
+        'a slow and failed receipt', () async {
+      final data = _rnd(400000, 61);
+      final cid = await offerToB(data, 'receipt-after-file.bin');
+      await pumpEventQueue();
+      final ackId = (await sB.loadMessages(a.hex))
+          .singleWhere((message) => message.fileContentId == cid)
+          .id;
+
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      tB.beforeSend = (payload) {
+        WireEnvelope? envelope;
+        try {
+          envelope = WireEnvelope.decode(payload);
+        } catch (_) {
+          return null;
+        }
+        if (envelope.kind != WireKind.ack ||
+            (envelope.id != ackId && envelope.id != cid)) {
+          return null;
+        }
+        if (!entered.isCompleted) entered.complete();
+        return release.future.then((_) => throw StateError('receipt failed'));
+      };
+      final dir = await Directory.systemTemp.createTemp('xveil-file-receipt-');
+      addTearDown(() => dir.delete(recursive: true));
+      final path = '${dir.path}/received.bin';
+      final out = plaintext
+          ? await File(path).open(mode: FileMode.write)
+          : null;
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+      var failures = 0;
+      final sub = mB.contentDownloadFailed
+          .where((id) => id == cid)
+          .listen((_) => failures++);
+      addTearDown(sub.cancel);
+      final download = out == null
+          ? mB.downloadContentFromAny([a], cid)
+          : mB.downloadContentToFileFromAny(
+              [a],
+              cid,
+              path,
+              write: (offset, bytes) async {
+                await out.setPosition(offset);
+                await out.writeFrom(bytes);
+              },
+              close: () async {
+                await out.close();
+              },
+            );
+      try {
+        await entered.future.timeout(const Duration(seconds: 3));
+        expect(
+          (await received.timeout(const Duration(seconds: 1))).savedToPath,
+          out == null ? null : path,
+        );
+        expect(await download, ContentDownloadResult.started);
+        expect(release.isCompleted, isFalse);
+        expect(
+          out == null ? await sB.loadFile(cid) : await File(path).readAsBytes(),
+          data,
+        );
+        expect(await mA.sendText(b, 'parallel chat receipt'), isTrue);
+        await pumpEventQueue();
+        final chat = (await sA.loadMessages(b.hex)).singleWhere(
+          (m) => m.body == 'parallel chat receipt',
+        );
+        expect(chat.status, MessageStatus.delivered);
+        release.complete();
+        await pumpEventQueue();
+        expect(failures, 0);
+        expect(await mB.pendingAutoResumeContentIds(), isNot(contains(cid)));
+      } finally {
+        if (!release.isCompleted) release.complete();
+        await download;
+      }
+    });
+  }
 
   for (final wake in ['direct route', 'fresh offer', 'route during pull']) {
     test('a $wake advances a download waiting for backoff', () async {
