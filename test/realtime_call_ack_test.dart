@@ -188,6 +188,33 @@ void main() {
     expect(await aStore.pendingOutboxFrames(), isEmpty);
   });
 
+  test('an authenticated cancellation receipt retires the restored offer '
+      'before any outbox flush', () async {
+    const callId = 'canceled-before-first-flush';
+    Future<String> enqueue(CallSignalType type) async {
+      final id = 'call:$callId:${type.name}:${peer.hex}';
+      final signal = CallSignal(callId: callId, type: type);
+      await aStore.enqueueOutboxFrame(
+        id,
+        peer.hex,
+        WireEnvelope.callSignal(signal.encode()).withFrameId(id).encode(),
+      );
+      return id;
+    }
+
+    await enqueue(CallSignalType.offer);
+    final cancellation = await enqueue(CallSignalType.cancel);
+    await sender.deliverInbound(
+      InboundMessage(
+        src: peer,
+        payload: WireEnvelope.ack(cancellation).encode(),
+        provenance: SenderProvenance.signed,
+      ),
+    );
+    await pumpEventQueue();
+    expect(await aStore.pendingOutboxFrames(), isEmpty);
+  });
+
   test(
     'receipt refusal reasons export only bounded source-owned codes',
     () async {

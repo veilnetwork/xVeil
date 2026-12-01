@@ -4,12 +4,14 @@ import '../../domain/peer_authorization.dart';
 import 'kv_log_store.dart' show SlotUtilization;
 import '../../core/ids.dart';
 import '../../domain/call_log.dart';
+import '../../domain/call_signal.dart';
 import '../../domain/chat.dart';
 import '../../domain/event.dart';
 import '../../domain/message_deletion.dart';
 import '../../domain/identity.dart';
 import '../../domain/inline_custom_emoji.dart';
 import '../../domain/roster.dart';
+import '../transport/wire_envelope.dart';
 
 export '../../domain/message_deletion.dart';
 
@@ -516,11 +518,13 @@ abstract interface class Storage {
   /// Mark [frameId] delivered (recipient acked) so the flush stops re-driving it.
   /// Retire the durable frame [frameId], but only if it was addressed to
   /// [fromPeerHex]. See `HiddenVolumeStorage.ackOutboxFrame` (audit XV-02).
+  /// An acknowledged call ending also retires its obsolete offer.
   /// A retirement accepted before orderly closure settles before the store closes.
   Future<void> ackOutboxFrame(String frameId, {required String fromPeerHex});
 
   /// Retire matching rows in ONE atomic commit. Return only IDs addressed to
   /// [fromPeerHex]. A failure must never expose a partially retired batch.
+  /// An acknowledged call ending also retires its obsolete offer.
   /// Accepted batches settle before orderly closure, like [ackOutboxFrame].
   Future<List<String>> ackOutboxFrames(
     Iterable<String> frameIds, {
@@ -1084,6 +1088,47 @@ class OutboxFrame {
   /// point of the queue is that a peer away for a day still finds its frames,
   /// and a migration is no reason to drop them.
   final int? enqueuedAtMs;
+
+  static bool mayWithdrawCallOffer(String frameId, String peerHex) =>
+      frameId.startsWith('call:') &&
+      (frameId.endsWith(':cancel:$peerHex') || frameId.endsWith(':end:$peerHex'));
+
+  static String? callOfferWithdrawnBy(CallSignal signal, String peerHex) =>
+      switch (signal.type) {
+        CallSignalType.cancel || CallSignalType.end =>
+          'call:${signal.callId}:offer:$peerHex',
+        _ => null,
+      };
+
+  String? get withdrawnCallOfferFrameId {
+    if (!mayWithdrawCallOffer(frameId, peerHex)) return null;
+    final signal = _readCallSignal();
+    return signal == null ? null : callOfferWithdrawnBy(signal, peerHex);
+  }
+
+  bool get isCallOffer =>
+      frameId.endsWith(':offer:$peerHex') &&
+      _readCallSignal()?.type == CallSignalType.offer;
+
+  CallSignal? _readCallSignal() {
+    try {
+      final envelope = WireEnvelope.decode(wire);
+      if (envelope.kind != WireKind.callSignal ||
+          envelope.frameId != frameId ||
+          envelope.seq != null) {
+        return null;
+      }
+      final signal = CallSignal.tryDecode(envelope.body);
+      if (signal == null ||
+          frameId != 'call:${signal.callId}:${signal.type.name}:$peerHex') {
+        return null;
+      }
+      return signal;
+    } catch (_) {
+      // An unreadable row cannot authorize removing another frame.
+      return null;
+    }
+  }
 }
 
 typedef ContactAcceptanceAdmission = ({

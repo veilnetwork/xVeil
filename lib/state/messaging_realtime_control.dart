@@ -982,7 +982,7 @@ class _MessagingRealtimeControl {
   }) async {
     if (_owner._disposed || admitHealth?.call() == false) return;
     final outbox = _owner._outbox;
-    final withdrawn = _MessagingOutbox._callOfferWithdrawnBy(signal, peer.hex);
+    final withdrawn = OutboxFrame.callOfferWithdrawnBy(signal, peer.hex);
     if (withdrawn != null) outbox._withdrawCallOffer(peer.hex, withdrawn);
     // MY OWN DEVICE, same shape as [sendP2PEndpoints]: the call fan-out's
     // relayed offers and answered-elsewhere signals address a sibling, which

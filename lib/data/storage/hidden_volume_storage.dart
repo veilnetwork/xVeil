@@ -7383,7 +7383,12 @@ class HiddenVolumeStorage
       (store) => _outboxSerialized(() async {
         // Seal before the first await: arrivals during commit need another turn.
         if (identical(_pendingOutboxAcks, batch)) _pendingOutboxAcks = null;
-        await _ackOutboxFramesCritical(store, batch.ids, fromPeerHex: batch.peer);
+        await _ackOutboxFramesCritical(
+          store,
+          batch.ids,
+          fromPeerHex: batch.peer,
+          includeWithdrawnOffers: true,
+        );
       }),
     );
     _pendingOutboxAcks = batch;
@@ -7396,7 +7401,12 @@ class HiddenVolumeStorage
     required String fromPeerHex,
   }) => _trackLogWrite(
     (store) => _outboxSerialized(
-      () => _ackOutboxFramesCritical(store, frameIds, fromPeerHex: fromPeerHex),
+      () => _ackOutboxFramesCritical(
+        store,
+        frameIds,
+        fromPeerHex: fromPeerHex,
+        includeWithdrawnOffers: true,
+      ),
     ),
   );
 
@@ -7404,6 +7414,7 @@ class HiddenVolumeStorage
     AsyncKvLogStore store,
     Iterable<String> frameIds, {
     required String fromPeerHex,
+    bool includeWithdrawnOffers = false,
   }) async {
     if (!identical(store, _store)) {
       throw StateError('storage session changed before outbox ACK');
@@ -7412,10 +7423,21 @@ class HiddenVolumeStorage
       throw StateError('durable outbox could not be loaded');
     }
     final ids = frameIds
-        .toSet()
         .where((id) => _outboxById[id]?.frame.peerHex == fromPeerHex)
-        .toList();
+        .toSet();
     if (ids.isEmpty) return const <String>[];
+    if (includeWithdrawnOffers) {
+      // Removing the ending first would leave a restored queue free to ring
+      // again. Inspect both authoritative rows under the same write lane.
+      for (final id in ids.toList()) {
+        final offerId = _outboxById[id]!.frame.withdrawnCallOfferFrameId;
+        if (offerId == null) continue;
+        final offer = _outboxById[offerId]?.frame;
+        if (offer != null && offer.peerHex == fromPeerHex && offer.isCallOffer) {
+          ids.add(offerId);
+        }
+      }
+    }
     final payloadIds = <int>{for (final id in ids) ..._outboxById[id]!.logIds};
     // Log tombstones have a per-transaction cap. Small transfers can reclaim
     // their payload in this same commit; larger ones retire the index first.
@@ -7445,7 +7467,7 @@ class HiddenVolumeStorage
         await _cleanupIndexedOutboxCritical();
       }
     } catch (_) {}
-    return ids;
+    return ids.toList();
   }
 
   @override

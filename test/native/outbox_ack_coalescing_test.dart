@@ -13,6 +13,8 @@ import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/hv_kv_log_store.dart';
 import 'package:xveil/data/storage/hv_native.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
+import 'package:xveil/data/transport/wire_envelope.dart';
+import 'package:xveil/domain/call_signal.dart';
 
 import '../support/timed_native_store.dart';
 
@@ -174,16 +176,33 @@ void main() {
         await put('first');
         await put('second');
         await put('keep', peer: 'other');
+        Future<String> enqueueCall(CallSignalType type) async {
+          final fid = 'call:finished:${type.name}:peer';
+          final signal = CallSignal(callId: 'finished', type: type);
+          await storage.enqueueOutboxFrame(
+            fid,
+            'peer',
+            WireEnvelope.callSignal(signal.encode()).withFrameId(fid).encode(),
+          );
+          return fid;
+        }
+        final offer = await enqueueCall(CallSignalType.offer);
+        final cancel = await enqueueCall(CallSignalType.cancel);
         backing.uncertain = uncertain;
         backing.refuse = !uncertain;
         final first = storage.ackOutboxFrame('first', fromPeerHex: 'peer');
         final second = storage.ackOutboxFrame('second', fromPeerHex: 'peer');
+        final ended = storage.ackOutboxFrame(cancel, fromPeerHex: 'peer');
         await Future.wait([
           expectLater(first, throwsStateError),
           expectLater(second, throwsStateError),
+          expectLater(ended, throwsStateError),
         ]);
         expect(backing.commits, 1);
-        final expected = uncertain ? ['keep'] : ['first', 'second', 'keep'];
+        expect(backing.indexDeletes, 4);
+        final expected = uncertain
+            ? ['keep']
+            : ['first', 'second', offer, cancel, 'keep'];
         expect(await pending(storage), unorderedEquals(expected));
         expect(await pending(await reopen()), unorderedEquals(expected));
       },

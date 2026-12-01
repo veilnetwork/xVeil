@@ -8,6 +8,8 @@ import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/transport/loopback_transport.dart';
+import 'package:xveil/data/transport/wire_envelope.dart';
+import 'package:xveil/domain/call_signal.dart';
 import 'package:xveil/state/messaging.dart';
 
 class _AckStore extends SyncWrappedAsyncKvLogStore {
@@ -69,6 +71,52 @@ void main() {
       storage.enqueueOutboxFrame(id, peer, Uint8List.fromList(utf8.encode(id)));
   Future<Set<String>> pending() async =>
       (await storage.pendingOutboxFrames()).map((f) => f.frameId).toSet();
+
+  for (final failure in ['refused', 'uncertain', 'none']) {
+    test('a cancellation ACK retires its offer in the same commit ($failure)',
+        () async {
+      Future<String> call(String peer, String id, CallSignalType type) async {
+        final fid = 'call:$id:${type.name}:$peer';
+        final signal = CallSignal(callId: id, type: type);
+        await storage.enqueueOutboxFrame(
+          fid,
+          peer,
+          WireEnvelope.callSignal(signal.encode()).withFrameId(fid).encode(),
+        );
+        return fid;
+      }
+
+      final offer = await call('peer', 'canceled', CallSignalType.offer);
+      final otherPeer = await call('other', 'canceled', CallSignalType.offer);
+      final otherCall = await call('peer', 'different', CallSignalType.offer);
+      final cancel = await call('peer', 'canceled', CallSignalType.cancel);
+      // An ACK from another recipient cannot retire either half.
+      await storage.ackOutboxFrame(cancel, fromPeerHex: 'other');
+      expect(await pending(), {offer, otherPeer, otherCall, cancel});
+
+      backing.refuse = failure == 'refused';
+      backing.uncertain = failure == 'uncertain';
+      final ack = storage.ackOutboxFrame(cancel, fromPeerHex: 'peer');
+      if (failure == 'none') {
+        await ack;
+      } else {
+        await expectLater(ack, throwsStateError);
+      }
+      final deletes = backing.retirements.single.whereType<DeleteOp>();
+      expect(deletes.where((op) => op.namespace == Ns.outboxIndex), hasLength(2));
+
+      final reopened = HiddenVolumeStorage(
+        ({required password, required create}) => backing.raw,
+      );
+      expect(await reopened.open(password: 'fixture'), isTrue);
+      addTearDown(reopened.close);
+      expect((await reopened.pendingOutboxFrames()).map((f) => f.frameId).toSet(), {
+        otherPeer,
+        otherCall,
+        if (failure == 'refused') ...[offer, cancel],
+      });
+    });
+  }
 
   for (final batch in [false, true]) {
     test('close drains admitted outbox ACKs (batch=$batch)', () async {

@@ -382,13 +382,6 @@ class _MessagingOutbox {
   static const _withdrawnCallOfferCap = 4096;
   final _withdrawnCallOffers = <String>{};
 
-  static String? _callOfferWithdrawnBy(CallSignal signal, String peerHex) =>
-      switch (signal.type) {
-        CallSignalType.cancel || CallSignalType.end =>
-          'call:${signal.callId}:offer:$peerHex',
-        _ => null,
-      };
-
   void _rememberCallOfferWithdrawal(String peerHex, String frameId) {
     final key = _key(peerHex, frameId);
     if (_withdrawnCallOffers.add(key) &&
@@ -409,28 +402,8 @@ class _MessagingOutbox {
 
   void _restoreCallOfferWithdrawals(List<OutboxFrame> frames) {
     for (final frame in frames) {
-      if (!frame.frameId.startsWith('call:') ||
-          (!frame.frameId.endsWith(':cancel:${frame.peerHex}') &&
-              !frame.frameId.endsWith(':end:${frame.peerHex}'))) {
-        continue;
-      }
-      try {
-        final envelope = WireEnvelope.decode(frame.wire);
-        if (envelope.kind != WireKind.callSignal ||
-            envelope.frameId != frame.frameId) {
-          continue;
-        }
-        final signal = CallSignal.tryDecode(envelope.body);
-        if (signal == null ||
-            frame.frameId !=
-                'call:${signal.callId}:${signal.type.name}:${frame.peerHex}') {
-          continue;
-        }
-        final offer = _callOfferWithdrawnBy(signal, frame.peerHex);
-        if (offer != null) _rememberCallOfferWithdrawal(frame.peerHex, offer);
-      } catch (_) {
-        // An unreadable row cannot authorize removing another frame.
-      }
+      final offer = frame.withdrawnCallOfferFrameId;
+      if (offer != null) _rememberCallOfferWithdrawal(frame.peerHex, offer);
     }
   }
 
@@ -2283,7 +2256,19 @@ class _MessagingOutbox {
     }
     _forgetRetiredFrame(peerHex, frameId);
     try {
-      await _owner._storage.ackOutboxFrame(frameId, fromPeerHex: peerHex);
+      final storage = _owner._storage;
+      if (OutboxFrame.mayWithdrawCallOffer(frameId, peerHex)) {
+        final retired = await storage.ackOutboxFrames([
+          frameId,
+        ], fromPeerHex: peerHex);
+        for (final offer in retired) {
+          if (offer == frameId) continue;
+          _rememberCallOfferWithdrawal(peerHex, offer);
+          _forgetRetiredFrame(peerHex, offer);
+        }
+      } else {
+        await storage.ackOutboxFrame(frameId, fromPeerHex: peerHex);
+      }
     } finally {
       _invalidateCandidate(peerHex, frameId);
     }
