@@ -1105,6 +1105,31 @@ Future<void> markRuntimeDirOwned(String dir) async {
 bool runtimeDirIsOurs(String dir) =>
     File('$dir/$kRuntimeDirMarker').existsSync();
 
+/// Remove a runtime base after its individual leases have released their
+/// children. The base marker grants no ownership of any remaining child.
+Future<void> removeOwnedRuntimeBaseIfEmpty(String path) async {
+  if (!runtimeCleanupAllowed(path)) return;
+  final base = Directory(path);
+  try {
+    if (await FileSystemEntity.type(path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return;
+    }
+    final entries = await base.list(followLinks: false).take(2).toList();
+    if (entries.length != 1) return;
+    final marker = entries.single;
+    if (marker is! File || p.basename(marker.path) != kRuntimeDirMarker) {
+      return;
+    }
+    await marker.delete();
+    // A boot may have started since the listing. A nonrecursive delete
+    // protects its new child even if it appeared after the check.
+    await base.delete();
+  } on FileSystemException {
+    // Best effort when the path disappeared or is still in use.
+  }
+}
+
 /// Ownership of ONE runtime directory this process created, and the only thing
 /// that may remove it.
 ///
@@ -3167,6 +3192,7 @@ class RealVeilStack {
     // reads that instead of guessing from whatever I/O happened to touch the
     // tree — and an idle instance does none (report12 X-M11).
     lease.startHeartbeat();
+    EmbeddedNodeController? bootController;
     try {
       return await _startDeniableIn(
         rollbackAnchor: rollbackAnchor,
@@ -3179,6 +3205,7 @@ class RealVeilStack {
         lap: lap,
         lib: lib,
         listenPort: listenPort,
+        ownController: (controller) => bootController = controller,
         lanListen: lanListen,
         anonymous: anonymous,
         lazyMining: lazyMining,
@@ -3193,17 +3220,32 @@ class RealVeilStack {
         meetingPolicy: policy,
         serveDht: serveDht,
       );
-    } catch (_) {
-      // A boot that never completed still made a directory; nothing else will
-      // ever come back for it. Every failure path inside [_startDeniableIn]
-      // arrives here, which is what makes "no start failure leaves the sockets
-      // and the PSK behind" a property of ONE place rather than of five.
-      //
-      // Through a leg so that a throw out of `release()` itself cannot replace
-      // the error that actually explains the failed boot.
-      await runCleanupLegs('veil-stack-boot', [
-        ('runtime dir', () async => lease.release()),
-      ]);
+    } catch (error, stack) {
+      final controller = bootController;
+      if (controller?.lastStopWasAbandoned == true) {
+        devLog(
+          () => 'xVeil[node]: failed boot still owns its runtime directory',
+        );
+        Error.throwWithStackTrace(
+          StateError('$error. Native node shutdown could not be confirmed.'),
+          stack,
+        );
+      }
+
+      Future<void> releaseLease() async {
+        await runCleanupLegs('veil-stack-boot', [
+          ('runtime dir', () async => lease.release()),
+        ]);
+      }
+
+      final configuring = controller?.pendingConfiguration;
+      if (configuring == null) {
+        await releaseLease();
+      } else {
+        // The worker still knows the admin endpoint. Keep its exact lease
+        // until the original request settles, without delaying the failure.
+        unawaited(configuring.then((_) => releaseLease()));
+      }
       rethrow;
     }
   }
@@ -3226,6 +3268,7 @@ class RealVeilStack {
     required int Function() lap,
     required DynamicLibrary? lib,
     required int listenPort,
+    required void Function(EmbeddedNodeController) ownController,
     required bool lanListen,
     required bool anonymous,
     required bool lazyMining,
@@ -3452,6 +3495,7 @@ class RealVeilStack {
         );
       },
     );
+    ownController(controller);
     await controller.start();
     // This lap is the suspect for a slow switch: startDeferred + applyConfig
     // (admin bind/connect) + the readiness poll. A large value here with a

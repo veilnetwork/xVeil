@@ -111,6 +111,47 @@ void main() {
     expect(controller.current.phase, NodePhase.stopped);
   });
 
+  test(
+    'configuration timeout retains the request until it really settles',
+    () async {
+      final oldConfiguration = Completer<void>();
+      final nodes = [_Node(), _Node()];
+      var started = 0;
+      var probes = 0;
+      final controller = EmbeddedNodeController(
+        appSocketPath: 'unused',
+        starter: () => nodes[started++],
+        configure: (node) async {
+          if (identical(node, nodes.first)) await oldConfiguration.future;
+        },
+        configurationTimeout: const Duration(milliseconds: 50),
+        readinessProbe: () async => ++probes == 3,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.start().timeout(const Duration(seconds: 3));
+      expect(controller.current.phase, NodePhase.error);
+      expect(
+        controller.current.message,
+        contains('configuration did not finish'),
+      );
+      expect(controller.pendingConfiguration, isNotNull);
+      expect(probes, 1, reason: 'readiness must wait for configuration');
+
+      final replacing = controller.start();
+      await Future<void>.delayed(Duration.zero);
+      expect(nodes.first.stops, 1);
+      expect(started, 1);
+      expect(probes, 1, reason: 'old request can still reach the admin socket');
+
+      oldConfiguration.completeError(StateError('late native rejection'));
+      await replacing;
+      expect(controller.pendingConfiguration, isNull);
+      expect(started, 2);
+      expect(controller.current.phase, NodePhase.connected);
+    },
+  );
+
   test('concurrent stops wait for the same native exit', () async {
     final exit = Completer<bool>();
     final node = _Node(stopResult: exit.future);

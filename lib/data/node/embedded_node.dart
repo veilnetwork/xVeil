@@ -3084,6 +3084,7 @@ class EmbeddedNodeController implements NodeController {
     EmbeddedNode Function()? starter,
     this.configure,
     Future<bool> Function()? readinessProbe,
+    this.configurationTimeout = const Duration(seconds: 20),
     this.readinessTimeout = const Duration(seconds: 25),
     this.pollInterval = const Duration(milliseconds: 300),
   }) : _starter = starter,
@@ -3098,6 +3099,7 @@ class EmbeddedNodeController implements NodeController {
   final String? configPath;
   final String appSocketPath;
   final DynamicLibrary? lib;
+  final Duration configurationTimeout;
   final Duration readinessTimeout;
   final Duration pollInterval;
 
@@ -3120,6 +3122,9 @@ class EmbeddedNodeController implements NodeController {
   NodeStatus get current => _current;
   @override
   Stream<NodeStatus> status() => _status.stream;
+
+  /// The original configuration work, even after its caller timed out.
+  Future<void>? get pendingConfiguration => _configurationDone;
 
   void _emit(NodeStatus s) {
     _current = s;
@@ -3180,12 +3185,18 @@ class EmbeddedNodeController implements NodeController {
       if (configureNode != null) {
         final settled = Completer<void>();
         _configurationDone = settled.future;
-        try {
-          await configureNode(node);
-        } finally {
-          _configurationDone = null;
-          settled.complete();
-        }
+        final work = Future<void>.sync(() => configureNode(node)).whenComplete(
+          () {
+            _configurationDone = null;
+            settled.complete();
+          },
+        );
+        await work.timeout(
+          configurationTimeout,
+          onTimeout: () => throw StateError(
+            'embedded node configuration did not finish before timeout',
+          ),
+        );
         if (generation != _generation) return;
       }
 

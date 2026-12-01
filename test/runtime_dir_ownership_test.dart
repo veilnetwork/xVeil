@@ -3,8 +3,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/veil_stack.dart';
 
-/// The runtime base can come from `XVEIL_RUNTIME_DIR`, and lock/wipe removes the
-/// claimed directory RECURSIVELY.
+/// The runtime base can come from `XVEIL_RUNTIME_DIR`. The app claims a new
+/// child under that directory, and each boot owns its own lease within it.
 ///
 /// The first fix wrote the marker straight into whatever the variable named,
 /// creating it if absent — so the marker proved "we were once pointed here",
@@ -17,6 +17,29 @@ import 'package:xveil/data/veil_stack.dart';
 /// run on an operator-chosen directory. The base is honoured; only the child is
 /// owned.)
 void main() {
+  test('empty-base cleanup preserves a live lease and unowned entries', () async {
+    final parent = Directory.systemTemp.createTempSync('xveil_empty_runtime');
+    addTearDown(() => parent.deleteSync(recursive: true));
+    final base = await claimRuntimeDirUnder(parent.path, uniqueSuffix: '1');
+    final lease = await RuntimeDirLease.acquire(base);
+    final otherFile = File('$base/unowned.txt')..writeAsStringSync('keep');
+    addTearDown(lease.release);
+
+    await removeOwnedRuntimeBaseIfEmpty(base);
+    expect(Directory(lease.path).existsSync(), isTrue);
+    expect(runtimeDirIsOurs(base), isTrue);
+
+    await lease.release();
+    await removeOwnedRuntimeBaseIfEmpty(base);
+    expect(otherFile.readAsStringSync(), 'keep');
+    expect(runtimeDirIsOurs(base), isTrue);
+
+    await otherFile.delete();
+    await removeOwnedRuntimeBaseIfEmpty(base);
+    expect(Directory(base).existsSync(), isFalse);
+    expect(Directory(parent.path).existsSync(), isTrue);
+  });
+
   group('claiming a runtime directory', () {
     test('claims a fresh child and never the base itself', () async {
       final base = Directory.systemTemp.createTempSync('xveil_claim_base');

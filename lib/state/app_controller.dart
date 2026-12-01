@@ -7208,10 +7208,6 @@ class AppController extends Notifier<AppState> {
     }
   }
 
-  /// Deniability: remove the ephemeral runtime-dir BASE (the parent that holds
-  /// each identity's sockets + the public obfs4 PSK). Each stack already deletes
-  /// its own subdir on dispose; this clears the now-empty base and any straggler
-  /// so NO trace that nodes ran is left in temp after lock/wipe. Best-effort.
   /// Stop the background foreground service on teardown — nothing should keep
   /// the process (or its notification) alive once locked.
   ///
@@ -7227,29 +7223,8 @@ class AppController extends Notifier<AppState> {
   }
 
   Future<void> _cleanRuntimeBase() async {
-    // The parent can still contain a retiring stack's leased directory.
-    if (_retiringStacks.isNotEmpty || _retiringSessions.isNotEmpty) return;
     final base = ref.read(deniableBootProvider)?.runtimeDir;
-    if (base == null || !runtimeCleanupAllowed(base)) return;
-    // Only a directory WE marked (audit X-12). The path can come from
-    // `XVEIL_RUNTIME_DIR`, and this is a recursive delete — a wrong launcher
-    // entry, or the variable set by anything else in the session, otherwise
-    // made lock/wipe erase whatever it pointed at. Leaving a few sockets
-    // behind is a rounding error next to that.
-    if (!runtimeDirIsOurs(base)) {
-      devLog(
-        () =>
-            'xVeil[deniable]: refusing to remove $base — no $kRuntimeDirMarker '
-            'marker, so this directory is not one we created',
-      );
-      return;
-    }
-    try {
-      final d = Directory(base);
-      if (d.existsSync()) await d.delete(recursive: true);
-    } catch (_) {
-      /* leftover sockets are not worth failing teardown on */
-    }
+    if (base != null) await removeOwnedRuntimeBaseIfEmpty(base);
   }
 
   Future<void> _forgetStartupUnlock({bool verifyAbsence = false}) async {

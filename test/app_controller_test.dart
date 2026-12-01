@@ -2040,7 +2040,7 @@ void _runtimeBaseTeardownTests() {
   /// `debugDeniableStackStarter` exists for exactly this and was not used
   /// here. What is under test is what `lock()` does to a directory, and a
   /// node is no part of that.
-  Future<void> lockWithRuntimeDir(String dir) async {
+  Future<void> lockWithRuntimeDir(String dir, {RuntimeDirLease? lease}) async {
     SharedPreferences.setMockInitialValues({});
     final c = ProviderContainer(
       overrides: [
@@ -2059,6 +2059,7 @@ void _runtimeBaseTeardownTests() {
       controller: FakeNodeController(),
       transport: LoopbackTransport(localNodeId: NodeId(Uint8List(32))),
       myInvite: BootstrapInvite(publicKey: Uint8List(32), nonce: Uint8List(8)),
+      runtimeLease: lease,
     );
     await _settle(c);
     await ctrl.completeOnboarding(
@@ -2093,19 +2094,32 @@ void _runtimeBaseTeardownTests() {
   });
 
   test('lock still removes a runtime dir we marked as ours', () async {
-    // The guard must not turn teardown into a no-op: sockets and the obfs4 PSK
-    // are supposed to be gone after lock, and leaving them is the trace the
-    // recursive delete exists to remove.
+    // The stack releases the node's leased files before the empty base
+    // is removed.
     final dir = Directory.systemTemp.createTempSync('xveil_rt_ours');
     addTearDown(() {
       if (dir.existsSync()) dir.deleteSync(recursive: true);
     });
     await markRuntimeDirOwned(dir.path);
-    File('${dir.path}/app.sock').writeAsStringSync('');
+    final lease = await RuntimeDirLease.acquire(dir.path);
+    File('${lease.path}/app.sock').writeAsStringSync('');
+
+    await lockWithRuntimeDir(dir.path, lease: lease);
+
+    expect(dir.existsSync(), isFalse, reason: 'our own runtime dir is reaped');
+  });
+
+  test('lock keeps the lease of an unpublished boot', () async {
+    final dir = Directory.systemTemp.createTempSync('xveil_rt_booting');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    await markRuntimeDirOwned(dir.path);
+    final lease = await RuntimeDirLease.acquire(dir.path);
+    addTearDown(lease.release);
 
     await lockWithRuntimeDir(dir.path);
 
-    expect(dir.existsSync(), isFalse, reason: 'our own runtime dir is reaped');
+    expect(Directory(lease.path).existsSync(), isTrue);
+    expect(runtimeDirIsOurs(dir.path), isTrue);
   });
 }
 
