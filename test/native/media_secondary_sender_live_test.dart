@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:veil_flutter/veil_flutter.dart';
 import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/node_controller.dart';
+import 'package:xveil/data/transport/veil_addressing.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 
 // Run with VEIL_MEDIA_IPC_LIVE=1 and VEIL_FFI_DYLIB pointing at a library
@@ -62,6 +63,39 @@ void main() {
         final destination = (await transport.nodeId()).bytes;
         final txKey = Uint8List.fromList(List.filled(32, 1));
         final rxKey = Uint8List.fromList(List.filled(32, 2));
+        expect(AppHandle.supportsMediaFeedbackSender, isTrue);
+        final blocker = await VeilClient.connect(socket);
+        clients.add(blocker);
+        Future<AppHandle> occupyFeedbackEndpoint() => blocker.bindNamed(
+          namespace: veilChatNamespace,
+          name: veilMediaName,
+          endpointId: 19,
+        );
+        final occupied = await occupyFeedbackEndpoint();
+        apps.add(occupied);
+        chan = await transport.openMediaChannel(
+          destination,
+          txKey: txKey,
+          rxKey: rxKey,
+          relay: true,
+        );
+        expect(transport.mediaChannelStats(chan), isNotNull);
+        expect(transport.hasCallControl(chan), isTrue);
+        final receiverReport = Uint8List.fromList([
+          0x80,
+          201,
+          0,
+          1,
+          0,
+          0,
+          0,
+          7,
+        ]);
+        expect(transport.sendMediaDatagram(chan, receiverReport), 0);
+        transport.closeMediaChannel(chan);
+        chan = null;
+        await occupied.close();
+
         // Exercises the product's second connection and native setter before
         // exposing its channel to WebRTC, without depending on an external peer.
         chan = await transport.openMediaChannel(
@@ -72,6 +106,19 @@ void main() {
         );
         expect(chan, greaterThan(0));
         expect(transport.mediaChannelStats(chan), isNotNull);
+        await expectLater(
+          () async {
+            final extra = await occupyFeedbackEndpoint();
+            await extra.close();
+          },
+          throwsA(
+            isA<VeilException>().having(
+              (error) => error.toString(),
+              'endpoint occupied by the recovered feedback sender',
+              contains('endpoint 19 is already bound'),
+            ),
+          ),
+        );
         expect(transport.supportsCallControl, isTrue);
         expect(
           transport.sendCallControl(chan, Uint8List.fromList([1, 2, 3])),

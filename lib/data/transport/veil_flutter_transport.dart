@@ -344,47 +344,34 @@ class VeilFlutterTransport
   final _feedbackSenders =
       <bool, Future<({VeilClient client, AppHandle app})>>{};
 
-  Future<int> _attachFeedback(int chan, bool identity) async {
-    if (!AppHandle.supportsMediaFeedbackSender || _disposing) return chan;
-    final future = _feedbackSenders.putIfAbsent(identity, () async {
-      final client = await VeilClient.connect(_socketPath);
-      try {
-        final app = identity
-            ? await client.bindNamed(
-                namespace: veilChatNamespace,
-                name: veilMediaName,
-                endpointId: _feedbackEndpointId,
-              )
-            : await client.bindDeviceScoped(
-                namespace: veilChatNamespace,
-                name: veilMediaName,
-                endpointId: _feedbackEndpointId,
-              );
-        return (client: client, app: app);
-      } catch (_) {
-        await client.close();
-        rethrow;
-      }
-    });
+  Future<void> _attachFeedback(int chan, bool identity) async {
+    if (!AppHandle.supportsMediaFeedbackSender) return;
+    final future = _feedbackSenders.putIfAbsent(
+      identity,
+      () => _bindMediaSender(identity, _feedbackEndpointId),
+    );
+    var bound = false;
     try {
       final sender = await future;
-      if (_disposing) throw StateError('transport disposed during media setup');
-      if (!sender.app.configureMediaFeedbackSender(chan)) {
-        throw StateError('media feedback sender unavailable');
+      bound = true;
+      if (_disposing) return;
+      if (sender.app.configureMediaFeedbackSender(chan)) {
+        devLog(() => 'xVeil[call-media]: separate audio feedback configured');
+        return;
       }
-      devLog(() => 'xVeil[call-media]: separate audio feedback configured');
     } catch (_) {
-      try {
-        await future;
-      } catch (_) {
-        if (identical(_feedbackSenders[identity], future)) {
-          _feedbackSenders.remove(identity);
-        }
+      if (!bound && identical(_feedbackSenders[identity], future)) {
+        _feedbackSenders.remove(identity);
       }
-      closeMediaChannel(chan);
-      rethrow;
     }
-    return chan;
+    if (_disposing) return;
+    if (mediaChannelStats(chan) == null) {
+      throw StateError('media channel closed during feedback setup');
+    }
+    // The native channel can send feedback on its existing encrypted route.
+    devLog(
+      () => 'xVeil[call-media]: using the primary sender for audio feedback',
+    );
   }
 
   static const _callControlEndpointId = 18; // Local sender only.
@@ -397,8 +384,9 @@ class VeilFlutterTransport
 
   bool get supportsCallControl => AppHandle.supportsCallControl;
 
-  Future<({VeilClient client, AppHandle app})> _bindCallControl(
+  Future<({VeilClient client, AppHandle app})> _bindMediaSender(
     bool identity,
+    int endpointId,
   ) async {
     final client = await VeilClient.connect(_socketPath);
     try {
@@ -406,12 +394,12 @@ class VeilFlutterTransport
           ? await client.bindNamed(
               namespace: veilChatNamespace,
               name: veilMediaName,
-              endpointId: _callControlEndpointId,
+              endpointId: endpointId,
             )
           : await client.bindDeviceScoped(
               namespace: veilChatNamespace,
               name: veilMediaName,
-              endpointId: _callControlEndpointId,
+              endpointId: endpointId,
             );
       return (client: client, app: app);
     } catch (_) {
@@ -421,11 +409,13 @@ class VeilFlutterTransport
   }
 
   Future<int> _attachCallControl(int chan, bool identity) async {
+    _requireLiveMediaTransport(chan);
     await _attachFeedback(chan, identity);
-    if (!supportsCallControl || _disposing) return chan;
+    _requireLiveMediaTransport(chan);
+    if (!supportsCallControl) return chan;
     final future = _callControlSenders.putIfAbsent(
       identity,
-      () => _bindCallControl(identity),
+      () => _bindMediaSender(identity, _callControlEndpointId),
     );
     try {
       final sender = await future;
@@ -445,7 +435,14 @@ class VeilFlutterTransport
       }
       devLog(() => 'xVeil[call-media]: compact state unavailable');
     }
+    _requireLiveMediaTransport(chan);
     return chan;
+  }
+
+  void _requireLiveMediaTransport(int chan) {
+    if (!_disposing) return;
+    closeMediaChannel(chan);
+    throw StateError('transport disposed during media setup');
   }
 
   bool sendCallControl(
