@@ -179,7 +179,7 @@ class _MessagingContentAvailability {
       devLog(
         () =>
             'xVeil[content]: re-advertise TIMED OUT for '
-            '${contentId.substring(0, 12)} — sender not serving; re-send needed',
+            '${contentId.substring(0, 12)} — no response before retry deadline',
       );
       if (!_owner._contentFailed.isClosed) {
         _owner._contentFailed.add(contentId);

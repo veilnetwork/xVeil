@@ -4184,10 +4184,6 @@ class AppL10nRu extends AppL10n {
       'У отправителя больше нет этого файла — попросите отправить его заново.';
 
   @override
-  String get fileReofferFailed =>
-      'Не удалось получить файл — попросите отправителя переслать его.';
-
-  @override
   String get addIdentityTitle => 'Добавить личность';
 
   @override

@@ -1712,7 +1712,6 @@
   "fileResuming": "Reanudando…",
   "fileDownloadPaused": "Descarga en pausa",
   "fileGoneAskResend": "El remitente ya no tiene este archivo: pídele que lo envíe otra vez.",
-  "fileReofferFailed": "No se pudo obtener el archivo: pide al remitente que lo reenvíe.",
   "addIdentityTitle": "Añadir una identidad",
   "addIdentitySubtitle": "La identidad nueva queda oculta en el mismo archivo. La primera vez que añades una, tu identidad actual y la nueva pasan a gestionarse con una contraseña maestra que defines abajo.",
   "addIdentityCurrentName": "Nombre de tu identidad actual",

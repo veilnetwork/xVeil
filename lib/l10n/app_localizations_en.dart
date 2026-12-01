@@ -4147,10 +4147,6 @@ class AppL10nEn extends AppL10n {
       'The sender no longer has this file — ask them to send it again.';
 
   @override
-  String get fileReofferFailed =>
-      'Couldn\'t get the file — ask the sender to re-send it.';
-
-  @override
   String get addIdentityTitle => 'Add identity';
 
   @override

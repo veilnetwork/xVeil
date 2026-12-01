@@ -3455,9 +3455,8 @@ class MessagingService {
   Stream<({String contentId, int done, int total})> get contentProgress =>
       _contentProgress.stream;
 
-  /// Fires when a user download can't proceed — the re-advertise request timed
-  /// out (the sender no longer serves the file). The UI clears any empty
-  /// destination file and tells the user to ask for a re-send.
+  /// Fires when a download attempt can't proceed. The UI clears the progress
+  /// of that attempt while a saved request and its destination can still resume.
   final _contentFailed = StreamController<String>.broadcast();
   Stream<String> get contentDownloadFailed => _contentFailed.stream;
 

@@ -7238,12 +7238,6 @@ abstract class AppL10n {
   /// **'The sender no longer has this file — ask them to send it again.'**
   String get fileGoneAskResend;
 
-  /// No description provided for @fileReofferFailed.
-  ///
-  /// In en, this message translates to:
-  /// **'Couldn\'t get the file — ask the sender to re-send it.'**
-  String get fileReofferFailed;
-
   /// No description provided for @addIdentityTitle.
   ///
   /// In en, this message translates to:

@@ -381,7 +381,7 @@ void main() {
   );
 
   testWidgets(
-    'a reoffer timeout preserves the selected plaintext file',
+    'a reoffer timeout keeps the selected plaintext file and shows retrying',
     (tester) async {
       final dir = Directory.systemTemp.createTempSync('xveil-chat-resume-');
       final file = File('${dir.path}/large.bin');
@@ -442,9 +442,9 @@ void main() {
           find.text(
             AppL10n.of(
               tester.element(find.byType(ChatScreen)),
-            ).fileReofferFailed,
+            ).fileResuming,
           ),
-          findsNothing,
+          findsOneWidget,
         );
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
