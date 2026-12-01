@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -61,20 +62,31 @@ Future<CloudItem?> importPickedCloudFile(
   final path = picked?.files.single.path;
   if (picked == null || path == null) return null;
   final name = picked.files.single.name;
-  _RangeFileReader? reader;
+  final file = await File(path).open();
+  final reader = _RangeFileReader(file);
   try {
-    final file = File(path);
     final size = await file.length();
-    reader = _RangeFileReader(await file.open(mode: FileMode.read));
+    // The preview and the content hash must describe the same bytes even if
+    // the source is edited while the cloud service is starting. Only images
+    // already small enough for preview decoding need an in-memory snapshot.
+    final snapshot = _canPreview(name, size)
+        ? await reader.read(0, size)
+        : null;
+    if (snapshot != null && snapshot.length != size) {
+      throw FileSystemException('File changed while importing', path);
+    }
     return await service.importContent(
       name: name,
       size: size,
-      readRange: reader.read,
+      readRange: snapshot == null
+          ? reader.read
+          : (offset, length) async =>
+                Uint8List.sublistView(snapshot, offset, offset + length),
       folderId: folderId,
-      thumbnail: await _previewOf(file, name),
+      thumbnail: snapshot == null ? null : await _previewOf(snapshot),
     );
   } finally {
-    await reader?.close();
+    await reader.close();
   }
 }
 
@@ -167,38 +179,53 @@ String formatCloudBytes(int bytes) {
   return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GiB';
 }
 
+bool _canPreview(String name, int size) {
+  const maxEncodedBytes = 32 * 1024 * 1024;
+  const extensions = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp'];
+  return size > 0 &&
+      size <= maxEncodedBytes &&
+      extensions.any(name.toLowerCase().endsWith);
+}
+
 /// A small preview of an imported picture, or null when there is nothing to
 /// preview. Decoding lives here rather than in the service: the state layer
 /// stays free of image codecs and testable without a Flutter binding.
 ///
 /// Failure is never fatal — a file that claims to be a picture and is not, or a
 /// format this platform cannot decode, simply gets no preview.
-Future<Uint8List?> _previewOf(File file, String name) async {
-  const previewWidth = 96;
-  const decodableCeiling = 32 * 1024 * 1024;
-  final lower = name.toLowerCase();
-  const extensions = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp'];
-  if (!extensions.any(lower.endsWith)) return null;
+Future<Uint8List?> _previewOf(Uint8List source) async {
+  const previewEdge = 96;
+  const maxDecodedPixels = 40000000;
+  ui.ImmutableBuffer? buffer;
+  ui.ImageDescriptor? descriptor;
+  ui.Codec? codec;
+  ui.Image? image;
   try {
-    // Decoding wants the whole picture in memory at once, so the very large
-    // ones are left alone: a preview is not worth an out-of-memory on a phone.
-    // Width only, so the shape survives.
-    if (await file.length() > decodableCeiling) return null;
-    final codec = await ui.instantiateImageCodec(
-      await file.readAsBytes(),
-      targetWidth: previewWidth,
-    );
-    final frame = await codec.getNextFrame();
-    final data = await frame.image.toByteData(format: ui.ImageByteFormat.png);
-    frame.image.dispose();
-    codec.dispose();
-    final bytes = data?.buffer.asUint8List();
-    if (bytes == null || bytes.length > CloudService.maxThumbnailBytes) {
+    buffer = await ui.ImmutableBuffer.fromUint8List(source);
+    descriptor = await ui.ImageDescriptor.encoded(buffer);
+    final width = descriptor.width;
+    final height = descriptor.height;
+    if (width <= 0 || height <= 0 || width * height > maxDecodedPixels) {
       return null;
     }
-    return bytes;
+    final scale = min(1.0, previewEdge / max(width, height));
+    codec = await descriptor.instantiateCodec(
+      targetWidth: (width * scale).round().clamp(1, previewEdge),
+      targetHeight: (height * scale).round().clamp(1, previewEdge),
+    );
+    image = (await codec.getNextFrame()).image;
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (data == null || data.lengthInBytes > CloudService.maxThumbnailBytes) {
+      return null;
+    }
+    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
   } catch (_) {
     return null;
+  } finally {
+    image?.dispose();
+    codec?.dispose();
+    descriptor?.dispose();
+    buffer?.dispose();
   }
 }
 
@@ -214,7 +241,7 @@ class _RangeFileReader {
   Future<Uint8List> read(int offset, int length) {
     final result = _gate.then((_) async {
       await _file.setPosition(offset);
-      return Uint8List.fromList(await _file.read(length));
+      return _file.read(length);
     });
     _gate = result.then<void>((_) {}, onError: (_) {});
     return result;

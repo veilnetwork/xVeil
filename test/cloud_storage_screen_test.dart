@@ -1,9 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:file_picker/file_picker.dart';
+import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,6 +21,7 @@ import 'package:xveil/domain/cloud_document_replication.dart';
 import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/domain/device_sync.dart';
 import 'package:xveil/state/cloud_capability_service.dart';
+import 'package:xveil/features/storage/cloud_item_actions.dart';
 import 'package:xveil/features/storage/cloud_storage_screen.dart';
 import 'package:xveil/features/storage/cloud_note_editor.dart';
 import 'package:xveil/features/chat/message_markdown.dart';
@@ -36,6 +41,7 @@ import 'support/fake_hv_container.dart';
 class _Sync implements CloudSyncPort {
   final _changes = StreamController<void>.broadcast();
   final rows = <DeviceSyncRecord>[];
+  Future<void> Function()? beforeRecords;
 
   @override
   NodeId get selfId => NodeId(Uint8List(32)..[0] = 7);
@@ -47,7 +53,11 @@ class _Sync implements CloudSyncPort {
   Future<List<NodeId>> members() async => [selfId];
 
   @override
-  Future<List<DeviceSyncRecord>> records() async => [...rows];
+  Future<List<DeviceSyncRecord>> records() async {
+    final before = beforeRecords;
+    if (before != null) await before();
+    return [...rows];
+  }
 
   @override
   Future<bool> postItem(CloudItem item) async {
@@ -239,6 +249,73 @@ Future<void> openCloudMenu(WidgetTester tester) async {
 }
 
 void main() {
+  test('image import uses the same bytes for the file and preview', () async {
+    final binding = TestWidgetsFlutterBinding.ensureInitialized();
+    final dir = await Directory.systemTemp.createTemp('xveil-cloud-picker-');
+    addTearDown(() => dir.delete(recursive: true));
+    final picked = File('${dir.path}/picture.png');
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawColor(const ui.Color(0xff4080c0), ui.BlendMode.src);
+    final picture = recorder.endRecording();
+    final source = await picture.toImage(2, 192);
+    addTearDown(picture.dispose);
+    addTearDown(source.dispose);
+    final encoded = (await source.toByteData(format: ui.ImageByteFormat.png))!;
+    final png = encoded.buffer.asUint8List(
+      encoded.offsetInBytes,
+      encoded.lengthInBytes,
+    );
+    await picked.writeAsBytes(png);
+
+    final previous = FilePickerPlatform.instance;
+    final picker = FilePickerMacOS();
+    final messenger = binding.defaultBinaryMessenger;
+    FilePickerPlatform.instance = picker;
+    messenger.setMockMethodCallHandler(picker.methodChannel, (call) async {
+      expect(call.method, 'pickFiles');
+      return [picked.path];
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(picker.methodChannel, null);
+      FilePickerPlatform.instance = previous;
+    });
+
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final edited = Uint8List.fromList(png)..[0] = 0;
+    final sync = _Sync();
+    sync.beforeRecords = () async {
+      sync.beforeRecords = null;
+      await picked.writeAsBytes(edited, flush: true);
+    };
+    final service = CloudService(
+      storage,
+      sync,
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(service.close);
+
+    final item = (await importPickedCloudFile(service))!;
+    expect(await picked.readAsBytes(), orderedEquals(edited));
+    expect(await storage.loadFile(item.contentId!), orderedEquals(png));
+
+    final thumbnail = await storage.loadFile(item.thumbContentId!);
+    final codec = await ui.instantiateImageCodec(thumbnail!);
+    try {
+      final frame = await codec.getNextFrame();
+      try {
+        expect(frame.image.width, 1);
+        expect(frame.image.height, 96);
+      } finally {
+        frame.image.dispose();
+      }
+    } finally {
+      codec.dispose();
+    }
+  });
+
   testWidgets('shared-document invite stays explicit and can be rejected', (
     tester,
   ) async {
