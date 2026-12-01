@@ -380,12 +380,7 @@ class _MessagingMessageDelivery {
   /// message waited ~100 s behind them — its ack later still, so the re-sends
   /// fed the queue that delayed the acks that would have stopped them.
   void nudge(String peerHex, {bool force = false}) {
-    // The throttle runs on the service's clock, like the outbox ladder it
-    // gates; it is only ever compared with itself. On the wall clock it let
-    // one nudge through per three REAL seconds, so a test stepping the
-    // service clock saw the rewinds it was asserting about only once, and
-    // stayed green whatever the ladder did.
-    final at = _owner._now();
+    final at = _owner._retryNow();
     final heard = _lastHeardAt[peerHex];
     _lastHeardAt[peerHex] = at;
     final silenceEnded =
@@ -408,30 +403,31 @@ class _MessagingMessageDelivery {
   }
 
   bool _rewindPeerRetries(String peerHex) {
-    final now = wall.clock.now();
-    var changed = false;
+    final now = _owner._retryNow();
+    var pending = false;
     for (final entry in _retryBackoff.entries) {
       final backoff = entry.value;
-      if (backoff.peer != peerHex || !backoff.nextAt.isAfter(now)) continue;
+      if (backoff.peer != peerHex) continue;
+      // A retry already due still needs a wake when the route returns.
+      pending = true;
+      if (!backoff.nextAt.isAfter(now)) continue;
       _retryBackoff[entry.key] = (
         count: backoff.count,
         nextAt: now,
         peer: backoff.peer,
       );
-      changed = true;
     }
-    return changed;
+    return pending;
   }
 
   /// A new session may provide a route for backed-off message deliveries.
   /// Retain the per-peer recovery cooldown even when several sessions return.
   void onOverlayRestored() {
     if (_retryBackoff.isEmpty && _activeMessageSends.isEmpty) return;
-    final at = _owner._now();
-    final now = wall.clock.now();
+    final now = _owner._retryNow();
     bool canNudge(String peer) {
       final last = _lastRecoveryNudgeAt[peer];
-      return last == null || at.difference(last) >= _retryInterval;
+      return last == null || now.difference(last) >= _retryInterval;
     }
 
     // A send may still be preparing its first transport attempt. It holds
@@ -452,8 +448,8 @@ class _MessagingMessageDelivery {
     if (peers.isEmpty) return;
     // Share the recovery cooldown with peer-specific route and inbound hints.
     for (final peer in peers) {
-      _lastNudgeAt[peer] = at;
-      _lastRecoveryNudgeAt[peer] = at;
+      _lastNudgeAt[peer] = now;
+      _lastRecoveryNudgeAt[peer] = now;
       _activeMessageSends[peer]?.retryOnSettlement = true;
     }
     _retryAfterRecovery();
@@ -559,8 +555,7 @@ class _MessagingMessageDelivery {
   Future<void> _retryCallFileOffers() async {
     // At most one offer per pass. Call signaling and media retain their
     // budget, and no contact scan, history sync or mailbox work is needed.
-    final retryNow = _owner._retryNow();
-    final now = wall.clock.now();
+    final now = _owner._retryNow();
     for (final entry in _callFileOffers.entries.toList()) {
       if (_owner._disposed || !_owner.backgroundStashPaused) return;
       final (peerHex, id) = entry.key;
@@ -576,7 +571,7 @@ class _MessagingMessageDelivery {
         _callFileOffers.remove(entry.key);
         continue;
       }
-      if (retryNow.isBefore(pending.firstRetryAt) ||
+      if (now.isBefore(pending.firstRetryAt) ||
           _activeMessageSends.containsKey(peerHex) ||
           (_retryBackoff[id]?.nextAt.isAfter(now) ?? false)) {
         continue;
@@ -652,7 +647,7 @@ class _MessagingMessageDelivery {
         continue;
       }
 
-      final now = wall.clock.now();
+      final now = _owner._retryNow();
       final backoff = _retryBackoff[message.id];
       if (backoff != null && now.isBefore(backoff.nextAt)) continue;
 
@@ -730,7 +725,7 @@ class _MessagingMessageDelivery {
           // can take the retry, once even for a fragmented message.
           admitted = true;
           final count = (backoff?.count ?? 0) + 1;
-          final now = wall.clock.now();
+          final now = _owner._now();
           // Give both routes another chance while a fresh message is still
           // interactive. Leave room for admission and polling jitter so a
           // deadline just past the next tick does not add a whole interval.
@@ -748,7 +743,7 @@ class _MessagingMessageDelivery {
                 );
           _retryBackoff[message.id] = (
             count: count,
-            nextAt: now.add(delay),
+            nextAt: _owner._retryNow().add(delay),
             peer: peer.hex,
           );
           diagnosticJournal.record(
@@ -856,10 +851,11 @@ class _MessagingMessageDelivery {
       return failed;
     }
     final last = _lastReconnectAt[peer.hex];
-    if (last != null && now.difference(last) < _reconnectInterval) {
+    final retryNow = _owner._retryNow();
+    if (last != null && retryNow.difference(last) < _reconnectInterval) {
       return failed;
     }
-    _lastReconnectAt[peer.hex] = now;
+    _lastReconnectAt[peer.hex] = retryNow;
     _owner._mailboxDelivery.removeStashed(peer.hex, reconnectFrameId);
     await _owner.sendDurable(
       peer,

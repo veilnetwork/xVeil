@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
@@ -90,6 +91,7 @@ class _Fixture {
   );
   late MessagingService service;
   var clock = DateTime.now();
+  var wallClockOffset = Duration.zero;
   var inboundSequence = 0;
 
   T finish<T>(Future<T> future) {
@@ -136,7 +138,8 @@ class _Fixture {
       transport,
       storage,
       anonymous: anonymous,
-      now: () => clock,
+      now: () => clock.add(time.elapsed + wallClockOffset),
+      retryNow: () => clock.add(time.elapsed),
     )..start();
     drain();
   }
@@ -254,6 +257,36 @@ Future<void> _withFixture(
 }
 
 void main() {
+  test(
+    'a manual retry and periodic retry share the same elapsed deadline',
+    () => _withFixture((f) {
+      final id = withClock(
+        Clock.fixed(f.clock.add(const Duration(hours: 1))),
+        () => f.queue(_id(2)),
+      );
+      f.time.elapse(const Duration(seconds: 3));
+      expect(f.copies(id), 2);
+    }),
+  );
+
+  test(
+    'changing the wall clock does not consume or bypass route recovery grace',
+    () => _withFixture((f) {
+      final peer = _id(2);
+      final id = f.queue(peer);
+      f.routeUp(peer);
+      expect(f.copies(id), 2);
+      f.wallClockOffset = const Duration(minutes: 1);
+      f.routeUp(peer);
+      expect(f.copies(id), 2);
+      f.wallClockOffset = const Duration(minutes: -1);
+      f.advanceNudgeClock();
+      f.routeUp(peer);
+      expect(f.copies(id), 3);
+      expect(f.time.elapsed, Duration.zero);
+    }),
+  );
+
   test(
     'fresh short messages try both routes at the next retry ticks then back off',
     () => _withFixture((f) {
@@ -755,9 +788,18 @@ void main() {
     'repeated route notifications stay bounded and retain peer scope',
     () => _withFixture((f) {
       final peer = _id(2), other = _id(3);
-      f.hear(peer);
       f.hear(other);
-      final id = f.queue(peer), otherId = f.queue(other);
+      final otherId = f.queue(other);
+      // Give the other peer a wait that stays pending across the route
+      // notifications. An ordinary flush can retry messages already due.
+      for (var i = 0; i < 3; i++) {
+        f.advanceNudgeClock();
+        f.routeUp(other);
+      }
+      final otherCopies = f.copies(otherId);
+      expect(otherCopies, 4);
+      f.hear(peer);
+      final id = f.queue(peer);
       f.advanceNudgeClock();
       f.routeUp(peer);
       expect(f.copies(id), 2);
@@ -766,7 +808,11 @@ void main() {
         f.routeUp(peer);
       }
       expect(f.copies(id), 2, reason: 'route-up storms must not restart sends');
-      expect(f.copies(otherId), 1, reason: 'other peers keep their backoff');
+      expect(
+        f.copies(otherId),
+        otherCopies,
+        reason: 'other peers keep their backoff',
+      );
       f.advanceNudgeClock();
       f.routeUp(peer);
       expect(f.copies(id), 3, reason: 'a later route event remains eligible');
@@ -788,7 +834,7 @@ void main() {
       f.advanceNudgeClock();
       f.routeUp(peer);
       expect(f.copies(id), 3, reason: 'a receipt still retires the retry');
-      expect(f.copies(otherId), 1);
+      expect(f.copies(otherId), otherCopies);
       expect(f.time.elapsed, Duration.zero);
     }),
   );
