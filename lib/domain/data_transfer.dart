@@ -38,6 +38,7 @@
 // was cut here".
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -435,9 +436,7 @@ enum TransferFailure {
   truncated,
   corrupt,
 
-  /// A record declared more bytes than [kTransferMaxRecordBytes]. Its own
-  /// outcome because "the file asks for a gigabyte" is a different thing to
-  /// tell a person than "the file is damaged".
+  /// Metadata or a payload exceeds the archive format's size limit.
   recordTooLarge,
 }
 
@@ -449,6 +448,14 @@ class TransferException implements Exception {
   @override
   String toString() =>
       'TransferException(${failure.name}${detail == null ? '' : ': $detail'})';
+}
+
+Uint8List _encodeTransferMetadata(Map<String, dynamic> metadata) {
+  final bytes = utf8.encode(jsonEncode(metadata));
+  if (bytes.length > kTransferMaxLineBytes) {
+    throw const TransferException(TransferFailure.recordTooLarge, 'metadata');
+  }
+  return bytes;
 }
 
 final Chacha20 _aead = Chacha20.poly1305Aead();
@@ -536,8 +543,7 @@ class DataTransferWriter {
       fileBytes: header.fileBytes,
       seal: seal,
     );
-    final headerLine = jsonEncode(sealed.toJson());
-    final headerBytes = Uint8List.fromList(utf8.encode(headerLine));
+    final headerBytes = _encodeTransferMetadata(sealed.toJson());
     await sink(utf8.encode('$kDataTransferMagic\n'));
     await sink(headerBytes);
     await sink(const [0x0a]);
@@ -549,7 +555,6 @@ class DataTransferWriter {
     if (_closed) {
       throw StateError('the archive is closed');
     }
-    final meta = <String, dynamic>{'k': record.kind.name, ...record.meta};
     // PRESENT MEANS "HAS A PAYLOAD", including an empty one.
     //
     // Omitting `n` for a zero-length payload made an empty file
@@ -557,8 +562,7 @@ class DataTransferWriter {
     // answered null, the importer skipped it, and a file the export had
     // already counted was simply not restored (report27 X04). An archive from
     // an older build still omits the key and still reads as it did.
-    if (record.payload != null) meta['n'] = record.payloadLength;
-    await _body(utf8.encode('${jsonEncode(meta)}\n'));
+    await _writeRecordHeader(record.kind, record.meta, record.payload?.length);
     final payload = record.payload;
     if (payload != null && payload.isNotEmpty) await _body(payload);
   }
@@ -580,11 +584,9 @@ class DataTransferWriter {
     if (_closed) {
       throw StateError('the archive is closed');
     }
-    final head = <String, dynamic>{'k': kind.name, ...meta};
     // Always, for the reason in [add]: a streamed record HAS a payload, and a
     // zero-byte one is a file that exists and is empty.
-    head['n'] = length;
-    await _body(utf8.encode('${jsonEncode(head)}\n'));
+    await _writeRecordHeader(kind, meta, length);
     var written = 0;
     await for (final chunk in payload) {
       written += chunk.length;
@@ -600,6 +602,27 @@ class DataTransferWriter {
         'record payload declared $length bytes and delivered $written',
       );
     }
+  }
+
+  Future<void> _writeRecordHeader(
+    TransferRecordKind kind,
+    Map<String, dynamic> metadata,
+    int? length,
+  ) async {
+    if (length != null && length < 0) {
+      throw const TransferException(TransferFailure.corrupt, 'payload length');
+    }
+    if (length != null && length > kTransferMaxRecordBytes) {
+      throw const TransferException(TransferFailure.recordTooLarge);
+    }
+    final head = <String, dynamic>{
+      'k': kind.name,
+      for (final entry in metadata.entries)
+        if (entry.key != 'k' && entry.key != 'n') entry.key: entry.value,
+      'n': ?length,
+    };
+    await _body(_encodeTransferMetadata(head));
+    await _body(const [0x0a]);
   }
 
   /// Write the end marker and flush what is left.
@@ -687,7 +710,7 @@ class DataTransferReader {
   }
 
   static Future<DataTransferReader> _openOn(_ByteFeed feed) async {
-    final magic = await feed.line();
+    final magic = await feed.line(overflow: TransferFailure.notAnArchive);
     if (magic == null) {
       throw const TransferException(TransferFailure.notAnArchive, 'empty file');
     }
@@ -703,13 +726,12 @@ class DataTransferReader {
     if (headerLine == null) {
       throw const TransferException(TransferFailure.truncated, 'no header');
     }
-    Object? decoded;
+    final TransferHeader? header;
     try {
-      decoded = jsonDecode(headerLine);
+      header = TransferHeader.fromJson(jsonDecode(headerLine));
     } catch (_) {
       throw const TransferException(TransferFailure.corrupt, 'header');
     }
-    final header = TransferHeader.fromJson(decoded);
     if (header == null) {
       throw const TransferException(TransferFailure.unsupportedVersion);
     }
@@ -774,14 +796,23 @@ class DataTransferReader {
             'record header',
           );
         }
-        final kind = TransferRecordKind.fromName(decoded['k'] as String?);
+        final name = decoded['k'];
         final n = decoded['n'];
+        if (name is! String ||
+            name.isEmpty ||
+            (decoded.containsKey('n') && (n is! int || n < 0))) {
+          throw const TransferException(
+            TransferFailure.corrupt,
+            'record header',
+          );
+        }
         if (n is int && n > kTransferMaxRecordBytes) {
           throw const TransferException(TransferFailure.recordTooLarge);
         }
+        final kind = TransferRecordKind.fromName(name);
         // `n` present at all is what says this record carries a payload; its
         // value is how long. Zero is an empty payload, not a missing one.
-        final declared = n is int && n > 0 ? n : 0;
+        final declared = n is int ? n : 0;
         final Uint8List? payload;
         if (n is! int) {
           payload = null;
@@ -817,7 +848,11 @@ class DataTransferReader {
     } finally {
       // However this ended — the end marker, a refusal, or a caller that
       // stopped consuming — the file handle goes back.
-      await close();
+      try {
+        if (!identical(body, _feed)) await body.cancel();
+      } finally {
+        await close();
+      }
     }
   }
 
@@ -894,7 +929,7 @@ class _ByteFeed {
 
   /// Arrived, unconsumed chunks. Bytes are copied ONCE, into whatever the
   /// caller asked for.
-  final List<Uint8List> _chunks = [];
+  final Queue<Uint8List> _chunks = Queue<Uint8List>();
 
   /// How far into `_chunks.first` the reader has already gone.
   int _offset = 0;
@@ -932,18 +967,22 @@ class _ByteFeed {
   Future<void> cancel() async {
     if (_cancelled) return;
     _cancelled = true;
+    _done = true;
+    _chunks.clear();
+    _available = 0;
+    _offset = 0;
     await _it.cancel();
   }
 
   /// Index of [byte] in the queued bytes, or -1.
   int _indexOf(int byte) {
     var seen = 0;
-    for (var i = 0; i < _chunks.length; i++) {
-      final chunk = _chunks[i];
-      final from = i == 0 ? _offset : 0;
+    var from = _offset;
+    for (final chunk in _chunks) {
       final at = chunk.indexOf(byte, from);
       if (at >= 0) return seen + (at - from);
       seen += chunk.length - from;
+      from = 0;
     }
     return -1;
   }
@@ -963,7 +1002,7 @@ class _ByteFeed {
       written += take;
       _offset += take;
       if (_offset >= chunk.length) {
-        _chunks.removeAt(0);
+        _chunks.removeFirst();
         _offset = 0;
       }
     }
@@ -972,29 +1011,36 @@ class _ByteFeed {
   }
 
   /// Up to the next `\n`, decoded as UTF-8; null at end of stream.
-  Future<String?> line() async {
-    while (true) {
-      final nl = _indexOf(0x0a);
-      if (nl >= 0) {
-        final out = utf8.decode(_consume(nl));
-        _consume(1); // the newline itself
-        return out;
-      }
-      // BEFORE THE NEXT PULL, not after it: what is already queued is what
-      // this reader is holding, and the point is not to hold more
-      // (report27 X03).
-      if (_available > kTransferMaxLineBytes) {
-        throw const TransferException(
-          TransferFailure.notAnArchive,
-          'a line past the format\'s ceiling — this is not an archive',
-        );
-      }
+  Future<String?> line({
+    TransferFailure overflow = TransferFailure.recordTooLarge,
+  }) async {
+    var newline = _indexOf(0x0a);
+    while (newline < 0 && _available <= kTransferMaxLineBytes) {
+      final before = _available;
       if (!await _pull()) {
         if (_available == 0) return null;
-        // A last line without its newline is still a line; refusing it would
-        // turn a file some tool trimmed into "not an archive".
-        return utf8.decode(_consume(_available));
+        break;
       }
+      // Bytes already queued were searched before the pull. Scan only the
+      // new chunk, including when a source emits many small fragments.
+      if (_available > before) {
+        final at = _chunks.last.indexOf(0x0a);
+        if (at >= 0) newline = before + at;
+      }
+    }
+    final length = newline < 0 ? _available : newline;
+    if (length > kTransferMaxLineBytes) {
+      throw TransferException(overflow, 'metadata line');
+    }
+    final bytes = _consume(length);
+    if (newline >= 0) _consume(1);
+    try {
+      return utf8.decode(bytes);
+    } on FormatException {
+      throw const TransferException(
+        TransferFailure.corrupt,
+        'metadata encoding',
+      );
     }
   }
 

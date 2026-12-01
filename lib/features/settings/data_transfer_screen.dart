@@ -288,9 +288,18 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
     } catch (e) {
       if (mounted) {
         setState(
-          () => _error = e is TransferReadFailure
-              ? _archiveReadFailure(l, path, e)
-              : shownCause(e, kind: 'transfer'),
+          () => _error = switch (e) {
+            final TransferReadFailure error => _archiveReadFailure(
+              l,
+              path,
+              error,
+            ),
+            TransferException(:final failure) => _archiveFormatFailure(
+              l,
+              failure,
+            ),
+            _ => shownCause(e, kind: 'transfer'),
+          },
         );
       }
       return;
@@ -399,12 +408,7 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
       if (!mounted) return;
       final why = switch (e.cause) {
         final TransferReadFailure error => _archiveReadFailure(l, path, error),
-        TransferException(failure: TransferFailure.truncated) =>
-          l.transferTruncated,
-        TransferException(failure: TransferFailure.corrupt) =>
-          l.transferCorrupt,
-        TransferException(failure: TransferFailure.badPassword) =>
-          l.transferBadPassword,
+        TransferException(:final failure) => _archiveFormatFailure(l, failure),
         _ => l.transferNotAnArchive,
       };
       setState(() {
@@ -426,14 +430,7 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
       if (!mounted) return;
       setState(() {
         _busy = null;
-        _error = switch (e.failure) {
-          TransferFailure.badPassword => l.transferBadPassword,
-          TransferFailure.truncated => l.transferTruncated,
-          TransferFailure.notAnArchive ||
-          TransferFailure.unsupportedVersion => l.transferNotAnArchive,
-          TransferFailure.corrupt => l.transferCorrupt,
-          TransferFailure.recordTooLarge => l.transferTooLarge,
-        };
+        _error = _archiveFormatFailure(l, e.failure);
       });
     } catch (e) {
       devLog(() => 'transfer: import failed: $e');
@@ -445,6 +442,16 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
       }
     }
   }
+
+  String _archiveFormatFailure(AppL10n l, TransferFailure failure) =>
+      switch (failure) {
+        TransferFailure.badPassword => l.transferBadPassword,
+        TransferFailure.truncated => l.transferTruncated,
+        TransferFailure.notAnArchive ||
+        TransferFailure.unsupportedVersion => l.transferNotAnArchive,
+        TransferFailure.corrupt => l.transferCorrupt,
+        TransferFailure.recordTooLarge => l.transferTooLarge,
+      };
 
   String _archiveReadFailure(
     AppL10n l,

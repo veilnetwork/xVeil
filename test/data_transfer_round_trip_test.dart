@@ -514,6 +514,83 @@ void main() {
     );
   });
 
+  test(
+    'malformed metadata retains the report of applied archive settings',
+    () async {
+      final header = TransferHeader(
+        createdMs: 1,
+        nodeIdHex: hexOf(1),
+        includesIdentity: false,
+        includesFiles: false,
+      );
+      final archive = utf8.encode(
+        '$kDataTransferMagic\n${jsonEncode(header.toJson())}\n'
+        '{"k":"setting","key":"nickname:claimed","v":"fixture"}\n'
+        '{"k":7}\n'
+        '{"k":"profile","displayName":"should not be applied"}\n'
+        '{"k":"end"}\n',
+      );
+      final storage = _Space();
+      await expectLater(
+        DataImporter(
+          storage: storage,
+          appliers: _Collector().appliers,
+          selfNodeIdHex: hexOf(1),
+        ).run(bytes: Stream.value(archive)),
+        throwsA(
+          isA<ImportInterrupted>()
+              .having(
+                (error) => error.partial.settingsFilled,
+                'saved settings',
+                1,
+              )
+              .having(
+                (error) => error.cause,
+                'cause',
+                isA<TransferException>().having(
+                  (error) => error.failure,
+                  'failure',
+                  TransferFailure.corrupt,
+                ),
+              ),
+        ),
+      );
+      expect(storage.settings, {'nickname:claimed': 'fixture'});
+      expect(storage.profile, isNull);
+    },
+  );
+
+  test('an invalid identity payload is reported as corrupt', () async {
+    final header = TransferHeader(
+      createdMs: 1,
+      nodeIdHex: hexOf(1),
+      includesIdentity: true,
+      includesFiles: false,
+    );
+    final output = BytesBuilder();
+    final writer = await DataTransferWriter.open(
+      sink: (bytes) async => output.add(bytes),
+      header: header,
+    );
+    await writer.add(
+      TransferRecord(
+        kind: TransferRecordKind.identity,
+        payload: Uint8List.fromList([0xff]),
+      ),
+    );
+    await writer.close();
+    await expectLater(
+      DataImporter.readIdentity(Stream.value(output.takeBytes())),
+      throwsA(
+        isA<TransferException>().having(
+          (error) => error.failure,
+          'failure',
+          TransferFailure.corrupt,
+        ),
+      ),
+    );
+  });
+
   /// A write that threw is not a merge that finished.
   ///
   /// The apply gate survives a failed write on purpose — it must not poison

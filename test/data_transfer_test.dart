@@ -92,6 +92,114 @@ void main() {
 
 
   group('open archive', () {
+    final corruptRecord = throwsA(
+      isA<TransferException>().having(
+        (error) => error.failure,
+        'failure',
+        TransferFailure.corrupt,
+      ),
+    );
+
+    for (final (label, record) in <(String, List<int>)>[
+      ('non-string kind', body('{"k":7}\n')),
+      ('missing kind', body('{"name":"profile"}\n')),
+      ('negative length', body('{"k":"profile","n":-1}\n')),
+      ('non-integer length', body('{"k":"profile","n":"1"}\n')),
+      ('invalid UTF-8', [0xff, 0x0a]),
+    ]) {
+      test('$label is a corrupt record', () async {
+        final bytes = BytesBuilder()
+          ..add(body('$kDataTransferMagic\n'))
+          ..add(body('${jsonEncode(headerFor().toJson())}\n'))
+          ..add(record)
+          ..add(body('{"k":"end"}\n'));
+        await expectLater(read(bytes.takeBytes()), corruptRecord);
+      });
+    }
+
+    test('an unknown textual kind still skips its framed payload', () async {
+      final bytes = BytesBuilder()
+        ..add(body('$kDataTransferMagic\n'))
+        ..add(body('${jsonEncode(headerFor().toJson())}\n'))
+        ..add(body('{"k":"future","n":4}\nD\nAT'))
+        ..add(body('{"k":"profile","displayName":"Me"}\n{"k":"end"}\n'));
+      final records = await read(bytes.takeBytes());
+      expect(records.single.meta['displayName'], 'Me');
+    });
+
+    test(
+      'record metadata cannot override the kind or payload length',
+      () async {
+        final records = await read(
+          await write([
+            const TransferRecord(
+              kind: TransferRecordKind.profile,
+              meta: {'k': 'end', 'n': 12, 'displayName': 'Me'},
+            ),
+          ]),
+        );
+        expect(records.single.kind, TransferRecordKind.profile);
+        expect(records.single.payload, isNull);
+      },
+    );
+
+    test('a malformed seal salt is reported as a corrupt header', () async {
+      final head = headerFor().toJson()
+        ..['seal'] = (cheap().toJson()..['salt'] = '!');
+      await expectLater(
+        DataTransferReader.open(
+          Stream.value(body('$kDataTransferMagic\n${jsonEncode(head)}\n')),
+        ),
+        corruptRecord,
+      );
+    });
+
+    test('a complete metadata line still has a size limit', () async {
+      final bytes = BytesBuilder()
+        ..add(body('$kDataTransferMagic\n'))
+        ..add(body('${jsonEncode(headerFor().toJson())}\n'))
+        ..add(
+          body(
+            '{"k":"profile","displayName":"${'a' * kTransferMaxLineBytes}"}\n',
+          ),
+        )
+        ..add(body('{"k":"end"}\n'));
+      await expectLater(
+        read(bytes.takeBytes()),
+        throwsA(
+          isA<TransferException>().having(
+            (error) => error.failure,
+            'failure',
+            TransferFailure.recordTooLarge,
+          ),
+        ),
+      );
+    });
+
+    test(
+      'the writer refuses oversized metadata before emitting a record',
+      () async {
+        final output = BytesBuilder();
+        final writer = await DataTransferWriter.open(
+          sink: (bytes) async => output.add(bytes),
+          header: headerFor(),
+        );
+        final before = output.length;
+        await expectLater(
+          writer.add(
+            TransferRecord(
+              kind: TransferRecordKind.profile,
+              meta: {'displayName': 'a' * kTransferMaxLineBytes},
+            ),
+          ),
+          throwsA(isA<TransferException>()),
+        );
+        expect(output.length, before);
+        await writer.close();
+        expect(await read(output.takeBytes()), isEmpty);
+      },
+    );
+
     test('records come back exactly as they went in', () async {
       final archive = await write([
         const TransferRecord(

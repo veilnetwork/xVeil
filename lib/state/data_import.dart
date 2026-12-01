@@ -185,6 +185,14 @@ bool _sameBytes(List<int> a, List<int> b) {
   return true;
 }
 
+String _decodeArchivedIdentity(Uint8List bytes) {
+  try {
+    return utf8.decode(bytes).trim();
+  } on FormatException {
+    throw const TransferException(TransferFailure.corrupt, 'identity encoding');
+  }
+}
+
 class DataImporter {
   DataImporter({
     required Storage storage,
@@ -284,7 +292,7 @@ class DataImporter {
         if (record.kind != TransferRecordKind.identity) continue;
         final payload = record.payload;
         if (payload == null || payload.isEmpty) return null;
-        return utf8.decode(payload).trim();
+        return _decodeArchivedIdentity(payload);
       }
       // The header said one was coming and none arrived. A file that lied is
       // refused rather than quietly obeyed, the same way the merge refuses it.
@@ -511,7 +519,7 @@ class DataImporter {
           }
           final payload = record.payload;
           if (payload == null || payload.isEmpty) break;
-          final incoming = utf8.decode(payload).trim();
+          final incoming = _decodeArchivedIdentity(payload);
           final held = (await _storage.loadNodeConfig() ?? '').trim();
           // WHAT IS BEING REPLACED, not merely whether something is there.
           //
