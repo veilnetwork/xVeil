@@ -12,22 +12,13 @@ import 'package:xveil/data/storage/managed_directory_catalog.dart';
 import 'package:xveil/data/storage/managed_fs_platform.dart';
 import 'package:xveil/data/storage/managed_identity_catalog.dart';
 import 'package:xveil/domain/storage_protection.dart';
+import '../support/dart_probe_process.dart';
 
 Future<void> _killAt(String fixture, StorageProtection mode) async {
-  final child = await Process.start(
-    'python3',
-    [
-      '-c',
-      'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])',
-      'dart',
-      'run',
-      'test/native/managed_identity_erase_review_writer.dart',
-      fixture,
-      mode.name,
-    ],
-    environment: {
-      'TMPDIR': Platform.isMacOS ? '/private/tmp/' : Directory.systemTemp.path,
-    },
+  final child = await startDartProbe(
+    'test/native/managed_identity_erase_review_writer.dart',
+    [fixture, mode.name],
+    processGroup: true,
   );
   final output = StringBuffer();
   final stdoutDone = child.stdout.transform(utf8.decoder).forEach(output.write);

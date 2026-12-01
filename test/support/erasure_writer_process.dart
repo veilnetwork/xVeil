@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'dart_probe_process.dart';
 
 Future<void> killErasureWriter(
   String fixture,
@@ -9,22 +10,11 @@ Future<void> killErasureWriter(
   String script = 'test/native/managed_root_erasure_writer.dart',
   List<String> writerArguments = const [],
 }) async {
-  final child = await Process.start(
-    'python3',
-    [
-      '-c',
-      'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])',
-      'dart',
-      'run',
-      script,
-      fixture,
-      phase,
-      ...writerArguments,
-    ],
-    environment: {
-      'TMPDIR': Platform.isMacOS ? '/private/tmp/' : Directory.systemTemp.path,
-    },
-  );
+  final child = await startDartProbe(script, [
+    fixture,
+    phase,
+    ...writerArguments,
+  ], processGroup: true);
   final output = StringBuffer();
   final stdoutDone = child.stdout.transform(utf8.decoder).forEach(output.write);
   final stderrDone = child.stderr.transform(utf8.decoder).forEach(output.write);

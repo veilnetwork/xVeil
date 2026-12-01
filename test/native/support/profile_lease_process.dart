@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import '../../support/dart_probe_process.dart';
 
 class ProfileLeaseProcess {
   ProfileLeaseProcess._(
@@ -17,21 +18,10 @@ class ProfileLeaseProcess {
   int serial = 0;
   bool terminal = false;
   static Future<ProfileLeaseProcess> start(String path) async {
-    final child = await Process.start(
-      'python3',
-      [
-        '-c',
-        'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])',
-        'dart',
-        'run',
-        'test/native/managed_profile_lease_probe.dart',
-        path,
-      ],
-      environment: {
-        'TMPDIR': Platform.isMacOS
-            ? '/private/tmp/'
-            : Directory.systemTemp.path,
-      },
+    final child = await startDartProbe(
+      'test/native/managed_profile_lease_probe.dart',
+      [path],
+      processGroup: true,
     );
     final lines = child.stdout
         .transform(utf8.decoder)

@@ -25,6 +25,7 @@ import 'package:xveil/data/storage/profile_preferences_bootstrap.dart';
 import 'package:xveil/data/storage/profile_preferences.dart';
 import 'package:xveil/data/storage/profile_prefs_store.dart';
 import 'package:xveil/data/storage/storage_acl_approval.dart';
+import '../support/dart_probe_process.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -1308,12 +1309,10 @@ void main() {
       const original = '{"v":1,"e":{}}';
       const next = '{"v":1,"e":{"flutter.flag":{"t":"Bool","v":true}}}';
       expect(await owner.write(original), isTrue);
-      final child = await Process.start('dart', [
-        'run',
+      final child = await startDartProbe(
         'test/native/profile_preferences_admission_probe.dart',
-        managed(),
-        'hold-write',
-      ]);
+        [managed(), 'hold-write'],
+      );
       final held = Completer<void>();
       final output = child.stdout
           .transform(utf8.decoder)
@@ -1473,11 +1472,10 @@ class _GatedLegacyPreferences extends _UnreadableLegacyPreferences {
 }
 
 Future<String> _probe(String profile) async {
-  final process = await Process.start('dart', [
-    'run',
+  final process = await startDartProbe(
     'test/native/profile_preferences_admission_probe.dart',
-    profile,
-  ]);
+    [profile],
+  );
   final output = process.stdout.transform(utf8.decoder).join();
   final errors = process.stderr.transform(utf8.decoder).join();
   var exited = false;

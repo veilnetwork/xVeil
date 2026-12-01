@@ -9,6 +9,7 @@ import 'package:xveil/data/storage/managed_catalog_store.dart';
 import 'package:xveil/data/storage/managed_identity_catalog.dart';
 import 'package:xveil/data/storage/managed_sqlite_connection.dart';
 import 'package:xveil/domain/storage_protection.dart';
+import '../support/dart_probe_process.dart';
 
 void main() {
   test(
@@ -43,22 +44,10 @@ void main() {
           // The group contains only this owned Dart runner and its writer. Native
           // asset hooks may use an intermediate runner, so verify group ownership
           // rather than assuming the script's PID equals Process.pid.
-          final child = await Process.start(
-            'python3',
-            [
-              '-c',
-              'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])',
-              'dart',
-              'run',
-              'test/native/managed_catalog_writer.dart',
-              fixture.path,
-              phase,
-            ],
-            environment: {
-              'TMPDIR': Platform.isMacOS
-                  ? '/private/tmp/'
-                  : Directory.systemTemp.path,
-            },
+          final child = await startDartProbe(
+            'test/native/managed_catalog_writer.dart',
+            [fixture.path, phase],
+            processGroup: true,
           );
           final output = StringBuffer();
           final stdoutDone = child.stdout

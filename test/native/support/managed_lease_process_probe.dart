@@ -3,25 +3,16 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/domain/storage_protection.dart';
+import '../../support/dart_probe_process.dart';
 
 Future<String> probeManagedIdentityLease(
   String path, {
   StorageProtection protection = StorageProtection.encrypted,
 }) async {
-  final child = await Process.start(
-    'python3',
-    [
-      '-c',
-      'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])',
-      'dart',
-      'run',
-      'test/native/managed_identity_lease_probe.dart',
-      path,
-      protection.name,
-    ],
-    environment: {
-      'TMPDIR': Platform.isMacOS ? '/private/tmp/' : Directory.systemTemp.path,
-    },
+  final child = await startDartProbe(
+    'test/native/managed_identity_lease_probe.dart',
+    [path, protection.name],
+    processGroup: true,
   );
   final stdoutDone = child.stdout.transform(utf8.decoder).join();
   final stderrDone = child.stderr.transform(utf8.decoder).join();

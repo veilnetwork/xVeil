@@ -14,6 +14,8 @@ import 'package:xveil/data/storage/managed_fs_platform.dart';
 import 'package:xveil/data/storage/managed_identity_catalog.dart';
 import 'package:xveil/data/storage/rollback_anchor.dart';
 
+import '../support/dart_probe_process.dart';
+
 Uint8List body(int seed) {
   final random = Random(seed);
   return Uint8List.fromList(List.generate(1024, (_) => random.nextInt(256)));
@@ -55,22 +57,10 @@ void main() {
           ).readAsBytesSync();
           originalRoot.close();
 
-          final child = await Process.start(
-            'python3',
-            [
-              '-c',
-              'import os,sys; os.setsid(); os.execvp(sys.argv[1],sys.argv[1:])',
-              'dart',
-              'run',
-              'test/native/managed_identity_reclaim_writer.dart',
-              location.path,
-              cut.name,
-            ],
-            environment: {
-              'TMPDIR': Platform.isMacOS
-                  ? '/private/tmp/'
-                  : Directory.systemTemp.path,
-            },
+          final child = await startDartProbe(
+            'test/native/managed_identity_reclaim_writer.dart',
+            [location.path, cut.name],
+            processGroup: true,
           );
           final output = StringBuffer();
           final out = child.stdout
