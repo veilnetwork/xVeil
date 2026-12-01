@@ -74,25 +74,34 @@ const int _ownerOnlyDir = 0x1C0; // 0700
 /// chmod cannot establish that boundary.
 bool prefsFilesMustBePrivate() => Platform.isMacOS || Platform.isLinux;
 
-/// New POSIX directories start private. Existing permissions belong to the
-/// operator and must survive saving or migrating preferences.
-void _ensurePrivateDir(Directory dir) {
+/// Create missing preference directories privately and publish each new POSIX
+/// directory entry before using it. Existing directories keep their access.
+void ensurePrivatePreferencesDirectory(Directory dir) {
   if (Platform.isWindows) {
     dir.createSync(recursive: true);
     return;
   }
   if (dir.existsSync()) return;
-  _ensurePrivateDir(dir.parent);
-  final result = posixMkdirResult(dir.path, _ownerOnlyDir);
-  if (result == null && !prefsFilesMustBePrivate()) {
-    dir.createSync(recursive: true);
-  } else if (result?.code != 0 && !dir.existsSync()) {
-    throw FileSystemException(
-      'Could not create a private profile directory',
-      dir.path,
-      OSError('mkdir failed', result?.errno ?? OSError.noErrorCode),
-    );
+  final parent = dir.parent;
+  if (parent.path == dir.path) {
+    throw FileSystemException('Cannot open the profile directory', dir.path);
   }
+  ensurePrivatePreferencesDirectory(parent);
+  withPosixDirectoryFlush(parent.path, (flush) {
+    final result = posixMkdirResult(dir.path, _ownerOnlyDir);
+    if (result == null && !prefsFilesMustBePrivate()) {
+      dir.createSync(recursive: true);
+    } else if (result?.code != 0 && !dir.existsSync()) {
+      throw FileSystemException(
+        'Could not create a private profile directory',
+        dir.path,
+        OSError('mkdir failed', result?.errno ?? OSError.noErrorCode),
+      );
+    }
+    // A concurrent creator may have returned from mkdir but not synced the
+    // parent yet. Confirm the directory name in that case as well.
+    flush();
+  });
 }
 
 const _cannotPreservePolicy = ManagedFsFailure(
@@ -586,7 +595,7 @@ Future<bool> writeProfileChoiceAtomically(
 }) async {
   RandomAccessFile? lock;
   try {
-    _ensurePrivateDir(file.parent);
+    ensurePrivatePreferencesDirectory(file.parent);
     final lockFile = File('${file.path}.lock');
     if (FileSystemEntity.typeSync(lockFile.path, followLinks: false) ==
         FileSystemEntityType.notFound) {
@@ -657,7 +666,7 @@ Future<T> withProfilePreferencesWriteLock<T>(
   File file,
   FutureOr<T> Function() work,
 ) async {
-  _ensurePrivateDir(file.parent);
+  ensurePrivatePreferencesDirectory(file.parent);
   final sidecar = File('${file.path}.lock');
   if (FileSystemEntity.typeSync(sidecar.path, followLinks: false) ==
       FileSystemEntityType.notFound) {
@@ -800,7 +809,7 @@ Future<bool> writePrivateFileAtomically(
   void Function(StorageAclReplacement)? onAclReplaced,
 }) async {
   try {
-    _ensurePrivateDir(file.parent);
+    ensurePrivatePreferencesDirectory(file.parent);
     final access = FileReplacementAccess.capture(file);
     if (requireExpectedAccess &&
         (expectedAccess?.identity != access.witness?.identity ||
@@ -834,7 +843,7 @@ bool writePrivateFileAtomicallySync(
   void Function(StorageAclReplacement)? onAclReplaced,
 }) {
   try {
-    _ensurePrivateDir(file.parent);
+    ensurePrivatePreferencesDirectory(file.parent);
     final access = FileReplacementAccess.capture(file);
     final prepared = _publishPrivatePreferences(file, access, contents);
     return prepared != null &&

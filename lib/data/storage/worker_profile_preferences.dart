@@ -416,7 +416,7 @@ void _profilePreferencesEntry(
   late final File file;
   try {
     final suppliedBase = File(config.path).parent;
-    suppliedBase.createSync(recursive: true);
+    ensurePrivatePreferencesDirectory(suppliedBase);
     gate = StorageProfileCoordinator.forPreferences(suppliedBase.path);
     profile = gate.profileDirectory;
     profileWitness = fs.inspect(profile);

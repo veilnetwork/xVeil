@@ -11,6 +11,7 @@ import 'package:shared_preferences_windows/shared_preferences_windows.dart';
 
 import '../../core/filesystem_errors.dart';
 import '../../core/log.dart';
+import '../../core/posix_file_facts.dart' show withPosixDirectoryFlush;
 import '../../core/storage_acl_vault.dart';
 import '../../domain/profile_preferences_layout.dart';
 import 'app_profile.dart';
@@ -961,6 +962,17 @@ Future<void> _migrateLegacy(
       }
     }
     if (copied.isEmpty) return;
+    if (!Platform.isWindows &&
+        copied.any((key) {
+          final route = routes[key];
+          return route != null && route.owner != AppProfiles.defaultName;
+        })) {
+      // The preference file's own directory has already been flushed. Check
+      // the names of the profile and profiles directories too, even if an
+      // earlier launch created them and left an unconfirmed copy.
+      withPosixDirectoryFlush(dir.path, (flush) => flush());
+      withPosixDirectoryFlush(supportDir, (flush) => flush());
+    }
     // The platform store has no conditional delete. Keep the final read close
     // to the clear, and leave other keys untouched when its values have changed.
     final cleanupSource = _freshLegacyReader(legacy);

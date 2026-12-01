@@ -41,6 +41,96 @@ void main() {
       (Platform.isMacOS || Platform.isLinux) &&
       posixFactsAvailable &&
       posixEuid() != 0;
+  for (final (existingCopy, managed) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
+    test(
+      'named profile migration retains legacy settings when its namespace '
+      'cannot be flushed (existing copy=$existingCopy, managed=$managed)',
+      () async {
+        const key = 'flutter.locale.decoy';
+        final legacy = InMemorySharedPreferencesStore.withData({key: 'ru'});
+        final path = profilePrefsPath(support.path, 'decoy');
+        if (existingCopy) {
+          final existing = await ProfilePreferencesStore.load(path);
+          expect(
+            await existing.setValue('String', 'flutter.locale', 'ru'),
+            isTrue,
+          );
+        }
+        Future<String> install() async {
+          final profile = await installProfilePreferences(
+            supportDir: support.path,
+            args: const ['--profile', 'decoy'],
+            environment: const {},
+            legacyBackend: legacy,
+            openOwnedFile: managed ? ManagedProfilePreferencesFile.open : null,
+          );
+          if (managed) {
+            final installed =
+                SharedPreferencesStorePlatform.instance
+                    as ProfilePreferencesStore;
+            await installed.releaseFile();
+          }
+          return profile;
+        }
+
+        expect(posixChmod(support.path, 0xc0), 0);
+        try {
+          expect(await install(), 'decoy');
+          expect(await legacy.getAll(), {key: 'ru'});
+          expect(File(path).existsSync(), existingCopy);
+        } finally {
+          expect(posixChmod(support.path, 0x1c0), 0);
+        }
+        expect(await install(), 'decoy');
+        expect(await legacy.getAll(), isEmpty);
+        expect(_fileEntries(path), {'flutter.locale': 'ru'});
+      },
+      skip: !canRefuseDirectoryOpen,
+    );
+  }
+
+  test(
+    'native preference startup reports a refused new profile namespace',
+    () async {
+      final path = profilePrefsPath(support.path, 'decoy');
+      expect(posixChmod(support.path, 0xc0), 0);
+      ManagedProfilePreferencesFile? owner;
+      try {
+        await expectLater(
+          ManagedProfilePreferencesFile.open(
+            path,
+          ).then((value) => owner = value),
+          throwsA(
+            isA<ManagedWorkerFailure>()
+                .having(
+                  (error) => error.filesystemFailure?.path,
+                  'path',
+                  support.path,
+                )
+                .having(
+                  (error) => error.filesystemFailure?.posixError,
+                  'errno',
+                  13,
+                ),
+          ),
+        );
+        expect(Directory('${support.path}/profiles').existsSync(), isFalse);
+      } finally {
+        await owner?.close();
+        expect(posixChmod(support.path, 0x1c0), 0);
+      }
+      final retried = await ManagedProfilePreferencesFile.open(path);
+      addTearDown(retried.close);
+      expect(await retried.write('{"v":1,"e":{}}'), isTrue);
+      expect(await retried.read(), '{"v":1,"e":{}}');
+    },
+    skip: !canRefuseDirectoryOpen,
+  );
+
   for (final sync in [false, true]) {
     test(
       'a refused preference directory flush preserves the old file (sync=$sync)',
