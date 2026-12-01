@@ -264,12 +264,12 @@ class _MessagingContentAvailability {
 
   bool matchesHolderRoute(
     String contentId,
-    String holder,
+    NodeId holder,
     NodeId peer,
     NodeId? device,
   ) {
-    final target = _holderDevices[contentId]?[holder];
-    if (holder == peer.hex) {
+    final target = _holderDevices[contentId]?[holder.hex];
+    if (holder == peer) {
       return device == null || target == null || target == device;
     }
     return target == peer;

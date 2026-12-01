@@ -5036,7 +5036,7 @@ class _PendingDownload {
   final String mode;
   final String? savedPath;
   final String? destinationIdentity;
-  final List<String> peers; // node-id hexes known to hold the content
+  final Set<NodeId> peers;
   final DateTime requestedAt;
 
   String? get externalPath => mode == modeFile ? savedPath : null;
@@ -5046,7 +5046,7 @@ class _PendingDownload {
     'mode': mode,
     if (savedPath != null) 'path': savedPath,
     if (destinationIdentity != null) 'destinationIdentity': destinationIdentity,
-    'peers': peers,
+    'peers': [for (final peer in peers) peer.hex],
     'at': requestedAt.toIso8601String(),
   };
 
@@ -5054,17 +5054,25 @@ class _PendingDownload {
     final cid = json['cid'];
     final mode = json['mode'];
     if (cid is! String || cid.isEmpty || mode is! String) return null;
-    final peers = json['peers'];
+    final peers = <NodeId>{};
+    final encodedPeers = json['peers'];
+    if (encodedPeers is List) {
+      for (final hex in encodedPeers.whereType<String>()) {
+        try {
+          peers.add(NodeId.fromHex(hex));
+        } on ArgumentError {
+          // A bad holder hint does not invalidate this download request.
+        } on FormatException {
+          // Keep the remaining holders and allow later source discovery.
+        }
+      }
+    }
     return _PendingDownload(
       contentId: cid,
       mode: mode == modeFile ? modeFile : modeStore,
       savedPath: json['path'] as String?,
       destinationIdentity: json['destinationIdentity'] as String?,
-      peers: [
-        if (peers is List)
-          for (final p in peers)
-            if (p is String) p,
-      ],
+      peers: Set.unmodifiable(peers),
       requestedAt:
           DateTime.tryParse(json['at'] as String? ?? '') ?? DateTime.now(),
     );

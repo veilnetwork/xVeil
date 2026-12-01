@@ -404,7 +404,7 @@ class _MessagingDownloadResume {
         _owner._cancelledDownloads.contains(contentId)) {
       return;
     }
-    final peerHexes = [for (final peer in peers) peer.hex];
+    final holders = [for (final peer in peers) NodeId(peer.bytes)];
     await _mutatePending((map) {
       // Preparation can yield on storage/source discovery before recording.
       // Cancellation must win over that suspended attempt, including a write
@@ -419,7 +419,7 @@ class _MessagingDownloadResume {
         destinationIdentity: savedPath == null
             ? prior?.destinationIdentity
             : destinationIdentity,
-        peers: {...?prior?.peers, ...peerHexes}.toList(growable: false),
+        peers: Set.unmodifiable({...?prior?.peers, ...holders}),
         requestedAt: prior?.requestedAt ?? DateTime.now(),
       );
     }, isCurrent: isCurrent);
@@ -556,9 +556,9 @@ class _MessagingDownloadResume {
     if (!_canResume) return;
     final warmed = <String>{};
     for (final entry in pending.entries) {
-      for (final hex in entry.value.peers) {
+      for (final peer in entry.value.peers) {
         final target = _owner._contentAvailability.streamTargetFor(
-          NodeId.fromHex(hex),
+          peer,
           entry.key,
         );
         // One identity may have offered different files from different devices.
@@ -780,15 +780,9 @@ class _MessagingDownloadResume {
         _schedule(contentId, after: liveGrace * 2);
         return;
       }
-      final recorded = <NodeId>[];
-      for (final hex in intent.peers) {
-        try {
-          recorded.add(NodeId.fromHex(hex));
-        } catch (_) {}
-      }
       var peers = await _owner._downloadSourceCandidates(
         contentId,
-        recorded,
+        intent.peers,
         includeStored: false,
       );
       if (!isCurrent()) return;

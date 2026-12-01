@@ -130,7 +130,8 @@ class _StreamLink implements VeilTransport, StreamTransport {
   Future<void> dispose() async => _in.close();
 
   @override
-  Future<void> warmStreamPeer(NodeId dst) async {}
+  Future<void> warmStreamPeer(NodeId dst) async => warmedPeers.add(dst.hex);
+  final warmedPeers = <String>[];
 
   /// Stream opens per destination — lets a test say WHO was contacted.
   final openStreamAttempts = <String, int>{};
@@ -1046,6 +1047,75 @@ void main() {
       expect(await sB.loadFile(cid), bytes);
     },
   );
+
+  for (final legacy in [true, false]) {
+    test('malformed holders do not stop startup downloads in the '
+        '${legacy ? 'legacy setting' : 'registry file'}', () async {
+      await mB.dispose();
+      final byId = <String, Uint8List>{};
+      for (var index = 0; index < 2; index++) {
+        final bytes = _rnd(400000, 91 + index);
+        final cid = await mA.sendFileStreaming(
+          b,
+          'resume-$index.bin',
+          bytes.length,
+          (offset, length) async =>
+              Uint8List.sublistView(bytes, offset, offset + length),
+          close: () async {},
+        );
+        expect(cid, isNotNull);
+        byId[cid!] = bytes;
+      }
+      final spaced = '${a.hex.substring(0, 32)} ${a.hex.substring(32)}';
+      final withoutHolder = _id(98).hex;
+      final requestedAt = DateTime.now().toIso8601String();
+      final raw = jsonEncode([
+        {
+          'cid': withoutHolder,
+          'mode': 'store',
+          'peers': ['invalid'],
+          'at': requestedAt,
+        },
+        for (final (index, cid) in byId.keys.indexed)
+          {
+            'cid': cid,
+            'mode': 'store',
+            'peers': index == 0
+                ? ['short', 'z' * 64, 42, spaced, a.hex]
+                : [a.hex],
+            'at': requestedAt,
+          },
+      ]);
+      if (legacy) {
+        await sB.putSetting('pending_downloads', raw);
+      } else {
+        await sB.storeFile('download-resume.registry.v1', utf8.encode(raw));
+        await sB.putSetting('pending_downloads', 'file:v1');
+      }
+      mB = _makeService(tB, sB)..downloadResumeStartDelay = Duration.zero;
+      final completed = mB.contentReceived
+          .map((e) => e.contentId)
+          .where(byId.containsKey)
+          .distinct()
+          .take(byId.length)
+          .toList();
+      final paused = mB.contentResumeState.firstWhere(
+        (states) => states[withoutHolder] == ContentResumeState.paused,
+      );
+      mB.start();
+      await paused.timeout(const Duration(seconds: 12));
+      expect(
+        await completed.timeout(const Duration(seconds: 12)),
+        unorderedEquals(byId.keys),
+      );
+      expect(tB.warmedPeers, [a.hex]);
+      expect(tB.openStreamAttempts.keys, [a.hex]);
+      for (final entry in byId.entries) {
+        expect(await sB.loadFile(entry.key), entry.value);
+      }
+      expect(await mB.pendingAutoResumeContentIds(), contains(withoutHolder));
+    });
+  }
 
   test(
     'an offer arriving during the intent write supplies the missing holder',

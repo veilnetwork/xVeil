@@ -641,7 +641,13 @@ void main() {
             {
               'cid': cid(i),
               'mode': 'store',
-              'peers': [peer.hex],
+              'peers': [
+                'bad',
+                peer.hex.toUpperCase(),
+                '${peer.hex.substring(0, 32)} ${peer.hex.substring(32)}',
+                peer.hex,
+                7,
+              ],
               'at': DateTime.now().toIso8601String(),
             },
         ]),
@@ -649,6 +655,12 @@ void main() {
       expect(await service.pendingAutoResumeContentIds(), hasLength(3));
       await service.cancelContentDownload(cid(0));
       expect(await s.getSetting('pending_downloads'), 'file:v1');
+      final saved =
+          jsonDecode(utf8.decode((await s.loadFile(registry))!)) as List;
+      expect(saved.map((entry) => entry['peers']), [
+        [peer.hex],
+        [peer.hex],
+      ]);
       await restart();
       expect(
         await service.pendingAutoResumeContentIds(),
