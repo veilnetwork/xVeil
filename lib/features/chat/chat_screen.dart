@@ -168,6 +168,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// store, where they belong — and `build` takes the screen off B.
   late final Storage _storage;
   late final MessagingService _messaging;
+  final _plainDownloadNotices =
+      <String, ({String path, String name, Object token})>{};
+  StreamSubscription<({String contentId, String name, String? savedToPath})>?
+  _plainDownloadReceived;
+  StreamSubscription<String>? _plainDownloadCancelled;
 
   final _input = CustomEmojiEditingController();
   // Keep the composer focused across sends — TextInputAction.send drops focus by
@@ -522,6 +527,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _disappearingTimer = null;
     _highlightTimer?.cancel();
     _chatSearchDebounce?.cancel();
+    _stopPlainDownloadNotices();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       try {
@@ -562,6 +568,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _chatSearchDebounce?.cancel();
     _highlightTimer?.cancel();
     _disappearingTimer?.cancel();
+    _stopPlainDownloadNotices();
     _chatSearchCtl.dispose();
     _input.dispose();
     _inputFocus.dispose();
@@ -1282,32 +1289,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
       return;
     }
-    final svc = _messaging;
-    // Snackbar once the streamed plaintext file is fully written.
-    svc.contentReceived
-        .firstWhere((e) => e.contentId == cid && e.savedToPath == dest)
-        .then((e) {
-          if (!mounted || !_stillOurs()) return;
-          if (Platform.isAndroid || Platform.isIOS) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(l.chatFileDownloadedInApp),
-                action: SnackBarAction(
-                  label: l.chatFileSaveAs,
-                  onPressed: () =>
-                      unawaited(_exportSavedFile(e.savedToPath!, name)),
-                ),
-              ),
-            );
-          } else {
-            _snack('${l.chatFileSaved}: ${e.savedToPath}');
-          }
-        })
-        .catchError((_) {
-          /* stream closed before completion */
-        });
+    final noticeToken = Object();
+    _plainDownloadNotices[cid] = (path: dest, name: name, token: noticeToken);
+    _plainDownloadReceived ??= _messaging.contentReceived.listen(
+      _showPlainDownloadNotice,
+    );
+    _plainDownloadCancelled ??= _messaging.contentDownloadCancelled.listen(
+      _plainDownloadNotices.remove,
+    );
+    bool ownsNotice() =>
+        identical(_plainDownloadNotices[cid]?.token, noticeToken);
+
     try {
-      final r = await svc.downloadContentToFile(
+      final r = await _messaging.downloadContentToFile(
         _peer,
         cid,
         dest,
@@ -1316,12 +1310,52 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         write: download.write,
         close: download.close,
       );
-      if (_stillOurs() && r == ContentDownloadResult.requestedReoffer) {
+      if (ownsNotice() &&
+          _stillOurs() &&
+          r == ContentDownloadResult.requestedReoffer) {
         _snack(l.fileRequestingResend);
       }
     } catch (_) {
-      if (_stillOurs()) _snack(l.chatFileSaveFailed);
+      if (ownsNotice()) {
+        _plainDownloadNotices.remove(cid);
+        if (_stillOurs()) _snack(l.chatFileSaveFailed);
+      }
     }
+  }
+
+  void _showPlainDownloadNotice(
+    ({String contentId, String name, String? savedToPath}) event,
+  ) {
+    final pending = _plainDownloadNotices[event.contentId];
+    if (pending == null || pending.path != event.savedToPath) return;
+    _plainDownloadNotices.remove(event.contentId);
+    if (!_stillOurs()) return;
+    final l = AppL10n.of(context);
+    if (Platform.isAndroid || Platform.isIOS) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(l.chatFileDownloadedInApp),
+          action: SnackBarAction(
+            label: l.chatFileSaveAs,
+            onPressed: () {
+              if (_stillOurs()) {
+                unawaited(_exportSavedFile(pending.path, pending.name));
+              }
+            },
+          ),
+        ),
+      );
+    } else {
+      _snack('${l.chatFileSaved}: ${pending.path}');
+    }
+  }
+
+  void _stopPlainDownloadNotices() {
+    _plainDownloadNotices.clear();
+    unawaited(_plainDownloadReceived?.cancel());
+    unawaited(_plainDownloadCancelled?.cancel());
+    _plainDownloadReceived = null;
+    _plainDownloadCancelled = null;
   }
 
   /// Save a received (or sent) file out of the deniable container to a location

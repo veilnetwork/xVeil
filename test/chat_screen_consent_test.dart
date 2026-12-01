@@ -96,6 +96,26 @@ class _CountingStorage extends HiddenVolumeStorage {
   }
 }
 
+class _DownloadListenerProbe extends MessagingService {
+  _DownloadListenerProbe(super.transport, super.storage);
+
+  int receivingListeners = 0;
+
+  @override
+  Stream<({String contentId, String name, String? savedToPath})>
+  get contentReceived => Stream.multi((events) {
+    receivingListeners++;
+    final subscription = super.contentReceived.listen(
+      events.add,
+      onDone: events.close,
+    );
+    events.onCancel = () {
+      receivingListeners--;
+      return subscription.cancel();
+    };
+  });
+}
+
 // Navigation contract only. Durable storage and both concurrent writer orders
 // are exercised with real MessagingService instances in contact_greeting_order.
 class _CancellationResult extends MessagingService {
@@ -389,7 +409,7 @@ void main() {
       FilePickerPlatform.instance = _DownloadPicker(file.path);
       final storage = _CountingStorage(FakeKvLogStore());
       final transport = LoopbackTransport();
-      final messaging = MessagingService(transport, storage);
+      final messaging = _DownloadListenerProbe(transport, storage);
       addTearDown(() {
         FilePickerPlatform.instance = picker;
         dir.deleteSync(recursive: true);
@@ -425,6 +445,7 @@ void main() {
       await tester.pumpAndSettle();
       final failures = <String>[];
       final failureSub = messaging.contentDownloadFailed.listen(failures.add);
+      var listenersAfterClose = -1;
       try {
         await tester.tap(find.text('large.bin'));
         await tester.pump();
@@ -448,6 +469,7 @@ void main() {
         );
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
+        listenersAfterClose = messaging.receivingListeners;
         final cleanup = () async {
           await failureSub.cancel();
           await messaging.dispose();
@@ -460,6 +482,7 @@ void main() {
         await tester.pump();
         await cleanup;
       }
+      expect(listenersAfterClose, 0);
     },
     skip: Platform.isAndroid || Platform.isIOS,
   );
