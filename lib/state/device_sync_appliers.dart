@@ -117,6 +117,13 @@ class DeviceSyncAppliers {
   /// success, which is the failure mode this exists to make visible.
   int get count => _handlers.length;
 
+  /// Keep an import's original handlers and settlement callbacks together.
+  /// Providers can deregister them when the active identity changes.
+  DeviceSyncAppliers snapshot() => DeviceSyncAppliers()
+    .._handlers.addAll(_handlers)
+    .._settles.addAll(_settles)
+    .._failures.addAll(_failures);
+
   /// Hand [event] to everyone, and wait for whatever they return.
   ///
   /// Iterates a copy: an applier that registers or removes one while handling
@@ -124,10 +131,17 @@ class DeviceSyncAppliers {
   /// returned futures is what keeps an import from racing ahead of the writes
   /// it is asking for — [settleAll] then covers the work that was queued
   /// rather than returned.
-  Future<void> deliver(DeviceSyncEvent event) async {
+  Future<bool> deliver(
+    DeviceSyncEvent event, {
+    bool Function()? stillOurs,
+  }) async {
+    var delivered = false;
     for (final apply in List<DeviceSyncApply>.of(_handlers)) {
+      if (stillOurs?.call() == false) break;
       await apply(event);
+      delivered = true;
     }
+    return delivered;
   }
 }
 

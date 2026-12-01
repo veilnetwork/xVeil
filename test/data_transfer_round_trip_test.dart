@@ -153,6 +153,18 @@ class _ProfileWriteFailureSpace extends _Space {
   Future<void> saveProfile(UserProfile p) async => throw error;
 }
 
+class _ProfileReadBoundarySpace extends _Space {
+  _ProfileReadBoundarySpace(this.onRead);
+
+  final void Function() onRead;
+
+  @override
+  Future<UserProfile?> loadProfile() async {
+    onRead();
+    return super.loadProfile();
+  }
+}
+
 /// Production GC inventory excludes legacy UUID attachments.
 class _GcInventorySpace extends _Space {
   @override
@@ -915,7 +927,7 @@ void main() {
     ).run(bytes: Stream.value(archive));
     expect(whole.syncEvents, greaterThan(3), reason: 'nothing to cut short');
 
-    var records = 0;
+    var ours = true;
     final report = await DataImporter(
       storage: target,
       appliers: collector.appliers,
@@ -923,7 +935,10 @@ void main() {
     ).run(
       bytes: Stream.value(archive),
       // Ours for the first three records, somebody else's after that.
-      stillOurs: () => ++records <= 3,
+      stillOurs: () => ours,
+      onProgress: (records) {
+        if (records == 4) ours = false;
+      },
     );
 
     expect(
@@ -932,12 +947,100 @@ void main() {
       reason: 'the rest of the archive went into the identity switched TO',
     );
     expect(report.syncEvents, lessThanOrEqualTo(3));
+    expect(report.stoppedForIdentityChange, isTrue);
     expect(
       collector.events.length,
       lessThan(wholeCollector.events.length),
       reason: 'the appliers kept receiving records after the switch',
     );
   });
+
+  test(
+    'an identity switch during a storage read prevents the following write',
+    () async {
+      final header = TransferHeader(
+        createdMs: 1,
+        nodeIdHex: hexOf(1),
+        includesIdentity: false,
+        includesFiles: false,
+      );
+      final bytes = utf8.encode(
+        '$kDataTransferMagic\n${jsonEncode(header.toJson())}\n'
+        '{"k":"setting","key":"nickname:claimed","v":"preserved"}\n'
+        '{"k":"profile","displayName":"too late"}\n'
+        '{"k":"end"}\n',
+      );
+      var ours = true;
+      final storage = _ProfileReadBoundarySpace(() => ours = false);
+      final report = await DataImporter(
+        storage: storage,
+        appliers: _Collector().appliers,
+        selfNodeIdHex: hexOf(1),
+      ).run(bytes: Stream.value(bytes), stillOurs: () => ours);
+
+      expect(report.settingsFilled, 1);
+      expect(report.stoppedForIdentityChange, isTrue);
+      expect(storage.settings, {'nickname:claimed': 'preserved'});
+      expect(report.profileFilled, isFalse);
+      expect(storage.profile, isNull);
+    },
+  );
+
+  test(
+    'an import settles its original applier after a switch and drops buffered rows',
+    () async {
+      final header = TransferHeader(
+        createdMs: 1,
+        nodeIdHex: hexOf(1),
+        includesIdentity: false,
+        includesFiles: false,
+      );
+      final cloudRow = _cloudRow(DeviceSyncKind.cloudEntry, 'queued');
+      final syncRow = DeviceSyncEvent(
+        kind: DeviceSyncKind.contactUp,
+        key: hexOf(3),
+        tsMs: 1,
+        payload: const {},
+      );
+      String line(DeviceSyncEvent row) =>
+          jsonEncode({'k': 'sync', 'b': row.toBody()});
+      final bytes = utf8.encode(
+        '$kDataTransferMagic\n${jsonEncode(header.toJson())}\n'
+        '${line(cloudRow)}\n${line(syncRow)}\n{"k":"end"}\n',
+      );
+      final cloud = _Cloud({DeviceSyncKind.cloudEntry});
+      final appliers = DeviceSyncAppliers();
+      var ours = true, oldSettled = false, newSettled = false;
+      var remainingOld = 0, deliveredToNew = 0;
+      late final void Function() removeFirst, removeSecond;
+      removeFirst = appliers.register((_) async {
+        await Future<void>.value();
+        ours = false;
+        removeFirst();
+        removeSecond();
+        appliers.register(
+          (_) => deliveredToNew++,
+          settle: () async => newSettled = true,
+        );
+      }, settle: () async => oldSettled = true);
+      removeSecond = appliers.register((_) => remainingOld++);
+      final report = await DataImporter(
+        storage: _Space(),
+        appliers: appliers,
+        cloud: [cloud],
+        selfNodeIdHex: hexOf(1),
+      ).run(bytes: Stream.value(bytes), stillOurs: () => ours);
+
+      expect(report.syncEvents, 1);
+      expect(report.stoppedForIdentityChange, isTrue);
+      expect(remainingOld, 0);
+      expect(deliveredToNew, 0);
+      expect(oldSettled, isTrue);
+      expect(newSettled, isFalse);
+      expect(report.cloudRowsAdopted, 0);
+      expect(cloud.adopted, isEmpty);
+    },
+  );
 
   test('an archive never outranks what a live device already decided', () async {
     // The exporter stamped mirrored settings and contact status with the

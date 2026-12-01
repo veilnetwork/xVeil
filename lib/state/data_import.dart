@@ -104,6 +104,7 @@ class DataImportReport {
     this.groupsRefused = 0,
     this.cloudRowsAdopted = 0,
     this.cloudRowsRefused = 0,
+    this.stoppedForIdentityChange = false,
   });
 
   /// Events handed to the appliers. Not the same as "changes": an event for
@@ -167,6 +168,9 @@ class DataImportReport {
   /// used to be swallowed whole, so a screen said the merge was done with part
   /// of it missing (report27 X06).
   final int failedApplies;
+
+  /// The original identity stopped owning this import before it settled.
+  final bool stoppedForIdentityChange;
 }
 
 /// Reads an archive into an open space.
@@ -330,8 +334,8 @@ class DataImporter {
   ///
   /// Refuses before applying anything when the archive is not this identity's,
   /// or when it carries an identity this device would have to replace.
-  /// [stillOurs], when given, is asked before every record: false stops the
-  /// import where it stands.
+  /// [stillOurs], when given, is checked before admitting work: false stops
+  /// the import where it stands.
   ///
   /// An import is long and the appliers are an app-wide registry that an
   /// identity switch re-populates — so a switch halfway through used to send
@@ -344,10 +348,12 @@ class DataImporter {
     void Function(int records)? onProgress,
     bool Function()? stillOurs,
   }) async {
+    final appliers = _appliers.snapshot();
     final reader = await DataTransferReader.open(bytes);
     try {
       return await _runOn(
         reader,
+        appliers,
         password: password,
         onProgress: onProgress,
         stillOurs: stillOurs,
@@ -363,7 +369,8 @@ class DataImporter {
   }
 
   Future<DataImportReport> _runOn(
-    DataTransferReader reader, {
+    DataTransferReader reader,
+    DeviceSyncAppliers appliers, {
     String? password,
     void Function(int records)? onProgress,
     bool Function()? stillOurs,
@@ -386,8 +393,16 @@ class DataImporter {
     // an identity from an archive: adopt the key first, merge the rest after,
     // from the same file. The clone is still refused, at the record, where the
     // bytes are.
-    if (_appliers.count == 0) {
+    if (appliers.count == 0) {
       throw const ImportRefused(ImportRefusal.noAppliers);
+    }
+
+    var stoppedForIdentityChange = false;
+    bool mayApply() {
+      if (!stoppedForIdentityChange && stillOurs?.call() == false) {
+        stoppedForIdentityChange = true;
+      }
+      return !stoppedForIdentityChange;
     }
 
     var syncEvents = 0;
@@ -407,6 +422,7 @@ class DataImporter {
       cloudBuffer.clear();
       final taken = <DeviceSyncEvent>{};
       for (final layer in _cloud) {
+        if (!mayApply()) return;
         final mine = [
           for (final e in rows)
             if (layer.claimsSyncKind(e.kind)) e,
@@ -444,12 +460,13 @@ class DataImporter {
       credentialAdopted: credentialAdopted,
       profileFilled: profileFilled,
       unknownRecords: unknown,
-      unconfirmedAppliers: _appliers.unconfirmed,
-      failedApplies: _appliers.failedApplies,
+      unconfirmedAppliers: appliers.unconfirmed,
+      failedApplies: appliers.failedApplies,
       groupsRestored: groupsRestored,
       groupsRefused: groupsRefused,
       cloudRowsAdopted: cloudRowsAdopted,
       cloudRowsRefused: cloudRowsRefused,
+      stoppedForIdentityChange: stoppedForIdentityChange,
     );
 
     (Object, StackTrace)? interruption;
@@ -467,15 +484,11 @@ class DataImporter {
     }
 
     try {
-      await for (final record in reader.records(password: password)) {
-      if (stillOurs != null && !stillOurs()) {
-        // Not an error and not a rollback: the records already applied were
-        // applied to the identity that asked for them. Everything after this
-        // one belongs to an identity that did not.
-        break;
-      }
+      records: await for (final record in reader.records(password: password)) {
+      if (!mayApply()) break;
       seen++;
       onProgress?.call(seen);
+      if (!mayApply()) break;
       switch (record.kind) {
         case TransferRecordKind.sync:
           final body = record.meta['b'];
@@ -503,8 +516,7 @@ class DataImporter {
             }
             break;
           }
-          await _appliers.deliver(event);
-          syncEvents++;
+          if (await appliers.deliver(event, stillOurs: mayApply)) syncEvents++;
 
         case TransferRecordKind.identity:
           // The HEADER is a preview, never an authority. It said whether an
@@ -528,6 +540,7 @@ class DataImporter {
           if (payload == null || payload.isEmpty) break;
           final incoming = _decodeArchivedIdentity(payload);
           final held = (await _storage.loadNodeConfig() ?? '').trim();
+          if (!mayApply()) break records;
           // WHAT IS BEING REPLACED, not merely whether something is there.
           //
           // The refusal exists to stop one device taking ANOTHER device's node
@@ -566,6 +579,7 @@ class DataImporter {
           final bundle = record.payload;
           if (bundle == null || bundle.isEmpty) break;
           final heldCredential = await readSovereignCredential(_storage);
+          if (!mayApply()) break records;
           final mine = heldCredential.bundle;
           if (mine != null && mine.isNotEmpty) {
             if (!_sameBytes(mine, bundle)) {
@@ -593,6 +607,7 @@ class DataImporter {
             break;
           }
           final existing = await _storage.loadProfile();
+          if (!mayApply()) break records;
           final hasName = (existing?.displayName ?? '').isNotEmpty;
           final hasUser = (existing?.username ?? '').isNotEmpty;
           if (hasName && hasUser) break;
@@ -621,6 +636,7 @@ class DataImporter {
             break;
           }
           final here = await _storage.getSetting(key);
+          if (!mayApply()) break records;
           if (here != null && here.isNotEmpty) {
             settingsKept++;
             break;
@@ -662,7 +678,9 @@ class DataImporter {
               TransferFailure.corrupt, 'reserved file namespace',
             );
           }
-          if (await _storage.hasFile(id)) {
+          final alreadyHere = await _storage.hasFile(id);
+          if (!mayApply()) break records;
+          if (alreadyHere) {
             // Content is addressed by id, so "already here" is the same bytes.
             filesHere++;
             break;
@@ -673,6 +691,7 @@ class DataImporter {
         case TransferRecordKind.end:
           break;
       }
+      if (!mayApply()) break;
     }
 
     } on ImportRefused {
@@ -684,9 +703,10 @@ class DataImporter {
     // Archive failures still leave readable cloud rows to apply. A destination
     // failure stops new writes to the storage that just failed.
     final recordFailure = interruption?.$1;
-    if (recordFailure == null ||
-        recordFailure is TransferException ||
-        recordFailure is TransferReadFailure) {
+    if (mayApply() &&
+        (recordFailure == null ||
+            recordFailure is TransferException ||
+            recordFailure is TransferReadFailure)) {
       try {
         await flushCloud();
       } catch (error, stack) {
@@ -698,11 +718,12 @@ class DataImporter {
     // means "decided". Settle admitted work before counting writes on either
     // outcome, including when a separate cloud write failed.
     try {
-      await _appliers.settleAll();
+      await appliers.settleAll();
     } catch (error, stack) {
       recordInterruption(error, stack);
     }
 
+    mayApply();
     final report = soFar();
     if (interruption case (final error, final stack)) {
       Error.throwWithStackTrace(ImportInterrupted(report, error), stack);

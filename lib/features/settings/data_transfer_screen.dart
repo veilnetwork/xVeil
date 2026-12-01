@@ -110,12 +110,19 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
   Future<
     ({IdentityLease lease, Storage storage, String selfHex, String deviceHex})
   >
-  _operationOwner() async => (
-    lease: ref.leaseIdentity(),
-    storage: ref.read(storageProvider),
-    selfHex: await _selfHex(),
-    deviceHex: await ref.read(messagingServiceProvider).savedSelfHex(),
-  );
+  _operationOwner() async {
+    final lease = ref.leaseIdentity();
+    final storage = ref.read(storageProvider);
+    final identityHex = ref.read(appControllerProvider).identity?.nodeId.hex;
+    final messaging = ref.read(messagingServiceProvider);
+    final deviceHex = await messaging.savedSelfHex();
+    return (
+      lease: lease,
+      storage: storage,
+      selfHex: identityHex ?? deviceHex,
+      deviceHex: deviceHex,
+    );
+  }
 
   /// Whether the identity the operation belongs to is still the active one.
   /// Shows the refusal itself, so every caller reads the same way.
@@ -277,7 +284,9 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
     // Taken BEFORE the file picker and the password dialog — both of which a
     // person can leave open while they switch identity (report27 X02).
     final owner = await _operationOwner();
+    if (!_stillOurs(owner.lease, l)) return;
     final picked = await FilePicker.pickFiles(withReadStream: false);
+    if (!_stillOurs(owner.lease, l)) return;
     final path = picked?.files.single.path;
     if (path == null) return;
     final file = File(path);
@@ -286,7 +295,7 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
     try {
       header = await DataImporter.inspect(file.openRead());
     } catch (e) {
-      if (mounted) {
+      if (_stillOurs(owner.lease, l)) {
         setState(
           () => _error = switch (e) {
             final TransferReadFailure error => _archiveReadFailure(
@@ -305,15 +314,16 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
       return;
     }
 
+    if (!_stillOurs(owner.lease, l)) return;
     String? password;
     if (header.isSealed) {
-      if (!mounted) return;
       password = await _askPassword(title: l.transferImportPasswordTitle);
-      if (password == null || password.isEmpty) return;
+      if (password == null || password.isEmpty || !_stillOurs(owner.lease, l)) {
+        return;
+      }
     }
 
     if (!mounted) return;
-    if (!_stillOurs(owner.lease, l)) return;
     final go = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -362,9 +372,7 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
           ).run(
             bytes: file.openRead(),
             password: password,
-            // Asked before every record: a switch halfway through must not send
-            // the rest of this archive into another identity (report27 X02).
-            stillOurs: () => ref.holdsIdentity(owner.lease),
+            stillOurs: () => mounted && ref.holdsIdentity(owner.lease),
             onProgress: (records) {
               if (!mounted) return;
               setState(() => _busy = l.transferProgress(records, 0));
@@ -373,6 +381,15 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
       if (!mounted) return;
       setState(() {
         _busy = null;
+        if (report.stoppedForIdentityChange ||
+            !ref.holdsIdentity(owner.lease)) {
+          _error = _interruptedImportText(
+            l,
+            l.transferIdentitySwitched,
+            report,
+          );
+          return;
+        }
         // A write that THREW is not a merge that finished. The gate survives
         // one deliberately — it must not poison the slot behind it — and the
         // count used to stop there, so this line said "merged" with part of
@@ -391,7 +408,7 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
               );
       });
     } on ImportRefused catch (e) {
-      if (!mounted) return;
+      if (!_stillOurs(owner.lease, l)) return;
       setState(() {
         _busy = null;
         _error = switch (e.reason) {
@@ -404,42 +421,57 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
       // The import applies records as it reads them. Show the reported progress
       // together with the reason it stopped.
       if (!mounted) return;
-      final why = switch (e.cause) {
-        final TransferReadFailure error => _archiveReadFailure(l, path, error),
-        TransferException(:final failure) => _archiveFormatFailure(l, failure),
-        final error => shownCause(error, kind: 'transfer'),
-      };
+      final why =
+          e.partial.stoppedForIdentityChange || !ref.holdsIdentity(owner.lease)
+          ? l.transferIdentitySwitched
+          : switch (e.cause) {
+              final TransferReadFailure error => _archiveReadFailure(
+                l,
+                path,
+                error,
+              ),
+              TransferException(:final failure) => _archiveFormatFailure(
+                l,
+                failure,
+              ),
+              final error => shownCause(error, kind: 'transfer'),
+            };
       setState(() {
         _busy = null;
-        _error = l.transferImportInterrupted(
-          why,
-          e.partial.syncEvents,
-          e.partial.filesAdded,
-          e.partial.settingsFilled,
-        );
+        _error = _interruptedImportText(l, why, e.partial);
       });
     } on TransferReadFailure catch (error) {
-      if (!mounted) return;
+      if (!_stillOurs(owner.lease, l)) return;
       setState(() {
         _busy = null;
         _error = _archiveReadFailure(l, path, error);
       });
     } on TransferException catch (e) {
-      if (!mounted) return;
+      if (!_stillOurs(owner.lease, l)) return;
       setState(() {
         _busy = null;
         _error = _archiveFormatFailure(l, e.failure);
       });
     } catch (e) {
+      if (!_stillOurs(owner.lease, l)) return;
       devLog(() => 'transfer: import failed: $e');
-      if (mounted) {
-        setState(() {
-          _busy = null;
-          _error = shownCause(e, kind: 'transfer');
-        });
-      }
+      setState(() {
+        _busy = null;
+        _error = shownCause(e, kind: 'transfer');
+      });
     }
   }
+
+  String _interruptedImportText(
+    AppL10n l,
+    String reason,
+    DataImportReport report,
+  ) => l.transferImportInterrupted(
+    reason,
+    report.syncEvents,
+    report.filesAdded,
+    report.settingsFilled,
+  );
 
   String _archiveFormatFailure(AppL10n l, TransferFailure failure) =>
       switch (failure) {
