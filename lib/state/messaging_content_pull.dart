@@ -10,15 +10,20 @@ extension _MessagingContentPull on MessagingService {
   Future<void> _writeContentStreamRequest(
     ReliableStream stream,
     Uint8List request,
-    String contentId,
-  ) async {
+    String contentId, {
+    bool Function()? canRequest,
+  }) async {
     await Future<void>.delayed(_streamOpenWriteGrace);
+    if (canRequest?.call() == false) {
+      throw StateError('content stream request cancelled');
+    }
     final setup = Stopwatch()..start();
     await stream.write(request).timeout(_streamRequestTimeout);
     await _waitForContentStreamConnection(
       stream,
       contentId,
       _streamRequestTimeout - setup.elapsed,
+      canWait: canRequest,
     );
   }
 
@@ -268,7 +273,12 @@ extension _MessagingContentPull on MessagingService {
     final sources = peers.length > 1
         ? await _eligibleStreamSources(peers, contentId: cid)
         : peers;
-    final initial = await _selectInitialPullStream(sources, cid);
+    final initial = await _selectContentSource<ReliableStream>(
+      sources,
+      (peer, finished) =>
+          _openInitialPullStream(peer, cid, selectionFinished: finished),
+      discard: _MessagingContentStreamLifecycle._abort,
+    );
     if (initial == null) return false;
     final (source, stream) = initial;
     _contentStreams.runPull(() async {
@@ -277,40 +287,37 @@ extension _MessagingContentPull on MessagingService {
     return true;
   }
 
-  Future<(NodeId, ReliableStream)?> _selectInitialPullStream(
+  Future<(NodeId, T)?> _selectContentSource<T>(
     List<NodeId> sources,
-    String cid,
-  ) async {
+    Future<T?> Function(NodeId, Completer<void>?) probe, {
+    Future<void> Function(T)? discard,
+  }) async {
     if (sources.isEmpty) return null;
     if (sources.length == 1) {
       final peer = sources.single;
-      final stream = await _openInitialPullStream(peer, cid);
-      return stream == null ? null : (peer, stream);
+      final result = await probe(peer, null);
+      return result == null ? null : (peer, result);
     }
 
-    // Let the preferred holder connect first. One backup lane is enough to
-    // bypass a stalled open without opening a circuit to every known holder.
+    // Give the preferred holder a head start, then keep at most two probes
+    // in progress. Unresponsive holders must not delay every other candidate.
     final candidates = sources.iterator;
-    final selected = Completer<(NodeId, ReliableStream)?>();
+    final selected = Completer<(NodeId, T)?>();
     final finished = Completer<void>();
     Future<void> openNext() async {
       while (!finished.isCompleted && candidates.moveNext()) {
         final peer = candidates.current;
         try {
-          final stream = await _openInitialPullStream(
-            peer,
-            cid,
-            selectionFinished: finished,
-          );
-          if (stream == null) continue;
+          final result = await probe(peer, finished);
+          if (result == null) continue;
           if (finished.isCompleted) {
-            await _MessagingContentStreamLifecycle._abort(stream);
+            await discard?.call(result);
             return;
           }
           finished.complete();
-          selected.complete((peer, stream));
+          selected.complete((peer, result));
         } catch (error) {
-          _bulkStreamLog(() => 'xVeil[content]: initial stream failed: $error');
+          _bulkStreamLog(() => 'xVeil[content]: source probe failed: $error');
         }
       }
     }
@@ -534,7 +541,7 @@ extension _MessagingContentPull on MessagingService {
       offered.peers[preferred.hex] ??
       (offered.peers.isNotEmpty ? offered.peers.values.first : preferred);
 
-  Future<ContentManifest?> _fetchManifestFromRef(
+  Future<(NodeId, ContentManifest)?> _fetchManifestFromRef(
     NodeId preferred,
     String cid,
     _ContentManifestRef ref,
@@ -544,84 +551,15 @@ extension _MessagingContentPull on MessagingService {
       _orderedPullPeers(preferred, peers),
       contentId: cid,
     );
-    for (final peer in sources) {
-      final m = await _readManifestOnly(peer, cid, ref);
-      if (m == null) continue;
-      _rememberOfferedManifest(peer, m);
-      return m;
+    final discovered = await _selectContentSource<ContentManifest>(
+      sources,
+      (peer, finished) =>
+          _readManifestHeader(peer, cid, ref: ref, selectionFinished: finished),
+    );
+    if (discovered != null) {
+      _rememberOfferedManifest(discovered.$1, discovered.$2);
     }
-    return null;
-  }
-
-  Future<ContentManifest?> _readManifestOnly(
-    NodeId peer,
-    String cid,
-    _ContentManifestRef ref, {
-    bool legacy = false,
-  }) async {
-    var stream = await _openInitialPullStream(peer, cid);
-    if (stream == null) return null;
-    var gracefulClose = false;
-    var retryLegacy = false;
-    try {
-      final req = _streamRequest(
-        cid,
-        peer: peer,
-        offset: ref.size,
-        legacy: legacy,
-      );
-      await _writeContentStreamRequest(stream, req, cid);
-      final lenB = await _readContentManifestPrefix(
-        stream,
-        MessagingService._streamManifestTimeout,
-      );
-      final header = _contentStreamHeader(peer, stream, req, lenB);
-      stream = header.stream;
-      final mfLen = header.length;
-      if (mfLen <= 0 || mfLen > (1 << 20)) {
-        throw StateError('bad stream manifest len');
-      }
-      final mfBytes = await MessagingService._readExactly(
-        stream,
-        mfLen,
-      ).timeout(MessagingService._streamManifestTimeout, onTimeout: () => null);
-      if (mfBytes == null) throw StateError('stream manifest truncated');
-      final m = ContentManifest.fromJson(
-        jsonDecode(utf8.decode(mfBytes)) as Map<String, dynamic>,
-      );
-      if (m == null ||
-          m.contentId != cid ||
-          m.size != ref.size ||
-          m.name != ref.name) {
-        throw StateError('stream manifest does not bind advertised ref');
-      }
-      devLog(
-        () =>
-            'xVeil[content]: manifest stream-resolved '
-            '${cid.substring(0, 12)} pieces=${m.pieceCount} '
-            'piece_size=${m.pieceSize} <- ${peer.short}',
-      );
-      gracefulClose = true;
-      return m;
-    } catch (e) {
-      retryLegacy = e is _LegacyContentStream && !legacy;
-      if (!retryLegacy) {
-        devLog(
-          () =>
-              'xVeil[content]: manifest stream-resolve failed '
-              '${cid.substring(0, 12)} <- ${peer.short}: $e',
-        );
-      }
-    } finally {
-      try {
-        if (gracefulClose) {
-          await stream?.close();
-        } else {
-          await stream?.abort();
-        }
-      } catch (_) {}
-    }
-    return retryLegacy ? _readManifestOnly(peer, cid, ref, legacy: true) : null;
+    return discovered;
   }
 
   Future<ContentManifest?> _fetchManifestFromStream(
@@ -669,24 +607,45 @@ extension _MessagingContentPull on MessagingService {
   Future<ContentManifest?> _readManifestHeader(
     NodeId peer,
     String cid, {
+    _ContentManifestRef? ref,
+    Completer<void>? selectionFinished,
     bool legacy = false,
   }) async {
-    var stream = await _openInitialPullStream(peer, cid);
+    var stream = await _openInitialPullStream(
+      peer,
+      cid,
+      selectionFinished: selectionFinished,
+    );
     if (stream == null) return null;
+    final opened = stream;
+    var reading = true;
+    if (selectionFinished != null) {
+      unawaited(
+        selectionFinished.future.then((_) async {
+          if (reading) await _MessagingContentStreamLifecycle._abort(opened);
+        }),
+      );
+    }
     var gracefulClose = false;
     var retryLegacy = false;
     try {
-      // Ask for the smallest possible payload after the manifest so the sender
-      // can finish this probe cleanly. A length of 0 means "stream the whole
-      // content" in the serve path; closing immediately after the manifest then
-      // trips a noisy write-failure and can perturb the shared onion driver.
-      final req = _streamRequest(cid, peer: peer, length: 1, legacy: legacy);
-      await _writeContentStreamRequest(stream, req, cid);
+      // A ref gives us the EOF offset, so its probe only needs a manifest.
+      // When the size is unknown, request one byte to avoid a whole-file serve.
+      final req = ref == null
+          ? _streamRequest(cid, peer: peer, length: 1, legacy: legacy)
+          : _streamRequest(cid, peer: peer, offset: ref.size, legacy: legacy);
+      await _writeContentStreamRequest(
+        stream,
+        req,
+        cid,
+        canRequest: () => selectionFinished?.isCompleted != true,
+      );
       // Bound a connected source's silence independently of route/handshake
       // setup. A timeout does not establish that the source refused service.
       final firstByteTimeout =
-          streamManifestFirstByteTimeout <
-              MessagingService._streamManifestTimeout
+          ref == null &&
+              streamManifestFirstByteTimeout <
+                  MessagingService._streamManifestTimeout
           ? streamManifestFirstByteTimeout
           : MessagingService._streamManifestTimeout;
       final lenB = await _readContentManifestPrefix(stream, firstByteTimeout);
@@ -707,7 +666,10 @@ extension _MessagingContentPull on MessagingService {
       if (m == null || m.contentId != cid) {
         throw StateError('stream manifest does not bind requested content');
       }
-      if (m.size > 0) {
+      if (ref != null && (m.name != ref.name || m.size != ref.size)) {
+        throw StateError('stream manifest does not bind advertised ref');
+      }
+      if (ref == null && m.size > 0) {
         final probe = await MessagingService._readExactly(stream, 1).timeout(
           MessagingService._streamManifestTimeout,
           onTimeout: () => null,
@@ -729,7 +691,7 @@ extension _MessagingContentPull on MessagingService {
       }
       devLog(
         () =>
-            'xVeil[content]: manifest stream-probed '
+            'xVeil[content]: manifest stream-${ref == null ? 'probed' : 'resolved'} '
             '${cid.substring(0, 12)} pieces=${m.pieceCount} '
             'piece_size=${m.pieceSize} <- ${peer.short}',
       );
@@ -737,7 +699,7 @@ extension _MessagingContentPull on MessagingService {
       return m;
     } catch (e) {
       retryLegacy = e is _LegacyContentStream && !legacy;
-      if (!retryLegacy) {
+      if (!retryLegacy && selectionFinished?.isCompleted != true) {
         devLog(
           () =>
               'xVeil[content]: manifest stream-probe failed '
@@ -745,6 +707,7 @@ extension _MessagingContentPull on MessagingService {
         );
       }
     } finally {
+      reading = false;
       try {
         if (gracefulClose) {
           await stream?.close();
@@ -753,7 +716,14 @@ extension _MessagingContentPull on MessagingService {
         }
       } catch (_) {}
     }
-    return retryLegacy ? _readManifestHeader(peer, cid, legacy: true) : null;
+    if (!retryLegacy || selectionFinished?.isCompleted == true) return null;
+    return _readManifestHeader(
+      peer,
+      cid,
+      ref: ref,
+      selectionFinished: selectionFinished,
+      legacy: true,
+    );
   }
 
   void _rememberOfferedManifest(NodeId peer, ContentManifest manifest) {
@@ -808,9 +778,10 @@ extension _MessagingContentPull on MessagingService {
     if (await _pipelinedPullToFile(peer, cid, sink, savedPath, sources)) {
       return true;
     }
-    final m = await _fetchManifestFromRef(peer, cid, ref, sources);
-    if (m == null) return false;
-    return _beginDownloadWithManifest(peer, cid, m, sink, savedPath);
+    final discovered = await _fetchManifestFromRef(peer, cid, ref, sources);
+    if (discovered == null) return false;
+    final (holder, manifest) = discovered;
+    return _beginDownloadWithManifest(holder, cid, manifest, sink, savedPath);
   }
 
   Future<bool> _beginFetchFromStreamManifest(
@@ -882,8 +853,9 @@ extension _MessagingContentPull on MessagingService {
     _ContentManifestRef ref,
   ) async {
     if (!_contentAvailability.hasPending(cid)) return;
-    final m = await _fetchManifestFromRef(peer, cid, ref, [peer]);
-    if (m == null || !_contentAvailability.hasPending(cid)) return;
+    final discovered = await _fetchManifestFromRef(peer, cid, ref, [peer]);
+    if (discovered == null || !_contentAvailability.hasPending(cid)) return;
+    final (holder, manifest) = discovered;
     final sink = _contentAvailability.takePending(cid);
     devLog(
       () =>
@@ -891,9 +863,9 @@ extension _MessagingContentPull on MessagingService {
           '${cid.substring(0, 12)} — resuming the parked download',
     );
     await _beginDownloadWithManifest(
-      peer,
+      holder,
       cid,
-      m,
+      manifest,
       sink,
       _fetchSavePath[cid]?.path,
     );

@@ -822,6 +822,85 @@ void main() {
     );
   }
 
+  for (final headerBytes in [0, 5]) {
+    test('a compact offer can resolve from a holder that sends the full '
+        'manifest (stalled holder sends $headerBytes bytes)', () async {
+      await mB.dispose();
+      mB = MessagingService(
+        tB,
+        sB,
+        contentPacing: Duration.zero,
+        streamRangeHedgeAfter: const Duration(milliseconds: 30),
+      )..start();
+      await mB.setFileDownloadPolicy(
+        mB.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
+      );
+      final c = _id(3);
+      final tC = _StreamLink(c);
+      tB.routes[c.hex] = tC;
+      tA.peer = null; // Deliver only the compact wire offers below.
+      final sC = HiddenVolumeStorage(_mem());
+      await sC.open(password: 'c', createIfMissing: true);
+      final mC = MessagingService(tC, sC, contentPacing: Duration.zero)
+        ..start();
+      addTearDown(() async {
+        await mC.dispose();
+        await sC.close();
+      });
+      await sB.upsertContact(
+        Contact(nodeId: c, status: ContactStatus.accepted),
+      );
+      await sC.upsertContact(
+        Contact(nodeId: b, status: ContactStatus.accepted),
+      );
+      final bytes = _rnd(100000, 453);
+      const name = 'two-compact-offers.bin';
+      final cid = ContentManifest.fromBytes(name, bytes).contentId;
+      for (final (peer, sender) in [(a, mA), (c, mC)]) {
+        await sender.sendFileStreaming(
+          b,
+          name,
+          bytes.length,
+          (offset, length) async =>
+              Uint8List.sublistView(bytes, offset, offset + length),
+          close: () async {},
+        );
+        await mB.deliverInbound(
+          InboundMessage(
+            src: peer,
+            payload: contentManifestEnvelope(
+              jsonEncode({
+                'ref': 1,
+                'id': cid,
+                'name': name,
+                'size': bytes.length,
+              }),
+            ).encode(),
+            provenance: SenderProvenance.sessionPeer,
+          ),
+        );
+      }
+      tA.acceptStreamWrappers.add(
+        (stream) => _BlackholeWriteStream(stream, passBytes: headerBytes),
+      );
+      var stalledProbeClosed = false;
+      tB.openStreamWrappers.add(
+        (stream) =>
+            _OnCloseStream(stream, onClose: () => stalledProbeClosed = true),
+      );
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+      received.ignore();
+      expect(
+        await mB.downloadContent(a, cid).timeout(const Duration(seconds: 3)),
+        ContentDownloadResult.started,
+      );
+      await received.timeout(const Duration(seconds: 3));
+      expect(await sB.loadFile(cid), bytes);
+      expect(tB.openStreamAttemptsByPeer, {a.hex: 1, c.hex: 2});
+      expect(stalledProbeClosed, isTrue);
+    });
+  }
+
   for (final mode in [
     'revoked',
     'record-lost',
