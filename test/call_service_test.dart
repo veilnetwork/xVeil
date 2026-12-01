@@ -12791,6 +12791,44 @@ void main() {
     });
 
     test(
+      'a failed sibling notice does not interrupt an accepted call',
+      () async {
+        final otherSibling = NodeId.fromHex('d' * 64);
+        final firstNotice = Completer<void>();
+        var attempts = 0;
+        final fake = _FakeMessaging()
+          ..beforeSend = (signal) async {
+            if (signal.type == CallSignalType.cancel &&
+                signal.reason == CallEndReason.answeredElsewhere &&
+                attempts++ == 0) {
+              await firstNotice.future;
+            }
+          };
+        final svc = CallService(fake, media: _FakeMedia())..start();
+        addTearDown(svc.dispose);
+        svc.ownSiblingDevices = () async => [sibling, otherSibling];
+
+        fake.onCallSignal!(caller, offer('notice-failure'));
+        await pumpEventQueue();
+        expect(await svc.accept(), CallSetupResult.submitted);
+        await pumpEventQueue();
+        expect(attempts, 2);
+        expect(
+          fake.sentTo
+              .where(
+                (entry) => entry.$2.reason == CallEndReason.answeredElsewhere,
+              )
+              .map((entry) => entry.$1),
+          [otherSibling],
+        );
+
+        firstNotice.completeError(StateError('sibling outbox write failed'));
+        await pumpEventQueue();
+        expect(svc.current?.status, CallStatus.active);
+      },
+    );
+
+    test(
       'answered-elsewhere from a sibling ends the ring as TAKEN, not missed',
       () async {
         final fake = _FakeMessaging();

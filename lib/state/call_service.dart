@@ -1635,7 +1635,7 @@ class CallService {
         sentAtMs: _now().millisecondsSinceEpoch,
       );
       for (final device in siblings) {
-        unawaited(_sendCallSignal(device, signal));
+        unawaited(_sendBestEffortCallSignal(device, signal));
       }
     } catch (e) {
       devLog(() => 'xVeil[call-sig]: ${reason.name} fan-out failed: $e');
@@ -3812,7 +3812,7 @@ class CallService {
               '${caller.short} out to ${siblings.length} sibling device(s)',
         );
         for (final device in siblings) {
-          unawaited(_sendCallSignal(device, relayed));
+          unawaited(_sendBestEffortCallSignal(device, relayed));
         }
       } catch (e) {
         // Best-effort, like the offer fan-out: this device has already ended
@@ -3851,7 +3851,7 @@ class CallService {
       }
       _fannedOffers.add((caller, sig.callId));
       for (final device in siblings) {
-        unawaited(_sendCallSignal(device, relayed));
+        unawaited(_sendBestEffortCallSignal(device, relayed));
       }
     } catch (e) {
       // Best-effort by construction: this device is already ringing, and a
@@ -3894,7 +3894,7 @@ class CallService {
       return; // legacy answers carried no media contribution
     }
     unawaited(
-      _sendCallSignal(
+      _sendBestEffortCallSignal(
         call.peer,
         CallSignal(
           callId: call.callId,
@@ -3913,7 +3913,7 @@ class CallService {
         if (_disposed) return;
         final relayed = signal.copyWith(onBehalfOf: caller.hex);
         for (final device in siblings) {
-          unawaited(_sendCallSignal(device, relayed));
+          unawaited(_sendBestEffortCallSignal(device, relayed));
         }
       } catch (error) {
         devLog(
@@ -4144,6 +4144,17 @@ class CallService {
             signal,
             admitTransport: admitHealth,
           );
+  }
+
+  // Sibling notifications and answer selection run independently of the
+  // established call. Observe each future where it is launched so a failed
+  // enqueue does not escape asynchronously or hold the other recipients.
+  Future<void> _sendBestEffortCallSignal(NodeId peer, CallSignal signal) async {
+    try {
+      await _sendCallSignal(peer, signal);
+    } catch (error) {
+      devLog(() => 'xVeil[call-sig]: ${signal.type.name} send failed: $error');
+    }
   }
 
   Future<void> _sendControl(
