@@ -113,6 +113,10 @@ class _MessagingContentAvailability {
     return _pending.remove(contentId);
   }
 
+  /// A save waiting for a verified in-store copy from an active fetch.
+  _FetchSink? takeParkedFileSave(String contentId) =>
+      _reofferWaits.containsKey(contentId) ? null : _pending.remove(contentId);
+
   void holdPending(String contentId, _FetchSink? sink) {
     _reofferWaits.remove(contentId)?.timer.cancel();
     final previous = _pending[contentId];

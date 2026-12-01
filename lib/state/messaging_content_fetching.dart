@@ -124,19 +124,38 @@ class _MessagingContentFetching {
     return fetch;
   }
 
-  Future<void> evictStale() async {
+  Future<void> evictStale({String? restarting}) async {
     final cutoff = _owner._now();
-    final stale = <_ActiveContentFetch>[];
+    final closing = <Future<void>>[];
     for (final contentId in _entries.keys.toList(growable: false)) {
       final last = _activity[contentId];
       if (last == null || cutoff.difference(last) <= _staleTimeout) continue;
       final fetch = take(contentId);
-      if (fetch != null) stale.add(fetch);
+      if (fetch == null) continue;
+      final sink =
+          fetch.sink ??
+          _owner._contentAvailability.takeParkedFileSave(contentId);
+      final ownsDestination =
+          sink == null || _owner._ownsFetchSavePath(contentId, sink);
+      if (sink != null) {
+        _owner._forgetFetchSavePath(contentId, owner: sink.saveOwner);
+      }
+      // The persisted request and partial bytes are available for the retry.
+      if (contentId != restarting &&
+          ownsDestination &&
+          !_owner._disposed &&
+          !_owner._cancelledDownloads.contains(contentId) &&
+          !_owner._contentFailed.isClosed) {
+        _owner._contentFailed.add(contentId);
+      }
+      if (sink != null) {
+        _owner._pullStarted(contentId);
+        closing.add(
+          _close(sink).whenComplete(() => _owner._pullEnded(contentId)),
+        );
+      }
     }
-    await Future.wait([
-      for (final fetch in stale)
-        if (fetch.sink != null) _close(fetch.sink!),
-    ]);
+    await Future.wait(closing);
   }
 
   void ensureTimer() {

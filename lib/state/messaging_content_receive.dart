@@ -350,7 +350,7 @@ extension _MessagingContentReceive on MessagingService {
 
     // Expire before checking this same content id so a retry cannot park
     // behind an abandoned reassembler.
-    if (canStart()) await _contentFetching.evictStale();
+    if (canStart()) await _contentFetching.evictStale(restarting: cid);
     if (!canStart()) {
       try {
         await sink?.close();
@@ -386,11 +386,13 @@ extension _MessagingContentReceive on MessagingService {
       sink: sink,
     );
     _ensureContentTimer();
-    await _send(
+    // Transport settlement can wait on routing. The registered fetch and its
+    // retry timer already own this request, so receive dispatch can continue.
+    _send(
       peer,
       pieceRequestEnvelope(contentId: cid, indices: null).encode(),
       admitTransport: () =>
           canStart() && identical(_contentFetching.active(cid)?.xfer, transfer),
-    );
+    ).ignore();
   }
 }

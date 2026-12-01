@@ -3792,6 +3792,16 @@ class MessagingService {
           for (final source in sources)
             if (offered.peers.containsKey(source.hex)) source,
         ];
+        if (_transport is! StreamTransport) {
+          for (final source in advertisedSources) {
+            final contact = await preparation.wait(
+              () => _storage.getContact(source),
+            );
+            if (contact?.status != ContactStatus.accepted) continue;
+            await preparation.wait(() => _beginFetch(source, offered.manifest));
+            return ContentDownloadResult.started;
+          }
+        }
         if (advertisedSources.isNotEmpty &&
             await preparation.wait(
               () => _pullSwarmPiecesToCompletion(

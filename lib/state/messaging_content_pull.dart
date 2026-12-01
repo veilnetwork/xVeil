@@ -2445,12 +2445,12 @@ extension _MessagingContentPull on MessagingService {
     }
     final sink = fetch.sink;
     if (sink != null && !_ownsFetchSavePath(f.contentId, sink)) return;
-    _contentFetching.touch(f.contentId); // progress — keep this fetch non-stale
     final piece = fetch.xfer.addChunk(
       f.pieceIndex,
       f.chunkIndex,
       f.chunkCount,
       f.data,
+      onNewChunk: () => _contentFetching.touch(f.contentId),
     );
     if (piece != null) {
       // Stream the verified piece STRAIGHT to its destination; the reassembler

@@ -43,8 +43,14 @@ class ContentTransfer {
   /// in RAM. Returns null otherwise. Coordinates are validated against the
   /// MANIFEST (the chunk-count authority): a garbled / hostile count, an
   /// out-of-range index, or a chunk for an already-verified piece is ignored.
+  /// [onNewChunk] runs when a chunk fills an empty slot in the piece buffer.
   Uint8List? addChunk(
-      int pieceIndex, int chunkIndex, int chunkCount, Uint8List data) {
+    int pieceIndex,
+    int chunkIndex,
+    int chunkCount,
+    Uint8List data, {
+    void Function()? onNewChunk,
+  }) {
     if (pieceIndex < 0 || pieceIndex >= manifest.pieceCount) return null;
     final expected = manifest.chunkCount(pieceIndex);
     if (chunkCount != expected) return null; // disagrees with the manifest
@@ -52,7 +58,9 @@ class ContentTransfer {
     if (_verified.contains(pieceIndex)) return null; // already done
 
     final buf = _chunks.putIfAbsent(pieceIndex, () => {});
+    final isNew = !buf.containsKey(chunkIndex);
     buf[chunkIndex] = data;
+    if (isNew) onNewChunk?.call();
     if (buf.length != expected) return null; // piece still incomplete
 
     final piece = _assemblePiece(expected, buf);

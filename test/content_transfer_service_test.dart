@@ -29,6 +29,8 @@ class _Link implements VeilTransport, LocalSourceTransport {
   // Drop the FIRST contentManifest (simulate the offer's one-shot manifest being
   // lost / a receiver restart) so the reoffer path must re-fetch it.
   bool dropManifestOnce = false;
+  bool dropPieceRequests = false;
+  Future<void>? Function()? beforePieceRequest;
   final sends = <({WireKind kind, int lane, bool anonymous})>[];
 
   @override
@@ -51,7 +53,7 @@ class _Link implements VeilTransport, LocalSourceTransport {
       lane: 1,
       anonymous: anonymous,
     ));
-    _deliver(payload);
+    await _deliverWithPieceRequestPolicy(payload);
   }
 
   @override
@@ -66,6 +68,15 @@ class _Link implements VeilTransport, LocalSourceTransport {
       lane: localLane,
       anonymous: anonymous,
     ));
+    await _deliverWithPieceRequestPolicy(payload);
+  }
+
+  Future<void> _deliverWithPieceRequestPolicy(Uint8List payload) async {
+    if (WireEnvelope.decode(payload).kind == WireKind.pieceRequest) {
+      final wait = beforePieceRequest?.call();
+      if (wait != null) await wait;
+      if (dropPieceRequests) return;
+    }
     _deliver(payload);
   }
 
@@ -146,6 +157,137 @@ void main() {
   Uint8List rnd(int n, int seed) {
     final r = Random(seed);
     return Uint8List.fromList(List.generate(n, (_) => r.nextInt(256)));
+  }
+
+  test(
+    'a stalled first datagram request leaves the incoming chat lane free',
+    () async {
+      final requestEntered = Completer<void>(), release = Completer<void>();
+      tB.beforePieceRequest = () {
+        if (requestEntered.isCompleted) return null;
+        requestEntered.complete();
+        return release.future;
+      };
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+      });
+      final message = 'chat while the first file request waits';
+      await mA.sendContent(b, rnd(2048, 41), 'waiting.dat');
+      await requestEntered.future.timeout(const Duration(seconds: 2));
+      expect(await mA.sendText(b, message), isTrue);
+      await pumpEventQueue();
+      expect(
+        (await sB.loadMessages(a.hex)).map((item) => item.body),
+        contains(message),
+      );
+      expect(release.isCompleted, isFalse);
+      release.complete();
+    },
+  );
+
+  for (final mode in [
+    'stored',
+    'plaintext',
+    'parked plaintext',
+    'duplicate chunks',
+  ]) {
+    test('a stale datagram transfer can retry to $mode', () async {
+      await mB.dispose();
+      var now = DateTime.now();
+      mB =
+          MessagingService(
+              tB,
+              sB,
+              now: () => now,
+              contentPacing: Duration.zero,
+              contentReRequestInterval: const Duration(milliseconds: 25),
+            )
+            ..downloadResumeLiveGrace = Duration.zero
+            ..downloadResumeBackoffBase = const Duration(milliseconds: 100)
+            ..start();
+      await mB.setFileDownloadPolicy(
+        mB.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
+      );
+      final data = rnd(8192, 42);
+      final cid = ContentManifest.fromBytes('stale.dat', data).contentId;
+      const path = '/virtual/stale.dat';
+      final plaintext = mode == 'plaintext' || mode == 'parked plaintext';
+      final out = Uint8List(data.length);
+      Future<void> write(int offset, Uint8List bytes) async {
+        out.setRange(offset, offset + bytes.length, bytes);
+      }
+
+      var opens = 0, closed = 0;
+      mB.plainFileSinkOpener = (_, {resume = false}) async {
+        expect(resume, isTrue);
+        opens++;
+        return (
+          write: write,
+          close: () async => closed++,
+          read: (offset, length) async => offset + length <= out.length
+              ? Uint8List.sublistView(out, offset, offset + length)
+              : null,
+        );
+      };
+      final advertised = tB._in.stream
+          .map((message) => WireEnvelope.decode(message.payload))
+          .firstWhere((envelope) => envelope.kind == WireKind.contentManifest);
+      await mA.sendContent(b, data, 'stale.dat');
+      final manifest = ContentManifest.fromJson(
+        jsonDecode((await advertised).body) as Map<String, dynamic>,
+      )!;
+      await pumpEventQueue();
+      tB.dropPieceRequests = true;
+      if (mode != 'plaintext') {
+        expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+      }
+      if (plaintext) {
+        expect(
+          await mB.downloadContentToFile(
+            a,
+            cid,
+            path,
+            write: write,
+            close: () async => closed++,
+          ),
+          ContentDownloadResult.started,
+        );
+      }
+      expect(await mB.pendingAutoResumeContentIds(), contains(cid));
+      final failed = mB.contentDownloadFailed.firstWhere((id) => id == cid);
+      final done = Completer<String?>();
+      final completionSub = mB.contentReceived
+          .where((event) => event.contentId == cid)
+          .listen((event) => done.complete(event.savedToPath));
+      addTearDown(completionSub.cancel);
+      if (mode == 'duplicate chunks') {
+        expect(manifest.chunkCount(0), greaterThan(1));
+        final chunk = pieceChunkEnvelope(
+          contentId: cid,
+          pieceIndex: 0,
+          chunkIndex: 0,
+          chunkCount: manifest.chunkCount(0),
+          data: Uint8List.sublistView(data, 0, manifest.chunkBytes),
+        ).encode();
+        tA._deliver(chunk);
+        await pumpEventQueue();
+        now = now.add(const Duration(minutes: 4));
+        tA._deliver(chunk);
+        await pumpEventQueue();
+        now = now.add(const Duration(minutes: 2));
+      } else {
+        now = now.add(const Duration(minutes: 6));
+      }
+      await failed.timeout(const Duration(seconds: 2));
+      expect(closed, plaintext ? 1 : 0);
+      tB.dropPieceRequests = false;
+      final savedTo = await done.future.timeout(const Duration(seconds: 4));
+      expect(savedTo, plaintext ? path : null);
+      expect(plaintext ? out : await sB.loadFile(cid), data);
+      expect(opens, plaintext ? 1 : 0);
+      await pumpEventQueue();
+      expect(await mB.pendingAutoResumeContentIds(), isNot(contains(cid)));
+    });
   }
 
   test('content transfer: advertise → request → serve → verify → reassemble '
