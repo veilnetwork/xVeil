@@ -37,6 +37,153 @@ void main() {
     if (support.existsSync()) support.deleteSync(recursive: true);
   });
 
+  final canRefuseDirectoryOpen =
+      (Platform.isMacOS || Platform.isLinux) &&
+      posixFactsAvailable &&
+      posixEuid() != 0;
+  for (final sync in [false, true]) {
+    test(
+      'a refused preference directory flush preserves the old file (sync=$sync)',
+      () async {
+        final file = File('${support.path}/settings.json');
+        expect(await writePrivateFileAtomically(file, 'original'), isTrue);
+        expect(posixChmod(support.path, 0xc0), 0); // 0300
+        Object? failure;
+        try {
+          expect(
+            sync
+                ? writePrivateFileAtomicallySync(file, 'replacement')
+                : await writePrivateFileAtomically(
+                    file,
+                    'replacement',
+                    onFailure: (error) => failure = error,
+                  ),
+            isFalse,
+          );
+          if (!sync) {
+            expect(
+              failure,
+              isA<FileSystemException>()
+                  .having((error) => error.path, 'path', support.path)
+                  .having((error) => error.osError?.errorCode, 'errno', 13),
+            );
+          }
+          expect(file.readAsStringSync(), 'original');
+        } finally {
+          expect(posixChmod(support.path, 0x1c0), 0);
+        }
+        expect(await writePrivateFileAtomically(file, 'replacement'), isTrue);
+        expect(file.readAsStringSync(), 'replacement');
+      },
+      skip: !canRefuseDirectoryOpen,
+    );
+  }
+
+  test(
+    'the native preference owner reports the directory that refused the save',
+    () async {
+      final path = profilePrefsPath(support.path, AppProfiles.defaultName);
+      final owner = await ManagedProfilePreferencesFile.open(path);
+      addTearDown(owner.close);
+      const original = '{"v":1,"e":{}}';
+      const replacement =
+          '{"v":1,"e":{"flutter.locale":{"t":"String","v":"ru"}}}';
+      expect(await owner.write(original), isTrue);
+      final parent = File(path).parent.path;
+      expect(posixChmod(parent, 0xc0), 0);
+      final denial = throwsA(
+        isA<ManagedWorkerFailure>()
+            .having(
+              (failure) => failure.preferencesWriteReason,
+              'save failure',
+              ManagedPreferencesFailureReason.filesystemAccessDenied,
+            )
+            .having(
+              (failure) => failure.filesystemFailure?.path,
+              'directory',
+              parent,
+            )
+            .having(
+              (failure) => failure.filesystemFailure?.posixError,
+              'errno',
+              13,
+            ),
+      );
+      try {
+        await expectLater(owner.compareAndConfirm(original), denial);
+        await expectLater(owner.compareAndWrite(original, replacement), denial);
+        expect(File(path).readAsStringSync(), original);
+      } finally {
+        expect(posixChmod(parent, 0x1c0), 0);
+      }
+      final before = posixLstat(path)!;
+      expect(await owner.compareAndConfirm(replacement), isNull);
+      expect(await owner.compareAndConfirm(original), isTrue);
+      expect(posixLstat(path)?.sameObjectAs(before), isTrue);
+      expect(await owner.compareAndWrite(original, replacement), isTrue);
+      expect(File(path).readAsStringSync(), replacement);
+    },
+    skip: !canRefuseDirectoryOpen,
+  );
+
+  test(
+    'legacy cleanup waits for confirmation of an existing preferences copy',
+    () async {
+      const key = 'flutter.locale';
+      final path = profilePrefsPath(support.path, AppProfiles.defaultName);
+      final existing = await ProfilePreferencesStore.load(path);
+      expect(await existing.setValue('String', key, 'ru'), isTrue);
+      final legacy = InMemorySharedPreferencesStore.withData({key: 'ru'});
+      Future<String> install() => installProfilePreferences(
+        supportDir: support.path,
+        args: const [],
+        environment: const {},
+        legacyBackend: legacy,
+      );
+      final parent = File(path).parent.path;
+      expect(posixChmod(parent, 0xc0), 0);
+      try {
+        expect(await install(), AppProfiles.defaultName);
+        expect(await legacy.getAll(), {key: 'ru'});
+      } finally {
+        expect(posixChmod(parent, 0x1c0), 0);
+      }
+      expect(await install(), AppProfiles.defaultName);
+      expect(await legacy.getAll(), isEmpty);
+      expect(_fileEntries(path), {key: 'ru'});
+    },
+    skip: !canRefuseDirectoryOpen,
+  );
+
+  test(
+    'legacy cleanup waits for confirmation of an existing profile choice',
+    () async {
+      const key = 'flutter.${AppProfiles.activePref}';
+      expect(await writeRememberedProfile(support.path, 'decoy'), isTrue);
+      final path = profilePrefsPath(support.path, 'decoy');
+      final existing = await ProfilePreferencesStore.load(path);
+      expect(await existing.setValue('String', 'flutter.locale', 'ru'), isTrue);
+      final legacy = InMemorySharedPreferencesStore.withData({key: 'decoy'});
+      Future<String> install() => installProfilePreferences(
+        supportDir: support.path,
+        args: const [],
+        environment: const {},
+        legacyBackend: legacy,
+      );
+      expect(posixChmod(support.path, 0xc0), 0);
+      try {
+        expect(await install(), 'decoy');
+        expect(await legacy.getAll(), {key: 'decoy'});
+      } finally {
+        expect(posixChmod(support.path, 0x1c0), 0);
+      }
+      expect(await install(), 'decoy');
+      expect(await legacy.getAll(), isEmpty);
+      expect(await readRememberedProfile(support.path), 'decoy');
+    },
+    skip: !canRefuseDirectoryOpen,
+  );
+
   test(
     'CAS settings save reports OS denial from the read before writing',
     () async {

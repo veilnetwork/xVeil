@@ -247,6 +247,7 @@ class ProfilePreferencesStore extends SharedPreferencesStorePlatform {
   Future<bool> _edit(
     FutureOr<bool> Function(_PreferenceEntries entries) change, {
     bool ensureFile = false,
+    bool confirmPublication = false,
   }) {
     _requireWritable();
     final next = _writes.then((_) async {
@@ -278,26 +279,48 @@ class ProfilePreferencesStore extends SharedPreferencesStorePlatform {
           recoverInvalidJson: _ownedFile == null,
         );
         final entries = snapshot ?? _PreferenceEntries();
-        if (!await change(entries) && (!ensureFile || snapshot != null)) {
+        final unchanged =
+            !await change(entries) && (!ensureFile || snapshot != null);
+        if (unchanged && !confirmPublication) {
           _entries = entries;
           return true;
         }
-        final encoded = jsonEncode({
-          'v': _version,
-          'e': {
-            for (final entry in entries.entries)
-              entry.key: {
-                't': entry.value.type,
-                'v': entry.value.value,
-                if (entry.value.legacyCopy) 'legacyCopy': true,
-              },
-          },
-        });
-        final saved =
-            await (_ownedFile?.compareAndWrite(raw, encoded) ??
-                compareAndWritePrivatePreferences(_file, raw, encoded));
+        final encoded = unchanged
+            ? raw!
+            : jsonEncode({
+                'v': _version,
+                'e': {
+                  for (final entry in entries.entries)
+                    entry.key: {
+                      't': entry.value.type,
+                      'v': entry.value.value,
+                      if (entry.value.legacyCopy) 'legacyCopy': true,
+                    },
+                },
+              });
+        final bool? saved;
+        try {
+          final ownedOperation = unchanged
+              ? _ownedFile?.compareAndConfirm(encoded)
+              : _ownedFile?.compareAndWrite(raw, encoded);
+          saved =
+              await (ownedOperation ??
+                  compareAndWritePrivatePreferences(
+                    _file,
+                    raw,
+                    encoded,
+                    confirmOnly: unchanged,
+                  ));
+        } on ManagedWorkerFailure catch (failure) {
+          if (!unchanged || failure.preferencesWriteReason == null) rethrow;
+          // Keep the readable snapshot and the legacy source if the worker
+          // can read the settings but cannot confirm their publication.
+          _writeFailures.add(failure);
+          _entries = entries;
+          return false;
+        }
         if (saved != null) {
-          if (saved) _entries = entries;
+          if (saved || unchanged) _entries = entries;
           return saved;
         }
         if (elapsed.elapsed >= const Duration(seconds: 2)) return false;
@@ -359,33 +382,37 @@ class ProfilePreferencesStore extends SharedPreferencesStorePlatform {
     SharedPreferencesStorePlatform legacy,
     String profile, {
     bool ensureFile = false,
-  }) => _edit((entries) async {
-    Map<String, Object>? liveSource;
-    var changed = false;
-    for (final entry in imported.entries) {
-      final existing = entries[entry.key];
-      if (existing != null) {
-        if (!existing.legacyCopy ||
-            existing.type == entry.value.type &&
-                _sameLegacyValue(existing.value, entry.value.value)) {
-          continue;
+  }) => _edit(
+    (entries) async {
+      Map<String, Object>? liveSource;
+      var changed = false;
+      for (final entry in imported.entries) {
+        final existing = entries[entry.key];
+        if (existing != null) {
+          if (!existing.legacyCopy ||
+              existing.type == entry.value.type &&
+                  _sameLegacyValue(existing.value, entry.value.value)) {
+            continue;
+          }
+          // Read the source after reading the destination. An older migration
+          // may still hold a snapshot whose value was already replaced or
+          // removed. A concurrent destination write also forces a new check.
+          liveSource ??= await _readLegacyPreferences(legacy);
+          final sourceKey = profile == AppProfiles.defaultName
+              ? entry.key
+              : '${entry.key}.$profile';
+          if (!_sameLegacyValue(liveSource[sourceKey], entry.value.value)) {
+            continue;
+          }
         }
-        // Read the source after reading the destination. An older migration
-        // may still hold a snapshot whose value was already replaced or
-        // removed. A concurrent destination write also forces a new check.
-        liveSource ??= await _readLegacyPreferences(legacy);
-        final sourceKey = profile == AppProfiles.defaultName
-            ? entry.key
-            : '${entry.key}.$profile';
-        if (!_sameLegacyValue(liveSource[sourceKey], entry.value.value)) {
-          continue;
-        }
+        entries[entry.key] = entry.value;
+        changed = true;
       }
-      entries[entry.key] = entry.value;
-      changed = true;
-    }
-    return changed;
-  }, ensureFile: ensureFile);
+      return changed;
+    },
+    ensureFile: ensureFile,
+    confirmPublication: !Platform.isWindows && imported.isNotEmpty,
+  );
 
   @override
   Future<Map<String, Object>> getAll() => getAllWithParameters(
@@ -614,7 +641,9 @@ Future<String> installProfilePreferences({
     // Carry a valid legacy choice independently of what selected this launch.
     // A malformed legacy choice in managed mode has already been excluded
     // from migration cleanup above.
-    final carried = pointerSafe && pointer == null ? legacyChoice : null;
+    final carried = pointerSafe && (pointer == null || !Platform.isWindows)
+        ? legacyChoice
+        : null;
     if (carried != null && carried.source == ProfileSource.legacyPointer) {
       final currentChoice = (await _readLegacyPreferences(
         legacy,
@@ -864,8 +893,8 @@ Future<void> _migrateLegacy(
     routes[full] = routed;
   }
 
-  // All newly imported keys require a successful write before the legacy
-  // source can be cleared. An unchanged snapshot needs no second write.
+  // Confirm publication before clearing the legacy source, including copies
+  // that an earlier launch could read after a failed POSIX directory flush.
   if (await into._importLegacy(selected, legacy, profile, ensureFile: true)) {
     published[profile] = into._entries;
   } else {

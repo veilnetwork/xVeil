@@ -17,7 +17,8 @@ import 'kv_log_store.dart';
 import 'managed_catalog_store.dart';
 import 'managed_directory_catalog.dart';
 import 'managed_fs_contract.dart';
-import 'managed_fs_platform.dart' show ManagedFsPlatform;
+import 'managed_fs_platform.dart'
+    show ManagedFsPlatform, managedFilesystemFailure;
 import 'storage_acl_approval.dart';
 import 'managed_identity_catalog.dart';
 import 'managed_identity_lease.dart';

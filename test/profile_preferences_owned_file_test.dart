@@ -553,6 +553,10 @@ class _FileOwner implements ProfilePreferencesFile {
   }
 
   @override
+  Future<bool?> compareAndConfirm(String expected) async =>
+      contents == expected ? true : null;
+
+  @override
   Future<void> close() async {
     closes++;
     if (closeFailures > 0) {

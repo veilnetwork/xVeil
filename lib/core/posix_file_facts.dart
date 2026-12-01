@@ -430,21 +430,71 @@ void posixWriteNewFile(int fd, String path, List<int> bytes) {
   posixFlushFile(fd, path);
 }
 
-void posixFlushFile(int fd, String path) {
+void posixFlushFile(int fd, String path) =>
+    _flushPosixDescriptor(fd, path, 'Cannot flush the new file');
+
+void _flushPosixDescriptor(int fd, String path, String message) {
   final sync = _resolveLibc()?.fsync;
   if (sync == null) {
-    throw FileSystemException('Cannot flush the file', path);
+    throw FileSystemException(message, path);
   }
   final errno = posixErrnoSlot();
   while (sync(fd) != 0) {
     final error = errno?.value;
     if (error == 4) continue; // EINTR
     throw FileSystemException(
-      'Cannot flush the new file',
+      message,
       path,
       OSError('fsync failed', error ?? OSError.noErrorCode),
     );
   }
+}
+
+/// Open the directory before publication and flush that same directory after
+/// the rename. Failure to open or flush it leaves publication unconfirmed.
+/// The flush callback is valid only during the synchronous [action].
+T withPosixDirectoryFlush<T>(
+  String path,
+  T Function(void Function() flush) action,
+) {
+  final libc = _resolveLibc();
+  final open = libc?.open;
+  final close = libc?.close;
+  const message = 'Cannot open the directory for flushing';
+  if (open == null || close == null || libc?.fsync == null) {
+    throw FileSystemException(message, path);
+  }
+  final flags = Platform.isMacOS || Platform.isIOS ? 0x1000004 : 0x80800;
+  // O_RDONLY | O_CLOEXEC | O_NONBLOCK.
+  return using((arena) {
+    final name = path.toNativeUtf8(allocator: arena);
+    final errno = posixErrnoSlot();
+    int fd;
+    while ((fd = open(name, flags)) < 0) {
+      final error = errno?.value;
+      if (error == 4) continue; // EINTR
+      throw FileSystemException(
+        message,
+        path,
+        OSError('open failed', error ?? OSError.noErrorCode),
+      );
+    }
+    try {
+      final opened = posixDescriptorFacts(fd);
+      if (opened == null || !opened.isDirectory) {
+        throw FileSystemException(message, path);
+      }
+      return action(() {
+        final current = posixLstat(Directory(path).resolveSymbolicLinksSync());
+        if (current == null || !opened.sameObjectAs(current)) {
+          throw FileSystemException('Directory changed before flushing', path);
+        }
+        _flushPosixDescriptor(fd, path, 'Cannot flush the directory');
+      });
+    } finally {
+      close(fd);
+    }
+  });
 }
 
 /// Apply a mode only to the expected object, through a no-follow handle.

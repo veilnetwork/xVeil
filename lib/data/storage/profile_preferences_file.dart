@@ -23,6 +23,10 @@ abstract interface class ProfilePreferencesFile {
 
   /// Null means another writer changed the file. False means a write refusal.
   Future<bool?> compareAndWrite(String? expected, String contents);
+
+  /// Confirm the same snapshot without replacing the file. Null means the
+  /// snapshot changed before confirmation.
+  Future<bool?> compareAndConfirm(String expected);
   Future<void> close();
 }
 
@@ -328,6 +332,21 @@ FileReplacementAccess? _publishPrivatePreferences(
   FileReplacementAccess access,
   String contents,
 ) {
+  if (Platform.isWindows) {
+    return _stagePrivatePreferences(file, access, contents);
+  }
+  return withPosixDirectoryFlush(file.parent.path, (flush) {
+    final published = _stagePrivatePreferences(file, access, contents);
+    if (published != null) flush();
+    return published;
+  });
+}
+
+FileReplacementAccess? _stagePrivatePreferences(
+  File file,
+  FileReplacementAccess access,
+  String contents,
+) {
   FileReplacementAccess? published;
   _withTemporaryFile(file, (temp) {
     String? staged;
@@ -386,7 +405,6 @@ FileReplacementAccess? _publishPrivatePreferences(
       }
     }
   });
-  if (published != null) posixFsyncDir(file.parent.path);
   return published;
 }
 
@@ -603,6 +621,7 @@ Future<bool> writeProfileChoiceAtomically(
     // a new one. Read again while holding the same lock used by manual saves.
     if (onlyIfUnset &&
         await readProfileChoice(file, requireValid: true) != null) {
+      confirmPreferencesDirectory(file);
       return true;
     }
     final expected = _profileChoiceAccess(file);
@@ -716,8 +735,9 @@ void _verifyPreferencesLock(
 Future<bool?> compareAndWritePrivatePreferences(
   File file,
   String? expected,
-  String contents,
-) async {
+  String contents, {
+  bool confirmOnly = false,
+}) async {
   try {
     return await withProfilePreferencesWriteLock<bool?>(file, () async {
       final type = FileSystemEntity.typeSync(file.path, followLinks: false);
@@ -725,15 +745,29 @@ Future<bool?> compareAndWritePrivatePreferences(
           type != FileSystemEntityType.file) {
         return false;
       }
+      final access = confirmOnly ? FileReplacementAccess.capture(file) : null;
       final current = type == FileSystemEntityType.file
           ? await file.readAsString()
           : null;
-      if (current != expected) return null;
+      if (current != expected || (confirmOnly && current == null)) return null;
+      if (access != null) {
+        confirmPreferencesDirectory(file);
+        access.checkDestination(file);
+        return true;
+      }
       return writePrivateFileAtomically(file, contents);
     });
   } catch (error) {
     devLog(() => 'xVeil[prefs]: could not publish legacy preferences: $error');
     return false;
+  }
+}
+
+/// Check the POSIX publication barrier for a file whose snapshot is held
+/// under the preference write lock.
+void confirmPreferencesDirectory(File file) {
+  if (!Platform.isWindows) {
+    withPosixDirectoryFlush(file.parent.path, (flush) => flush());
   }
 }
 

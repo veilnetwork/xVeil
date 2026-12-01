@@ -104,10 +104,8 @@ ManagedFsFailure? _preferencesFilesystemFailure(Object error) =>
     switch (error) {
       ManagedFsFailure() => error,
       ManagedWorkerFailure(:final filesystemFailure) => filesystemFailure,
-      FileSystemException(:final path?) => ManagedFsFailure(
-        ManagedFsFailureKind.io,
-        path: path,
-      ),
+      final FileSystemException failure when failure.path != null =>
+        managedFilesystemFailure(failure),
       _ => null,
     };
 
@@ -131,11 +129,13 @@ final class _PreferencesWriteReq extends _Req {
     this.approvals,
     super.reply, {
     this.requireMatch = false,
+    this.confirmOnly = false,
     this.expected,
   });
   final String contents;
   final Set<String> approvals;
   final bool requireMatch;
+  final bool confirmOnly;
   final String? expected;
 }
 
@@ -342,10 +342,19 @@ final class ManagedProfilePreferencesFile implements ProfilePreferencesFile {
   Future<bool?> compareAndWrite(String? expected, String contents) =>
       _write(contents, expected: expected, requireMatch: true);
 
+  @override
+  Future<bool?> compareAndConfirm(String expected) => _write(
+    expected,
+    expected: expected,
+    requireMatch: true,
+    confirmOnly: true,
+  );
+
   Future<bool?> _write(
     String contents, {
     String? expected,
     bool requireMatch = false,
+    bool confirmOnly = false,
   }) async {
     final (written, replacement) = await _worker
         ._call<(bool?, StorageAclReplacement?)>(
@@ -355,6 +364,7 @@ final class ManagedProfilePreferencesFile implements ProfilePreferencesFile {
             reply,
             expected: expected,
             requireMatch: requireMatch,
+            confirmOnly: confirmOnly,
           ),
         );
     if (replacement != null) {
@@ -592,6 +602,7 @@ void _profilePreferencesEntry(
             :final contents,
             :final approvals,
             :final requireMatch,
+            :final confirmOnly,
             :final expected,
           ):
             mergeStorageAclApprovals(approvals);
@@ -620,8 +631,16 @@ void _profilePreferencesEntry(
                     ],
                   );
                 }
+                final access = confirmOnly
+                    ? FileReplacementAccess.capture(file)
+                    : null;
                 if (requireMatch && readSnapshot(witness) != expected) {
                   return null;
+                }
+                if (access != null) {
+                  confirmPreferencesDirectory(file);
+                  access.checkDestination(file);
+                  return true;
                 }
                 return writePrivateFileAtomicallySync(
                   file,
