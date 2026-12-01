@@ -291,6 +291,43 @@ void main() {
     });
   });
 
+  test('duplicate network events preserve the pending IPC retry delay', () {
+    fakeAsync((clock) {
+      final changes = StreamController<NetworkObservation>(sync: true);
+      const wifi = NetworkObservation(NetworkAttachment.wifi, revision: 1);
+      final attempts = <(int, int)>[];
+      final observer = NetworkReconnect.observations(
+        current: () async => wifi,
+        changes: changes.stream,
+        notify: (_, generation) async {
+          attempts.add((clock.elapsed.inMilliseconds, generation));
+          throw StateError('node unavailable');
+        },
+      );
+      unawaited(observer.start());
+      clock.flushMicrotasks();
+      for (var i = 0; i < 9; i++) {
+        clock.elapse(const Duration(milliseconds: 100));
+        changes.add(wifi);
+        clock.flushMicrotasks();
+      }
+      expect(attempts, [(0, 1)]);
+      clock.elapse(const Duration(milliseconds: 100));
+      expect(attempts, [(0, 1), (1000, 1)]);
+      changes.add(
+        const NetworkObservation(NetworkAttachment.wifi, revision: 2),
+      );
+      clock.flushMicrotasks();
+      expect(attempts, [(0, 1), (1000, 1), (1000, 2)]);
+      clock.elapse(const Duration(seconds: 1));
+      expect(attempts.last, (2000, 2));
+      unawaited(observer.dispose());
+      unawaited(changes.close());
+      clock.flushMicrotasks();
+      expect(clock.pendingTimers, isEmpty);
+    });
+  });
+
   for (final blockedActive in [false, true]) {
     test('a blocked identity cannot delay another handover '
         '(active=$blockedActive)', () {
@@ -887,24 +924,30 @@ void main() {
   });
 
   test(
-    'failed notification can retry on the next same-kind observation',
-    () async {
-      final changes = StreamController<List<ConnectivityResult>>(sync: true);
-      var attempts = 0;
-      final observer = NetworkReconnect(
-        current: () async => [ConnectivityResult.wifi],
-        changes: changes.stream,
-        notify: (_, _) async {
-          if (++attempts == 1) throw StateError('synthetic');
-        },
-      );
-      await observer.start();
-      await _flush();
-      changes.add([ConnectivityResult.wifi]);
-      await _flush();
-      expect(attempts, 2);
-      await observer.dispose();
-      await changes.close();
+    'a successful retry stops attempts even if the same observation recurs',
+    () {
+      fakeAsync((clock) {
+        final changes = StreamController<List<ConnectivityResult>>(sync: true);
+        var attempts = 0;
+        final observer = NetworkReconnect(
+          current: () async => [ConnectivityResult.wifi],
+          changes: changes.stream,
+          notify: (_, _) async {
+            if (++attempts == 1) throw StateError('synthetic');
+          },
+        );
+        unawaited(observer.start());
+        clock.flushMicrotasks();
+        clock.elapse(const Duration(seconds: 1));
+        expect(attempts, 2);
+        changes.add([ConnectivityResult.wifi]);
+        clock.elapse(const Duration(seconds: 30));
+        expect(attempts, 2);
+        unawaited(observer.dispose());
+        unawaited(changes.close());
+        clock.flushMicrotasks();
+        expect(clock.pendingTimers, isEmpty);
+      });
     },
   );
 

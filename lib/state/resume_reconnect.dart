@@ -1,11 +1,13 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart' as wall;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/log.dart';
 import '../core/diagnostic_journal.dart';
 import '../core/diagnostic_background.dart';
+import '../data/veil_stack.dart';
 import 'group_service_providers.dart';
 import 'messaging_providers.dart';
 import 'providers.dart';
@@ -34,7 +36,10 @@ final resumeReconnectProvider = Provider<void>((ref) {
   final observer = _ResumeReconnectObserver(ref);
   final binding = WidgetsBinding.instance;
   binding.addObserver(observer);
-  ref.onDispose(() => binding.removeObserver(observer));
+  ref.onDispose(() {
+    binding.removeObserver(observer);
+    observer.dispose();
+  });
 });
 
 class _ResumeReconnectObserver with WidgetsBindingObserver {
@@ -42,7 +47,14 @@ class _ResumeReconnectObserver with WidgetsBindingObserver {
   final Ref _ref;
 
   DateTime? _pausedAt;
-  bool _redialing = false;
+  final _pending = Map<RealVeilStack, Duration>.identity();
+  final _redialing = Set<RealVeilStack>.identity();
+  bool _disposed = false;
+
+  void dispose() {
+    _disposed = true;
+    _pending.clear();
+  }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -54,42 +66,95 @@ class _ResumeReconnectObserver with WidgetsBindingObserver {
     switch (state) {
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
-        _pausedAt ??= DateTime.now();
+        _pausedAt ??= wall.clock.now();
       case AppLifecycleState.resumed:
         final away = _pausedAt == null
             ? Duration.zero
-            : DateTime.now().difference(_pausedAt!);
+            : wall.clock.now().difference(_pausedAt!);
         _pausedAt = null;
         if (away < kResumeRedialAfter) return;
-        unawaited(_redial(away));
+        _requestRedial(away);
       case AppLifecycleState.inactive:
       case AppLifecycleState.detached:
         break;
     }
   }
 
-  Future<void> _redial(Duration away) async {
-    if (_redialing) return;
-    _redialing = true;
+  Set<RealVeilStack> _runningStacks() {
+    final active = _ref.read(realStackProvider);
+    final session = _ref.read(sessionProvider);
+    return Set<RealVeilStack>.identity()..addAll([
+      ?active,
+      if (session != null)
+        for (final label in session.labels) ?session.stackFor(label),
+    ]);
+  }
+
+  void _requestRedial(Duration away) {
+    if (_disposed) return;
     try {
-      final stack = _ref.read(realStackProvider);
-      if (stack == null) return;
-      devLog(
-        () =>
-            'xVeil[bootstrap]: resumed after ${away.inSeconds}s away — '
-            're-dialing the overlay',
-      );
-      await stack.redialSeeds();
-      // Mail deposited while the node was dark is already at the relay;
-      // surface it now instead of on the idle cadence.
-      _ref.read(messagingServiceProvider).nudgeMailboxDrain();
-      // And ask my own devices what I missed while away — the pull of the
-      // push/pull scheme; a long absence is when it matters most.
-      unawaited(_ref.read(groupServiceProvider)?.pullFromMyDevices());
-    } on Object catch (e) {
-      devLog(() => 'xVeil[bootstrap]: resume redial failed: $e');
+      for (final stack in _runningStacks()) {
+        _pending[stack] = away;
+        if (_redialing.add(stack)) unawaited(_redial(stack));
+      }
+    } catch (error) {
+      devLog(() => 'xVeil[bootstrap]: resume stack lookup failed: $error');
+    }
+  }
+
+  Future<void> _redial(RealVeilStack stack) async {
+    try {
+      while (!_disposed) {
+        final away = _pending.remove(stack);
+        if (away == null) return;
+        try {
+          if (!_runningStacks().contains(stack)) return;
+          devLog(
+            () =>
+                'xVeil[bootstrap]: resumed after ${away.inSeconds}s away — '
+                're-dialing the overlay',
+          );
+          await stack.redialSeeds();
+          if (!_disposed && !_pending.containsKey(stack)) _wakeIdentity(stack);
+        } catch (error) {
+          devLog(() => 'xVeil[bootstrap]: resume redial failed: $error');
+        }
+      }
     } finally {
-      _redialing = false;
+      _redialing.remove(stack);
+    }
+  }
+
+  void _wakeIdentity(RealVeilStack stack) {
+    final active = identical(_ref.read(realStackProvider), stack);
+    final session = _ref.read(sessionProvider);
+    if (session != null) {
+      for (final label in session.labels) {
+        if (identical(session.stackFor(label), stack)) {
+          session.messagingFor(label)?.nudgeMailboxDrain();
+          if (active && _ref.read(activeIdentityProvider) == label) {
+            _pullActiveDeviceHistory();
+          }
+          return;
+        }
+      }
+    }
+    if (!active) return;
+    _ref.read(messagingServiceProvider).nudgeMailboxDrain();
+    _pullActiveDeviceHistory();
+  }
+
+  void _pullActiveDeviceHistory() {
+    final pull = _ref.read(groupServiceProvider)?.pullFromMyDevices();
+    if (pull != null) {
+      unawaited(
+        pull.then<void>(
+          (_) {},
+          onError: (Object error) {
+            devLog(() => 'xVeil[bootstrap]: resume device sync failed: $error');
+          },
+        ),
+      );
     }
   }
 }

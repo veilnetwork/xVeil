@@ -69,16 +69,17 @@ class NetworkReconnect {
   void _observe(NetworkObservation observation) {
     if (_disposed) return;
     _observations++;
-    if (observation.attachment != _desired?.attachment ||
-        observation.revision != _desired?.revision) {
-      _desired = observation;
-      _desiredGeneration++;
-      _retrySeconds = 1;
-      try {
-        onAttachmentChanged?.call(observation.attachment);
-      } catch (_) {
-        // Optional evidence must not prevent network repair.
-      }
+    if (observation.attachment == _desired?.attachment &&
+        observation.revision == _desired?.revision) {
+      return;
+    }
+    _desired = observation;
+    _desiredGeneration++;
+    _retrySeconds = 1;
+    try {
+      onAttachmentChanged?.call(observation.attachment);
+    } catch (_) {
+      // Optional evidence must not prevent network repair.
     }
     _retryTimer?.cancel();
     _retryTimer = null;
