@@ -223,8 +223,17 @@ class _ObservedResumeStorage extends HiddenVolumeStorage {
   void Function(Uint8List)? onRegistryWrite;
   Future<void> Function()? beforeRegistryWrite;
   void Function()? onForbiddenRead;
+  String? refuseSavedPathFor;
   bool refuseNextRegistryRead = false;
   int registryReads = 0;
+
+  @override
+  Future<void> putSetting(String key, String value) async {
+    if (refuseSavedPathFor != null && key == 'saved:$refuseSavedPathFor') {
+      throw const FileSystemException('Cannot record the saved path');
+    }
+    await super.putSetting(key, value);
+  }
 
   @override
   Future<Uint8List?> loadFile(String id, {int? maxBytes}) async {
@@ -1567,6 +1576,76 @@ void main() {
       );
     });
   }
+
+  test(
+    'a refused saved path keeps a finished plaintext download recoverable',
+    () async {
+      await mB.dispose();
+      await sB.close();
+      final storage = _ObservedResumeStorage(_mem());
+      sB = storage;
+      await sB.open(password: 'fixture', createIfMissing: true);
+      await sB.upsertContact(
+        Contact(nodeId: a, status: ContactStatus.accepted),
+      );
+      mB = _makeService(tB, sB)..start();
+
+      final bytes = _rnd(32000, 202);
+      final id = await offerToB(bytes, 'saved-path-recovery.bin');
+      final dir = Directory.systemTemp.createTempSync('xveil-saved-path-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final path = '${dir.path}/completed.bin';
+      final sink = (await veilPlainFileSinkOpener(path))!;
+      storage.refuseSavedPathFor = id;
+      final firstAttempt = Completer<bool>();
+      final received = mB.contentReceived
+          .where((event) => event.contentId == id)
+          .listen((_) => firstAttempt.complete(true));
+      final failed = mB.contentDownloadFailed
+          .where((contentId) => contentId == id)
+          .listen((_) => firstAttempt.complete(false));
+      try {
+        await mB.downloadContentToFile(
+          a,
+          id,
+          path,
+          write: sink.write,
+          close: sink.close,
+        );
+        expect(
+          await firstAttempt.future.timeout(const Duration(seconds: 5)),
+          isFalse,
+        );
+      } finally {
+        await received.cancel();
+        await failed.cancel();
+        await sink.close();
+      }
+      expect(await File(path).readAsBytes(), bytes);
+      expect(await mB.contentSavedPath(id), isNull);
+      expect(await mB.pendingAutoResumeContentIds(), [id]);
+
+      await mB.dispose();
+      cutLink();
+      tB.openStreamAttempts.clear();
+      storage.refuseSavedPathFor = null;
+      mB = _makeService(tB, sB)..downloadResumeStartDelay = Duration.zero;
+      final recovered = mB.contentReceived.firstWhere(
+        (event) => event.contentId == id,
+      );
+      mB.start();
+      expect(
+        (await recovered.timeout(const Duration(seconds: 5))).savedToPath,
+        path,
+      );
+      expect(await mB.contentSavedPath(id), path);
+      expect(await File(path).readAsBytes(), bytes);
+      expect(tB.openStreamAttempts, isEmpty);
+      await mB.dispose();
+      mB = _makeService(tB, sB);
+      expect(await mB.pendingAutoResumeContentIds(), isEmpty);
+    },
+  );
 
   for (final (previousFile, lostAtOpen, extraByte) in [
     (null, false, false),

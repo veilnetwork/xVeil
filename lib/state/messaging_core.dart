@@ -3459,6 +3459,20 @@ class MessagingService {
   Stream<({String contentId, String name, String? savedToPath})>
   get contentReceived => _contentReceived.stream;
 
+  void _publishContentReceived(
+    String contentId,
+    String name, {
+    String? savedToPath,
+  }) {
+    if (_contentReceived.isClosed) return;
+    _downloadResume.received(contentId, savedToPath);
+    _contentReceived.add((
+      contentId: contentId,
+      name: name,
+      savedToPath: savedToPath,
+    ));
+  }
+
   /// Download progress for an in-flight fetch (verified/total pieces), emitted as
   /// each piece is stored/written — the UI shows it on the file bubble. The final
   /// emit has done == total; a fetch that never starts emits nothing.
@@ -4521,13 +4535,7 @@ class MessagingService {
       if (mfBytes == null && !_contentProgress.isClosed) {
         _contentProgress.add((contentId: contentId, done: total, total: total));
       }
-      if (!_contentReceived.isClosed) {
-        _contentReceived.add((
-          contentId: contentId,
-          name: name,
-          savedToPath: savedPath,
-        ));
-      }
+      _publishContentReceived(contentId, name, savedToPath: savedPath);
       if (mfBytes == null) _clearGroupPullSources(contentId);
       devLog(
         () =>

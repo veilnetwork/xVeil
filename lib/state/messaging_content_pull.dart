@@ -2518,11 +2518,15 @@ extension _MessagingContentPull on MessagingService {
       return fail(error);
     }
     if (!isCurrent() || savedPath == null) return false;
-    var pathRecorded = false;
     try {
       await _storage.putSetting('saved:$cid', savedPath);
-      pathRecorded = true;
-      if (reseed && isCurrent()) {
+    } catch (error) {
+      // Keep the durable request so the verified bytes can recover their link
+      // in the chat after a refused settings write.
+      return fail(error);
+    }
+    if (reseed && isCurrent()) {
+      try {
         // Stream downloads can serve the verified file from disk after restart.
         await _persistServeManifest(manifest);
         if (!isCurrent()) return false;
@@ -2535,11 +2539,9 @@ extension _MessagingContentPull on MessagingService {
             'name': manifest.name,
           }),
         );
+      } catch (_) {
+        // The saved path is durable. Serving it is optional.
       }
-    } catch (error) {
-      // Without the durable path a resumed check must remain retryable.
-      if (verifiedOnDisk && !pathRecorded) return fail(error);
-      // The file is already saved. A settings failure does not undo the write.
     }
     if (!isCurrent()) return false;
     if (receiptPeer != null) {
@@ -2553,13 +2555,7 @@ extension _MessagingContentPull on MessagingService {
         total: manifest.size,
       ));
     }
-    if (!_contentReceived.isClosed) {
-      _contentReceived.add((
-        contentId: cid,
-        name: manifest.name,
-        savedToPath: savedPath,
-      ));
-    }
+    _publishContentReceived(cid, manifest.name, savedToPath: savedPath);
     if (reseed) _clearGroupPullSources(cid);
     devLog(
       () =>
@@ -2620,13 +2616,7 @@ extension _MessagingContentPull on MessagingService {
     if (persisted && await _consumeParkedPlainFileSave(m.contentId)) {
       return true;
     }
-    if (!_contentReceived.isClosed) {
-      _contentReceived.add((
-        contentId: m.contentId,
-        name: m.name,
-        savedToPath: null,
-      ));
-    }
+    _publishContentReceived(m.contentId, m.name);
     return persisted;
   }
 
@@ -2743,13 +2733,7 @@ extension _MessagingContentPull on MessagingService {
     if (persisted && await _consumeParkedPlainFileSave(f.contentId)) {
       return;
     }
-    if (!_contentReceived.isClosed) {
-      _contentReceived.add((
-        contentId: f.contentId,
-        name: fetch.name,
-        savedToPath: null,
-      ));
-    }
+    _publishContentReceived(f.contentId, fetch.name);
   }
 
   /// A content transfer completed: its pieces were already streamed to disk

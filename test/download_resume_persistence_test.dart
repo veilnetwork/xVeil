@@ -259,6 +259,97 @@ void main() {
     ]),
   );
 
+  test('a completed download retries retiring its saved request', () async {
+    final id = cid(72);
+    await seedResume();
+    await s.storeFile(id, Uint8List.fromList([1, 2, 3]));
+    final refused = kv as _RefusedMetadata;
+    refused.refuse = true;
+    service
+      ..downloadResumeStartDelay = Duration.zero
+      ..downloadResumeBackoffBase = const Duration(milliseconds: 50);
+    s.entered = Completer<void>();
+    final firstWrite = Completer<void>();
+    s.release = firstWrite;
+    service.start();
+    try {
+      await s.entered!.future.timeout(const Duration(seconds: 2));
+    } finally {
+      s.release = null;
+      firstWrite.complete();
+    }
+    await pumpEventQueue();
+    expect(await service.contentResumeState.first, isEmpty);
+    expect(await service.pendingAutoResumeContentIds(), [id]);
+
+    s.entered = Completer<void>();
+    final nextWrite = Completer<void>();
+    s.release = nextWrite;
+    refused.refuse = false;
+    try {
+      await s.entered!.future.timeout(const Duration(seconds: 2));
+    } finally {
+      s.release = null;
+      nextWrite.complete();
+    }
+    await restart();
+    expect(await service.pendingAutoResumeContentIds(), isEmpty);
+    expect(await s.loadFile(id), [1, 2, 3]);
+  });
+
+  test(
+    'a delayed completion cannot remove a new request for the same path',
+    () async {
+      final bytes = Uint8List.fromList([1, 3, 5, 7]);
+      final id = ContentManifest.fromBytes('fixture.bin', bytes).contentId;
+      const path = '/virtual/same-destination.bin';
+      Future<ContentDownloadResult> save() => service.downloadContentToFile(
+        peer,
+        id,
+        path,
+        write: (_, data) async => expect(data, bytes),
+        close: () async {},
+      );
+
+      expect(await save(), ContentDownloadResult.requestedReoffer);
+      await s.storeFile(id, bytes);
+      final refused = kv as _RefusedMetadata;
+      refused.refuse = true;
+      const delay = Duration(seconds: 7);
+      service.downloadResumeBackoffBase = delay;
+      void Function()? runLateRetry;
+      await runZoned(
+        () async {
+          expect(await save(), ContentDownloadResult.started);
+          await pumpEventQueue();
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, parent, zone, duration, callback) {
+            final timer = parent.createTimer(zone, duration, callback);
+            if (duration == delay) {
+              runLateRetry = () {
+                timer.cancel();
+                zone.run(callback);
+              };
+            }
+            return timer;
+          },
+        ),
+      );
+      expect(runLateRetry, isNotNull);
+      expect(await service.contentResumeState.first, isEmpty);
+      expect(await service.contentSavedPath(id), path);
+
+      refused.refuse = false;
+      await s.deleteStoredFile(id);
+      expect(await save(), ContentDownloadResult.requestedReoffer);
+      runLateRetry!();
+      await pumpEventQueue();
+      await restart();
+      expect(await service.pendingAutoResumeContentIds(), [id]);
+    },
+  );
+
   for (final storedManifest in [false, true]) {
     for (final cancelDuringRead in [false, true]) {
       test(
