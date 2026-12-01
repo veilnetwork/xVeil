@@ -110,6 +110,7 @@ Future<CloudExportResult> exportCloudItem(
         read: read,
         replaceExisting: false,
         onDestinationOccupied: chooseDestination,
+        stillOurs: () => !service.isClosed,
       );
       return complete ? CloudExportResult.done : CloudExportResult.failed;
     }

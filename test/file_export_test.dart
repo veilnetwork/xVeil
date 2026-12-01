@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -62,6 +63,156 @@ void main() {
     expect(file.readAsStringSync(), 'other export');
     expect(target('notes (1).txt').readAsStringSync(), 'new');
     expect(dir.listSync(), hasLength(2));
+  });
+
+  test(
+    'automatic export skips a directory occupying its chosen name',
+    () async {
+      final file = target('notes.txt');
+      final link = Link(target('notes (1).txt').path);
+      final saved = await writeStreamedFile(
+        file: file,
+        size: 3,
+        replaceExisting: false,
+        onDestinationOccupied: () =>
+            File(uncontestedPath(dir.path, 'notes.txt')),
+        read: (_, _) async {
+          Directory(file.path).createSync();
+          if (!Platform.isWindows) link.createSync(target('missing').path);
+          return 'new'.codeUnits;
+        },
+      );
+      expect(saved, isTrue);
+      expect(Directory(file.path).existsSync(), isTrue);
+      if (!Platform.isWindows) {
+        expect(link.targetSync(), target('missing').path);
+      }
+      final suffix = Platform.isWindows ? 1 : 2;
+      expect(target('notes ($suffix).txt').readAsStringSync(), 'new');
+      expect(dir.listSync(), hasLength(suffix + 1));
+    },
+  );
+
+  test('concurrent exports to the same name both survive', () async {
+    final file = target('notes.txt');
+    final bothReading = Completer<void>();
+    var pending = 0;
+    Future<bool> export(String value) => writeStreamedFile(
+      file: file,
+      size: value.length,
+      replaceExisting: false,
+      onDestinationOccupied: () => File(uncontestedPath(dir.path, 'notes.txt')),
+      read: (_, _) async {
+        if (++pending == 2) bothReading.complete();
+        await bothReading.future;
+        return value.codeUnits;
+      },
+    );
+    expect(await Future.wait([export('first'), export('second')]), [
+      true,
+      true,
+    ]);
+    expect([
+      file.readAsStringSync(),
+      target('notes (1).txt').readAsStringSync(),
+    ], unorderedEquals(['first', 'second']));
+    expect(dir.listSync(), hasLength(2));
+  });
+
+  test('an oversized range leaves the prior file intact', () async {
+    final file = target()..writeAsStringSync('prior');
+    final saved = await writeStreamedFile(
+      file: file,
+      size: 4,
+      read: (_, want) async => Uint8List(want + 1),
+    );
+    expect(saved, isFalse);
+    expect(file.readAsStringSync(), 'prior');
+    expect(dir.listSync(), hasLength(1));
+  });
+
+  test('a staged file with extra bytes is not published', () async {
+    final file = target()..writeAsStringSync('prior');
+    final saved = await writeStreamedFile(
+      file: file,
+      size: 4,
+      read: source(4),
+      openSink: (staging) {
+        staging.writeAsStringSync('extra');
+        return staging.openWrite(mode: FileMode.append);
+      },
+    );
+    expect(saved, isFalse);
+    expect(file.readAsStringSync(), 'prior');
+    expect(dir.listSync(), hasLength(1));
+  });
+
+  test('the next range waits for the current write', () async {
+    final firstWrite = Completer<void>();
+    final release = Completer<void>();
+    final offsets = <int>[];
+    final file = target();
+    final saving = writeStreamedFile(
+      file: file,
+      size: 6,
+      chunk: 3,
+      read: (offset, want) async {
+        offsets.add(offset);
+        return Uint8List(want);
+      },
+      openSink: (staging) =>
+          _HeldWriteSink(staging.openWrite(), firstWrite, release),
+    );
+    try {
+      await firstWrite.future;
+      await Future<void>.delayed(Duration.zero);
+      expect(offsets, [0]);
+      expect(file.existsSync(), isFalse);
+    } finally {
+      release.complete();
+      expect(await saving, isTrue);
+    }
+    expect(offsets, [0, 3]);
+    expect(file.lengthSync(), 6);
+  });
+
+  test('an export retired during the last read never publishes', () async {
+    var active = true;
+    final file = target()..writeAsStringSync('prior');
+    final saved = await writeStreamedFile(
+      file: file,
+      size: 4,
+      stillOurs: () => active,
+      read: (_, want) async {
+        active = false;
+        return Uint8List(want);
+      },
+    );
+    expect(saved, isFalse);
+    expect(file.readAsStringSync(), 'prior');
+    expect(dir.listSync(), hasLength(1));
+  });
+
+  test('a replacement staging file is neither published nor deleted', () async {
+    final file = target()..writeAsStringSync('prior');
+    final moved = target('moved');
+    late File staging;
+    final saved = await writeStreamedFile(
+      file: file,
+      size: 4,
+      read: (_, want) async {
+        staging = dir.listSync().whereType<File>().singleWhere(
+          (entry) => entry.path != file.path,
+        );
+        staging.renameSync(moved.path);
+        staging.writeAsStringSync('independent');
+        return Uint8List(want);
+      },
+    );
+    expect(saved, isFalse);
+    expect(file.readAsStringSync(), 'prior');
+    expect(staging.readAsStringSync(), 'independent');
+    expect(moved.lengthSync(), 0);
   });
 
   test('a copy that stops short leaves NO file', () async {
@@ -355,11 +506,46 @@ void main() {
   });
 }
 
+final class _HeldWriteSink implements IOSink {
+  _HeldWriteSink(this._sink, this.firstWrite, this.release);
+
+  final IOSink _sink;
+  final Completer<void> firstWrite;
+  final Completer<void> release;
+
+  @override
+  Future get done => _sink.done;
+
+  @override
+  void add(List<int> data) {
+    _sink.add(data);
+    if (data.isNotEmpty && !firstWrite.isCompleted) firstWrite.complete();
+  }
+
+  @override
+  Future<void> flush() async {
+    if (firstWrite.isCompleted) await release.future;
+    await _sink.flush();
+  }
+
+  @override
+  Future<void> close() async {
+    await release.future;
+    await _sink.close();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// An [IOSink] that writes normally and fails to close.
 class _AsyncRefusingSink implements IOSink {
   _AsyncRefusingSink(this._inner);
 
   final IOSink _inner;
+
+  @override
+  Future get done => _inner.done;
 
   /// The shape a real refusal has. `openWrite` returns a sink without having
   /// opened anything: on a sandboxed macOS build the "Operation not permitted"
@@ -384,6 +570,9 @@ class _FailingCloseSink implements IOSink {
   _FailingCloseSink(this._inner);
 
   final IOSink _inner;
+
+  @override
+  Future get done => _inner.done;
 
   @override
   void add(List<int> data) => _inner.add(data);

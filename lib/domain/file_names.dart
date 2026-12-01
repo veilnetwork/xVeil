@@ -142,7 +142,11 @@ String uncontestedPath(
   String name, {
   bool Function(String path)? exists,
 }) {
-  final taken = exists ?? (path) => File(path).existsSync();
+  final taken =
+      exists ??
+      (path) =>
+          FileSystemEntity.typeSync(path, followLinks: false) !=
+          FileSystemEntityType.notFound;
   if (!taken('$dir/$name')) return '$dir/$name';
   final dot = name.lastIndexOf('.');
   final stem = dot > 0 ? name.substring(0, dot) : name;
