@@ -118,6 +118,27 @@ class _MessagingMessageDelivery {
   final Map<String, _MessageRetryLease> _activeMessageSends = {};
   static const _retryPeerLanes = 4;
 
+  // Only offers explicitly sent during a call enter this queue. Their body
+  // stays in the regular message store and is rebuilt by the normal retry path.
+  final _callFileOffers =
+      <
+        (String, String),
+        ({NodeId peer, Object epoch, DateTime firstRetryAt})
+      >{};
+
+  void trackCallFileOffer(NodeId peer, String id, Object epoch) {
+    if (!_owner.backgroundStashPaused ||
+        !_owner._realtimeControl._consentCurrent(peer, epoch) ||
+        _hasDeliveryReceipt(peer.hex, id)) {
+      return;
+    }
+    _callFileOffers[(peer.hex, id)] = (
+      peer: peer,
+      epoch: epoch,
+      firstRetryAt: wall.clock.now().add(_retryInterval),
+    );
+  }
+
   /// Per-message live-resend backoff. The outbox flush fires every 3s, but
   /// re-sending every un-acked message on every tick becomes an onion/FFI storm
   /// under persistent loss. The first retry remains immediate; later retries
@@ -159,6 +180,7 @@ class _MessagingMessageDelivery {
 
   void noteMirroredDelivery(String peerHex, String messageId) {
     _mirroredDelivery.remember(peerHex, messageId);
+    _callFileOffers.remove((peerHex, messageId));
     if (_retryBackoff[messageId]?.peer == peerHex) {
       _retryBackoff.remove(messageId);
     }
@@ -186,6 +208,7 @@ class _MessagingMessageDelivery {
   /// Stop retrying immediately, reset the peer's recovery throttle and return
   /// whether this ACK is absent from the bounded session receipt window.
   bool noteAck(String peerHex, String messageId) {
+    _callFileOffers.remove((peerHex, messageId));
     if (_retryBackoff[messageId]?.peer == peerHex) {
       _retryBackoff.remove(messageId);
     }
@@ -490,11 +513,9 @@ class _MessagingMessageDelivery {
   }
 
   Future<void> _runConversationPass() async {
-    if (_owner._disposed ||
-        _owner.backgroundStashPaused ||
-        _owner._expiryLifecycle.pending) {
-      return;
-    }
+    if (_owner._disposed || _owner._expiryLifecycle.pending) return;
+    if (_owner.backgroundStashPaused) return _retryCallFileOffers();
+    _callFileOffers.clear();
     final conversations = await _owner._storage.loadConversations();
     final accepted = {
       for (final conversation in conversations)
@@ -535,6 +556,49 @@ class _MessagingMessageDelivery {
     }
   }
 
+  Future<void> _retryCallFileOffers() async {
+    // At most one offer per pass. Call signaling and media retain their
+    // budget, and no contact scan, history sync or mailbox work is needed.
+    final now = wall.clock.now();
+    for (final entry in _callFileOffers.entries.toList()) {
+      if (_owner._disposed || !_owner.backgroundStashPaused) return;
+      final (peerHex, id) = entry.key;
+      final pending = entry.value;
+      final peer = pending.peer;
+      bool isCurrent() =>
+          _owner.backgroundStashPaused &&
+          _callFileOffers[entry.key] == pending &&
+          _owner._realtimeControl._consentCurrent(peer, pending.epoch) &&
+          !_hasDeliveryReceipt(peerHex, id);
+
+      if (!isCurrent()) {
+        _callFileOffers.remove(entry.key);
+        continue;
+      }
+      if (now.isBefore(pending.firstRetryAt) ||
+          _activeMessageSends.containsKey(peerHex) ||
+          (_retryBackoff[id]?.nextAt.isAfter(now) ?? false)) {
+        continue;
+      }
+      final message = await _owner._storage.loadMessageById(peerHex, id);
+      if (message == null ||
+          message.direction != MessageDirection.outgoing ||
+          message.reflectedEdit ||
+          message.status != MessageStatus.sent ||
+          !message.isFile ||
+          !await _canRetry(peer, message, isCurrent)) {
+        _callFileOffers.remove(entry.key);
+        continue;
+      }
+      // Move this offer behind other waiting offers even if preparation or
+      // transport admission fails before the ordinary backoff starts.
+      _callFileOffers.remove(entry.key);
+      _callFileOffers[entry.key] = pending;
+      await _retryMessages(peer, [message], const {}, isCurrent);
+      return;
+    }
+  }
+
   Future<void> _retryConversation(Conversation conversation) async {
     final peer = conversation.peer.nodeId;
     final consent = _owner._realtimeControl;
@@ -567,6 +631,15 @@ class _MessagingMessageDelivery {
     _retryBackoff.removeWhere(
       (id, value) => value.peer == peer.hex && !retryable.contains(id),
     );
+    await _retryMessages(peer, messages, failed, isCurrent);
+  }
+
+  Future<void> _retryMessages(
+    NodeId peer,
+    Iterable<Message> messages,
+    Set<String> failed,
+    bool Function() isCurrent,
+  ) async {
     if (_activeMessageSends.containsKey(peer.hex)) return;
     for (final message in messages) {
       if (!isCurrent()) return;
@@ -591,7 +664,7 @@ class _MessagingMessageDelivery {
 
       if (!isCurrent()) return;
       if (_hasDeliveryReceipt(peer.hex, message.id)) continue;
-      if (!await _canRetry(peer, message)) continue;
+      if (!await _canRetry(peer, message, isCurrent)) continue;
       if (!isCurrent()) return;
       if (_hasDeliveryReceipt(peer.hex, message.id)) continue;
 
@@ -610,7 +683,7 @@ class _MessagingMessageDelivery {
         final offer = await _owner._fileOfferRetryFrame(message);
         if (offer == null) continue;
         wire = offer;
-        if (!await _canRetry(peer, message)) continue;
+        if (!await _canRetry(peer, message, isCurrent)) continue;
       } else {
         final recommendation = parseSpaceRecommendationMessage(message.body);
         wire =
@@ -726,14 +799,16 @@ class _MessagingMessageDelivery {
     }
   }
 
-  Future<bool> _canRetry(NodeId peer, Message message) async {
+  Future<bool> _canRetry(
+    NodeId peer,
+    Message message,
+    bool Function() isCurrent,
+  ) async {
     if (await _owner._storage.isMessageDeleted(peer.hex, message.id)) {
       return false;
     }
     final setting = await _owner.disappearingOf(peer);
-    return !_owner._disposed &&
-        !_owner.backgroundStashPaused &&
-        !setting.hasExpired(message.timestamp, _owner._now());
+    return isCurrent() && !setting.hasExpired(message.timestamp, _owner._now());
   }
 
   /// Re-introduce a peer that may have forgotten us, and give each old message

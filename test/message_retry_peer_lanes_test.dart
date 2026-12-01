@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
@@ -520,6 +521,71 @@ void main() {
       await service.sendFile(peer, bytes, 'fixture.bin');
     }
   }
+
+  test('a file offered during a call retries after its first send is lost', () {
+    testNow = DateTime.now();
+    return withClock(Clock(() => testNow!), () async {
+      final peer = _id(2);
+      await queue(2, 'ordinary-message');
+      service.backgroundStashPaused = true;
+      await sendAttachment('manifest', peer);
+      final original = (await storage.loadMessages(
+        peer.hex,
+      )).singleWhere((message) => message.isFile);
+
+      expect(transport.fileFrames, hasLength(1));
+      final firstOffer = transport.fileFrames.single.body;
+      await flush();
+      expect(transport.fileFrames, hasLength(1));
+
+      testNow = testNow!.add(const Duration(seconds: 4));
+      await flush();
+      expect(transport.fileFrames.map((frame) => frame.body), [
+        firstOffer,
+        firstOffer,
+      ]);
+      expect(ids(2), isEmpty);
+      testNow = testNow!.add(const Duration(seconds: 1));
+      await flush();
+      expect(transport.fileFrames, hasLength(2));
+      testNow = testNow!.add(const Duration(seconds: 3));
+      await flush();
+      expect(transport.fileFrames, hasLength(3));
+      expect(transport.fileFrames.last.body, firstOffer);
+
+      await service.deliverInbound(
+        InboundMessage(
+          src: peer,
+          payload: WireEnvelope.ack(original.id).encode(),
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+      testNow = testNow!.add(const Duration(seconds: 30));
+      await flush();
+      expect(transport.fileFrames, hasLength(3));
+      expect(
+        (await storage.loadMessageById(peer.hex, original.id))?.status,
+        MessageStatus.delivered,
+      );
+    });
+  });
+
+  test('a call file retry cannot use a revoked contact decision', () {
+    testNow = DateTime.now();
+    return withClock(Clock(() => testNow!), () async {
+      final peer = _id(2);
+      await storage.upsertContact(Contact(nodeId: peer));
+      service.backgroundStashPaused = true;
+      await sendAttachment('manifest', peer);
+      expect(transport.fileFrames, hasLength(1));
+
+      await service.blockContact(peer);
+      await service.unblockContact(peer);
+      testNow = testNow!.add(const Duration(seconds: 4));
+      await flush();
+      expect(transport.fileFrames, hasLength(1));
+    });
+  });
 
   for (final mode in ['inline', 'manifest', 'stream', 'share']) {
     for (final change in ['delete', 'expire', 'block then unblock']) {

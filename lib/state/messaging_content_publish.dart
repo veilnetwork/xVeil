@@ -175,11 +175,15 @@ extension _MessagingContentPublish on MessagingService {
         await _sendContentManifest(dst, manifest);
       } else {
         final eligibility = _StoredPostEligibility(this, dst, post.message);
-        if (!await eligibility.send(
-          _encodeContentManifest(manifest).frame,
-          post.epoch,
-        )) {
-          return;
+        try {
+          if (!await eligibility.send(
+            _encodeContentManifest(manifest).frame,
+            post.epoch,
+          )) {
+            return;
+          }
+        } finally {
+          _messageDelivery.trackCallFileOffer(dst, post.message.id, post.epoch);
         }
       }
     } catch (error, stack) {
