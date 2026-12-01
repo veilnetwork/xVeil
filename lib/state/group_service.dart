@@ -649,7 +649,11 @@ class _DevicePostWorkingBundle {
   GroupBundle bundle;
 }
 
-typedef _DevicePostScope = ({NodeId groupId, bool Function() isCurrent});
+typedef _DevicePostScope = ({
+  NodeId groupId,
+  Uint8List document,
+  bool Function() isCurrent,
+});
 
 typedef _QueuedDevicePost = ({
   DeviceSyncEvent event,
@@ -22084,7 +22088,11 @@ class GroupService implements ArchiveGroups {
       );
       return _queueDeviceEvents(
         [(event: event, attachment: null)],
-        scope: (groupId: NodeId.fromHex(groupId), isCurrent: groupIsCurrent),
+        scope: (
+          groupId: NodeId.fromHex(groupId),
+          document: document,
+          isCurrent: groupIsCurrent,
+        ),
       ).single;
     });
     late final Future<void> settled;
@@ -22185,10 +22193,16 @@ class GroupService implements ArchiveGroups {
           final target = gid;
           results = target == null || scope?.isCurrent() == false
               ? List.filled(batch.length, false)
-              : await _serialized(
-                  target,
-                  () => _postDeviceBatch(target, batch),
-                );
+              : await _serialized(target, () async {
+                  Future<List<bool>> post() => _postDeviceBatch(target, batch);
+                  if (scope == null) return post();
+                  return await RealVeilStack.withCurrentSovereignDocument(
+                        _storage,
+                        scope.document,
+                        post,
+                      ) ??
+                      List.filled(batch.length, false);
+                });
         } catch (_) {
           results = List.filled(batch.length, false);
         }

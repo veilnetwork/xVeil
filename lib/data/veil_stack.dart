@@ -2349,6 +2349,19 @@ class RealVeilStack {
     return (doc == null || doc.isEmpty) ? null : doc;
   }
 
+  /// Commit a local journal row only while its node-confirmed document is
+  /// still stored. The material queue keeps an amendment from starting
+  /// between the comparison and the journal write.
+  static Future<T?> withCurrentSovereignDocument<T>(
+    Storage storage,
+    Uint8List expected,
+    Future<T> Function() commit,
+  ) => _mutateSovereignMaterial<T?>(storage, () async {
+    final stored = await storedSovereignDocument(storage, strict: true);
+    if (stored == null || !_sameBytes(stored, expected)) return null;
+    return commit();
+  });
+
   /// When THIS device's delegation runs out, in Unix seconds — 0 when it has
   /// none, and 0 when the node is not up.
   ///

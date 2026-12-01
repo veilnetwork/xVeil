@@ -9641,6 +9641,103 @@ void main() {
     },
   );
 
+  for (final writing in [false, true]) {
+    test(
+      'document adoption orders with journal publication, writing=$writing',
+      () async {
+        final storage = _ControlledGroupWriteStorage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        addTearDown(storage.close);
+        final service = GroupService(
+          storage,
+          _FakeSigner(owner),
+          myDevice: owner,
+        );
+        addTearDown(service.dispose);
+        expect(await service.linkDevice(bob, sovereign: sovereign), isTrue);
+        final original = Uint8List.fromList([1, 2, 3]);
+        final replacement = Uint8List.fromList([4, 5, 6]);
+        await storage.saveNodeConfig('fixture config');
+        await material.writeSovereignMaterial(
+          storage,
+          material.encodeSovereignIdentity({
+            material.kIdentityDocumentFile: original,
+            material.kDeviceIdentitySkFile: Uint8List(32),
+            material.kInstanceIdFile: Uint8List(32),
+          }),
+        );
+        final staging = await Directory.systemTemp.createTemp(
+          'xveil-doc-order-',
+        );
+        addTearDown(() => staging.delete(recursive: true));
+
+        final entered = Completer<void>(), release = Completer<void>();
+        storage.callWriteEntered = entered;
+        storage.callWriteRelease = release;
+        final before = writing
+            ? null
+            : service.postDeviceEvent(
+                DeviceSyncEvent(
+                  kind: DeviceSyncKind.settingSet,
+                  key: 'before',
+                  tsMs: 1,
+                  payload: const {'v': true},
+                ),
+              );
+
+        Future<bool>? announcement;
+        Future<SovereignDocumentAdoption>? adopting;
+        final mergeStarted = Completer<void>();
+        try {
+          if (!writing) await entered.future;
+          final queued = service.deviceOutgoing.firstWhere(
+            (event) => event.kind == DeviceSyncKind.identityDoc,
+          );
+          announcement = service.announceCurrentIdentityDocument(
+            _DocumentStack(original),
+            isCurrent: () => true,
+          );
+          await queued;
+          if (writing) await entered.future;
+          adopting = RealVeilStack.adoptSovereignDocument(
+            storage,
+            document: replacement,
+            stagingBase: staging.path,
+            merge: (_, dir, document) async {
+              mergeStarted.complete();
+              await File(
+                '$dir/${material.kIdentityDocumentFile}',
+              ).writeAsBytes(document);
+            },
+          );
+          if (writing) {
+            await pumpEventQueue();
+            expect(mergeStarted.isCompleted, isFalse);
+          } else {
+            expect(await adopting, SovereignDocumentAdoption.adopted);
+          }
+        } finally {
+          release.complete();
+        }
+        if (before != null) expect(await before, isTrue);
+        expect(await announcement, writing);
+        expect(await adopting, SovereignDocumentAdoption.adopted);
+        final key = (DeviceSyncKind.identityDoc, owner.hex);
+        final previous = (await service.deviceSyncState())[key];
+        expect(previous?.payload['d'], writing ? base64Encode(original) : null);
+        expect(
+          await service.announceCurrentIdentityDocument(
+            _DocumentStack(replacement),
+            isCurrent: () => true,
+          ),
+          isTrue,
+        );
+        final current = (await service.deviceSyncState())[key];
+        expect(current?.payload['d'], base64Encode(replacement));
+      },
+    );
+  }
+
   test('gap-fill (brick G1): a member behind by one LOST delta converges from '
       'the sync-vector exchange; the reply carries ONLY the missing entry and '
       'a non-member vector is dropped silently', () async {
