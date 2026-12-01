@@ -2,6 +2,10 @@ part of 'messaging_core.dart';
 
 typedef _PersistedAckStatus = ({bool moved, bool delivered});
 
+class _MessageRetryLease {
+  bool retryOnSettlement = false;
+}
+
 /// Take a fresh observation after ratchet waits. Check its witness and the
 /// original post's clock at handoff, including between fragments.
 class _StoredPostEligibility {
@@ -111,7 +115,7 @@ class _MessagingMessageDelivery {
   // jobs and need not wait behind another caller's unfinished journal write.
   Future<void>? _conversationPass;
   bool _conversationRetryPending = false;
-  final Map<String, Object> _activeMessageSends = {};
+  final Map<String, _MessageRetryLease> _activeMessageSends = {};
   static const _retryPeerLanes = 4;
 
   /// Per-message live-resend backoff. The outbox flush fires every 3s, but
@@ -366,21 +370,11 @@ class _MessagingMessageDelivery {
     final last = (force ? _lastRecoveryNudgeAt : _lastNudgeAt)[peerHex];
     if (last != null && at.difference(last) < _retryInterval) return;
     _lastNudgeAt[peerHex] = at;
-    if (silenceEnded) _lastRecoveryNudgeAt[peerHex] = at;
-    // The message ladder below keeps the wall clock it was stamped with.
-    final now = wall.clock.now();
-    var nudged = false;
-    for (final id in silenceEnded ? _retryBackoff.keys.toList() : <String>[]) {
-      final backoff = _retryBackoff[id]!;
-      if (backoff.peer == peerHex && backoff.nextAt.isAfter(now)) {
-        _retryBackoff[id] = (
-          count: backoff.count,
-          nextAt: now,
-          peer: backoff.peer,
-        );
-        nudged = true;
-      }
+    if (silenceEnded) {
+      _lastRecoveryNudgeAt[peerHex] = at;
+      _activeMessageSends[peerHex]?.retryOnSettlement = true;
     }
+    final nudged = silenceEnded && _rewindPeerRetries(peerHex);
     // Durable control frames use the same alive-now rewind as messages.
     final controlNudged = _owner._outbox.nudge(peerHex);
     if (nudged) {
@@ -390,17 +384,39 @@ class _MessagingMessageDelivery {
     }
   }
 
+  bool _rewindPeerRetries(String peerHex) {
+    final now = wall.clock.now();
+    var changed = false;
+    for (final entry in _retryBackoff.entries) {
+      final backoff = entry.value;
+      if (backoff.peer != peerHex || !backoff.nextAt.isAfter(now)) continue;
+      _retryBackoff[entry.key] = (
+        count: backoff.count,
+        nextAt: now,
+        peer: backoff.peer,
+      );
+      changed = true;
+    }
+    return changed;
+  }
+
   /// A complete local disconnect may account for every unacknowledged send.
   /// Give pending messages an early retry when the first session returns.
   void onOverlayRestored() {
-    if (_retryBackoff.isEmpty) return;
+    if (_retryBackoff.isEmpty && _activeMessageSends.isEmpty) return;
     final at = _owner._now();
     final now = wall.clock.now();
-    final peers = <String>{};
+    bool canNudge(String peer) {
+      final last = _lastRecoveryNudgeAt[peer];
+      return last == null || at.difference(last) >= _retryInterval;
+    }
+
+    // A send may still be preparing its first transport attempt. It holds
+    // the peer's lane before the first backoff entry is recorded.
+    final peers = _activeMessageSends.keys.where(canNudge).toSet();
     for (final entry in _retryBackoff.entries) {
       final backoff = entry.value;
-      final last = _lastRecoveryNudgeAt[backoff.peer];
-      if (last != null && at.difference(last) < _retryInterval) continue;
+      if (!canNudge(backoff.peer)) continue;
       peers.add(backoff.peer);
       if (backoff.nextAt.isAfter(now)) {
         _retryBackoff[entry.key] = (
@@ -415,6 +431,7 @@ class _MessagingMessageDelivery {
     for (final peer in peers) {
       _lastNudgeAt[peer] = at;
       _lastRecoveryNudgeAt[peer] = at;
+      _activeMessageSends[peer]?.retryOnSettlement = true;
     }
     _retryAfterRecovery();
   }
@@ -674,7 +691,7 @@ class _MessagingMessageDelivery {
         return true;
       }
 
-      final lease = Object();
+      final lease = _MessageRetryLease();
       _activeMessageSends[peer.hex] = lease;
       var settled = false;
       final live = _owner
@@ -694,6 +711,12 @@ class _MessagingMessageDelivery {
             settled = true;
             if (identical(_activeMessageSends[peer.hex], lease)) {
               _activeMessageSends.remove(peer.hex);
+              // A recovery pass may have skipped this peer while the timed
+              // out live leg still owned it. Retry through the usual fences.
+              if (lease.retryOnSettlement && !_owner._disposed) {
+                _rewindPeerRetries(peer.hex);
+                _retryAfterRecovery();
+              }
             }
           });
       await _owner._outbox.boundedLiveLeg(live);

@@ -10,8 +10,25 @@ import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/state/messaging.dart';
+import 'package:xveil/state/ratchet_persistence.dart';
 
 NodeId _id(int tag) => NodeId(Uint8List(32)..fillRange(0, 32, tag));
+
+class _HeldReservation extends Fake implements RatchetPersistence {
+  final release = Completer<void>();
+
+  @override
+  bool get degraded => false;
+
+  @override
+  Future<void> reserveBeforePublish(NodeId peer) => release.future;
+
+  @override
+  Future<int> flush({String why = 'unknown', bool now = false}) async => 0;
+
+  @override
+  Future<int> close() async => 0;
+}
 
 class _Transport implements VeilTransport, RelayRetryTransport {
   final inbound = StreamController<InboundMessage>.broadcast();
@@ -395,6 +412,81 @@ void main() {
         expect(f.frameCopies(control), 2, reason: 'control retry stayed alone');
       } finally {
         hold.complete();
+        f.drain();
+      }
+    }),
+  );
+
+  for (final (direct, acknowledged) in [
+    (true, false),
+    (false, false),
+    (true, true),
+  ]) {
+    test(
+      'route recovery survives a timed-out send to the same contact '
+      '(direct=$direct, acknowledged=$acknowledged)',
+      () => _withFixture((f) {
+        final peer = _id(2);
+        f.reportSessions(1);
+        f.service.liveLegDeadline = Duration.zero;
+        final id = f.appendPending(peer);
+        final hold = Completer<void>();
+        f.transport.onSend = (_, frame) =>
+            frame.id == id && !hold.isCompleted ? hold.future : null;
+        try {
+          f.finish(f.service.flushOutbox());
+          expect(f.copies(id), 1);
+          if (direct) {
+            f.routeUp(peer);
+          } else {
+            f.reportSessions(0);
+            f.reportSessions(1);
+          }
+          expect(f.copies(id), 1, reason: 'transport still owns the send');
+          if (acknowledged) {
+            f.finish(
+              f.service.deliverInbound(
+                InboundMessage(
+                  src: peer,
+                  provenance: SenderProvenance.sessionPeer,
+                  payload: WireEnvelope.ack(id).encode(),
+                ),
+              ),
+            );
+          }
+          hold.complete();
+          f.drain();
+          expect(f.copies(id), acknowledged ? 1 : 2);
+          expect(f.time.elapsed, Duration.zero);
+        } finally {
+          if (!hold.isCompleted) hold.complete();
+          f.drain();
+        }
+      }),
+    );
+  }
+
+  test(
+    'overlay recovery survives a send still preparing its first attempt',
+    () => _withFixture((f) {
+      final peer = _id(2);
+      f.reportSessions(1);
+      final id = f.appendPending(peer);
+      final ratchet = _HeldReservation();
+      f.service.ratchet = ratchet;
+      f.service.liveLegDeadline = Duration.zero;
+      try {
+        f.finish(f.service.flushOutbox());
+        expect(f.copies(id), 0);
+        f.reportSessions(0);
+        f.reportSessions(1);
+        expect(f.copies(id), 0);
+        ratchet.release.complete();
+        f.drain();
+        expect(f.copies(id), 2);
+        expect(f.time.elapsed, Duration.zero);
+      } finally {
+        if (!ratchet.release.isCompleted) ratchet.release.complete();
         f.drain();
       }
     }),
