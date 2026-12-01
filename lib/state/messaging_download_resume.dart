@@ -32,6 +32,12 @@ class _DownloadPreparation {
   }
 }
 
+typedef _ScheduledDownloadResume = ({
+  Timer timer,
+  DateTime dueAt,
+  bool sourceFailure,
+});
+
 /// Durable auto-resume state machine for interrupted content downloads.
 ///
 /// The byte-transfer engine owns manifests, ranges and sinks. This collaborator
@@ -56,9 +62,10 @@ class _MessagingDownloadResume {
   Future<Map<String, _PendingDownload>>? _pendingLoad;
   bool _pendingReadFailed = false, _layoutMarked = false;
   Future<void> _writeChain = Future.value();
-  final Map<String, Timer> _timers = {};
+  final Map<String, _ScheduledDownloadResume> _timers = {};
   final Map<String, int> _attempts = {};
   final Map<String, DateTime> _progressAt = {};
+  final Map<String, DateTime> _sourceWakeDuringPull = {};
   // Identity tokens fence resumptions still awaiting an external opener/read.
   // A stale continuation may close its own sink, never retire a newer slot.
   final Map<String, Object> _inFlight = {};
@@ -114,6 +121,7 @@ class _MessagingDownloadResume {
     _cancellations.remove(contentId);
     _inFlight.remove(contentId);
     _preparations.remove(contentId);
+    _sourceWakeDuringPull.remove(contentId);
     _owner._contentAvailability.cancelReoffers(contentId);
     _owner._contentAvailability.retireReofferWait(contentId);
     _owner._cancelledDownloads.remove(contentId);
@@ -230,12 +238,13 @@ class _MessagingDownloadResume {
       throw StateError('Download resume state unavailable');
     }
     final count = pending.length;
-    for (final timer in _timers.values) {
-      timer.cancel();
+    for (final scheduled in _timers.values) {
+      scheduled.timer.cancel();
     }
     _timers.clear();
     _attempts.clear();
     _progressAt.clear();
+    _sourceWakeDuringPull.clear();
     _parked.clear();
     _persistedManifests.clear();
     await _mutatePending((map) => map.clear());
@@ -482,9 +491,10 @@ class _MessagingDownloadResume {
   }
 
   void _clearRetryState(String contentId) {
-    _timers.remove(contentId)?.cancel();
+    _timers.remove(contentId)?.timer.cancel();
     _attempts.remove(contentId);
     _progressAt.remove(contentId);
+    _sourceWakeDuringPull.remove(contentId);
     _parked.remove(contentId);
     _reportedAccessDenied.remove(contentId);
     _persistedManifests.remove(contentId);
@@ -495,6 +505,7 @@ class _MessagingDownloadResume {
   void noteSavedProgress(String contentId) {
     if (!_canResume || _pendingCache?.containsKey(contentId) != true) return;
     _progressAt[contentId] = DateTime.now();
+    _sourceWakeDuringPull.remove(contentId);
     _attempts.remove(contentId);
     _unpark(contentId);
   }
@@ -524,7 +535,16 @@ class _MessagingDownloadResume {
       if (!_canResume) return;
       diagnosticJournal.record(DiagnosticEvent.downloadFailed);
       if ((await _pendingDownloads()).containsKey(contentId)) {
-        _schedule(contentId, backoff: true);
+        final wake = _sourceWakeDuringPull.remove(contentId);
+        final recentlyReachable =
+            wake != null &&
+            wall.clock.now().difference(wake) <= _owner._streamRequestTimeout;
+        _schedule(
+          contentId,
+          after: recentlyReachable ? const Duration(seconds: 2) : null,
+          backoff: true,
+          sourceFailure: true,
+        );
       }
     });
     _receivedSub ??= _owner.contentReceived.listen((event) {
@@ -556,6 +576,7 @@ class _MessagingDownloadResume {
     if (!_canResume) return;
     final warmed = <String>{};
     for (final entry in pending.entries) {
+      if (_parked.contains(entry.key)) continue;
       for (final peer in entry.value.peers) {
         final target = _owner._contentAvailability.streamTargetFor(
           peer,
@@ -570,7 +591,11 @@ class _MessagingDownloadResume {
       // Reconnecting our own node does not establish a route to the holder.
       // Keep paused downloads idle until fresh evidence for that holder.
       if (_parked.contains(contentId)) continue;
-      _schedule(contentId, after: initial + stagger * index++);
+      _schedule(
+        contentId,
+        after: initial + stagger * index++,
+        earlierOnly: true,
+      );
     }
   }
 
@@ -597,7 +622,8 @@ class _MessagingDownloadResume {
   bool isPaused(String contentId) => _parked.contains(contentId);
 
   bool _park(String contentId) {
-    _timers.remove(contentId)?.cancel();
+    _timers.remove(contentId)?.timer.cancel();
+    _sourceWakeDuringPull.remove(contentId);
     if (!_parked.add(contentId)) return false;
     _emitResumeState();
     return true;
@@ -629,8 +655,11 @@ class _MessagingDownloadResume {
     }
     // A reply to our own reoffer has the same metadata and does not establish
     // a new file route. Keep the pause even if that reply arrived very late.
-    if (isPaused(contentId) && !fresh) return;
-    _unpark(contentId);
+    if (fresh) {
+      _wakeDownloadForSource(contentId, const Duration(seconds: 3));
+      return;
+    }
+    if (isPaused(contentId)) return;
     if (_timers.containsKey(contentId)) return;
     _schedule(contentId, after: const Duration(seconds: 3));
   }
@@ -648,10 +677,13 @@ class _MessagingDownloadResume {
     return false;
   }
 
-  void noteHolderReachable(NodeId peer, {NodeId? device}) {
-    if (!_canResume || _parked.isEmpty) return;
+  void noteHolderReachable(NodeId peer, {NodeId? device, bool direct = false}) {
+    if (!_canResume ||
+        (_parked.isEmpty && (!direct || _pendingCache?.isNotEmpty != true))) {
+      return;
+    }
     unawaited(
-      _wakeHolder(peer, device).catchError((Object error) {
+      _wakeHolder(peer, device, direct: direct).catchError((Object error) {
         devLog(
           () => 'xVeil[content]: holder wake deferred (${error.runtimeType})',
         );
@@ -659,15 +691,25 @@ class _MessagingDownloadResume {
     );
   }
 
-  Future<void> _wakeHolder(NodeId peer, NodeId? device) async {
+  Future<void> _wakeHolder(
+    NodeId peer,
+    NodeId? device, {
+    required bool direct,
+  }) async {
     // A looped-back self-addressed frame cannot make a holder reachable.
     if (peer.hex == await _owner._selfHex() || !_canResume) return;
     final pending = await _pendingDownloads();
     if (!_canResume) return;
-    for (final contentId in _parked.toList(growable: false)) {
+    final candidates = direct ? pending.keys : _parked.toList(growable: false);
+    for (final contentId in candidates) {
       final intent = pending[contentId];
       if (intent == null) {
         _parked.remove(contentId);
+        continue;
+      }
+      if (!isPaused(contentId) &&
+          _timers[contentId]?.sourceFailure != true &&
+          !_downloadAttemptActive(contentId)) {
         continue;
       }
       final matching = intent.peers.any(
@@ -679,17 +721,39 @@ class _MessagingDownloadResume {
         ),
       );
       if (!matching) continue;
-      _unpark(contentId);
-      _schedule(contentId, after: const Duration(seconds: 2));
+      _wakeDownloadForSource(contentId, const Duration(seconds: 2));
     }
   }
 
-  void _schedule(String contentId, {Duration? after, bool backoff = false}) {
-    if (!_canResume) return;
-    Duration delay;
-    if (after != null) {
-      delay = after;
-    } else if (backoff) {
+  bool _downloadAttemptActive(String contentId) =>
+      _preparations.containsKey(contentId) ||
+      _inFlight.containsKey(contentId) ||
+      pullActive(contentId);
+
+  void _wakeDownloadForSource(String contentId, Duration delay) {
+    if (!_canResume || _owner._cancelledDownloads.contains(contentId)) return;
+    if (!isPaused(contentId) &&
+        _timers[contentId]?.sourceFailure != true &&
+        _downloadAttemptActive(contentId)) {
+      // The active attempt may be bound to the old route. Preserve the hint
+      // for its failure handler without opening a second stream.
+      _sourceWakeDuringPull[contentId] = wall.clock.now();
+      return;
+    }
+    _unpark(contentId);
+    _schedule(contentId, after: delay, earlierOnly: true);
+  }
+
+  void _schedule(
+    String contentId, {
+    Duration? after,
+    bool backoff = false,
+    bool sourceFailure = false,
+    bool earlierOnly = false,
+  }) {
+    if (!_canResume || _owner._cancelledDownloads.contains(contentId)) return;
+    var delay = after ?? Duration.zero;
+    if (backoff) {
       if (isPaused(contentId)) return;
       final attempt = (_attempts[contentId] ?? 0) + 1;
       _attempts[contentId] = attempt;
@@ -708,12 +772,16 @@ class _MessagingDownloadResume {
         return;
       }
       final candidate = backoffBase * (1 << (attempt - 1).clamp(0, 6));
-      delay = candidate > backoffCap ? backoffCap : candidate;
-    } else {
-      delay = Duration.zero;
+      final bounded = candidate > backoffCap ? backoffCap : candidate;
+      if (after == null || bounded < after) delay = bounded;
     }
-    _timers[contentId]?.cancel();
-    _timers[contentId] = Timer(delay, () {
+    final dueAt = wall.clock.now().add(delay);
+    final previous = _timers[contentId];
+    if (earlierOnly && previous != null && !dueAt.isBefore(previous.dueAt)) {
+      return;
+    }
+    previous?.timer.cancel();
+    final timer = Timer(delay, () {
       _timers.remove(contentId);
       if (_inFlight.containsKey(contentId)) {
         _schedule(contentId, after: const Duration(seconds: 30));
@@ -721,6 +789,11 @@ class _MessagingDownloadResume {
         unawaited(_resume(contentId));
       }
     });
+    _timers[contentId] = (
+      timer: timer,
+      dueAt: dueAt,
+      sourceFailure: sourceFailure,
+    );
   }
 
   /// How many resume ticks have actually run. Test seam: the difference
@@ -923,10 +996,11 @@ class _MessagingDownloadResume {
   Future<void> dispose() async {
     _inFlight.clear();
     _preparations.clear();
-    for (final timer in _timers.values) {
-      timer.cancel();
+    for (final scheduled in _timers.values) {
+      scheduled.timer.cancel();
     }
     _timers.clear();
+    _sourceWakeDuringPull.clear();
     await _failedSub?.cancel();
     _failedSub = null;
     await _receivedSub?.cancel();

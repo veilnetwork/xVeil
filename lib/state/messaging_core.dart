@@ -1953,7 +1953,11 @@ class MessagingService {
   void onDirectSessionUp(NodeId peer) {
     _messageDelivery.nudge(peer.hex, force: true);
     _outbox.onDirectSessionUp(peer);
-    _downloadResume.noteHolderReachable(peer);
+    _downloadResume.noteHolderReachable(
+      peer,
+      device: _anonymous ? null : routeFor?.call(peer),
+      direct: true,
+    );
   }
 
   /// Our node (re)connected — reconcile now. Clear the per-peer gap-fill throttle

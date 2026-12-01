@@ -87,6 +87,7 @@ class _StreamLink implements VeilTransport, StreamTransport {
   final NodeId _me;
   final _in = StreamController<InboundMessage>.broadcast();
   _StreamLink? peer;
+  NodeId? sourceDevice;
   bool streamOpensFail = false;
   final _accepts =
       <({ReliableStream stream, NodeId src, SenderProvenance provenance})>[];
@@ -111,6 +112,7 @@ class _StreamLink implements VeilTransport, StreamTransport {
     peer?._in.add(
       InboundMessage(
         src: _me,
+        srcDevice: sourceDevice,
         payload: payload,
         provenance: SenderProvenance.sessionPeer,
       ),
@@ -136,11 +138,14 @@ class _StreamLink implements VeilTransport, StreamTransport {
   /// Stream opens per destination — lets a test say WHO was contacted.
   final openStreamAttempts = <String, int>{};
   void Function()? onStreamOpen;
+  Future<void>? Function()? beforeStreamOpen;
 
   @override
   Future<ReliableStream?> openStream(NodeId dst) async {
     openStreamAttempts[dst.hex] = (openStreamAttempts[dst.hex] ?? 0) + 1;
     onStreamOpen?.call();
+    final before = beforeStreamOpen?.call();
+    if (before != null) await before;
     if (streamOpensFail) return null;
     final p = peer;
     if (p == null) return null;
@@ -738,6 +743,59 @@ void main() {
     expect(await sB.loadFile(cid), data);
   }, timeout: const Timeout(Duration(minutes: 1)));
 
+  for (final wake in ['direct route', 'fresh offer', 'route during pull']) {
+    test('a $wake advances a download waiting for backoff', () async {
+      final data = _rnd(400000, 113);
+      const name = 'recover-during-backoff.bin';
+      final holderDevice = _id(7);
+      if (wake == 'direct route') tA.sourceDevice = holderDevice;
+      final cid = await offerToB(data, name);
+      mB
+        ..downloadResumeLiveGrace = Duration.zero
+        ..downloadResumeBackoffBase = const Duration(minutes: 2)
+        ..downloadResumeBackoffCap = const Duration(minutes: 2);
+      cutLink();
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      if (wake == 'route during pull') {
+        tB.beforeStreamOpen = () {
+          if (entered.isCompleted) return null;
+          entered.complete();
+          return release.future;
+        };
+        addTearDown(() {
+          if (!release.isCompleted) release.complete();
+        });
+      }
+      final first = mB.downloadContentFromAny([a], cid);
+      if (wake == 'route during pull') {
+        await entered.future.timeout(const Duration(seconds: 2));
+        mB.onDirectSessionUp(a);
+        await pumpEventQueue();
+        release.complete();
+      }
+      expect(await first, ContentDownloadResult.noOffer);
+      expect(await mB.pendingAutoResumeContentIds(), contains(cid));
+      expect(mB.autoResumeTicks, 0);
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+      healLink();
+      if (wake == 'direct route') {
+        mB.routeFor = (id) => id == a ? _id(8) : null;
+        mB.onDirectSessionUp(a);
+        await Future<void>.delayed(const Duration(milliseconds: 2200));
+        expect(mB.autoResumeTicks, 0, reason: 'another device holds the bytes');
+        mB.routeFor = (id) => id == a ? holderDevice : null;
+        for (var i = 0; i < 10; i++) {
+          mB.onDirectSessionUp(a);
+        }
+      }
+      if (wake == 'fresh offer') expect(await offerToB(data, name), cid);
+      await received.timeout(const Duration(seconds: 7));
+      expect(await sB.loadFile(cid), data);
+      expect(mB.autoResumeTicks, 1);
+    });
+  }
+
   for (final answersReoffers in [false, true]) {
     test(
       'zero-byte retries stay paused '
@@ -917,6 +975,7 @@ void main() {
     // re-arm the download. Before this, every reconnect also cleared the
     // backoff, and the pair kept an impossible download cycling for as long
     // as the app ran.
+    tB.warmedPeers.clear();
     await mB.reconcileOnConnect();
     await Future<void>.delayed(const Duration(seconds: 3));
 
@@ -935,6 +994,7 @@ void main() {
       contains(cid),
       reason: 'parked, not forgotten — it resumes when a holder shows up',
     );
+    expect(tB.warmedPeers, isEmpty, reason: 'a parked download stays idle');
   }, timeout: const Timeout(Duration(minutes: 1)));
 
   for (final (plaintext, blockedHolder) in [
