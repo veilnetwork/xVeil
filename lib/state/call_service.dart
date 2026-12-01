@@ -1594,21 +1594,17 @@ class CallService {
   void _endCallSetup(Call call, Object error, {required bool notifyPeer}) {
     devLog(() => 'xVeil[call-sig]: call setup failed: $error');
     _end(CallEndReason.error, origin: CallEndOrigin.setupFailure);
-    if (notifyPeer) unawaited(_notifyCallSetupFailure(call));
-  }
-
-  Future<void> _notifyCallSetupFailure(Call call) async {
-    try {
+    if (notifyPeer) {
       // The terminal state is already committed. Address the peer's identity
       // explicitly because the ended call no longer supplies the binding.
-      await _sendControl(
-        call.mediaIdentity,
-        call.callId,
-        CallSignalType.end,
-        CallEndReason.error,
+      unawaited(
+        _sendControl(
+          call.mediaIdentity,
+          call.callId,
+          CallSignalType.end,
+          CallEndReason.error,
+        ),
       );
-    } catch (error) {
-      devLog(() => 'xVeil[call-sig]: setup failure notice failed: $error');
     }
   }
 
@@ -1777,7 +1773,7 @@ class CallService {
   }) async {
     final cur = _current;
     if (cur == null || !cur.isLive || cur.isSettingUp) return;
-    await _sendCallSignal(
+    await _sendBestEffortCallSignal(
       cur.peer,
       CallSignal(
         callId: cur.callId,
@@ -4146,12 +4142,21 @@ class CallService {
           );
   }
 
-  // Sibling notifications and answer selection run independently of the
-  // established call. Observe each future where it is launched so a failed
-  // enqueue does not escape asynchronously or hold the other recipients.
-  Future<void> _sendBestEffortCallSignal(NodeId peer, CallSignal signal) async {
+  // Observe failures in notifications, health updates and terminal signals.
+  // Their delivery is independent of the call's local state and cleanup.
+  Future<void> _sendBestEffortCallSignal(
+    NodeId peer,
+    CallSignal signal, {
+    bool allowCompactHealth = true,
+    bool Function()? admitHealth,
+  }) async {
     try {
-      await _sendCallSignal(peer, signal);
+      await _sendCallSignal(
+        peer,
+        signal,
+        allowCompactHealth: allowCompactHealth,
+        admitHealth: admitHealth,
+      );
     } catch (error) {
       devLog(() => 'xVeil[call-sig]: ${signal.type.name} send failed: $error');
     }
@@ -4163,7 +4168,7 @@ class CallService {
     CallSignalType type,
     CallEndReason reason,
   ) {
-    return _sendCallSignal(
+    return _sendBestEffortCallSignal(
       peer,
       CallSignal(
         callId: callId,
@@ -4312,7 +4317,7 @@ class CallService {
         return;
       }
       unawaited(
-        _sendCallSignal(
+        _sendBestEffortCallSignal(
           c.peer,
           CallSignal(
             callId: c.callId,

@@ -18,6 +18,90 @@ import 'package:xveil/state/messaging.dart';
 import 'package:xveil/state/veil_call_media.dart';
 
 void main() {
+  test('failed heartbeat and mute updates leave the call usable', () {
+    fakeAsync((async) {
+      final peer = NodeId.fromHex('a' * 64);
+      final wire = _FakeMessaging();
+      final service = CallService(wire, media: _FakeMedia(), now: clock.now)
+        ..start();
+      try {
+        wire.onCallSignal!(peer, _diagnosticOffer());
+        unawaited(service.accept());
+        async.flushMicrotasks();
+        expect(service.current?.status, CallStatus.active);
+
+        var failed = 0;
+        wire.beforeSend = (signal) async {
+          if (signal.type == CallSignalType.health) {
+            failed++;
+            throw StateError('route and contact state unavailable');
+          }
+        };
+        async.elapse(kCallHeartbeatInterval);
+        expect(failed, 1);
+        unawaited(service.setMicEnabled(false));
+        async.flushMicrotasks();
+        expect(failed, 2);
+        expect(service.current?.micOn, isFalse);
+        expect(service.current?.status, CallStatus.active);
+
+        wire.beforeSend = null;
+        async.elapse(kCallHeartbeatInterval);
+        expect(wire.sent.last.type, CallSignalType.health);
+        expect(wire.sent.last.capture?.audio, isFalse);
+      } finally {
+        service.dispose();
+        async.flushMicrotasks();
+      }
+    });
+  });
+
+  test('late failure to notify the peer cannot break media timeout cleanup', () {
+    fakeAsync((async) {
+      final peer = NodeId.fromHex('a' * 64);
+      final wire = _FakeMessaging();
+      final media = _GatedStartMedia();
+      final slot = CallSlot();
+      final service = CallService(
+        wire,
+        media: media,
+        callSlot: slot,
+        now: clock.now,
+      )..start();
+      try {
+        final terminalSend = Completer<void>();
+        var terminalAttempts = 0;
+        wire.beforeSend = (signal) async {
+          if (signal.type == CallSignalType.end) {
+            terminalAttempts++;
+            await terminalSend.future;
+          }
+        };
+        wire.onCallSignal!(peer, _diagnosticOffer());
+        unawaited(service.accept());
+        async.flushMicrotasks();
+        expect(service.current?.status, CallStatus.connecting);
+        expect(slot.owner, CallSlotOwner.direct);
+
+        async.elapse(kCallMediaStartTimeout);
+        expect(terminalAttempts, 1);
+        expect(service.current, isNull);
+        expect(slot.owner, isNull);
+        terminalSend.completeError(StateError('terminal outbox write failed'));
+        media.initialStart.complete(true);
+        async.flushMicrotasks();
+
+        unawaited(service.placeCall(peer, const CallMedia(audio: true)));
+        async.flushMicrotasks();
+        expect(service.current?.status, CallStatus.dialing);
+        expect(wire.sent.last.type, CallSignalType.offer);
+      } finally {
+        service.dispose();
+        async.flushMicrotasks();
+      }
+    });
+  });
+
   test('rejected video mount leaves no latent camera-on intent', () async {
     final wire = _FakeMessaging();
     final media = _FakeMedia()..videoOk = false;
