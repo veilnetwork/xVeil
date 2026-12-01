@@ -73,8 +73,8 @@ class ContentStreamCreditReceiver implements ReliableStream {
 }
 
 /// Bound the entire response, including large manifests. Credit is earned by
-/// actual reads, not local admission or a timer. The owner aborts the underlying
-/// stream after an idle timeout so a pending ACK read cannot outlive the serve.
+/// actual reads, not local admission or a timer. The owner aborts a failed
+/// write. A timeout waiting for final credit allows queued data to drain.
 class ContentStreamCreditSender implements ProgressiveReliableStream {
   ContentStreamCreditSender(this._inner, {required this.ackTimeout});
   final ReliableStream _inner;
@@ -87,12 +87,14 @@ class ContentStreamCreditSender implements ProgressiveReliableStream {
   Future<void> _waitForCredit({bool finishing = false}) async {
     final ack = Uint8List(8);
     var got = 0;
+    var expired = false;
     // One deadline for this bounded control frame, including partial reads.
     _waitingForCredit = true;
     try {
       await Future<void>.sync(() async {
         while (got < ack.length) {
           final bytes = await _inner.read(maxBytes: ack.length - got);
+          if (expired) return;
           if (bytes.isEmpty || bytes.length > ack.length - got) {
             throw StateError('content stream credit truncated');
           }
@@ -101,7 +103,10 @@ class ContentStreamCreditSender implements ProgressiveReliableStream {
         }
       }).timeout(
         ackTimeout,
-        onTimeout: () => throw ContentStreamCreditTimeout(ackTimeout),
+        onTimeout: () {
+          expired = true;
+          throw ContentStreamCreditTimeout(ackTimeout);
+        },
       );
     } finally {
       _waitingForCredit = false;
@@ -160,15 +165,25 @@ class ContentStreamCreditSender implements ProgressiveReliableStream {
       _inner.read(maxBytes: maxBytes);
   @override
   Future<void> close() async {
+    ({ContentStreamCreditTimeout error, StackTrace stack})? finalTimeout;
     try {
       await _writes;
-      while (_confirmed < _sent) {
-        await _waitForCredit(finishing: true);
+      try {
+        while (_confirmed < _sent) {
+          await _waitForCredit(finishing: true);
+        }
+      } on ContentStreamCreditTimeout catch (error, stack) {
+        // All bytes are queued. A reset would discard the tail still in
+        // flight. Close normally and report the missing credit to the caller.
+        finalTimeout = (error: error, stack: stack);
       }
       await _inner.close();
     } catch (_) {
       await _inner.abort();
       rethrow;
+    }
+    if (finalTimeout != null) {
+      Error.throwWithStackTrace(finalTimeout.error, finalTimeout.stack);
     }
   }
 

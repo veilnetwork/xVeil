@@ -46,14 +46,20 @@ class _Channel {
 class _End implements ReliableStream {
   _End(this.outgoing, this.incoming);
   final _Channel outgoing, incoming;
+  int reads = 0, aborts = 0;
   @override
   Future<void> write(Uint8List data) async => outgoing.add(data);
   @override
-  Future<Uint8List> read({int maxBytes = 65536}) => incoming.read(maxBytes);
+  Future<Uint8List> read({int maxBytes = 65536}) {
+    reads++;
+    return incoming.read(maxBytes);
+  }
+
   @override
   Future<void> close() async => outgoing.close();
   @override
   Future<void> abort() async {
+    aborts++;
     outgoing.close();
     incoming.close();
   }
@@ -123,6 +129,45 @@ void main() {
   );
 
   test(
+    'final credit timeout closes gracefully with the response still queued',
+    () async {
+      final down = _Channel(), up = _Channel();
+      final source = _End(down, up), sink = _End(up, down);
+      final sender = ContentStreamCreditSender(
+        source,
+        ackTimeout: const Duration(milliseconds: 20),
+      );
+      final response = Uint8List.fromList([1, 2, 3, 4, 5]);
+      await sender.write(response);
+
+      await expectLater(
+        sender.close(),
+        throwsA(isA<ContentStreamCreditTimeout>()),
+      );
+
+      expect(source.aborts, 0);
+      expect(await sink.read(), response);
+      expect(await sink.read(), isEmpty);
+      expect(source.reads, 1);
+      await sink.write(Uint8List(1));
+      await sink.close();
+      await Future<void>.delayed(Duration.zero);
+      expect(source.reads, 1);
+    },
+  );
+
+  test('invalid final credit aborts the stream', () async {
+    final down = _Channel(), up = _Channel();
+    final source = _End(down, up);
+    final sender = ContentStreamCreditSender(source, ackTimeout: idle);
+    await sender.write(Uint8List(5));
+    up.add(Uint8List(8)..buffer.asByteData().setUint64(0, 6));
+
+    await expectLater(sender.close(), throwsStateError);
+    expect(source.aborts, 1);
+  });
+
+  test(
     'early credit allows a pipeline without draining the full flight',
     () async {
       final down = _Channel(), up = _Channel();
@@ -175,29 +220,31 @@ void main() {
     },
   );
 
-  test(
-    'partial ACK is bounded by one deadline and cancellation wakes its read',
-    () async {
-      final down = _Channel(), up = _Channel();
-      final sender = ContentStreamCreditSender(
-        _End(down, up),
-        ackTimeout: const Duration(milliseconds: 20),
-      );
-      await sender.write(Uint8List(ContentStreamCredit.windowBytes));
-      up.add(Uint8List(1));
-      final failed = expectLater(
-        sender.write(Uint8List(1)),
-        throwsA(isA<ContentStreamCreditTimeout>()),
-      );
-      await Future<void>.delayed(Duration.zero);
-      expect(sender.waitingForCredit, isTrue);
-      await failed;
-      expect(sender.waitingForCredit, isFalse);
-      await sender.abort();
-      await Future<void>.delayed(Duration.zero);
-      expect(down.bytes, ContentStreamCredit.windowBytes);
-    },
-  );
+  test('partial credit timeout during a write still aborts on close', () async {
+    final down = _Channel(), up = _Channel();
+    final source = _End(down, up);
+    final sender = ContentStreamCreditSender(
+      source,
+      ackTimeout: const Duration(milliseconds: 20),
+    );
+    await sender.write(Uint8List(ContentStreamCredit.windowBytes));
+    up.add(Uint8List(1));
+    final failed = expectLater(
+      sender.write(Uint8List(1)),
+      throwsA(isA<ContentStreamCreditTimeout>()),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(sender.waitingForCredit, isTrue);
+    await failed;
+    expect(sender.waitingForCredit, isFalse);
+    await expectLater(
+      sender.close(),
+      throwsA(isA<ContentStreamCreditTimeout>()),
+    );
+    expect(source.aborts, 1);
+    await Future<void>.delayed(Duration.zero);
+    expect(down.bytes, ContentStreamCredit.windowBytes);
+  });
 
   test(
     'partial ACKs preserve credit and concurrent writes stay ordered',
