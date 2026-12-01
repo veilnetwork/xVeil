@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:convert' show base64Encode, jsonDecode, jsonEncode;
+import 'dart:convert' show jsonDecode, jsonEncode;
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -30,7 +30,6 @@ import '../../domain/device_link.dart';
 import '../../domain/device_pairing.dart';
 import '../../domain/sovereign_secret.dart';
 import '../../domain/device_history_ask.dart';
-import '../../domain/device_sync.dart' show DeviceSyncEvent, DeviceSyncKind;
 import '../../domain/sovereign_recovery.dart';
 import '../../domain/recovery_certificate_export.dart';
 import '../../l10n/app_localizations.dart';
@@ -617,11 +616,17 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   }
 
   Future<void> _revoke(NodeId device) async {
+    final svc = ref.read(groupServiceProvider);
+    final stack = ref.read(realStackProvider);
+    if (svc == null || stack == null) return;
+    bool isCurrent() =>
+        mounted &&
+        !svc.isDisposed &&
+        identical(ref.read(groupServiceProvider), svc) &&
+        identical(ref.read(realStackProvider), stack);
+
     final l = AppL10n.of(context);
     final usesCertificate = _credentialKind == 'certificate';
-    // The dialog returns the WORDS, not a bool, so the secret never outlives
-    // the widget that held it: the controller is owned by the dialog's own
-    // State and cleared before it is disposed there.
     final words = await showDialog<String>(
       context: context,
       builder: (dialog) => SovereignSecretDialog(
@@ -634,91 +639,59 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
         isRecoveryCode: usesCertificate,
       ),
     );
-    if (words == null || words.isEmpty || !mounted) return;
+    if (words == null || words.isEmpty || !isCurrent()) return;
+
     NativeSovereignGroupSigner? signer;
-    var ok = false;
+    var removed = false;
+    var announced = false;
     var keyStillCertified = false;
     try {
-      final svc = ref.read(groupServiceProvider);
-      signer = await svc?.openLocalSovereign(words);
-      await svc?.renewOwnDelegationQuietly(words);
-      if (svc != null && signer != null) {
-        // THE TOMBSTONE FIRST, and the membership only after it.
-        //
-        // The two halves fail in opposite directions. A document that
-        // disowns a device still listed in the group is harmless: the key is
-        // dead everywhere, and the listing is cosmetic until the next retry
-        // clears it. The reverse — the group forgets the device while the
-        // document keeps certifying its key — is the dangerous half: every
-        // row that device signs keeps verifying on every peer, and the
-        // operator has been told the device is revoked. Reported 2026-08-18;
-        // the old order ran the group half first and reported ITS success as
-        // the whole outcome.
-        final storage = ref.read(storageProvider);
-        final revocation = await RealVeilStack.revokeDeviceFromDocument(
-          storage,
-          secret: words,
-          deviceId: device.bytes,
-          stagingBase: Directory.systemTemp.path,
+      signer = await svc.openLocalSovereign(words);
+      if (!isCurrent()) return;
+      await svc.renewOwnDelegationQuietly(words);
+      if (!isCurrent()) return;
+      // Retire the cryptographic key before dropping group membership. Keep
+      // both local operations independent of the node's network publication.
+      final revocation = await RealVeilStack.revokeDeviceFromDocument(
+        svc.storage,
+        secret: words,
+        deviceId: device.bytes,
+        stagingBase: Directory.systemTemp.path,
+      );
+      keyStillCertified = !revocation.keyIsRetired;
+      if (!keyStillCertified && isCurrent()) {
+        await svc.refreshOwnIdentityDocument?.call();
+        if (!isCurrent()) return;
+        removed = await svc.revokeDevice(device, sovereign: signer);
+        if (!isCurrent()) return;
+        announced = await svc.announceCurrentIdentityDocument(
+          stack,
+          isCurrent: isCurrent,
         );
-        keyStillCertified = !revocation.keyIsRetired;
-        if (!keyStillCertified) {
-          // A durable write may have lost its completion before publication.
-          // An already-tombstoned retry must refresh and announce it too.
-          final stack = ref.read(realStackProvider);
-          if (stack != null) {
-            await stack.refreshSovereignIdentity(storage);
-          }
-          final raw = await readSovereignMaterial(storage);
-          final doc = raw == null
-              ? null
-              : decodeSovereignIdentity(raw)?[kIdentityDocumentFile];
-          if (doc != null && doc.isNotEmpty) {
-            // Keyed by DEVICE id, not selfId: a phrase-restored sibling
-            // SHARES our selfId and would drop the event as its own echo.
-            final meDevice = await svc.resolveMyDevice();
-            // The owner mark travels on EVERY announcement of this row, not
-            // just the one at start-up. The fold keeps the newest event per
-            // (kind, key), so an unmarked re-announcement from the master
-            // would retire its own mark and drop every linked device back to
-            // addressing the identity — silently, and until the next boot.
-            final ownsGroup = await svc.ownsDeviceGroup();
-            await svc.postDeviceEvent(
-              DeviceSyncEvent(
-                kind: DeviceSyncKind.identityDoc,
-                key: (meDevice ?? svc.selfId).hex,
-                tsMs: DateTime.now().millisecondsSinceEpoch,
-                payload: {'d': base64Encode(doc), if (ownsGroup) 'o': true},
-              ),
-            );
-          }
-          ok = await svc.revokeDevice(device, sovereign: signer);
-        }
       }
-    } catch (_) {
-      ok = false;
+    } catch (error) {
+      devLog(() => 'xVeil[devices]: revoke failed (${error.runtimeType})');
     } finally {
       signer?.close();
     }
-    if (!mounted) return;
-    if (ok) {
+
+    if (!isCurrent()) return;
+    if (removed) {
       await _reload();
-    } else {
-      // A revocation that could not retire the key is its own message: the
-      // device is NOT revoked, and telling the operator "could not complete"
-      // would leave them believing a retry is all that stands between them
-      // and safety. On a certificate identity this is the expected outcome
-      // of the phrase-only document path.
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            keyStillCertified
-                ? l.devicesRevokeKeyStillCertified
-                : l.devicesOperationFailed,
-          ),
-        ),
-      );
+      if (!isCurrent() || announced) return;
     }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          removed
+              ? l.devicesRevokePublishFailed
+              : keyStillCertified
+              ? l.devicesRevokeKeyStillCertified
+              : l.devicesRevokeFailed,
+        ),
+      ),
+    );
   }
 
   @override
@@ -1664,16 +1637,11 @@ class _SourceLinkSheetState extends State<_SourceLinkSheet> {
         // Throws when the document is refused — see `adoptCeremonyDocument`
         // for why a refusal must end the ceremony rather than read as
         // "nothing changed".
-        final merged = await adoptCeremonyDocument(
+        await adoptCeremonyDocument(
           widget.service.storage,
           document: theirDoc,
           stagingBase: Directory.systemTemp.path,
         );
-        // Hand it to the running node, or the registry it publishes still
-        // names one instance and nothing can be sealed for the new device.
-        if (merged) {
-          await widget.stack.refreshSovereignIdentity(widget.service.storage);
-        }
       }
       await widget.stack.addContact(target);
       // THE DOCUMENT HALF of the same admission, FIRST. The group membership
@@ -1702,12 +1670,6 @@ class _SourceLinkSheetState extends State<_SourceLinkSheet> {
       }
       signer = await widget.service.openLocalSovereign(words);
       await widget.service.renewOwnDelegationQuietly(words);
-      final linked = await widget.service.linkDevice(
-        target.nodeId,
-        sovereign: signer,
-        broadcastSnapshot: false,
-      );
-      if (!linked) throw StateError('membership rejected');
       // RETRO-delegation of members the group admitted before the document
       // learned to grow at link time — see the stand hook's twin for the
       // measurement that forced this.
@@ -1727,18 +1689,22 @@ class _SourceLinkSheetState extends State<_SourceLinkSheet> {
           // cleanup, not this ceremony's failure.
         }
       }
-      // A previous store may have succeeded without returning completion.
-      // Refresh even when this retry found the target already certified.
-      await widget.stack.refreshSovereignIdentity(widget.service.storage);
-      // The MERGED document — read after the merge above, so it names both
-      // devices. The return leg of the exchange the invite opened: without it
-      // the other device finishes the ceremony still holding a document that
-      // names only itself, and can seal nothing back to this one.
+      // Confirm the current document before admitting the device. Retries also
+      // reach this step when a previous attempt already saved its delegation.
+      final document = await widget.stack.refreshSovereignDocument(
+        widget.service.storage,
+      );
+      if (document == null) throw StateError('identity document was not loaded');
+      if (!mounted || widget.service.isDisposed) return;
+      final linked = await widget.service.linkDevice(
+        target.nodeId,
+        sovereign: signer,
+        broadcastSnapshot: false,
+      );
+      if (!linked) throw StateError('membership rejected');
       final token = await widget.service.createDeviceLinkToken(
         sourceDevice: widget.myDevice?.nodeId,
-        document: await RealVeilStack.storedSovereignDocument(
-          widget.service.storage,
-        ),
+        document: document,
         widget.stack.myInvite,
       );
       if (token == null) throw StateError('token unavailable');
@@ -2235,29 +2201,28 @@ class _TargetLinkSheetState extends State<_TargetLinkSheet> {
         throw const FormatException('expired');
       }
       await widget.stack.addContact(token.sourceInvite);
-      final needsRestart = adoptionNeedsNodeRestart(
-        runningIdentity: widget.stack.myInvite.nodeId,
-        token: token,
-      );
-      // Take the source's approved document naming both devices. The token
-      // must authorise this physical key; without that document the target
-      // would publish a registry of itself alone and could not send a sync.
       final theirDoc = token.document;
-      if (theirDoc != null && theirDoc.isNotEmpty) {
-        // Same rule as the other half of the ceremony: a document this device
-        // would not take in must not be followed by an admission.
-        final merged = await adoptCeremonyDocument(
+      final hasDocument = theirDoc != null && theirDoc.isNotEmpty;
+      final needsRestart =
+          adoptionNeedsNodeRestart(
+            runningIdentity: widget.stack.myInvite.nodeId,
+            token: token,
+          ) ||
+          (hasDocument && widget.stack.identityDir == null);
+      if (hasDocument) {
+        await adoptCeremonyDocument(
           widget.service.storage,
           document: theirDoc,
           stagingBase: Directory.systemTemp.path,
         );
-        // A different identity must be installed by the admitted restart.
-        // Reload is for updates within the running identity; native reload
-        // correctly refuses an identity switch before admission is persisted.
-        if (merged && !needsRestart) {
-          await widget.stack.refreshSovereignIdentity(widget.service.storage);
+        // An existing identity must confirm the document even on a retry
+        // that made no storage changes. A different identity loads it at boot.
+        if (!needsRestart &&
+            !await widget.stack.refreshSovereignIdentity(widget.service.storage)) {
+          throw StateError('identity document was not loaded');
         }
       }
+      if (!mounted || widget.service.isDisposed) return;
       if (!await widget.service.prepareDeviceAdoption(
         token,
         myDevice: widget.myDevice?.nodeId,

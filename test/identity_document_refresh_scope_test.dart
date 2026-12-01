@@ -51,37 +51,59 @@ void main() {
     );
   });
 
-  test('and a re-read that was refused is not announced', () {
-    // The announcement says "I hold this merge". A node that did not take the
-    // document does not hold it, and the other devices then stop sending —
-    // the divergence this whole exchange exists to end becomes permanent.
+  test('a stored document can be offered again to the live publisher', () {
     final adopted = bridge.indexOf('case DeviceSyncKind.identityDoc:');
-    expect(adopted, isNot(-1), reason: 'the apply moved; re-anchor this test');
     final block = bridge.substring(
       adopted,
       bridge.indexOf('case DeviceSyncKind.historyAsk:', adopted),
     );
-
     expectBefore(
       block,
       'adoption != SovereignDocumentAdoption.alreadyHeld',
-      'await stack.refreshSovereignDocument(',
+      'await svc.announceCurrentIdentityDocument(',
     );
     expectBefore(
       block,
-      'await stack.refreshSovereignDocument(',
-      'if (confirmed == null ||',
+      'if (!ownsLiveStack(stack)) throw const DeviceSyncApplyDeferred()',
+      'await svc.announceCurrentIdentityDocument(',
     );
-    final confirmed = block.substring(block.indexOf('if (confirmed == null ||'));
-    expectBefore(
-      confirmed,
-      '!identical(ref.read(realStackProvider), stack)',
-      'throw const DeviceSyncApplyDeferred()',
+  });
+
+  test('the publisher waits for the node and verifies the stored revision', () {
+    final group = File('lib/state/group_service.dart').readAsStringSync();
+    final block = group.substring(
+      group.indexOf('Future<bool> announceCurrentIdentityDocument('),
+      group.indexOf('Future<List<bool>> postDeviceEvents('),
     );
     expectBefore(
-      confirmed,
-      'throw const DeviceSyncApplyDeferred()',
-      'confirmed: (stack: stack, document: confirmed)',
+      block,
+      'await stack.refreshSovereignDocument(_storage)',
+      'if (document == null',
+    );
+    expectBefore(
+      block,
+      '!_listEquals(document, stored)',
+      'return postDeviceEvent(',
+    );
+  });
+
+  test('the source confirms the document before issuing a link token', () {
+    final screen = File(
+      'lib/features/settings/devices_screen.dart',
+    ).readAsStringSync();
+    final source = screen.substring(
+      screen.indexOf('class _SourceLinkSheetState'),
+      screen.indexOf('class _TargetLinkSheetState'),
+    );
+    expectBefore(
+      source,
+      'if (document == null)',
+      'await widget.service.linkDevice(',
+    );
+    expectBefore(
+      source,
+      'await widget.service.linkDevice(',
+      'document: document,',
     );
   });
 }

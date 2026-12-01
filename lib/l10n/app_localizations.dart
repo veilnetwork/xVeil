@@ -11108,6 +11108,18 @@ abstract class AppL10n {
   /// **'Not revoked: the identity document still certifies this device\'s key. Use the credential that owns the identity and try again.'**
   String get devicesRevokeKeyStillCertified;
 
+  /// No description provided for @devicesRevokeFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not complete device revocation.'**
+  String get devicesRevokeFailed;
+
+  /// No description provided for @devicesRevokePublishFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Device removed locally. Publication of the revocation could not be confirmed.'**
+  String get devicesRevokePublishFailed;
+
   /// No description provided for @devicesDocumentNotAmended.
   ///
   /// In en, this message translates to:

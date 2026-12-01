@@ -6424,6 +6424,14 @@ class AppL10nEs extends AppL10n {
       'No revocado: el documento de identidad aún certifica la clave de este dispositivo. Inténtalo de nuevo con la credencial propietaria de la identidad.';
 
   @override
+  String get devicesRevokeFailed =>
+      'No se pudo completar la revocación del dispositivo.';
+
+  @override
+  String get devicesRevokePublishFailed =>
+      'El dispositivo se eliminó de la lista local. No se pudo confirmar la publicación de la revocación.';
+
+  @override
   String get devicesDocumentNotAmended =>
       'No vinculado: no se pudo actualizar el documento de identidad, así que el dispositivo quedó fuera. Inténtalo con la credencial propietaria de esta identidad.';
 

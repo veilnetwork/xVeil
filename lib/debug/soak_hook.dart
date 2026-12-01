@@ -2674,17 +2674,11 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
       // precisely so this can happen before anything is sent.
       final theirDoc = link.document;
       if (theirDoc != null && theirDoc.isNotEmpty) {
-        final merged = await adoptCeremonyDocument(
-          ref.read(storageProvider),
+        await adoptCeremonyDocument(
+          svc.storage,
           document: theirDoc,
           stagingBase: Directory.systemTemp.path,
         );
-        devLog(() => 'xVeil[link]: sibling document merged=$merged');
-        // A merge nobody hands to the node changes nothing anyone can see: it
-        // keeps publishing a registry naming one instance.
-        if (merged) {
-          await stack.refreshSovereignIdentity(ref.read(storageProvider));
-        }
       }
       await stack.addContact(target);
       // THE DOCUMENT HALF FIRST, fail-closed — see devices_screen: without
@@ -2698,7 +2692,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
       // nothing queues to a non-member, and a retry is idempotent.
       try {
         final outcome = await RealVeilStack.delegateDeviceIntoDocument(
-          ref.read(storageProvider),
+          svc.storage,
           secret: phrase.trim(),
           devicePubkey: target.publicKey,
           stagingBase: Directory.systemTemp.path,
@@ -2719,15 +2713,6 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
         return _json(req, {'ok': false, 'error': '$e'});
       }
       sovereign = await svc.openLocalSovereign(phrase.trim());
-      // No snapshot yet: the target must record its admission first, or it
-      // will refuse the snapshot exactly as it refuses a stranger's.
-      if (!await svc.linkDevice(
-        target.nodeId,
-        sovereign: sovereign,
-        broadcastSnapshot: false,
-      )) {
-        return _json(req, {'ok': false, 'error': 'membership rejected'});
-      }
       // RETRO-delegation: members the group admitted before the document
       // learned to grow (measured live: the second device's 17 rows dropped
       // as "signature verify failed" on every newly linked device, because
@@ -2736,7 +2721,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
         if (entry.key == target.nodeId) continue;
         try {
           await RealVeilStack.delegateDeviceIntoDocument(
-            ref.read(storageProvider),
+            svc.storage,
             secret: phrase.trim(),
             devicePubkey: entry.value,
             stagingBase: Directory.systemTemp.path,
@@ -2746,20 +2731,23 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
           // cleanup, not this ceremony's failure.
         }
       }
-      // Repair publication after a previous durable store lost completion.
-      // The successful admission above covers already-certified targets too.
-      await stack.refreshSovereignIdentity(ref.read(storageProvider));
-      // Issued BY this device: `source` below is the identity, which the
-      // target shares, so without this it cannot tell a token it was handed
-      // from one it issued itself.
-      // The MERGED document — read after the merge above, so it names both
-      // devices. Its return leg: the target learned nothing about this device
-      // otherwise, and a device that does not know its sibling publishes a
-      // registry of one and can seal nothing back to it.
+      final document = await stack.refreshSovereignDocument(svc.storage);
+      if (document == null) {
+        return _json(req, {'ok': false, 'error': 'identity document was not loaded'});
+      }
+      // No snapshot yet: the target must record its admission first, or it
+      // will refuse the snapshot exactly as it refuses a stranger's.
+      if (!await svc.linkDevice(
+        target.nodeId,
+        sovereign: sovereign,
+        broadcastSnapshot: false,
+      )) {
+        return _json(req, {'ok': false, 'error': 'membership rejected'});
+      }
       final token = await svc.createDeviceLinkToken(
         stack.myInvite,
         sourceDevice: mine?.nodeId,
-        document: await _ownDocument(),
+        document: document,
       );
       if (token == null) {
         return _json(req, {'ok': false, 'error': 'token unavailable'});
@@ -3056,33 +3044,17 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
               'removal — the peer may not be a member, or this identity may '
               'not own the device group';
         }
-        // A previous completion may have been lost after the durable write.
-        // Retry publication even when the tombstone already exists.
         final stack = ref.read(realStackProvider);
-        if (stack != null) {
-          await stack.refreshSovereignIdentity(ref.read(storageProvider));
-        }
-        final raw = await readSovereignMaterial(ref.read(storageProvider));
-        final doc = raw == null
-            ? null
-            : decodeSovereignIdentity(raw)?[kIdentityDocumentFile];
-        if (doc != null && doc.isNotEmpty) {
-          // Keyed by DEVICE id, not selfId: a phrase-restored sibling
-          // SHARES our selfId and would drop the event as its own echo.
-          final meDevice = await svc.resolveMyDevice();
-          // Marked like every other announcement of this row. The fold keeps
-          // the newest per (kind, key), so an unmarked one from the master
-          // retires its own mark — and this path runs on the stand, which is
-          // exactly where the mark is measured.
-          final ownsGroup = await svc.ownsDeviceGroup();
-          await svc.postDeviceEvent(
-            DeviceSyncEvent(
-              kind: DeviceSyncKind.identityDoc,
-              key: (meDevice ?? svc.selfId).hex,
-              tsMs: DateTime.now().millisecondsSinceEpoch,
-              payload: {'d': base64Encode(doc), if (ownsGroup) 'o': true},
-            ),
-          );
+        final announced = stack != null &&
+            await svc.announceCurrentIdentityDocument(
+              stack,
+              isCurrent: () =>
+                  identical(_groupSvc(), svc) &&
+                  identical(ref.read(realStackProvider), stack),
+            );
+        if (ok && !announced) {
+          ok = false;
+          why = 'the device was removed locally but publication was not confirmed';
         }
       }
     } catch (caught) {

@@ -22022,6 +22022,59 @@ class GroupService implements ArchiveGroups {
   Future<bool> postDeviceEvent(DeviceSyncEvent e, {MediaObject? attachment}) =>
       _queueDeviceEvents([(event: e, attachment: attachment)]).single;
 
+  Future<void>? _identityDocumentPost;
+
+  /// Publish only the stored document acknowledged by this running node.
+  /// Return true when that document and the owner marker are in the journal.
+  Future<bool> announceCurrentIdentityDocument(
+    RealVeilStack stack, {
+    required bool Function() isCurrent,
+  }) {
+    bool current() => !_disposed && isCurrent();
+    if (!current()) return Future.value(false);
+    final work = (_identityDocumentPost ?? Future<void>.value()).then((_) async {
+      if (!current()) return false;
+      final groupId = await deviceGroupIdHex();
+      if (groupId == null || !current()) return false;
+      final document = await stack.refreshSovereignDocument(_storage);
+      if (document == null || !current()) return false;
+      final key = ((await resolveMyDevice()) ?? selfId).hex;
+      final ownsGroup = await ownsDeviceGroup();
+      final previous =
+          (await deviceSyncState())[(DeviceSyncKind.identityDoc, key)];
+      if (await deviceGroupIdHex() != groupId || !current()) return false;
+      final stored = await RealVeilStack.storedSovereignDocument(
+        _storage,
+        strict: true,
+      );
+      if (!current() || stored == null || !_listEquals(document, stored)) {
+        return false;
+      }
+      final documentB64 = base64Encode(document);
+      if (!identityDocumentAnnouncementNeeded(
+        previous,
+        documentB64: documentB64,
+        ownsGroup: ownsGroup,
+      )) {
+        return true;
+      }
+      return postDeviceEvent(
+        DeviceSyncEvent(
+          kind: DeviceSyncKind.identityDoc,
+          key: key,
+          tsMs: max(_now(), (previous?.tsMs ?? -1) + 1),
+          payload: {'d': documentB64, if (ownsGroup) 'o': true},
+        ),
+      );
+    });
+    late final Future<void> settled;
+    settled = work.then<void>((_) {}, onError: (_, _) {}).whenComplete(() {
+      if (identical(_identityDocumentPost, settled)) _identityDocumentPost = null;
+    });
+    _identityDocumentPost = settled;
+    return work;
+  }
+
   /// Enqueue one bounded set before waking the existing durable drainer. This
   /// lets history replay share load/save work. Complete only after local
   /// commit AND durable replication admission, so its backlog gate counts the
@@ -23236,6 +23289,7 @@ class GroupService implements ArchiveGroups {
     try {
       await Future.wait<void>([
         ?_devicePostDrain,
+        ?_identityDocumentPost,
         // Only admitted publications need draining; an idle ordering tail is
         // not unfinished work and may belong to a caller's scheduling zone.
         ?_devicePublicationPending,

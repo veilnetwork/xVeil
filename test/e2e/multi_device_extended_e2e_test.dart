@@ -9,6 +9,7 @@ import 'package:xveil/core/ids.dart';
 import 'package:xveil/domain/call.dart';
 import 'package:xveil/domain/call_signal.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/device_sync.dart';
 import 'package:xveil/domain/group.dart';
 import 'package:xveil/data/veil_stack.dart';
 
@@ -641,6 +642,11 @@ void main() {
     () async {
       final f = await ready();
       final bDevice = f.b.deviceNodeId;
+      final groups = f.a.groups!;
+      final ownDocumentSlot = (DeviceSyncKind.identityDoc, f.a.deviceNodeId.hex);
+      Future<DeviceSyncEvent?> announcement() async =>
+          (await groups.deviceSyncState())[ownDocumentSlot];
+      final before = (await announcement())?.payload['d'];
       await f.b.stop();
       await f.c.stop();
       final result = await RealVeilStack.revokeDeviceFromDocument(
@@ -650,23 +656,47 @@ void main() {
         stagingBase: f.root.path,
       );
       expect(result.keyIsRetired, isTrue);
-      await f.a.stack.refreshSovereignIdentity(f.a.storage);
-      final signer = await f.a.groups!.openLocalSovereign(f.a.identity.phrase);
+      final signer = await groups.openLocalSovereign(f.a.identity.phrase);
       try {
         expect(
-          await f.a.groups!.revokeDevice(bDevice, sovereign: signer),
+          await groups.revokeDevice(bDevice, sovereign: signer),
           isTrue,
         );
       } finally {
         signer.close();
       }
-      expect(await f.a.groups!.isMyDevice(bDevice), isFalse);
+      expect(await groups.isMyDevice(bDevice), isFalse);
       expect(
         (await f.a.storage.pendingOutboxFrames()).where(
           (frame) => frame.peerHex == bDevice.hex,
         ),
         isEmpty,
       );
+      final unavailable = RealVeilStack.overParts(
+        controller: f.a.stack.controller,
+        transport: f.a.stack.transport,
+        myInvite: f.a.stack.myInvite,
+      );
+      expect(
+        await groups.announceCurrentIdentityDocument(
+          unavailable,
+          isCurrent: () => true,
+        ),
+        isFalse,
+      );
+      expect((await announcement())?.payload['d'], before);
+      Future<bool> publish() => groups.announceCurrentIdentityDocument(
+        f.a.stack,
+        isCurrent: () => true,
+      );
+      expect(await publish(), isTrue);
+      final posted = (await announcement())!;
+      final stored = await RealVeilStack.storedSovereignDocument(f.a.storage);
+      expect(posted.payload['d'], base64Encode(stored!));
+      expect(posted.payload['d'], isNot(before));
+      expect(posted.payload['o'], isTrue);
+      expect(await publish(), isTrue);
+      expect((await announcement())?.tsMs, posted.tsMs);
       await f.b.start();
       await f.c.start();
       await f.a.messaging.sendText(f.c.identityNodeId, 'after-B-revoked');

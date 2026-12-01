@@ -16,7 +16,6 @@ import '../domain/profile_avatar.dart';
 import 'dart:async';
 import 'dart:ui' show Locale;
 
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'dart:convert';
@@ -194,101 +193,36 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
     return lastEmitMs;
   }
 
-  // ── The identity document ────────────────────────────────────────────────
-  //
-  // Announcing it is what turns several devices into ONE identity instead of
-  // several nodes wearing the same name. Devices set up from the same master
-  // phrase all derive the same node_id — it is BLAKE3 of that master key — and
-  // each starts holding a document that names only itself. All of them publish
-  // under that id, the last publisher displaces the rest, and the displaced
-  // devices stay online believing they are reachable.
-  //
-  // Checked on every bridge build rather than once at linking. A device that
-  // was off when another joined retrieves the retained announcement through
-  // group sync; writing the same document again would send a new multi-frame
-  // group delta at every restart.
-  // The announcer's DEVICE id, for keying the announcement and skipping its
-  // echo. NOT selfId: on a phrase-restored device selfId IS the identity
-  // address, which its master shares — keyed by selfId, the master's and the
-  // restored device's announcements were MUTUALLY invisible ("my own echo"),
-  // and a document amendment made on one never reached the other. The
-  // nineteenth face of the device/identity class, measured live 2026-08-17:
-  // a revocation tombstone announced by the master sat unapplied on the
-  // sibling forever.
-  NodeId? announceDevice;
-  Future<void> announcementTail = Future<void>.value();
+  bool ownsLiveStack(RealVeilStack stack) =>
+      !tasks.isClosed &&
+      identical(ref.read(groupServiceProvider), svc) &&
+      identical(ref.read(realStackProvider), stack);
 
-  Future<void> postIdentityDocument(
-    ({RealVeilStack stack, Uint8List document})? confirmed,
-  ) async {
-    if (tasks.isClosed) return;
-    final doc =
-        confirmed?.document ??
-        await RealVeilStack.storedSovereignDocument(svc.storage);
-    if (doc == null) return; // mined identity, or nothing provisioned
-    announceDevice ??= await svc.resolveMyDevice();
-    // WHICH DEVICE THE IDENTITY ANSWERS ON, said by the only device entitled to
-    // say it.
-    //
-    // A device group names its owner by the IDENTITY, so a linked device has no
-    // other name for its master and addresses that — which resolves to one
-    // device and travels by the mailbox (measured: 166 of 166 sends, none
-    // live). The row below is already keyed by the announcing DEVICE and
-    // already reaches every sibling; marking the master's turns it into the
-    // name they can dial, with no new event kind and no change to the group
-    // protocol. An older build never writes the mark and never reads it, so a
-    // mixed pair simply keeps its mailbox path.
-    final ownsGroup = await svc.ownsDeviceGroup();
-    final key = (announceDevice ?? svc.selfId).hex;
-    final documentB64 = base64.encode(doc);
-    final current = (await svc
-        .deviceSyncState())[(DeviceSyncKind.identityDoc, key)];
-    if (confirmed != null) {
-      // Another sibling may have stored a newer document while this post
-      // waited. Announce only the version the current node acknowledged.
-      final stored = await RealVeilStack.storedSovereignDocument(
-        svc.storage,
-        strict: true,
-      );
-      if (tasks.isClosed ||
-          !identical(ref.read(groupServiceProvider), svc) ||
-          !identical(ref.read(realStackProvider), confirmed.stack)) {
-        throw const DeviceSyncApplyDeferred();
-      }
-      if (!listEquals(doc, stored)) {
-        throw StateError('identity document changed before announcement');
-      }
-    }
-    if (tasks.isClosed) return;
-    if (!identityDocumentAnnouncementNeeded(
-      current,
-      documentB64: documentB64,
-      ownsGroup: ownsGroup,
-    )) {
+  Future<void> announceIdentityDocument() async {
+    if (tasks.isClosed || !identical(ref.read(groupServiceProvider), svc)) {
       return;
     }
-    final posted = await svc.postDeviceEvent(
-      DeviceSyncEvent(
-        kind: DeviceSyncKind.identityDoc,
-        key: key,
-        tsMs: nextTs(),
-        payload: {'d': documentB64, if (ownsGroup) 'o': true},
-      ),
-    );
-    if (!posted && confirmed != null) {
-      throw StateError('could not record the refreshed identity document');
+    final stack = ref.read(realStackProvider);
+    if (stack == null) return;
+    try {
+      await svc.announceCurrentIdentityDocument(
+        stack,
+        isCurrent: () => ownsLiveStack(stack),
+      );
+    } catch (error) {
+      devLog(
+        () =>
+            'xVeil[devices]: identity announcement failed (${error.runtimeType})',
+      );
     }
   }
 
-  Future<void> announceIdentityDocument({
-    ({RealVeilStack stack, Uint8List document})? confirmed,
-  }) {
-    final work = announcementTail.then((_) => postIdentityDocument(confirmed));
-    announcementTail = work.then<void>((_) {}, onError: (_, _) {});
-    return work;
-  }
-
-  tasks.start(() => announceIdentityDocument());
+  tasks.start(announceIdentityDocument);
+  ref.listen(realStackProvider, (previous, next) {
+    if (next != null && !identical(previous, next)) {
+      tasks.start(announceIdentityDocument);
+    }
+  });
 
   // Claims made before the first sibling was linked, or on an older build,
   // could only be persisted locally. Announce one after the device group
@@ -1211,14 +1145,9 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
         break; // applied by CloudService
       case DeviceSyncKind.identityDoc:
         gate.offer(e, () {
-          // My own announcement, echoed back by the group log — matched by
-          // DEVICE id, never selfId (shared with the master; see
-          // announceDevice above). An event keyed by a selfId we happen to
-          // share is APPLIED, not skipped: adopting our own document is a
-          // no-change no-op, while skipping a sibling's was a silent divorce.
-          if (announceDevice != null && e.key == announceDevice!.hex) {
-            return null;
-          }
+          // Group announcements use the physical device id, which differs
+          // from the identity id shared with siblings.
+          if (svc.myDevice?.hex == e.key) return null;
           final raw = e.payload['d'];
           if (raw is! String || raw.isEmpty) return null;
           final Uint8List doc;
@@ -1259,23 +1188,15 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
             final stack = ref.read(realStackProvider);
             if (stack == null) throw const DeviceSyncApplyDeferred();
             Future<void> completeAdoption() async {
-              if (tasks.isClosed ||
-                  !identical(ref.read(groupServiceProvider), svc) ||
-                  !identical(ref.read(realStackProvider), stack)) {
-                throw const DeviceSyncApplyDeferred();
-              }
-              final confirmed = await stack.refreshSovereignDocument(
-                svc.storage,
+              if (!ownsLiveStack(stack)) throw const DeviceSyncApplyDeferred();
+              final posted = await svc.announceCurrentIdentityDocument(
+                stack,
+                isCurrent: () => ownsLiveStack(stack),
               );
-              if (confirmed == null ||
-                  tasks.isClosed ||
-                  !identical(ref.read(groupServiceProvider), svc) ||
-                  !identical(ref.read(realStackProvider), stack)) {
-                throw const DeviceSyncApplyDeferred();
+              if (!ownsLiveStack(stack)) throw const DeviceSyncApplyDeferred();
+              if (!posted) {
+                throw StateError('could not announce the identity document');
               }
-              await announceIdentityDocument(
-                confirmed: (stack: stack, document: confirmed),
-              );
             }
 
             try {
