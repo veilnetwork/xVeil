@@ -777,6 +777,51 @@ void main() {
     );
   });
 
+  for (final transient in [true, false]) {
+    test(
+      'registry retry follows the storage outcome (transient: $transient)',
+      () async {
+        final bytes = Uint8List.fromList(utf8.encode('{broken'));
+        await s.storeFile(registry, bytes);
+        if (transient) {
+          s.readFailure = const FileSystemException('Temporarily unavailable');
+        }
+        const retryDelay = Duration(seconds: 9);
+        service.downloadResumeBackoffBase = retryDelay;
+        s.readEntered = Completer<void>();
+        final release = Completer<void>();
+        s.readRelease = release;
+        final registered = <Timer>[];
+
+        runZoned(
+          service.start,
+          zoneSpecification: ZoneSpecification(
+            createTimer: (_, parent, zone, delay, callback) {
+              final timer = parent.createTimer(zone, delay, callback);
+              if (delay == retryDelay) registered.add(timer);
+              return timer;
+            },
+          ),
+        );
+        try {
+          await s.readEntered!.future.timeout(const Duration(seconds: 2));
+        } finally {
+          release.complete();
+        }
+        await pumpEventQueue();
+        expect(s.registryReads, 1);
+        expect(registered, hasLength(transient ? 1 : 0));
+        if (transient) {
+          expect(registered.single.isActive, isTrue);
+          await service.dispose();
+          expect(registered.single.isActive, isFalse);
+        }
+        s.readFailure = null;
+        expect(await s.loadFile(registry), bytes);
+      },
+    );
+  }
+
   for (final samePath in [true, false]) {
     test('old cancellation preserves a replacement download '
         '(same path=$samePath)', () async {

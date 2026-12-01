@@ -223,6 +223,24 @@ class _ObservedResumeStorage extends HiddenVolumeStorage {
   void Function(Uint8List)? onRegistryWrite;
   Future<void> Function()? beforeRegistryWrite;
   void Function()? onForbiddenRead;
+  bool refuseNextRegistryRead = false;
+  int registryReads = 0;
+
+  @override
+  Future<Uint8List?> loadFile(String id, {int? maxBytes}) async {
+    if (id == 'download-resume.registry.v1') {
+      registryReads++;
+      if (refuseNextRegistryRead) {
+        refuseNextRegistryRead = false;
+        throw const FileSystemException(
+          'Container temporarily unavailable',
+          null,
+          OSError('Input/output error', 5),
+        );
+      }
+    }
+    return super.loadFile(id, maxBytes: maxBytes);
+  }
 
   @override
   Future<void> storeFile(
@@ -319,6 +337,49 @@ void main() {
     tA.peer = tB;
     tB.peer = tA;
   }
+
+  test(
+    'cold download queue retries a transient registry read refusal',
+    () async {
+      await mB.dispose();
+      await sB.close();
+      final observed = _ObservedResumeStorage(_mem());
+      await observed.open(password: 'b', createIfMissing: true);
+      await observed.upsertContact(
+        Contact(nodeId: a, status: ContactStatus.accepted),
+      );
+      sB = observed;
+      mB = _makeService(tB, sB)..start();
+      try {
+        final bytes = _rnd(24 * 1024, 17);
+        final cid = await offerToB(bytes, 'read-recovery.bin');
+        cutLink();
+        await mB.downloadContent(a, cid);
+        expect(await mB.pendingAutoResumeContentIds(), contains(cid));
+        await mB.dispose();
+
+        // The reopened service has no previous offline→online event. The only
+        // failed read happens before it can discover the saved request.
+        healLink();
+        final before = observed.registryReads;
+        observed.refuseNextRegistryRead = true;
+        mB = _makeService(tB, sB)
+          ..downloadResumeStartDelay = Duration.zero
+          ..downloadResumeBackoffBase = const Duration(milliseconds: 10);
+        final completed = mB.contentReceived.firstWhere(
+          (e) => e.contentId == cid,
+        );
+        mB.start();
+        await completed.timeout(const Duration(seconds: 5));
+
+        expect(observed.registryReads, before + 2);
+        expect(await sB.loadFile(cid), orderedEquals(bytes));
+      } finally {
+        await mB.dispose();
+        await observed.close();
+      }
+    },
+  );
 
   test(
     'cancel during resume preparation cannot recreate durable intent',

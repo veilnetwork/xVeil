@@ -13,6 +13,8 @@ class _IncompleteDownloadResumeRegistry extends StateError {
     : super('Download resume registry is incomplete');
 }
 
+enum _DownloadRegistryReadFailure { unavailable, invalid }
+
 class _DownloadPreparation {
   _DownloadPreparation(this.token, this.isCurrent, this.finish);
   final Object token;
@@ -60,7 +62,10 @@ class _MessagingDownloadResume {
 
   Map<String, _PendingDownload>? _pendingCache;
   Future<Map<String, _PendingDownload>>? _pendingLoad;
-  bool _pendingReadFailed = false, _layoutMarked = false;
+  _DownloadRegistryReadFailure? _pendingReadFailure;
+  Timer? _pendingReadRetry;
+  int _pendingReadAttempts = 0;
+  bool _layoutMarked = false;
   Future<void> _writeChain = Future.value();
   final Map<String, _ScheduledDownloadResume> _timers = {};
   final Map<String, int> _attempts = {};
@@ -234,7 +239,7 @@ class _MessagingDownloadResume {
     _inFlight.clear();
     _preparations.clear();
     final pending = await _pendingDownloads();
-    if (_pendingReadFailed) {
+    if (_pendingReadFailure != null) {
       throw StateError('Download resume state unavailable');
     }
     final count = pending.length;
@@ -248,6 +253,7 @@ class _MessagingDownloadResume {
     _parked.clear();
     _persistedManifests.clear();
     await _mutatePending((map) => map.clear());
+    _stopPendingReadRetry();
     return count;
   }
 
@@ -289,6 +295,7 @@ class _MessagingDownloadResume {
 
   Future<Map<String, _PendingDownload>> _loadPending() async {
     final map = <String, _PendingDownload>{};
+    var readingStorage = true;
     try {
       final stored = await _owner._storage.loadFile(_pendingDownloadsFile);
       final legacy = await _owner._storage.getSetting(_pendingDownloadsKey);
@@ -298,6 +305,7 @@ class _MessagingDownloadResume {
               await _owner._storage.hasFile(_pendingDownloadsFile))) {
         throw _IncompleteDownloadResumeRegistry();
       }
+      readingStorage = false;
       final raw = stored == null ? legacy : utf8.decode(stored);
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
@@ -318,15 +326,20 @@ class _MessagingDownloadResume {
           map[pending.contentId] = pending;
         }
       }
-      _pendingReadFailed = false;
+      _pendingReadFailure = null;
       _pendingCache = map;
       _emitResumeState();
       return map;
     } catch (error, stack) {
-      // Leave the durable bytes intact. Background readers can stay idle, but
-      // a new request must not overwrite an unreadable registry with an empty
-      // one. Do not cache this failure: the next request may recover the read.
-      _pendingReadFailed = true;
+      // Preserve the durable bytes and leave the cache empty so a later read
+      // can recover. A storage exception merits a retry. Bytes already read
+      // and found invalid require a change before a retry can succeed.
+      _pendingReadFailure =
+          readingStorage &&
+              error is! FormatException &&
+              error is! _IncompleteDownloadResumeRegistry
+          ? _DownloadRegistryReadFailure.unavailable
+          : _DownloadRegistryReadFailure.invalid;
       if (_canResume) {
         _report('download-resume-read', cause: error, stack: stack);
       }
@@ -343,7 +356,7 @@ class _MessagingDownloadResume {
       if (isCurrent != null && !isCurrent()) return;
       final current = await _pendingDownloads();
       if (isCurrent != null && !isCurrent()) return;
-      if (_pendingReadFailed) {
+      if (_pendingReadFailure != null) {
         throw StateError('Download resume state unavailable');
       }
       if (shouldWrite?.call(current) == false) return;
@@ -574,6 +587,14 @@ class _MessagingDownloadResume {
     if (!_canResume) return;
     final pending = await _pendingDownloads();
     if (!_canResume) return;
+    if (_pendingReadFailure == _DownloadRegistryReadFailure.unavailable) {
+      _pendingReadRetry ??= Timer(_retryDelay(++_pendingReadAttempts), () {
+        _pendingReadRetry = null;
+        unawaited(resumeAll(initial: initial, stagger: stagger));
+      });
+      return;
+    }
+    _stopPendingReadRetry();
     final warmed = <String>{};
     for (final entry in pending.entries) {
       if (_parked.contains(entry.key)) continue;
@@ -606,6 +627,10 @@ class _MessagingDownloadResume {
 
   void onOverlayRestored() {
     if (!_canResume) return;
+    if (_pendingReadFailure == _DownloadRegistryReadFailure.unavailable) {
+      unawaited(resumeAll(stagger: const Duration(seconds: 2)));
+      return;
+    }
     var delay = const Duration(seconds: 2);
     for (final contentId in _pendingCache?.keys ?? const <String>[]) {
       // Local connectivity only justifies advancing a pending attempt.
@@ -775,6 +800,17 @@ class _MessagingDownloadResume {
     );
   }
 
+  Duration _retryDelay(int attempt) {
+    final candidate = backoffBase * (1 << (attempt - 1).clamp(0, 6));
+    return candidate > backoffCap ? backoffCap : candidate;
+  }
+
+  void _stopPendingReadRetry() {
+    _pendingReadRetry?.cancel();
+    _pendingReadRetry = null;
+    _pendingReadAttempts = 0;
+  }
+
   void _schedule(
     String contentId, {
     Duration? after,
@@ -805,8 +841,7 @@ class _MessagingDownloadResume {
         );
         return;
       }
-      final candidate = backoffBase * (1 << (attempt - 1).clamp(0, 6));
-      final bounded = candidate > backoffCap ? backoffCap : candidate;
+      final bounded = _retryDelay(attempt);
       const restoredDelay = Duration(seconds: 2);
       delay = sourceRestored && restoredDelay < bounded
           ? restoredDelay
@@ -942,7 +977,14 @@ class _MessagingDownloadResume {
       );
       if ((_attempts[contentId] ?? 0) >= 1) {
         for (final peer in peers) {
-          unawaited(_owner.requestContentReoffer(peer, contentId));
+          unawaited(
+            _owner
+                .requestContentReoffer(peer, contentId)
+                .then<void>(
+                  (_) {},
+                  onError: _owner._contentAvailability._reportReofferFailure,
+                ),
+          );
         }
       }
       if (path != null) {
@@ -1055,6 +1097,7 @@ class _MessagingDownloadResume {
   }
 
   Future<void> dispose() async {
+    _stopPendingReadRetry();
     _inFlight.clear();
     _preparations.clear();
     for (final scheduled in _timers.values) {
