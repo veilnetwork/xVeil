@@ -401,10 +401,6 @@ void posixProtectNewFile(int fd, String path) {
 
 /// Write to the descriptor returned by exclusive creation and flush its data.
 void posixWriteNewFile(int fd, String path, List<int> bytes) {
-  final sync = _resolveLibc()?.fsync;
-  if (sync == null) {
-    throw FileSystemException('Cannot flush the new file', path);
-  }
   final write = DynamicLibrary.process()
       .lookupFunction<
         IntPtr Function(Int32, Pointer<Uint8>, UintPtr),
@@ -431,6 +427,15 @@ void posixWriteNewFile(int fd, String path, List<int> bytes) {
       }
     });
   }
+  posixFlushFile(fd, path);
+}
+
+void posixFlushFile(int fd, String path) {
+  final sync = _resolveLibc()?.fsync;
+  if (sync == null) {
+    throw FileSystemException('Cannot flush the file', path);
+  }
+  final errno = posixErrnoSlot();
   while (sync(fd) != 0) {
     final error = errno?.value;
     if (error == 4) continue; // EINTR

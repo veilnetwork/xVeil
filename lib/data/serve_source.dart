@@ -1,5 +1,6 @@
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
@@ -8,8 +9,13 @@ import 'package:win32/win32.dart' as win;
 import '../core/posix_file_facts.dart';
 import '../core/filesystem_errors.dart';
 import 'fs_beneath.dart';
+import 'storage/managed_fs_platform.dart';
+import 'storage/managed_fs_posix_acl.dart';
+import 'storage/managed_fs_windows.dart' as windows;
+import 'storage/worker_death.dart';
 
 part 'plain_download_resume_file.dart';
+part 'private_export_file.dart';
 
 /// A byte source the SENDER serves a large file from directly (the original file
 /// on disk) — read + close closures over a [RandomAccessFile]. Reads are

@@ -624,6 +624,38 @@ bool createPrivateDirectory(String path) {
 /// [onReserved] receives the file identity from the creation handle.
 bool createPrivateFile(String path, {void Function(String)? onReserved}) {
   final sid = _currentSid();
+  final handle = _reservePrivateFileHandle(
+    path,
+    sid,
+    readAttributes: onReserved != null,
+  );
+  if (handle == null) return false;
+  try {
+    if (onReserved != null) {
+      using((arena) {
+        final info = arena<win.BY_HANDLE_FILE_INFORMATION>();
+        if (win.GetFileInformationByHandle(handle, info) == 0) {
+          throw ManagedFsFailure(ManagedFsFailureKind.io, path: path);
+        }
+        onReserved(_fileIdentity(info.ref, sid));
+      });
+    }
+    return true;
+  } finally {
+    win.CloseHandle(handle);
+  }
+}
+
+/// Exclusive creation with a private DACL. The caller owns the returned handle.
+int openNewPrivateFileForWriting(String path) =>
+    _reservePrivateFileHandle(path, _currentSid(), readAttributes: true) ??
+    (throw ManagedFsFailure(ManagedFsFailureKind.changed, path: path));
+
+int? _reservePrivateFileHandle(
+  String path,
+  String sid, {
+  required bool readAttributes,
+}) {
   final attributes = calloc<win.SECURITY_ATTRIBUTES>();
   final name = path.toNativeUtf16();
   try {
@@ -632,37 +664,23 @@ bool createPrivateFile(String path, {void Function(String)? onReserved}) {
         ..nLength = sizeOf<win.SECURITY_ATTRIBUTES>()
         ..lpSecurityDescriptor = descriptor
         ..bInheritHandle = 0;
+      win.GetLastError();
       final handle = win.CreateFile(
         name,
-        win.GENERIC_WRITE | (onReserved == null ? 0 : win.FILE_READ_ATTRIBUTES),
+        win.GENERIC_WRITE | (readAttributes ? win.FILE_READ_ATTRIBUTES : 0),
         win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE,
         attributes,
         win.CREATE_NEW,
         win.FILE_ATTRIBUTE_NORMAL | win.FILE_FLAG_OPEN_REPARSE_POINT,
         0,
       );
-      if (handle != win.INVALID_HANDLE_VALUE) {
-        try {
-          if (onReserved != null) {
-            using((arena) {
-              final info = arena<win.BY_HANDLE_FILE_INFORMATION>();
-              if (win.GetFileInformationByHandle(handle, info) == 0) {
-                throw ManagedFsFailure(ManagedFsFailureKind.io, path: path);
-              }
-              onReserved(_fileIdentity(info.ref, sid));
-            });
-          }
-        } finally {
-          win.CloseHandle(handle);
-        }
-        return true;
-      }
+      if (handle != win.INVALID_HANDLE_VALUE) return handle;
       final error = win.GetLastError();
       if (error == win.ERROR_ALREADY_EXISTS ||
           error == win.ERROR_FILE_EXISTS ||
           FileSystemEntity.typeSync(path, followLinks: false) !=
               FileSystemEntityType.notFound) {
-        return false;
+        return null;
       }
       if (error == win.ERROR_ACCESS_DENIED) {
         throw FileSystemException(

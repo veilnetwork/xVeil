@@ -8,10 +8,10 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../domain/file_names.dart';
+import '../data/serve_source.dart' show PrivateExportFile;
 import '../data/storage/managed_fs_platform.dart';
 import '../data/storage/profile_preferences_file.dart'
     show FileReplacementAccess;
-import '../data/storage/managed_fs_windows.dart' as windows;
 import '../l10n/app_localizations.dart';
 import 'filesystem_errors.dart';
 
@@ -81,11 +81,36 @@ Future<Object> abortFailedDocument(
   }
 }
 
-/// Classify only stable codes. Never retain provider messages, URIs or paths.
-DocumentExportException _failure(String stage, Object error) {
+/// Provider messages stay redacted. A known desktop destination is only used
+/// as local filesystem evidence.
+DocumentExportException _failure(
+  String stage,
+  Object error, {
+  String? destinationPath,
+  String? stagingPath,
+}) {
   if (error is DocumentExportException) return error;
   final platform = error is PlatformException ? error : null;
-  final filesystem = error is ManagedFsFailure ? error : null;
+  final filesystem = switch (error) {
+    ManagedFsFailure()
+        when destinationPath != null &&
+            stagingPath != null &&
+            error.path == stagingPath =>
+      ManagedFsFailure(
+        error.kind,
+        unsafeReason: error.unsafeReason,
+        path: destinationPath,
+        posixError: error.posixError,
+        aclWarnings: error.aclWarnings,
+      ),
+    ManagedFsFailure() => error,
+    FileSystemException()
+        when destinationPath != null && fileSystemAccessDenied(error) =>
+      managedFilesystemFailure(
+        FileSystemException('', destinationPath, error.osError),
+      ),
+    _ => null,
+  };
   return DocumentExportException(
     filesystem == null || filesystem.accessDenied
         ? stage
@@ -243,18 +268,14 @@ class _NativeExportDocument extends _SequentialDocument {
 class _FileExportDocument extends _SequentialDocument {
   _FileExportDocument(
     this.target,
-    this.writingFile,
-    this.handle,
+    this.staging,
     this.access,
     this.parentAccess,
-    this.stagedIdentity,
   );
   final File target;
-  final File writingFile;
-  RandomAccessFile? handle;
+  final PrivateExportFile staging;
   final FileReplacementAccess? access;
   final ManagedDirectoryAccess parentAccess;
-  final ManagedPathWitness stagedIdentity;
 
   static Future<_FileExportDocument?> open(
     File target, {
@@ -308,44 +329,30 @@ class _FileExportDocument extends _SequentialDocument {
       access!.checkDestination(target);
     }
     parentAccess.verify();
-    if (Platform.isWindows) {
-      if (!windows.createPrivateFile(sibling.path)) {
-        throw const DocumentExportException('destination-changed');
-      }
-    } else {
-      await sibling.create(exclusive: true);
-    }
-    ManagedPathWitness? stagedIdentity;
+    PrivateExportFile? staging;
     try {
-      const ManagedFsPlatform().makeEmptyFilePrivate(sibling.path);
-      stagedIdentity = const ManagedFsPlatform().inspect(sibling.path);
+      staging = await PrivateExportFile.open(sibling.path);
+      staging.verifyIdentity();
       parentAccess.verify();
-      return _FileExportDocument(
-        target,
-        sibling,
-        await sibling.open(mode: FileMode.writeOnlyAppend),
-        access,
-        parentAccess,
-        stagedIdentity,
-      );
+      return _FileExportDocument(target, staging, access, parentAccess);
     } catch (error) {
-      try {
-        if (stagedIdentity != null &&
-            const ManagedFsPlatform()
-                .inspectAcl(sibling.path)
-                .sameObject(stagedIdentity)) {
-          await sibling.delete();
-        }
-      } catch (_) {
-        // Preserve the original open error.
-      }
-      if (error is ManagedFsFailure && error.aclWarnings.isNotEmpty) {
-        throw DocumentExportException(
-          'access-policy',
-          filesystemFailure: _destinationAccessFailure(target, error),
-        );
-      }
-      rethrow;
+      final failure = error is ManagedFsFailure && error.aclWarnings.isNotEmpty
+          ? DocumentExportException(
+              'access-policy',
+              filesystemFailure: _destinationAccessFailure(target, error),
+            )
+          : _failure(
+              'open',
+              error,
+              destinationPath: target.parent.path,
+              stagingPath: sibling.path,
+            );
+      throw await abortFailedDocument(
+        staging == null
+            ? null
+            : _FileExportDocument(target, staging, access, parentAccess),
+        failure,
+      );
     }
   }
 
@@ -376,25 +383,43 @@ class _FileExportDocument extends _SequentialDocument {
 
   @override
   Future<void> writeChunk(Uint8List bytes) async {
-    await handle!.writeFrom(bytes);
+    try {
+      await staging.write(bytes);
+    } catch (error) {
+      throw _failure(
+        'write',
+        error,
+        destinationPath: target.path,
+        stagingPath: staging.path,
+      );
+    }
   }
 
   @override
   Future<void> finish() async {
     beginFinish();
     try {
-      await handle!.flush();
-      await handle!.close();
-      handle = null;
+      await staging.flush();
+      await staging.close();
+      if (state != _DocumentState.finishing) {
+        throw const DocumentExportException('finish-state');
+      }
+      final writingFile = File(staging.path);
       parentAccess.verify();
+      staging.verifyIdentity();
       if (!const ManagedFsPlatform()
-          .inspect(writingFile.path)
-          .sameObject(stagedIdentity)) {
+          .requirePrivateFile(writingFile.path)
+          .sameObject(staging.witness)) {
         throw const DocumentExportException('destination-changed');
       }
-      if (access?.witness != null) {
+      final replacing = access?.witness != null;
+      if (replacing) {
         try {
-          access!.prepareReplacement(target, writingFile);
+          access!.prepareReplacement(
+            target,
+            writingFile,
+            expectedStagingIdentity: staging.witness.identity,
+          );
           access!.checkDestination(target);
         } on ManagedFsFailure catch (error) {
           if (error.accessDenied ||
@@ -406,6 +431,9 @@ class _FileExportDocument extends _SequentialDocument {
             filesystemFailure: _destinationAccessFailure(target, error),
           );
         }
+      }
+      staging.verifyIdentity();
+      if (replacing) {
         writingFile.renameSync(target.path);
       } else if (!const ManagedFsPlatform().publishFileNoReplace(
         writingFile.path,
@@ -415,7 +443,12 @@ class _FileExportDocument extends _SequentialDocument {
       }
       state = _DocumentState.finished;
     } catch (error) {
-      throw _failure('finish', error);
+      throw _failure(
+        'finish',
+        error,
+        destinationPath: target.path,
+        stagingPath: staging.path,
+      );
     }
   }
 
@@ -428,18 +461,12 @@ class _FileExportDocument extends _SequentialDocument {
     await activeWrite;
     var failed = false;
     try {
-      await handle?.close();
+      await staging.close();
     } catch (_) {
       failed = true;
     }
-    handle = null;
     try {
-      if (await writingFile.exists() &&
-          const ManagedFsPlatform()
-              .inspectAcl(writingFile.path)
-              .sameObject(stagedIdentity)) {
-        await writingFile.delete();
-      }
+      staging.discard();
     } catch (_) {
       failed = true;
     }

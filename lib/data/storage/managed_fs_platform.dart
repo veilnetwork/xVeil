@@ -294,24 +294,6 @@ class ManagedFsPlatform {
     requirePrivateFile(path);
   }
 
-  void makeEmptyFilePrivate(String path) {
-    if (Platform.isMacOS) {
-      final facts = posixLstat(path);
-      if (facts != null &&
-          facts.isRegularFile &&
-          facts.uid == posixEuid() &&
-          readDarwinStorageAcl(path, facts)?.isNotEmpty == true) {
-        posixSetModeForFile(
-          path,
-          facts,
-          0x180,
-          applyAcl: (fd) => writePosixStorageAcl(fd, ''),
-        );
-      }
-    }
-    restrictNewFile(path);
-  }
-
   ManagedPathWitness requirePrivateFile(
     String path, {
     bool allowAclApproval = false,

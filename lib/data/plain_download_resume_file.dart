@@ -89,26 +89,7 @@ VeilPlainFileSink _plainDownloadSink(
       if (!matches()) {
         throw FileSystemException('Download destination changed', path);
       }
-      using((arena) {
-        final buffer = arena<Uint8>(bytes.length);
-        buffer.asTypedList(bytes.length).setAll(0, bytes);
-        var written = 0;
-        while (written < bytes.length) {
-          final count = io.write(
-            buffer + written,
-            bytes.length - written,
-            offset + written,
-          );
-          if (count <= 0) {
-            throw FileSystemException(
-              'Could not write the download',
-              path,
-              io.error(),
-            );
-          }
-          written += count;
-        }
-      });
+      _writeToBoundFile(path, io, offset, bytes);
     },
     read: !resume
         ? null
@@ -147,22 +128,55 @@ VeilPlainFileSink _plainDownloadSink(
   );
 }
 
+void _writeToBoundFile(
+  String path,
+  _DownloadFileIo io,
+  int offset,
+  Uint8List bytes,
+) {
+  if (bytes.isEmpty) return;
+  using((arena) {
+    final buffer = arena<Uint8>(bytes.length);
+    buffer.asTypedList(bytes.length).setAll(0, bytes);
+    var written = 0;
+    while (written < bytes.length) {
+      final count = io.write(
+        buffer + written,
+        bytes.length - written,
+        offset + written,
+      );
+      if (count <= 0) {
+        throw FileSystemException('Could not write the file', path, io.error());
+      }
+      written += count;
+    }
+  });
+}
+
 typedef _DownloadFileIo = ({
   String identity,
+  int? posixDescriptor,
   _DownloadPositionedIo read,
   _DownloadPositionedIo write,
   OSError Function() error,
+  void Function() flush,
   void Function() close,
 });
 
-_DownloadFileIo? _openWindowsDownloadIo(String path, String? expected) {
+_DownloadFileIo? _openWindowsDownloadIo(
+  String path,
+  String? expected, {
+  bool privateFile = false,
+}) {
   final create = expected == null;
   win.GetLastError();
-  final handle = _openWindowsDownload(
-    path,
-    win.GENERIC_READ | win.GENERIC_WRITE,
-    create: create,
-  );
+  final handle = privateFile
+      ? windows.openNewPrivateFileForWriting(path)
+      : _openWindowsDownload(
+          path,
+          win.GENERIC_READ | win.GENERIC_WRITE,
+          create: create,
+        );
   if (handle == win.INVALID_HANDLE_VALUE) {
     final error = win.GetLastError();
     if (create &&
@@ -201,9 +215,19 @@ _DownloadFileIo? _openWindowsDownloadIo(String path, String? expected) {
 
   return (
     identity: identity,
+    posixDescriptor: null,
     read: (buffer, length, offset) => at(buffer, length, offset, write: false),
     write: (buffer, length, offset) => at(buffer, length, offset, write: true),
     error: () => OSError('Windows file I/O failed', error),
+    flush: () {
+      if (win.FlushFileBuffers(handle) == 0) {
+        throw FileSystemException(
+          'Could not flush the file',
+          path,
+          OSError('FlushFileBuffers failed', win.GetLastError()),
+        );
+      }
+    },
     close: () {
       if (win.CloseHandle(handle) == 0) {
         throw FileSystemException(
@@ -216,7 +240,11 @@ _DownloadFileIo? _openWindowsDownloadIo(String path, String? expected) {
   );
 }
 
-_DownloadFileIo? _openPosixDownloadIo(String path, String? expected) {
+_DownloadFileIo? _openPosixDownloadIo(
+  String path,
+  String? expected, {
+  bool privateFile = false,
+}) {
   if (!posixFactsAvailable) return null;
   final libc = DynamicLibrary.process();
   final largeOffsets = sizeOf<IntPtr>() == 4;
@@ -246,12 +274,16 @@ _DownloadFileIo? _openPosixDownloadIo(String path, String? expected) {
   final errno = posixErrnoSlot();
   final fd = using((arena) {
     final name = path.toNativeUtf8(allocator: arena);
-    // O_CREAT | O_EXCL. Retain the same umask-adjusted mode as Dart File.create.
+    // O_CREAT | O_EXCL. Downloads keep the mode of Dart File.create.
     final fd = create
         ? libc.lookupFunction<
             Int32 Function(Pointer<Utf8>, Int32, VarArgs<(Uint32,)>),
             int Function(Pointer<Utf8>, int, int)
-          >(openSymbol)(name, flags | (apple ? 0xa00 : 0xc0), 0x1b6)
+          >(openSymbol)(
+            name,
+            flags | (apple ? 0xa00 : 0xc0),
+            privateFile ? 0x180 : 0x1b6,
+          )
         : open(name, flags);
     if (fd < 0) {
       final error = errno?.value;
@@ -276,9 +308,11 @@ _DownloadFileIo? _openPosixDownloadIo(String path, String? expected) {
   }
   return (
     identity: identity,
+    posixDescriptor: fd,
     read: (buffer, length, offset) => pread(fd, buffer, length, offset),
     write: (buffer, length, offset) => pwrite(fd, buffer, length, offset),
     error: () => OSError('POSIX file I/O failed', posixErrnoSlot()?.value ?? 0),
+    flush: () => posixFlushFile(fd, path),
     close: () {
       final errno = posixErrnoSlot();
       if (close(fd) != 0) {

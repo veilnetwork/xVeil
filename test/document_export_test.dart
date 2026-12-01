@@ -337,6 +337,96 @@ void main() {
   );
 
   test(
+    'a desktop export refuses a substituted staging file before any write',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      final dir = Directory.systemTemp.createTempSync('xveil-export-staging-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final target = File('${dir.path}/$filename')..writeAsStringSync('prior');
+      final moved = File('${dir.path}/moved');
+      final independent = File('${dir.path}/independent')
+        ..writeAsStringSync('other document');
+      expect(posixChmod(target.path, 0x180), 0);
+      expect(posixChmod(independent.path, 0x1a4), 0);
+      FilePickerPlatform.instance = _LocalPicker(target.path);
+      File? replaced;
+      await expectLater(
+        IOOverrides.runZoned<Future<void>>(
+          () async {
+            final doc = (await openExportDocument(filename))!;
+            try {
+              await doc.write([1, 2, 3]);
+              await doc.finish();
+            } finally {
+              await doc.abort();
+            }
+          },
+          fseGetTypeSync: (path, followLinks) => Zone.root.run(() {
+            if (replaced == null &&
+                path.startsWith('${dir.path}/.xveil-part-') &&
+                File(path).existsSync()) {
+              File(path).renameSync(moved.path);
+              replaced = independent.renameSync(path);
+            }
+            return FileSystemEntity.typeSync(path, followLinks: followLinks);
+          }),
+        ),
+        throwsA(
+          isA<DocumentExportException>().having(
+            (error) => error.stage,
+            'stage',
+            'destination-changed',
+          ),
+        ),
+      );
+      expect(replaced, isNotNull);
+      expect(target.readAsStringSync(), 'prior');
+      expect(replaced!.readAsStringSync(), 'other document');
+      expect(posixLstat(replaced!.path)?.permissions, 0x1a4);
+      expect(moved.lengthSync(), 0);
+    },
+    skip: !Platform.isMacOS && !Platform.isLinux,
+  );
+
+  test(
+    'an OS refusal shows the selected folder and keeps the existing export',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      final dir = Directory.systemTemp.createTempSync('xveil-export-denied-');
+      addTearDown(() {
+        posixChmod(dir.path, 0x1c0);
+        dir.deleteSync(recursive: true);
+      });
+      final target = File('${dir.path}/$filename')..writeAsStringSync('prior');
+      expect(posixChmod(dir.path, 0x140), 0);
+      FilePickerPlatform.instance = _LocalPicker(
+        target.path,
+        directory: dir.path,
+      );
+      await expectLater(
+        openExportDocument(filename),
+        throwsA(
+          isA<DocumentExportException>()
+              .having((error) => error.permissionDenied, 'OS denial', true)
+              .having(
+                (error) => error.filesystemFailure?.path,
+                'path',
+                dir.path,
+              )
+              .having(
+                (error) => error.filesystemFailure?.posixError,
+                'errno',
+                isIn([1, 13]),
+              ),
+        ),
+      );
+      expect(target.readAsStringSync(), 'prior');
+      expect(dir.listSync().map((entry) => entry.path), [target.path]);
+    },
+    skip: (!Platform.isMacOS && !Platform.isLinux) || posixEuid() == 0,
+  );
+
+  test(
     'desktop abort preserves old target; finished stream replaces it completely',
     () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
