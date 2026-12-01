@@ -1,55 +1,79 @@
 package network.veil.xveil
 
+import java.util.concurrent.atomic.AtomicInteger
+
 /** Main-thread coordinator for independent mic/camera requests sharing one OS prompt. */
 internal class MediaPermissionQueue(
     private val granted: (String) -> Boolean,
-    private val launch: (String) -> Unit,
+    private val launch: (String, Int) -> Unit,
 ) {
-    private data class Request(val permission: String, val results: MutableList<(Boolean) -> Unit>)
-    private var active: Request? = null
-    private val queued = linkedMapOf<String, Request>()
+    enum class Outcome { ALLOWED, DENIED, UNAVAILABLE }
+
+    data class PendingPrompt(val permission: String, val code: Int)
+
+    private class Prompt(
+        val pending: PendingPrompt,
+        var waiters: MutableList<(Outcome) -> Unit>?,
+    )
+
+    private var active: Prompt? = null
+    private val queued = linkedMapOf<String, MutableList<(Outcome) -> Unit>>()
     private var closed = false
     private var pumping = false
     private var completing = false
 
-    val activePermission: String? get() = active?.permission
+    val pendingPrompt: PendingPrompt? get() = active?.pending
 
-    fun request(permission: String, result: (Boolean) -> Unit) {
-        if (closed) { deliver(listOf(result), false); return }
-        if (isGranted(permission)) { deliver(listOf(result), true); return }
-        val existing = active?.takeIf { it.permission == permission } ?: queued[permission]
-        if (existing != null) {
-            if (existing.results.size < MAX_WAITERS) existing.results.add(result)
-            else deliver(listOf(result), false)
+    fun restorePendingPrompt(prompt: PendingPrompt) {
+        if (closed || active != null || prompt.code !in FIRST_CODE..LAST_CODE) return
+        active = Prompt(prompt, null)
+        nextRequestCode.compareAndSet(prompt.code, advanceCode(prompt.code))
+    }
+
+    fun request(permission: String, result: (Outcome) -> Unit) {
+        if (closed) { deliver(listOf(result), Outcome.UNAVAILABLE); return }
+        if (isGranted(permission)) { deliver(listOf(result), Outcome.ALLOWED); return }
+        val waiters = active?.takeIf { it.pending.permission == permission }?.waiters
+            ?: queued[permission]
+        if (waiters != null) {
+            if (waiters.size < MAX_WAITERS) waiters.add(result)
+            else deliver(listOf(result), Outcome.UNAVAILABLE)
             return
         }
         // MainActivity only maps to RECORD_AUDIO/CAMERA. Keep the bound here
         // too, so repeated starts while an OS sheet is open retain no unbounded work.
-        if (queued.size + (if (active == null) 0 else 1) >= MAX_PERMISSIONS) {
-            deliver(listOf(result), false)
+        if (queued.size + (if (active?.waiters == null) 0 else 1) >= MAX_PERMISSIONS) {
+            deliver(listOf(result), Outcome.UNAVAILABLE)
             return
         }
-        queued[permission] = Request(permission, mutableListOf(result))
+        queued[permission] = mutableListOf(result)
         pump()
     }
 
-    /** Called only after MainActivity verifies this prompt's actual OS grant. */
-    fun complete(ok: Boolean) {
-        val request = active ?: return
+    fun complete(requestCode: Int, readOutcome: (String) -> Outcome) {
+        val prompt = active?.takeIf { it.pending.code == requestCode } ?: return
+        val outcome = try { readOutcome(prompt.pending.permission) }
+            catch (_: Exception) { Outcome.UNAVAILABLE }
         active = null
         completing = true
-        try { deliver(request.results.toList(), ok) }
+        try { deliver(prompt.waiters.orEmpty(), outcome) }
         finally { completing = false }
         pump()
+    }
+
+    /** Release the Flutter replies while Android still owns the open permission sheet. */
+    fun detachWaiters() {
+        val waiters = active?.waiters.orEmpty() + queued.values.flatten()
+        active?.waiters = null
+        queued.clear()
+        deliver(waiters, Outcome.UNAVAILABLE)
     }
 
     fun close() {
         if (closed) return
         closed = true
-        val results = active?.results.orEmpty().toList() + queued.values.flatMap { it.results }
+        detachWaiters()
         active = null
-        queued.clear()
-        deliver(results, false)
     }
 
     private fun isGranted(permission: String) = try { granted(permission) } catch (_: Exception) { false }
@@ -59,29 +83,34 @@ internal class MediaPermissionQueue(
         pumping = true
         try {
             while (!closed && active == null && queued.isNotEmpty()) {
-                val entry = queued.entries.first()
-                val request = entry.value
-                queued.remove(entry.key)
-                if (isGranted(request.permission)) {
-                    deliver(request.results, true)
+                val (permission, waiters) = queued.entries.first()
+                queued.remove(permission)
+                if (isGranted(permission)) {
+                    deliver(waiters, Outcome.ALLOWED)
                 } else {
-                    active = request
-                    try { launch(request.permission) }
-                    catch (_: Exception) { complete(false) }
+                    val code = nextRequestCode.getAndUpdate(::advanceCode)
+                    active = Prompt(PendingPrompt(permission, code), waiters)
+                    try { launch(permission, code) }
+                    catch (_: Exception) { complete(code) { Outcome.UNAVAILABLE } }
                 }
             }
         } finally { pumping = false }
     }
 
-    private fun deliver(results: List<(Boolean) -> Unit>, ok: Boolean) {
+    private fun deliver(results: List<(Outcome) -> Unit>, outcome: Outcome) {
         for (result in results) {
             // A detached Flutter reply must not orphan the other waiters.
-            try { result(ok) } catch (_: Exception) { }
+            try { result(outcome) } catch (_: Exception) { }
         }
     }
 
     private companion object {
         const val MAX_PERMISSIONS = 2
         const val MAX_WAITERS = 16
+        // A recreated Activity can receive the previous Activity's permission result.
+        const val FIRST_CODE = 0x4D00
+        const val LAST_CODE = 0x4FFF
+        val nextRequestCode = AtomicInteger(FIRST_CODE)
+        fun advanceCode(code: Int): Int = if (code == LAST_CODE) FIRST_CODE else code + 1
     }
 }

@@ -29,6 +29,7 @@ import com.veil.veil_flutter.CallScreenActivity
 import com.veil.veil_flutter.CallActionCapability
 import com.veil.veil_flutter.VeilDaemonService
 import io.flutter.plugin.common.MethodChannel
+import network.veil.xveil.MediaPermissionQueue.Outcome
 
 /**
  * Handles the `xveil/media_permissions` MethodChannel (mirrors the macOS
@@ -39,6 +40,8 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
     private companion object {
         const val DOCUMENT_EXPORT_PICKER = "xveil.document_export.picker"
+        const val MEDIA_PERMISSION_REQUEST = "xveil.media_permissions.request"
+        const val MEDIA_PERMISSION_NAME = "xveil.media_permissions.name"
     }
 
     private val channelName = "xveil/media_permissions"
@@ -55,10 +58,18 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
     private val callForegroundChannelName = "xveil/call_foreground"
     private val whisperModelChannelName = "xveil/whisper_model"
     private val secureScreenChannelName = "xveil/secure_screen"
-    private val micRequestCode = 0x4D49 // 'MI'
     private var screenConsentToken: String? = null
     private var screenCaptureSession: String? = null
-    private var mediaPermissions = createMediaPermissionQueue()
+    private val mediaPermissions = MediaPermissionQueue(
+        granted = { permission ->
+            ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+        },
+        launch = { permission, requestCode ->
+            ActivityCompat.requestPermissions(this, arrayOf(permission), requestCode)
+        },
+    )
+    private var mediaPermissionsEngine: FlutterEngine? = null
+    private var mediaPermissionsChannel: MethodChannel? = null
     private var pendingScreenCapture: MethodChannel.Result? = null
     private var callActionChannel: MethodChannel? = null
     private var pipEventsChannel: MethodChannel? = null
@@ -88,6 +99,15 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         documentExportPicker = savedInstanceState?.getString(DOCUMENT_EXPORT_PICKER)
+        val pendingPermission = savedInstanceState?.getString(MEDIA_PERMISSION_NAME)
+        if (pendingPermission != null && savedInstanceState.containsKey(MEDIA_PERMISSION_REQUEST)) {
+            mediaPermissions.restorePendingPrompt(
+                MediaPermissionQueue.PendingPrompt(
+                    pendingPermission,
+                    savedInstanceState.getInt(MEDIA_PERMISSION_REQUEST),
+                ),
+            )
+        }
         // Flutter's own callback can be disabled when it has no predictive
         // back transition. Still let Dart handle the Back action in that case.
         onBackPressedDispatcher.addCallback(this, forwardBackToFlutter)
@@ -97,6 +117,12 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
     override fun onSaveInstanceState(outState: Bundle) {
         // The picker can outlive this window. Persist only its request ID.
         outState.putString(DOCUMENT_EXPORT_PICKER, documentExportPicker)
+        // Android can deliver the open permission sheet's result to the recreated window.
+        // Keep its slot until that reply arrives. Flutter replies belong to the old window.
+        mediaPermissions.pendingPrompt?.let {
+            outState.putString(MEDIA_PERMISSION_NAME, it.permission)
+            outState.putInt(MEDIA_PERMISSION_REQUEST, it.code)
+        }
         super.onSaveInstanceState(outState)
     }
 
@@ -223,8 +249,6 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
                 else -> result.notImplemented()
             }
         }
-        mediaPermissions.close()
-        mediaPermissions = createMediaPermissionQueue()
         val exportPlugin = flutterEngine.plugins.get(DocumentExportPlugin::class.java)
             as? DocumentExportPlugin ?: DocumentExportPlugin().also { flutterEngine.plugins.add(it) }
         documentExport = exportPlugin.exporter.also { it.attachHost(this, ::launchDocumentExport) }
@@ -380,19 +404,22 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
                 else -> result.notImplemented()
             }
         }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
-            .setMethodCallHandler { call, result ->
-                val type = call.argument<String>("type") ?: "audio"
-                when (call.method) {
-                    "status" -> result.success(when {
-                        mediaRestricted(type) -> "restricted"
-                        granted(type) -> "authorized"
-                        else -> "notDetermined"
-                    })
-                    "request" -> request(type, result)
-                    else -> result.notImplemented()
-                }
+        detachMediaPermissions()
+        mediaPermissionsEngine = flutterEngine
+        val mediaChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        mediaPermissionsChannel = mediaChannel
+        mediaChannel.setMethodCallHandler { call, result ->
+            val type = call.argument<String>("type") ?: "audio"
+            when (call.method) {
+                "status" -> result.success(when {
+                    mediaRestricted(type) -> "restricted"
+                    granted(type) -> "authorized"
+                    else -> "notDetermined"
+                })
+                "request" -> request(type, result)
+                else -> result.notImplemented()
             }
+        }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             cameraCapabilitiesChannelName,
@@ -650,6 +677,7 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
         CallScreenActivity.detachHost(this)
         quickUnlock?.dispose()
         mediaPermissions.close()
+        detachMediaPermissions()
         documentExport?.detachHost(this)
         callNetworkOwner?.retire()
         callNetworkOwner = null
@@ -938,14 +966,12 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
         ContextCompat.checkSelfPermission(this, permFor(type)) ==
             PackageManager.PERMISSION_GRANTED
 
-    private fun createMediaPermissionQueue() = MediaPermissionQueue(
-        granted = { permission ->
-            ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
-        },
-        launch = { permission ->
-            ActivityCompat.requestPermissions(this, arrayOf(permission), micRequestCode)
-        },
-    )
+    private fun detachMediaPermissions() {
+        mediaPermissionsChannel?.setMethodCallHandler(null)
+        mediaPermissionsChannel = null
+        mediaPermissionsEngine = null
+        mediaPermissions.detachWaiters()
+    }
 
     private fun mediaRestricted(type: String): Boolean = try {
         if (type == "video") {
@@ -964,8 +990,12 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
             result.success("restricted")
             return
         }
-        mediaPermissions.request(permFor(type)) { ok ->
-            if (mediaRestricted(type)) result.success("restricted") else result.success(ok)
+        mediaPermissions.request(permFor(type)) { outcome ->
+            result.success(when {
+                outcome == Outcome.UNAVAILABLE -> null
+                mediaRestricted(type) -> "restricted"
+                else -> outcome == Outcome.ALLOWED
+            })
         }
     }
 
@@ -1019,14 +1049,15 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == micRequestCode) {
-            val permission = mediaPermissions.activePermission
+        mediaPermissions.complete(requestCode) { permission ->
             val index = permissions.indexOf(permission)
-            val ok = index >= 0 && index < grantResults.size &&
-                grantResults[index] == PackageManager.PERMISSION_GRANTED &&
-                permission != null &&
-                ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
-            mediaPermissions.complete(ok)
+            when (grantResults.getOrNull(index)) {
+                PackageManager.PERMISSION_DENIED -> Outcome.DENIED
+                PackageManager.PERMISSION_GRANTED ->
+                    if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED)
+                        Outcome.ALLOWED else Outcome.UNAVAILABLE
+                else -> Outcome.UNAVAILABLE
+            }
         }
     }
 
@@ -1036,7 +1067,7 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
             callNetworkOwner = null
             callNetworkEngine = null
         }
-        mediaPermissions.close()
+        if (mediaPermissionsEngine === flutterEngine) detachMediaPermissions()
         documentExport?.detachHost(this)
         documentExport = null
         nativeCallCamera?.stop()
