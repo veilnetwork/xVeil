@@ -90,19 +90,22 @@ extension _MessagingContentPull on MessagingService {
       return Future.value(null);
     }
     final result = Completer<(NodeId, ContentManifest)?>();
+    final finished = candidates.length > 1 ? Completer<void>() : null;
     var pending = candidates.length;
     void finish(NodeId peer, ContentManifest? manifest) {
-      pending--;
-      if (manifest != null && !result.isCompleted) {
+      if (result.isCompleted) return;
+      if (manifest != null) {
+        finished?.complete();
         result.complete((peer, manifest));
-      } else if (pending == 0 && !result.isCompleted) {
+      } else if (--pending == 0) {
+        finished?.complete();
         result.complete(null);
       }
     }
 
     for (final peer in candidates) {
       unawaited(
-        _readManifestHeader(peer, cid).then(
+        _readManifestHeader(peer, cid, selectionFinished: finished).then(
           (manifest) => finish(peer, manifest),
           onError: (Object _, StackTrace _) => finish(peer, null),
         ),
@@ -562,12 +565,12 @@ extension _MessagingContentPull on MessagingService {
     return discovered;
   }
 
-  Future<ContentManifest?> _fetchManifestFromStream(
+  Future<(NodeId, ContentManifest)?> _fetchManifestFromStream(
     NodeId preferred,
     String cid,
     Iterable<NodeId> peers,
   ) async {
-    final sourceList = await _eligibleStreamSources(
+    final sources = await _eligibleStreamSources(
       _orderedPullPeers(preferred, peers),
       contentId: cid,
     );
@@ -582,18 +585,17 @@ extension _MessagingContentPull on MessagingService {
     // but a probe opens a stream, and the comment on `_readManifestHeader` is
     // explicit that one can perturb the shared onion driver — so the fan-out
     // stays small and the long tail stays sequential.
-    final sources = sourceList.toList(growable: false);
     final fanned = sources.take(_manifestProbeFanout);
     final raced = await _raceManifestHeaders(fanned, cid);
     if (raced != null) {
       _rememberOfferedManifest(raced.$1, raced.$2);
-      return raced.$2;
+      return raced;
     }
     for (final peer in sources.skip(_manifestProbeFanout)) {
       final m = await _readManifestHeader(peer, cid);
       if (m == null) continue;
       _rememberOfferedManifest(peer, m);
-      return m;
+      return (peer, m);
     }
     return null;
   }
@@ -794,9 +796,10 @@ extension _MessagingContentPull on MessagingService {
     if (await _pipelinedPullToFile(peer, cid, sink, savedPath, peers)) {
       return true;
     }
-    final m = await _fetchManifestFromStream(peer, cid, peers);
-    if (m == null) return false;
-    return _beginDownloadWithManifest(peer, cid, m, sink, savedPath);
+    final discovered = await _fetchManifestFromStream(peer, cid, peers);
+    if (discovered == null) return false;
+    final (holder, manifest) = discovered;
+    return _beginDownloadWithManifest(holder, cid, manifest, sink, savedPath);
   }
 
   /// PIPELINE: a plain-file download that would use ONE sequential stream

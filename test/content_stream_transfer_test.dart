@@ -4572,6 +4572,93 @@ void main() {
     );
   });
 
+  test(
+    'save after restart follows the holder that supplied the manifest',
+    () async {
+      final c = _id(3);
+      final tC = _StreamLink(c)..peer = tB;
+      tB.routes[c.hex] = tC;
+      final sC = HiddenVolumeStorage(_mem());
+      await sC.open(password: 'c', createIfMissing: true);
+      final mC = MessagingService(tC, sC, contentPacing: Duration.zero)
+        ..start();
+      addTearDown(() async {
+        await mC.dispose();
+        await sC.close();
+      });
+      await sB.upsertContact(
+        Contact(nodeId: c, status: ContactStatus.accepted),
+      );
+      await sC.upsertContact(
+        Contact(nodeId: b, status: ContactStatus.accepted),
+      );
+
+      final data = _rnd(100000, 610);
+      const name = 'save-after-restart.bin';
+      final cid = await advertiseFromA(data, name: name);
+      await mC.sendFileStreaming(
+        b,
+        name,
+        data.length,
+        (offset, length) async =>
+            Uint8List.sublistView(data, offset, offset + length),
+        close: () async {},
+      );
+      final offerWait = Stopwatch()..start();
+      while (!(await sB.loadMessages(
+            c.hex,
+          )).any((message) => message.fileContentId == cid) &&
+          offerWait.elapsed < const Duration(seconds: 2)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(
+        (await sB.loadMessages(
+          c.hex,
+        )).any((message) => message.fileContentId == cid),
+        isTrue,
+      );
+      await mB.dispose();
+      mB = MessagingService(
+        tB,
+        sB,
+        contentPacing: Duration.zero,
+        plainFileStream: true,
+      )..start();
+      for (var i = 0; i < 2; i++) {
+        tA.acceptStreamWrappers.add(
+          (stream) => _BlackholeWriteStream(stream, passBytes: 0),
+        );
+      }
+      final saved = Uint8List(data.length);
+      const dest = '/virtual/save-after-restart.bin';
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+      received.ignore();
+      expect(
+        await mB
+            .downloadContentToFile(
+              a,
+              cid,
+              dest,
+              write: (offset, bytes) async =>
+                  saved.setRange(offset, offset + bytes.length, bytes),
+              close: () async {},
+            )
+            .timeout(const Duration(seconds: 3)),
+        ContentDownloadResult.started,
+      );
+      final event = await received.timeout(const Duration(seconds: 3));
+      expect(event.savedToPath, dest);
+      expect(saved, data);
+      expect(tB.openStreamAttemptsByPeer, {a.hex: 1, c.hex: 2});
+      final closing = Stopwatch()..start();
+      while (tB.localStreamCloses != 3 &&
+          closing.elapsed < const Duration(seconds: 2)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(tB.localStreamCloses, 3);
+    },
+  );
+
   test('STREAM download-to-file from ONE holder pipelines manifest+data on a '
       'single stream (no standalone manifest probe round)', () async {
     final data = _rnd(600000, 17); // ~3 pieces

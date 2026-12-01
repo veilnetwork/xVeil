@@ -466,10 +466,11 @@ class _MessagingContentAvailability {
         await _owner._storage.hasFile(contentId)) {
       return true;
     }
-    final manifest = await _owner._fetchManifestFromStream(peer, contentId, [
+    final discovered = await _owner._fetchManifestFromStream(peer, contentId, [
       peer,
     ]);
-    if (manifest == null) return false;
+    if (discovered == null) return false;
+    final (_, manifest) = discovered;
     await _owner._surfaceFileOffer(peer, manifest, route: 'stream');
     devLog(
       () =>
