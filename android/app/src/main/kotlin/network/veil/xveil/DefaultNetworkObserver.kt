@@ -2,6 +2,7 @@ package network.veil.xveil
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
@@ -26,7 +27,7 @@ internal class DefaultNetworkMonitorPlugin : FlutterPlugin {
     }
 }
 
-/** Engine-owned observer; no windows, permissions, network requests or identifiers. */
+/** Observes the engine's default network and publishes only a category and revision. */
 internal class DefaultNetworkObserver(context: Context, messenger: BinaryMessenger) : EventChannel.StreamHandler {
     private val manager = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val handler = Handler(Looper.getMainLooper())
@@ -67,6 +68,15 @@ internal class DefaultNetworkObserver(context: Context, messenger: BinaryMesseng
             override fun onAvailable(network: Network) { owner.available(network) }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 owner.capabilities(network, kind(caps))
+            }
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+                owner.linkChanged(
+                    network,
+                    DefaultNetworkLink(
+                        interfaceName = properties.interfaceName,
+                        addresses = properties.linkAddresses.map { it.address }.toSet(),
+                    ),
+                )
             }
             override fun onLost(network: Network) { owner.lost(network) }
         }
