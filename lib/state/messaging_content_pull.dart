@@ -881,9 +881,9 @@ extension _MessagingContentPull on MessagingService {
   /// contentId ([ContentManifest.isSelfConsistent] re-derives the id), so the
   /// probe adds no verification the pull itself lacks. Applies only when the
   /// swarm cannot be used anyway (range disabled) or would not be chosen
-  /// (single accepted holder, no explicit fanout); sink downloads have no
-  /// locally stored pieces the swarm could skip. Returns false → caller runs
-  /// the classic probe-then-swarm path (which also retries opens).
+  /// (a fresh save from one accepted holder, without explicit fanout).
+  /// A readable destination can contain already verified pieces. Probe its
+  /// manifest first when range pulls can skip those pieces.
   Future<bool> _pipelinedPullToFile(
     NodeId peer,
     String cid,
@@ -893,6 +893,7 @@ extension _MessagingContentPull on MessagingService {
   ) async {
     if (sink == null ||
         !_plainFileStream ||
+        (_streamRangeEnabled && sink.read != null) ||
         _explicitRangeFanout ||
         _transport is! StreamTransport) {
       return false;

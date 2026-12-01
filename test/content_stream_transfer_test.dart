@@ -3709,6 +3709,63 @@ void main() {
     );
   });
 
+  test('single-holder plaintext resume probes a missing manifest before '
+      'requesting only missing bytes', () async {
+    final data = _rnd(700000, 62);
+    final manifest = ContentManifest.fromBytes('resume-without-offer.bin', data);
+    final cid = manifest.contentId;
+    final serveReads = <({int offset, int length})>[];
+    tA.peer = null; // No manifest or manifest reference reaches the receiver.
+    await mA.sendFileStreaming(b, manifest.name, data.length, (o, l) async {
+      serveReads.add((offset: o, length: l));
+      return Uint8List.sublistView(data, o, o + l);
+    }, close: () async {});
+    serveReads.clear();
+    tA.peer = tB;
+    expect(await sB.loadFile('mf:$cid'), isNull);
+
+    final dir = await Directory.systemTemp.createTemp('xveil-resume-no-offer-');
+    addTearDown(() => dir.delete(recursive: true));
+    final destination = File('${dir.path}/resume.bin');
+    final prefix = 2 * manifest.pieceSize;
+    await destination.writeAsBytes(Uint8List.sublistView(data, 0, prefix));
+    final sink = (await veilPlainFileSinkOpener(
+      destination.path,
+      resume: true,
+      expectedIdentity: plainDownloadDestinationIdentity(destination.path),
+    ))!;
+    addTearDown(sink.close);
+    final written = <int>[];
+    final got = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+    got.ignore();
+    expect(
+      await mB.downloadContentToFileFromAny(
+        [a],
+        cid,
+        destination.path,
+        write: (offset, bytes) async {
+          written.add(offset);
+          await sink.write(offset, bytes);
+        },
+        read: sink.read,
+        close: sink.close,
+      ),
+      ContentDownloadResult.started,
+    );
+    expect(
+      (await got.timeout(const Duration(seconds: 10))).savedToPath,
+      destination.path,
+    );
+    expect(await destination.readAsBytes(), data);
+    expect(written, [prefix]);
+    expect(serveReads.any((read) => read.offset >= prefix), isTrue);
+    expect(
+      serveReads.where((read) => read.offset < prefix),
+      everyElement((offset: 0, length: 1)),
+      reason: 'only a manifest probe may touch the verified prefix',
+    );
+  });
+
   test('STREAM range pull survives a transient stream-open outage', () async {
     await mB.dispose();
     mB = MessagingService(
