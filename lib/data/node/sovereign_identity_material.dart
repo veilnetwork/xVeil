@@ -287,8 +287,7 @@ const kRecoveryCertificateSavedSetting =
 /// different for every identity the device holds. A running node's directory
 /// already has its own copy, put there by the boot that materialised it.
 ///
-/// True when nothing is laid out yet — a fresh runtime directory is what the
-/// boot materialises into, and it has no identity to contradict.
+/// A directory without a matching instance id cannot accept a live refresh.
 ///
 /// This exists because a re-read takes a Storage and writes into a directory,
 /// and the two arguments used to come from different places: an all-online
@@ -297,7 +296,7 @@ const kRecoveryCertificateSavedSetting =
 /// (report17 XV17-M13).
 bool sovereignMaterialBelongsHere(String dir, Map<String, Uint8List> files) {
   final here = File('$dir/$kInstanceIdFile');
-  if (!here.existsSync()) return true;
+  if (!here.existsSync()) return false;
   final mine = here.readAsBytesSync();
   final incoming = files[kInstanceIdFile];
   if (incoming == null || incoming.isEmpty) return false;
@@ -381,9 +380,10 @@ Future<Map<String, Uint8List>> collectSovereignIdentity(String dir) async {
 /// the key, inside a directory that is already 0700.
 Future<void> materialiseSovereignIdentity(
   String dir,
-  Map<String, Uint8List> files,
-) async {
-  await Directory(dir).create(recursive: true);
+  Map<String, Uint8List> files, {
+  bool createDirectory = true,
+}) async {
+  if (createDirectory) await Directory(dir).create(recursive: true);
   for (final name in kSovereignIdentityFiles) {
     final bytes = files[name];
     if (bytes == null) continue;

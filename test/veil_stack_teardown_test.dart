@@ -5,12 +5,15 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/node_controller.dart';
+import 'package:xveil/data/node/sovereign_identity_material.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/veil_stack.dart';
 
 import 'support/fake_hv_container.dart';
+import 'support/fake_setting_storage.dart';
 
 /// The runtime directory holds the node's unix sockets and the public obfs4
 /// PSK. Leaving it behind is a plaintext trace that identities RAN on this
@@ -60,6 +63,36 @@ class _Transport implements VeilTransport {
 
 BootstrapInvite _invite() =>
     BootstrapInvite(publicKey: Uint8List(32), nonce: Uint8List(8));
+
+class _ReloadNode implements EmbeddedNode {
+  _ReloadNode(this.reload);
+
+  final Future<void> Function() reload;
+
+  @override
+  Future<void> reloadIdentity() => reload();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _PausedReadStorage extends FakeSettingStorage {
+  final reading = Completer<void>();
+  final resume = Completer<void>();
+
+  @override
+  Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async {
+    reading.complete();
+    await resume.future;
+    return super.loadFile(fileId, maxBytes: maxBytes);
+  }
+}
+
+Map<String, Uint8List> _material(int version) => {
+  kIdentityDocumentFile: Uint8List.fromList([version]),
+  kDeviceIdentitySkFile: Uint8List(32),
+  kInstanceIdFile: Uint8List.fromList([1]),
+};
 
 void main() {
   late Directory base;
@@ -133,6 +166,127 @@ void main() {
     expect(controller.stopped, 1);
     expect(base.listSync(), isEmpty);
   });
+
+  test(
+    'a refresh waiting on storage cannot recreate a released directory',
+    () async {
+      final lease = await RuntimeDirLease.acquire(base.path);
+      await materialiseSovereignIdentity(lease.path, _material(1));
+      final storage = _PausedReadStorage();
+      await writeSovereignMaterial(
+        storage,
+        encodeSovereignIdentity(_material(2)),
+      );
+      var reloads = 0;
+      final stack = RealVeilStack.overParts(
+        controller: _Controller(),
+        transport: _Transport(),
+        myInvite: _invite(),
+        runtimeLease: lease,
+        embeddedNode: _ReloadNode(() async => reloads++),
+      );
+
+      final refreshing = stack.refreshSovereignIdentity(storage);
+      await storage.reading.future;
+      try {
+        await stack.dispose().timeout(const Duration(seconds: 3));
+      } finally {
+        storage.resume.complete();
+      }
+
+      expect(await refreshing, isFalse);
+      expect(reloads, 0);
+      expect(base.listSync(), isEmpty);
+    },
+  );
+
+  test('disposal holds the lease until a running reload settles', () async {
+    final lease = await RuntimeDirLease.acquire(base.path);
+    await materialiseSovereignIdentity(lease.path, _material(1));
+    final storage = FakeSettingStorage();
+    await writeSovereignMaterial(
+      storage,
+      encodeSovereignIdentity(_material(2)),
+    );
+    final reloading = Completer<void>();
+    final resume = Completer<void>();
+    final controller = _Controller();
+    final stack = RealVeilStack.overParts(
+      controller: controller,
+      transport: _Transport(),
+      myInvite: _invite(),
+      runtimeLease: lease,
+      embeddedNode: _ReloadNode(() {
+        reloading.complete();
+        return resume.future;
+      }),
+    );
+
+    final refreshing = stack.refreshSovereignIdentity(storage);
+    await reloading.future;
+    final disposing = stack.dispose();
+    await Future<void>.delayed(Duration.zero);
+    final stoppedWhileReloading = controller.stopped;
+    final keptWhileReloading = Directory(lease.path).existsSync();
+    resume.complete();
+
+    expect(await refreshing, isFalse);
+    await disposing;
+    expect(stoppedWhileReloading, 1);
+    expect(keptWhileReloading, isTrue);
+    expect(base.listSync(), isEmpty);
+  });
+
+  test(
+    'a queued refresh re-reads current material after a failed reload',
+    () async {
+      final lease = await RuntimeDirLease.acquire(base.path);
+      await materialiseSovereignIdentity(lease.path, _material(1));
+      final storage = FakeSettingStorage();
+      await writeSovereignMaterial(
+        storage,
+        encodeSovereignIdentity(_material(2)),
+      );
+      final reloading = Completer<void>();
+      final resume = Completer<void>();
+      final versions = <int>[];
+      final stack = RealVeilStack.overParts(
+        controller: _Controller(),
+        transport: _Transport(),
+        myInvite: _invite(),
+        runtimeLease: lease,
+        embeddedNode: _ReloadNode(() async {
+          versions.add(
+            File(
+              '${lease.path}/$kIdentityDocumentFile',
+            ).readAsBytesSync().single,
+          );
+          if (versions.length == 1) {
+            reloading.complete();
+            await resume.future;
+            throw StateError('admin request failed');
+          }
+        }),
+      );
+      addTearDown(stack.dispose);
+
+      final first = expectLater(
+        stack.refreshSovereignIdentity(storage),
+        throwsStateError,
+      );
+      await reloading.future;
+      final retry = stack.refreshSovereignIdentity(storage);
+      await writeSovereignMaterial(
+        storage,
+        encodeSovereignIdentity(_material(3)),
+      );
+      resume.complete();
+      await first;
+
+      expect(await retry, isTrue);
+      expect(versions, [2, 3]);
+    },
+  );
 
   test('a start that fails after claiming the directory leaves nothing behind',
       () async {

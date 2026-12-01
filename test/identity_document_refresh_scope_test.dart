@@ -33,7 +33,7 @@ void main() {
     expectBefore(
       stack,
       'sovereignMaterialBelongsHere(dir, files)',
-      'materialiseSovereignIdentity(dir, files)',
+      'materialiseSovereignIdentity(dir, files, createDirectory: false)',
       reason:
           'the material is written first and questioned afterwards, which is '
           'the secret device key already on disk in the wrong directory',
@@ -59,7 +59,10 @@ void main() {
       'if (changed == SovereignDocumentAdoption.adopted) {',
     );
     expect(adopted, isNot(-1), reason: 'the apply moved; re-anchor this test');
-    final block = bridge.substring(adopted, adopted + 2000);
+    final block = bridge.substring(
+      adopted,
+      bridge.indexOf('case DeviceSyncKind.historyAsk:', adopted),
+    );
 
     expectBefore(
       block,
@@ -70,6 +73,16 @@ void main() {
       block,
       contains('!await stack.refreshSovereignIdentity(svc.storage)'),
       reason: 'the answer is thrown away, so a refusal is announced anyway',
+    );
+    expectBefore(
+      block,
+      'refreshSovereignIdentity(svc.storage)',
+      '!identical(ref.read(realStackProvider), stack)',
+    );
+    expectBefore(
+      block,
+      '!identical(ref.read(realStackProvider), stack)',
+      'announceIdentityDocument()',
     );
   });
 }

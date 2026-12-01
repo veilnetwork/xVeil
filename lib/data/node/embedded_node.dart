@@ -436,6 +436,7 @@ typedef _ReloadIdentityNative =
     Int32 Function(Pointer<Void>, Pointer<Pointer<Utf8>>);
 typedef _ReloadIdentityDart =
     int Function(Pointer<Void>, Pointer<Pointer<Utf8>>);
+typedef _ReloadTarget = ({int node, int reload, int free});
 // Opt-in message-signature FFI (stateless; no VeilNode handle):
 //   int veil_identity_sign(const uint8_t* toml, size_t, const uint8_t* msg,
 //                          size_t, uint8_t out_sig[64], uint8_t out_pk[32],
@@ -2928,24 +2929,40 @@ class EmbeddedNode {
   /// two-device stand, the link succeeded and every mailbox deposit after it
   /// failed with `connection closed` until the app was restarted.
   ///
-  /// Throws if the node refuses — including when the document on disk names a
-  /// different identity, which must never pass quietly.
-  void reloadIdentity() {
+  /// Runs off the caller's isolate. The future fails if the node refuses the
+  /// document, including when it names a different identity.
+  Future<void> reloadIdentity() async {
     if (_stopped) {
       throw StateError(
         'reloadIdentity called after stop() — node handle is freed',
       );
     }
-    final reloadFn = _dl
-        .lookupFunction<_ReloadIdentityNative, _ReloadIdentityDart>(
-          'veil_node_reload_identity',
-        );
-    final freeStr = _dl.lookupFunction<_FreeStrNative, _FreeStrDart>(
-      'veil_free_string',
-    );
+    await _reloadInIsolate((
+      node: _handle.address,
+      reload: _dl
+          .lookup<NativeFunction<_ReloadIdentityNative>>(
+            'veil_node_reload_identity',
+          )
+          .address,
+      free: _dl
+          .lookup<NativeFunction<_FreeStrNative>>('veil_free_string')
+          .address,
+    ));
+  }
+
+  static Future<void> _reloadInIsolate(_ReloadTarget target) =>
+      Isolate.run(() => _reloadNative(target));
+
+  static void _reloadNative(_ReloadTarget target) {
+    final reload = Pointer<NativeFunction<_ReloadIdentityNative>>.fromAddress(
+      target.reload,
+    ).asFunction<_ReloadIdentityDart>();
+    final freeStr = Pointer<NativeFunction<_FreeStrNative>>.fromAddress(
+      target.free,
+    ).asFunction<_FreeStrDart>();
     final errOut = calloc<Pointer<Utf8>>();
     try {
-      final rc = reloadFn(_handle, errOut);
+      final rc = reload(Pointer<Void>.fromAddress(target.node), errOut);
       if (rc != 0) {
         final err = errOut.value;
         final msg = err == nullptr ? 'unknown error' : err.toDartString();

@@ -299,10 +299,8 @@ void main() {
       );
     });
 
-    test('CONTROL: a directory with nothing laid out yet is accepted', () {
-      // What the boot materialises into. A fresh runtime directory has no
-      // identity to contradict, and refusing here would break every start.
-      expect(sovereignMaterialBelongsHere(dir.path, _material()), isTrue);
+    test('a live refresh requires an existing instance id', () {
+      expect(sovereignMaterialBelongsHere(dir.path, _material()), isFalse);
     });
   });
 

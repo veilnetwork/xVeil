@@ -1211,7 +1211,10 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
             );
             if (changed == SovereignDocumentAdoption.adopted ||
                 changed == SovereignDocumentAdoption.alreadyHeld) {
-              if (!identical(ref.read(groupServiceProvider), svc)) return;
+              if (tasks.isClosed ||
+                  !identical(ref.read(groupServiceProvider), svc)) {
+                return;
+              }
               await svc.refreshOwnIdentityDocument?.call();
             }
             // Answer ONLY when something changed. The other device then holds
@@ -1229,7 +1232,10 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
               // (report17 XV17-M13). The stack refuses that on its own too;
               // this is the cheaper half, and it also stops us announcing on
               // behalf of an identity that is no longer the one running.
-              if (!identical(ref.read(groupServiceProvider), svc)) return;
+              if (tasks.isClosed ||
+                  !identical(ref.read(groupServiceProvider), svc)) {
+                return;
+              }
               // The running node re-reads it, then we answer. Without the
               // re-read this device would announce a merge its own registry
               // does not reflect.
@@ -1244,6 +1250,11 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
                       'xVeil[identity]: the running node did not re-read the '
                       'merged document — not announcing it',
                 );
+                return;
+              }
+              if (tasks.isClosed ||
+                  !identical(ref.read(groupServiceProvider), svc) ||
+                  !identical(ref.read(realStackProvider), stack)) {
                 return;
               }
               await announceIdentityDocument();

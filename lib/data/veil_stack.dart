@@ -1671,9 +1671,7 @@ class RealVeilStack {
 
   /// Assemble a stack over parts that already exist.
   ///
-  /// Only for driving [dispose] against fakes: the teardown it performs is the
-  /// one that removes the runtime directory, which is a DENIABILITY control,
-  /// and a control nothing can reach is a control nothing can check.
+  /// For testing stack operations and runtime directory ownership with fakes.
   ///
   /// Production code builds its stacks through [startDeniable] or [start];
   /// nothing else should call this.
@@ -1682,11 +1680,14 @@ class RealVeilStack {
     required VeilTransport transport,
     required BootstrapInvite myInvite,
     RuntimeDirLease? runtimeLease,
+    EmbeddedNode? embeddedNode,
   }) => RealVeilStack._(
     controller: controller,
     transport: transport,
     myInvite: myInvite,
     runtimeLease: runtimeLease,
+    embeddedNode: embeddedNode,
+    identityDir: embeddedNode == null ? null : runtimeLease?.path,
   );
 
   final NodeController controller;
@@ -1725,6 +1726,9 @@ class RealVeilStack {
   /// as read-only.
   final EmbeddedNode? embeddedNode;
   final String? identityDir;
+  Future<void>? _identityRefreshes;
+  Future<void>? _identityDirectoryInUse;
+  bool _disposing = false;
 
   /// The port this instance's node listener is bound on, and whether that bind
   /// is LAN-wide (`0.0.0.0`, P2P policy allowed it) or loopback-only. The P2P
@@ -2329,31 +2333,30 @@ class RealVeilStack {
   /// and then every single mailbox deposit failed with `connection closed`, for
   /// the rest of the session. `reloadIdentity` is the same re-read with none of
   /// the rest of it.
-  Future<bool> refreshSovereignIdentity(Storage storage) async {
+  Future<bool> refreshSovereignIdentity(Storage storage) {
+    if (_disposing) return Future.value(false);
+    // Read storage inside the queue so a late write cannot supersede a newer
+    // document. Keep the queue usable after failures while reporting them to
+    // the caller that requested the refresh.
+    final refresh = (_identityRefreshes ?? Future<void>.value()).then(
+      (_) => _refreshSovereignIdentity(storage),
+    );
+    _identityRefreshes = refresh.then<void>((_) {}, onError: (_, _) {});
+    return refresh;
+  }
+
+  Future<bool> _refreshSovereignIdentity(Storage storage) async {
     final node = embeddedNode;
     final dir = identityDir;
-    if (node == null || dir == null) return false;
-    final raw = await readSovereignMaterial(storage);
-    if (raw == null) return false;
+    if (_disposing || node == null || dir == null) return false;
+    final raw = await readSovereignMaterial(storage, strict: true);
+    if (_disposing || raw == null) return false;
     final files = decodeSovereignIdentity(raw);
     if (files == null || missingSovereignIdentityFiles(files).isNotEmpty) {
       return false;
     }
-    // THE STORAGE HAS TO BE THIS NODE'S (report17 XV17-M13).
-    //
-    // This method takes a Storage and writes what it finds into THIS stack's
-    // runtime directory. The one caller reads the stack from a provider after
-    // an await, and an all-online switch re-points that provider underneath —
-    // so a sibling's document arriving for identity A could be materialised
-    // into the private runtime directory of identity B, secret device key
-    // included. The native reload compares node ids and refuses, which is what
-    // keeps B from BECOMING A; it does not stop A's key from being written
-    // there first.
-    //
-    // The instance id is what tells the two apart. It is this device's id
-    // WITHIN one identity — stable across merges, different for every identity
-    // the device holds — and the running node's own copy is already in the
-    // directory, put there by the boot that materialised it.
+    // A caller can resume after an identity switch. Match this device's
+    // per-identity instance id before writing any material to the directory.
     if (!sovereignMaterialBelongsHere(dir, files)) {
       devLog(
         () =>
@@ -2362,10 +2365,19 @@ class RealVeilStack {
       );
       return false;
     }
-    await materialiseSovereignIdentity(dir, files);
-    node.reloadIdentity();
-    devLog(() => 'xVeil[identity]: document re-read by the running node');
-    return true;
+    final settled = Completer<void>();
+    _identityDirectoryInUse = settled.future;
+    try {
+      await materialiseSovereignIdentity(dir, files, createDirectory: false);
+      if (_disposing) return false;
+      await node.reloadIdentity();
+      if (_disposing) return false;
+      devLog(() => 'xVeil[identity]: document re-read by the running node');
+      return true;
+    } finally {
+      _identityDirectoryInUse = null;
+      settled.complete();
+    }
   }
 
   /// Delegate [devicePubkey] into THIS identity's document, master-signed.
@@ -3930,6 +3942,7 @@ class RealVeilStack {
   }
 
   Future<void> dispose() async {
+    _disposing = true;
     _rememberPeers?.cancel();
     _rememberPeers = null;
     final failure = await runCleanupLegs('veil-stack', [
@@ -3939,6 +3952,9 @@ class RealVeilStack {
       // left open is one more reason the node's shutdown waits.
       ('ratchet handle', () async => ratchetState?.close()),
       ('controller', controller.stop),
+      // Stop can unblock a running admin request. Keep the directory leased
+      // until the last refresh has also settled.
+      ('identity refresh', () async => await _identityDirectoryInUse),
       // Through the LEASE, which deletes only the directory this boot created
       // and only while it can still prove that is what it is looking at. The
       // bare `delete(recursive: true)` this replaced would have removed
