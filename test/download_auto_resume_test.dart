@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/serve_source.dart'
@@ -1080,6 +1081,51 @@ void main() {
       expect(mB.autoResumeTicks, 1);
     });
   }
+
+  test('a wall clock correction cannot delay download recovery', () async {
+    const backoff = Duration(minutes: 2);
+    final backoffArmed = Completer<void>();
+    var wallOffset = const Duration(hours: -1);
+    await runZoned(
+      () => withClock(Clock(() => DateTime.now().add(wallOffset)), () async {
+        await mB.dispose();
+        mB = _makeService(tB, sB)
+          ..downloadResumeLiveGrace = Duration.zero
+          ..downloadResumeBackoffBase = backoff
+          ..downloadResumeBackoffCap = backoff
+          ..start();
+        final bytes = _rnd(400000, 113);
+        final cid = await offerToB(bytes, 'recover-after-clock-correction.bin');
+        cutLink();
+        tB.sessionCounts.add(0);
+        expect(
+          await mB.downloadContentFromAny([a], cid),
+          ContentDownloadResult.noOffer,
+        );
+        await backoffArmed.future.timeout(const Duration(seconds: 2));
+        expect(await mB.pendingAutoResumeContentIds(), contains(cid));
+        expect(mB.autoResumeTicks, 0);
+
+        final received = mB.contentReceived.firstWhere(
+          (e) => e.contentId == cid,
+        );
+        wallOffset = Duration.zero;
+        healLink();
+        tB.sessionCounts.add(1);
+        await received.timeout(const Duration(seconds: 7));
+        expect(await sB.loadFile(cid), bytes);
+        expect(mB.autoResumeTicks, 1);
+      }),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (_, parent, zone, delay, callback) {
+          if (delay == backoff && !backoffArmed.isCompleted) {
+            backoffArmed.complete();
+          }
+          return parent.createTimer(zone, delay, callback);
+        },
+      ),
+    );
+  });
 
   for (final cancelFirst in [false, true]) {
     test('an old stream open cannot send after a new download starts '

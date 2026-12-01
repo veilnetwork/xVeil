@@ -207,10 +207,10 @@ class _MessagingDownloadResume {
       await _owner._contentStreams.abortPulls(contentId);
       // Give outstanding reads time to observe cancellation. If the user
       // starts over, only close sinks captured by this cancellation.
-      final deadline = DateTime.now().add(const Duration(seconds: 2));
+      final elapsed = Stopwatch()..start();
       while (isCurrent() &&
           (_activePullCount[contentId] ?? 0) > 0 &&
-          DateTime.now().isBefore(deadline)) {
+          elapsed.elapsed < const Duration(seconds: 2)) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
       for (final sink in sinks) {
@@ -658,7 +658,7 @@ class _MessagingDownloadResume {
   // before they are verified. Neither has advanced the saved download.
   void noteSavedProgress(String contentId) {
     if (!_canResume || _pendingCache?.containsKey(contentId) != true) return;
-    _progressAt[contentId] = DateTime.now();
+    _progressAt[contentId] = _owner._retryNow();
     _sourceWakeDuringPull.remove(contentId);
     _attempts.remove(contentId);
     _unpark(contentId);
@@ -916,7 +916,7 @@ class _MessagingDownloadResume {
     final wake = _sourceWakeDuringPull.remove(contentId);
     final at = holderOnly ? wake?.holder : wake?.latest;
     return at != null &&
-        wall.clock.now().difference(at) <= _owner._streamRequestTimeout;
+        _owner._retryNow().difference(at) <= _owner._streamRequestTimeout;
   }
 
   void _wakeDownloadForSource(
@@ -931,7 +931,7 @@ class _MessagingDownloadResume {
         _downloadAttemptActive(contentId)) {
       // The active attempt may be bound to the old route. Preserve the hint
       // for its failure handler without opening a second stream.
-      final now = wall.clock.now();
+      final now = _owner._retryNow();
       _sourceWakeDuringPull[contentId] = (
         latest: now,
         holder: fromHolder ? now : _sourceWakeDuringPull[contentId]?.holder,
@@ -998,7 +998,7 @@ class _MessagingDownloadResume {
           ? restoredDelay
           : bounded;
     }
-    final dueAt = wall.clock.now().add(delay);
+    final dueAt = _owner._retryNow().add(delay);
     final previous = _timers[contentId];
     if (earlierOnly && previous != null && !dueAt.isBefore(previous.dueAt)) {
       return;
@@ -1081,7 +1081,7 @@ class _MessagingDownloadResume {
       }
       final lastProgress = _progressAt[contentId];
       if (lastProgress != null &&
-          DateTime.now().difference(lastProgress) < liveGrace) {
+          _owner._retryNow().difference(lastProgress) < liveGrace) {
         _schedule(contentId, after: liveGrace * 2);
         return;
       }
