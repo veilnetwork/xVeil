@@ -152,8 +152,9 @@ class ScreenLockController extends Notifier<ScreenLockState> {
   @visibleForTesting
   DateTime Function() now = DateTime.now;
 
-  // Keep late reads from overwriting a timeout saved while they were in flight.
+  // Keep late reads from overwriting a setting saved while they were in flight.
   int _timeoutRevision = 0;
+  int _quickRevision = 0;
   Object _settingsSession = Object();
 
   ScreenLockVerifier? _verifier;
@@ -200,45 +201,62 @@ class ScreenLockController extends Notifier<ScreenLockState> {
   }
 
   Future<void> _load(Storage storage) async {
-    final mine = ++_loadGeneration;
-    final timeoutRevision = _timeoutRevision;
-    try {
-      final raw = await storage.getSetting(kScreenLockTimeoutSettingKey);
-      final quickRaw = await storage.getSetting(_quickKey);
-      Map? quick;
-      try {
-        quick = quickRaw == null ? null : jsonDecode(quickRaw) as Map;
-      } catch (_) {}
-      // Only the newest load may speak.
-      //
-      // That covers the identity switch as well, and deliberately so: a switch
-      // rebuilds this notifier, `build` starts a load of its own, and the read
-      // still parked against the previous identity is by construction an older
-      // generation. A separate "is this still my storage" check was written
-      // here first and removed — nothing could redden it, and a guard that
-      // cannot fail is a guard nobody can trust.
-      if (mine != _loadGeneration || !ref.mounted) return;
-      final grid = quick?['grid'];
-      final verifier = ScreenLockVerifier.fromJson(quick?['pattern']);
-      _patternVerifier = (grid == 3 || grid == 4 || grid == 5)
-          ? verifier
-          : null;
-      state = state.copyWith(
-        timeout: timeoutRevision == _timeoutRevision
-            ? screenLockTimeoutFromName(raw)
-            : null,
-        patternGrid: _patternVerifier == null ? null : grid as int,
-        clearPattern: _patternVerifier == null,
-        systemAuthentication: quick?['system'] == true,
-      );
-    } catch (_) {
-      // Closed storage (the lock screen, tests) — keep the default. Which is
-      // why [reloadTimeout] exists: this is the NORMAL outcome at build time,
-      // not an edge case, and something has to come back for the answer.
-    }
+    final generation = ++_loadGeneration;
+    await Future.wait([
+      _loadTimeout(storage, generation),
+      _loadQuickUnlock(storage, generation),
+    ]);
   }
 
-  /// Read the persisted timeout again now that the container is actually open.
+  Future<void> _loadTimeout(Storage storage, int generation) async {
+    final revision = _timeoutRevision;
+    final String? raw;
+    try {
+      raw = await storage.getSetting(kScreenLockTimeoutSettingKey);
+    } catch (_) {
+      // Storage can still be closed at build time. Session entry reloads it.
+      return;
+    }
+    if (generation != _loadGeneration ||
+        revision != _timeoutRevision ||
+        !ref.mounted) {
+      return;
+    }
+    state = state.copyWith(timeout: screenLockTimeoutFromName(raw));
+  }
+
+  Future<void> _loadQuickUnlock(Storage storage, int generation) async {
+    final revision = _quickRevision;
+    final String? raw;
+    try {
+      raw = await storage.getSetting(_quickKey);
+    } catch (_) {
+      return;
+    }
+    if (generation != _loadGeneration ||
+        revision != _quickRevision ||
+        !ref.mounted) {
+      return;
+    }
+    Map? quick;
+    try {
+      quick = raw == null ? null : jsonDecode(raw) as Map;
+    } catch (_) {}
+    final grid = switch (quick?['grid']) {
+      int value when value >= 3 && value <= 5 => value,
+      _ => null,
+    };
+    _patternVerifier = grid == null
+        ? null
+        : ScreenLockVerifier.fromJson(quick?['pattern']);
+    state = state.copyWith(
+      patternGrid: grid,
+      clearPattern: _patternVerifier == null,
+      systemAuthentication: quick?['system'] == true,
+    );
+  }
+
+  /// Read the persisted lock settings again now that the container is open.
   ///
   /// [build] runs while it is still shut. `ScreenLockHost` lives in
   /// `MaterialApp.builder`, so it is mounted from the first frame — before the
@@ -520,13 +538,12 @@ class ScreenLockController extends Notifier<ScreenLockState> {
           _authInFlight = false;
         }
       }
-      if (session != _session || state.locked) return false;
+      if (!ref.mounted || session != _session || state.locked) return false;
       final pattern = keepPattern
           ? _patternVerifier
           : grid == null
           ? null
           : ScreenLockVerifier.forPassword(_patternText(grid, nodes!));
-      ++_loadGeneration; // an older settings read must not undo this choice
       await storage.putSetting(
         _quickKey,
         jsonEncode({
@@ -535,7 +552,8 @@ class ScreenLockController extends Notifier<ScreenLockState> {
           'system': system,
         }),
       );
-      if (session != _session) return false;
+      if (!ref.mounted || session != _session) return false;
+      _quickRevision++;
       _patternVerifier = pattern;
       _failures = 0;
       _blockedUntil = Duration.zero;

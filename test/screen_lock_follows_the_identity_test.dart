@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,10 +7,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
+import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/domain/screen_lock.dart';
 import 'package:xveil/state/screen_lock_controller.dart';
 import 'package:xveil/state/providers.dart';
+
+const _quickUnlockKey = 'screen_lock_quick.v1';
 
 /// The screen-lock timeout decides whether the app covers itself in the
 /// switcher and how soon it asks for a password again.
@@ -24,13 +28,91 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  Future<HiddenVolumeStorage> opened(String password) async {
-    final backing = FakeKvLogStore();
+  Future<HiddenVolumeStorage> opened(
+    String password, {
+    FakeKvLogStore? backing,
+  }) async {
+    final store = backing ?? FakeKvLogStore();
     final storage = HiddenVolumeStorage(
-      ({required Uint8List password, required bool create}) => backing,
+      ({required Uint8List password, required bool create}) => store,
     );
     await storage.open(password: password, createIfMissing: true);
     return storage;
+  }
+
+  for (final damagedKey in [kScreenLockTimeoutSettingKey, _quickUnlockKey]) {
+    test(
+      'a corrupt $damagedKey leaves the other lock setting readable',
+      () async {
+        final backing = FakeKvLogStore();
+        final storage = await opened('a', backing: backing);
+        await storage.putSetting(
+          kScreenLockTimeoutSettingKey,
+          ScreenLockTimeout.immediately.name,
+        );
+        await storage.putSetting(_quickUnlockKey, '{"system":true}');
+        backing.commit([
+          PutOp(
+            Ns.settings,
+            Uint8List.fromList(utf8.encode('set:$damagedKey')),
+            Uint8List.fromList([0xff]),
+          ),
+        ]);
+        final container = ProviderContainer(
+          overrides: [storageProvider.overrideWithValue(storage)],
+        );
+        addTearDown(container.dispose);
+        final controller = container.read(screenLockProvider.notifier);
+        await controller.reloadTimeout();
+        controller.rememberPassword('a');
+
+        final current = container.read(screenLockProvider);
+        if (damagedKey == _quickUnlockKey) {
+          expect(current.timeout, ScreenLockTimeout.immediately);
+          controller.onLeftForeground();
+          expect(container.read(screenLockProvider).locked, isTrue);
+        } else {
+          expect(current.systemAuthentication, isTrue);
+        }
+      },
+    );
+  }
+
+  for (final readKey in [kScreenLockTimeoutSettingKey, _quickUnlockKey]) {
+    test(
+      'a quick-unlock save keeps both settings with $readKey delayed',
+      () async {
+        final storage = _GatedStorage(await opened('a'), readKey: readKey);
+        await storage.inner.putSetting(
+          kScreenLockTimeoutSettingKey,
+          ScreenLockTimeout.immediately.name,
+        );
+        final container = ProviderContainer(
+          overrides: [storageProvider.overrideWithValue(storage)],
+        );
+        addTearDown(container.dispose);
+        final controller = container.read(screenLockProvider.notifier);
+        controller.rememberPassword('a');
+        await pumpEventQueue();
+        expect(storage.parked, 1);
+        expect(
+          await controller.configureQuickUnlock(
+            password: 'a',
+            grid: 3,
+            nodes: [0, 1, 2, 5],
+            system: false,
+            reason: '',
+          ),
+          isTrue,
+        );
+
+        storage.release(0);
+        await pumpEventQueue();
+        final current = container.read(screenLockProvider);
+        expect(current.timeout, ScreenLockTimeout.immediately);
+        expect(current.patternGrid, 3);
+      },
+    );
   }
 
   test('a load asked of A does not weaken B', () async {
@@ -190,9 +272,10 @@ void main() {
 /// they both come back with whatever the store holds at release, and a test
 /// that cannot tell them apart proves nothing about which one won.
 class _GatedStorage implements Storage {
-  _GatedStorage(this.inner);
+  _GatedStorage(this.inner, {this.readKey = kScreenLockTimeoutSettingKey});
 
   final HiddenVolumeStorage inner;
+  final String readKey;
   final List<Completer<void>> _gates = [];
   Completer<void>? timeoutWriteGate;
 
@@ -206,7 +289,7 @@ class _GatedStorage implements Storage {
   @override
   Future<String?> getSetting(String key) async {
     final answer = await inner.getSetting(key);
-    if (key != kScreenLockTimeoutSettingKey) return answer;
+    if (key != readKey) return answer;
     final gate = Completer<void>();
     _gates.add(gate);
     await gate.future;
