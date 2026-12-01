@@ -12,8 +12,10 @@ import 'package:xveil/state/messaging.dart';
 
 NodeId _id(int seed) => NodeId(Uint8List.fromList(List.filled(32, seed)));
 
-class _Transport implements VeilTransport {
+class _Transport implements VeilTransport, OverlaySessionAdmissionTransport {
   final inbound = StreamController<InboundMessage>.broadcast();
+  final peerCounts = StreamController<int>.broadcast();
+  final admissions = StreamController<void>.broadcast();
   final blocked = <String, Completer<void>>{};
   final blockedPeers = <NodeId, Completer<void>>{};
   final sent = <({NodeId peer, String id})>[];
@@ -46,17 +48,23 @@ class _Transport implements VeilTransport {
 
   @override
   Future<void> sendWithReply(NodeId dst, Uint8List payload) =>
-      send(dst, payload);
+      send(dst, payload, anonymous: true);
   @override
   Future<void> sendReply(int replyId, Uint8List payload) async {}
   @override
   Stream<InboundMessage> messages() => inbound.stream;
   @override
-  Stream<int> sessionCount() => Stream.value(0);
+  Stream<int> sessionCount() => peerCounts.stream;
+  @override
+  Stream<void> get overlaySessionAdmissions => admissions.stream;
   @override
   Future<List<PeerInfo>> peers() async => const [];
   @override
-  Future<void> dispose() => inbound.close();
+  Future<void> dispose() async {
+    await inbound.close();
+    await peerCounts.close();
+    await admissions.close();
+  }
 }
 
 Future<void> _until(bool Function() check) async {
@@ -92,6 +100,7 @@ void main() {
     await Future.wait(runs);
     await _until(() => transport.active == 0);
     await service.dispose();
+    await transport.dispose();
     await storage.close();
   });
   Future<void> queue(NodeId peer, String id) async {
@@ -219,6 +228,42 @@ void main() {
       await service.debugFlushOutboxFrames();
       expect(transport.sent.map((frame) => frame.id), [id, id]);
       expect(transport.peakByPeer[peer.hex], 1);
+    });
+  }
+
+  for (final nativeAdmission in [false, true]) {
+    test('overlay recovery retries a contact acceptance without a direct '
+        'session (native admission: $nativeAdmission)', () async {
+      final peer = _id(2);
+      var clock = DateTime.now();
+      service = MessagingService(
+        transport,
+        storage,
+        anonymous: true,
+        now: () => clock,
+      )..start();
+      transport.peerCounts.add(nativeAdmission ? 2 : 0);
+      await storage.upsertContact(
+        Contact(nodeId: peer, status: ContactStatus.pendingIncoming),
+      );
+      await service.acceptContact(peer);
+      final id = transport.sent.single.id;
+
+      clock = clock.add(const Duration(seconds: 11));
+      await service.debugFlushOutboxFrames();
+      expect(transport.sent.map((frame) => frame.id), [id]);
+      if (nativeAdmission) {
+        transport.admissions.add(null);
+      } else {
+        transport.peerCounts.add(1);
+      }
+      await _until(() => transport.sent.length == 2);
+      expect(transport.sent.map((frame) => frame.id), [id, id]);
+
+      transport.admissions.add(null);
+      await pumpEventQueue();
+      expect(transport.sent.map((frame) => frame.id), [id, id]);
+      expect((await storage.pendingOutboxFrames()).single.frameId, id);
     });
   }
 

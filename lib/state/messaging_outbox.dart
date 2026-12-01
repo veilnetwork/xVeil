@@ -409,12 +409,15 @@ class _MessagingOutbox {
   /// its full backoff until another inbound arrives. The periodic flush owns
   /// future deadlines. Start or retain an immediate pass for newly due frames.
   /// Return whether the service should also wake its other retry work.
-  bool nudge(String peerHex) {
+  bool nudge(String peerHex) =>
+      _nudgeRetries((_, recipient) => recipient == peerHex);
+
+  bool _nudgeRetries(bool Function(String key, String peerHex) matches) {
     final now = _owner._retryNow();
     var nudged = false;
     for (final id in _liveBackoff.keys.toList()) {
       final backoff = _liveBackoff[id]!;
-      if (backoff.peer != peerHex) continue;
+      if (!matches(id, backoff.peer)) continue;
       final afterGrace = backoff.lastSentAt.add(_nudgeGraceFor(backoff.count));
       final nextAt = afterGrace.isAfter(now) ? afterGrace : now;
       if (backoff.nextAt.isAfter(nextAt)) {
@@ -876,11 +879,19 @@ class _MessagingOutbox {
     schedule(_callSignalLiveResend, _fastCallRetryAttempts);
   }
 
-  /// An overlay session may provide a route to a waiting call's peer.
-  /// Give backed-off calls one early pass, using the same stored frames and
-  /// consent checks. The fast call timers already own their initial retries.
-  void onOverlayRestored({required bool afterOutage}) =>
-      _wakeWaitingCalls(requireGrace: !afterOutage);
+  /// Wake queued call signals and contact acceptances when the overlay regains
+  /// a usable session. Fast call timers still own their initial retries.
+  void onOverlayRestored({required bool afterOutage}) {
+    _wakeWaitingCalls(requireGrace: !afterOutage);
+    if (_owner._disposed || !_owner._storage.isOpen) return;
+    // A replacement relay can carry an acceptance without a direct session
+    // to the requester. Keep its ACK grace and use ordinary durable admission.
+    _nudgeRetries(
+      (key, peerHex) =>
+          _pendingKeys.contains(key) &&
+          key.startsWith('accept:', peerHex.length + 1),
+    );
+  }
 
   void onDirectSessionUp(NodeId peer) {
     _wakeWaitingCalls(directPeer: peer);
