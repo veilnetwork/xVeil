@@ -923,6 +923,59 @@ void main() {
     });
   }
 
+  test('a recovered holder can retry after the last offline failure', () async {
+    final data = _rnd(4096, 117);
+    final cid = await offerToB(data, 'recover-at-pause.bin');
+    mB
+      ..downloadResumeLiveGrace = Duration.zero
+      ..downloadResumeBackoffBase = const Duration(milliseconds: 10)
+      ..downloadResumeBackoffCap = const Duration(milliseconds: 10);
+    cutLink();
+    final lastOpen = Completer<void>();
+    final release = Completer<void>();
+    tB.beforeStreamOpen = () {
+      if (mB.autoResumeTicks != 7 || lastOpen.isCompleted) return null;
+      lastOpen.complete();
+      return release.future;
+    };
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
+    final lastFailure = mB.contentDownloadFailed
+        .where((id) => id == cid)
+        .skip(7)
+        .first;
+    expect(
+      await mB.downloadContentFromAny([a], cid),
+      ContentDownloadResult.noOffer,
+    );
+    await lastOpen.future.timeout(const Duration(seconds: 5));
+    // The existing open still fails, but a fresh direct route was reported
+    // before it returned. There will be no second route-up event.
+    mB
+      ..downloadResumeBackoffBase = const Duration(minutes: 2)
+      ..downloadResumeBackoffCap = const Duration(minutes: 2);
+    mB.onDirectSessionUp(a);
+    await pumpEventQueue();
+    release.complete();
+    await lastFailure.timeout(const Duration(seconds: 5));
+    final received = Completer<void>();
+    final receivedSub = mB.contentReceived
+        .where((event) => event.contentId == cid)
+        .take(1)
+        .listen((_) => received.complete());
+    addTearDown(receivedSub.cancel);
+    healLink();
+    await pumpEventQueue();
+    expect(
+      (await mB.contentResumeState.first)[cid],
+      ContentResumeState.retrying,
+    );
+    await received.future.timeout(const Duration(seconds: 5));
+    expect(await sB.loadFile(cid), data);
+    expect(mB.autoResumeTicks, 8);
+  });
+
   for (final answersReoffers in [false, true]) {
     test(
       'zero-byte retries stay paused '

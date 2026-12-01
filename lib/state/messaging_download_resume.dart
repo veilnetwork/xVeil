@@ -541,9 +541,9 @@ class _MessagingDownloadResume {
             wall.clock.now().difference(wake) <= _owner._streamRequestTimeout;
         _schedule(
           contentId,
-          after: recentlyReachable ? const Duration(seconds: 2) : null,
           backoff: true,
           sourceFailure: true,
+          sourceRestored: recentlyReachable,
         );
       }
     });
@@ -780,6 +780,7 @@ class _MessagingDownloadResume {
     Duration? after,
     bool backoff = false,
     bool sourceFailure = false,
+    bool sourceRestored = false,
     bool earlierOnly = false,
   }) {
     if (!_canResume || _owner._cancelledDownloads.contains(contentId)) return;
@@ -788,7 +789,9 @@ class _MessagingDownloadResume {
       if (isPaused(contentId)) return;
       final attempt = (_attempts[contentId] ?? 0) + 1;
       _attempts[contentId] = attempt;
-      if (attempt >= _resumeParkAfterAttempts) {
+      // The failed pull may have been running on the old route. A fresh
+      // wake warrants one attempt even when the offline budget is exhausted.
+      if (attempt >= _resumeParkAfterAttempts && !sourceRestored) {
         _park(contentId);
         diagnosticJournal.record(
           DiagnosticEvent.downloadParked,
@@ -804,7 +807,10 @@ class _MessagingDownloadResume {
       }
       final candidate = backoffBase * (1 << (attempt - 1).clamp(0, 6));
       final bounded = candidate > backoffCap ? backoffCap : candidate;
-      if (after == null || bounded < after) delay = bounded;
+      const restoredDelay = Duration(seconds: 2);
+      delay = sourceRestored && restoredDelay < bounded
+          ? restoredDelay
+          : bounded;
     }
     final dueAt = wall.clock.now().add(delay);
     final previous = _timers[contentId];
