@@ -3,6 +3,16 @@ import 'dart:typed_data';
 
 import 'veil_transport.dart';
 
+class StreamWriteIdleTimeout extends TimeoutException {
+  StreamWriteIdleTimeout(
+    super.message,
+    super.duration, {
+    required this.hadProgress,
+  });
+
+  final bool hadProgress;
+}
+
 /// Bound lack of admission progress, rather than the time to write a large
 /// block through an intentionally slow source. The owner aborts on failure.
 Future<void> writeStreamWithIdleTimeout(
@@ -17,7 +27,11 @@ Future<void> writeStreamWithIdleTimeout(
         .write(data)
         .timeout(
           idle,
-          onTimeout: () => throw TimeoutException(timeoutLabel, idle),
+          onTimeout: () => throw StreamWriteIdleTimeout(
+            timeoutLabel,
+            idle,
+            hadProgress: false,
+          ),
         );
   }
   final done = Completer<void>();
@@ -26,7 +40,9 @@ Future<void> writeStreamWithIdleTimeout(
   void arm() {
     timer?.cancel();
     timer = Timer(idle, () {
-      done.completeError(TimeoutException(timeoutLabel, idle));
+      done.completeError(
+        StreamWriteIdleTimeout(timeoutLabel, idle, hadProgress: admitted > 0),
+      );
     });
   }
 

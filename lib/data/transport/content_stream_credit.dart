@@ -19,6 +19,11 @@ abstract final class ContentStreamCredit {
   static int offset(int value) => value & ~offsetFlag;
 }
 
+class ContentStreamCreditTimeout extends TimeoutException {
+  ContentStreamCreditTimeout(Duration duration)
+    : super('content stream credit acknowledgement idle', duration);
+}
+
 /// Count the four-byte response prefix already read during negotiation. ACK
 /// before the next 64 KiB read, so acknowledgements can travel while the
 /// remaining window is still in flight. The sender keeps the stream open for
@@ -76,21 +81,31 @@ class ContentStreamCreditSender implements ProgressiveReliableStream {
   final Duration ackTimeout;
   int _sent = 0, _confirmed = 0;
   Future<void> _writes = Future<void>.value();
+  bool _waitingForCredit = false;
+  bool get waitingForCredit => _waitingForCredit;
 
   Future<void> _waitForCredit({bool finishing = false}) async {
     final ack = Uint8List(8);
     var got = 0;
     // One deadline for this bounded control frame, including partial reads.
-    await Future<void>.sync(() async {
-      while (got < ack.length) {
-        final bytes = await _inner.read(maxBytes: ack.length - got);
-        if (bytes.isEmpty || bytes.length > ack.length - got) {
-          throw StateError('content stream credit truncated');
+    _waitingForCredit = true;
+    try {
+      await Future<void>.sync(() async {
+        while (got < ack.length) {
+          final bytes = await _inner.read(maxBytes: ack.length - got);
+          if (bytes.isEmpty || bytes.length > ack.length - got) {
+            throw StateError('content stream credit truncated');
+          }
+          ack.setAll(got, bytes);
+          got += bytes.length;
         }
-        ack.setAll(got, bytes);
-        got += bytes.length;
-      }
-    }).timeout(ackTimeout);
+      }).timeout(
+        ackTimeout,
+        onTimeout: () => throw ContentStreamCreditTimeout(ackTimeout),
+      );
+    } finally {
+      _waitingForCredit = false;
+    }
     final consumed = ack.buffer.asByteData().getUint64(0);
     final next = _confirmed + ContentStreamCredit.ackBytes;
     if (consumed > _sent ||

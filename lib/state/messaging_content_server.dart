@@ -485,6 +485,7 @@ extension _MessagingContentServer on MessagingService {
     ServeSource? durable; // opened just for this serve (closed in finally)
     String? activeCid;
     var failed = false;
+    var stallStage = FileServeStallStage.manifest;
     try {
       _bulkStreamLog(
         () => 'xVeil[content]: stream-serve accepted <- ${peer.short}',
@@ -704,6 +705,7 @@ extension _MessagingContentServer on MessagingService {
                     ? (end - off)
                     : MessagingService._streamReadChunk)
                 .toInt();
+        stallStage = FileServeStallStage.sourceRead;
         final data = src == null
             ? await _storage
                   .readFileRange(cid, off, n)
@@ -728,6 +730,7 @@ extension _MessagingContentServer on MessagingService {
         }
         if (_disposed) throw StateError('messaging service disposed');
         recheckDeviceProof();
+        stallStage = FileServeStallStage.payload;
         await writeStreamWithIdleTimeout(
           stream,
           data,
@@ -756,6 +759,7 @@ extension _MessagingContentServer on MessagingService {
       );
     } catch (e) {
       failed = true;
+      _recordStreamServeTimeout(e, stream, stallStage);
       if (e is _SourceAccessRevoked && activeCid != null) {
         await _contentAvailability.replyContentGone(peer, activeCid);
       }
@@ -774,8 +778,35 @@ extension _MessagingContentServer on MessagingService {
         } else {
           await stream.close();
         }
-      } catch (_) {}
+      } catch (e) {
+        if (!failed) {
+          _recordStreamServeTimeout(e, stream, FileServeStallStage.close);
+        }
+      }
     }
+  }
+
+  void _recordStreamServeTimeout(
+    Object error,
+    ReliableStream stream,
+    FileServeStallStage stage,
+  ) {
+    if (error is! TimeoutException) return;
+    final cause = switch (error) {
+      ContentStreamCreditTimeout() => FileServeStallCause.waitingForCredit,
+      StreamWriteIdleTimeout()
+          when stream is ContentStreamCreditSender && stream.waitingForCredit =>
+        FileServeStallCause.waitingForCredit,
+      StreamWriteIdleTimeout(hadProgress: true) =>
+        FileServeStallCause.partialWrite,
+      StreamWriteIdleTimeout() => FileServeStallCause.noWriteProgress,
+      _ => FileServeStallCause.other,
+    };
+    diagnosticJournal.recordFileServeStall(stage, cause);
+    devLog(
+      () =>
+          'xVeil[content]: stream-serve idle stage=${stage.name} cause=${cause.name}',
+    );
   }
 
   /// Try to download [cid] from [peer] over a RELIABLE stream. Returns true if it

@@ -53,6 +53,23 @@ void main() {
     expect(disabled.toJson()['last_evidence'], isEmpty);
   });
 
+  test(
+    'file serve stall retains only stage and cause through busy traffic',
+    () {
+      final journal = DiagnosticJournal(enabled: true, capacity: 1);
+      journal.recordFileServeStall(
+        FileServeStallStage.payload,
+        FileServeStallCause.waitingForCredit,
+      );
+      journal.record(DiagnosticEvent.transportSent);
+      final retained = journal.toJson()['last_evidence'] as Map;
+      expect((retained['fileServeStalled'] as Map)['values'], {
+        'state': FileServeStallStage.payload.index,
+        'code': FileServeStallCause.waitingForCredit.index,
+      });
+    },
+  );
+
   test('public search evidence has stages without query or error text', () {
     final journal = DiagnosticJournal(enabled: true, capacity: 1);
     final cases = <Object, SpaceDiscoveryFailureKind>{

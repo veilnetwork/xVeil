@@ -70,6 +70,7 @@ enum DiagnosticEvent {
   windowsRuntimeProgramData,
   windowsRuntimeOverride,
   networkCostChange,
+  fileServeStalled,
 }
 
 enum SpaceDiscoveryFailureStage {
@@ -103,6 +104,15 @@ enum AndroidCameraPreviewBackend { camera2, cameraX }
 enum AndroidCameraPreviewLens { unknown, front, back, external }
 
 enum FolderSavedDiagnosticAction { listing, exporting, discarding }
+
+enum FileServeStallStage { manifest, sourceRead, payload, close }
+
+enum FileServeStallCause {
+  waitingForCredit,
+  noWriteProgress,
+  partialWrite,
+  other,
+}
 
 /// Append values to preserve diagnostic codes. No native text or paths.
 enum FolderSavedDiagnosticFailure {
@@ -631,6 +641,20 @@ class DiagnosticJournal {
     );
   }
 
+  /// Diagnose the sender's last stall without a file size, path or peer ID.
+  void recordFileServeStall(
+    FileServeStallStage stage,
+    FileServeStallCause cause,
+  ) {
+    record(
+      DiagnosticEvent.fileServeStalled,
+      values: {
+        DiagnosticMetric.state: stage.index,
+        DiagnosticMetric.code: cause.index,
+      },
+    );
+  }
+
   /// Coarse source-owned codes only: no query, route hash, identity or error
   /// message is accepted by this API or retained in the exported report.
   void recordSpaceDiscoveryFailure({
@@ -659,6 +683,7 @@ class DiagnosticJournal {
     DiagnosticEvent.videoPreview,
     DiagnosticEvent.androidCameraPreview,
     DiagnosticEvent.folderSavedFailure,
+    DiagnosticEvent.fileServeStalled,
     DiagnosticEvent.audioRoute,
     DiagnosticEvent.backgroundSnapshot,
     DiagnosticEvent.backgroundService,

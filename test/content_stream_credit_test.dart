@@ -185,10 +185,14 @@ void main() {
       );
       await sender.write(Uint8List(ContentStreamCredit.windowBytes));
       up.add(Uint8List(1));
-      await expectLater(
+      final failed = expectLater(
         sender.write(Uint8List(1)),
-        throwsA(isA<TimeoutException>()),
+        throwsA(isA<ContentStreamCreditTimeout>()),
       );
+      await Future<void>.delayed(Duration.zero);
+      expect(sender.waitingForCredit, isTrue);
+      await failed;
+      expect(sender.waitingForCredit, isFalse);
       await sender.abort();
       await Future<void>.delayed(Duration.zero);
       expect(down.bytes, ContentStreamCredit.windowBytes);

@@ -90,7 +90,14 @@ void main() {
       }
       clock.elapse(const Duration(seconds: 10));
       clock.flushMicrotasks();
-      expect(error, isA<TimeoutException>());
+      expect(
+        error,
+        isA<StreamWriteIdleTimeout>().having(
+          (timeout) => timeout.hadProgress,
+          'had progress',
+          true,
+        ),
+      );
       // The owner aborts the timed-out stream. Its late worker result must not
       // complete twice, restart the timer or escape as an unhandled error.
       stream.progress(9000);
@@ -117,7 +124,14 @@ void main() {
       );
       clock.elapse(const Duration(seconds: 30));
       clock.flushMicrotasks();
-      expect(error, isA<TimeoutException>());
+      expect(
+        error,
+        isA<StreamWriteIdleTimeout>().having(
+          (timeout) => timeout.hadProgress,
+          'had progress',
+          false,
+        ),
+      );
       stream.finished.complete();
       clock.flushMicrotasks();
       expect(clock.pendingTimers, isEmpty);
