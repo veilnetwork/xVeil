@@ -8,11 +8,13 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/quick_unlock_vault.dart';
+import 'package:xveil/core/posix_file_facts.dart';
 import 'package:xveil/core/storage_unlock_scope.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hv_native.dart';
 import 'package:xveil/data/storage/managed_directory_catalog.dart';
 import 'package:xveil/data/storage/managed_fs_platform.dart';
+import 'package:xveil/data/storage/storage_acl_approval.dart';
 import 'package:xveil/domain/storage_locator.dart';
 import 'package:xveil/domain/storage_protection.dart';
 import '../support/retirement_secret_store.dart';
@@ -305,6 +307,81 @@ void main() {
         throwsA(isA<ManagedFsFailure>()),
       );
     },
+  );
+
+  test(
+    'a retained recovery worker honors newly approved coordinator access',
+    () async {
+      final approvals = storageAclApprovalsForWorker();
+      addTearDown(() => restoreStorageAclApprovals(approvals));
+      await create();
+      await seed();
+      final initial = await begin();
+      final original = await initial.snapshot();
+      await initial.close();
+      final recovered = await ManagedErasureWorker.recover(profile);
+      owners.add(recovered);
+      final retirement = retire(recovered);
+      final role =
+          '$profile/${StorageProfileCoordinator.directoryName}/profile.meta';
+      final inventory = files('$profile/identities');
+      expect(inventory, isNotEmpty);
+
+      ManagedStorageAclWarning grantRead(int mode) {
+        expect(posixChmod(role, mode), 0);
+        final warning = fs.inspectAcl(role).aclWarning!;
+        expect(hasStorageAclApproval(warning.fingerprint), isFalse);
+        return warning;
+      }
+
+      final first = grantRead(0x1a0); // 0640
+      await expectLater(
+        recovered.snapshot(),
+        throwsA(
+          isA<ManagedWorkerFailure>().having(
+            (failure) => failure.filesystemFailure?.aclWarnings.single,
+            'reviewable access',
+            isA<ManagedStorageAclWarning>()
+                .having(
+                  (warning) => warning.fingerprint,
+                  'fingerprint',
+                  first.fingerprint,
+                )
+                .having((warning) => warning.canContinue, 'can continue', true),
+          ),
+        ),
+      );
+      approveStorageAcl(first.fingerprint);
+      expect(
+        (await recovered.snapshot()).binding.sameOperation(original.binding),
+        isTrue,
+      );
+
+      final second = grantRead(0x1a4); // 0644
+      await expectLater(
+        recovered.removeManagedFiles(retireScopes: retirement.retire),
+        throwsA(
+          isA<ManagedWorkerFailure>().having(
+            (failure) =>
+                failure.filesystemFailure?.aclWarnings.single.fingerprint,
+            'new ACL fingerprint',
+            second.fingerprint,
+          ),
+        ),
+      );
+      expect(files('$profile/identities'), inventory);
+      expect(store.values, isNotEmpty);
+      approveStorageAcl(second.fingerprint);
+      await recovered.removeManagedFiles(retireScopes: retirement.retire);
+      expect(Directory('$profile/identities').existsSync(), isFalse);
+      expect(store.values, isEmpty);
+      File(legacy).deleteSync();
+      final proof = await recovered.finish(
+        verifyOtherDataAbsent: retirement.verifyAbsent,
+      );
+      expect(proof.authorizes(original.binding), isTrue);
+    },
+    skip: !Platform.isMacOS && !Platform.isLinux,
   );
 
   test(

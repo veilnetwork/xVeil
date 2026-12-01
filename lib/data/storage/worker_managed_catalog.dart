@@ -5,17 +5,17 @@ final class _OpenManagedCatalog extends _OpenConfig {
     : super(paddingPresetTag: 0);
 }
 
-final class _CatalogSnapshotReq extends _Req {
-  const _CatalogSnapshotReq(super.reply);
+final class _CatalogSnapshotReq extends _StorageAclReq {
+  _CatalogSnapshotReq(super.reply);
 }
 
-final class _CatalogSelectReq extends _Req {
-  const _CatalogSelectReq(this.entry, super.reply);
+final class _CatalogSelectReq extends _StorageAclReq {
+  _CatalogSelectReq(this.entry, super.reply);
   final ManagedIdentityEntry? entry;
 }
 
-final class _CatalogRecoverReferencesReq extends _Req {
-  const _CatalogRecoverReferencesReq(
+final class _CatalogRecoverReferencesReq extends _StorageAclReq {
+  _CatalogRecoverReferencesReq(
     this.entry,
     this.password,
     this.keys,
@@ -27,8 +27,8 @@ final class _CatalogRecoverReferencesReq extends _Req {
   final String sourceName;
 }
 
-final class _CatalogEraseReq extends _Req {
-  const _CatalogEraseReq(
+final class _CatalogEraseReq extends _StorageAclReq {
+  _CatalogEraseReq(
     this.entry,
     this.password,
     this.keys,
@@ -42,8 +42,8 @@ final class _CatalogEraseReq extends _Req {
   final SendPort? beforeErase;
 }
 
-final class _CatalogReviewEraseReq extends _Req {
-  const _CatalogReviewEraseReq(this.entry, this.keys, super.reply);
+final class _CatalogReviewEraseReq extends _StorageAclReq {
+  _CatalogReviewEraseReq(this.entry, this.keys, super.reply);
   final ManagedIdentityEntry entry;
   final Uint8List keys;
 }
@@ -343,6 +343,9 @@ void _managedCatalogEntry(
       return;
     }
     try {
+      if (message is _StorageAclReq) {
+        restoreStorageAclApprovals(message.approvals);
+      }
       switch (message) {
         case _CatalogSnapshotReq():
           final owner = current();

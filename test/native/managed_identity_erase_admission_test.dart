@@ -6,12 +6,14 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/posix_file_facts.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hv_native.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/storage/managed_directory_catalog.dart';
 import 'package:xveil/data/storage/managed_fs_platform.dart';
 import 'package:xveil/data/storage/managed_identity_catalog.dart';
+import 'package:xveil/data/storage/storage_acl_approval.dart';
 import 'package:xveil/domain/identity_erase_review.dart';
 import 'package:xveil/domain/storage_protection.dart';
 
@@ -80,6 +82,56 @@ void main() {
     workers.clear();
     fixture.deleteSync(recursive: true);
   });
+
+  test(
+    'identity erasure retry honors access approved after catalog worker startup',
+    () async {
+      final approvals = storageAclApprovalsForWorker();
+      addTearDown(() => restoreStorageAclApprovals(approvals));
+      const mode = StorageProtection.unencrypted;
+      final keys = create(mode);
+      addTearDown(() => keys.fillRange(0, keys.length, 0));
+      final actor = await worker();
+      final entry = ManagedIdentityEntry(id: id, protection: mode);
+      final layout = ManagedIdentityLayout(profile);
+      final path = layout.directory(id);
+      final payload = '$path/data.store';
+      final original = snapshot(path);
+      final siblingPath = layout.directory(sibling);
+      final siblingFiles = snapshot(siblingPath);
+      expect(posixChmod(payload, 0x1a0), 0);
+      final warning = const ManagedFsPlatform().inspectAcl(payload).aclWarning!;
+      var admissions = 0;
+      Future<void> admit() async => admissions++;
+
+      await expectLater(
+        actor.erase(entry, keys: keys, beforeErase: admit),
+        throwsA(
+          isA<ManagedWorkerFailure>().having(
+            (failure) => failure.filesystemFailure?.aclWarnings.single,
+            'reviewable payload access',
+            isA<ManagedStorageAclWarning>()
+                .having(
+                  (value) => value.fingerprint,
+                  'fingerprint',
+                  warning.fingerprint,
+                )
+                .having((value) => value.canContinue, 'can continue', true),
+          ),
+        ),
+      );
+      expect(admissions, 0);
+      expect(snapshot(path), original);
+
+      approveStorageAcl(warning.fingerprint);
+      final result = await actor.erase(entry, keys: keys, beforeErase: admit);
+      expect(admissions, 1);
+      expect(result.catalog.identities.single.id, sibling);
+      expect(Directory(path).existsSync(), isFalse);
+      expect(snapshot(siblingPath), siblingFiles);
+    },
+    skip: !Platform.isMacOS && !Platform.isLinux,
+  );
 
   for (final mode in [
     StorageProtection.encrypted,

@@ -34,31 +34,31 @@ final class _OpenManagedErasure extends _OpenConfig {
   final bool failFinalSyncForTesting;
 }
 
-final class _ErasureSnapshotReq extends _Req {
-  const _ErasureSnapshotReq(super.reply);
+final class _ErasureSnapshotReq extends _StorageAclReq {
+  _ErasureSnapshotReq(super.reply);
 }
 
-final class _ErasureRetirementSnapshotReq extends _Req {
-  const _ErasureRetirementSnapshotReq(super.reply);
+final class _ErasureRetirementSnapshotReq extends _StorageAclReq {
+  _ErasureRetirementSnapshotReq(super.reply);
 }
 
-final class _ErasurePersistWitnessReq extends _Req {
-  const _ErasurePersistWitnessReq(this.encoded, super.reply);
+final class _ErasurePersistWitnessReq extends _StorageAclReq {
+  _ErasurePersistWitnessReq(this.encoded, super.reply);
   final String encoded;
 }
 
-final class _ErasureRemoveReq extends _Req {
-  const _ErasureRemoveReq(this.admission, super.reply);
+final class _ErasureRemoveReq extends _StorageAclReq {
+  _ErasureRemoveReq(this.admission, super.reply);
   final SendPort admission;
 }
 
-final class _ErasureFinishReq extends _Req {
-  const _ErasureFinishReq(this.admission, super.reply);
+final class _ErasureFinishReq extends _StorageAclReq {
+  _ErasureFinishReq(this.admission, super.reply);
   final SendPort admission;
 }
 
-final class _ErasureAuxiliaryReq extends _Req {
-  const _ErasureAuxiliaryReq(this.admission, super.reply);
+final class _ErasureAuxiliaryReq extends _StorageAclReq {
+  _ErasureAuxiliaryReq(this.admission, super.reply);
   final SendPort admission;
 }
 
@@ -698,6 +698,9 @@ Future<void> _managedErasureEntry(
     subscription.pause();
     unawaited(() async {
       try {
+        if (message is _StorageAclReq) {
+          restoreStorageAclApprovals(message.approvals);
+        }
         switch (message) {
           case _ErasureSnapshotReq():
             message.reply.send(

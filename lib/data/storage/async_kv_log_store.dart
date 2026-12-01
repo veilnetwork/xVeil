@@ -404,6 +404,14 @@ sealed class _Req {
   final SendPort reply;
 }
 
+// Recovery can reuse a worker opened before the user reviewed an ACL. Keep
+// the caller's current decisions with each request that rechecks filesystem
+// access, while the worker still holds the original operation.
+sealed class _StorageAclReq extends _Req {
+  _StorageAclReq(super.reply) : approvals = storageAclApprovalsForWorker();
+  final Set<String> approvals;
+}
+
 final class _StorageUsageReq extends _Req {
   const _StorageUsageReq(this.approvals, super.reply);
   final Set<String> approvals;
@@ -742,17 +750,8 @@ SendPort _serveWorker(
         password?.fillRange(0, password.length, 0);
         keys?.fillRange(0, keys.length, 0);
         msg.reply.send(const _ManagedWorkerErr(ManagedWorkerFailureKind.mode));
-      case _CatalogSnapshotReq() ||
+      case _StorageAclReq() ||
           _RunManagedLegacyCompactionReq() ||
-          _CatalogSelectReq() ||
-          _CatalogEraseReq() ||
-          _CatalogReviewEraseReq() ||
-          _ErasureSnapshotReq() ||
-          _ErasureRetirementSnapshotReq() ||
-          _ErasurePersistWitnessReq() ||
-          _ErasureRemoveReq() ||
-          _ErasureAuxiliaryReq() ||
-          _ErasureFinishReq() ||
           _PreferencesReadReq() ||
           _PreferencesReleaseGrantReq() ||
           _PreferencesWriteReq():
