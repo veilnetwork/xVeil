@@ -704,7 +704,7 @@ class DataTransferReader {
     try {
       return await _openOn(feed);
     } catch (_) {
-      await feed.cancel();
+      await feed.cancel(ignoreFailure: true);
       rethrow;
     }
   }
@@ -742,20 +742,21 @@ class DataTransferReader {
     );
   }
 
-  /// The records, in the order they were written.
-  ///
-  /// Throws [TransferException] with [TransferFailure.badPassword] when the
-  /// first chunk will not open — which is the honest reading: the header is
-  /// authenticated as associated data, so a failure here means either the
-  /// password is wrong or somebody edited the header.
   /// Release the underlying stream.
   ///
   /// Reading to the end does not do this on its own: a `StreamIterator` that
   /// ran out still holds its subscription, and a preview that read only the
   /// header never asked for another byte. For a file that is an open handle
   /// with nobody left to close it.
-  Future<void> close() => _feed.cancel();
+  ///
+  /// Use [ignoreFailure] when an earlier failure already explains the result.
+  Future<void> close({bool ignoreFailure = false}) =>
+      _feed.cancel(ignoreFailure: ignoreFailure);
 
+  /// The records, in the order they were written.
+  ///
+  /// Throws [TransferException] with [TransferFailure.badPassword] when the
+  /// first chunk cannot be authenticated with the password and header.
   Stream<TransferRecord> records({String? password}) async* {
     final seal = header.seal;
     _ByteFeed body = _feed;
@@ -763,14 +764,14 @@ class DataTransferReader {
       if (password == null) {
         // Same reason as `open`: the subscription is live and this caller is
         // not coming back for it (report27 X09).
-        await _feed.cancel();
+        await close(ignoreFailure: true);
         throw const TransferException(TransferFailure.badPassword, 'sealed');
       }
       final SecretKey key;
       try {
         key = await deriveTransferKey(password, seal);
       } catch (_) {
-        await _feed.cancel();
+        await close(ignoreFailure: true);
         rethrow;
       }
       body = _ByteFeed(_unsealed(_feed, key, seal));
@@ -846,13 +847,18 @@ class DataTransferReader {
         );
       }
     } finally {
-      // However this ended — the end marker, a refusal, or a caller that
-      // stopped consuming — the file handle goes back.
+      // Reaching the end marker makes a failed close part of the read result.
+      // Earlier exits already have a reason, including a consumer deliberately
+      // stopping the stream. Cleanup must not replace that reason.
       try {
-        if (!identical(body, _feed)) await body.cancel();
-      } finally {
-        await close();
+        if (!identical(body, _feed)) {
+          await body.cancel(ignoreFailure: !sawEnd);
+        }
+      } catch (_) {
+        await close(ignoreFailure: true);
+        rethrow;
       }
+      await close(ignoreFailure: !sawEnd);
     }
   }
 
@@ -964,14 +970,22 @@ class _ByteFeed {
   /// that is done, one that was abandoned after the header, and one that threw
   /// all reach here, and only the first of those has already finished with the
   /// iterator.
-  Future<void> cancel() async {
+  Future<void> cancel({bool ignoreFailure = false}) async {
     if (_cancelled) return;
     _cancelled = true;
     _done = true;
     _chunks.clear();
     _available = 0;
     _offset = 0;
-    await _it.cancel();
+    try {
+      await _it.cancel();
+    } catch (error, stack) {
+      if (ignoreFailure) return;
+      if (error is FileSystemException) {
+        Error.throwWithStackTrace(TransferReadFailure(error), stack);
+      }
+      rethrow;
+    }
   }
 
   /// Index of [byte] in the queued bytes, or -1.

@@ -355,10 +355,10 @@ class DataImporter {
     } finally {
       // FROM THE MOMENT THE READER EXISTS. Every refusal below — a different
       // identity, no appliers, and whatever the record loop throws — used to
-      // leave with the subscription still held, and for a file that is an
-      // open handle nobody is coming back for (report27 X09). A `close` after
-      // a successful run is idempotent.
-      await reader.close();
+      // leave with the subscription still held (report27 X09). The record
+      // stream reports a failed close at its end. This also covers preflight
+      // refusals, whose cause must survive cleanup.
+      await reader.close(ignoreFailure: true);
     }
   }
 
@@ -452,8 +452,8 @@ class DataImporter {
       cloudRowsRefused: cloudRowsRefused,
     );
 
-    (Exception, StackTrace)? interruption;
-    void recordInterruption(Exception error, StackTrace stack) {
+    (Object, StackTrace)? interruption;
+    void recordInterruption(Object error, StackTrace stack) {
       if (interruption == null) {
         interruption = (error, stack);
         return;
@@ -677,7 +677,7 @@ class DataImporter {
 
     } on ImportRefused {
       rethrow;
-    } on Exception catch (error, stack) {
+    } catch (error, stack) {
       recordInterruption(error, stack);
     }
 
@@ -689,7 +689,7 @@ class DataImporter {
         recordFailure is TransferReadFailure) {
       try {
         await flushCloud();
-      } on Exception catch (error, stack) {
+      } catch (error, stack) {
         recordInterruption(error, stack);
       }
     }
@@ -699,7 +699,7 @@ class DataImporter {
     // outcome, including when a separate cloud write failed.
     try {
       await _appliers.settleAll();
-    } on Exception catch (error, stack) {
+    } catch (error, stack) {
       recordInterruption(error, stack);
     }
 

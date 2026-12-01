@@ -12,6 +12,7 @@
 //  * an archive from a DIFFERENT identity is refused before a byte is applied;
 //  * an archive carrying an identity is refused by a device that has one.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -146,7 +147,7 @@ class _Space implements Storage {
 class _ProfileWriteFailureSpace extends _Space {
   _ProfileWriteFailureSpace(this.error);
 
-  final FileSystemException error;
+  final Object error;
 
   @override
   Future<void> saveProfile(UserProfile p) async => throw error;
@@ -584,6 +585,139 @@ void main() {
     expect(storage.settings, {'nickname:claimed': 'fixture'});
     expect(storage.profile, isNull);
   });
+
+  test(
+    'a closed destination retains the report and settles admitted work',
+    () async {
+      final refused = StateError('Destination storage is closed');
+      final appliers = DeviceSyncAppliers();
+      var settled = false;
+      appliers.register(
+        (_) {},
+        settle: () async => throw StateError('First settle failed'),
+      );
+      appliers.register((_) {}, settle: () async => settled = true);
+      final storage = _ProfileWriteFailureSpace(refused);
+      final header = TransferHeader(
+        createdMs: 1,
+        nodeIdHex: hexOf(1),
+        includesIdentity: false,
+        includesFiles: false,
+      );
+      final bytes = utf8.encode(
+        '$kDataTransferMagic\n${jsonEncode(header.toJson())}\n'
+        '{"k":"setting","key":"nickname:claimed","v":"fixture"}\n'
+        '{"k":"profile","displayName":"refused"}\n'
+        '{"k":"end"}\n',
+      );
+      await expectLater(
+        DataImporter(
+          storage: storage,
+          appliers: appliers,
+          selfNodeIdHex: hexOf(1),
+        ).run(bytes: Stream.value(bytes)),
+        throwsA(
+          isA<ImportInterrupted>()
+              .having(
+                (error) => error.partial.settingsFilled,
+                'saved settings',
+                1,
+              )
+              .having((error) => error.cause, 'first failure', same(refused)),
+        ),
+      );
+      expect(settled, isTrue);
+      expect(storage.settings, {'nickname:claimed': 'fixture'});
+    },
+  );
+
+  for (final (valid, destinationRefusal) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
+    test('a source close refusal preserves the archive outcome '
+        '(valid=$valid, destination refused=$destinationRefusal)', () async {
+      final header = TransferHeader(
+        createdMs: 1,
+        nodeIdHex: hexOf(1),
+        includesIdentity: false,
+        includesFiles: false,
+      );
+      final cloud = _Cloud({DeviceSyncKind.cloudEntry});
+      final row = _cloudRow(DeviceSyncKind.cloudEntry, 'saved item');
+      final cloudRecord = jsonEncode({'k': 'sync', 'b': row.toBody()});
+      final bytes = utf8.encode(
+        '$kDataTransferMagic\n${jsonEncode(header.toJson())}\n'
+        '{"k":"setting","key":"nickname:claimed","v":"fixture"}\n'
+        '$cloudRecord\n'
+        '${destinationRefusal ? '{"k":"profile","displayName":"refused"}\n' : ''}'
+        '${valid ? '{"k":"end"}' : '{"k":7}'}\n',
+      );
+      const readFailure = FileSystemException(
+        'cannot close archive',
+        '/chosen/archive',
+        OSError('I/O error', 5),
+      );
+      const writeFailure = FileSystemException('cannot write profile');
+      var cancelled = 0;
+      final stream = StreamController<List<int>>(
+        onCancel: () async {
+          cancelled++;
+          throw readFailure;
+        },
+      );
+      stream.add(bytes);
+      addTearDown(stream.close);
+      final storage = destinationRefusal
+          ? _ProfileWriteFailureSpace(writeFailure)
+          : _Space();
+      await expectLater(
+        DataImporter(
+          storage: storage,
+          appliers: _Collector().appliers,
+          selfNodeIdHex: hexOf(1),
+          cloud: [cloud],
+        ).run(bytes: stream.stream),
+        throwsA(
+          isA<ImportInterrupted>()
+              .having(
+                (error) => error.partial.settingsFilled,
+                'saved settings',
+                1,
+              )
+              .having(
+                (error) => error.partial.cloudRowsAdopted,
+                'saved cloud rows',
+                destinationRefusal ? 0 : 1,
+              )
+              .having(
+                (error) => error.cause,
+                'first failure',
+                destinationRefusal
+                    ? same(writeFailure)
+                    : valid
+                    ? isA<TransferReadFailure>().having(
+                        (e) => e.error,
+                        'close failure',
+                        same(readFailure),
+                      )
+                    : isA<TransferException>().having(
+                        (e) => e.failure,
+                        'format failure',
+                        TransferFailure.corrupt,
+                      ),
+              ),
+        ),
+      );
+      expect(cancelled, 1);
+      expect(
+        cloud.adopted.map((event) => event.key),
+        destinationRefusal ? isEmpty : [row.key],
+      );
+      expect(storage.settings, {'nickname:claimed': 'fixture'});
+    });
+  }
 
   for (final truncated in [false, true]) {
     test('a cloud destination write failure retains import progress '

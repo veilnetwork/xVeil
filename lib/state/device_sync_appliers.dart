@@ -95,10 +95,18 @@ class DeviceSyncAppliers {
   /// Appliers that cannot report when their queued work is finished.
   int get unconfirmed => _handlers.length - _settles.length;
 
-  /// Wait for every applier that can say so.
+  /// Wait for each applier, even if an earlier one could not settle.
   Future<void> settleAll() async {
+    (Object, StackTrace)? firstFailure;
     for (final settle in List<DeviceSyncSettle>.of(_settles.values)) {
-      await settle();
+      try {
+        await settle();
+      } catch (error, stack) {
+        firstFailure ??= (error, stack);
+      }
+    }
+    if (firstFailure case (final error, final stack)) {
+      Error.throwWithStackTrace(error, stack);
     }
   }
 
