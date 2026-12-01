@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,12 +7,21 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/log.dart';
 import '../core/diagnostic_journal.dart';
 import '../core/diagnostic_background.dart';
+import '../data/node/embedded_node.dart';
+import '../data/veil_stack.dart' show RealVeilStack;
 import '../data/transport/veil_transport.dart';
 import 'network_observation.dart';
 import 'providers.dart';
 
 export 'network_observation.dart'
     show networkAttachmentOf, networkConnectivityProvider;
+
+const mobileDiscoveryEconomyKey = 'network.metered_discovery.v1';
+
+final mobileDiscoveryEconomyProvider = FutureProvider<bool>((ref) async {
+  final preferences = await ref.watch(prefsProvider.future);
+  return preferences.getBool(mobileDiscoveryEconomyKey) ?? true;
+});
 
 /// Serialized, bounded handover notifications. Duplicate OS observations do
 /// not repeatedly tear down sessions; a new state during an IPC await is kept
@@ -23,6 +33,8 @@ class NetworkReconnect {
     required this.notify,
     this.onAttachmentChanged,
   }) : pendingNotification = null,
+       resolveDiscoveryEconomy = null,
+       setDiscoveryEconomy = null,
        current = (() async => NetworkObservation.types(await current())),
        changes = changes.map(NetworkObservation.types);
 
@@ -32,6 +44,8 @@ class NetworkReconnect {
     required this.notify,
     this.onAttachmentChanged,
     this.pendingNotification,
+    this.resolveDiscoveryEconomy,
+    this.setDiscoveryEconomy,
   });
 
   final Future<NetworkObservation> Function() current;
@@ -42,10 +56,14 @@ class NetworkReconnect {
   final void Function(NetworkAttachment)? onAttachmentChanged;
   // A retired observer may still own the same transport's IPC operation.
   final Future<void>? Function()? pendingNotification;
+  final bool? Function(NetworkObservation)? resolveDiscoveryEconomy;
+  final Future<void> Function(bool)? setDiscoveryEconomy;
   StreamSubscription<NetworkObservation>? _subscription;
   NetworkObservation? _desired;
   int _desiredGeneration = 0;
   int _appliedGeneration = 0;
+  bool? _wantedEconomy;
+  bool? _appliedEconomy;
   bool _busy = false;
   bool _disposed = false;
   int _observations = 0;
@@ -69,21 +87,30 @@ class NetworkReconnect {
   void _observe(NetworkObservation observation) {
     if (_disposed) return;
     _observations++;
-    if (observation.attachment == _desired?.attachment &&
-        observation.revision == _desired?.revision) {
-      return;
-    }
+    final attachmentChanged =
+        observation.attachment != _desired?.attachment ||
+        observation.revision != _desired?.revision;
+    final economy = resolveDiscoveryEconomy?.call(observation);
     _desired = observation;
-    _desiredGeneration++;
+    if (!attachmentChanged && economy == _wantedEconomy) return;
+    _wantedEconomy = economy;
     _retrySeconds = 1;
-    try {
-      onAttachmentChanged?.call(observation.attachment);
-    } catch (_) {
-      // Optional evidence must not prevent network repair.
+    if (attachmentChanged) {
+      _desiredGeneration++;
+      try {
+        onAttachmentChanged?.call(observation.attachment);
+      } catch (_) {
+        // Optional evidence must not prevent network repair.
+      }
     }
     _retryTimer?.cancel();
     _retryTimer = null;
     if (!_busy) unawaited(_drain());
+  }
+
+  void refreshDiscoveryEconomy() {
+    final observation = _desired;
+    if (observation != null) _observe(observation);
   }
 
   void _scheduleRetry() {
@@ -98,7 +125,9 @@ class NetworkReconnect {
   Future<void> _drain() async {
     _busy = true;
     try {
-      while (!_disposed && _desiredGeneration != _appliedGeneration) {
+      while (!_disposed &&
+          (_desiredGeneration != _appliedGeneration ||
+              (_wantedEconomy != null && _wantedEconomy != _appliedEconomy))) {
         final pending = pendingNotification?.call();
         if (pending != null) {
           await pending;
@@ -107,31 +136,53 @@ class NetworkReconnect {
         }
         final next = _desired!.attachment;
         final generation = _desiredGeneration;
-        final timing = Stopwatch()..start();
-        var success = false;
-        try {
-          await notify(next, generation);
-          _appliedGeneration = generation;
-          _retrySeconds = 1;
-          success = true;
-        } catch (_) {
-          devLog(() => 'xVeil[net]: handover notification failed');
-          // IPC can fail while the node restarts during handover, with no
-          // further OS event forthcoming. Retry with one bounded timer and
-          // no overlapping notifications; a newer observation runs now.
-          if (_desiredGeneration == generation) {
-            _scheduleRetry();
-            break;
+        final economy = _wantedEconomy;
+        var economyFailed = false;
+        if (economy != null && economy != _appliedEconomy) {
+          try {
+            await setDiscoveryEconomy?.call(economy);
+            _appliedEconomy = economy;
+          } catch (_) {
+            // Policy failure must not block network recovery.
+            economyFailed = true;
+            devLog(() => 'xVeil[net]: discovery policy update failed');
           }
-        } finally {
-          diagnosticJournal.record(
-            DiagnosticEvent.networkChange,
-            values: {
-              DiagnosticMetric.state: next.index,
-              DiagnosticMetric.success: success ? 1 : 0,
-              DiagnosticMetric.durationMs: timing.elapsedMilliseconds,
-            },
-          );
+          if (_disposed) break;
+          if (generation != _desiredGeneration || economy != _wantedEconomy) {
+            continue;
+          }
+        }
+        if (generation != _appliedGeneration) {
+          final timing = Stopwatch()..start();
+          var success = false;
+          try {
+            await notify(next, generation);
+            _appliedGeneration = generation;
+            _retrySeconds = 1;
+            success = true;
+          } catch (_) {
+            devLog(() => 'xVeil[net]: handover notification failed');
+            // IPC can fail while the node restarts during handover, with no
+            // further OS event forthcoming. Retry with one bounded timer and
+            // no overlapping notifications; a newer observation runs now.
+            if (_desiredGeneration == generation) {
+              _scheduleRetry();
+              break;
+            }
+          } finally {
+            diagnosticJournal.record(
+              DiagnosticEvent.networkChange,
+              values: {
+                DiagnosticMetric.state: next.index,
+                DiagnosticMetric.success: success ? 1 : 0,
+                DiagnosticMetric.durationMs: timing.elapsedMilliseconds,
+              },
+            );
+          }
+        }
+        if (economyFailed && economy == _wantedEconomy) {
+          _scheduleRetry();
+          break;
         }
       }
     } finally {
@@ -198,44 +249,63 @@ final networkReconnectProvider = Provider<void>((ref) {
     if (disposed) return;
     final active = ref.read(realStackProvider);
     final session = ref.read(sessionProvider);
-    final transports = Set<NetworkChangeTransport>.identity()
-      ..addAll([
-        if (active?.transport case final NetworkChangeTransport transport)
-          transport,
-        if (session != null)
-          for (final label in session.labels)
-            if (session.stackFor(label)?.transport
-                case final NetworkChangeTransport transport)
-              transport,
-      ]);
+    final transports = Map<NetworkChangeTransport, EmbeddedNode?>.identity();
+    void add(RealVeilStack? stack) {
+      if (stack?.transport case final NetworkChangeTransport transport) {
+        transports[transport] = stack?.embeddedNode;
+      }
+    }
+
+    add(active);
+    if (session != null) {
+      for (final label in session.labels) {
+        add(session.stackFor(label));
+      }
+    }
     for (final transport in observers.keys.toList()) {
-      if (!transports.contains(transport)) {
+      if (!transports.containsKey(transport)) {
         unawaited(observers.remove(transport)!.dispose());
       }
     }
-    for (final transport in transports) {
+    for (final MapEntry(key: transport, value: node) in transports.entries) {
       if (observers.containsKey(transport)) continue;
+      final canSetEconomy =
+          Platform.isAndroid && node?.supportsMobileDiscoveryEconomy == true;
       // Separate identity nodes need independent receipt/retry queues. A slow
       // node must not hold the next handover of an otherwise healthy node.
       // Reuse the same OS subscription/snapshot and deduplicate an active node
       // that also appears in the all-online session by object identity.
       late final NetworkReconnect observer;
+      Future<void> runControl(Future<void> Function() operation) async {
+        if (disposed || !identical(observers[transport], observer)) return;
+        final completed = Completer<void>();
+        notifying[transport] = completed.future;
+        try {
+          await operation();
+        } finally {
+          notifying.remove(transport);
+          completed.complete();
+        }
+      }
+
       observer = NetworkReconnect.observations(
         current: current,
         changes: observations.stream,
         onAttachmentChanged: transport.observeNetworkAttachment,
         pendingNotification: () => notifying[transport],
-        notify: (attachment, _) async {
-          if (disposed || !identical(observers[transport], observer)) return;
-          final completed = Completer<void>();
-          notifying[transport] = completed.future;
-          try {
-            await transport.networkChanged(attachment);
-          } finally {
-            notifying.remove(transport);
-            completed.complete();
-          }
-        },
+        setDiscoveryEconomy: canSetEconomy
+            ? (enabled) =>
+                  runControl(() => node!.setMobileDiscoveryEconomy(enabled))
+            : null,
+        resolveDiscoveryEconomy: canSetEconomy
+            ? (observation) {
+                final setting = ref.read(mobileDiscoveryEconomyProvider).value;
+                if (setting == null) return null;
+                return setting && observation.metered != false;
+              }
+            : null,
+        notify: (attachment, _) =>
+            runControl(() => transport.networkChanged(attachment)),
       );
       observers[transport] = observer;
       unawaited(observer.start());
@@ -253,6 +323,13 @@ final networkReconnectProvider = Provider<void>((ref) {
 
   ref.listen(realStackProvider, (_, _) => synchronize());
   ref.listen(sessionProvider, (_, _) => synchronize());
+  if (Platform.isAndroid) {
+    ref.listen(mobileDiscoveryEconomyProvider, (_, _) {
+      for (final observer in observers.values) {
+        observer.refreshDiscoveryEconomy();
+      }
+    });
+  }
   ref.onDispose(() {
     disposed = true;
     diagnostics.dispose();

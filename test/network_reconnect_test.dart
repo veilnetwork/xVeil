@@ -80,6 +80,128 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
+    'discovery economy follows cost and preference without extra reconnects',
+    () async {
+      final events = StreamController<NetworkObservation>(sync: true);
+      final actions = <Object>[];
+      var reduceOnMetered = true;
+      final observer = NetworkReconnect.observations(
+        current: () async => const NetworkObservation(
+          NetworkAttachment.wifi,
+          revision: 1,
+          metered: false,
+        ),
+        changes: events.stream,
+        resolveDiscoveryEconomy: (state) =>
+            reduceOnMetered && state.metered != false,
+        setDiscoveryEconomy: (enabled) async => actions.add(enabled),
+        notify: (attachment, _) async => actions.add(attachment),
+      );
+      try {
+        await observer.start();
+        await _flush();
+        events.add(
+          const NetworkObservation(
+            NetworkAttachment.cellular,
+            revision: 2,
+            metered: true,
+          ),
+        );
+        await _flush();
+        reduceOnMetered = false;
+        observer.refreshDiscoveryEconomy();
+        await _flush();
+        events.add(
+          const NetworkObservation(
+            NetworkAttachment.cellular,
+            revision: 2,
+            metered: false,
+          ),
+        );
+        await _flush();
+        reduceOnMetered = true;
+        observer.refreshDiscoveryEconomy();
+        events.add(
+          const NetworkObservation(
+            NetworkAttachment.cellular,
+            revision: 2,
+            metered: true,
+          ),
+        );
+        await _flush();
+        expect(actions, [
+          false,
+          NetworkAttachment.wifi,
+          true,
+          NetworkAttachment.cellular,
+          false,
+          true,
+        ]);
+      } finally {
+        await observer.dispose();
+        await events.close();
+      }
+    },
+  );
+
+  test('a discovery economy error does not prevent the handover', () {
+    fakeAsync((clock) {
+      final actions = <Object>[];
+      final observer = NetworkReconnect.observations(
+        current: () async => const NetworkObservation(
+          NetworkAttachment.cellular,
+          revision: 1,
+          metered: true,
+        ),
+        changes: const Stream.empty(),
+        resolveDiscoveryEconomy: (state) => state.metered,
+        setDiscoveryEconomy: (enabled) async {
+          actions.add(enabled);
+          if (actions.length == 1) throw StateError('node busy');
+        },
+        notify: (attachment, _) async => actions.add(attachment),
+      );
+      unawaited(observer.start());
+      clock.flushMicrotasks();
+      expect(actions, [true, NetworkAttachment.cellular]);
+      clock.elapse(const Duration(seconds: 1));
+      expect(actions, [true, NetworkAttachment.cellular, true]);
+      unawaited(observer.dispose());
+      clock.flushMicrotasks();
+    });
+  });
+
+  test('a policy update in flight cannot apply an obsolete handover', () async {
+    final events = StreamController<NetworkObservation>(sync: true);
+    final firstPolicy = Completer<void>();
+    final actions = <Object>[];
+    final observer = NetworkReconnect.observations(
+      current: () async =>
+          const NetworkObservation(NetworkAttachment.wifi, metered: false),
+      changes: events.stream,
+      resolveDiscoveryEconomy: (state) => state.metered,
+      setDiscoveryEconomy: (enabled) async {
+        actions.add(enabled);
+        if (!enabled) await firstPolicy.future;
+      },
+      notify: (attachment, _) async => actions.add(attachment),
+    );
+    try {
+      await observer.start();
+      events.add(
+        const NetworkObservation(NetworkAttachment.cellular, metered: true),
+      );
+      expect(actions, [false]);
+      firstPolicy.complete();
+      await _flush();
+      expect(actions, [false, true, NetworkAttachment.cellular]);
+    } finally {
+      await observer.dispose();
+      await events.close();
+    }
+  });
+
+  test(
     'Android replaces a default Wi-Fi network even when its type is unchanged',
     () async {
       const channel = 'xveil/default_network';

@@ -1582,6 +1582,8 @@
   "identityPickerTitle": "Elige una identidad",
   "identityPickerSubtitle": "Esta caja fuerte contiene varias identidades: elige con cuál actuar.",
   "networkTitle": "Red superpuesta",
+  "networkMeteredEconomyTitle": "Ahorrar datos en redes de uso medido",
+  "networkMeteredEconomyDescription": "Detiene la búsqueda adicional en segundo plano cuando tres relés pueden recibir datos para ti. Desactiva esta opción para usar la búsqueda normal.",
   "reachOffline": "Sin conexión: aún no se han encontrado otros nodos",
   "reachCannotBeReached": "Conectado, pero nadie puede escribirte primero",
   "reachNodeDown": "El nodo no está en marcha: toca para ver por qué",

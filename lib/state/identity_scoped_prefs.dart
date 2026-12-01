@@ -74,6 +74,7 @@ const kIdentityPosturePrefKeys = <String>[
   // inherited a "yes" would be back on the shared seeds without being asked.
   'network.bundled_seeds.v1',
   'network.bundled_seeds.reoffer_suppressed.v1',
+  'network.metered_discovery.v1',
   // Device-synced settings. `kSync*` in device_settings_sync.dart holds the
   // same three strings; they are spelled out here rather than imported so this
   // list stays readable as the checklist it is.

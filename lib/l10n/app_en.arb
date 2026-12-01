@@ -1627,6 +1627,8 @@
   "identityPickerTitle": "Choose an identity",
   "identityPickerSubtitle": "This vault holds several identities — pick one to act as.",
   "networkTitle": "Overlay network",
+  "networkMeteredEconomyTitle": "Save data on metered networks",
+  "networkMeteredEconomyDescription": "Stops extra background discovery when three relays can receive for you. Turn off to use the normal discovery target.",
   "reachOffline": "Offline — no other nodes found yet",
   "reachCannotBeReached": "Connected, but nobody can reach you first",
   "reachNodeDown": "The node is not running — tap to see why",

@@ -6728,6 +6728,18 @@ abstract class AppL10n {
   /// **'Overlay network'**
   String get networkTitle;
 
+  /// No description provided for @networkMeteredEconomyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Save data on metered networks'**
+  String get networkMeteredEconomyTitle;
+
+  /// No description provided for @networkMeteredEconomyDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Stops extra background discovery when three relays can receive for you. Turn off to use the normal discovery target.'**
+  String get networkMeteredEconomyDescription;
+
   /// No description provided for @reachOffline.
   ///
   /// In en, this message translates to:

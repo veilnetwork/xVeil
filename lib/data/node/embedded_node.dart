@@ -437,6 +437,10 @@ typedef _ReloadIdentityNative =
 typedef _ReloadIdentityDart =
     int Function(Pointer<Void>, Pointer<Pointer<Utf8>>);
 typedef _ReloadTarget = ({int node, int reload, int free});
+typedef _DiscoveryEconomyNative =
+    Int32 Function(Pointer<Void>, Bool, Pointer<Pointer<Utf8>>);
+typedef _DiscoveryEconomyDart =
+    int Function(Pointer<Void>, bool, Pointer<Pointer<Utf8>>);
 // Opt-in message-signature FFI (stateless; no VeilNode handle):
 //   int veil_identity_sign(const uint8_t* toml, size_t, const uint8_t* msg,
 //                          size_t, uint8_t out_sig[64], uint8_t out_pk[32],
@@ -2972,6 +2976,46 @@ class EmbeddedNode {
     } finally {
       calloc.free(errOut);
     }
+  }
+
+  bool get supportsMobileDiscoveryEconomy =>
+      !_stopped && _dl.providesSymbol('veil_node_set_mobile_discovery_economy');
+
+  Future<void> setMobileDiscoveryEconomy(bool enabled) {
+    if (_stopped) throw StateError('The node has stopped');
+    final node = _handle.address;
+    final set = _dl
+        .lookup<NativeFunction<_DiscoveryEconomyNative>>(
+          'veil_node_set_mobile_discovery_economy',
+        )
+        .address;
+    final free = _dl
+        .lookup<NativeFunction<_FreeStrNative>>('veil_free_string')
+        .address;
+    return Isolate.run(() {
+      final setEconomy =
+          Pointer<NativeFunction<_DiscoveryEconomyNative>>.fromAddress(
+            set,
+          ).asFunction<_DiscoveryEconomyDart>();
+      final freeString = Pointer<NativeFunction<_FreeStrNative>>.fromAddress(
+        free,
+      ).asFunction<_FreeStrDart>();
+      final error = calloc<Pointer<Utf8>>();
+      try {
+        if (setEconomy(Pointer<Void>.fromAddress(node), enabled, error) == 0) {
+          return;
+        }
+        final message = error.value;
+        throw StateError(
+          message == nullptr
+              ? 'Discovery policy was refused'
+              : message.toDartString(),
+        );
+      } finally {
+        if (error.value != nullptr) freeString(error.value);
+        calloc.free(error);
+      }
+    });
   }
 
   /// Stop the node. Returns whether its thread actually finished.

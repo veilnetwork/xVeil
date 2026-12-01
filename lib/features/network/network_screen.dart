@@ -26,6 +26,7 @@ import '../../data/node/node_controller.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/managed_nodes_controller.dart';
+import '../../state/network_reconnect.dart';
 import '../../state/providers.dart';
 import '../../state/proxy_routing_controller.dart';
 
@@ -130,6 +131,8 @@ class NetworkScreen extends ConsumerWidget {
           // is here.
           const SharedSeedsSwitch(),
           const ServeDhtSwitch(),
+          if (defaultTargetPlatform == TargetPlatform.android)
+            const _MobileDiscoveryEconomySwitch(),
           const Divider(),
           // Secondary controls: proxy routing (oproxy SOCKS5 client + exit) is
           // live below; node management (ogate, SSH provisioning) is still a
@@ -190,6 +193,54 @@ class NetworkScreen extends ConsumerWidget {
           // restoring the entry is one widget, not a translation round.
         ],
       ),
+    );
+  }
+}
+
+class _MobileDiscoveryEconomySwitch extends ConsumerStatefulWidget {
+  const _MobileDiscoveryEconomySwitch();
+
+  @override
+  ConsumerState<_MobileDiscoveryEconomySwitch> createState() =>
+      _MobileDiscoveryEconomySwitchState();
+}
+
+class _MobileDiscoveryEconomySwitchState
+    extends ConsumerState<_MobileDiscoveryEconomySwitch> {
+  bool _saving = false;
+
+  Future<void> _save(bool value) async {
+    if (_saving) return;
+    final container = ProviderScope.containerOf(context, listen: false);
+    setState(() => _saving = true);
+    try {
+      final preferences = await ref.read(prefsProvider.future);
+      if (!await preferences.setBool(mobileDiscoveryEconomyKey, value)) {
+        throw StateError('Could not save discovery economy');
+      }
+      container.invalidate(mobileDiscoveryEconomyProvider);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(AppL10n.of(context).dhtServeSaveFailed)),
+      );
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppL10n.of(context);
+    final choice = ref.watch(mobileDiscoveryEconomyProvider);
+    final value = choice.value;
+    if (value == null) return const SizedBox.shrink();
+    return SwitchListTile(
+      secondary: const Icon(Icons.data_saver_on_outlined),
+      title: Text(l.networkMeteredEconomyTitle),
+      subtitle: Text(l.networkMeteredEconomyDescription),
+      value: value,
+      onChanged: _saving || choice.isLoading ? null : _save,
     );
   }
 }

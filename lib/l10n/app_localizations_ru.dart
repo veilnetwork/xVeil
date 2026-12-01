@@ -3884,6 +3884,13 @@ class AppL10nRu extends AppL10n {
   String get networkTitle => 'Оверлей-сеть';
 
   @override
+  String get networkMeteredEconomyTitle => 'Экономить трафик в лимитной сети';
+
+  @override
+  String get networkMeteredEconomyDescription =>
+      'Останавливает дополнительный фоновый поиск, когда три ретранслятора готовы принимать ваши данные. Выключите, чтобы искать узлы в обычном режиме.';
+
+  @override
   String get reachOffline => 'Офлайн — других узлов пока не найдено';
 
   @override

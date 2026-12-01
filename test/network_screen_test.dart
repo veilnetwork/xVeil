@@ -1,18 +1,26 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/data/node/node_controller.dart';
 import 'package:xveil/features/network/network_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
+import 'package:xveil/state/network_reconnect.dart';
 import 'package:xveil/state/providers.dart';
 
-Widget _host(NodeStatus status, {int? sessions}) => ProviderScope(
+Widget _host(
+  NodeStatus status, {
+  int? sessions,
+  SharedPreferences? preferences,
+}) => ProviderScope(
       overrides: [
         nodeStatusProvider.overrideWith((ref) => Stream.value(status)),
         // The card reads the real peer count from sessionCountProvider (not the
         // status snapshot), so the test drives it explicitly.
         if (sessions != null)
           sessionCountProvider.overrideWith((ref) => Stream.value(sessions)),
+        if (preferences != null)
+          prefsProvider.overrideWith((ref) async => preferences),
       ],
       child: MaterialApp(
         localizationsDelegates: AppL10n.localizationsDelegates,
@@ -22,6 +30,40 @@ Widget _host(NodeStatus status, {int? sessions}) => ProviderScope(
     );
 
 void main() {
+  testWidgets('Android remembers the choice to use normal discovery', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final preferences = await SharedPreferences.getInstance();
+    Widget host() => _host(NodeStatus.stopped, preferences: preferences);
+    await tester.pumpWidget(host());
+    await tester.pumpAndSettle();
+    final tile = find.widgetWithText(
+      SwitchListTile,
+      AppL10n.of(tester.element(find.byType(NetworkScreen)))
+          .networkMeteredEconomyTitle,
+    );
+    await tester.scrollUntilVisible(
+      tile,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(preferences.getBool(mobileDiscoveryEconomyKey), isFalse);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(host());
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      tile,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+  }, variant: TargetPlatformVariant({TargetPlatform.android}));
+
   testWidgets('shows Connected + peer count when connected', (tester) async {
     await tester.pumpWidget(_host(
         const NodeStatus(phase: NodePhase.connected, peerCount: 3),

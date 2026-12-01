@@ -3849,6 +3849,13 @@ class AppL10nEn extends AppL10n {
   String get networkTitle => 'Overlay network';
 
   @override
+  String get networkMeteredEconomyTitle => 'Save data on metered networks';
+
+  @override
+  String get networkMeteredEconomyDescription =>
+      'Stops extra background discovery when three relays can receive for you. Turn off to use the normal discovery target.';
+
+  @override
   String get reachOffline => 'Offline — no other nodes found yet';
 
   @override

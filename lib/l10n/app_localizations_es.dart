@@ -3885,6 +3885,14 @@ class AppL10nEs extends AppL10n {
   String get networkTitle => 'Red superpuesta';
 
   @override
+  String get networkMeteredEconomyTitle =>
+      'Ahorrar datos en redes de uso medido';
+
+  @override
+  String get networkMeteredEconomyDescription =>
+      'Detiene la búsqueda adicional en segundo plano cuando tres relés pueden recibir datos para ti. Desactiva esta opción para usar la búsqueda normal.';
+
+  @override
   String get reachOffline =>
       'Sin conexión: aún no se han encontrado otros nodos';
 
