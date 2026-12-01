@@ -63,7 +63,9 @@ internal class DefaultNetworkObserver(context: Context, messenger: BinaryMesseng
     private fun watch(): DefaultNetworkState<Network> {
         check(!disposed && Build.VERSION.SDK_INT >= 26)
         state?.let { return it }
-        val owner = DefaultNetworkState<Network> { value -> sink?.success(value) }
+        val owner = DefaultNetworkState<Network>(
+            reportsBlockedStatus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
+        ) { value -> sink?.success(value) }
         val listener = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) { owner.available(network) }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
@@ -77,6 +79,9 @@ internal class DefaultNetworkObserver(context: Context, messenger: BinaryMesseng
                         addresses = properties.linkAddresses.map { it.address }.toSet(),
                     ),
                 )
+            }
+            override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
+                owner.blockedStatusChanged(network, blocked)
             }
             override fun onLost(network: Network) { owner.lost(network) }
         }

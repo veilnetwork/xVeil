@@ -70,5 +70,43 @@ fun main() {
     linkState.close()
     linkState.linkChanged("second", DefaultNetworkLink("rmnet0", setOf(original)))
     check(linkEvents.size == 6)
-    println("DefaultNetworkState: replacements, address changes, duplicates, stale events, offline, retirement and privacy passed")
+
+    val accessEvents = mutableListOf<Map<String, Any>>()
+    val access = DefaultNetworkState<String>(reportsBlockedStatus = true) { accessEvents.add(it) }
+    access.seed("current", "wifi")
+    access.available("current")
+    access.capabilities("current", "wifi")
+    access.blockedStatusChanged("current", false)
+    check(accessEvents.size == 1) // Startup snapshot was already usable.
+    access.blockedStatusChanged("current", true)
+    check(access.snapshot() == mapOf("kind" to "offline", "revision" to 2L)) {
+        "Android's restriction must mark the default network unavailable"
+    }
+    access.blockedStatusChanged("current", true)
+    access.capabilities("current", "cellular")
+    access.linkChanged("current", DefaultNetworkLink("rmnet0", setOf(original)))
+    access.linkChanged("current", DefaultNetworkLink("rmnet0", setOf(added)))
+    check(accessEvents.size == 2)
+    access.blockedStatusChanged("current", false)
+    check(access.snapshot() == mapOf("kind" to "cellular", "revision" to 3L))
+
+    access.available("replacement")
+    access.capabilities("replacement", "wifi")
+    access.linkChanged("replacement", DefaultNetworkLink("wlan0", setOf(original)))
+    access.blockedStatusChanged("current", true)
+    check(accessEvents.size == 3) // Await the replacement's own access status.
+    access.blockedStatusChanged("replacement", true)
+    check(access.snapshot() == mapOf("kind" to "offline", "revision" to 4L))
+    access.lost("replacement")
+    access.blockedStatusChanged("replacement", false)
+    check(accessEvents.size == 4)
+
+    access.available("next")
+    access.capabilities("next", "wifi")
+    access.blockedStatusChanged("next", false)
+    check(access.snapshot() == mapOf("kind" to "wifi", "revision" to 5L))
+    access.close()
+    access.blockedStatusChanged("next", true)
+    check(accessEvents.size == 5)
+    println("DefaultNetworkState: network replacements, link changes, access, duplicates, stale events, retirement and privacy passed")
 }
