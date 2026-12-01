@@ -1750,7 +1750,15 @@ void main() {
           };
         final svc = CallService(fake)..start();
         addTearDown(svc.dispose);
-        final placing = svc.placeCall(peer, const CallMedia(audio: true));
+        addTearDown(() {
+          if (!enqueue.isCompleted) enqueue.complete();
+        });
+        CallSetupResult? placing;
+        unawaited(
+          svc.placeCall(peer, const CallMedia(audio: true)).then((result) {
+            placing = result;
+          }),
+        );
         await entered.future;
         final callId = svc.current!.callId;
         fake.onCallSignal!(
@@ -1763,9 +1771,11 @@ void main() {
           ),
         );
         expect(svc.current?.status, CallStatus.connecting);
+        await pumpEventQueue();
+        expect(placing, CallSetupResult.submitted);
 
         enqueue.completeError(StateError('durable enqueue failed'));
-        expect(await placing, CallSetupResult.submitted);
+        await pumpEventQueue();
         expect(svc.current?.callId, callId);
         expect(svc.current?.status, CallStatus.connecting);
         expect(
@@ -5229,15 +5239,15 @@ void main() {
         final fake = _FakeMessaging()..sendGate = enqueue;
         final svc = CallService(fake)..start();
         try {
-          var placed = false;
+          CallSetupResult? placing;
           unawaited(
-            svc.placeCall(peer, const CallMedia(audio: true)).then((_) {
-              placed = true;
+            svc.placeCall(peer, const CallMedia(audio: true)).then((result) {
+              placing = result;
             }),
           );
           async.flushMicrotasks();
           expect(svc.current?.status, CallStatus.dialing);
-          expect(placed, isFalse);
+          expect(placing, isNull);
           final callId = svc.current!.callId;
           fake.sendGate = null; // The timeout's cancel can complete normally.
 
@@ -5248,9 +5258,10 @@ void main() {
           expect(cancel.callId, callId);
           expect(cancel.type, CallSignalType.cancel);
           expect(cancel.reason, CallEndReason.timeout);
+          expect(placing, CallSetupResult.ignored);
           enqueue.complete();
           async.flushMicrotasks();
-          expect(placed, isTrue);
+          expect(placing, CallSetupResult.ignored);
           expect(svc.current, isNull);
         } finally {
           svc.dispose();
@@ -5269,13 +5280,16 @@ void main() {
           final svc = CallService(fake, now: () => clock.now(), media: media)
             ..start();
 
-          final placing = svc.placeCall(
-            peer,
-            const CallMedia(audio: true, video: true),
+          CallSetupResult? placing;
+          unawaited(
+            svc
+                .placeCall(peer, const CallMedia(audio: true, video: true))
+                .then((result) => placing = result),
           );
           async.flushMicrotasks();
           final callId = svc.current!.callId;
           expect(svc.current?.status, CallStatus.dialing);
+          expect(placing, isNull);
 
           // The realtime offer/answer completes while sendCallSignal is still
           // awaiting its durable encrypted-store enqueue.
@@ -5290,10 +5304,11 @@ void main() {
           );
           async.flushMicrotasks();
           expect(svc.current?.status, CallStatus.active);
+          expect(placing, CallSetupResult.submitted);
 
           fake.sendGate!.complete();
           async.flushMicrotasks();
-          expect(placing, completion(CallSetupResult.submitted));
+          expect(placing, CallSetupResult.submitted);
 
           // Keep media demonstrably live past the old 75-second failure point.
           for (var i = 0; i < 16; i++) {

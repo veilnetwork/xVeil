@@ -634,7 +634,7 @@ class CallService {
   int? _pendingRelayAtMs;
   CallTransportKind? _outgoingProposal;
   bool _directSessionUnavailable = false;
-  Completer<void>? _pendingAnswerSettlement;
+  Completer<void>? _pendingSetupSettlement;
   int _mediaOperationEpoch = 0;
   Object? _livenessProbeToken;
   ({int epoch, (int, int?) networkVersion, DateTime until})? _mediaRepair;
@@ -1447,6 +1447,7 @@ class CallService {
     );
     if (!stillDialing()) return CallSetupResult.ignored;
     var offerAttempted = false;
+    final settlement = Completer<void>();
     try {
       final replyDevice = posture == CallPosture.direct
           ? await _readCallReplyDevice()
@@ -1454,6 +1455,7 @@ class CallService {
       if (!stillDialing()) return CallSetupResult.ignored;
       _directSessionUnavailable = false;
       _outgoingProposal = proposal.kind;
+      _pendingSetupSettlement = settlement;
       offerAttempted = true;
       final sendOffer = _sendCallSignal(
         peer,
@@ -1479,18 +1481,22 @@ class CallService {
           }),
         );
       }
-      await sendOffer;
-      return CallSetupResult.submitted;
+      // An answer or local teardown can settle setup while storage finishes.
+      await Future.any<void>([sendOffer, settlement.future]);
     } catch (error) {
       // The live offer may have arrived before its durable enqueue failed.
-      if (!stillDialing()) {
-        return _current?.callId == callId && _current?.isLive == true
-            ? CallSetupResult.submitted
-            : CallSetupResult.ignored;
+      if (stillDialing()) {
+        _endCallSetup(_current!, error, notifyPeer: offerAttempted);
+        return CallSetupResult.failed;
       }
-      _endCallSetup(_current!, error, notifyPeer: offerAttempted);
-      return CallSetupResult.failed;
+    } finally {
+      if (identical(_pendingSetupSettlement, settlement)) {
+        _settlePendingSetup();
+      }
     }
+    return _current?.callId == callId && _current?.isLive == true
+        ? CallSetupResult.submitted
+        : CallSetupResult.ignored;
   }
 
   /// Accept the ringing incoming call.
@@ -1549,7 +1555,7 @@ class CallService {
           ? await _readCallReplyDevice()
           : null;
       if (!stillAccepting()) return CallSetupResult.ignored;
-      _pendingAnswerSettlement = settlement;
+      _pendingSetupSettlement = settlement;
       final sendAnswer = _sendCallSignal(
         c.peer,
         CallSignal(
@@ -1576,8 +1582,8 @@ class CallService {
         return CallSetupResult.failed;
       }
     } finally {
-      if (identical(_pendingAnswerSettlement, settlement)) {
-        _settlePendingAnswer();
+      if (identical(_pendingSetupSettlement, settlement)) {
+        _settlePendingSetup();
       }
     }
     if (!stillAccepting()) return CallSetupResult.ignored;
@@ -1590,9 +1596,9 @@ class CallService {
     return CallSetupResult.submitted;
   }
 
-  void _settlePendingAnswer() {
-    final pending = _pendingAnswerSettlement;
-    _pendingAnswerSettlement = null;
+  void _settlePendingSetup() {
+    final pending = _pendingSetupSettlement;
+    _pendingSetupSettlement = null;
     pending?.complete();
   }
 
@@ -3948,7 +3954,7 @@ class CallService {
     }
     if (call.direction != CallDirection.incoming || call.peer != peer) return;
     if (callAnswerEndpoint(call.callId, call.localMediaKey) == selected) {
-      _settlePendingAnswer();
+      _settlePendingSetup();
       return;
     }
     _rememberFinished(peer, signal.callId);
@@ -4059,6 +4065,7 @@ class CallService {
         peerMediaKey: peerMediaKey,
       ),
     );
+    _settlePendingSetup();
     _announceAnswerSelection(_current!);
     _startHeartbeat(peerAlreadyConfirmed: true);
     unawaited(_startMedia());
@@ -4826,7 +4833,7 @@ class CallService {
     CallEndReason reason, {
     CallEndOrigin origin = CallEndOrigin.unspecified,
   }) {
-    _settlePendingAnswer();
+    _settlePendingSetup();
     _cancelRingTimeout();
     _cancelHeartbeat();
     _resetLateP2P();
@@ -4934,7 +4941,7 @@ class CallService {
   void dispose() {
     final disposedCallId = _current?.callId;
     _disposed = true;
-    _settlePendingAnswer();
+    _settlePendingSetup();
     _resetLateP2P();
     // Cleared here, not left behind: it is what those post-await checks read.
     _current = null;
