@@ -15,17 +15,31 @@ extension _MessagingContentPull on MessagingService {
     await Future<void>.delayed(_streamOpenWriteGrace);
     final setup = Stopwatch()..start();
     await stream.write(request).timeout(_streamRequestTimeout);
+    await _waitForContentStreamConnection(
+      stream,
+      contentId,
+      _streamRequestTimeout - setup.elapsed,
+    );
+  }
+
+  Future<void> _waitForContentStreamConnection(
+    ReliableStream stream,
+    String contentId,
+    Duration remaining, {
+    bool Function()? canWait,
+  }) async {
     if (stream is! ConnectionAwareReliableStream) return;
     // The write may only queue bytes behind a pending SYN. Keep transport
     // setup separate from the server's first-byte deadline, within the original
     // request budget and at most the existing 25-second manifest setup cap.
-    final remaining = _streamRequestTimeout - setup.elapsed;
     final budget = remaining < MessagingService._streamManifestTimeout
         ? remaining
         : MessagingService._streamManifestTimeout;
     final connection = Stopwatch()..start();
     while (!stream.isConnected) {
-      if (_disposed || _cancelledDownloads.contains(contentId)) {
+      if (_disposed ||
+          _cancelledDownloads.contains(contentId) ||
+          canWait?.call() == false) {
         throw StateError('content stream cancelled during connection');
       }
       final left = budget - connection.elapsed;
@@ -249,24 +263,79 @@ extension _MessagingContentPull on MessagingService {
     String? savedPath,
     Iterable<NodeId> retryPeers = const [],
   }) async {
+    if (_transport is! StreamTransport) return false;
     final peers = _orderedPullPeers(peer, retryPeers);
-    for (final candidate in peers) {
-      final stream = await _openInitialPullStream(candidate, cid);
-      if (stream == null) continue;
-      final runPeers = _orderedPullPeers(candidate, peers);
-      _contentStreams.runPull(() async {
-        await _runPull(
-          candidate,
-          cid,
-          sink,
-          stream,
-          savedPath,
-          retryPeers: runPeers,
-        );
-      });
-      return true;
+    final sources = peers.length > 1
+        ? await _eligibleStreamSources(peers, contentId: cid)
+        : peers;
+    final initial = await _selectInitialPullStream(sources, cid);
+    if (initial == null) return false;
+    final (source, stream) = initial;
+    _contentStreams.runPull(() async {
+      await _runPull(source, cid, sink, stream, savedPath, retryPeers: sources);
+    });
+    return true;
+  }
+
+  Future<(NodeId, ReliableStream)?> _selectInitialPullStream(
+    List<NodeId> sources,
+    String cid,
+  ) async {
+    if (sources.isEmpty) return null;
+    if (sources.length == 1) {
+      final peer = sources.single;
+      final stream = await _openInitialPullStream(peer, cid);
+      return stream == null ? null : (peer, stream);
     }
-    return false; // no circuit → caller falls back
+
+    // Let the preferred holder connect first. One backup lane is enough to
+    // bypass a stalled open without opening a circuit to every known holder.
+    final candidates = sources.iterator;
+    final selected = Completer<(NodeId, ReliableStream)?>();
+    final finished = Completer<void>();
+    Future<void> openNext() async {
+      while (!finished.isCompleted && candidates.moveNext()) {
+        final peer = candidates.current;
+        try {
+          final stream = await _openInitialPullStream(
+            peer,
+            cid,
+            selectionFinished: finished,
+          );
+          if (stream == null) continue;
+          if (finished.isCompleted) {
+            await _MessagingContentStreamLifecycle._abort(stream);
+            return;
+          }
+          finished.complete();
+          selected.complete((peer, stream));
+        } catch (error) {
+          _bulkStreamLog(() => 'xVeil[content]: initial stream failed: $error');
+        }
+      }
+    }
+
+    final backupReady = Completer<void>();
+    void startBackup() {
+      if (!backupReady.isCompleted) backupReady.complete();
+    }
+
+    final hedge = Timer(_streamRangeHedgeAfter, startBackup);
+    unawaited(
+      Future.wait<void>([
+        openNext().whenComplete(startBackup),
+        backupReady.future.then((_) => openNext()),
+      ]).then((_) {
+        if (finished.isCompleted) return;
+        finished.complete();
+        selected.complete(null);
+      }),
+    );
+    try {
+      return await selected.future;
+    } finally {
+      hedge.cancel();
+    }
   }
 
   Future<bool?> _pullStreamToCompletion(
@@ -1728,13 +1797,16 @@ extension _MessagingContentPull on MessagingService {
 
   Future<ReliableStream?> _openInitialPullStream(
     NodeId peer,
-    String cid,
-  ) async {
-    if (_disposed ||
-        _cancelledDownloads.contains(cid) ||
-        _contentAvailability.isGoneSource(cid, peer.hex)) {
-      return null;
-    }
+    String cid, {
+    Completer<void>? selectionFinished,
+  }) async {
+    bool canOpen() =>
+        !_disposed &&
+        !_contentStreams.closing &&
+        !_cancelledDownloads.contains(cid) &&
+        !_contentAvailability.isGoneSource(cid, peer.hex) &&
+        selectionFinished?.isCompleted != true;
+    if (!canOpen()) return null;
     final t = _transport;
     if (t is! StreamTransport) return null;
     final sw = Stopwatch()..start();
@@ -1752,6 +1824,7 @@ extension _MessagingContentPull on MessagingService {
             (_p2pStreamsEnabled &&
                 !_anonymous &&
                 await _p2pStreamAllowed(peer)));
+    if (!canOpen()) return null;
     // A p2p open needs a SESSION, and nothing on the pull path used to ask
     // for one: prepareDirectRoute fires in _send, which a pull never calls.
     // Two leaf devices behind relays therefore retried openP2PStream into
@@ -1779,16 +1852,19 @@ extension _MessagingContentPull on MessagingService {
         stream = await _contentStreams.awaitOpen(
           () => (t as P2PStreamTransport).openP2PStream(peer),
           timeout: _streamRequestTimeout,
+          stop: selectionFinished?.future,
         );
         openedDirect = stream != null;
       }
-      if (_disposed || _contentStreams.closing) return null;
-      stream ??= await _contentStreams.awaitOpen(
-        () => (t as StreamTransport).openStream(
-          _contentAvailability.streamTargetFor(peer, cid),
-        ),
-        timeout: _streamRequestTimeout,
-      );
+      if (stream == null && canOpen()) {
+        stream = await _contentStreams.awaitOpen(
+          () => (t as StreamTransport).openStream(
+            _contentAvailability.streamTargetFor(peer, cid),
+          ),
+          timeout: _streamRequestTimeout,
+          stop: selectionFinished?.future,
+        );
+      }
     } finally {
       slowLog.cancel();
     }
@@ -1801,10 +1877,32 @@ extension _MessagingContentPull on MessagingService {
       );
       return null;
     }
-    if (_cancelledDownloads.contains(cid) ||
-        _contentAvailability.isGoneSource(cid, peer.hex)) {
-      await stream.abort();
+    if (!canOpen()) {
+      await _MessagingContentStreamLifecycle._abort(stream);
       return null;
+    }
+    final tracked = _trackPullStream(cid, stream);
+    if (selectionFinished != null) {
+      // The native onion opener may return a handle while still connecting.
+      // Only a connected stream wins; the file request goes to the winner.
+      try {
+        await _waitForContentStreamConnection(
+          tracked,
+          cid,
+          _streamRequestTimeout - sw.elapsed,
+          canWait: canOpen,
+        );
+        if (!canOpen()) {
+          await _MessagingContentStreamLifecycle._abort(tracked);
+          return null;
+        }
+      } catch (error) {
+        _bulkStreamLog(
+          () => 'xVeil[content]: initial handshake failed: $error',
+        );
+        await _MessagingContentStreamLifecycle._abort(tracked);
+        return null;
+      }
     }
     devLog(
       () =>
@@ -1812,7 +1910,7 @@ extension _MessagingContentPull on MessagingService {
           '-> ${peer.short} (${sw.elapsedMilliseconds}ms, '
           '${openedDirect ? 'direct-session' : 'anonymous'})',
     );
-    return _trackPullStream(cid, stream);
+    return tracked;
   }
 
   Future<bool> _runPull(

@@ -228,6 +228,7 @@ class _MessagingContentStreamLifecycle {
   Future<ReliableStream?> awaitOpen(
     Future<ReliableStream?> Function() open, {
     required Duration timeout,
+    Future<void>? stop,
   }) async {
     if (_closing) return null;
     final outcome = Future<ReliableStream?>.sync(open).then<_StreamOpenOutcome>(
@@ -245,6 +246,7 @@ class _MessagingContentStreamLifecycle {
       result = await Future.any([
         outcome,
         _closingSignal.future.then((_) => retired),
+        if (stop != null) stop.then((_) => retired),
         timeoutSignal.future,
       ]);
     } finally {

@@ -455,6 +455,7 @@ class _StreamLink
       <ReliableStream Function(ReliableStream stream)>[];
   final openStreamWrappers = <ReliableStream Function(ReliableStream stream)>[];
   final openStreamDelays = <String, Duration>{};
+  Future<void> Function(NodeId peer)? beforeStreamOpen;
   final openStreamAttemptsByPeer = <String, int>{};
   int openStreamFailures = 0;
   int openStreamAttemptCount = 0;
@@ -542,6 +543,8 @@ class _StreamLink
   Future<ReliableStream?> openStream(NodeId dst) async {
     openStreamAttemptCount++;
     openStreamAttemptsByPeer.update(dst.hex, (n) => n + 1, ifAbsent: () => 1);
+    final prepare = beforeStreamOpen;
+    if (prepare != null) await prepare(dst);
     final delay = openStreamDelays[dst.hex];
     if (delay != null) await Future<void>.delayed(delay);
     if (openStreamFailures > 0) {
@@ -737,6 +740,86 @@ void main() {
     );
     await Future<void>.delayed(const Duration(milliseconds: 80));
     return cid;
+  }
+
+  for (final firstSource in ['opening', 'connecting', 'healthy']) {
+    test(
+      'a sequential download selects a ready holder (first=$firstSource)',
+      () async {
+        await mB.dispose();
+        mB = MessagingService(
+          tB,
+          sB,
+          contentPacing: Duration.zero,
+          streamRangeHedgeAfter: const Duration(milliseconds: 30),
+          streamRequestTimeout: const Duration(seconds: 10),
+        )..start();
+        final c = _id(3);
+        final tC = _StreamLink(c)..peer = tB;
+        tB.routes[c.hex] = tC;
+        final sC = HiddenVolumeStorage(_mem());
+        await sC.open(password: 'c', createIfMissing: true);
+        final mC = MessagingService(tC, sC, contentPacing: Duration.zero)
+          ..start();
+        final releaseOpen = Completer<void>();
+        addTearDown(() async {
+          if (!releaseOpen.isCompleted) releaseOpen.complete();
+          await mC.dispose();
+          await sC.close();
+        });
+        await sC.upsertContact(
+          Contact(nodeId: b, status: ContactStatus.accepted),
+        );
+        await sB.upsertContact(
+          Contact(nodeId: c, status: ContactStatus.accepted),
+        );
+        final bytes = _rnd(100000, 432);
+        const name = 'two-holders.bin';
+        final cid = await advertiseFromA(bytes, name: name);
+        await mC.sendFileStreaming(
+          b,
+          name,
+          bytes.length,
+          (offset, length) async =>
+              Uint8List.sublistView(bytes, offset, offset + length),
+          close: () async {},
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        if (firstSource == 'opening') {
+          tB.beforeStreamOpen = (peer) async {
+            if (peer == a) await releaseOpen.future;
+          };
+        } else if (firstSource == 'connecting') {
+          tB.openStreamWrappers.add(
+            (stream) => _ConnectionGateStream(stream, null),
+          );
+        }
+
+        final received = mB.contentReceived.firstWhere(
+          (e) => e.contentId == cid,
+        );
+        received.ignore();
+        expect(
+          await mB.downloadContent(a, cid).timeout(const Duration(seconds: 3)),
+          ContentDownloadResult.started,
+        );
+        await received.timeout(const Duration(seconds: 3));
+        expect(await sB.loadFile(cid), bytes);
+        final usesBackup = firstSource != 'healthy';
+        expect(tB.openStreamAttemptsByPeer, {
+          a.hex: 1,
+          if (usesBackup) c.hex: 1,
+        });
+        releaseOpen.complete();
+        final expectedCloses = usesBackup ? 2 : 1;
+        final closing = Stopwatch()..start();
+        while (tB.localStreamCloses != expectedCloses &&
+            closing.elapsed < const Duration(seconds: 2)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(tB.localStreamCloses, expectedCloses);
+      },
+    );
   }
 
   for (final mode in [
