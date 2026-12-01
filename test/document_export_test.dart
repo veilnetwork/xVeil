@@ -240,6 +240,72 @@ void main() {
   }
 
   test(
+    'a refused write prevents finishing the partial native document',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      final methods = <String>[];
+      var writes = 0;
+      messenger.setMockMethodCallHandler(documentExportChannel, (call) async {
+        methods.add(call.method);
+        if (call.method == 'open') return {'id': 'token'};
+        if (call.method == 'write' && ++writes == 2) {
+          throw PlatformException(code: 'provider_io');
+        }
+        return null;
+      });
+      final doc = (await openExportDocument(filename))!;
+      await doc.write([1, 2]);
+      await expectLater(
+        doc.write([3]),
+        throwsA(isA<DocumentExportException>()),
+      );
+      try {
+        await expectLater(
+          doc.write([4]),
+          throwsA(isA<DocumentExportException>()),
+        );
+        await expectLater(
+          doc.finish(),
+          throwsA(isA<DocumentExportException>()),
+        );
+      } finally {
+        await doc.abort();
+      }
+      expect(methods, ['open', 'write', 'write', 'abort']);
+    },
+  );
+
+  test(
+    'a native finish reply cannot turn an aborted export into success',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      messenger.setMockMethodCallHandler(documentExportChannel, (call) async {
+        if (call.method == 'open') return {'id': 'token'};
+        if (call.method == 'finish') {
+          entered.complete();
+          await release.future;
+        }
+        return null;
+      });
+      final doc = (await openExportDocument(filename))!;
+      final finishing = doc.finish();
+      final rejected = expectLater(
+        finishing,
+        throwsA(isA<DocumentExportException>()),
+      );
+      try {
+        await entered.future;
+        await doc.abort();
+      } finally {
+        release.complete();
+      }
+      await rejected;
+    },
+  );
+
+  test(
     'lease lost after selection aborts before the first archive byte',
     () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -450,6 +516,41 @@ void main() {
       expect(await dir.list().length, 1);
     },
   );
+  test('desktop export preserves a destination edited in place', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    final dir = Directory.systemTemp.createTempSync('xveil-export-edited-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final target = File('${dir.path}/$filename')..writeAsStringSync('prior');
+    if (posixFactsAvailable) expect(posixChmod(target.path, 0x180), 0);
+    final initial = posixLstat(target.path);
+    FilePickerPlatform.instance = _LocalPicker(target.path);
+
+    final doc = (await openExportDocument(filename))!;
+    try {
+      await doc.write([1, 2, 3]);
+      target.writeAsStringSync('other');
+      target.setLastModifiedSync(DateTime(2020));
+      if (initial != null) {
+        expect(posixLstat(target.path)?.sameObjectAs(initial), isTrue);
+      }
+      await expectLater(
+        doc.finish(),
+        throwsA(
+          isA<DocumentExportException>()
+              .having((error) => error.stage, 'stage', 'destination-changed')
+              .having(
+                (error) => error.filesystemFailure?.path,
+                'selected file',
+                target.path,
+              ),
+        ),
+      );
+    } finally {
+      await doc.abort();
+    }
+    expect(target.readAsStringSync(), 'other');
+    expect(dir.listSync().map((entry) => entry.path), [target.path]);
+  });
   test(
     'replacing a private export preserves its permission mode',
     () async {

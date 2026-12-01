@@ -179,7 +179,7 @@ Future<ExportDocument?> openExportDocument(
   }
 }
 
-enum _DocumentState { open, finishing, finished, aborted }
+enum _DocumentState { open, finishing, finished, failed, aborted }
 
 abstract class _SequentialDocument implements ExportDocument {
   _DocumentState state = _DocumentState.open;
@@ -197,17 +197,18 @@ abstract class _SequentialDocument implements ExportDocument {
     activeWrite = drained.future;
     try {
       for (var offset = 0; offset < bytes.length;) {
-        if (state != _DocumentState.open) {
-          throw const DocumentExportException('write-state');
-        }
         final end = min(offset + kDocumentExportChunkBytes, bytes.length);
         final part = bytes is Uint8List
             ? Uint8List.sublistView(bytes, offset, end)
             : Uint8List.fromList(bytes.sublist(offset, end));
         await writeChunk(part);
+        if (state != _DocumentState.open) {
+          throw const DocumentExportException('write-state');
+        }
         offset = end;
       }
     } catch (error) {
+      if (state == _DocumentState.open) state = _DocumentState.failed;
       throw _failure('write', error);
     } finally {
       writing = false;
@@ -244,6 +245,9 @@ class _NativeExportDocument extends _SequentialDocument {
     beginFinish();
     try {
       await documentExportChannel.invokeMethod<void>('finish', {'id': id});
+      if (state != _DocumentState.finishing) {
+        throw const DocumentExportException('finish-state');
+      }
       state = _DocumentState.finished;
     } catch (error) {
       throw _failure('finish', error);
@@ -271,11 +275,13 @@ class _FileExportDocument extends _SequentialDocument {
     this.staging,
     this.access,
     this.parentAccess,
+    this.originalTarget,
   );
   final File target;
   final PrivateExportFile staging;
   final FileReplacementAccess? access;
   final ManagedDirectoryAccess parentAccess;
+  final FileStat? originalTarget;
 
   static Future<_FileExportDocument?> open(
     File target, {
@@ -318,6 +324,11 @@ class _FileExportDocument extends _SequentialDocument {
         filesystemFailure: _destinationAccessFailure(target, error),
       );
     }
+    final originalTarget = access?.witness == null ? null : target.statSync();
+    if (originalTarget != null &&
+        originalTarget.type != FileSystemEntityType.file) {
+      throw ManagedFsFailure(ManagedFsFailureKind.changed, path: target.path);
+    }
     if (access?.witness case final witness?
         when reviewAccess != null && witness.aclWarning != null) {
       final failure = ManagedFsFailure(
@@ -334,7 +345,13 @@ class _FileExportDocument extends _SequentialDocument {
       staging = await PrivateExportFile.open(sibling.path);
       staging.verifyIdentity();
       parentAccess.verify();
-      return _FileExportDocument(target, staging, access, parentAccess);
+      return _FileExportDocument(
+        target,
+        staging,
+        access,
+        parentAccess,
+        originalTarget,
+      );
     } catch (error) {
       final failure = error is ManagedFsFailure && error.aclWarnings.isNotEmpty
           ? DocumentExportException(
@@ -350,7 +367,13 @@ class _FileExportDocument extends _SequentialDocument {
       throw await abortFailedDocument(
         staging == null
             ? null
-            : _FileExportDocument(target, staging, access, parentAccess),
+            : _FileExportDocument(
+                target,
+                staging,
+                access,
+                parentAccess,
+                originalTarget,
+              ),
         failure,
       );
     }
@@ -434,6 +457,17 @@ class _FileExportDocument extends _SequentialDocument {
       }
       staging.verifyIdentity();
       if (replacing) {
+        final original = originalTarget!;
+        final current = target.statSync();
+        if (current.type != original.type ||
+            current.size != original.size ||
+            current.modified != original.modified ||
+            current.changed != original.changed) {
+          throw ManagedFsFailure(
+            ManagedFsFailureKind.changed,
+            path: target.path,
+          );
+        }
         writingFile.renameSync(target.path);
       } else if (!const ManagedFsPlatform().publishFileNoReplace(
         writingFile.path,
