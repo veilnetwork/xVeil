@@ -1847,8 +1847,46 @@ void main() {
       expect(await mB.contentSavedPath(id), isNull);
       expect(await mB.pendingAutoResumeContentIds(), [id]);
 
-      await mB.dispose();
       cutLink();
+      tB.openStreamAttempts.clear();
+      tB.sendsTo.clear();
+      final retry = (await veilPlainFileSinkOpener(
+        path,
+        resume: true,
+        expectedIdentity: plainDownloadDestinationIdentity(path),
+      ))!;
+      var closes = 0;
+      final retryFailed = mB.contentDownloadFailed.firstWhere(
+        (contentId) => contentId == id,
+      );
+      try {
+        expect(
+          await mB.downloadContentToFileFromAny(
+            [a],
+            id,
+            path,
+            write: (_, _) async =>
+                fail('the verified file must not be rewritten'),
+            close: () async {
+              closes++;
+              await retry.close();
+            },
+            read: retry.read,
+          ),
+          ContentDownloadResult.noOffer,
+        );
+        await retryFailed.timeout(const Duration(seconds: 5));
+      } finally {
+        await retry.close();
+      }
+      expect(closes, 1);
+      expect(await mB.contentSavedPath(id), isNull);
+      expect(await File(path).readAsBytes(), bytes);
+      expect(await mB.pendingAutoResumeContentIds(), [id]);
+      expect(tB.openStreamAttempts, isEmpty);
+      expect(tB.sendsTo, isEmpty);
+
+      await mB.dispose();
       tB.openStreamAttempts.clear();
       storage.refuseSavedPathFor = null;
       mB = _makeService(tB, sB)..downloadResumeStartDelay = Duration.zero;

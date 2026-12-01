@@ -471,101 +471,120 @@ extension _MessagingContentPull on MessagingService {
     return false;
   }
 
-  Future<bool> _tryCompletePlainFileFromDisk(
+  /// Null means the local file is incomplete and can still use the network.
+  Future<ContentDownloadResult?> _tryCompletePlainFileFromDisk(
     ContentManifest manifest,
-    _FetchSink sink,
-  ) async {
+    _FetchSink sink, {
+    required bool Function() isCurrent,
+  }) async {
     final read = sink.read;
-    if (read == null) return false;
-    final cid = manifest.contentId;
+    if (read == null) return null;
     for (var index = 0; index < manifest.pieceCount; index++) {
-      if (!_ownsFetchSavePath(cid, sink)) break;
+      if (!isCurrent()) break;
       final bytes = await read(
         index * manifest.pieceSize,
         manifest.pieceLength(index),
       );
-      if (!_ownsFetchSavePath(cid, sink)) break;
-      if (bytes == null || !manifest.verifyPiece(index, bytes)) return false;
+      if (!isCurrent()) break;
+      if (bytes == null || !manifest.verifyPiece(index, bytes)) return null;
     }
-    await _finishPlainFile(manifest, sink, reseed: true, verifiedOnDisk: true);
-    return true;
+    return await _finishPlainFile(
+          manifest,
+          sink,
+          reseed: true,
+          verifiedOnDisk: true,
+          stillCurrent: isCurrent,
+        )
+        ? ContentDownloadResult.started
+        : ContentDownloadResult.noOffer;
   }
 
-  Future<bool> _pullSwarmStreamToFile(
+  Future<ContentDownloadResult?> _pullSwarmStreamToFile(
     NodeId preferred,
     String cid,
     ContentManifest manifest,
     Iterable<NodeId> peers,
     _FetchSink sink,
     String savedPath,
-  ) async =>
-      await _contentStreams.withPullOperation<bool>(cid, (retired) async {
-        if (_transport is! StreamTransport ||
-            !_streamRangeEnabled ||
-            manifest.pieceCount < 2) {
-          if (await _tryCompletePlainFileFromDisk(manifest, sink)) return true;
-          if (retired.isCompleted || _transport is! StreamTransport) {
-            return false;
-          }
-          devLog(
-            () =>
-                'xVeil[content]: swarm-range-to-file disabled '
-                '${cid.substring(0, 12)}, using sequential stream',
-          );
-          return _pullStream(
+  ) => _contentStreams.withPullOperation<ContentDownloadResult>(cid, (
+    retired,
+  ) async {
+    bool isCurrent() => !retired.isCompleted && _ownsFetchSavePath(cid, sink);
+    if (_transport is! StreamTransport ||
+        !_streamRangeEnabled ||
+        manifest.pieceCount < 2) {
+      final local = await _tryCompletePlainFileFromDisk(
+        manifest,
+        sink,
+        isCurrent: isCurrent,
+      );
+      if (local != null) return local;
+      if (!isCurrent()) return ContentDownloadResult.noOffer;
+      if (_transport is! StreamTransport) return null;
+      devLog(
+        () =>
+            'xVeil[content]: swarm-range-to-file disabled '
+            '${cid.substring(0, 12)}, using sequential stream',
+      );
+      return await _pullStream(
             preferred,
             cid,
             sink,
             savedPath: savedPath,
             retryPeers: peers,
-          );
-        }
-        final sources = await _eligibleStreamSources(
-          _orderedPullPeers(preferred, peers),
-          contentId: cid,
-        );
-        if (retired.isCompleted) return false;
-        if (sources.isEmpty) {
-          return _tryCompletePlainFileFromDisk(manifest, sink);
-        }
-        // A RESUME (sink.read != null) MUST take the range path even for one
-        // source: only the range swarm hash-verifies pieces off disk and skips the
-        // ones already written. The sequential stream would re-fetch from byte 0,
-        // defeating the resume.
-        final isResume = sink.read != null;
-        if (sources.length < 2 && !_explicitRangeFanout && !isResume) {
-          // See _pullSwarmStream: one source → sequential whole-file stream (a FRESH
-          // sink download has no partially stored pieces to skip). Falls through to
-          // the range swarm when no stream opens right now.
-          devLog(
-            () =>
-                'xVeil[content]: swarm-range-to-file single-source '
-                '${cid.substring(0, 12)}, using sequential stream',
-          );
-          if (await _pullStream(
-            preferred,
-            cid,
-            sink,
-            savedPath: savedPath,
-            retryPeers: peers,
-          )) {
-            return true;
-          }
-        }
-        if (retired.isCompleted) return false;
-        _contentStreams.runPull(
-          () => _runSwarmFileThenFallback(
-            preferred,
-            cid,
-            manifest,
-            sources,
-            sink,
-            savedPath,
-          ),
-        );
-        return true;
-      }) ??
-      false;
+          )
+          ? ContentDownloadResult.started
+          : null;
+    }
+    final sources = await _eligibleStreamSources(
+      _orderedPullPeers(preferred, peers),
+      contentId: cid,
+    );
+    if (!isCurrent()) return ContentDownloadResult.noOffer;
+    if (sources.isEmpty) {
+      return _tryCompletePlainFileFromDisk(
+        manifest,
+        sink,
+        isCurrent: isCurrent,
+      );
+    }
+    // A RESUME (sink.read != null) MUST take the range path even for one
+    // source: only the range swarm hash-verifies pieces off disk and skips the
+    // ones already written. The sequential stream would re-fetch from byte 0,
+    // defeating the resume.
+    final isResume = sink.read != null;
+    if (sources.length < 2 && !_explicitRangeFanout && !isResume) {
+      // See _pullSwarmStream: one source → sequential whole-file stream (a FRESH
+      // sink download has no partially stored pieces to skip). Falls through to
+      // the range swarm when no stream opens right now.
+      devLog(
+        () =>
+            'xVeil[content]: swarm-range-to-file single-source '
+            '${cid.substring(0, 12)}, using sequential stream',
+      );
+      if (await _pullStream(
+        preferred,
+        cid,
+        sink,
+        savedPath: savedPath,
+        retryPeers: peers,
+      )) {
+        return ContentDownloadResult.started;
+      }
+    }
+    if (!isCurrent()) return ContentDownloadResult.noOffer;
+    _contentStreams.runPull(
+      () => _runSwarmFileThenFallback(
+        preferred,
+        cid,
+        manifest,
+        sources,
+        sink,
+        savedPath,
+      ),
+    );
+    return ContentDownloadResult.started;
+  });
 
   Future<List<NodeId>> _eligibleStreamSources(
     Iterable<NodeId> peers, {
@@ -782,39 +801,41 @@ extension _MessagingContentPull on MessagingService {
     _contentAvailability.rememberManifest(peer, manifest);
   }
 
-  Future<bool> _beginDownloadWithManifest(
+  Future<ContentDownloadResult> _beginDownloadWithManifest(
     NodeId peer,
     String cid,
     ContentManifest manifest,
     _FetchSink? sink,
-    String? savedPath,
-  ) async {
-    final retryPeers = await _contentSourcePeers(
-      preferred: peer,
-      contentId: cid,
-    );
+    String? savedPath, {
+    Iterable<NodeId>? retryPeers,
+  }) async {
+    retryPeers ??= await _contentSourcePeers(preferred: peer, contentId: cid);
     if (sink != null) {
-      if (_plainFileStream &&
-          await _pullSwarmStreamToFile(
-            peer,
-            cid,
-            manifest,
-            retryPeers,
-            sink,
-            savedPath ?? cid,
-          )) {
-        return true;
+      if (_plainFileStream) {
+        final result = await _pullSwarmStreamToFile(
+          peer,
+          cid,
+          manifest,
+          retryPeers,
+          sink,
+          savedPath ?? cid,
+        );
+        if (result != null) return result;
       }
-      await _beginFetch(peer, manifest, sink: sink);
-      return true;
+    } else {
+      if (await _pullSwarmStream(peer, cid, manifest, retryPeers) ||
+          await _pullStream(peer, cid, null, retryPeers: retryPeers)) {
+        return ContentDownloadResult.started;
+      }
     }
-    if (await _pullSwarmStream(peer, cid, manifest, retryPeers)) return true;
-    if (await _pullStream(peer, cid, null, retryPeers: retryPeers)) return true;
-    await _beginFetch(peer, manifest);
-    return true;
+    final current = sink == null || _ownsFetchSavePath(cid, sink);
+    await _beginFetch(peer, manifest, sink: sink);
+    return current
+        ? ContentDownloadResult.started
+        : ContentDownloadResult.noOffer;
   }
 
-  Future<bool> _beginFetchFromManifestRef(
+  Future<ContentDownloadResult?> _beginFetchFromManifestRef(
     NodeId peer,
     String cid,
     _ContentManifestRef ref,
@@ -828,15 +849,15 @@ extension _MessagingContentPull on MessagingService {
       ...await _storedContentSourcePeers(cid),
     ]);
     if (await _pipelinedPullToFile(peer, cid, sink, savedPath, sources)) {
-      return true;
+      return ContentDownloadResult.started;
     }
     final discovered = await _fetchManifestFromRef(peer, cid, ref, sources);
-    if (discovered == null) return false;
+    if (discovered == null) return null;
     final (holder, manifest) = discovered;
     return _beginDownloadWithManifest(holder, cid, manifest, sink, savedPath);
   }
 
-  Future<bool> _beginFetchFromStreamManifest(
+  Future<ContentDownloadResult?> _beginFetchFromStreamManifest(
     NodeId peer,
     String cid,
     _FetchSink? sink, {
@@ -844,10 +865,10 @@ extension _MessagingContentPull on MessagingService {
     Iterable<NodeId> peers = const [],
   }) async {
     if (await _pipelinedPullToFile(peer, cid, sink, savedPath, peers)) {
-      return true;
+      return ContentDownloadResult.started;
     }
     final discovered = await _fetchManifestFromStream(peer, cid, peers);
-    if (discovered == null) return false;
+    if (discovered == null) return null;
     final (holder, manifest) = discovered;
     return _beginDownloadWithManifest(holder, cid, manifest, sink, savedPath);
   }

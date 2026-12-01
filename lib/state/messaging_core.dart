@@ -3684,14 +3684,15 @@ class MessagingService {
       final offeredRef = _offeredRefs[contentId];
       if (offeredRef != null &&
           await preparation.wait(
-            () => _beginFetchFromManifestRef(
-              _offerRefPeer(offeredRef, preferred: peer),
-              contentId,
-              offeredRef.ref,
-              null,
-              null,
-            ),
-          )) {
+                () => _beginFetchFromManifestRef(
+                  _offerRefPeer(offeredRef, preferred: peer),
+                  contentId,
+                  offeredRef.ref,
+                  null,
+                  null,
+                ),
+              ) !=
+              null) {
         return ContentDownloadResult.started;
       }
       // Legacy reliable STREAM fallback for encrypted/in-store downloads: it can
@@ -3842,17 +3843,18 @@ class MessagingService {
       }
       if (offeredRef != null &&
           await preparation.wait(
-            () => _beginFetchFromManifestRef(
-              sources.firstWhere(
-                (source) => offeredRef.peers.containsKey(source.hex),
-                orElse: () => sources.first,
-              ),
-              contentId,
-              offeredRef.ref,
-              null,
-              null,
-            ),
-          )) {
+                () => _beginFetchFromManifestRef(
+                  sources.firstWhere(
+                    (source) => offeredRef.peers.containsKey(source.hex),
+                    orElse: () => sources.first,
+                  ),
+                  contentId,
+                  offeredRef.ref,
+                  null,
+                  null,
+                ),
+              ) !=
+              null) {
         return ContentDownloadResult.started;
       }
       // No live offer survived (the common group-reseed case after a requester
@@ -4006,40 +4008,35 @@ class MessagingService {
           : offered?.keys.firstOrNull;
       final manifest = offered?[holder];
       if (holder != null && manifest != null) {
-        if (_plainFileStream &&
-            await preparation.wait(
-              () => _pullSwarmStreamToFile(
-                holder,
-                contentId,
-                manifest,
-                retryPeers,
-                sink,
-                savedPath,
-              ),
-            )) {
-          return ContentDownloadResult.started;
-        }
-        await preparation.wait(() => _beginFetch(holder, manifest, sink: sink));
-        return ContentDownloadResult.started;
+        return await preparation.wait(
+          () => _beginDownloadWithManifest(
+            holder,
+            contentId,
+            manifest,
+            sink,
+            savedPath,
+            retryPeers: retryPeers,
+          ),
+        );
       }
       final offeredRef = _offeredRefs[contentId];
-      if (offeredRef != null &&
-          await preparation.wait(
-            () => _beginFetchFromManifestRef(
-              _offerRefPeer(offeredRef, preferred: peer),
-              contentId,
-              offeredRef.ref,
-              sink,
-              savedPath,
-            ),
-          )) {
-        return ContentDownloadResult.started;
+      if (offeredRef != null) {
+        final result = await preparation.wait(
+          () => _beginFetchFromManifestRef(
+            _offerRefPeer(offeredRef, preferred: peer),
+            contentId,
+            offeredRef.ref,
+            sink,
+            savedPath,
+          ),
+        );
+        if (result != null) return result;
       }
       // The caller knows the sender and content id, but the one-shot manifest/ref
       // announcement may have been lost. Probe the manifest from a reliable stream
       // and then use the parallel range/swarm path before parking a plaintext save
       // behind the lossy reoffer control path.
-      if (await preparation.wait(
+      final result = await preparation.wait(
         () => _beginFetchFromStreamManifest(
           peer,
           contentId,
@@ -4047,9 +4044,8 @@ class MessagingService {
           savedPath: savedPath,
           peers: retryPeers,
         ),
-      )) {
-        return ContentDownloadResult.started;
-      }
+      );
+      if (result != null) return result;
       return _requestReofferFromAny(retryPeers, contentId, sink);
     } on _DownloadPreparationRetired {
       return ContentDownloadResult.noOffer;
@@ -4194,40 +4190,33 @@ class MessagingService {
           .firstOrNull;
       final manifest = offered?[preferred];
       if (preferred != null && manifest != null) {
-        if (_plainFileStream &&
-            await preparation.wait(
-              () => _pullSwarmStreamToFile(
-                preferred,
-                contentId,
-                manifest,
-                sources,
-                sink,
-                savedPath,
-              ),
-            )) {
-          return ContentDownloadResult.started;
-        }
-        await preparation.wait(
-          () => _beginFetch(preferred, manifest, sink: sink),
+        return await preparation.wait(
+          () => _beginDownloadWithManifest(
+            preferred,
+            contentId,
+            manifest,
+            sink,
+            savedPath,
+            retryPeers: sources,
+          ),
         );
-        return ContentDownloadResult.started;
       }
-      if (offeredRef != null &&
-          await preparation.wait(
-            () => _beginFetchFromManifestRef(
-              sources.firstWhere(
-                (source) => offeredRef.peers.containsKey(source.hex),
-                orElse: () => sources.first,
-              ),
-              contentId,
-              offeredRef.ref,
-              sink,
-              savedPath,
+      if (offeredRef != null) {
+        final result = await preparation.wait(
+          () => _beginFetchFromManifestRef(
+            sources.firstWhere(
+              (source) => offeredRef.peers.containsKey(source.hex),
+              orElse: () => sources.first,
             ),
-          )) {
-        return ContentDownloadResult.started;
+            contentId,
+            offeredRef.ref,
+            sink,
+            savedPath,
+          ),
+        );
+        if (result != null) return result;
       }
-      if (await preparation.wait(
+      final result = await preparation.wait(
         () => _beginFetchFromStreamManifest(
           sources.first,
           contentId,
@@ -4235,9 +4224,8 @@ class MessagingService {
           savedPath: savedPath,
           peers: sources,
         ),
-      )) {
-        return ContentDownloadResult.started;
-      }
+      );
+      if (result != null) return result;
       return _requestReofferFromAny(sources, contentId, sink);
     } on _DownloadPreparationRetired {
       return ContentDownloadResult.noOffer;

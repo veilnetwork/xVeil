@@ -98,18 +98,14 @@ extension _MessagingContentReceive on MessagingService {
         // Explicit "save plaintext to this path" intent — stream it (default;
         // see _plainFileStreamDartDefine). The piece/chunk fetch below stays
         // as the automatic fallback when no stream can be opened at all.
-        if (_plainFileStream &&
-            await _pullSwarmStreamToFile(
-              peer,
-              m.contentId,
-              m,
-              retryPeers,
-              sink,
-              _fetchSavePath[m.contentId]?.path ?? m.contentId,
-            )) {
-          return;
-        }
-        await _beginFetch(peer, m, sink: sink);
+        await _beginDownloadWithManifest(
+          peer,
+          m.contentId,
+          m,
+          sink,
+          _fetchSavePath[m.contentId]?.path,
+          retryPeers: retryPeers,
+        );
         return;
       } else {
         if (await _pullSwarmStream(peer, m.contentId, m, retryPeers)) {
