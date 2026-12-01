@@ -8791,6 +8791,14 @@ class AppL10nEn extends AppL10n {
       'xVeil could not check the system battery exemption.';
 
   @override
+  String get networkBackgroundPermissionGranted =>
+      'Android battery optimisation is disabled for xVeil.';
+
+  @override
+  String get networkBackgroundServiceChangeFailed =>
+      'Could not change the background service state. The switch shows the option you selected.';
+
+  @override
   String get networkBackgroundSettingsUnavailable =>
       'Android could not open the system settings for xVeil.';
 

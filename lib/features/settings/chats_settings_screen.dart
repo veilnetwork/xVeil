@@ -1,14 +1,11 @@
-import 'dart:io' show Platform;
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../network/background_permission_offer.dart'
-    show requestBackgroundExemption;
+import '../network/background_node_settings.dart';
 import '../../desktop/desktop_tray.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
-import '../../state/background_node_controller.dart';
 import '../../state/chat_page_size_controller.dart';
 import '../../state/close_to_tray_controller.dart';
 import '../../state/notifications.dart';
@@ -70,19 +67,6 @@ class ChatsSettingsScreen extends ConsumerWidget {
     await ref.read(chatPageSizeProvider.notifier).set(choice);
   }
 
-  /// Toggle the keep-node-in-background service. On enable, also nudge the
-  /// user to grant the Doze battery exemption (the foreground service alone is
-  /// not enough on Doze + aggressive OEMs); when already ignoring
-  /// optimisations, the request is a no-op. On disable, just stop the service.
-  Future<void> _setKeepNodeBackground(
-    BuildContext context,
-    WidgetRef ref,
-    bool value,
-  ) async {
-    await ref.read(backgroundNodeProvider.notifier).set(value);
-    if (value && context.mounted) await requestBackgroundExemption(context);
-  }
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l = AppL10n.of(context);
@@ -141,14 +125,11 @@ class ChatsSettingsScreen extends ConsumerWidget {
           // lock + persistent notification) and asks for the Doze battery
           // exemption. Off by default: the visible notification advertises the
           // app is running (a deniability trade-off).
-          if (Platform.isAndroid)
-            SwitchListTile(
-              secondary: const Icon(Icons.cloud_sync_outlined),
+          if (defaultTargetPlatform == TargetPlatform.android)
+            BackgroundNodeSettings(
+              icon: Icons.cloud_sync_outlined,
               title: Text(l.settingsKeepNodeBackground),
               subtitle: Text(l.settingsKeepNodeBackgroundHint),
-              isThreeLine: true,
-              value: ref.watch(backgroundNodeProvider),
-              onChanged: (v) => _setKeepNodeBackground(context, ref, v),
             ),
           // Reactions: a local display preference for 1:1 chats AND groups —
           // hides the chips under bubbles and the quick-react bar in the

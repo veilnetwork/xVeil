@@ -1,12 +1,17 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/features/network/background_permission_offer.dart';
+import 'package:xveil/features/network/network_screen.dart';
+import 'package:xveil/features/settings/chats_settings_screen.dart';
+import 'package:xveil/data/node/node_controller.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/background_node_controller.dart';
+import 'package:xveil/state/providers.dart';
 
 void main() {
   group('shouldOfferBackgroundPermission', () {
@@ -82,6 +87,225 @@ void main() {
   }
 
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  const permissions = MethodChannel('xveil/background_permissions');
+  const lifecycle = MethodChannel('veil_flutter/lifecycle');
+  final android = TargetPlatformVariant({TargetPlatform.android});
+
+  Future<void> mountAndroidSettings(
+    WidgetTester tester,
+    Widget screen, {
+    bool enabled = false,
+    Future<void> Function()? stop,
+  }) async {
+    SharedPreferences.setMockInitialValues({
+      kKeepNodeBackgroundPrefKey: enabled,
+    });
+    await tester.binding.setSurfaceSize(const Size(800, 1400));
+    addTearDown(() async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(permissions, null);
+      messenger.setMockMethodCallHandler(lifecycle, null);
+      await tester.binding.setSurfaceSize(null);
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          backgroundServiceProvider.overrideWithValue(
+            BackgroundServiceActions(
+              start: () async {},
+              stop: stop ?? () async {},
+            ),
+          ),
+          nodeStatusProvider.overrideWith(
+            (_) => Stream.value(const NodeStatus(phase: NodePhase.connected)),
+          ),
+          sessionCountProvider.overrideWith((_) => Stream.value(1)),
+        ],
+        child: MaterialApp(
+          locale: const Locale('en'),
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+          home: screen,
+        ),
+      ),
+    );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+  }
+
+  void returnFromSystemSettings(WidgetTester tester) {
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+  }
+
+  testWidgets(
+    'network settings recheck the battery exemption after returning',
+    (tester) async {
+      final oldProbe = Completer<bool>();
+      var checks = 0;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        permissions,
+        (call) async {
+          expect(call.method, 'status');
+          return switch (++checks) {
+            1 => false,
+            2 => oldProbe.future,
+            _ => true,
+          };
+        },
+      );
+      await mountAndroidSettings(tester, const NetworkScreen(), enabled: true);
+      final l = AppL10n.of(tester.element(find.byType(NetworkScreen)));
+      final tile = find.widgetWithText(ListTile, l.networkBackgroundAllowTitle);
+      expect(
+        find.descendant(
+          of: tile,
+          matching: find.byIcon(Icons.warning_amber_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(checks, 1);
+
+      returnFromSystemSettings(tester);
+      await tester.pumpAndSettle();
+      returnFromSystemSettings(tester);
+      await tester.pumpAndSettle();
+      expect(checks, 3);
+      oldProbe.complete(false);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: tile, matching: find.byIcon(Icons.info_outline)),
+        findsOneWidget,
+      );
+      expect(find.text(l.networkBackgroundPermissionGranted), findsOneWidget);
+    },
+    variant: android,
+  );
+
+  testWidgets('the chats switch reports a refused service change', (
+    tester,
+  ) async {
+    await mountAndroidSettings(
+      tester,
+      const ChatsSettingsScreen(),
+      enabled: true,
+      stop: () async => throw PlatformException(code: 'refused'),
+    );
+    final l = AppL10n.of(tester.element(find.byType(ChatsSettingsScreen)));
+    final tile = find.widgetWithText(
+      SwitchListTile,
+      l.settingsKeepNodeBackground,
+    );
+    expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text(l.networkBackgroundServiceChangeFailed), findsOneWidget);
+    expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+    expect(
+      (await SharedPreferences.getInstance()).getBool(
+        kKeepNodeBackgroundPrefKey,
+      ),
+      isFalse,
+    );
+  }, variant: android);
+
+  testWidgets(
+    'disabling during a delayed battery check cancels the prompt',
+    (tester) async {
+      final status = Completer<bool>();
+      var queries = 0, requests = 0;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(permissions, (call) {
+        queries++;
+        return status.future;
+      });
+      messenger.setMockMethodCallHandler(lifecycle, (call) async {
+        if (call.method == 'requestIgnoreBatteryOptimizations') requests++;
+        return true;
+      });
+      await mountAndroidSettings(tester, const ChatsSettingsScreen());
+      final l = AppL10n.of(tester.element(find.byType(ChatsSettingsScreen)));
+      final tile = find.widgetWithText(
+        SwitchListTile,
+        l.settingsKeepNodeBackground,
+      );
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(queries, 1);
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      status.complete(false);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+      expect(requests, 0);
+    },
+    variant: android,
+  );
+
+  testWidgets(
+    'a refused battery request offers a link to Android settings',
+    (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(permissions, (_) async => false);
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(lifecycle, (call) async {
+        calls.add(call.method);
+        return call.method == 'openBackgroundSettings';
+      });
+      await mountAndroidSettings(tester, const ChatsSettingsScreen());
+      final l = AppL10n.of(tester.element(find.byType(ChatsSettingsScreen)));
+      final tile = find.widgetWithText(
+        SwitchListTile,
+        l.settingsKeepNodeBackground,
+      );
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(calls, ['requestIgnoreBatteryOptimizations']);
+      expect(find.text(l.networkBackgroundRequestUnavailable), findsOneWidget);
+      expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+      await tester.tap(find.text(l.networkBackgroundOpenSettings));
+      await tester.pumpAndSettle();
+      expect(calls, [
+        'requestIgnoreBatteryOptimizations',
+        'openBackgroundSettings',
+      ]);
+    },
+    variant: android,
+  );
+
+  testWidgets('network settings request the exemption after confirmation', (
+    tester,
+  ) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(permissions, (_) async => false);
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(lifecycle, (call) async {
+      calls.add(call.method);
+      return true;
+    });
+    await mountAndroidSettings(tester, const NetworkScreen());
+    final l = AppL10n.of(tester.element(find.byType(NetworkScreen)));
+    await tester.tap(
+      find.widgetWithText(SwitchListTile, l.networkBackgroundTitle),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, isEmpty);
+    await tester.tap(
+      find.widgetWithText(FilledButton, l.networkBackgroundAllowGrant),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, ['requestIgnoreBatteryOptimizations']);
+  }, variant: android);
 
   testWidgets(
     'Allow persists the real node choice before requesting exemption',

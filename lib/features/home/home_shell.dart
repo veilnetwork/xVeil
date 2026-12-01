@@ -81,6 +81,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             if (!mounted) return;
             await ref.read(backgroundNodeProvider.notifier).set(true);
           },
+          stillEnabled: () => mounted && ref.read(backgroundNodeProvider),
         ),
       );
       // Once a day at most, and silent unless there is something to say. The

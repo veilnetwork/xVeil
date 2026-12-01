@@ -8862,6 +8862,14 @@ class AppL10nRu extends AppL10n {
       'Не удалось проверить системное исключение из оптимизации батареи.';
 
   @override
+  String get networkBackgroundPermissionGranted =>
+      'Оптимизация батареи Android для xVeil отключена.';
+
+  @override
+  String get networkBackgroundServiceChangeFailed =>
+      'Не удалось изменить состояние фоновой службы. Переключатель показывает выбранную настройку.';
+
+  @override
   String get networkBackgroundSettingsUnavailable =>
       'Android не смог открыть системные настройки xVeil.';
 

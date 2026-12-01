@@ -1,5 +1,4 @@
-import 'dart:io';
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -41,8 +40,9 @@ bool shouldOfferBackgroundPermission({
 Future<void> maybeOfferBackgroundPermission(
   BuildContext context, {
   required Future<void> Function() enableBackground,
+  required bool Function() stillEnabled,
 }) async {
-  if (!Platform.isAndroid) return;
+  if (defaultTargetPlatform != TargetPlatform.android) return;
   final prefs = await profilePreferences();
   final enabled = prefs.getBool(kKeepNodeBackgroundPrefKey);
   final suppressed = prefs.getBool(kBackgroundOfferSuppressedPrefKey) ?? false;
@@ -60,7 +60,8 @@ Future<void> maybeOfferBackgroundPermission(
   await showBackgroundPermissionOffer(
     context,
     enableBackground: enableBackground,
-    requestExemption: () => requestBackgroundExemption(context),
+    requestExemption: () =>
+        requestBackgroundExemption(context, stillCurrent: stillEnabled),
     openSettings: () => openBackgroundSettings(context),
   );
 }
@@ -73,7 +74,8 @@ Future<bool?> _backgroundPermissionCall(
   MethodChannel channel = _backgroundLifecycle,
 }) async {
   try {
-    return await channel.invokeMethod<bool>(method);
+    final result = await channel.invokeMethod<Object>(method);
+    return result is bool ? result : null;
   } on PlatformException {
     return null;
   } on MissingPluginException {
@@ -81,7 +83,8 @@ Future<bool?> _backgroundPermissionCall(
   }
 }
 
-Future<bool?> backgroundExemptionStatus() => Platform.isAndroid
+Future<bool?> backgroundExemptionStatus() =>
+    defaultTargetPlatform == TargetPlatform.android
     ? _backgroundPermissionCall('status', channel: _backgroundPermissions)
     : Future.value(true);
 
@@ -95,20 +98,33 @@ Future<void> openBackgroundSettings(BuildContext context) async {
   );
 }
 
-Future<void> requestBackgroundExemption(BuildContext context) async {
-  if (!Platform.isAndroid) return;
-  if (await backgroundExemptionStatus() == true || !context.mounted) return;
+Future<void> requestBackgroundExemption(
+  BuildContext context, {
+  bool Function()? stillCurrent,
+}) async {
+  if (defaultTargetPlatform != TargetPlatform.android) return;
+  if (await backgroundExemptionStatus() == true ||
+      !context.mounted ||
+      stillCurrent?.call() == false) {
+    return;
+  }
   final opened = await _backgroundPermissionCall(
     'requestIgnoreBatteryOptimizations',
   );
-  if (opened == true || !context.mounted) return;
+  if (opened == true || !context.mounted || stillCurrent?.call() == false) {
+    return;
+  }
   final l = AppL10n.of(context);
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(
       content: Text(l.networkBackgroundRequestUnavailable),
       action: SnackBarAction(
         label: l.networkBackgroundOpenSettings,
-        onPressed: () => openBackgroundSettings(context),
+        onPressed: () async {
+          if (context.mounted && stillCurrent?.call() != false) {
+            await openBackgroundSettings(context);
+          }
+        },
       ),
     ),
   );

@@ -3447,6 +3447,8 @@
   "notificationPermissionManifest": "Esta instalación no puede enviar notificaciones del sistema.",
   "notificationPermissionUnknown": "xVeil no pudo comprobar las notificaciones del sistema. Revisa los ajustes del escritorio.",
   "networkBackgroundPermissionUnknown": "xVeil no pudo comprobar la exención de batería del sistema.",
+  "networkBackgroundPermissionGranted": "La optimización de batería de Android está desactivada para xVeil.",
+  "networkBackgroundServiceChangeFailed": "No se pudo cambiar el estado del servicio en segundo plano. El interruptor muestra tu preferencia.",
   "networkBackgroundSettingsUnavailable": "Android no pudo abrir los ajustes del sistema de xVeil.",
   "exportDirectoryAccessRisk": "Otras cuentas pueden cambiar las entradas de esta carpeta. Es posible que puedan mover o eliminar el archivo exportado.",
   "downloadDestinationAccessDenied": "El sistema denegó el acceso al destino de descarga {path}. La descarga está en pausa. Revisa los permisos o elige otro destino.",

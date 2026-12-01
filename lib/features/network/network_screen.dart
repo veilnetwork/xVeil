@@ -1,17 +1,12 @@
 import 'dart:async';
 
-import 'dart:io' show Platform;
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../common/help_label.dart';
-import 'background_permission_offer.dart'
-    show
-        backgroundExemptionStatus,
-        openBackgroundSettings,
-        requestBackgroundExemption;
+import 'background_node_settings.dart';
 import '../bootstrap/startup_failed_app.dart' show RuntimeRefusalDetails;
 import '../common/shown_cause.dart';
 import '../calls/call_screen_permission.dart';
@@ -30,7 +25,6 @@ import '../../data/node/embedded_node.dart' show EmbeddedNode;
 import '../../data/node/node_controller.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
-import '../../state/background_node_controller.dart';
 import '../../state/managed_nodes_controller.dart';
 import '../../state/providers.dart';
 import '../../state/proxy_routing_controller.dart';
@@ -164,71 +158,16 @@ class NetworkScreen extends ConsumerWidget {
           // Background operation — Android only (a foreground service keeps the
           // node, proxy and delivery alive when backgrounded). Opt-in: it shows
           // a persistent notification, so it's off by default for deniability.
-          if (Platform.isAndroid) const CallScreenPermission(),
-          if (Platform.isAndroid)
-            Consumer(
-              builder: (context, ref, _) {
-                final on = ref.watch(backgroundNodeProvider);
-                return Column(
-                  children: [
-                    SwitchListTile(
-                      secondary: const Icon(
-                        Icons.battery_charging_full_outlined,
-                      ),
-                      title: HelpLabel(
-                        title: l.networkBackgroundTitle,
-                        help: l.networkBackgroundHint,
-                      ),
-                      value: on,
-                      onChanged: (v) async {
-                        await ref.read(backgroundNodeProvider.notifier).set(v);
-                        // Turning it ON: a foreground service alone is NOT enough
-                        // on Doze + aggressive OEMs — prompt for the battery
-                        // exemption the first time it isn't already granted.
-                        if (v && context.mounted) {
-                          await _promptBackgroundPermission(context, l);
-                        }
-                      },
-                    ),
-                    // While ON, always surface the background-permission help: a
-                    // RED warning if the app is still battery-optimised (the OS
-                    // will suspend us), otherwise an info nudge — because the
-                    // per-OEM "Autostart" knob (MIUI/HyperOS/OneUI) is NOT visible
-                    // to any Android API, so we can't know if it's set. Tap → the
-                    // dialog (battery exemption + a deep-link to app settings).
-                    if (on)
-                      FutureBuilder<bool?>(
-                        future: backgroundExemptionStatus(),
-                        builder: (ctx, snap) {
-                          final exempt = snap.data;
-                          return ListTile(
-                            leading: Icon(
-                              exempt == true
-                                  ? Icons.info_outline
-                                  : Icons.warning_amber_rounded,
-                              color: exempt == true
-                                  ? null
-                                  : Theme.of(ctx).colorScheme.error,
-                            ),
-                            title: Text(l.networkBackgroundAllowTitle),
-                            subtitle: Text(
-                              snap.connectionState == ConnectionState.done &&
-                                      exempt == null
-                                  ? l.networkBackgroundPermissionUnknown
-                                  : l.networkBackgroundAllowBody,
-                            ),
-                            isThreeLine: true,
-                            onTap: () => _promptBackgroundPermission(
-                              ctx,
-                              l,
-                              force: true,
-                            ),
-                          );
-                        },
-                      ),
-                  ],
-                );
-              },
+          if (defaultTargetPlatform == TargetPlatform.android)
+            const CallScreenPermission(),
+          if (defaultTargetPlatform == TargetPlatform.android)
+            BackgroundNodeSettings(
+              icon: Icons.battery_charging_full_outlined,
+              title: HelpLabel(
+                title: l.networkBackgroundTitle,
+                help: l.networkBackgroundHint,
+              ),
+              showPermissionDetails: true,
             ),
           Consumer(
             builder: (context, ref, _) {
@@ -924,48 +863,4 @@ class _StatusCard extends ConsumerWidget {
       ),
     );
   }
-}
-
-/// Prompt the user to exempt the app from battery optimisation, so the keep-alive
-/// foreground service is actually allowed to keep the node receiving in the
-/// background (Doze + aggressive OEMs suspend it otherwise). No-op if already
-/// granted. Also offers the app-settings deep-link, where MIUI/HyperOS/OneUI hide
-/// the per-app "Autostart" knob a foreground service still needs.
-Future<void> _promptBackgroundPermission(
-  BuildContext context,
-  AppL10n l, {
-  bool force = false,
-}) async {
-  // From the toggle we only nag when the exemption is missing; from the help
-  // tile ([force]) we always show it — the dialog also deep-links to the OEM
-  // "Autostart" screen, which no API can confirm is set.
-  if (!force && await backgroundExemptionStatus() == true) return;
-  if (!context.mounted) return;
-  await showDialog<void>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      title: Text(l.networkBackgroundAllowTitle),
-      content: Text(l.networkBackgroundAllowBody),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(ctx),
-          child: Text(l.networkBackgroundLater),
-        ),
-        TextButton(
-          onPressed: () {
-            Navigator.pop(ctx);
-            unawaited(openBackgroundSettings(context));
-          },
-          child: Text(l.networkBackgroundOpenSettings),
-        ),
-        FilledButton(
-          onPressed: () {
-            Navigator.pop(ctx);
-            unawaited(requestBackgroundExemption(context));
-          },
-          child: Text(l.networkBackgroundAllowGrant),
-        ),
-      ],
-    ),
-  );
 }

@@ -3950,6 +3950,8 @@
   "notificationPermissionManifest": "This installation cannot post system notifications.",
   "notificationPermissionUnknown": "xVeil could not check the system notification setting. Check your desktop notification settings.",
   "networkBackgroundPermissionUnknown": "xVeil could not check the system battery exemption.",
+  "networkBackgroundPermissionGranted": "Android battery optimisation is disabled for xVeil.",
+  "networkBackgroundServiceChangeFailed": "Could not change the background service state. The switch shows the option you selected.",
   "networkBackgroundSettingsUnavailable": "Android could not open the system settings for xVeil.",
   "exportDirectoryAccessRisk": "Other accounts can change entries in this folder. They may be able to move or remove the exported file.",
   "downloadDestinationAccessDenied": "The system denied access to the download destination {path}. The download is paused. Check the permissions or choose a different destination.",

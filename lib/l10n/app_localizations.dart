@@ -15150,6 +15150,18 @@ abstract class AppL10n {
   /// **'xVeil could not check the system battery exemption.'**
   String get networkBackgroundPermissionUnknown;
 
+  /// No description provided for @networkBackgroundPermissionGranted.
+  ///
+  /// In en, this message translates to:
+  /// **'Android battery optimisation is disabled for xVeil.'**
+  String get networkBackgroundPermissionGranted;
+
+  /// No description provided for @networkBackgroundServiceChangeFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not change the background service state. The switch shows the option you selected.'**
+  String get networkBackgroundServiceChangeFailed;
+
   /// No description provided for @networkBackgroundSettingsUnavailable.
   ///
   /// In en, this message translates to:

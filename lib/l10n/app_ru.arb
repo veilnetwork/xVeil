@@ -3429,6 +3429,8 @@
   "notificationPermissionManifest": "Эта установка xVeil не может отправлять системные уведомления.",
   "notificationPermissionUnknown": "Не удалось проверить состояние системных уведомлений. Проверьте настройки уведомлений рабочего стола.",
   "networkBackgroundPermissionUnknown": "Не удалось проверить системное исключение из оптимизации батареи.",
+  "networkBackgroundPermissionGranted": "Оптимизация батареи Android для xVeil отключена.",
+  "networkBackgroundServiceChangeFailed": "Не удалось изменить состояние фоновой службы. Переключатель показывает выбранную настройку.",
   "networkBackgroundSettingsUnavailable": "Android не смог открыть системные настройки xVeil.",
   "exportDirectoryAccessRisk": "Другие аккаунты могут менять записи в этой папке и могут переместить или удалить экспортированный файл.",
   "downloadDestinationAccessDenied": "Система запретила доступ к месту загрузки «{path}». Загрузка приостановлена. Проверьте права или выберите другое место.",
