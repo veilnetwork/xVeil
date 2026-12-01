@@ -604,6 +604,20 @@ class _MessagingDownloadResume {
     unawaited(resumeAll(stagger: const Duration(seconds: 2)));
   }
 
+  void onOverlayRestored() {
+    if (!_canResume) return;
+    var delay = const Duration(seconds: 2);
+    for (final contentId in _pendingCache?.keys ?? const <String>[]) {
+      // Local connectivity only justifies advancing a pending attempt.
+      // Paused downloads still need evidence from a holder.
+      if (isPaused(contentId) || !_hasSourceRetryOrActiveAttempt(contentId)) {
+        continue;
+      }
+      _wakeDownloadForSource(contentId, delay);
+      delay += const Duration(seconds: 2);
+    }
+  }
+
   void warmPeer(NodeId peer, {String? contentId}) {
     final transport = _owner._transport;
     if (transport is! StreamTransport) return;
@@ -677,13 +691,20 @@ class _MessagingDownloadResume {
     return false;
   }
 
-  void noteHolderReachable(NodeId peer, {NodeId? device, bool direct = false}) {
+  void noteHolderReachable(
+    NodeId peer, {
+    NodeId? device,
+    bool advanceRetry = false,
+  }) {
     if (!_canResume ||
-        (_parked.isEmpty && (!direct || _pendingCache?.isNotEmpty != true))) {
+        (_parked.isEmpty &&
+            (!advanceRetry || _pendingCache?.isNotEmpty != true))) {
       return;
     }
     unawaited(
-      _wakeHolder(peer, device, direct: direct).catchError((Object error) {
+      _wakeHolder(peer, device, advanceRetry: advanceRetry).catchError((
+        Object error,
+      ) {
         devLog(
           () => 'xVeil[content]: holder wake deferred (${error.runtimeType})',
         );
@@ -694,22 +715,22 @@ class _MessagingDownloadResume {
   Future<void> _wakeHolder(
     NodeId peer,
     NodeId? device, {
-    required bool direct,
+    required bool advanceRetry,
   }) async {
     // A looped-back self-addressed frame cannot make a holder reachable.
     if (peer.hex == await _owner._selfHex() || !_canResume) return;
     final pending = await _pendingDownloads();
     if (!_canResume) return;
-    final candidates = direct ? pending.keys : _parked.toList(growable: false);
+    final candidates = advanceRetry
+        ? pending.keys
+        : _parked.toList(growable: false);
     for (final contentId in candidates) {
       final intent = pending[contentId];
       if (intent == null) {
         _parked.remove(contentId);
         continue;
       }
-      if (!isPaused(contentId) &&
-          _timers[contentId]?.sourceFailure != true &&
-          !_downloadAttemptActive(contentId)) {
+      if (!isPaused(contentId) && !_hasSourceRetryOrActiveAttempt(contentId)) {
         continue;
       }
       final matching = intent.peers.any(
@@ -725,6 +746,10 @@ class _MessagingDownloadResume {
     }
   }
 
+  bool _hasSourceRetryOrActiveAttempt(String contentId) =>
+      _timers[contentId]?.sourceFailure == true ||
+      _downloadAttemptActive(contentId);
+
   bool _downloadAttemptActive(String contentId) =>
       _preparations.containsKey(contentId) ||
       _inFlight.containsKey(contentId) ||
@@ -732,8 +757,9 @@ class _MessagingDownloadResume {
 
   void _wakeDownloadForSource(String contentId, Duration delay) {
     if (!_canResume || _owner._cancelledDownloads.contains(contentId)) return;
+    final sourceRetry = _timers[contentId]?.sourceFailure == true;
     if (!isPaused(contentId) &&
-        _timers[contentId]?.sourceFailure != true &&
+        !sourceRetry &&
         _downloadAttemptActive(contentId)) {
       // The active attempt may be bound to the old route. Preserve the hint
       // for its failure handler without opening a second stream.
@@ -741,7 +767,12 @@ class _MessagingDownloadResume {
       return;
     }
     _unpark(contentId);
-    _schedule(contentId, after: delay, earlierOnly: true);
+    _schedule(
+      contentId,
+      after: delay,
+      sourceFailure: sourceRetry,
+      earlierOnly: true,
+    );
   }
 
   void _schedule(
@@ -784,7 +815,11 @@ class _MessagingDownloadResume {
     final timer = Timer(delay, () {
       _timers.remove(contentId);
       if (_inFlight.containsKey(contentId)) {
-        _schedule(contentId, after: const Duration(seconds: 30));
+        _schedule(
+          contentId,
+          after: const Duration(seconds: 30),
+          sourceFailure: sourceFailure,
+        );
       } else {
         unawaited(_resume(contentId));
       }

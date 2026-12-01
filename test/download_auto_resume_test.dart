@@ -87,6 +87,7 @@ class _StreamLink implements VeilTransport, StreamTransport {
   _StreamLink(this._me);
   final NodeId _me;
   final _in = StreamController<InboundMessage>.broadcast();
+  final sessionCounts = StreamController<int>.broadcast();
   _StreamLink? peer;
   NodeId? sourceDevice;
   bool streamOpensFail = false;
@@ -129,11 +130,17 @@ class _StreamLink implements VeilTransport, StreamTransport {
   @override
   Future<void> sendReply(int replyId, Uint8List payload) async {}
   @override
-  Stream<int> sessionCount() => Stream.value(1);
+  Stream<int> sessionCount() async* {
+    yield 1;
+    yield* sessionCounts.stream;
+  }
   @override
   Future<List<PeerInfo>> peers() async => const [];
   @override
-  Future<void> dispose() async => _in.close();
+  Future<void> dispose() async {
+    await sessionCounts.close();
+    await _in.close();
+  }
 
   @override
   Future<void> warmStreamPeer(NodeId dst) async => warmedPeers.add(dst.hex);
@@ -282,6 +289,8 @@ void main() {
   tearDown(() async {
     await mA.dispose();
     await mB.dispose();
+    await tA.dispose();
+    await tB.dispose();
   });
 
   /// A advertises [data]; B (policy "always ask") ends up with a stored offer.
@@ -828,21 +837,32 @@ void main() {
     });
   }
 
-  for (final wake in ['direct route', 'fresh offer', 'route during pull']) {
-    test('a $wake advances a download waiting for backoff', () async {
+  for (final wake in [
+    'direct route',
+    'fresh offer',
+    'route during pull',
+    'overlay recovery',
+    'overlay recovery during pull',
+    'live holder message',
+  ]) {
+    test('$wake advances a download waiting for backoff', () async {
       final data = _rnd(400000, 113);
       const name = 'recover-during-backoff.bin';
       final holderDevice = _id(7);
-      if (wake == 'direct route') tA.sourceDevice = holderDevice;
+      if (wake == 'direct route' || wake == 'live holder message') {
+        tA.sourceDevice = holderDevice;
+      }
       final cid = await offerToB(data, name);
       mB
         ..downloadResumeLiveGrace = Duration.zero
         ..downloadResumeBackoffBase = const Duration(minutes: 2)
         ..downloadResumeBackoffCap = const Duration(minutes: 2);
       cutLink();
+      if (wake.startsWith('overlay recovery')) tB.sessionCounts.add(0);
       final entered = Completer<void>();
       final release = Completer<void>();
-      if (wake == 'route during pull') {
+      final duringPull = wake.endsWith('during pull');
+      if (duringPull) {
         tB.beforeStreamOpen = () {
           if (entered.isCompleted) return null;
           entered.complete();
@@ -853,9 +873,13 @@ void main() {
         });
       }
       final first = mB.downloadContentFromAny([a], cid);
-      if (wake == 'route during pull') {
+      if (duringPull) {
         await entered.future.timeout(const Duration(seconds: 2));
-        mB.onDirectSessionUp(a);
+        if (wake == 'route during pull') {
+          mB.onDirectSessionUp(a);
+        } else {
+          tB.sessionCounts.add(1);
+        }
         await pumpEventQueue();
         release.complete();
       }
@@ -875,6 +899,24 @@ void main() {
         }
       }
       if (wake == 'fresh offer') expect(await offerToB(data, name), cid);
+      if (wake == 'overlay recovery') {
+        tB.sessionCounts
+          ..add(1)
+          ..add(2);
+      }
+      if (wake == 'live holder message') {
+        // A sync beacon and a message from another device of the same
+        // identity may arrive while the actual holder is still unreachable.
+        tB.sessionCounts.add(2);
+        await tA.send(b, const WireEnvelope.sync('{}').encode());
+        tA.sourceDevice = _id(8);
+        expect(await mA.sendText(b, 'Another device is online'), isTrue);
+        await Future<void>.delayed(const Duration(milliseconds: 2200));
+        expect(mB.autoResumeTicks, 0);
+
+        tA.sourceDevice = holderDevice;
+        expect(await mA.sendText(b, 'The file holder is back'), isTrue);
+      }
       await received.timeout(const Duration(seconds: 7));
       expect(await sB.loadFile(cid), data);
       expect(mB.autoResumeTicks, 1);
@@ -1061,6 +1103,9 @@ void main() {
     // backoff, and the pair kept an impossible download cycling for as long
     // as the app ran.
     tB.warmedPeers.clear();
+    tB.sessionCounts
+      ..add(0)
+      ..add(1);
     await mB.reconcileOnConnect();
     await Future<void>.delayed(const Duration(seconds: 3));
 

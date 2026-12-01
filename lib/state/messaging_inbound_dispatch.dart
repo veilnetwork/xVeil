@@ -407,13 +407,12 @@ extension _MessagingInboundDispatch on MessagingService {
     // only accepted peers reach the durable handlers below.
     final fid = env.frameId;
     if (!_replication.acceptsFrameKind(env.kind, fid)) return;
-    // A live conversation frame or sync beacon can announce a returning
-    // holder. Receipts and repeated manifests can be replies to a stale
-    // download attempt, and mailbox deliveries can predate the pause.
+    // A live sync beacon can wake a paused download. Receipts, repeated
+    // manifests and mailbox deliveries can predate the pause.
     if (live &&
         m.provenance.isAuthenticated &&
         existing?.status == ContactStatus.accepted &&
-        (env.kind == WireKind.message || env.kind == WireKind.sync)) {
+        env.kind == WireKind.sync) {
       _downloadResume.noteHolderReachable(m.src, device: m.srcDevice);
     }
     final callSignal = env.kind == WireKind.callSignal
@@ -767,6 +766,13 @@ extension _MessagingInboundDispatch on MessagingService {
         if (stored == null) {
           await settlePost(m, id, fid, direct: true);
           return;
+        }
+        if (live && m.provenance.isAuthenticated) {
+          _downloadResume.noteHolderReachable(
+            m.src,
+            device: m.srcDevice,
+            advanceRetry: true,
+          );
         }
         if (id != null && pending?.body != null && pending?.seq != null) {
           await _storage.editMessage(

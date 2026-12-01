@@ -1932,7 +1932,10 @@ class MessagingService {
     if (_disposed) return;
     _outbox.onOverlayRestored(afterOutage: afterOutage);
     _messageDelivery.onOverlayRestored();
-    if (afterOutage) _mailboxDelivery.nudgeDrain();
+    if (afterOutage) {
+      _mailboxDelivery.nudgeDrain();
+      _downloadResume.onOverlayRestored();
+    }
   }
 
   Future<void> _retryFlush() async {
@@ -1975,7 +1978,7 @@ class MessagingService {
     _downloadResume.noteHolderReachable(
       peer,
       device: _anonymous ? null : routeFor?.call(peer),
-      direct: true,
+      advanceRetry: true,
     );
   }
 
