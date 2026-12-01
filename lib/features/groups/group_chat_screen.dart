@@ -81,9 +81,13 @@ enum _GroupOwnerAction {
   clearPolicy,
 }
 
-void _cancelGroupContentDownload(WidgetRef ref, String contentId) {
+void _cancelGroupContentDownload(
+  BuildContext context,
+  WidgetRef ref,
+  String contentId,
+) {
   unawaited(
-    ref.read(messagingServiceProvider).cancelContentDownload(contentId),
+    cancelFileDownload(context, ref.read(messagingServiceProvider), contentId),
   );
 }
 
@@ -2242,7 +2246,7 @@ class _GroupFileAttachment extends ConsumerWidget {
     final (progress: progress, pending: downloading, :paused) = ref.watch(
       contentDownloadStatusProvider(cid),
     );
-    void cancel() => _cancelGroupContentDownload(ref, cid);
+    void cancel() => _cancelGroupContentDownload(context, ref, cid);
     final isVideo = attachment.kind == 'video';
     Uint8List? thumb;
     if (isVideo && attachment.dataB64 != 'QQ==') {
@@ -2475,7 +2479,7 @@ class _GroupRefImageState extends ConsumerState<_GroupRefImage> {
     if (_full == null && !_loadInFlight && (downloadEnded || throttleElapsed)) {
       unawaited(_load());
     }
-    void cancel() => _cancelGroupContentDownload(ref, cid);
+    void cancel() => _cancelGroupContentDownload(context, ref, cid);
     Uint8List? thumbBytes;
     try {
       thumbBytes = base64Decode(widget.attachment.dataB64);
@@ -2572,7 +2576,7 @@ class _GroupVoiceRow extends ConsumerWidget {
               visualDensity: VisualDensity.compact,
               onPressed: () {
                 if (downloading && cid != null) {
-                  _cancelGroupContentDownload(ref, cid);
+                  _cancelGroupContentDownload(context, ref, cid);
                   return;
                 }
                 if (!held) {
@@ -2599,7 +2603,8 @@ class _GroupVoiceRow extends ConsumerWidget {
                   ? CancelableDownloadProgress(
                       paused: paused,
                       progress: fetching,
-                      onCancel: () => _cancelGroupContentDownload(ref, cid!),
+                      onCancel: () =>
+                          _cancelGroupContentDownload(context, ref, cid!),
                       size: 24,
                       strokeWidth: 2.5,
                     )
@@ -2669,7 +2674,7 @@ class _GroupVnoteCircle extends ConsumerWidget {
             GestureDetector(
               onTap: () {
                 if (downloading && cid != null) {
-                  _cancelGroupContentDownload(ref, cid);
+                  _cancelGroupContentDownload(context, ref, cid);
                   return;
                 }
                 if (!held) {
@@ -2702,8 +2707,11 @@ class _GroupVnoteCircle extends ConsumerWidget {
                               ? CancelableDownloadProgress(
                                   paused: paused,
                                   progress: fetching,
-                                  onCancel: () =>
-                                      _cancelGroupContentDownload(ref, cid!),
+                                  onCancel: () => _cancelGroupContentDownload(
+                                    context,
+                                    ref,
+                                    cid!,
+                                  ),
                                   size: 36,
                                   strokeWidth: 3,
                                   color: Colors.white,

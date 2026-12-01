@@ -881,6 +881,101 @@ void main() {
   }
 
   test(
+    'a refused cancellation stops locally and retries the durable removal',
+    () async {
+      final id = cid(103);
+      final dir = Directory.systemTemp.createTempSync('xveil-delayed-cancel-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final partial = File('${dir.path}/partial.bin')
+        ..writeAsStringSync('partial');
+      await service.downloadContentToFile(
+        peer,
+        id,
+        partial.path,
+        write: (_, _) async => fail('no source supplied content'),
+        close: () async {},
+      );
+      final stopped = service.contentDownloadCancelled.firstWhere(
+        (cid) => cid == id,
+      );
+      (kv as _RefusedMetadata).refuse = true;
+      service.downloadResumeBackoffBase = const Duration(milliseconds: 50);
+
+      await expectLater(
+        service.cancelContentDownload(id, discardPartial: true),
+        throwsStateError,
+      );
+      expect(await stopped.timeout(const Duration(seconds: 2)), id);
+      expect((await service.contentResumeState.first).containsKey(id), isFalse);
+      expect(await service.pendingAutoResumeContentIds(), [id]);
+
+      s.entered = Completer<void>();
+      final release = Completer<void>();
+      s.release = release;
+      final durable = s.entered!.future;
+      (kv as _RefusedMetadata).refuse = false;
+      try {
+        await durable.timeout(const Duration(seconds: 2));
+      } finally {
+        s.release = null;
+        release.complete();
+      }
+      await restart();
+      expect(await service.pendingAutoResumeContentIds(), isEmpty);
+      expect(partial.readAsStringSync(), 'partial');
+    },
+  );
+
+  test(
+    'a delayed cancellation write cannot remove a new destination',
+    () async {
+      final id = cid(104);
+      const oldPath = '/virtual/refused-cancel-old.bin';
+      const newPath = '/virtual/refused-cancel-new.bin';
+      Future<ContentDownloadResult> save(String path) =>
+          service.downloadContentToFile(
+            peer,
+            id,
+            path,
+            write: (_, _) async => fail('no source supplied content'),
+            close: () async {},
+          );
+      expect(await save(oldPath), ContentDownloadResult.requestedReoffer);
+      (kv as _RefusedMetadata).refuse = true;
+      const retryDelay = Duration(seconds: 7);
+      service.downloadResumeBackoffBase = retryDelay;
+      Timer? retry;
+      void Function()? runLateRetry;
+      await expectLater(
+        runZoned(
+          () => service.cancelContentDownload(id),
+          zoneSpecification: ZoneSpecification(
+            createTimer: (_, parent, zone, delay, callback) {
+              final timer = parent.createTimer(zone, delay, callback);
+              if (delay == retryDelay) {
+                retry = timer;
+                runLateRetry = () => zone.run(callback);
+              }
+              return timer;
+            },
+          ),
+        ),
+        throwsStateError,
+      );
+      expect(retry?.isActive, isTrue);
+
+      (kv as _RefusedMetadata).refuse = false;
+      expect(await save(newPath), ContentDownloadResult.requestedReoffer);
+      expect(retry?.isActive, isFalse);
+      runLateRetry!();
+      await pumpEventQueue();
+      await restart();
+      final entries = jsonDecode(utf8.decode((await s.loadFile(registry))!));
+      expect(entries.single['path'], newPath);
+    },
+  );
+
+  test(
     'cancel during a held intent write cannot start a late plaintext pull',
     () async {
       s.entered = Completer<void>();

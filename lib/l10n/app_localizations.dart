@@ -7244,6 +7244,12 @@ abstract class AppL10n {
   /// **'Download paused'**
   String get fileDownloadPaused;
 
+  /// No description provided for @fileDownloadCancelSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Download stopped. xVeil could not save the cancellation. The download may resume after a restart.'**
+  String get fileDownloadCancelSaveFailed;
+
   /// No description provided for @fileGoneAskResend.
   ///
   /// In en, this message translates to:

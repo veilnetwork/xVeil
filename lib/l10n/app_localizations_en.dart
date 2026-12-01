@@ -4152,6 +4152,10 @@ class AppL10nEn extends AppL10n {
   String get fileDownloadPaused => 'Download paused';
 
   @override
+  String get fileDownloadCancelSaveFailed =>
+      'Download stopped. xVeil could not save the cancellation. The download may resume after a restart.';
+
+  @override
   String get fileGoneAskResend =>
       'The sender no longer has this file — ask them to send it again.';
 

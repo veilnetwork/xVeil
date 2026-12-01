@@ -15,6 +15,12 @@ class _IncompleteDownloadResumeRegistry extends StateError {
 
 enum _DownloadRegistryReadFailure { unavailable, invalid }
 
+class _DownloadCancellation {
+  final outcome = Completer<AsyncError?>();
+  Timer? retry;
+  int attempts = 0;
+}
+
 class _DownloadPreparation {
   _DownloadPreparation(this.token, this.isCurrent, this.finish);
   final Object token;
@@ -75,7 +81,7 @@ class _MessagingDownloadResume {
   // A stale continuation may close its own sink, never retire a newer slot.
   final Map<String, Object> _inFlight = {};
   final Map<String, Object> _preparations = {};
-  final Map<String, Completer<void>> _cancellations = {};
+  final Map<String, _DownloadCancellation> _cancellations = {};
   final Set<String> _parked = {};
   final Set<String> _persistedManifests = {};
   final Map<String, int> _activePullCount = {};
@@ -123,7 +129,7 @@ class _MessagingDownloadResume {
 
   /// Replace suspended preparation and manifest waits before choosing a new sink.
   void beginUserRequest(String contentId) {
-    _cancellations.remove(contentId);
+    _cancellations.remove(contentId)?.retry?.cancel();
     _inFlight.remove(contentId);
     _preparations.remove(contentId);
     _sourceWakeDuringPull.remove(contentId);
@@ -166,13 +172,15 @@ class _MessagingDownloadResume {
   }) async {
     final pendingCancellation = _cancellations[contentId];
     if (pendingCancellation != null) {
-      await pendingCancellation.future;
+      final failure = await pendingCancellation.outcome.future;
+      if (failure != null && _owner._cancelledDownloads.contains(contentId)) {
+        Error.throwWithStackTrace(failure.error, failure.stackTrace);
+      }
       return null; // the first caller owns any partial destination
     }
-    final cancellation = Completer<void>();
+    final cancellation = _DownloadCancellation();
     _cancellations[contentId] = cancellation;
-    bool isCurrent() =>
-        !_owner._disposed && identical(_cancellations[contentId], cancellation);
+    bool isCurrent() => _ownsCancellation(contentId, cancellation);
 
     _inFlight.remove(contentId);
     _preparations.remove(contentId);
@@ -202,36 +210,104 @@ class _MessagingDownloadResume {
       }
     }
 
+    AsyncError? failure;
     try {
-      _PendingDownload? cancelledIntent;
-      final removal = _removePending(
-        contentId,
-        matches: (intent) {
-          cancelledIntent = intent;
-          return true;
-        },
-      );
+      final removal = _removeCancelledIntent(contentId, cancellation);
       _clearRetryState(contentId);
-      await Future.wait([removal, closeCancelledPulls()]);
+      await Future.wait<void>([removal, closeCancelledPulls()]);
+      final cancelledIntent = await removal;
       // The UI can delete a returned path. A newer attempt may have reused it
       // even if its transfer has already completed.
       if (!isCurrent()) return null;
-      if (!_owner._contentCancelled.isClosed) {
-        _owner._contentCancelled.add(contentId);
-      }
       if (cancelledIntent?.externalPath case final path? when discardPartial) {
         discardPlainDownloadDestination(
           path,
           cancelledIntent?.destinationIdentity,
         );
       }
-      _owner._signal();
       return savedPath;
+    } catch (error, stack) {
+      if (!isCurrent()) return null;
+      failure = AsyncError(error, stack);
+      _scheduleCancellationWrite(contentId, cancellation, failure);
+      rethrow;
     } finally {
-      if (identical(_cancellations[contentId], cancellation)) {
+      if (isCurrent()) {
+        _emitResumeState();
+        if (!_owner._contentCancelled.isClosed) {
+          _owner._contentCancelled.add(contentId);
+        }
+        _owner._signal();
+        if (cancellation.retry == null) _cancellations.remove(contentId);
+      }
+      cancellation.outcome.complete(failure);
+    }
+  }
+
+  bool _ownsCancellation(
+    String contentId,
+    _DownloadCancellation cancellation,
+  ) => !_owner._disposed && identical(_cancellations[contentId], cancellation);
+
+  Future<_PendingDownload?> _removeCancelledIntent(
+    String contentId,
+    _DownloadCancellation cancellation,
+  ) async {
+    _PendingDownload? removed;
+    await _removePending(
+      contentId,
+      isCurrent: () => _ownsCancellation(contentId, cancellation),
+      matches: (intent) {
+        removed = intent;
+        return true;
+      },
+    );
+    return removed;
+  }
+
+  void _scheduleCancellationWrite(
+    String contentId,
+    _DownloadCancellation cancellation,
+    AsyncError failure,
+  ) {
+    _report(
+      'download-cancel-write',
+      cause: failure.error,
+      stack: failure.stackTrace,
+    );
+    if (!_canResume ||
+        _pendingReadFailure == _DownloadRegistryReadFailure.invalid) {
+      return;
+    }
+    cancellation.retry = Timer(_retryDelay(++cancellation.attempts), () {
+      unawaited(_retryCancellationWrite(contentId, cancellation));
+    });
+  }
+
+  Future<void> _retryCancellationWrite(
+    String contentId,
+    _DownloadCancellation cancellation,
+  ) async {
+    if (!_ownsCancellation(contentId, cancellation)) return;
+    cancellation.retry = null;
+    try {
+      if (!_canResume) return;
+      // A late retry only updates the queue. The user may have edited the
+      // partial file since the first cancellation was refused.
+      await _removeCancelledIntent(contentId, cancellation);
+    } catch (error, stack) {
+      if (_ownsCancellation(contentId, cancellation)) {
+        _scheduleCancellationWrite(
+          contentId,
+          cancellation,
+          AsyncError(error, stack),
+        );
+      }
+    } finally {
+      if (_ownsCancellation(contentId, cancellation) &&
+          cancellation.retry == null) {
         _cancellations.remove(contentId);
       }
-      cancellation.complete();
     }
   }
 
@@ -395,9 +471,10 @@ class _MessagingDownloadResume {
     if (_resumeChanges.isClosed) return;
     final next = {
       for (final id in _pendingCache?.keys ?? const <String>[])
-        id: _parked.contains(id)
-            ? ContentResumeState.paused
-            : ContentResumeState.retrying,
+        if (!_owner._cancelledDownloads.contains(id))
+          id: _parked.contains(id)
+              ? ContentResumeState.paused
+              : ContentResumeState.retrying,
     };
     if (next.length == _lastResumeState.length &&
         next.entries.every((e) => _lastResumeState[e.key] == e.value)) {
@@ -525,6 +602,7 @@ class _MessagingDownloadResume {
 
   Future<void> _removePending(
     String contentId, {
+    bool Function()? isCurrent,
     bool Function(_PendingDownload)? matches,
   }) {
     if (matches == null) _clearRetryState(contentId);
@@ -532,6 +610,7 @@ class _MessagingDownloadResume {
     // in-flight insertion and checks completion against the latest target.
     return _mutatePending(
       (map) => map.remove(contentId),
+      isCurrent: isCurrent,
       shouldWrite: matches == null
           ? null
           : (current) {
@@ -1098,6 +1177,10 @@ class _MessagingDownloadResume {
 
   Future<void> dispose() async {
     _stopPendingReadRetry();
+    for (final cancellation in _cancellations.values) {
+      cancellation.retry?.cancel();
+    }
+    _cancellations.clear();
     _inFlight.clear();
     _preparations.clear();
     for (final scheduled in _timers.values) {

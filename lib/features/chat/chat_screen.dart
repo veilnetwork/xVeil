@@ -116,16 +116,6 @@ String _uncontestedPath(String dir, String name) => uncontestedPath(dir, name);
 /// the whole directory, not a file in it — nor other control characters.
 String _safeDownloadName(String? value) => safeFileLeaf(value);
 
-/// Cancel a download in progress. A top-level helper, so it has no captured
-/// service to use — and it does not need one: cancelling is local and names a
-/// content id, and the button that calls it lives in a message row whose ref
-/// is the one that drew it.
-Future<void> _cancelContentDownload(WidgetRef ref, String contentId) async {
-  await ref
-      .read(messagingServiceProvider)
-      .cancelContentDownload(contentId, discardPartial: true);
-}
-
 // A snackbar may outlive its originating page. Re-read only to validate the
 // captured owner; never retarget the retry to newly resolved storage or a
 // different service. A disposed/failed scope cannot authorize the command.

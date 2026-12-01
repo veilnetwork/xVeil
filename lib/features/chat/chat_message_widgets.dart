@@ -1823,7 +1823,14 @@ class _Bubble extends ConsumerWidget {
     final mediaProgress = pending ? (progress ?? 0.0) : null;
     final cancelDownload = cid == null
         ? null
-        : () => unawaited(_cancelContentDownload(ref, cid));
+        : () => unawaited(
+            cancelFileDownload(
+              context,
+              ref.read(messagingServiceProvider),
+              cid,
+              discardPartial: true,
+            ),
+          );
     return Container(
       // Selected rows get a full-width tint so the selection reads at a glance.
       color: selected ? scheme.primary.withValues(alpha: 0.12) : null,

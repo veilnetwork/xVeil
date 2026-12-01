@@ -528,6 +528,12 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
     }
   }
 
+  void _cancelDownload() {
+    unawaited(
+      cancelFileDownload(context, ref.read(messagingServiceProvider), _cid),
+    );
+  }
+
   Future<void> _handleTap(bool held) async {
     if (_busy) return;
     setState(() => _busy = true);
@@ -565,11 +571,7 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
           label: widget.media.name ?? widget.media.kind,
           child: InkWell(
             onTap: downloading
-                ? () => unawaited(
-                    ref
-                        .read(messagingServiceProvider)
-                        .cancelContentDownload(_cid),
-                  )
+                ? _cancelDownload
                 : _busy
                 ? null
                 : () => unawaited(_handleTap(held)),
@@ -619,11 +621,7 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
                                     ? CancelableDownloadProgress(
                                         paused: paused,
                                         progress: progress,
-                                        onCancel: () => unawaited(
-                                          ref
-                                              .read(messagingServiceProvider)
-                                              .cancelContentDownload(_cid),
-                                        ),
+                                        onCancel: _cancelDownload,
                                         size: 32,
                                         strokeWidth: 3,
                                       )
@@ -675,11 +673,7 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
                             CancelableDownloadProgress(
                               paused: paused,
                               progress: progress,
-                              onCancel: () => unawaited(
-                                ref
-                                    .read(messagingServiceProvider)
-                                    .cancelContentDownload(_cid),
-                              ),
+                              onCancel: _cancelDownload,
                               size: 24,
                               strokeWidth: 2.5,
                             )

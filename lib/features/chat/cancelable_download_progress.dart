@@ -1,6 +1,27 @@
 import 'package:flutter/material.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../state/messaging.dart' show MessagingService;
+
+Future<void> cancelFileDownload(
+  BuildContext context,
+  MessagingService service,
+  String contentId, {
+  bool discardPartial = false,
+}) async {
+  final l = AppL10n.of(context);
+  try {
+    await service.cancelContentDownload(
+      contentId,
+      discardPartial: discardPartial,
+    );
+  } catch (_) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.maybeOf(
+      context,
+    )?.showSnackBar(SnackBar(content: Text(l.fileDownloadCancelSaveFailed)));
+  }
+}
 
 /// Progress ring whose centre is an explicit cancel affordance. The whole
 /// circular hit target is tappable, while the visual remains compact enough for

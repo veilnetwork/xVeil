@@ -1758,6 +1758,7 @@
   "fileRequestingResend": "Requesting the file from the sender…",
   "fileResuming": "Resuming…",
   "fileDownloadPaused": "Download paused",
+  "fileDownloadCancelSaveFailed": "Download stopped. xVeil could not save the cancellation. The download may resume after a restart.",
   "fileGoneAskResend": "The sender no longer has this file — ask them to send it again.",
   "addIdentityTitle": "Add identity",
   "addIdentitySubtitle": "A new identity is hidden in the same file. The first time you add one, your current identity and the new one are managed by a master password you set below.",

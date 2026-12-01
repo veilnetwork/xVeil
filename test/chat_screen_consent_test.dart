@@ -131,6 +131,17 @@ class _CancellationResult extends MessagingService {
   }
 }
 
+class _DownloadCancellationRefused extends MessagingService {
+  _DownloadCancellationRefused(LoopbackTransport wire)
+    : super(wire, _CountingStorage(FakeKvLogStore()));
+
+  @override
+  Future<String?> cancelContentDownload(
+    String contentId, {
+    bool discardPartial = false,
+  }) async => throw const FileSystemException('Queue write refused');
+}
+
 void main() {
   // These describe a build that HAS a call media engine. The mic, video-note
   // and call affordances are wired to `callMediaAvailableProvider`, and a test
@@ -399,6 +410,47 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('a refused file cancellation warns that it may resume', (
+    tester,
+  ) async {
+    const cid = 'fixture-content';
+    final wire = LoopbackTransport();
+    final service = _DownloadCancellationRefused(wire);
+      final resume =
+          StreamController<Map<String, ContentResumeState>>.broadcast();
+    addTearDown(wire.dispose);
+    addTearDown(service.dispose);
+      addTearDown(resume.close);
+    await tester.pumpWidget(
+      _host(
+        _c(ContactStatus.accepted),
+        messaging: service,
+          resumeState: resume.stream,
+        messages: [
+          Message(
+            id: 'offer',
+            conversationId: _hex,
+            direction: MessageDirection.incoming,
+            body: 'document.pdf',
+            timestamp: DateTime(2026, 1, 1),
+            fileContentId: cid,
+            fileName: 'document.pdf',
+          ),
+        ],
+      ),
+    );
+    await tester.pump();
+      resume.add({cid: ContentResumeState.paused});
+      await tester.pump();
+    await tester.tap(find.byType(CancelableDownloadProgress));
+    await tester.pump();
+    expect(
+      find.textContaining('The download may resume after a restart.'),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets(
     'a reoffer timeout keeps the selected plaintext file and shows retrying',
