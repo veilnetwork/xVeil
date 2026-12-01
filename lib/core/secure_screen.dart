@@ -47,6 +47,7 @@ class SecureScreen {
 
   /// Serialize platform updates when holders or capture permission change.
   Future<void>? _syncing;
+  int _syncRevision = 0;
 
   /// Take a hold. The platform is told whenever it is not already holding —
   /// not only on the first holder, so a call that failed is retried by the
@@ -70,6 +71,7 @@ class SecureScreen {
   }
 
   Future<void> _sync() {
+    _syncRevision++;
     if (_syncing case final pending?) return pending;
     if (_applied == engaged) return Future<void>.value();
     return _syncing = _syncPlatform();
@@ -79,9 +81,12 @@ class SecureScreen {
     try {
       while (_applied != engaged) {
         final wanted = engaged;
+        final revision = _syncRevision;
         final applied = await _apply(wanted);
         _applied = applied ? wanted : null;
-        if (!applied && wanted == engaged) return;
+        // A holder can arrive during a request without changing the desired
+        // flag. If that request fails, give the newer request another attempt.
+        if (!applied && revision == _syncRevision) return;
       }
     } finally {
       _syncing = null;
@@ -93,6 +98,7 @@ class SecureScreen {
     _holders.clear();
     _applied = false;
     _syncing = null;
+    _syncRevision = 0;
   }
 
   /// True when the platform took the request, or when there is no platform

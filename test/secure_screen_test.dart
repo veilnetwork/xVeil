@@ -126,6 +126,30 @@ void main() {
       expect(screen.secured, isTrue);
     });
 
+    test('a new hold retries the request already in flight if it fails', () async {
+      final initialRequest = Completer<void>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel(SecureScreen.channelName),
+            (call) async {
+              secureCalls.add((call.arguments as Map)['secure'] as bool);
+              if (secureCalls.length == 1) {
+                await initialRequest.future;
+                throw PlatformException(code: 'no-window');
+              }
+              return null;
+            },
+          );
+      final screen = SecureScreen();
+      final first = screen.hold('first');
+      final second = screen.hold('second');
+      initialRequest.complete();
+
+      await Future.wait([first, second]);
+      expect(secureCalls, [true, true]);
+      expect(screen.secured, isTrue);
+    });
+
     test(
       'once applied, further holds do not call the platform again',
       () async {
