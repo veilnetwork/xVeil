@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'support/expect_before.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/file_store.dart' show kMaxStoredFileBytes;
 import 'package:xveil/data/storage/materialized_view.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
@@ -115,6 +116,28 @@ Uint8List _bytes(int length) =>
 Future<Uint8List> Function(int, int) _reader(Uint8List bytes) =>
     (offset, length) async =>
         Uint8List.sublistView(bytes, offset, offset + length);
+
+class _CloudIndexWriteGate extends HiddenVolumeStorage {
+  _CloudIndexWriteGate()
+    : super(({required password, required create}) => FakeKvLogStore());
+
+  Future<void> Function()? beforePublish;
+  Future<void> Function()? beforeClaimPublish;
+
+  @override
+  Future<void> putSetting(String key, String value) async {
+    final beforeClaim = beforeClaimPublish;
+    if (key == 'cloud.claims.v1.active' && beforeClaim != null) {
+      await beforeClaim();
+    }
+    final before = beforePublish;
+    if (key == 'cloud.index.v1.active' && before != null) {
+      beforePublish = null;
+      await before();
+    }
+    await super.putSetting(key, value);
+  }
+}
 
 void main() {
   /// report27 X08 — the cloud tree travels in an archive.
@@ -1494,6 +1517,138 @@ void main() {
       await storage.close();
     },
   );
+
+  for (final operation in ['import', 'replace', 'note']) {
+    test('a failed cloud $operation keeps bytes committed to a chat', () async {
+      final storage = _CloudIndexWriteGate();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final peer = _id(9);
+      await storage.upsertContact(
+        Contact(nodeId: peer, status: ContactStatus.accepted),
+      );
+      final sync = _FakeSync(_id(1));
+      final service = CloudService(
+        storage,
+        sync,
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      addTearDown(service.close);
+      final previous = operation == 'replace'
+          ? await service.importContent(
+              name: 'shared.bin',
+              size: 3,
+              readRange: _reader(_bytes(3)),
+            )
+          : null;
+      await service.start();
+      const body = 'shared attachment bytes';
+      final bytes = Uint8List.fromList(utf8.encode(body));
+      const name = 'shared.bin';
+      final cid = ContentManifest.fromBytes(name, bytes).contentId;
+      final refusal = StateError('cloud index write refused');
+
+      storage.beforePublish = () async {
+        expect(await storage.loadFile(cid), orderedEquals(bytes));
+        await storage.appendMessage(
+          Message(
+            id: 'durable-chat-attachment',
+            conversationId: peer.hex,
+            direction: MessageDirection.outgoing,
+            body: name,
+            timestamp: DateTime.fromMillisecondsSinceEpoch(100),
+            fileId: cid,
+            fileName: name,
+          ),
+        );
+        throw refusal;
+      };
+
+      Future<CloudItem> save() => switch (operation) {
+        'replace' => service.replaceContent(
+          itemId: previous!.id,
+          size: bytes.length,
+          readRange: _reader(bytes),
+        ),
+        'note' => service.saveTextNote(title: name, body: body),
+        _ => service.importContent(
+          name: name,
+          size: bytes.length,
+          readRange: _reader(bytes),
+        ),
+      };
+
+      await expectLater(save(), throwsA(same(refusal)));
+      final index = await service.listItems();
+      expect(index.map((item) => item.contentId), [
+        if (previous != null) previous.contentId,
+      ]);
+      final coverage = await storage.sharedContentReferenceSnapshot();
+      expect(coverage.referencedContentIds, contains(cid));
+      expect(await storage.loadFile(cid), orderedEquals(bytes));
+      expect(await storage.hasFile('mf:$cid'), isTrue);
+
+      final retried = await save();
+      expect(retried.contentId, cid);
+      expect((await service.listItems()).single.contentId, cid);
+      expect(await storage.loadFile(cid), orderedEquals(bytes));
+    });
+  }
+
+  for (final note in [false, true]) {
+    test(
+      'a committed cloud update survives a claim write refusal (note: $note)',
+      () async {
+        final storage = _CloudIndexWriteGate();
+        await storage.open(password: 'pw', createIfMissing: true);
+        addTearDown(storage.close);
+        final service = CloudService(
+          storage,
+          _FakeSync(_id(1)),
+          contentReceived: const Stream.empty(),
+          integrityChecks: false,
+        );
+        addTearDown(service.close);
+        final old = note
+            ? await service.saveTextNote(title: 'Update', body: 'old')
+            : await service.importContent(
+                name: 'Update',
+                size: 3,
+                readRange: _reader(_bytes(3)),
+              );
+        var attempts = 0;
+        storage.beforeClaimPublish = () async {
+          attempts++;
+          throw StateError('replica claim write refused');
+        };
+
+        final updated = note
+            ? await service.saveTextNote(
+                itemId: old.id,
+                expectedRevision: old.revision,
+                expectedContentId: old.contentId,
+                title: old.name,
+                body: 'new',
+              )
+            : await service.replaceContent(
+                itemId: old.id,
+                size: 4,
+                readRange: _reader(_bytes(4)),
+              );
+        expect(attempts, 2);
+        expect(updated.revision, old.revision + 1);
+        expect(updated.contentId, isNot(old.contentId));
+        expect(service.replicaCount(updated), 1);
+        final index = await readMaterializedView(
+          key: 'cloud.index.v1',
+          getSetting: storage.getSetting,
+          loadFile: storage.loadFile,
+        );
+        expect(index, contains(updated.contentId!));
+      },
+    );
+  }
 
   test(
     'index-only stays lazy; all mode pulls from a verified replica',

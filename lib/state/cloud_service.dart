@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../core/error_journal.dart';
 import '../core/ids.dart';
 import '../data/storage/file_store.dart' show kMaxStoredFileBytes;
 import '../data/storage/materialized_view.dart';
@@ -599,8 +600,6 @@ class CloudService implements ArchiveCloud {
     // claim wins its own key forever — the device log grew to thousands of
     // rows for a handful of objects. The backfill below re-posts anything
     // still held here, so pruning the signed log alone would achieve nothing.
-    // The claim is also simply untrue by then: _dropContentIfUnreferenced
-    // deletes those bytes a few lines down.
     // Fail-closed on an item this device has never seen a revision for — a
     // claim can arrive before the row that explains it.
     _claims.removeWhere(
@@ -612,12 +611,11 @@ class CloudService implements ArchiveCloud {
     await _saveClaims();
     if (_closed) return;
 
-    // Keep every unresolved note head, but scrub any prior revision that the
-    // merged DAG no longer references. This handles remote merge revisions and
-    // tombstones without destroying a concurrent offline branch.
+    // Keep claims for unresolved note heads. Withdraw the claim for a prior
+    // revision once the merged DAG no longer references it.
     for (final previous in beforeRows) {
       if (!previous.deleted && !_cloudReferencesContent(previous.contentId)) {
-        await _dropContentIfUnreferenced(previous);
+        await _retireLocalClaimBestEffort(previous);
       }
     }
 
@@ -654,23 +652,14 @@ class CloudService implements ArchiveCloud {
     return folder != null && !folder.deleted ? folderId : null;
   }
 
-  /// Store one content blob (and its optional preview) exactly once, returning
-  /// what the caller needs to attach it to a row and to roll back if attaching
-  /// fails.
+  /// Store one content blob and its optional preview, then return their
+  /// identities so the caller can attach them to a row.
   ///
   /// Shared by [importContent], which mints a new row, and [replaceContent],
   /// which advances an existing one. Keeping the two endings apart matters:
   /// minting a fresh item for every edit would break the replica claims, the
   /// version history and any share link pointing at the file.
-  Future<
-    ({
-      ContentManifest manifest,
-      String? thumbId,
-      bool createdContent,
-      bool createdManifest,
-    })
-  >
-  _ingestBlob({
+  Future<({ContentManifest manifest, String? thumbId})> _ingestBlob({
     required String name,
     required int size,
     required Future<Uint8List> Function(int offset, int length) readRange,
@@ -684,8 +673,6 @@ class CloudService implements ArchiveCloud {
       chunkBytes: _wireChunkBytes,
     );
     final manifestId = '$_manifestPrefix${manifest.contentId}';
-    var createdContent = false;
-    var createdManifest = false;
     if (!await _storage.hasFile(manifest.contentId)) {
       // The in-volume streamed layout spends one settings-index key per
       // piece. On an aged store even a small file can then hit IndexFull.
@@ -717,9 +704,7 @@ class CloudService implements ArchiveCloud {
           );
         }
       }
-      createdContent = true;
     }
-    createdManifest = !await _storage.hasFile(manifestId);
     await _storage.storeFile(
       manifestId,
       Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
@@ -753,12 +738,7 @@ class CloudService implements ArchiveCloud {
         thumbId = thumbManifest.contentId;
       }
     }
-    return (
-      manifest: manifest,
-      thumbId: thumbId,
-      createdContent: createdContent,
-      createdManifest: createdManifest,
-    );
+    return (manifest: manifest, thumbId: thumbId);
   }
 
   Future<CloudItem> importContent({
@@ -780,52 +760,40 @@ class CloudService implements ArchiveCloud {
         readRange: readRange,
         thumbnail: thumbnail,
       );
-      final manifest = ingest.manifest;
-      final manifestId = '$_manifestPrefix${manifest.contentId}';
-      final createdContent = ingest.createdContent;
-      final createdManifest = ingest.createdManifest;
-      final thumbId = ingest.thumbId;
-      CloudItem? item;
+      final now = _nextTimestamp();
+      final item = CloudItem(
+        id: _newId().replaceAll(RegExp('[^A-Za-z0-9_-]'), '_'),
+        kind: CloudItemKind.file,
+        name: name,
+        contentId: ingest.manifest.contentId,
+        size: size,
+        mime: mime,
+        createdAtMs: now,
+        modifiedAtMs: now,
+        revision: 1,
+        deleted: false,
+        folderId: _liveFolderOrNull(folderId),
+        thumbContentId: ingest.thumbId,
+      );
+      _items[item.id] = item;
       try {
-        final now = _nextTimestamp();
-        item = CloudItem(
-          id: _newId().replaceAll(RegExp('[^A-Za-z0-9_-]'), '_'),
-          kind: CloudItemKind.file,
-          name: name,
-          contentId: manifest.contentId,
-          size: size,
-          mime: mime,
-          createdAtMs: now,
-          modifiedAtMs: now,
-          revision: 1,
-          deleted: false,
-          folderId: _liveFolderOrNull(folderId),
-          thumbContentId: thumbId,
-        );
-        _items[item.id] = item;
         await _saveIndex();
       } catch (_) {
-        if (item != null) _items.remove(item.id);
-        try {
-          if (createdContent) {
-            await _storage.deleteStoredFile(manifest.contentId);
-          }
-          if (createdManifest) await _storage.deleteStoredFile(manifestId);
-          if (createdContent || createdManifest) await _storage.scrubDeleted();
-        } catch (_) {}
+        _items.remove(item.id);
+        // A chat or group can adopt the content and its manifest before this
+        // index commits. Only the shared collector can prove they are unused.
         rethrow;
       }
-      final imported = item;
-      _postItemBestEffort(imported);
+      _postItemBestEffort(item);
       try {
-        await _setLocalClaim(imported, present: true);
+        await _setLocalClaim(item, present: true);
       } catch (_) {
         // The logical row and bytes are already durable. Keep the in-memory
         // claim; reconciliation/verify retries persistence without turning a
         // successful local import into a false failure.
       }
       _emit();
-      return imported;
+      return item;
     });
   }
 
@@ -866,7 +834,6 @@ class CloudService implements ArchiveCloud {
         thumbnail: thumbnail,
       );
       final manifest = ingest.manifest;
-      final previous = current;
       final now = _nextTimestamp();
       final updated = CloudItem(
         id: current.id,
@@ -886,20 +853,7 @@ class CloudService implements ArchiveCloud {
         _items[itemId] = updated;
         await _saveIndex();
       } catch (_) {
-        _items[itemId] = previous;
-        try {
-          if (ingest.createdContent) {
-            await _storage.deleteStoredFile(manifest.contentId);
-          }
-          if (ingest.createdManifest) {
-            await _storage.deleteStoredFile(
-              '$_manifestPrefix${manifest.contentId}',
-            );
-          }
-          if (ingest.createdContent || ingest.createdManifest) {
-            await _storage.scrubDeleted();
-          }
-        } catch (_) {}
+        _items[itemId] = current;
         rethrow;
       }
       _postItemBestEffort(updated);
@@ -909,11 +863,10 @@ class CloudService implements ArchiveCloud {
         // The row and the bytes are durable already; reconcile retries the
         // claim rather than turning a successful replace into a false failure.
       }
-      // The superseded bytes are only ours to drop when nothing else points at
-      // them — another item may share the same content, and content ids are
-      // hashes, so that is not rare.
-      if (previous.contentId != manifest.contentId) {
-        await _dropContentIfUnreferenced(previous);
+      // Withdraw this item's claim for the superseded revision. Its bytes may
+      // still be shared with another item or a chat.
+      if (current.contentId != manifest.contentId) {
+        await _retireLocalClaimBestEffort(current);
       }
       _emit();
       return updated;
@@ -985,8 +938,6 @@ class CloudService implements ArchiveCloud {
           if (cid != manifest.contentId) cid,
       ]..sort();
       final manifestId = '$_manifestPrefix${manifest.contentId}';
-      var createdContent = false;
-      var createdManifest = false;
       final id = itemId ?? _newId().replaceAll(RegExp('[^A-Za-z0-9_-]'), '_');
       final now = _nextTimestamp();
       final parentRevision = availableParents.values.fold<int>(
@@ -1019,7 +970,6 @@ class CloudService implements ArchiveCloud {
             bytes,
             name: normalizedTitle,
           );
-          createdContent = true;
         }
         if (!await _storage.hasFile(manifestId)) {
           await _storage.storeFile(
@@ -1027,7 +977,6 @@ class CloudService implements ArchiveCloud {
             Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
             name: 'cloud-manifest',
           );
-          createdManifest = true;
         }
         _items[id] = note;
         _noteHeads[id] =
@@ -1045,20 +994,13 @@ class CloudService implements ArchiveCloud {
           _items[id] = previous;
           _noteHeads[id] = oldHeads;
         }
-        try {
-          if (createdContent) {
-            await _storage.deleteStoredFile(manifest.contentId);
-          }
-          if (createdManifest) await _storage.deleteStoredFile(manifestId);
-          if (createdContent || createdManifest) await _storage.scrubDeleted();
-        } catch (_) {}
         rethrow;
       }
 
       _postItemBestEffort(note);
       for (final old in oldHeads) {
         if (!_cloudReferencesContent(old.contentId)) {
-          await _dropContentIfUnreferenced(old);
+          await _retireLocalClaimBestEffort(old);
         }
       }
       try {
@@ -1150,15 +1092,15 @@ class CloudService implements ArchiveCloud {
       final overflowing = await _trimTrash();
       await _saveIndex();
       _postItemBestEffort(tombstone);
-      // Losing note heads are scrubbed as before: only the version the user
-      // was looking at is what restore brings back, so the rest are not roots.
+      // The trash holds the displayed revision. Retire claims for the other
+      // heads and entries that no longer fit in the trash.
       for (final item in retired) {
         if (item.contentId != current.contentId) {
-          await _dropContentIfUnreferenced(item);
+          await _retireLocalClaimBestEffort(item);
         }
       }
       for (final entry in overflowing) {
-        await _dropContentIfUnreferenced(entry.item);
+        await _retireLocalClaimBestEffort(entry.item);
       }
       _emit();
     });
@@ -1201,10 +1143,10 @@ class CloudService implements ArchiveCloud {
     return _serialized(() async {
       final entry = _trash.remove(itemId);
       if (entry == null) return false;
-      // Save first: the entry is a reachability root, so the drop below can
-      // only free the bytes once the persisted index has stopped naming them.
+      // The persisted index must release the trash entry before shared GC can
+      // collect its bytes.
       await _saveIndex();
-      await _dropContentIfUnreferenced(entry.item);
+      await _retireLocalClaimBestEffort(entry.item);
       _emit();
       return true;
     });
@@ -1219,7 +1161,7 @@ class CloudService implements ArchiveCloud {
       _trash.clear();
       await _saveIndex();
       for (final entry in released) {
-        await _dropContentIfUnreferenced(entry.item);
+        await _retireLocalClaimBestEffort(entry.item);
       }
       _emit();
       return released.length;
@@ -1665,17 +1607,21 @@ class CloudService implements ArchiveCloud {
     }
   }
 
-  Future<void> _dropContentIfUnreferenced(CloudItem previous) async {
+  Future<void> _retireLocalClaimBestEffort(CloudItem previous) async {
     if (previous.contentId == null) return;
-    // Dropping the claim is ALL this does, whether or not the cloud still
-    // references the bytes: a hash-CID may simultaneously belong to a personal
-    // chat, a Group/Space or another cloud row, and no individual domain has
-    // enough information to prove global unreachability. Payload+manifest stay
-    // until GroupService's single fail-closed mark/sweep has observed every
-    // durable root for a full grace period; that also closes the
-    // register-then-post race. (There used to be a `_cloudReferencesContent`
-    // branch here that did exactly the same thing and returned early.)
-    await _setLocalClaim(previous, present: false);
+    // The index change is already durable. Keep the claim in memory if its
+    // separate write fails so reconciliation can publish it later. Shared GC
+    // checks references from chat, cloud and groups before removing bytes.
+    try {
+      await _setLocalClaim(previous, present: false);
+    } catch (error, stack) {
+      errorJournal.record(
+        kind: 'cloud-claim-retire',
+        error: error,
+        stack: stack,
+        atMs: _now().millisecondsSinceEpoch,
+      );
+    }
   }
 
   bool _cloudReferencesContent(String? contentId) {
