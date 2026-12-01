@@ -163,6 +163,8 @@ class _CloudAttachmentChipState extends ConsumerState<CloudAttachmentChip> {
       );
       if (!mounted || result == CloudExportResult.cancelled) return;
       say(cloudExportResultText(l, result));
+    } catch (_) {
+      if (mounted) say(l.cloudAttachmentFetchFailed);
     } finally {
       if (mounted) setState(() => _working = false);
     }

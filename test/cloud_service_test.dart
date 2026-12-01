@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'support/expect_before.dart';
+import 'package:xveil/core/document_export.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/file_store.dart' show kMaxStoredFileBytes;
@@ -15,6 +16,7 @@ import 'package:xveil/domain/cloud.dart';
 import 'package:xveil/domain/cloud_capability.dart';
 import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/domain/device_sync.dart';
+import 'package:xveil/features/storage/cloud_item_actions.dart';
 import 'package:xveil/state/cloud_service.dart';
 
 import 'support/fake_hv_container.dart';
@@ -32,6 +34,7 @@ class _FakeSync implements CloudSyncPort {
   final List<(String, NodeId)> fetches = [];
   final Set<String> attachments = {};
   Future<Set<String>> Function()? vouched;
+  Future<bool> Function(String contentId)? onFetch;
   List<NodeId> memberList = [];
   bool connected = true;
   bool throwPosts = false;
@@ -103,6 +106,8 @@ class _FakeSync implements CloudSyncPort {
   @override
   Future<bool> fetch(String contentId, NodeId holder) async {
     fetches.add((contentId, holder));
+    final fetch = onFetch;
+    if (fetch != null) return fetch(contentId);
     if (!enforceContentScope) return true;
     return (await authorizedContent()).contains(contentId);
   }
@@ -157,6 +162,20 @@ class _CloudVerificationStorage extends HiddenVolumeStorage {
     if (fileId == unreadableContent) throw refusal;
     return super.readFileRange(fileId, offset, length);
   }
+}
+
+class _MemoryExport implements ExportDocument {
+  final bytes = BytesBuilder();
+  bool finished = false;
+
+  @override
+  Future<void> write(List<int> part) async => bytes.add(part);
+
+  @override
+  Future<void> finish() async => finished = true;
+
+  @override
+  Future<void> abort() async => bytes.clear();
 }
 
 void main() {
@@ -1724,12 +1743,150 @@ void main() {
     },
   );
 
+  test('concurrent cloud readers wait for the same stored download', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final bytes = _bytes(24);
+    final manifest = ContentManifest.fromBytes('remote.bin', bytes);
+    final remote = CloudItem(
+      id: 'remote-file',
+      kind: CloudItemKind.file,
+      name: manifest.name,
+      contentId: manifest.contentId,
+      size: manifest.size,
+      createdAtMs: 1,
+      modifiedAtMs: 1,
+      revision: 1,
+      deleted: false,
+    );
+    final self = _id(1), sibling = _id(2);
+    final received = StreamController<String>.broadcast();
+    addTearDown(received.close);
+    final requested = Completer<void>();
+    final admitted = Completer<bool>();
+    final sync = _FakeSync(self)
+      ..memberList = [self, sibling]
+      ..onFetch = (_) {
+        requested.complete();
+        return admitted.future;
+      };
+    final service = CloudService(
+      storage,
+      sync,
+      contentReceived: received.stream,
+      integrityChecks: false,
+    );
+    addTearDown(service.close);
+    try {
+      var firstDone = false, secondDone = false;
+      final first = service.ensureLocal(remote).then((value) {
+        firstDone = true;
+        return value;
+      });
+      await requested.future;
+      final second = service.ensureLocal(remote).then((value) {
+        secondDone = true;
+        return value;
+      });
+      final destination = _MemoryExport();
+      var picked = false;
+      final export = exportCloudItem(
+        service,
+        remote,
+        pick: (name) async {
+          picked = true;
+          return destination;
+        },
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(secondDone, isFalse);
+
+      admitted.complete(true);
+      await Future<void>.delayed(Duration.zero);
+      expect(firstDone || secondDone, isFalse);
+      expect(await service.isLocal(remote), isFalse);
+      expect(picked, isFalse);
+
+      await storage.storeFile(manifest.contentId, bytes);
+      received.add(manifest.contentId);
+      expect(await Future.wait([first, second]), [true, true]);
+      expect(await export, CloudExportResult.done);
+      expect(destination.finished, isTrue);
+      expect(destination.bytes.takeBytes(), bytes);
+      expect(sync.fetches, [(manifest.contentId, sibling)]);
+      expect(await service.readContentRange(remote, 0, bytes.length), bytes);
+    } finally {
+      if (!admitted.isCompleted) admitted.complete(false);
+    }
+  });
+
+  for (final outcome in ['failed', 'cancelled', 'closed']) {
+    test('a cloud download completes without bytes when $outcome', () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final failed = StreamController<String>.broadcast();
+      final cancelled = StreamController<String>.broadcast();
+      addTearDown(failed.close);
+      addTearDown(cancelled.close);
+      final requested = Completer<void>();
+      final self = _id(1), sibling = _id(2);
+      final remote = CloudItem(
+        id: 'remote-file',
+        kind: CloudItemKind.file,
+        name: 'remote.bin',
+        contentId: 'a' * 64,
+        size: 24,
+        createdAtMs: 1,
+        modifiedAtMs: 1,
+        revision: 1,
+        deleted: false,
+      );
+      final sync = _FakeSync(self)
+        ..memberList = [self, sibling]
+        ..onFetch = (_) async {
+          requested.complete();
+          return true;
+        };
+      final service = CloudService(
+        storage,
+        sync,
+        contentReceived: const Stream.empty(),
+        contentFailed: failed.stream,
+        contentCancelled: cancelled.stream,
+        integrityChecks: false,
+      );
+      addTearDown(service.close);
+
+      final pending = service.ensureLocal(remote);
+      await requested.future;
+      switch (outcome) {
+        case 'failed':
+          failed.add(remote.contentId!);
+        case 'cancelled':
+          cancelled.add(remote.contentId!);
+        case 'closed':
+          await service.close();
+      }
+      expect(await pending.timeout(const Duration(seconds: 2)), isFalse);
+      expect(await service.isLocal(remote), isFalse);
+      if (outcome == 'failed') {
+        sync.onFetch = (_) async => false;
+        expect(await service.ensureLocal(remote), isFalse);
+        expect(sync.fetches, hasLength(2));
+      }
+    });
+  }
+
   test(
     'corruption is claimed absent and repair scrubs before refetch',
     () async {
       final storage = FakeHvContainer().storage();
       await storage.open(password: 'pw', createIfMissing: true);
-      final sync = _FakeSync(_id(1))..memberList = [_id(1), _id(2)];
+      final sync = _FakeSync(_id(1))
+        ..memberList = [_id(1), _id(2)]
+        ..onFetch = (_) async => false;
       final service = CloudService(
         storage,
         sync,

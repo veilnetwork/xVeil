@@ -528,7 +528,10 @@ class CloudReplicaClaim {
   /// v2 convergence key includes cid so one device can truthfully advertise
   /// several unresolved note heads. The parser still accepts legacy
   /// `item|device` events written before branch preservation.
-  String get key => '$itemId|${deviceId.hex}|$contentId';
+  String get key => keyFor(itemId, deviceId, contentId);
+
+  static String keyFor(String itemId, NodeId deviceId, String contentId) =>
+      '$itemId|${deviceId.hex}|$contentId';
 
   DeviceSyncEvent toEvent() => DeviceSyncEvent(
     kind: DeviceSyncKind.cloudReplica,

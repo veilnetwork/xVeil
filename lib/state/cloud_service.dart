@@ -37,6 +37,8 @@ abstract class CloudSyncPort {
   Future<bool> postFolder(CloudFolder folder);
   Future<bool> postClaim(CloudReplicaClaim claim);
   Future<List<NodeId>> members();
+
+  /// Whether the requested pull was accepted. The bytes may still be arriving.
   Future<bool> fetch(String contentId, NodeId holder);
   Future<void> close();
 
@@ -164,11 +166,49 @@ class CloudManifestUnavailable implements Exception {
   String toString() => 'The local file manifest is missing or invalid';
 }
 
+class _CloudFileDownload {
+  final result = Completer<bool>();
+  bool failed = false;
+  Timer? _idle;
+
+  void waitForBytes() {
+    if (failed) {
+      finish(false);
+    } else if (!result.isCompleted) {
+      _idle?.cancel();
+      _idle = Timer(const Duration(seconds: 30), () => finish(false));
+    }
+  }
+
+  void onProgress() {
+    failed = false;
+    if (_idle != null) waitForBytes();
+  }
+
+  void onFailure() {
+    failed = true;
+    if (_idle != null) finish(false);
+  }
+
+  void finish(bool stored) {
+    _idle?.cancel();
+    if (!result.isCompleted) result.complete(stored);
+  }
+
+  void finishWithError(Object error, StackTrace stack) {
+    _idle?.cancel();
+    if (!result.isCompleted) result.completeError(error, stack);
+  }
+}
+
 class CloudService implements ArchiveCloud {
   CloudService(
     this._storage,
     this._sync, {
     required this.contentReceived,
+    this._contentProgress,
+    this._contentFailed,
+    this._contentCancelled,
     DateTime Function()? now,
     String Function()? newId,
     this.integrityChecks = true,
@@ -192,6 +232,9 @@ class CloudService implements ArchiveCloud {
   final Storage _storage;
   final CloudSyncPort _sync;
   final Stream<String> contentReceived;
+  final Stream<String>? _contentProgress;
+  final Stream<String>? _contentFailed;
+  final Stream<String>? _contentCancelled;
   final DateTime Function() _now;
   final String Function() _newId;
   final bool integrityChecks;
@@ -214,10 +257,12 @@ class CloudService implements ArchiveCloud {
   /// their business and nobody else's, so it never leaves this device.
   final Map<String, int> _seen = {};
   final StreamController<void> _changes = StreamController.broadcast();
-  final Set<String> _fetching = {};
+  final Map<String, _CloudFileDownload> _fileDownloads = {};
+  final Set<String> _fetchingThumbnails = {};
   CloudReplicationProfile _profile = const CloudReplicationProfile();
   StreamSubscription<void>? _syncSub;
   StreamSubscription<String>? _contentSub;
+  final _downloadSubscriptions = <StreamSubscription<String>>[];
   Timer? _reconcileTimer;
   Timer? _integrityTimer;
   Future<void>? _started, _closing;
@@ -250,6 +295,27 @@ class CloudService implements ArchiveCloud {
     _contentSub = contentReceived.listen((cid) {
       unawaited(_onContentReceived(cid));
     });
+    if (_contentProgress case final progress?) {
+      _downloadSubscriptions.add(
+        progress.listen((cid) {
+          _fileDownloads[cid]?.onProgress();
+        }),
+      );
+    }
+    if (_contentFailed case final failed?) {
+      _downloadSubscriptions.add(
+        failed.listen((cid) {
+          _fileDownloads[cid]?.onFailure();
+        }),
+      );
+    }
+    if (_contentCancelled case final cancelled?) {
+      _downloadSubscriptions.add(
+        cancelled.listen((cid) {
+          _fileDownloads[cid]?.finish(false);
+        }),
+      );
+    }
     _autoReplicate();
     if (integrityChecks) await _scheduleIntegrityCheck();
   }
@@ -1875,40 +1941,58 @@ class CloudService implements ArchiveCloud {
     );
   }
 
+  /// Wait until the content is readable in this identity's local store.
+  /// Several callers waiting for the same content share one pull and outcome.
   Future<bool> ensureLocal(CloudItem item) async {
-    // Reads are gated too, not only writes. `close()` is what an identity
-    // switch does to the service it leaves, and an export in flight — the user
-    // is in a native save dialog while they switch — would otherwise go on to
-    // fetch the bytes of the identity they left and write them, in clear, to a
-    // path they chose while looking at the other one. The mutation gate in
-    // `_serialized` never covered this because an export writes nothing here
-    // (report21 X21-H2).
-    if (_closed) return false;
+    final cid = item.contentId;
+    if (_closed || item.deleted || cid == null) return false;
     await start();
-    if (item.deleted || item.contentId == null) return false;
-    if (await _storage.hasFile(item.contentId!)) {
-      final local = _claims['${item.id}|${_sync.selfId.hex}'];
-      if (local != null &&
-          local.present &&
-          local.contentId == item.contentId &&
-          local.size == item.size) {
-        return true;
-      }
-      return verifyItem(item);
-    }
-    if (!_fetching.add(item.contentId!)) return true;
+    if (_closed) return false;
+    final active = _fileDownloads[cid];
+    if (active != null) return await active.result.future && !_closed;
+    final download = _CloudFileDownload();
+    _fileDownloads[cid] = download;
+    unawaited(_loadOrRequest(item, cid, download));
     try {
+      return await download.result.future && !_closed;
+    } finally {
+      if (identical(_fileDownloads[cid], download)) _fileDownloads.remove(cid);
+    }
+  }
+
+  Future<void> _loadOrRequest(
+    CloudItem item,
+    String cid,
+    _CloudFileDownload download,
+  ) async {
+    try {
+      final localFile = await _storage.hasFile(cid);
+      if (download.result.isCompleted) return;
+      if (localFile) {
+        final ownClaim =
+            _claims[CloudReplicaClaim.keyFor(item.id, _sync.selfId, cid)];
+        final valid = ownClaim?.present == true && ownClaim?.size == item.size;
+        download.finish(valid || await verifyItem(item));
+        return;
+      }
       final candidates = await _holdersFor(item);
       for (final holder in candidates) {
-        if (await _sync.fetch(item.contentId!, holder)) return true;
+        if (download.result.isCompleted) return;
+        download.failed = false;
+        final requested = await _sync.fetch(cid, holder);
+        if (download.result.isCompleted) return;
+        if (await _storage.hasFile(cid)) {
+          download.finish(true);
+          return;
+        }
+        if (requested) {
+          download.waitForBytes();
+          return;
+        }
       }
-      return false;
-    } finally {
-      // The transfer continues asynchronously; completion clears this sooner.
-      Timer(
-        const Duration(seconds: 30),
-        () => _fetching.remove(item.contentId),
-      );
+      download.finish(false);
+    } catch (error, stack) {
+      download.finishWithError(error, stack);
     }
   }
 
@@ -1917,12 +2001,7 @@ class CloudService implements ArchiveCloud {
   ///
   /// Ranged rather than whole-file on purpose: a multi-GB item must never sit
   /// in memory just to be copied somewhere. Returns null when the bytes are
-  /// not on this device; [ensureLocal] is the caller's job first, because
-  /// fetching them can take minutes and only the caller knows whether to wait.
-  ///
-  /// A deleted item is refused by having no content id at all, so there is no
-  /// separate check for it here — one that looked like protection but never
-  /// ran would be worse than none.
+  /// not on this device. Call [ensureLocal] first to wait for remote bytes.
   Future<Uint8List?> readContentRange(
     CloudItem item,
     int offset,
@@ -1931,11 +2010,12 @@ class CloudService implements ArchiveCloud {
     // See [ensureLocal]: this is the call that hands the plaintext out, one
     // range at a time, and a copy already running must stop at the switch
     // rather than finish it.
-    if (_closed) return null;
-    await start();
     final contentId = item.contentId;
-    if (contentId == null) return null;
-    return _storage.readFileRange(contentId, offset, length);
+    if (_closed || item.deleted || contentId == null) return null;
+    await start();
+    if (_closed) return null;
+    final bytes = await _storage.readFileRange(contentId, offset, length);
+    return _closed ? null : bytes;
   }
 
   /// Every preview the index currently points at.
@@ -1995,19 +2075,31 @@ class CloudService implements ArchiveCloud {
     final thumbId = item.thumbContentId;
     if (item.deleted || thumbId == null) return false;
     if (await _storage.hasFile(thumbId)) return true;
-    if (!_fetching.add(thumbId)) return true;
+    if (!_fetchingThumbnails.add(thumbId)) return true;
     try {
       for (final holder in await _holdersFor(item)) {
         if (await _sync.fetch(thumbId, holder)) return true;
       }
       return false;
     } finally {
-      Timer(const Duration(seconds: 30), () => _fetching.remove(thumbId));
+      Timer(
+        const Duration(seconds: 30),
+        () => _fetchingThumbnails.remove(thumbId),
+      );
     }
   }
 
   Future<void> _onContentReceived(String cid) async {
-    _fetching.remove(cid);
+    if (_closed) return;
+    _fetchingThumbnails.remove(cid);
+    final download = _fileDownloads[cid];
+    if (download != null) {
+      try {
+        if (await _storage.hasFile(cid)) download.finish(true);
+      } catch (error, stack) {
+        download.finishWithError(error, stack);
+      }
+    }
     final items = _indexRows()
         .where((item) => !item.deleted && item.contentId == cid)
         .toList();
@@ -2111,6 +2203,9 @@ class CloudService implements ArchiveCloud {
 
   Future<void> close() {
     _closed = true;
+    for (final download in _fileDownloads.values) {
+      download.finish(false);
+    }
     return _closing ??= _close();
   }
 
@@ -2125,6 +2220,9 @@ class CloudService implements ArchiveCloud {
     _integrityTimer?.cancel();
     await _syncSub?.cancel();
     await _contentSub?.cancel();
+    for (final subscription in _downloadSubscriptions) {
+      await subscription.cancel();
+    }
     await _sync.close();
     // A Riverpod StreamProvider may briefly keep its broadcast subscription
     // paused while its own container is being disposed. Awaiting close here
@@ -2141,7 +2239,14 @@ final cloudServiceProvider = Provider<CloudService?>((ref) {
   final service = CloudService(
     ref.read(storageProvider),
     GroupCloudSyncPort(group),
-    contentReceived: messaging.contentReceived.map((event) => event.contentId),
+    contentReceived: messaging.contentReceived
+        .where((event) => event.savedToPath == null)
+        .map((event) => event.contentId),
+    contentProgress: messaging.contentProgress
+        .where((event) => event.done > 0)
+        .map((event) => event.contentId),
+    contentFailed: messaging.contentDownloadFailed,
+    contentCancelled: messaging.contentDownloadCancelled,
     shareStoredContent: messaging.shareStoredContent,
   );
   final close = messaging.registerShutdownTask(service.close);

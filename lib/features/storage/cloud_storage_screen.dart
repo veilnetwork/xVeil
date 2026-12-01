@@ -2934,7 +2934,9 @@ class _CloudItemTileState extends State<_CloudItemTile> {
     if (_working) return;
     setState(() => _working = true);
     try {
-      await widget.service.ensureLocal(widget.item);
+      final downloaded = await widget.service.ensureLocal(widget.item);
+      if (!mounted) return;
+      if (!downloaded) _notice(AppL10n.of(context).cloudAttachmentFetchFailed);
       await _refresh();
     } catch (error) {
       if (mounted) _notice(shownCause(error, kind: 'cloud-download'));
