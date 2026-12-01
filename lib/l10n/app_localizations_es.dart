@@ -5868,6 +5868,9 @@ class AppL10nEs extends AppL10n {
   String get callDeviceSwitchFailed => 'No se pudo cambiar de dispositivo';
 
   @override
+  String get callConnectionFailed => 'No se pudo establecer la llamada.';
+
+  @override
   String get callSwitchCamera => 'Cambiar de cámara';
 
   @override

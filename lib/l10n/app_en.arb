@@ -2417,6 +2417,7 @@
   "callNoAudioDevices": "No audio devices available",
   "callNoCaptureDevices": "No capture devices available",
   "callDeviceSwitchFailed": "Could not switch device",
+  "callConnectionFailed": "Could not connect the call.",
   "callSwitchCamera": "Switch camera",
   "callScreenOn": "Sharing screen",
   "callScreenOff": "Share screen",

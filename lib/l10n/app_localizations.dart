@@ -10166,6 +10166,12 @@ abstract class AppL10n {
   /// **'Could not switch device'**
   String get callDeviceSwitchFailed;
 
+  /// No description provided for @callConnectionFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not connect the call.'**
+  String get callConnectionFailed;
+
   /// No description provided for @callSwitchCamera.
   ///
   /// In en, this message translates to:

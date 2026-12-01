@@ -121,6 +121,12 @@ const Duration _mediaWatchdogInterval = Duration(seconds: 1);
 /// admission before falling back from a permitted direct route to relay.
 const Duration kCallP2PSetupTimeout = Duration(seconds: 5);
 
+/// Local metadata reads must finish well before the peer stops ringing.
+const Duration kCallSetupLookupTimeout = Duration(seconds: 5);
+
+/// Submission of an offer or answer can finish after the dialog changed.
+enum CallSetupResult { ignored, submitted, failed }
+
 /// How long `media.start` may take before the call is torn down.
 ///
 /// Audio comes up in well under a second. A camera, and above all a screen
@@ -1386,13 +1392,13 @@ class CallService {
 
   /// Place a call to [peer] offering [media]. No-op if a call is already live or
   /// [media] is empty.
-  Future<void> placeCall(NodeId peer, CallMedia media) async {
+  Future<CallSetupResult> placeCall(NodeId peer, CallMedia media) async {
     final ready = _historyReady;
     if (ready != null) await ready;
-    if (_disposed) return;
-    if (_current != null && _current!.isLive) return; // one call at a time
-    if (media.isEmpty) return;
-    if (!_takeSlot()) return;
+    if (_disposed || (_current?.isLive ?? false) || media.isEmpty) {
+      return CallSetupResult.ignored;
+    }
+    if (!_takeSlot()) return CallSetupResult.ignored;
     final callId = _uuid.v4();
     final posture = _localPosture;
     // Unconditional: media on every route is sealed with a key derived from
@@ -1428,7 +1434,7 @@ class CallService {
     // Advisory proposal from our side; the answer finalizes the path once the
     // callee knows both postures. An anonymous caller is never P2P.
     final localAllowsP2P =
-        posture == CallPosture.direct && await _localAllowsP2P(peer);
+        posture == CallPosture.direct && await _readCallSetupPolicy(peer);
     // The offer states consent, not proof of an admitted direct session.
     // Ring first while endpoints warm in parallel. The callee still checks
     // reachability before its answer, and native media admission remains the
@@ -1438,47 +1444,61 @@ class CallService {
           ? CallTransportKind.onion
           : (localAllowsP2P ? CallTransportKind.p2p : CallTransportKind.relay),
     );
-    if (!stillDialing()) return;
-    final replyDevice = posture == CallPosture.direct
-        ? (await _messaging.localDeviceId()).hex
-        : null;
-    if (!stillDialing()) return;
-    _directSessionUnavailable = false;
-    _outgoingProposal = proposal.kind;
-    final sendOffer = _sendCallSignal(
-      peer,
-      CallSignal(
-        callId: callId,
-        type: CallSignalType.offer,
-        media: media,
-        posture: posture,
-        transport: proposal,
-        replyDevice: replyDevice,
-        mediaKey: localMediaKey,
-        protocolVersion: _signalProtocolVersion,
-        // A delayed live retry must not ring after the call's window closes.
-        sentAtMs: _now().millisecondsSinceEpoch,
-      ),
-    );
-    if (localAllowsP2P) {
-      unawaited(
-        _peerReachableWithoutBlockingSignal(peer).then((connected) {
-          if (stillDialing()) {
-            _directSessionUnavailable = !connected;
-          }
-        }),
+    if (!stillDialing()) return CallSetupResult.ignored;
+    var offerAttempted = false;
+    try {
+      final replyDevice = posture == CallPosture.direct
+          ? await _readCallReplyDevice()
+          : null;
+      if (!stillDialing()) return CallSetupResult.ignored;
+      _directSessionUnavailable = false;
+      _outgoingProposal = proposal.kind;
+      offerAttempted = true;
+      final sendOffer = _sendCallSignal(
+        peer,
+        CallSignal(
+          callId: callId,
+          type: CallSignalType.offer,
+          media: media,
+          posture: posture,
+          transport: proposal,
+          replyDevice: replyDevice,
+          mediaKey: localMediaKey,
+          protocolVersion: _signalProtocolVersion,
+          // A delayed live retry must not ring after the call's window closes.
+          sentAtMs: _now().millisecondsSinceEpoch,
+        ),
       );
+      if (localAllowsP2P) {
+        unawaited(
+          _peerReachableWithoutBlockingSignal(peer).then((connected) {
+            if (stillDialing()) {
+              _directSessionUnavailable = !connected;
+            }
+          }),
+        );
+      }
+      await sendOffer;
+      return CallSetupResult.submitted;
+    } catch (error) {
+      // The live offer may have arrived before its durable enqueue failed.
+      if (!stillDialing()) {
+        return _current?.callId == callId && _current?.isLive == true
+            ? CallSetupResult.submitted
+            : CallSetupResult.ignored;
+      }
+      _endCallSetup(_current!, error, notifyPeer: offerAttempted);
+      return CallSetupResult.failed;
     }
-    await sendOffer;
   }
 
   /// Accept the ringing incoming call.
-  Future<void> accept() async {
+  Future<CallSetupResult> accept() async {
     final c = _current;
     if (c == null ||
         c.direction != CallDirection.incoming ||
         c.status != CallStatus.ringing) {
-      return;
+      return CallSetupResult.ignored;
     }
     // Only a possible direct path needs peer-specific P2P consent. Keep
     // ringing bounded while that policy reads the contact or device record.
@@ -1489,7 +1509,8 @@ class CallService {
       peerConsentsP2P: c.transport == CallTransportKind.p2p,
       peerReachable: true,
     );
-    if (transport == CallTransportKind.p2p && !await _localAllowsP2P(c.peer)) {
+    if (transport == CallTransportKind.p2p &&
+        !await _readCallSetupPolicy(c.peer)) {
       transport = CallTransportKind.relay;
     }
     final current = _current;
@@ -1497,7 +1518,7 @@ class CallService {
         current.callId != c.callId ||
         current.peer != c.peer ||
         current.status != CallStatus.ringing) {
-      return;
+      return CallSetupResult.ignored;
     }
     _cancelRingTimeout();
     _directSessionUnavailable = false;
@@ -1521,34 +1542,74 @@ class CallService {
     // The answer is authenticated under the shared identity, but native media
     // packets are attributed to the physical device that picked up. Carry its
     // address explicitly so the caller opens the media channel for that device.
-    final answerDevice = c.localPosture == CallPosture.direct
-        ? (await _messaging.localDeviceId()).hex
-        : null;
-    if (!stillAccepting()) return;
-    final sendAnswer = _sendCallSignal(
-      c.peer,
-      CallSignal(
-        callId: c.callId,
-        type: CallSignalType.answer,
-        media: c.media,
-        posture: c.localPosture,
-        transport: CallTransportProposal(transport),
-        replyDevice: answerDevice,
-        mediaKey: c.localMediaKey,
-        protocolVersion: _signalProtocolVersion,
-      ),
-    );
-    if (transport == CallTransportKind.p2p) {
-      unawaited(_peerReachableWithoutBlockingSignal(c.peer));
+    try {
+      final answerDevice = c.localPosture == CallPosture.direct
+          ? await _readCallReplyDevice()
+          : null;
+      if (!stillAccepting()) return CallSetupResult.ignored;
+      final sendAnswer = _sendCallSignal(
+        c.peer,
+        CallSignal(
+          callId: c.callId,
+          type: CallSignalType.answer,
+          media: c.media,
+          posture: c.localPosture,
+          transport: CallTransportProposal(transport),
+          replyDevice: answerDevice,
+          mediaKey: c.localMediaKey,
+          protocolVersion: _signalProtocolVersion,
+        ),
+      );
+      if (transport == CallTransportKind.p2p) {
+        unawaited(_peerReachableWithoutBlockingSignal(c.peer));
+      }
+      await sendAnswer;
+    } catch (error) {
+      if (!stillAccepting()) return CallSetupResult.ignored;
+      _endCallSetup(_current!, error, notifyPeer: true);
+      return CallSetupResult.failed;
     }
-    await sendAnswer;
-    if (!stillAccepting()) return;
+    if (!stillAccepting()) return CallSetupResult.ignored;
     // Device fan-out: the ring may still be sounding on this identity's other
     // devices. Tell THEM (never the caller) it was answered here, so their
     // ringing stops without a missed call. `onBehalfOf` carries the caller so
     // each sibling can match its ringing (peer, callId) pair.
     unawaited(_notifySiblings(c, CallEndReason.answeredElsewhere));
     unawaited(_startMedia());
+    return CallSetupResult.submitted;
+  }
+
+  Future<bool> _readCallSetupPolicy(NodeId peer) async {
+    try {
+      return await _localAllowsP2P(peer).timeout(kCallSetupLookupTimeout);
+    } catch (error) {
+      devLog(() => 'xVeil[call-sig]: P2P policy unavailable: $error');
+      return false;
+    }
+  }
+
+  Future<String> _readCallReplyDevice() async =>
+      (await _messaging.localDeviceId().timeout(kCallSetupLookupTimeout)).hex;
+
+  void _endCallSetup(Call call, Object error, {required bool notifyPeer}) {
+    devLog(() => 'xVeil[call-sig]: call setup failed: $error');
+    _end(CallEndReason.error, origin: CallEndOrigin.setupFailure);
+    if (notifyPeer) unawaited(_notifyCallSetupFailure(call));
+  }
+
+  Future<void> _notifyCallSetupFailure(Call call) async {
+    try {
+      // The terminal state is already committed. Address the peer's identity
+      // explicitly because the ended call no longer supplies the binding.
+      await _sendControl(
+        call.mediaIdentity,
+        call.callId,
+        CallSignalType.end,
+        CallEndReason.error,
+      );
+    } catch (error) {
+      devLog(() => 'xVeil[call-sig]: setup failure notice failed: $error');
+    }
   }
 
   /// Tell this identity's other devices (never the caller) that the ring was

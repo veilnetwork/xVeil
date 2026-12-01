@@ -5849,6 +5849,9 @@ class AppL10nRu extends AppL10n {
   String get callDeviceSwitchFailed => 'Не удалось переключить устройство';
 
   @override
+  String get callConnectionFailed => 'Не удалось установить звонок.';
+
+  @override
   String get callSwitchCamera => 'Переключить камеру';
 
   @override

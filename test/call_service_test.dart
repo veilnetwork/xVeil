@@ -1448,6 +1448,155 @@ void main() {
       expect(svc.current?.transport, CallTransportKind.relay);
     });
 
+    for (final incoming in [false, true]) {
+      final direction = incoming ? 'incoming' : 'outgoing';
+
+      test(
+        '$direction call falls back to relay when P2P policy cannot be read',
+        () async {
+          final fake = _FakeMessaging();
+          final svc = CallService(
+            fake,
+            localAllowsP2P: (_) async => throw StateError('policy read failed'),
+          )..start();
+          addTearDown(svc.dispose);
+
+          if (incoming) {
+            fake.onCallSignal!(
+              peer,
+              const CallSignal(
+                callId: 'policy-failed',
+                type: CallSignalType.offer,
+                posture: CallPosture.direct,
+                transport: CallTransportProposal(CallTransportKind.p2p),
+              ),
+            );
+            expect(await svc.accept(), CallSetupResult.submitted);
+          } else {
+            expect(
+              await svc.placeCall(peer, const CallMedia(audio: true)),
+              CallSetupResult.submitted,
+            );
+          }
+
+          expect(
+            fake.sent.single.type,
+            incoming ? CallSignalType.answer : CallSignalType.offer,
+          );
+          expect(fake.sent.single.transport?.kind, CallTransportKind.relay);
+          expect(svc.current?.isLive, isTrue);
+        },
+      );
+
+      for (final failAddress in [true, false]) {
+        final stage = failAddress ? 'device address' : 'call signal';
+        test(
+          '$direction $stage failure ends the call and releases the slot',
+          () async {
+            final fake = _FakeMessaging();
+            final initialSignal = incoming
+                ? CallSignalType.answer
+                : CallSignalType.offer;
+            if (failAddress) {
+              fake.readLocalDevice = () async =>
+                  throw StateError('device is unavailable');
+            } else {
+              fake.beforeSend = (signal) async {
+                if (signal.type == initialSignal) {
+                  throw StateError('send failed');
+                }
+              };
+            }
+            final slot = CallSlot();
+            final svc = CallService(fake, callSlot: slot)..start();
+            addTearDown(svc.dispose);
+            final ended = <Call>[];
+            final sub = svc.changes.listen((call) {
+              if (call?.status == CallStatus.ended) ended.add(call!);
+            });
+            addTearDown(sub.cancel);
+
+            if (incoming) {
+              fake.onCallSignal!(
+                peer,
+                const CallSignal(
+                  callId: 'setup-failed',
+                  type: CallSignalType.offer,
+                  posture: CallPosture.direct,
+                  transport: CallTransportProposal(CallTransportKind.relay),
+                ),
+              );
+              expect(await svc.accept(), CallSetupResult.failed);
+            } else {
+              expect(
+                await svc.placeCall(peer, const CallMedia(audio: true)),
+                CallSetupResult.failed,
+              );
+            }
+            await Future<void>.delayed(Duration.zero);
+
+            expect(svc.current, isNull);
+            expect(slot.owner, isNull);
+            expect(fake.backgroundStashPaused, isFalse);
+            expect(ended.single.endReason, CallEndReason.error);
+            if (incoming || !failAddress) {
+              final signal = fake.sent.single;
+              expect(signal.type, CallSignalType.end);
+              expect(signal.callId, ended.single.callId);
+              expect(signal.reason, CallEndReason.error);
+            } else {
+              expect(fake.sent, isEmpty);
+            }
+
+            fake.readLocalDevice = null;
+            fake.beforeSend = null;
+            await svc.placeCall(peer, const CallMedia(audio: true));
+            expect(svc.current?.status, CallStatus.dialing);
+            expect(svc.current?.callId, isNot(ended.single.callId));
+          },
+        );
+      }
+    }
+
+    test(
+      'a late offer enqueue error leaves an answered call connecting',
+      () async {
+        final enqueue = Completer<void>();
+        final entered = Completer<void>();
+        final fake = _FakeMessaging()
+          ..beforeSend = (signal) async {
+            if (signal.type == CallSignalType.offer) {
+              entered.complete();
+              await enqueue.future;
+            }
+          };
+        final svc = CallService(fake)..start();
+        addTearDown(svc.dispose);
+        final placing = svc.placeCall(peer, const CallMedia(audio: true));
+        await entered.future;
+        final callId = svc.current!.callId;
+        fake.onCallSignal!(
+          peer,
+          CallSignal(
+            callId: callId,
+            type: CallSignalType.answer,
+            posture: CallPosture.direct,
+            transport: const CallTransportProposal(CallTransportKind.relay),
+          ),
+        );
+        expect(svc.current?.status, CallStatus.connecting);
+
+        enqueue.completeError(StateError('durable enqueue failed'));
+        expect(await placing, CallSetupResult.submitted);
+        expect(svc.current?.callId, callId);
+        expect(svc.current?.status, CallStatus.connecting);
+        expect(
+          fake.sent.where((signal) => signal.type == CallSignalType.end),
+          isEmpty,
+        );
+      },
+    );
+
     test('anonymous outgoing call never proposes p2p', () async {
       final fake = _FakeMessaging()..anon = true;
       final svc = CallService(
@@ -1532,44 +1681,45 @@ void main() {
       });
     }
 
-    test('an unresolved P2P policy cannot extend incoming ring timeout', () {
-      fakeAsync((async) {
-        final fake = _FakeMessaging();
-        final policy = Completer<bool>();
-        final svc = CallService(
-          fake,
-          localAllowsP2P: (_) => policy.future,
-        )..start();
-        try {
-          fake.onCallSignal!(
-            peer,
-            const CallSignal(
-              callId: 'pending-p2p-policy',
-              type: CallSignalType.offer,
-              posture: CallPosture.direct,
-              transport: CallTransportProposal(CallTransportKind.p2p),
-            ),
-          );
-          unawaited(svc.accept());
-          async.flushMicrotasks();
-          expect(svc.current?.status, CallStatus.ringing);
-          expect(fake.sent, isEmpty);
+    test(
+      'an unresolved incoming P2P policy falls back to relay after its deadline',
+      () {
+        fakeAsync((async) {
+          final fake = _FakeMessaging();
+          final policy = Completer<bool>();
+          final svc = CallService(fake, localAllowsP2P: (_) => policy.future)
+            ..start();
+          try {
+            fake.onCallSignal!(
+              peer,
+              const CallSignal(
+                callId: 'pending-p2p-policy',
+                type: CallSignalType.offer,
+                posture: CallPosture.direct,
+                transport: CallTransportProposal(CallTransportKind.p2p),
+              ),
+            );
+            unawaited(svc.accept());
+            async.flushMicrotasks();
+            expect(svc.current?.status, CallStatus.ringing);
+            expect(fake.sent, isEmpty);
 
-          async.elapse(kCallRingTimeout);
+            async.elapse(kCallSetupLookupTimeout);
 
-          expect(fake.sent.single.type, CallSignalType.reject);
-          expect(fake.sent.single.reason, CallEndReason.timeout);
-          expect(svc.current?.isLive, isNot(true));
-          policy.complete(true);
-          async.flushMicrotasks();
-          expect(fake.sent, hasLength(1));
-        } finally {
-          svc.dispose();
-          if (!policy.isCompleted) policy.complete(false);
-          async.flushMicrotasks();
-        }
-      });
-    });
+            expect(fake.sent.single.type, CallSignalType.answer);
+            expect(fake.sent.single.transport?.kind, CallTransportKind.relay);
+            expect(svc.current?.status, CallStatus.connecting);
+            policy.complete(true);
+            async.flushMicrotasks();
+            expect(fake.sent, hasLength(1));
+          } finally {
+            svc.dispose();
+            if (!policy.isCompleted) policy.complete(false);
+            async.flushMicrotasks();
+          }
+        });
+      },
+    );
 
     test(
       'incoming answer does not wait for NAT and announces actual relay fallback',
@@ -4843,7 +4993,7 @@ void main() {
 
     for (final readsPolicy in [true, false]) {
       final lookup = readsPolicy ? 'P2P policy' : 'device lookup';
-      test('dial timeout covers a pending $lookup', () {
+      test('dial setup bounds a pending $lookup', () {
         fakeAsync((async) {
           final pending = Completer<void>();
           var lookupStarted = false;
@@ -4873,14 +5023,19 @@ void main() {
             expect(svc.current?.status, CallStatus.dialing);
             expect(fake.sent, isEmpty);
 
-            async.elapse(kCallRingTimeout);
+            async.elapse(kCallSetupLookupTimeout);
 
-            expect(svc.current, isNull);
-            expect(fake.sent.single.type, CallSignalType.cancel);
-            expect(fake.sent.single.reason, CallEndReason.timeout);
+            if (readsPolicy) {
+              expect(svc.current?.status, CallStatus.dialing);
+              expect(fake.sent.single.type, CallSignalType.offer);
+              expect(fake.sent.single.transport?.kind, CallTransportKind.relay);
+            } else {
+              expect(svc.current, isNull);
+              expect(fake.sent, isEmpty);
+            }
             pending.complete();
             async.flushMicrotasks();
-            expect(fake.sent, hasLength(1));
+            expect(fake.sent, hasLength(readsPolicy ? 1 : 0));
           } finally {
             svc.dispose();
             if (!pending.isCompleted) pending.complete();
@@ -4960,7 +5115,7 @@ void main() {
 
           fake.sendGate!.complete();
           async.flushMicrotasks();
-          expect(placing, completion(isNull));
+          expect(placing, completion(CallSetupResult.submitted));
 
           // Keep media demonstrably live past the old 75-second failure point.
           for (var i = 0; i < 16; i++) {
@@ -13495,6 +13650,7 @@ class _FakeMessaging implements MessagingService {
   /// When set, [sendCallSignal] records the signal only after the gate
   /// completes — models the slow durable (encrypted-store) enqueue.
   Completer<void>? sendGate;
+  Future<void> Function(CallSignal)? beforeSend;
   Completer<void>? rejectedHealthCompletion;
   Future<NodeId> Function()? readLocalDevice;
 
@@ -13534,6 +13690,8 @@ class _FakeMessaging implements MessagingService {
   }) async {
     final gate = sendGate;
     if (gate != null) await gate.future;
+    final prepare = beforeSend;
+    if (prepare != null) await prepare(signal);
     if (admitTransport?.call() == false) {
       await rejectedHealthCompletion?.future;
       return;

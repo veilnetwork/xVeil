@@ -1173,7 +1173,11 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
           await _callPlace(req);
           return;
         case '/call_accept':
-          await _callAction(req, (svc) => svc.accept());
+          await _callAction(req, (svc) async {
+            if (await svc.accept() == CallSetupResult.failed) {
+              throw StateError('could not accept call');
+            }
+          });
           return;
         case '/call_reject':
           await _callAction(
@@ -7937,7 +7941,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
     final peer = _peer(req);
     if (peer == null) return;
     final media = req.uri.queryParameters['media']?.trim() ?? 'audio';
-    await ref
+    final result = await ref
         .read(callServiceProvider)
         .placeCall(
           peer,
@@ -7947,6 +7951,10 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
             screen: media == 'screen',
           ),
         );
+    if (result == CallSetupResult.failed) {
+      await _json(req, {'ok': false, 'error': 'could not place call'}, status: 503);
+      return;
+    }
     await _callState(req);
   }
 

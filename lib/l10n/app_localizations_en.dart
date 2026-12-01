@@ -5800,6 +5800,9 @@ class AppL10nEn extends AppL10n {
   String get callDeviceSwitchFailed => 'Could not switch device';
 
   @override
+  String get callConnectionFailed => 'Could not connect the call.';
+
+  @override
   String get callSwitchCamera => 'Switch camera';
 
   @override

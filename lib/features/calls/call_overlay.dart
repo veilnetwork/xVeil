@@ -90,6 +90,22 @@ class _CallOverlayState extends ConsumerState<CallOverlay>
     );
   }
 
+  void _observeCall(Call? previous, Call? next) {
+    _observePeerVideo(previous, next);
+    if (previous == null ||
+        next == null ||
+        previous.callId != next.callId ||
+        previous.status == CallStatus.active ||
+        !previous.isLive ||
+        next.status != CallStatus.ended ||
+        next.endReason != CallEndReason.error) {
+      return;
+    }
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(AppL10n.of(context).callConnectionFailed)),
+    );
+  }
+
   Future<List<CallMediaDevice>?> _loadCaptureDevices(
     CallService svc,
     String callId,
@@ -320,7 +336,7 @@ class _CallOverlayState extends ConsumerState<CallOverlay>
       _videoBeforeSourceChange = null;
       return const SizedBox.shrink();
     }
-    ref.listen<Call?>(currentCallProvider, _observePeerVideo);
+    ref.listen<Call?>(currentCallProvider, _observeCall);
     final call = ref.watch(currentCallProvider);
     if (call == null || call.status == CallStatus.ended) {
       _callId = null;

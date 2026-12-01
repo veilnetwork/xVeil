@@ -25,7 +25,8 @@ import '../domain/chat.dart';
 import '../domain/group.dart' show GroupRole;
 import '../domain/group_call.dart' show GroupCallStatus;
 import 'app_controller.dart';
-import 'call_service.dart' show callServiceProvider, currentCallProvider;
+import 'call_service.dart'
+    show CallSetupResult, callServiceProvider, currentCallProvider;
 import 'group_call_service.dart'
     show GroupCallService, groupCallServiceProvider;
 import 'group_service_providers.dart';
@@ -523,7 +524,7 @@ class ApiServerController extends Notifier<ApiConfig> {
       return 'invalid peer';
     }
     try {
-      await ref
+      final result = await ref
           .read(callServiceProvider)
           .placeCall(
             peer,
@@ -533,7 +534,7 @@ class ApiServerController extends Notifier<ApiConfig> {
               screen: media == 'screen',
             ),
           );
-      return null;
+      return result == CallSetupResult.failed ? 'could not place call' : null;
     } catch (e) {
       return '$e';
     }
@@ -563,7 +564,9 @@ class ApiServerController extends Notifier<ApiConfig> {
       case 'hangup':
         await svc.hangup(origin: CallEndOrigin.localApi);
       case 'accept':
-        await svc.accept();
+        if (await svc.accept() == CallSetupResult.failed) {
+          throw StateError('could not accept call');
+        }
       case 'reject':
         await svc.reject(origin: CallEndOrigin.localApi);
     }

@@ -2350,6 +2350,7 @@
   "callNoAudioDevices": "Аудиоустройства недоступны",
   "callNoCaptureDevices": "Устройства захвата недоступны",
   "callDeviceSwitchFailed": "Не удалось переключить устройство",
+  "callConnectionFailed": "Не удалось установить звонок.",
   "callSwitchCamera": "Переключить камеру",
   "callScreenOn": "Показ экрана",
   "callScreenOff": "Показать экран",

@@ -20,6 +20,7 @@ enum CallEndOrigin {
   mediaRepairFailure,
   routeMismatch,
   routeHandoverFailure,
+  setupFailure,
 }
 
 /// The call-session lifecycle. Phase 1 (control plane) drives everything up to

@@ -125,6 +125,7 @@ class _FakeMessaging implements MessagingService {
   @override
   bool backgroundStashPaused = false;
   final List<CallSignal> sent = [];
+  bool failOffer = false;
 
   @override
   bool get isAnonymousIdentity => false;
@@ -140,6 +141,9 @@ class _FakeMessaging implements MessagingService {
 
   @override
   Future<void> sendCallSignal(NodeId peer, CallSignal signal) async {
+    if (failOffer && signal.type == CallSignalType.offer) {
+      throw StateError('offer enqueue failed');
+    }
     sent.add(signal);
   }
 
@@ -183,6 +187,36 @@ Future<void> _acceptOfferedCall(
 }
 
 void main() {
+  testWidgets('a failed call setup is reported after the overlay closes', (
+    tester,
+  ) async {
+    final service = CallService(_FakeMessaging()..failOffer = true)..start();
+    addTearDown(service.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appControllerProvider.overrideWith(_ReadyAppController.new),
+          callServiceProvider.overrideWithValue(service),
+        ],
+        child: const MaterialApp(
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+          locale: Locale('ru'),
+          home: Scaffold(body: Stack(children: [CallOverlay()])),
+        ),
+      ),
+    );
+
+    expect(
+      await service.placeCall(_peer(), const CallMedia(audio: true)),
+      CallSetupResult.failed,
+    );
+    await tester.pumpAndSettle();
+    expect(service.current, isNull);
+    expect(find.text('Не удалось установить звонок.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final (path, replaceCall) in [
     ('settings', true),
     ('screen list', true),
