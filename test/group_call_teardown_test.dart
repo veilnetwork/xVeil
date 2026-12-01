@@ -161,6 +161,7 @@ class _GatedMedia extends GroupCallMediaController {
   int starts = 0;
   int stops = 0;
   Completer<bool>? nextStart;
+  Future<void> Function(int)? onStop;
 
   @override
   Future<bool> start(GroupCall call) async {
@@ -175,6 +176,7 @@ class _GatedMedia extends GroupCallMediaController {
   @override
   Future<void> stop() async {
     stops++;
+    await onStop?.call(stops);
   }
 
   @override
@@ -710,6 +712,188 @@ void main() {
     );
     await ringing;
   }
+
+  test(
+    'a late exclusion cannot stop media or release the next call slot',
+    () async {
+      final groups = _FakeGroups(NodeId.fromHex('a' * 64));
+      final slot = CallSlot();
+      final firstStop = Completer<void>(), extraStop = Completer<void>();
+      final media = _GatedMedia()
+        ..onStop = (number) => (number == 1 ? firstStop : extraStop).future;
+      final service = GroupCallService(groups, media: media, callSlot: slot)
+        ..start();
+      final verdict = Completer<void>();
+      addTearDown(() async {
+        if (!verdict.isCompleted) verdict.complete();
+        if (!firstStop.isCompleted) firstStop.complete();
+        if (!extraStop.isCompleted) extraStop.complete();
+        await service.dispose();
+        await groups.close();
+      });
+
+      expect(
+        await service.startCall(groupId, const CallMedia(audio: true)),
+        isTrue,
+      );
+      await pumpEventQueue();
+      groups.excludeOnceGate = verdict;
+      groups.changes.value++;
+      await pumpEventQueue();
+      expect(groups.excludeOnceGate, isNull);
+      await service.leave();
+      expect(slot.owner, CallSlotOwner.group);
+      verdict.complete();
+      await pumpEventQueue();
+      final retiredReason = service.current?.endReason;
+      final retiredStops = media.stops;
+
+      firstStop.complete();
+      await pumpEventQueue();
+      expect(slot.owner, isNull);
+      expect(
+        await service.startCall(groupId, const CallMedia(audio: true)),
+        isTrue,
+      );
+      extraStop.complete();
+      await pumpEventQueue();
+      expect(slot.owner, CallSlotOwner.group);
+      expect(service.current?.status, GroupCallStatus.active);
+      expect(retiredReason, CallEndReason.hangup);
+      expect(retiredStops, 1);
+    },
+  );
+
+  test('disposing joins a pending group media stop', () async {
+    final groups = _FakeGroups(NodeId.fromHex('a' * 64));
+    final slot = CallSlot(), stopped = Completer<void>();
+    final media = _GatedMedia()
+      ..onStop = (number) async {
+        if (number == 1) await stopped.future;
+      };
+    final service = GroupCallService(groups, media: media, callSlot: slot)
+      ..start();
+    Future<void>? disposal;
+    addTearDown(() async {
+      if (!stopped.isCompleted) stopped.complete();
+      await (disposal ?? service.dispose());
+      await groups.close();
+    });
+    expect(
+      await service.startCall(groupId, const CallMedia(audio: true)),
+      isTrue,
+    );
+    await service.leave();
+    var disposed = false;
+    disposal = service.dispose().then<void>((_) {
+      disposed = true;
+    });
+    await pumpEventQueue();
+    expect(slot.owner, CallSlotOwner.group);
+    expect(media.stops, 1);
+    expect(disposed, isFalse);
+    stopped.complete();
+    await disposal;
+    expect(slot.owner, isNull);
+  });
+
+  for (final rejoin in [false, true]) {
+    test(
+      'an old admission reply cannot end the current room (rejoin=$rejoin)',
+      () async {
+        final groups = _FakeGroups(NodeId.fromHex('a' * 64));
+        final slot = CallSlot(), verdict = Completer<void>();
+        final media = _GatedMedia();
+        final service = GroupCallService(groups, media: media, callSlot: slot)
+          ..start();
+        addTearDown(() async {
+          if (!verdict.isCompleted) verdict.complete();
+          await service.dispose();
+          await groups.close();
+        });
+        await ring(service, groups);
+        expect(await service.join(), isTrue);
+        await pumpEventQueue();
+        final room = service.current?.callId;
+        groups.excludeOnceGate = verdict;
+        groups.changes.value++;
+        await pumpEventQueue();
+        expect(groups.excludeOnceGate, isNull);
+        if (rejoin) {
+          await service.leave();
+          await pumpEventQueue();
+          expect(await service.joinRoom(groupId), isTrue);
+        } else {
+          groups.changes.value++;
+        }
+        await pumpEventQueue();
+        expect(service.current?.callId, room);
+        verdict.complete();
+        await pumpEventQueue();
+        expect(service.current?.status, GroupCallStatus.active);
+        expect(slot.owner, CallSlotOwner.group);
+        expect(media.stops, rejoin ? 1 : 0);
+      },
+    );
+  }
+
+  test(
+    'a failed membership read can retry and apply a confirmed exclusion',
+    () async {
+      final groups = _FakeGroups(NodeId.fromHex('a' * 64));
+      final slot = CallSlot();
+      final service = GroupCallService(
+        groups,
+        media: _GatedMedia(),
+        callSlot: slot,
+      )..start();
+      addTearDown(() async {
+        await service.dispose();
+        await groups.close();
+      });
+      expect(
+        await service.startCall(groupId, const CallMedia(audio: true)),
+        isTrue,
+      );
+      await pumpEventQueue();
+
+      groups.failNextAt = 'state';
+      groups.changes.value++;
+      await pumpEventQueue();
+      expect(service.current?.status, GroupCallStatus.active);
+      expect(slot.owner, CallSlotOwner.group);
+
+      groups.excludeOnceGate = Completer<void>()..complete();
+      groups.changes.value++;
+      await pumpEventQueue();
+      expect(service.current?.endReason, CallEndReason.error);
+      expect(slot.owner, isNull);
+    },
+  );
+
+  test('a repeated leave from the media stop callback is ignored', () async {
+    final groups = _FakeGroups(NodeId.fromHex('a' * 64));
+    final media = _GatedMedia();
+    final service = GroupCallService(groups, media: media)..start();
+    addTearDown(() async {
+      await service.dispose();
+      await groups.close();
+    });
+    media.onStop = (number) async {
+      if (number == 1) await service.leave();
+    };
+    expect(
+      await service.startCall(groupId, const CallMedia(audio: true)),
+      isTrue,
+    );
+    await service.leave();
+    await pumpEventQueue();
+    expect(media.stops, 1);
+    expect(
+      groups.sent.where((signal) => signal == GroupCallSignalType.leave),
+      hasLength(1),
+    );
+  });
 
   for (final join in [false, true]) {
     for (final stage in ['state', 'admission', 'signal']) {

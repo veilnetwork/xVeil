@@ -163,6 +163,7 @@ class GroupCallService {
   StreamSubscription<GroupCallCameraFailure>? _cameraUnavailableSubscription;
   int _cameraOperationEpoch = 0;
   int _callAttemptEpoch = 0;
+  int _membershipCheckEpoch = 0;
   Timer? _ringTimer;
   Timer? _heartbeatTimer;
   Timer? _reannounceTimer;
@@ -229,7 +230,16 @@ class GroupCallService {
     });
   }
 
-  void _onGroupChanged() => unawaited(_reconcileMembership());
+  void _onGroupChanged() {
+    unawaited(
+      _reconcileMembership().catchError((Object error) {
+        devLog(
+          () =>
+              'xVeil[group-call]: membership check failed (${error.runtimeType})',
+        );
+      }),
+    );
+  }
 
   /// The call this pass was about, as it stands NOW — or null if it is no
   /// longer the one to publish against.
@@ -245,38 +255,28 @@ class GroupCallService {
   /// Matching the id is not enough on its own: it says the room is the same
   /// room, not that the snapshot is still the truth about it. So the caller
   /// takes the CURRENT one from here and merges only the fields it owns.
-  GroupCall? _stillCurrent(GroupCall was) {
-    final live = _current;
-    if (live == null || live.callId != was.callId || !live.isLive) return null;
-    return live;
-  }
+  GroupCall? _stillCurrent(GroupCall was, int attempt) =>
+      attempt == _callAttemptEpoch && _stillOn(was) ? _current : null;
 
   Future<void> _reconcileMembership() async {
     final call = _current;
     if (call == null || !call.isLive) return;
+    final attempt = _callAttemptEpoch;
+    final check = ++_membershipCheckEpoch;
     final state = await _groups.stateOf(call.groupId);
     final admission = await _groups.currentVoiceChannelAdmission(
       call.groupId,
       call.channelId,
     );
+    if (check != _membershipCheckEpoch) return;
+    final live = _stillCurrent(call, attempt);
+    if (live == null) return;
     if (state == null ||
         admission == null ||
         !admission.recipients.contains(_groups.selfId)) {
-      // Against the room this verdict was computed FOR, the same check the
-      // participant update below already makes. Both reads above are awaited,
-      // and a room can end and another begin while they run — so an exclusion
-      // decided about the old one used to end whichever room happened to be
-      // current when it landed.
-      if (_current?.callId == call.callId) {
-        _end(CallEndReason.error, roomOver: true);
-      }
+      _end(CallEndReason.error, roomOver: true);
       return;
     }
-    // From here on the CURRENT call, not the snapshot this pass started from:
-    // the two reads above are awaited, and what they say about membership must
-    // be merged onto whatever else has happened meanwhile.
-    final live = _stillCurrent(call);
-    if (live == null) return;
     final participants = Map<String, GroupCallParticipant>.from(
       live.participants,
     );
@@ -298,6 +298,10 @@ class GroupCallService {
         ),
       );
       await _syncMedia();
+      if (check != _membershipCheckEpoch ||
+          _stillCurrent(live, attempt) == null) {
+        return;
+      }
       if ((epochChanged || channelEpochChanged) &&
           live.isJoined(_groups.selfId)) {
         if (channelEpochChanged) {
@@ -988,6 +992,7 @@ class GroupCallService {
   Future<void> _heartbeat() async {
     final call = _current;
     if (call == null || !call.isLive || !call.isJoined(_groups.selfId)) return;
+    final attempt = _callAttemptEpoch;
     await _groups.broadcastGroupCallSignal(
       call.groupId,
       channelId: call.channelId,
@@ -1000,7 +1005,7 @@ class GroupCallService {
     );
     // The broadcast above is awaited, so the liveness verdict below has to be
     // computed against — and written back onto — the call as it stands now.
-    final live = _stillCurrent(call);
+    final live = _stillCurrent(call, attempt);
     if (live == null) return;
     _maybeRequestMediaRepair(live);
     final now = _now();
@@ -1115,19 +1120,32 @@ class GroupCallService {
     if (!_changes.isClosed) _changes.add(call);
   }
 
-  Future<void> _stopMediaAndReleaseSlot() async {
-    try {
-      await _media?.stop();
-    } catch (_) {
-      // Teardown is best-effort, but the global slot must never leak.
-    } finally {
-      _releaseSlot();
-    }
+  ({int attempt, Future<void> stopped})? _mediaStop;
+
+  Future<void> _stopMediaAndReleaseSlot() {
+    final attempt = _callAttemptEpoch;
+    final pending = _mediaStop;
+    if (pending != null && pending.attempt == attempt) return pending.stopped;
+    final lease = _slotLease;
+    final completion = Completer<void>();
+    // A synchronous media callback can dispose the service while stop starts.
+    _mediaStop = (attempt: attempt, stopped: completion.future);
+    unawaited(() async {
+      try {
+        await _media?.stop();
+      } catch (_) {
+        // Release the lease even if media cleanup reports an error.
+      } finally {
+        if (identical(_slotLease, lease)) _releaseSlot();
+        completion.complete();
+      }
+    }());
+    return completion.future;
   }
 
   void _end(CallEndReason reason, {bool roomOver = false}) {
     final call = _current;
-    if (call == null) return;
+    if (call == null || !call.isLive) return;
     ++_callAttemptEpoch;
     _audioExpectedSince.clear();
     _lastMediaRepairJoinAt = null;
@@ -1135,7 +1153,6 @@ class GroupCallService {
       // The room itself is finished (admin end / membership lost): bury the
       // call id and drop the banner.
       _rememberEndedCall(call.groupId, call.callId);
-      _forgetRoom(call.groupId, call.channelId);
     } else {
       // WE left the room (decline / missed / hangup) but it keeps going for
       // the others: never ring this call id again, keep the banner offer.
@@ -1147,11 +1164,7 @@ class GroupCallService {
     _reannounceTimer?.cancel();
     _reannounceTimer = null;
     _cancelChannelEpochReannounces();
-    if (_media == null) {
-      _releaseSlot();
-    } else {
-      unawaited(_stopMediaAndReleaseSlot());
-    }
+    // Media teardown can notify a listener while stop is on the stack.
     _set(
       call.copyWith(
         status: GroupCallStatus.ended,
@@ -1159,6 +1172,12 @@ class GroupCallService {
         endReason: reason,
       ),
     );
+    if (roomOver) _forgetRoom(call.groupId, call.channelId);
+    if (_media == null) {
+      _releaseSlot();
+    } else {
+      unawaited(_stopMediaAndReleaseSlot());
+    }
   }
 
   void _recordRoom(GroupCallSignal signal) {
@@ -1279,7 +1298,11 @@ class GroupCallService {
     _callSlot?.release(lease);
   }
 
-  Future<void> dispose() async {
+  Future<void>? _disposal;
+
+  Future<void> dispose() => _disposal ??= _dispose();
+
+  Future<void> _dispose() async {
     _disposed = true;
     _current = null;
     _groups.changes.removeListener(_onGroupChanged);
