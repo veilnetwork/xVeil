@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
@@ -428,6 +429,7 @@ typedef _ApplyConfigNative =
     );
 typedef _ApplyConfigDart =
     int Function(Pointer<Void>, Pointer<Uint8>, int, Pointer<Pointer<Utf8>>);
+typedef _ConfigTarget = ({int node, int apply, int free});
 //   int veil_node_reload_identity(const VeilNode*, char** err_out);
 typedef _ReloadIdentityNative =
     Int32 Function(Pointer<Void>, Pointer<Pointer<Utf8>>);
@@ -2835,7 +2837,16 @@ class EmbeddedNode {
   /// Promote a deferred node to its real identity by applying [configToml]
   /// (e.g. the bytes from [mineConfig], loaded from the deniable container) over
   /// its admin socket, in memory. Throws if the apply fails.
-  void applyConfig(String configToml) {
+  void applyConfig(String configToml) =>
+      _applyConfig(_configTarget(), configToml);
+
+  /// Apply the configuration without blocking the caller's isolate. The
+  /// caller keeps ownership of the node and may stop it while this runs.
+  /// An explicitly supplied native library must stay loaded until completion.
+  Future<void> applyConfigAsync(String configToml) =>
+      _applyConfigInIsolate(_configTarget(), configToml);
+
+  _ConfigTarget _configTarget() {
     // Ordering guard, no longer a memory-safety one. The native handle is an
     // opaque generational token now (report10 #1): a stop removes its table
     // entry, so a later call finds nothing rather than dereferencing freed
@@ -2850,19 +2861,43 @@ class EmbeddedNode {
         'applyConfig called after stop() — node handle is freed',
       );
     }
-    final applyFn = _dl.lookupFunction<_ApplyConfigNative, _ApplyConfigDart>(
-      'veil_node_apply_config',
+    // Send addresses from this node's library. Reopening by name in a worker
+    // could resolve a different handle table on hosts with local symbol scope.
+    return (
+      node: _handle.address,
+      apply: _dl
+          .lookup<NativeFunction<_ApplyConfigNative>>('veil_node_apply_config')
+          .address,
+      free: _dl
+          .lookup<NativeFunction<_FreeStrNative>>('veil_free_string')
+          .address,
     );
-    final freeStr = _dl.lookupFunction<_FreeStrNative, _FreeStrDart>(
-      'veil_free_string',
-    );
+  }
+
+  static Future<void> _applyConfigInIsolate(
+    _ConfigTarget target,
+    String configToml,
+  ) => Isolate.run(() => _applyConfig(target, configToml));
+
+  static void _applyConfig(_ConfigTarget target, String configToml) {
+    final applyFn = Pointer<NativeFunction<_ApplyConfigNative>>.fromAddress(
+      target.apply,
+    ).asFunction<_ApplyConfigDart>();
+    final freeStr = Pointer<NativeFunction<_FreeStrNative>>.fromAddress(
+      target.free,
+    ).asFunction<_FreeStrDart>();
 
     final bytes = utf8.encode(configToml);
     final tomlPtr = calloc<Uint8>(bytes.length);
     final errOut = calloc<Pointer<Utf8>>();
     try {
       tomlPtr.asTypedList(bytes.length).setAll(0, bytes);
-      final rc = applyFn(_handle, tomlPtr, bytes.length, errOut);
+      final rc = applyFn(
+        Pointer<Void>.fromAddress(target.node),
+        tomlPtr,
+        bytes.length,
+        errOut,
+      );
       if (rc != 0) {
         final err = errOut.value;
         final msg = err == nullptr ? 'unknown error' : err.toDartString();
@@ -2990,6 +3025,7 @@ class EmbeddedNodeController implements NodeController {
     required this.appSocketPath,
     this.lib,
     EmbeddedNode Function()? starter,
+    this.configure,
     Future<bool> Function()? readinessProbe,
     this.readinessTimeout = const Duration(seconds: 25),
     this.pollInterval = const Duration(milliseconds: 300),
@@ -3008,14 +3044,17 @@ class EmbeddedNodeController implements NodeController {
   final Duration readinessTimeout;
   final Duration pollInterval;
 
-  /// Produces a started [EmbeddedNode]. Defaults to a file-config boot; the
-  /// deniable path passes a starter that does startDeferred + applyConfig.
+  /// Produces a started [EmbeddedNode]. Defaults to a file-config boot.
   final EmbeddedNode Function()? _starter;
+
+  /// Optional configuration stage for a deferred node that we already own.
+  final Future<void> Function(EmbeddedNode)? configure;
   final Future<bool> Function() _readinessProbe;
 
   final _status = StreamController<NodeStatus>.broadcast();
   NodeStatus _current = NodeStatus.stopped;
   EmbeddedNode? _node;
+  Future<void>? _configurationDone;
   int _generation = 0;
   bool _disposed = false;
 
@@ -3053,6 +3092,18 @@ class EmbeddedNodeController implements NodeController {
         );
         return;
       }
+      final previousConfiguration = _configurationDone;
+      if (previousConfiguration != null) {
+        // A stopped node's in-flight admin request still knows this socket
+        // path. Let it finish before a replacement can bind the same path.
+        await previousConfiguration.timeout(
+          readinessTimeout,
+          onTimeout: () => throw StateError(
+            'previous node configuration is still finishing',
+          ),
+        );
+        if (generation != _generation) return;
+      }
       final alreadyReady = await _readinessProbe().timeout(readinessTimeout);
       // Stop can win while probing an existing node, before we own a handle.
       if (generation != _generation) return;
@@ -3060,7 +3111,20 @@ class EmbeddedNodeController implements NodeController {
         _emit(const NodeStatus(phase: NodePhase.connected));
         return;
       }
-      _node = (_starter ?? () => EmbeddedNode.start(configPath!, lib: lib))();
+      final node = _node =
+          (_starter ?? () => EmbeddedNode.start(configPath!, lib: lib))();
+      final configureNode = configure;
+      if (configureNode != null) {
+        final settled = Completer<void>();
+        _configurationDone = settled.future;
+        try {
+          await configureNode(node);
+        } finally {
+          _configurationDone = null;
+          settled.complete();
+        }
+        if (generation != _generation) return;
+      }
 
       final clock = Stopwatch()..start();
       while (generation == _generation) {

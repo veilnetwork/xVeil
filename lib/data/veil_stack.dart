@@ -3352,33 +3352,25 @@ class RealVeilStack {
     final controller = EmbeddedNodeController(
       appSocketPath: ipcSock,
       starter: () {
-        // Split the two FFI steps so the log distinguishes a slow admin BIND
-        // (startDeferred) from a slow admin CONNECT/apply (applyConfig holds the
-        // ~90s connect-retry — a big number here is the port-bind stall).
-        final ssw = Stopwatch()..start();
-        var tDeferred = 0;
-        // The node exists between these two calls and the controller does not
-        // own it yet — a throw from applyConfig used to strand it running, with
-        // its ports held and no handle left to stop it (audit XV-03).
-        final node = embeddedNode = createThenPromote<EmbeddedNode>(
-          create: () {
-            final n = EmbeddedNode.startDeferred(
-              adminEndpoint,
-              anonymous: anonymous,
-              lib: lib,
-            );
-            tDeferred = ssw.elapsedMilliseconds;
-            return n;
-          },
-          promote: (n) => n.applyConfig(fullConfig),
-          abandon: (n) => n.stop(),
+        final timer = Stopwatch()..start();
+        final node = embeddedNode = EmbeddedNode.startDeferred(
+          adminEndpoint,
+          anonymous: anonymous,
+          lib: lib,
         );
         devLog(
-          () =>
-              'xVeil[deniable]: startDeferred +${tDeferred}ms, '
-              'applyConfig +${ssw.elapsedMilliseconds - tDeferred}ms',
+          () => 'xVeil[deniable]: startDeferred +${timer.elapsedMilliseconds}ms',
         );
         return node;
+      },
+      configure: (node) async {
+        // The controller already owns the handle. Native may wait for the
+        // admin socket, so keep that wait off the app isolate.
+        final timer = Stopwatch()..start();
+        await node.applyConfigAsync(fullConfig);
+        devLog(
+          () => 'xVeil[deniable]: applyConfig +${timer.elapsedMilliseconds}ms',
+        );
       },
     );
     await controller.start();

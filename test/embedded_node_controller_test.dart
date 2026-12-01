@@ -44,6 +44,70 @@ void main() {
     expect(controller.current.phase, NodePhase.stopped);
   });
 
+  test('stop owns the node while configuration is pending', () async {
+    final configuring = Completer<void>();
+    final firstConfig = Completer<void>();
+    final nodes = [_Node(), _Node()];
+    var starts = 0;
+    var probes = 0;
+    final controller = EmbeddedNodeController(
+      appSocketPath: 'unused',
+      starter: () => nodes[starts++],
+      configure: (node) async {
+        if (identical(node, nodes.first)) {
+          configuring.complete();
+          await firstConfig.future;
+        }
+      },
+      readinessProbe: () async => ++probes == 3,
+    );
+    addTearDown(controller.dispose);
+
+    final oldStart = controller.start();
+    await configuring.future;
+    expect(controller.current.phase, NodePhase.starting);
+    expect(probes, 1);
+
+    await controller.stop();
+    expect(nodes.first.stops, 1);
+    expect(controller.current.phase, NodePhase.stopped);
+    final replacement = controller.start();
+    await Future<void>.delayed(Duration.zero);
+    expect(starts, 1);
+    expect(probes, 1);
+
+    firstConfig.completeError(
+      StateError('retired node rejected configuration'),
+    );
+    await oldStart;
+    await replacement;
+    expect(starts, 2);
+    expect(probes, 3);
+    expect(nodes.map((node) => node.stops), [1, 0]);
+    expect(controller.current.phase, NodePhase.connected);
+  });
+
+  test('configuration failure leaves the node available for cleanup', () async {
+    final node = _Node();
+    var probes = 0;
+    final controller = EmbeddedNodeController(
+      appSocketPath: 'unused',
+      starter: () => node,
+      configure: (_) async => throw StateError('configuration rejected'),
+      readinessProbe: () async => ++probes > 1,
+    );
+    addTearDown(controller.dispose);
+
+    await controller.start();
+    expect(controller.current.phase, NodePhase.error);
+    expect(controller.current.message, contains('configuration rejected'));
+    expect(probes, 1);
+
+    await controller.stop();
+    expect(node.stops, 1);
+    expect(controller.current.phase, NodePhase.stopped);
+  });
+
   test('a late readiness result does not override a newer start', () async {
     final polling = Completer<void>();
     final late = Completer<bool>();
