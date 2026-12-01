@@ -194,7 +194,8 @@ class VeilFlutterTransport
         StreamTransport,
         P2PStreamTransport,
         CallMediaChannelOpener,
-        NetworkChangeTransport {
+        NetworkChangeTransport,
+        OverlaySessionAdmissionTransport {
   VeilFlutterTransport._(
     this._socketPath,
     this._nodeId,
@@ -1680,6 +1681,7 @@ class VeilFlutterTransport
         .map((e) => e.sessionCount ?? 0);
   }
 
+  @override
   Stream<void> get overlaySessionAdmissions => _client
       .events()
       .where(

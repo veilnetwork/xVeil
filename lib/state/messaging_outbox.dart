@@ -876,10 +876,11 @@ class _MessagingOutbox {
     schedule(_callSignalLiveResend, _fastCallRetryAttempts);
   }
 
-  /// A real overlay session became available after a period with none.
+  /// An overlay session may provide a route to a waiting call's peer.
   /// Give backed-off calls one early pass, using the same stored frames and
   /// consent checks. The fast call timers already own their initial retries.
-  void onOverlayRestored() => _wakeWaitingCalls();
+  void onOverlayRestored({required bool afterOutage}) =>
+      _wakeWaitingCalls(requireGrace: !afterOutage);
 
   void onDirectSessionUp(NodeId peer) {
     _wakeWaitingCalls(directPeer: peer);
@@ -981,7 +982,7 @@ class _MessagingOutbox {
     }
   }
 
-  void _wakeWaitingCalls({NodeId? directPeer}) {
+  void _wakeWaitingCalls({NodeId? directPeer, bool requireGrace = true}) {
     final now = _owner._retryNow();
     final directHex = directPeer?.hex;
     final routeFor = _owner._anonymous ? null : _owner.routeFor;
@@ -989,16 +990,16 @@ class _MessagingOutbox {
     for (final key in _callReceiptKeys) {
       final backoff = _liveBackoff[key];
       if (backoff == null || !_pendingKeys.contains(key)) continue;
-      if (directPeer != null) {
-        if (backoff.peer != directHex &&
-            (routeFor == null ||
-                routeFor(NodeId.fromHex(backoff.peer)) != directPeer)) {
-          continue;
-        }
-        // Give the last copy time to be acknowledged during a route-up burst.
-        if (now.difference(backoff.lastSentAt) < _callSignalLiveResend) {
-          continue;
-        }
+      // Give the last copy time to be acknowledged during a route-up burst.
+      if (requireGrace &&
+          now.difference(backoff.lastSentAt) < _callSignalLiveResend) {
+        continue;
+      }
+      if (directPeer != null &&
+          backoff.peer != directHex &&
+          (routeFor == null ||
+              routeFor(NodeId.fromHex(backoff.peer)) != directPeer)) {
+        continue;
       }
       final frameId = key.substring(backoff.peer.length + 1);
       if (_fastCallRetryTimers.containsKey(frameId)) continue;

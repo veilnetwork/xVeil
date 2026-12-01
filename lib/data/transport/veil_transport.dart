@@ -178,6 +178,12 @@ abstract interface class NetworkChangeTransport {
   Future<void> networkChanged(NetworkAttachment attachment);
 }
 
+/// Local notifications that an authenticated overlay session can carry data.
+/// A session may be admitted while the visible peer count stays positive.
+abstract interface class OverlaySessionAdmissionTransport {
+  Stream<void> get overlaySessionAdmissions;
+}
+
 /// Port over the veil overlay network's messaging surface.
 ///
 /// The real adapter wraps `veil_flutter`'s `VeilClient`/`AppHandle`

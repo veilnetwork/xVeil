@@ -400,8 +400,8 @@ class _MessagingMessageDelivery {
     return changed;
   }
 
-  /// A complete local disconnect may account for every unacknowledged send.
-  /// Give pending messages an early retry when the first session returns.
+  /// A new session may provide a route for backed-off message deliveries.
+  /// Retain the per-peer recovery cooldown even when several sessions return.
   void onOverlayRestored() {
     if (_retryBackoff.isEmpty && _activeMessageSends.isEmpty) return;
     final at = _owner._now();

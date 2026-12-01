@@ -8,7 +8,9 @@ import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
+import 'package:xveil/domain/call_signal.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/state/mailbox_service.dart';
 import 'package:xveil/state/messaging.dart';
 import 'package:xveil/state/ratchet_persistence.dart';
 
@@ -98,11 +100,14 @@ class _HeldReservation extends Fake implements RatchetPersistence {
   Future<int> close() async => 0;
 }
 
-class _Transport implements VeilTransport {
+class _Transport implements VeilTransport, OverlaySessionAdmissionTransport {
   final inbound = StreamController<InboundMessage>.broadcast();
+  final peerCounts = StreamController<int>.broadcast();
+  final admissions = StreamController<void>.broadcast();
   final gates = <String, Completer<void>>{};
   final failAfterGate = <String>{};
   final sent = <({NodeId peer, String id})>[];
+  final callFrameIds = <String?>[];
   final fileFrames = <WireEnvelope>[];
   final historyFrames = <WireEnvelope>[];
   final reofferRequests = <WireEnvelope>[];
@@ -117,6 +122,7 @@ class _Transport implements VeilTransport {
     bool anonymous = false,
   }) async {
     final frame = WireEnvelope.decode(bytes);
+    if (frame.kind == WireKind.callSignal) callFrameIds.add(frame.frameId);
     if (frame.kind == WireKind.contentReoffer) reofferRequests.add(frame);
     if (const {
           WireKind.edit,
@@ -157,11 +163,26 @@ class _Transport implements VeilTransport {
   @override
   Stream<InboundMessage> messages() => inbound.stream;
   @override
-  Stream<int> sessionCount() => Stream.value(0);
+  Stream<int> sessionCount() => peerCounts.stream;
+  @override
+  Stream<void> get overlaySessionAdmissions => admissions.stream;
   @override
   Future<List<PeerInfo>> peers() async => const [];
   @override
-  Future<void> dispose() => inbound.close();
+  Future<void> dispose() async {
+    await inbound.close();
+    await peerCounts.close();
+    await admissions.close();
+  }
+}
+
+class _Mailbox extends Fake implements MailboxSink {
+  @override
+  bool backgroundDrainPaused = false;
+  int nudges = 0;
+
+  @override
+  void nudgeDrain() => nudges++;
 }
 
 void main() {
@@ -190,6 +211,7 @@ void main() {
     expect(transport.active, 0);
     await service.dispose();
     await storage.close();
+    await transport.dispose();
   });
   Future<void> queue(
     int peer,
@@ -222,6 +244,67 @@ void main() {
     for (final sent in transport.sent)
       if (sent.peer == _id(peer)) sent.id,
   ];
+
+  for (final nativeAdmission in [true, false]) {
+    test('recovered overlay wakes backed-off messages and calls '
+        '(native admission: $nativeAdmission)', () async {
+      final peer = _id(2);
+      testNow = DateTime.now();
+      await queue(2, 'still-undelivered');
+      await storage.upsertContact(
+        Contact(nodeId: peer, status: ContactStatus.accepted),
+      );
+      final call = CallSignal(
+        callId: 'pending',
+        type: CallSignalType.offer,
+        sentAtMs: testNow!.millisecondsSinceEpoch,
+      );
+      final frameId = 'call:pending:offer:${peer.hex}';
+      await storage.enqueueOutboxFrame(
+        frameId,
+        peer.hex,
+        WireEnvelope.callSignal(call.encode()).withFrameId(frameId).encode(),
+      );
+      final mailbox = _Mailbox();
+      service.attachMailbox(mailbox);
+      service.start();
+      transport.peerCounts.add(nativeAdmission ? 2 : 0);
+      await barrier();
+      await flush();
+      expect(ids(2), ['still-undelivered']);
+      expect(transport.callFrameIds, [frameId]);
+
+      // The first scheduled retry fits inside 400 ms. The next needs
+      // at least 400 ms, so the 300 ms below is still inside its backoff.
+      testNow = testNow!.add(const Duration(milliseconds: 400));
+      await service.debugFlushOutboxFrames();
+      expect(transport.callFrameIds, [frameId, frameId]);
+      testNow = testNow!.add(const Duration(milliseconds: 300));
+      if (nativeAdmission) {
+        transport.peerCounts.add(3);
+        transport.peerCounts.add(2);
+        await barrier();
+        expect(ids(2), ['still-undelivered']);
+        expect(transport.callFrameIds, [frameId, frameId]);
+        transport.admissions.add(null);
+      } else {
+        transport.peerCounts.add(1);
+      }
+      await barrier();
+      expect(ids(2), List.filled(2, 'still-undelivered'));
+      expect(transport.callFrameIds, List.filled(3, frameId));
+      expect(mailbox.nudges, nativeAdmission ? 0 : 1);
+
+      transport.admissions
+        ..add(null)
+        ..add(null);
+      await barrier();
+      expect(ids(2), List.filled(2, 'still-undelivered'));
+      expect(transport.callFrameIds, List.filled(3, frameId));
+      expect(mailbox.nudges, nativeAdmission ? 0 : 1);
+      expect((await storage.pendingOutboxFrames()).single.frameId, frameId);
+    });
+  }
 
   for (final stage in ['journal', 'ratchet']) {
     for (final change in ['block', 'block then unblock', 'sibling receipt']) {

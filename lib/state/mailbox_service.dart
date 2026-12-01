@@ -724,6 +724,7 @@ class MailboxService implements MailboxSink {
   // Debounce so a burst of inbound frames triggers at most one extra drain per
   // window (a live chat exchange is many small frames a second).
   DateTime? _lastNudge;
+  bool _pendingDrainNudge = false;
   static const Duration _nudgeDebounce = Duration(seconds: 2);
 
   /// Hand one drained message to the app.
@@ -795,7 +796,7 @@ class MailboxService implements MailboxSink {
   /// other live frames (acks, sync beacons) still arrive: without it the stashed
   /// message surfaces only on the next idle drain (~30 s on the stand); with it,
   /// within the debounce window (~seconds). Cheap + self-limiting: one fetch
-  /// round, debounced, and a no-op while a drain is already in flight.
+  /// round, debounced, after any fetch that was already in flight.
   @override
   void nudgeDrain() {
     if (backgroundDrainPaused ||
@@ -817,14 +818,9 @@ class MailboxService implements MailboxSink {
     final last = _lastNudge;
     if (last != null && now.difference(last) < _nudgeDebounce) return;
     _lastNudge = now;
-    // Clear the pending skip so the tick below actually runs its body (a
-    // drain in progress is respected — _drainTick early-returns on _draining).
-    // The streak itself is left alone: it is what we have learned about this
-    // mailbox being empty, and a frame from a peer is not evidence against
-    // it. Resetting it here restarted the escalation on every beacon, so the
-    // timer cadence never grew past the first step while any paired device
-    // was online — measured on a phone as emptyStreak pinned at 1.
-    _drainSkips = 0;
+    // The current fetch can still apply its empty-result backoff. Skip it
+    // when the next full fetch starts, retaining the learned empty streak.
+    _pendingDrainNudge = true;
     unawaited(_drainTick());
   }
 
@@ -879,17 +875,22 @@ class MailboxService implements MailboxSink {
     final targetedWake =
         wakeRelays.isNotEmpty && !_pendingWakeRelays.contains(null);
     _pendingWakeRelays.clear();
-    if (!targetedWake) _discoveryDrainRequested = false;
+    final nudged = _pendingDrainNudge && !targetedWake;
+    if (!targetedWake) {
+      _discoveryDrainRequested = false;
+      _pendingDrainNudge = false;
+      if (nudged) _drainSkips = 0;
+    }
     final drain = targetedWake
         ? _runWakeDrain(wakeRelays)
-        : _runDrainTick(discoveryOnly: discoveryOnly && !hasWake);
+        : _runDrainTick(discoveryOnly: discoveryOnly && !hasWake && !nudged);
     return drain.whenComplete(() {
       _draining = false;
       if (identical(_drainCompletion, completion)) _drainCompletion = null;
       if (!completion.isCompleted) completion.complete();
       // A wake that landed mid-pass names mail this pass may never have looked
       // for. Spend it before discovery work queued during this pass.
-      if (_pendingWakeRelays.isNotEmpty) {
+      if (_pendingWakeRelays.isNotEmpty || _pendingDrainNudge) {
         if (discoveryOnly && !hasWake) _discoveryDrainRequested = true;
         unawaited(_drainTick());
       } else if (_discoveryDrainRequested) {
@@ -1101,6 +1102,7 @@ class MailboxService implements MailboxSink {
     }
     _wakeFollowups.clear();
     _pendingWakeRelays.clear();
+    _pendingDrainNudge = false;
     await _eventSub?.cancel();
     _eventSub = null;
     await _startInFlight;

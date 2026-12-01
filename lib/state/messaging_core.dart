@@ -1480,6 +1480,7 @@ class MessagingService {
   StreamSubscription<InboundMessage>? _sub;
   StreamSubscription<InboundMessage>? _realtimeSub;
   StreamSubscription<int>? _outboxOverlaySub;
+  StreamSubscription<void>? _outboxOverlayAdmissionSub;
   Timer? _retryTimer;
 
   /// The one-shot post-unlock settings-GC delay — cancellable so dispose()
@@ -1867,11 +1868,16 @@ class MessagingService {
       if (_disposed || count < 0) return;
       final recovered = previousSessionCount == 0 && count > 0;
       previousSessionCount = count;
-      if (recovered) {
-        _outbox.onOverlayRestored();
-        _messageDelivery.onOverlayRestored();
-      }
+      if (recovered) _onOverlaySessionAvailable(afterOutage: true);
     }, onError: (Object _) {});
+    if (transport case final OverlaySessionAdmissionTransport admissions) {
+      // Old runners can remain in the peer count until they finish closing.
+      // The node separately reports when a replacement can carry traffic.
+      _outboxOverlayAdmissionSub = admissions.overlaySessionAdmissions.listen(
+        (_) => _onOverlaySessionAvailable(),
+        onError: (Object _) {},
+      );
+    }
     unawaited(_loadFilePolicy()); // this identity's auto-download policy (A1)
     // Serve inbound bulk file streams (S2). The transport-scoped broker keeps
     // one native accept loop per route across synchronous service
@@ -1921,6 +1927,13 @@ class MessagingService {
   /// Set in [dispose]; stops the stream accept loop.
   bool _disposed = false;
   bool _started = false;
+
+  void _onOverlaySessionAvailable({bool afterOutage = false}) {
+    if (_disposed) return;
+    _outbox.onOverlayRestored(afterOutage: afterOutage);
+    _messageDelivery.onOverlayRestored();
+    if (afterOutage) _mailboxDelivery.nudgeDrain();
+  }
 
   Future<void> _retryFlush() async {
     if (_flushing) return; // don't stack overlapping flushes
@@ -4970,6 +4983,8 @@ class MessagingService {
     final contentStreamsDisposed = _contentStreams.dispose();
     final overlayClosed = _outboxOverlaySub?.cancel();
     _outboxOverlaySub = null;
+    final overlayAdmissionsClosed = _outboxOverlayAdmissionSub?.cancel();
+    _outboxOverlayAdmissionSub = null;
     _retryTimer?.cancel();
     _retryTimer = null;
     _settingsGcTimer?.cancel();
@@ -4977,6 +4992,7 @@ class MessagingService {
     _disappearingSweepTimer?.cancel();
     _disappearingSweepTimer = null;
     await overlayClosed;
+    await overlayAdmissionsClosed;
     await _expiryLifecycle.close();
     await _disappearingSweep;
     await snapshotValidationClosed;

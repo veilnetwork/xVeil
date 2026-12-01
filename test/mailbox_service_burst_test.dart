@@ -336,6 +336,42 @@ void main() {
     );
   });
 
+  test('a reconnect nudge survives an in-flight empty drain', () {
+    fakeAsync((time) {
+      final client = _FakeClient();
+      final service = MailboxService(
+        client: client,
+        me: _id(1),
+        orchestrator: orch,
+        deliver: (_) async {},
+      );
+      final held = Completer<void>();
+      orch.gate = held;
+      try {
+        unawaited(service.start(relays: [_id(7)]));
+        time.flushMicrotasks();
+        expect(orch.drains, 1);
+        service.nudgeDrain();
+        service.nudgeDrain();
+        time.flushMicrotasks();
+        expect(orch.drains, 1);
+
+        orch.gate = null;
+        held.complete();
+        time.flushMicrotasks();
+        expect(orch.drains, 2, reason: 'run one pending full drain immediately');
+
+        time.elapse(const Duration(seconds: 10));
+        expect(orch.drains, 2, reason: 'an empty drain does not open a burst');
+      } finally {
+        if (!held.isCompleted) held.complete();
+        unawaited(service.dispose());
+        unawaited(client.events_.close());
+        time.flushMicrotasks();
+      }
+    });
+  });
+
   test('a live frame drains once and does NOT open the burst window', () async {
     // The frames that arrive without anyone doing anything — acks, and the
     // sync beacons another device of this identity emits every few seconds —
