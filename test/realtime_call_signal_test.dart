@@ -201,8 +201,9 @@ SpaceOpener _memOpener() {
 }
 
 class _BlockingOutboxStorage extends HiddenVolumeStorage {
-  _BlockingOutboxStorage() : super(_memOpener());
+  _BlockingOutboxStorage({this.onlyOffer = false}) : super(_memOpener());
 
+  final bool onlyOffer;
   final enqueueEntered = Completer<void>();
   final releaseEnqueue = Completer<void>();
 
@@ -212,8 +213,10 @@ class _BlockingOutboxStorage extends HiddenVolumeStorage {
     String peerHex,
     Uint8List wire,
   ) async {
-    if (!enqueueEntered.isCompleted) enqueueEntered.complete();
-    await releaseEnqueue.future;
+    if (!onlyOffer || frameId.contains(':offer:')) {
+      if (!enqueueEntered.isCompleted) enqueueEntered.complete();
+      await releaseEnqueue.future;
+    }
     await super.enqueueOutboxFrame(frameId, peerHex, wire);
   }
 }
@@ -269,6 +272,77 @@ void main() {
     );
     addTearDown(transport.dispose);
     addTearDown(storage.close);
+  });
+
+  test('cancelling while the offer is writing retires its late row', () async {
+    final blocked = _BlockingOutboxStorage(onlyOffer: true);
+    await blocked.open(password: 'pw', createIfMissing: true);
+    await blocked.upsertContact(
+      Contact(nodeId: peer, status: ContactStatus.accepted),
+    );
+    final messaging = MessagingService(transport, blocked);
+    addTearDown(() async {
+      if (!blocked.releaseEnqueue.isCompleted) blocked.releaseEnqueue.complete();
+      await messaging.dispose();
+      await blocked.close();
+    });
+    const id = 'cancel-during-offer-write';
+    final offering = messaging.sendCallSignal(
+      peer,
+      const CallSignal(callId: id, type: CallSignalType.offer),
+    );
+    await blocked.enqueueEntered.future;
+    await messaging.sendCallSignal(
+      peer,
+      const CallSignal(callId: id, type: CallSignalType.cancel),
+    );
+    blocked.releaseEnqueue.complete();
+    await offering;
+    await pumpEventQueue();
+    expect(
+      (await blocked.pendingOutboxFrames()).map((f) => f.frameId),
+      ['call:$id:cancel:${peer.hex}'],
+    );
+  });
+
+  test('cancelling while an offer reads consent prevents its first send', () async {
+    final blocked = _BlockingContactStorage();
+    await blocked.open(password: 'pw', createIfMissing: true);
+    await blocked.upsertContact(
+      Contact(nodeId: peer, status: ContactStatus.accepted),
+    );
+    final messaging = MessagingService(transport, blocked);
+    addTearDown(() async {
+      if (!blocked.releaseRead.isCompleted) blocked.releaseRead.complete();
+      await messaging.dispose();
+      await blocked.close();
+    });
+    blocked.blockReads = true;
+    final sent = <CallSignalType>[];
+    void record(NodeId _, Uint8List bytes) {
+      final signal = CallSignal.tryDecode(WireEnvelope.decode(bytes).body);
+      if (signal != null) sent.add(signal.type);
+    }
+    transport.onNormalSend = record;
+    transport.onRealtimeSend = record;
+    const id = 'cancel-before-first-offer';
+    final offering = messaging.sendCallSignal(
+      peer,
+      const CallSignal(callId: id, type: CallSignalType.offer),
+    );
+    await blocked.readEntered.future;
+    final cancelling = messaging.sendCallSignal(
+      peer,
+      const CallSignal(callId: id, type: CallSignalType.cancel),
+    );
+    blocked.releaseRead.complete();
+    await Future.wait([offering, cancelling]);
+    expect(sent, contains(CallSignalType.cancel));
+    expect(sent, isNot(contains(CallSignalType.offer)));
+    expect(
+      (await blocked.pendingOutboxFrames()).map((f) => f.frameId),
+      ['call:$id:cancel:${peer.hex}'],
+    );
   });
 
   for (final retireDuringRead in [false, true]) {

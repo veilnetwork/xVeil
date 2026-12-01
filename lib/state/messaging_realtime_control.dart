@@ -981,6 +981,9 @@ class _MessagingRealtimeControl {
     bool Function()? admitHealth,
   }) async {
     if (_owner._disposed || admitHealth?.call() == false) return;
+    final outbox = _owner._outbox;
+    final withdrawn = _MessagingOutbox._callOfferWithdrawnBy(signal, peer.hex);
+    if (withdrawn != null) outbox._withdrawCallOffer(peer.hex, withdrawn);
     // MY OWN DEVICE, same shape as [sendP2PEndpoints]: the call fan-out's
     // relayed offers and answered-elsewhere signals address a sibling, which
     // is never a contact — this gate silently ate the whole relay while the
@@ -1037,7 +1040,11 @@ class _MessagingRealtimeControl {
         ? 'call:${signal.callId}:${signal.type.name}:${stamped.sentAtMs}'
               ':${peer.hex}'
         : 'call:${signal.callId}:${signal.type.name}:${peer.hex}';
-    await _owner._outbox.send(
+    final canPublish = stamped.type == CallSignalType.offer
+        ? () =>
+              !_owner._disposed && !outbox._isWithdrawnCallOffer(peer.hex, frameId)
+        : null;
+    await outbox.send(
       peer,
       frameId,
       envelope,
@@ -1046,10 +1053,12 @@ class _MessagingRealtimeControl {
         wire,
         contactIdentity: contactIdentity,
         callFrameId: frameId,
+        admitTransport: canPublish,
       ),
       awaitLive: false,
       startLiveBeforeEnqueue: true,
       waitForFastRetry: !_racesCallPaths,
+      canPublish: canPublish,
     );
   }
 

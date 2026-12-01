@@ -377,6 +377,63 @@ class _MessagingOutbox {
 
   static const _callSignalTtl = Duration(minutes: 2);
 
+  // An offer can be awaiting consent or its first durable write when a
+  // cancellation arrives. Keep the withdrawal after the cancel itself is ACKed.
+  static const _withdrawnCallOfferCap = 4096;
+  final _withdrawnCallOffers = <String>{};
+
+  static String? _callOfferWithdrawnBy(CallSignal signal, String peerHex) =>
+      switch (signal.type) {
+        CallSignalType.cancel || CallSignalType.end =>
+          'call:${signal.callId}:offer:$peerHex',
+        _ => null,
+      };
+
+  void _rememberCallOfferWithdrawal(String peerHex, String frameId) {
+    final key = _key(peerHex, frameId);
+    if (_withdrawnCallOffers.add(key) &&
+        _withdrawnCallOffers.length > _withdrawnCallOfferCap) {
+      _withdrawnCallOffers.remove(_withdrawnCallOffers.first);
+    }
+  }
+
+  void _withdrawCallOffer(String peerHex, String frameId) {
+    _rememberCallOfferWithdrawal(peerHex, frameId);
+    retire(peerHex, frameId);
+  }
+
+  bool _isWithdrawnCallOffer(String peerHex, String frameId) =>
+      _withdrawnCallOffers.isNotEmpty &&
+      frameId.startsWith('call:') &&
+      _withdrawnCallOffers.contains(_key(peerHex, frameId));
+
+  void _restoreCallOfferWithdrawals(List<OutboxFrame> frames) {
+    for (final frame in frames) {
+      if (!frame.frameId.startsWith('call:') ||
+          (!frame.frameId.endsWith(':cancel:${frame.peerHex}') &&
+              !frame.frameId.endsWith(':end:${frame.peerHex}'))) {
+        continue;
+      }
+      try {
+        final envelope = WireEnvelope.decode(frame.wire);
+        if (envelope.kind != WireKind.callSignal ||
+            envelope.frameId != frame.frameId) {
+          continue;
+        }
+        final signal = CallSignal.tryDecode(envelope.body);
+        if (signal == null ||
+            frame.frameId !=
+                'call:${signal.callId}:${signal.type.name}:${frame.peerHex}') {
+          continue;
+        }
+        final offer = _callOfferWithdrawnBy(signal, frame.peerHex);
+        if (offer != null) _rememberCallOfferWithdrawal(frame.peerHex, offer);
+      } catch (_) {
+        // An unreadable row cannot authorize removing another frame.
+      }
+    }
+  }
+
   void recordQueued(String frameId, String peerHex, {bool callSignal = false}) {
     _invalidateCandidate(peerHex, frameId);
     final now = _owner._retryNow();
@@ -722,8 +779,8 @@ class _MessagingOutbox {
         acknowledgedEarly = _ackedWhileUnpersisted.remove(unpersistedKey);
       }
     }
-    if (acknowledgedEarly) {
-      // The peer acknowledged the live copy while we were persisting it.
+    if (acknowledgedEarly || _isWithdrawnCallOffer(peer.hex, frameId)) {
+      // Delivery or withdrawal while writing must not leave the row queued.
       retire(peer.hex, frameId);
       return;
     }
@@ -1095,10 +1152,13 @@ class _MessagingOutbox {
       return;
     }
     if (_owner._disposed || !snapshot.capture(pending)) return;
+    // Both rows can survive shutdown before asynchronous retirement settles.
+    _restoreCallOfferWithdrawals(pending);
     bool current(OutboxFrame frame) =>
         !_owner._disposed &&
         snapshot.contains(frame.peerHex, frame.frameId) &&
         _pieceRequestCurrent(frame.peerHex, frame.frameId) &&
+        !_isWithdrawnCallOffer(frame.peerHex, frame.frameId) &&
         !_editExpiry.blocks(frame.peerHex, frame.frameId) &&
         !_owner._replication._expiry.blocks(frame.peerHex, frame.frameId);
     // The authoritative count, once per cycle. Everything between cycles only
@@ -1160,7 +1220,8 @@ class _MessagingOutbox {
               _fastCallRetryTimers.containsKey(frame.frameId))) {
         continue;
       }
-      if (!_pieceRequestCurrent(frame.peerHex, frame.frameId)) {
+      if (!_pieceRequestCurrent(frame.peerHex, frame.frameId) ||
+          _isWithdrawnCallOffer(frame.peerHex, frame.frameId)) {
         retire(frame.peerHex, frame.frameId);
         continue;
       }
@@ -1454,7 +1515,8 @@ class _MessagingOutbox {
           entry.peer,
           entry.consentEpoch,
         ) &&
-        _pieceRequestCurrent(entry.frame.peerHex, entry.frame.frameId);
+        _pieceRequestCurrent(entry.frame.peerHex, entry.frame.frameId) &&
+        !_isWithdrawnCallOffer(entry.frame.peerHex, entry.frame.frameId);
     bool inSnapshot() =>
         snapshot.contains(entry.frame.peerHex, entry.frame.frameId) &&
         consentCurrent();
@@ -2255,6 +2317,7 @@ class _MessagingOutbox {
 
   void dispose() {
     _callReceiptKeys.clear();
+    _withdrawnCallOffers.clear();
     _acceptanceRoutesToRetry.clear();
     _pendingFullRecovery = false;
     _pendingCallRecovery = false;

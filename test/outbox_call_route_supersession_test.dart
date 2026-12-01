@@ -158,6 +158,32 @@ void main() {
     },
   );
 
+  test('a restored cancellation withdraws only its own call offer', () async {
+    Future<String> enqueue(NodeId to, String call, CallSignalType type) async {
+      final id = 'call:$call:${type.name}:${to.hex}';
+      final signal = CallSignal(callId: call, type: type, sentAtMs: now);
+      await storage.enqueueOutboxFrame(
+        id,
+        to.hex,
+        WireEnvelope.callSignal(signal.encode()).withFrameId(id).encode(),
+      );
+      return id;
+    }
+
+    final retired = await enqueue(peer, 'cancelled', CallSignalType.offer);
+    final otherOffer = await enqueue(peer, 'different', CallSignalType.offer);
+    final otherPeer = await enqueue(other, 'cancelled', CallSignalType.offer);
+    final cancel = await enqueue(peer, 'cancelled', CallSignalType.cancel);
+    await service.debugFlushOutboxFrames();
+    final sent = transport.sent.map((f) => f.frameId);
+    expect(sent, isNot(contains(retired)));
+    expect(sent, containsAll([otherOffer, otherPeer, cancel]));
+    expect(
+      (await storage.pendingOutboxFrames()).map((f) => f.frameId),
+      unorderedEquals([otherOffer, otherPeer, cancel]),
+    );
+  });
+
   test(
     'equal timestamps and another call or recipient remain durable',
     () async {
