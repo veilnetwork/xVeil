@@ -33,6 +33,17 @@ class ContentTransfer {
   bool get isComplete => _verified.length == manifest.pieceCount;
   bool isVerified(int pieceIndex) => _verified.contains(pieceIndex);
 
+  /// Carry verified pieces to another sender's chunk layout for the same file.
+  /// The content ID binds the piece hashes and lengths. Buffered chunk
+  /// coordinates only apply to the layout that produced them.
+  ContentTransfer withChunkLayout(ContentManifest next) {
+    if (next.contentId != manifest.contentId) {
+      throw ArgumentError('Expected a chunk layout for the same file');
+    }
+    if (next.chunkBytes == manifest.chunkBytes) return this;
+    return ContentTransfer(next).._verified.addAll(_verified);
+  }
+
   /// Forget a verified piece so it is re-requested — e.g. its disk write failed,
   /// so it must not count toward completion until durably persisted.
   void unverify(int pieceIndex) => _verified.remove(pieceIndex);

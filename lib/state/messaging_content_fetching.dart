@@ -6,6 +6,7 @@ typedef _ActiveContentFetch = ({
   NodeId peer,
   String name,
   _FetchSink? sink,
+  String requestId,
 });
 
 /// Owns receive-side datagram reassembly and plaintext sink handles.
@@ -22,6 +23,7 @@ class _MessagingContentFetching {
 
   final Map<String, _ActiveContentFetch> _entries = {};
   final Map<String, DateTime> _activity = {};
+  final Set<String> _writingRequests = {};
   final Set<Future<void>> _pendingCloses = {};
   Timer? _timer;
 
@@ -47,19 +49,29 @@ class _MessagingContentFetching {
   _ActiveContentFetch? active(String contentId) => _entries[contentId];
 
   bool refreshManifest(NodeId peer, ContentManifest manifest) {
-    final current = _entries[manifest.contentId];
+    final cid = manifest.contentId;
+    final current = _entries[cid];
     if (current == null) return false;
-    _entries[manifest.contentId] = (
+    final transfer = current.xfer.withChunkLayout(manifest);
+    final keepRequest =
+        peer == current.peer && identical(transfer, current.xfer);
+    final refreshed = (
       manifest: manifest,
-      xfer: current.xfer,
+      xfer: transfer,
       peer: peer,
       name: manifest.name,
       sink: current.sink,
+      requestId: keepRequest ? current.requestId : _newRequestId(cid),
     );
+    _entries[cid] = refreshed;
+    if (!keepRequest) {
+      _owner._retireOutboxFrame(current.peer.hex, current.requestId);
+      unawaited(_reRequestOne(refreshed));
+    }
     return true;
   }
 
-  void add(
+  String add(
     String contentId, {
     required ContentManifest manifest,
     required ContentTransfer xfer,
@@ -67,14 +79,17 @@ class _MessagingContentFetching {
     required String name,
     required _FetchSink? sink,
   }) {
+    final requestId = _newRequestId(contentId);
     _entries[contentId] = (
       manifest: manifest,
       xfer: xfer,
       peer: peer,
       name: name,
       sink: sink,
+      requestId: requestId,
     );
     _activity[contentId] = _owner._now();
+    return requestId;
   }
 
   void touch(String contentId) {
@@ -96,14 +111,27 @@ class _MessagingContentFetching {
   void _cancelQuiescent(String contentId) =>
       _quiescent.remove(contentId)?.cancel();
 
-  /// Durable frame id for "please send me the missing chunks of this content".
-  ///
-  /// Stable per content, so however often the re-request timer fires the outbox
-  /// holds ONE row for it — the same shape the endpoint shares use. The bitmap
-  /// persisted is therefore the first one, which asks for a superset of what is
-  /// still missing later: asking for a chunk we already have costs one chunk,
-  /// asking for none costs the whole transfer.
-  static String reRequestFrameId(String contentId) => 'creq:$contentId';
+  static const requestPrefix = 'creq:';
+
+  // Keep one outbox row per fetch and holder, including across timer ticks.
+  // A later fetch or holder gets its own ACK identity.
+  String _newRequestId(String contentId) =>
+      '$requestPrefix$contentId:${_uuid.v4()}';
+
+  bool ownsRequest(String peerHex, String frameId) {
+    final separator = frameId.indexOf(':', requestPrefix.length);
+    if (_owner._disposed || separator < 0) return false;
+    final cid = frameId.substring(requestPrefix.length, separator);
+    final fetch = _entries[cid];
+    if (fetch == null ||
+        fetch.requestId != frameId ||
+        fetch.peer.hex != peerHex ||
+        _owner._cancelledDownloads.contains(cid)) {
+      return false;
+    }
+    final sink = fetch.sink;
+    return sink == null || _owner._ownsFetchSavePath(cid, sink);
+  }
 
   _ActiveContentFetch? take(String contentId) {
     _activity.remove(contentId);
@@ -113,7 +141,7 @@ class _MessagingContentFetching {
       // Done, discarded or stale — either way stop asking. This is the single
       // removal point for a fetch, which is why the retire belongs here rather
       // than at each of its callers.
-      _owner._retireOutboxFrame(fetch.peer.hex, reRequestFrameId(contentId));
+      _owner._retireOutboxFrame(fetch.peer.hex, fetch.requestId);
     }
     return fetch;
   }
@@ -173,7 +201,7 @@ class _MessagingContentFetching {
       return;
     }
     for (final fetch in _entries.values.toList(growable: false)) {
-      await _reRequestOne(fetch);
+      unawaited(_reRequestOne(fetch));
     }
   }
 
@@ -183,16 +211,18 @@ class _MessagingContentFetching {
   /// on the same durable frame id, so however often they fire the outbox keeps
   /// ONE row per content rather than a queue of stale bitmaps.
   Future<void> _reRequestOne(_ActiveContentFetch fetch) async {
+    if (!ownsRequest(fetch.peer.hex, fetch.requestId)) return;
     // Window the re-request to a few unverified pieces and ask for only their
     // missing chunks. This keeps both the request and sender burst bounded.
     final pieces = fetch.xfer.nextUnverifiedPieces(
       MessagingService._reRequestPieceWindow,
     );
     if (pieces.isEmpty) return;
+    if (!_writingRequests.add(fetch.requestId)) return;
     final bitmaps = {
       for (final piece in pieces) piece: fetch.xfer.missingChunkBitmap(piece),
     };
-    final remaining = fetch.xfer.missingPieces().length;
+    final remaining = fetch.xfer.pieceCount - fetch.xfer.verifiedCount;
     devLog(
       () =>
           'xVeil[content]: re-request '
@@ -210,17 +240,23 @@ class _MessagingContentFetching {
     // asked. Reproduced on the stand: a 120 KB file, 8 re-requests over 140 s,
     // not one of them seen by the holder, while `p2p:ep:` and `ack:` frames to
     // that same peer deposited fine.
-    unawaited(
-      _owner.sendDurable(
+    try {
+      await _owner.sendDurable(
         fetch.peer,
-        reRequestFrameId(fetch.manifest.contentId),
+        fetch.requestId,
         pieceRequestEnvelope(
           contentId: fetch.manifest.contentId,
           bitmaps: bitmaps,
         ),
         awaitLive: false,
-      ),
-    );
+      );
+    } catch (error) {
+      devLog(
+        () => 'xVeil[content]: chunk request deferred (${error.runtimeType})',
+      );
+    } finally {
+      _writingRequests.remove(fetch.requestId);
+    }
   }
 
   Future<void> clear() async {

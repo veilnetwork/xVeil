@@ -9,6 +9,7 @@ import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
+import 'package:xveil/data/storage/storage.dart' show OutboxFrame;
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/domain/chat.dart';
@@ -32,6 +33,7 @@ class _Link implements VeilTransport, LocalSourceTransport {
   bool dropPieceRequests = false;
   Future<void>? Function()? beforePieceRequest;
   final sends = <({WireKind kind, int lane, bool anonymous})>[];
+  final requestIds = <String>[];
 
   @override
   Future<NodeId> nodeId() async => _me;
@@ -72,7 +74,9 @@ class _Link implements VeilTransport, LocalSourceTransport {
   }
 
   Future<void> _deliverWithPieceRequestPolicy(Uint8List payload) async {
-    if (WireEnvelope.decode(payload).kind == WireKind.pieceRequest) {
+    final envelope = WireEnvelope.decode(payload);
+    if (envelope.kind == WireKind.pieceRequest) {
+      if (envelope.frameId case final id?) requestIds.add(id);
       final wait = beforePieceRequest?.call();
       if (wait != null) await wait;
       if (dropPieceRequests) return;
@@ -109,6 +113,35 @@ class _Link implements VeilTransport, LocalSourceTransport {
   Future<void> dispose() async => _in.close();
 }
 
+class _HeldRequestWrite {
+  final entered = Completer<String>();
+  final release = Completer<void>();
+  final saved = Completer<void>();
+}
+
+class _RequestStorage extends HiddenVolumeStorage {
+  _RequestStorage(super.opener);
+
+  _HeldRequestWrite? holdRequest;
+
+  @override
+  Future<void> enqueueOutboxFrame(
+    String frameId,
+    String peerHex,
+    Uint8List wire,
+  ) async {
+    final held = holdRequest;
+    if (held == null || !frameId.startsWith('creq:')) {
+      return super.enqueueOutboxFrame(frameId, peerHex, wire);
+    }
+    holdRequest = null;
+    held.entered.complete(frameId);
+    await held.release.future;
+    await super.enqueueOutboxFrame(frameId, peerHex, wire);
+    held.saved.complete();
+  }
+}
+
 SpaceOpener _mem() {
   final s = FakeKvLogStore();
   return ({required password, required bool create}) => s;
@@ -117,7 +150,8 @@ SpaceOpener _mem() {
 void main() {
   late NodeId a, b;
   late _Link tA, tB;
-  late HiddenVolumeStorage sA, sB;
+  late HiddenVolumeStorage sA;
+  late _RequestStorage sB;
   late MessagingService mA, mB;
 
   setUp(() async {
@@ -128,7 +162,7 @@ void main() {
     tA.peer = tB;
     tB.peer = tA;
     sA = HiddenVolumeStorage(_mem());
-    sB = HiddenVolumeStorage(_mem());
+    sB = _RequestStorage(_mem());
     await sA.open(password: 'a', createIfMissing: true);
     await sB.open(password: 'b', createIfMissing: true);
     // Short re-request cadence so the drop-recovery test doesn't wait seconds.
@@ -158,6 +192,190 @@ void main() {
     final r = Random(seed);
     return Uint8List.fromList(List.generate(n, (_) => r.nextInt(256)));
   }
+
+  Future<OutboxFrame> waitForRequest(NodeId holder) async {
+    final elapsed = Stopwatch()..start();
+    while (elapsed.elapsed < const Duration(seconds: 3)) {
+      for (final frame in await sB.pendingOutboxFrames()) {
+        if (frame.frameId.startsWith('creq:') && frame.peerHex == holder.hex) {
+          return frame;
+        }
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    throw TimeoutException('no persisted chunk request to the expected holder');
+  }
+
+  for (final retry in [false, true]) {
+    test(
+      'a cancelled chunk request cannot return after its write (retry=$retry)',
+      () async {
+        final held = sB.holdRequest = _HeldRequestWrite();
+        addTearDown(() {
+          if (!held.release.isCompleted) held.release.complete();
+        });
+        tB.dropPieceRequests = true;
+        final cid = await mA.sendContent(b, rnd(4096, 48), 'late-request.bin');
+        final retiredId = await held.entered.future.timeout(
+          const Duration(seconds: 3),
+        );
+        await mB.cancelContentDownload(cid);
+        if (retry) {
+          expect(
+            await mB.downloadContent(a, cid),
+            ContentDownloadResult.started,
+          );
+        }
+        final replacement = retry ? await waitForRequest(a) : null;
+        if (replacement != null) expect(replacement.frameId, isNot(retiredId));
+        held.release.complete();
+        await held.saved.future.timeout(const Duration(seconds: 3));
+        await pumpEventQueue();
+        await mB.flushOutbox();
+        await mB.deliverInbound(
+          InboundMessage(
+            src: a,
+            payload: WireEnvelope.ack(retiredId).encode(),
+            provenance: SenderProvenance.sessionPeer,
+          ),
+        );
+        await pumpEventQueue();
+        expect(tB.requestIds, isNot(contains(retiredId)));
+        final ids = (await sB.pendingOutboxFrames())
+            .where((frame) => frame.frameId.startsWith('creq:'))
+            .map((frame) => frame.frameId);
+        expect(ids, replacement == null ? isEmpty : [replacement.frameId]);
+      },
+    );
+  }
+
+  test('a new file holder retires the previous holder request', () async {
+    final data = rnd(4096, 49);
+    const name = 'new-holder.bin';
+    tB.dropPieceRequests = true;
+    final advertised = tB._in.stream
+        .map((message) => WireEnvelope.decode(message.payload))
+        .firstWhere((envelope) => envelope.kind == WireKind.contentManifest);
+    final cid = await mA.sendContent(b, data, name);
+    final manifest = await advertised;
+    final retired = await waitForRequest(a);
+    final alternative = _id(3);
+    await sB.upsertContact(
+      Contact(nodeId: alternative, status: ContactStatus.accepted),
+    );
+    await mB.deliverInbound(
+      InboundMessage(
+        src: alternative,
+        payload: manifest.encode(),
+        provenance: SenderProvenance.sessionPeer,
+      ),
+    );
+    final current = await waitForRequest(alternative);
+    expect(current.frameId, isNot(retired.frameId));
+    await mB.cancelContentDownload(cid);
+    await pumpEventQueue();
+    expect(
+      (await sB.pendingOutboxFrames()).where(
+        (frame) => frame.frameId.startsWith('creq:'),
+      ),
+      isEmpty,
+    );
+  });
+
+  test('restored chunk requests without an active fetch are retired', () async {
+    final cid = ContentManifest.fromBytes('old.bin', rnd(4096, 50)).contentId;
+    final id = 'creq:$cid';
+    await sB.enqueueOutboxFrame(
+      id,
+      a.hex,
+      pieceRequestEnvelope(
+        contentId: cid,
+        indices: null,
+      ).withFrameId(id).encode(),
+    );
+    await mB.flushOutbox();
+    await pumpEventQueue();
+    expect(tB.requestIds, isNot(contains(id)));
+    expect(
+      (await sB.pendingOutboxFrames()).map((frame) => frame.frameId),
+      isNot(contains(id)),
+    );
+  });
+
+  test(
+    'a different chunk layout keeps verified pieces during source handoff',
+    () async {
+      final alternate = _id(3);
+      await sB.upsertContact(
+        Contact(nodeId: alternate, status: ContactStatus.accepted),
+      );
+      tB.dropPieceRequests = true;
+      final data = rnd(4096, 51);
+      const name = 'alternate-layout.bin';
+      final original = ContentManifest.fromBytes(
+        name,
+        data,
+        pieceSize: 2048,
+        chunkBytes: 1024,
+      );
+      final replacement = ContentManifest.fromBytes(
+        name,
+        data,
+        pieceSize: 2048,
+        chunkBytes: 256,
+      );
+      expect(replacement.contentId, original.contentId);
+      Future<void> deliver(NodeId peer, WireEnvelope envelope) =>
+          mB.deliverInbound(
+            InboundMessage(
+              src: peer,
+              payload: envelope.encode(),
+              provenance: SenderProvenance.sessionPeer,
+            ),
+          );
+      Future<void> chunk(NodeId peer, ContentManifest manifest, int p, int c) {
+        final offset = p * manifest.pieceSize + c * manifest.chunkBytes;
+        return deliver(
+          peer,
+          pieceChunkEnvelope(
+            contentId: manifest.contentId,
+            pieceIndex: p,
+            chunkIndex: c,
+            chunkCount: manifest.chunkCount(p),
+            data: Uint8List.sublistView(
+              data,
+              offset,
+              offset + manifest.chunkBytes,
+            ),
+          ),
+        );
+      }
+
+      await deliver(a, contentManifestEnvelope(jsonEncode(original.toJson())));
+      await chunk(a, original, 0, 0);
+      await chunk(a, original, 0, 1);
+      await chunk(a, original, 1, 0);
+      await deliver(
+        alternate,
+        contentManifestEnvelope(jsonEncode(replacement.toJson())),
+      );
+      final current = await waitForRequest(alternate);
+      final request = parsePieceRequest(WireEnvelope.decode(current.wire).body);
+      expect(request.bitmaps, {
+        1: Uint8List.fromList([0xff]),
+      });
+      final received = Completer<void>();
+      final sub = mB.contentReceived
+          .where((event) => event.contentId == replacement.contentId)
+          .listen((_) => received.complete());
+      addTearDown(sub.cancel);
+      for (var c = 0; c < replacement.chunkCount(1); c++) {
+        await chunk(alternate, replacement, 1, c);
+      }
+      await received.future.timeout(const Duration(seconds: 3));
+      expect(await sB.loadFile(replacement.contentId), data);
+    },
+  );
 
   test(
     'a stalled first datagram request leaves the incoming chat lane free',

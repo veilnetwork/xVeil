@@ -619,6 +619,10 @@ class _MessagingOutbox {
     if (isCurrent()) await _retirePersisted(frame.peerHex, frame.frameId);
   }
 
+  bool _pieceRequestCurrent(String peerHex, String frameId) =>
+      !frameId.startsWith(_MessagingContentFetching.requestPrefix) ||
+      _owner._contentFetching.ownsRequest(peerHex, frameId);
+
   Future<void> send(
     NodeId peer,
     String frameId,
@@ -628,6 +632,8 @@ class _MessagingOutbox {
     bool startLiveBeforeEnqueue = false,
     bool waitForFastRetry = true,
   }) async {
+    bool current() => _pieceRequestCurrent(peer.hex, frameId);
+    if (!current()) return;
     final wire = envelope.withFrameId(frameId).encode();
     if (envelope.kind == WireKind.edit &&
         !await _editExpiry.allow(peer.hex, frameId, wire, persisted: false)) {
@@ -642,9 +648,11 @@ class _MessagingOutbox {
         !_MessagingMailboxDelivery.isCallSignalId(frameId) &&
         !startLiveBeforeEnqueue &&
         await _longSilent(peer.hex);
+    if (!current()) return;
     Future<void> tryLive() async {
       final stopwatch = Stopwatch()..start();
       try {
+        if (!current()) return;
         if (_owner._expiryLifecycle.defers(
           OutboxFrame(peerHex: peer.hex, frameId: frameId, wire: wire),
         )) {
@@ -665,6 +673,7 @@ class _MessagingOutbox {
               peer,
               wire,
               background: _usesBackgroundLane(envelope.kind),
+              admitTransport: current,
             ));
         devLog(
           () =>
@@ -707,6 +716,10 @@ class _MessagingOutbox {
         retire(peer.hex, frameId);
         return;
       }
+    }
+    if (!current()) {
+      await _retirePersisted(peer.hex, frameId);
+      return;
     }
     // Enqueue can wait behind encrypted-store I/O. Expiry cleanup is part of
     // this durable handoff, even when a silent peer gets no live leg (or its
@@ -1065,6 +1078,7 @@ class _MessagingOutbox {
     bool current(OutboxFrame frame) =>
         !_owner._disposed &&
         snapshot.contains(frame.peerHex, frame.frameId) &&
+        _pieceRequestCurrent(frame.peerHex, frame.frameId) &&
         !_editExpiry.blocks(frame.peerHex, frame.frameId) &&
         !_owner._replication._expiry.blocks(frame.peerHex, frame.frameId);
     // The authoritative count, once per cycle. Everything between cycles only
@@ -1124,6 +1138,10 @@ class _MessagingOutbox {
       if (callsOnly &&
           (!_callReceiptKeys.contains(_key(frame.peerHex, frame.frameId)) ||
               _fastCallRetryTimers.containsKey(frame.frameId))) {
+        continue;
+      }
+      if (!_pieceRequestCurrent(frame.peerHex, frame.frameId)) {
+        retire(frame.peerHex, frame.frameId);
         continue;
       }
       if (!current(frame)) continue;
@@ -1412,7 +1430,11 @@ class _MessagingOutbox {
     _OutboxFlushSnapshot snapshot,
   ) async {
     bool consentCurrent() =>
-        _owner._realtimeControl._consentCurrent(entry.peer, entry.consentEpoch);
+        _owner._realtimeControl._consentCurrent(
+          entry.peer,
+          entry.consentEpoch,
+        ) &&
+        _pieceRequestCurrent(entry.frame.peerHex, entry.frame.frameId);
     bool inSnapshot() =>
         snapshot.contains(entry.frame.peerHex, entry.frame.frameId) &&
         consentCurrent();

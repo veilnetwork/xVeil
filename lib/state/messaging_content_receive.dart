@@ -67,6 +67,7 @@ extension _MessagingContentReceive on MessagingService {
     // the log could not say whether the handler skipped it here, held it
     // already, or fell through to the policy. Say it.
     if (_contentFetching.refreshManifest(peer, m)) {
+      _contentAvailability.rememberManifest(peer, m);
       devLog(
         () =>
             'xVeil[content]: ${m.contentId.substring(0, 12)} re-advertised '
@@ -377,7 +378,7 @@ extension _MessagingContentReceive on MessagingService {
       return;
     }
     final transfer = ContentTransfer(m);
-    _contentFetching.add(
+    final requestId = _contentFetching.add(
       cid,
       manifest: m,
       xfer: transfer,
@@ -392,7 +393,7 @@ extension _MessagingContentReceive on MessagingService {
       peer,
       pieceRequestEnvelope(contentId: cid, indices: null).encode(),
       admitTransport: () =>
-          canStart() && identical(_contentFetching.active(cid)?.xfer, transfer),
+          canStart() && _contentFetching.ownsRequest(peer.hex, requestId),
     ).ignore();
   }
 }

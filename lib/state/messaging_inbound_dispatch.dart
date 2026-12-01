@@ -551,10 +551,9 @@ extension _MessagingInboundDispatch on MessagingService {
       } else {
         await _ackFrame(m, fid);
         // A CONTENT REQUEST is a read and must be served again on retry.
-        // Its frame id is `creq:<contentId>` — stable per content,
-        // deliberately, so however often the re-request timer fires the outbox
-        // holds one row. The consequence was that the SECOND request for a
-        // content id, and every request after it, was dropped here as a
+        // A `creq:` frame id is reused while the download requests chunks from
+        // the same holder in the same format, so the outbox holds one row.
+        // The second request with that ID used to be dropped here as a
         // duplicate and merely re-acked: a transfer that lost a chunk could
         // never ask again, and the file became permanently undownloadable
         // while both sides reported health.
