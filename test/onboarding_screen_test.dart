@@ -1,5 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
+import 'package:file_picker/src/platform/file_picker_method_channel.dart';
+import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/core/secure_screen.dart';
 import 'package:xveil/data/node/node_controller.dart';
+import 'package:xveil/domain/data_transfer.dart';
 import 'package:xveil/features/onboarding/onboarding_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/app_controller.dart';
@@ -40,6 +46,138 @@ String _phraseOf24() => List.generate(24, (i) => 'word${i + 1}').join(' ');
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets(
+    'a password protected onboarding archive can be retried on the selected file',
+    (tester) async {
+      final directory = Directory.systemTemp.createTempSync('xveil_restore_');
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final file = File('${directory.path}/archive.xveilbk');
+      const password = 'fixture archive password';
+
+      Future<void> writeArchive(String nodeId, String password) async {
+        final bytes = BytesBuilder();
+        final writer = await DataTransferWriter.open(
+          sink: (chunk) async => bytes.add(chunk),
+          header: TransferHeader(
+            createdMs: 1,
+            nodeIdHex: nodeId,
+            includesIdentity: true,
+            includesFiles: false,
+          ),
+          password: password,
+          cost: TransferSeal(
+            salt: Uint8List(16),
+            memoryKib: 32,
+            iterations: 1,
+            parallelism: 1,
+            chunkBytes: 1024,
+          ),
+        );
+        await writer.add(
+          TransferRecord(
+            kind: TransferRecordKind.identity,
+            payload: utf8.encode('[identity]\nkey = "fixture"'),
+          ),
+        );
+        await writer.close();
+        file.writeAsBytesSync(bytes.takeBytes());
+      }
+
+      final originalNodeId = 'ab' * 32;
+      await writeArchive(originalNodeId, password);
+      final picker = MethodChannelFilePicker();
+      final savedPicker = FilePickerPlatform.instance;
+      FilePickerPlatform.instance = picker;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      var pickCalls = 0;
+      messenger.setMockMethodCallHandler(picker.methodChannel, (_) async {
+        pickCalls++;
+        return [
+          {
+            'name': 'archive.xveilbk',
+            'path': file.path,
+            'size': file.lengthSync(),
+          },
+        ];
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(picker.methodChannel, null);
+        FilePickerPlatform.instance = savedPicker;
+      });
+
+      await tester.binding.setSurfaceSize(const Size(800, 1100));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            locale: Locale('en'),
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: OnboardingScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      AppL10n l() => AppL10n.of(tester.element(find.byType(OnboardingScreen)));
+      await tester.tap(find.text(l().actionContinue));
+      await tester.pumpAndSettle();
+      final restore = find.text(l().onboardRestoreFromArchive);
+      Future<void> startRestore() async {
+        await tester.ensureVisible(restore);
+        await tester.pumpAndSettle();
+        await tester.tap(restore);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(l().onboardArchivePick));
+      }
+
+      await startRestore();
+      await tester.pump();
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.arrow_back));
+      await tester.pumpAndSettle();
+      expect(restore, findsOneWidget);
+      await startRestore();
+
+      Future<void> waitForText(String text) async {
+        final finder = find.text(text);
+        for (var i = 0; i < 75 && finder.evaluate().isEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(finder, findsOneWidget);
+        await tester.pumpAndSettle();
+      }
+
+      await waitForText(l().onboardArchiveUnlock);
+      expect(find.text(l().onboardArchiveBad), findsNothing);
+      file.renameSync('${directory.path}/original.xveilbk');
+      await writeArchive('bc' * 32, 'replacement password');
+      final field = find.byType(TextField);
+      await tester.enterText(field, 'wrong password');
+      await tester.pump();
+      await tester.tap(find.text(l().onboardArchiveUnlock));
+      await waitForText(l().transferBadPassword);
+      await tester.enterText(field, password);
+      await tester.pump();
+      await tester.tap(find.text(l().onboardArchiveUnlock));
+      await waitForText(l().onboardArchiveNoCredential);
+      expect(
+        find.textContaining(originalNodeId.substring(0, 16)),
+        findsOneWidget,
+      );
+      expect(find.textContaining('bc' * 8), findsNothing);
+      expect(find.text(l().onboardArchiveUnlock), findsNothing);
+      expect(pickCalls, 2);
+      await tester.tap(find.text(l().onboardArchiveContinue));
+      await tester.pumpAndSettle();
+      expect(find.text(l().onboardArchiveTitle), findsNothing);
+      expect(find.text(l().actionContinue), findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
 
   testWidgets('create-identity wizard completes into a ready session', (
     tester,

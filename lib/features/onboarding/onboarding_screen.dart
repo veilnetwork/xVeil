@@ -16,6 +16,7 @@ import '../../core/secure_screen.dart';
 import '../../data/identity/veil_identity.dart';
 import '../../data/node/bundled_seeds.dart';
 import '../../data/node/bundled_seeds_prefs.dart';
+import '../../domain/data_transfer.dart';
 import '../../domain/identity.dart';
 import '../../domain/storage_protection.dart';
 import '../../state/storage_router_providers.dart';
@@ -177,12 +178,16 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   @override
   void dispose() {
+    _discardPendingArchive();
     _passwordCtrl.dispose();
     _confirmCtrl.dispose();
     super.dispose();
   }
 
-  void _go(int step) => setState(() => _step = step);
+  void _go(int step) {
+    if (_step == 9 && step != 9) _discardPendingArchive();
+    setState(() => _step = step);
+  }
 
   /// Whether [_phrase] is the REAL native master phrase (P2): the node
   /// identity derives from it and restore works. False only when the native
@@ -258,68 +263,103 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     _go(6);
   }
 
-  /// Pick an archive and read what it says about itself.
-  ///
-  /// The reading lives here rather than in the step for one reason: real file
-  /// IO inside `testWidgets` does not fail, it HANGS — stream events are never
-  /// delivered in fake time. The widget is handed what was read.
-  /// The archive chosen last, so a sealed one can be re-read with its password
-  /// without sending the person back through the file dialog.
-  String? _lastArchivePath;
+  // Keep the selected file across password attempts. Reopening its path could
+  // read another file after a rename. A read owns its handle until it finishes.
+  RandomAccessFile? _pendingArchive;
+  int _archiveSelection = 0;
+
+  bool _isCurrentArchive(int selection) =>
+      mounted && _step == 9 && _archiveSelection == selection;
+
+  void _discardPendingArchive() {
+    _archiveSelection++;
+    final file = _pendingArchive;
+    _pendingArchive = null;
+    unawaited(_closeArchive(file));
+  }
+
+  Future<void> _closeArchive(RandomAccessFile? file) async {
+    try {
+      await file?.close();
+    } catch (error) {
+      devLog(
+        () => 'xVeil[onboard-archive]: close failed (${error.runtimeType})',
+      );
+    }
+  }
 
   Future<ArchivePreview?> _openArchive({
     required String? password,
     bool reuseLast = false,
   }) async {
-    if (reuseLast) {
-      final again = _lastArchivePath;
-      if (again == null) return null;
-      return _readArchive(File(again), password);
+    final selection = ++_archiveSelection;
+    var file = _pendingArchive;
+    _pendingArchive = null;
+    var retryPassword = false;
+    try {
+      if (!reuseLast) {
+        await _closeArchive(file);
+        file = null;
+        if (!_isCurrentArchive(selection)) return null;
+        final picked = await FilePicker.pickFiles(withReadStream: false);
+        final path = picked?.files.firstOrNull?.path;
+        if (path == null || !_isCurrentArchive(selection)) return null;
+        file = await File(path).open();
+      }
+      if (file == null || !_isCurrentArchive(selection)) return null;
+      final preview = await _readArchive(file, password, selection);
+      if (!_isCurrentArchive(selection)) return null;
+      retryPassword =
+          preview.sealed && preview.includesIdentity && password == null;
+      return preview;
+    } catch (error) {
+      if (!_isCurrentArchive(selection)) return null;
+      retryPassword =
+          error is TransferException &&
+          error.failure == TransferFailure.badPassword;
+      rethrow;
+    } finally {
+      if (retryPassword && _isCurrentArchive(selection)) {
+        _pendingArchive = file;
+      } else {
+        await _closeArchive(file);
+      }
     }
-    final picked = await FilePicker.pickFiles(withReadStream: false);
-    // `.single` THROWS on an empty list, and the step reads any throw from here
-    // as "this file is damaged". A picker that answers with a result carrying
-    // no files — which is how some platforms report a cancelled dialog — was
-    // therefore indistinguishable from a ruined backup. Cancelling is not an
-    // error and must never be reported as one.
-    final files = picked?.files ?? const [];
-    if (files.isEmpty) return null;
-    final path = files.first.path;
-    if (path == null) return null;
-    final file = File(path);
-    _lastArchivePath = path;
-    // NAMED IN THE FAILURE. Everything below can throw, and the one thing that
-    // makes such a throw actionable is which file it was about: a sandboxed
-    // build reaches the chosen file through the picker's grant, so "cannot
-    // read /Users/…/x.xveilbk" and "this is not an archive" are different
-    // defects that used to print the same sentence.
-    if (!await file.exists()) {
-      throw FileSystemException('the chosen file is not there', path);
-    }
-    return _readArchive(file, password);
   }
 
-  Future<ArchivePreview?> _readArchive(File file, String? password) async {
-    final header = await DataImporter.inspect(file.openRead());
-    final identity = header.includesIdentity
-        ? await DataImporter.readIdentity(file.openRead(), password: password)
-        : null;
-    // BOTH KEYS, because they are two different things. The config above is
-    // what this device speaks on the wire; the credential is what the identity
-    // is NAMED by, and an archive written before the exporter carried one
-    // answers null — those restore the transport key alone, which is the
-    // half-restore the field measured as "другой node_id".
-    final credential = header.includesIdentity
-        ? await DataImporter.readCredential(file.openRead(), password: password)
-        : null;
-    return ArchivePreview(
-      nodeIdHex: header.nodeIdHex,
-      createdMs: header.createdMs,
-      includesIdentity: header.includesIdentity,
-      sealed: header.seal != null,
-      identityToml: identity,
-      credential: credential,
+  Stream<Uint8List> _archiveBytes(RandomAccessFile file, int selection) async* {
+    while (_isCurrentArchive(selection)) {
+      final bytes = await file.read(64 * 1024);
+      if (bytes.isEmpty) return;
+      yield bytes;
+    }
+  }
+
+  Future<ArchivePreview> _readArchive(
+    RandomAccessFile file,
+    String? password,
+    int selection,
+  ) async {
+    await file.setPosition(0);
+    final reader = await DataTransferReader.open(
+      _archiveBytes(file, selection),
     );
+    try {
+      final header = reader.header;
+      final material = header.isSealed && password == null
+          ? (config: null, credential: null)
+          : await DataImporter.readIdentityMaterial(reader, password: password);
+      return ArchivePreview(
+        nodeIdHex: header.nodeIdHex,
+        createdMs: header.createdMs,
+        includesIdentity: header.includesIdentity,
+        sealed: header.isSealed,
+        identityToml: material.config,
+        credential: material.credential,
+      );
+    } finally {
+      await reader.close(ignoreFailure: true);
+    }
   }
 
   /// Take the identity an archive carries, and nothing else yet.

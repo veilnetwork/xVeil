@@ -26,6 +26,7 @@ import 'package:flutter/material.dart';
 import '../../core/log.dart';
 import '../../data/node/sovereign_identity_material.dart'
     show isRecoveryCertificate;
+import '../../domain/data_transfer.dart';
 import 'credential_check.dart';
 import '../../l10n/app_localizations.dart';
 
@@ -131,11 +132,17 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
   }
 
   Future<void> _choose({bool reuseLast = false}) async {
-    if (_busy) return;
+    if (_busy || _checking) return;
+    if (!reuseLast) {
+      _password.clear();
+      _secret.clear();
+    }
+    final password = _password.text.isEmpty ? null : _password.text;
     setState(() {
       _busy = true;
       _bad = false;
       _badReason = null;
+      _secretRefused = false;
     });
     try {
       // THE FILE FIRST, THE PASSWORD ONLY IF IT HAS ONE.
@@ -146,7 +153,7 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
       // мне всегда предлагается ввести пароль". An archive says whether it is
       // sealed; asking it is better than asking the person.
       final preview = await widget.open(
-        password: _password.text.isEmpty ? null : _password.text,
+        password: password,
         reuseLast: reuseLast,
       );
       if (!mounted) return;
@@ -155,7 +162,11 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
         // A sealed archive whose password has not been typed yet is not a
         // broken file. Saying so, rather than "damaged", is the difference
         // between someone typing their password and someone giving up.
-        _needsPassword = preview != null && preview.sealed && _password.text.isEmpty;
+        _needsPassword =
+            preview != null &&
+            preview.sealed &&
+            preview.includesIdentity &&
+            password == null;
       });
     } catch (e) {
       // WHAT WENT WRONG, not just that something did.
@@ -170,12 +181,24 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
       // path or an exception type and it costs the person nothing to ignore,
       // while being the whole difference between "my backup is ruined" and a
       // defect somebody can find.
-      devLog(() => 'xVeil[onboard-archive]: could not open the archive: $e');
+      devLog(() => 'xVeil[onboard-archive]: open failed (${e.runtimeType})');
       if (mounted) {
+        final l = AppL10n.of(context);
+        final badPassword =
+            e is TransferException && e.failure == TransferFailure.badPassword;
         setState(() {
-          _preview = null;
-          _bad = true;
-          _badReason = e.toString();
+          if (!badPassword) _preview = null;
+          _needsPassword = badPassword;
+          _bad = !badPassword;
+          _badReason = switch (e) {
+            TransferException(failure: TransferFailure.badPassword) =>
+              l.transferBadPassword,
+            TransferReadFailure(:final error) => l.transferArchiveReadFailed(
+              error.path ?? '',
+              error.osError?.message ?? error.message,
+            ),
+            _ => e.toString(),
+          };
         });
       }
     } finally {
@@ -184,6 +207,7 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
   }
 
   Future<void> _take(ArchivePreview preview) async {
+    if (_busy || _checking || !identical(preview, _preview)) return;
     final credential = preview.credential;
     if (credential == null) {
       // An older archive: the node config is all it has. Taken as before, and
@@ -229,6 +253,7 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
     final preview = _preview;
     final usable =
         preview != null &&
+        !_needsPassword &&
         preview.includesIdentity &&
         (preview.identityToml ?? '').isNotEmpty &&
         // An archive that carries the credential cannot be taken without the
@@ -248,7 +273,7 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
           Text(l.onboardArchiveBody),
           const SizedBox(height: 16),
           OutlinedButton.icon(
-            onPressed: _busy ? null : () => _choose(),
+            onPressed: _busy || _checking ? null : () => _choose(),
             icon: const Icon(Icons.folder_open),
             label: Text(l.onboardArchivePick),
           ),
@@ -259,6 +284,7 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
             const SizedBox(height: 12),
             TextField(
               controller: _password,
+              enabled: !_busy,
               obscureText: true,
               autocorrect: false,
               enableSuggestions: false,
@@ -302,7 +328,9 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
             // conversations are real and the person may have nothing else —
             // but never silently, because silence here is indistinguishable
             // from success.
-            if (preview.includesIdentity && preview.credential == null) ...[
+            if (preview.includesIdentity &&
+                !_needsPassword &&
+                preview.credential == null) ...[
               const SizedBox(height: 8),
               Text(
                 l.onboardArchiveNoCredential,
@@ -323,13 +351,13 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
           if (_bad) ...[
             const SizedBox(height: 8),
             Text(l.onboardArchiveBad, style: TextStyle(color: scheme.error)),
-            if (_badReason != null) ...[
-              const SizedBox(height: 4),
-              Text(
-                _badReason!,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
+          ],
+          if (_badReason != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              _badReason!,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           ],
           if (preview?.credential != null) ...[
             const SizedBox(height: 16),
@@ -338,6 +366,7 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
             // for the wrong one fails on a perfectly good archive.
             TextField(
               controller: _secret,
+              enabled: !_checking && !_busy,
               obscureText: true,
               autocorrect: false,
               enableSuggestions: false,

@@ -1993,6 +1993,22 @@ void main() {
       expect(await DataImporter.readCredential(Stream.value(archive)), isNull);
     });
 
+    test(
+      'onboarding reads the node config and credential from one archive',
+      () async {
+        final source = deviceWithCredential();
+        final archive = await _exportOf(source, includeIdentity: true);
+        final reader = await DataTransferReader.open(Stream.value(archive));
+        try {
+          final material = await DataImporter.readIdentityMaterial(reader);
+          expect(material.config, source.nodeConfig!.trim());
+          expect(material.credential, credentialBytes());
+        } finally {
+          await reader.close();
+        }
+      },
+    );
+
     test('another identity credential is refused, not adopted over', () async {
       final archive = await _exportOf(
         deviceWithCredential(),

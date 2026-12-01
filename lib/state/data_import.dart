@@ -330,6 +330,41 @@ class DataImporter {
     }
   }
 
+  /// Extract both parts of the identity from one open archive before setup.
+  /// The caller owns [reader]. Older archives can omit the credential.
+  static Future<({String? config, Uint8List? credential})> readIdentityMaterial(
+    DataTransferReader reader, {
+    String? password,
+  }) async {
+    if (!reader.header.includesIdentity) {
+      return (config: null, credential: null);
+    }
+    TransferRecord? identity;
+    TransferRecord? credential;
+    await for (final record in reader.records(password: password)) {
+      switch (record.kind) {
+        case TransferRecordKind.identity:
+          identity ??= record;
+        case TransferRecordKind.credential:
+          credential ??= record;
+        default:
+          break;
+      }
+      if (identity != null && credential != null) break;
+    }
+    if (identity == null) {
+      throw const ImportRefused(ImportRefusal.identityWouldBeReplaced);
+    }
+    final configBytes = identity.payload;
+    final bundle = credential?.payload;
+    return (
+      config: configBytes == null || configBytes.isEmpty
+          ? null
+          : _decodeArchivedIdentity(configBytes),
+      credential: bundle == null || bundle.isEmpty ? null : bundle,
+    );
+  }
+
   /// Merge [bytes] into the open space.
   ///
   /// Refuses an archive for another identity before applying anything.
