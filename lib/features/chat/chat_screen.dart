@@ -997,17 +997,32 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       // Saved Messages: a purely local file note — stored encrypted, never
       // on the wire (sendFile would drop it anyway: self isn't a contact).
       await _messaging.saveFileNote(data, file.name, sourcePath: file.path);
+      _scrollToBottom(force: true);
     } else {
-      await _messaging.sendFile(
-        _peer,
-        data,
-        file.name,
-        // For a small VIDEO the platform frame-grabber needs the on-disk
-        // source — the bytes alone can't produce a preview frame.
-        sourcePath: file.path,
+      await _sendChatAttachment(
+        () => _messaging.sendFile(
+          _peer,
+          data,
+          file.name,
+          // The platform frame-grabber needs a path to preview a video.
+          sourcePath: file.path,
+        ),
       );
     }
-    _scrollToBottom(force: true);
+  }
+
+  Future<void> _sendChatAttachment(Future<void> Function() send) async {
+    if (!_stillOurs()) return;
+    try {
+      await send();
+    } catch (error) {
+      devLog(() => 'xVeil[attach]: send failed: ${error.runtimeType}');
+      if (mounted && _stillOurs()) {
+        _snack(AppL10n.of(context).chatAttachmentSendFailed);
+      }
+      return;
+    }
+    if (_stillOurs()) _scrollToBottom(force: true);
   }
 
   /// Tap on a DOWNLOADED inline image: open the swipeable media gallery over
@@ -1040,16 +1055,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   /// Send a recorded voice clip (from the composer's hold-to-record button).
   void _sendVoiceClip(VoiceClip clip) {
-    _messaging.sendVoice(
-      _peer,
-      clip.bytes,
-      clip.durationMs,
-      clip.waveform,
-      // Tag the note with our UI language so the receiver transcribes it
-      // in the language it was spoken in.
-      lang: ui.PlatformDispatcher.instance.locale.languageCode,
+    unawaited(
+      _sendChatAttachment(
+        () => _messaging.sendVoice(
+          _peer,
+          clip.bytes,
+          clip.durationMs,
+          clip.waveform,
+          // The receiver uses this locale when transcribing the clip.
+          lang: ui.PlatformDispatcher.instance.locale.languageCode,
+        ),
+      ),
     );
-    _scrollToBottom(force: true);
   }
 
   /// Send a recorded round video note: grab the first frame as the sidecar
@@ -1074,13 +1091,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         player.dispose();
       }
     }
-    await _messaging.sendVideoNote(
-      _peer,
-      clip.bytes,
-      clip.durationMs,
-      thumbB64: thumb,
+    await _sendChatAttachment(
+      () => _messaging.sendVideoNote(
+        _peer,
+        clip.bytes,
+        clip.durationMs,
+        thumbB64: thumb,
+      ),
     );
-    _scrollToBottom(force: true);
   }
 
   /// Handle a sticker-panel pick: a `pack:<id>` result shares that pack to the
@@ -1097,14 +1115,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (bundle != null && bundle.images.isNotEmpty) {
         thumb = await makeMessageThumbB64(bundle.images.first);
       }
-      await _messaging.sendStickerPack(_peer, blob, firstThumbB64: thumb);
-      _scrollToBottom(force: true);
+      await _sendChatAttachment(
+        () => _messaging.sendStickerPack(_peer, blob, firstThumbB64: thumb),
+      );
       return;
     }
     final bytes = await _storage.loadFile(stickerFileKey(result));
     if (bytes == null) return;
-    await _messaging.sendSticker(_peer, bytes);
-    _scrollToBottom(force: true);
+    await _sendChatAttachment(() => _messaging.sendSticker(_peer, bytes));
   }
 
   /// Tap on a file bubble: if we already hold the blob, save it out. For an OFFER

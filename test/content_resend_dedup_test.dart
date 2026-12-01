@@ -24,6 +24,7 @@ class _Link implements VeilTransport {
   final _in = StreamController<InboundMessage>.broadcast();
   _Link? peer;
   int pieceRequests = 0;
+  int offers = 0;
 
   /// Deliver a hand-built frame as if [from] had sent it (for shapes the real
   /// send path will not produce).
@@ -50,8 +51,13 @@ class _Link implements VeilTransport {
     Uint8List payload, {
     bool anonymous = false,
   }) async {
-    if (WireEnvelope.decode(payload).kind == WireKind.pieceRequest) {
-      pieceRequests++;
+    switch (WireEnvelope.decode(payload).kind) {
+      case WireKind.pieceRequest:
+        pieceRequests++;
+      case WireKind.contentManifest:
+        offers++;
+      default:
+        break;
     }
     peer?._in.add(
       InboundMessage(
@@ -75,10 +81,41 @@ SpaceOpener _mem() {
   return ({required password, required bool create}) => s;
 }
 
+class _PieceStore extends HiddenVolumeStorage {
+  _PieceStore() : super(_mem());
+
+  bool rejectPiecesAfterFirst = false;
+
+  @override
+  Future<void> storeFilePiece(
+    String fileId,
+    int pieceIndex,
+    int pieceCount,
+    int pieceSize,
+    int totalSize,
+    Uint8List bytes, {
+    String? name,
+  }) async {
+    if (rejectPiecesAfterFirst && pieceIndex > 0) {
+      throw StateError('Storage rejected an attachment piece');
+    }
+    await super.storeFilePiece(
+      fileId,
+      pieceIndex,
+      pieceCount,
+      pieceSize,
+      totalSize,
+      bytes,
+      name: name,
+    );
+  }
+}
+
 void main() {
   late NodeId a, b;
   late _Link tA, tB;
-  late HiddenVolumeStorage sA, sB;
+  late _PieceStore sA;
+  late HiddenVolumeStorage sB;
   late MessagingService mA, mB;
 
   setUp(() async {
@@ -88,7 +125,7 @@ void main() {
     tB = _Link(b);
     tA.peer = tB;
     tB.peer = tA;
-    sA = HiddenVolumeStorage(_mem());
+    sA = _PieceStore();
     sB = HiddenVolumeStorage(_mem());
     await sA.open(password: 'a', createIfMissing: true);
     await sB.open(password: 'b', createIfMissing: true);
@@ -137,6 +174,33 @@ void main() {
     }
     return (await s.loadMessages(peer.hex)).where((m) => m.isFile).toList();
   }
+
+  test('a partial attachment write cannot publish a file message', () async {
+    final data = rnd(1024 * 1024 + 1, 21);
+    sA.rejectPiecesAfterFirst = true;
+    await expectLater(mA.sendFile(b, data, 'story.bin'), throwsStateError);
+    expect(await sA.loadMessages(b.hex), isEmpty);
+    expect(tA.offers, 0);
+
+    sA.rejectPiecesAfterFirst = false;
+    await mA.sendFile(b, data, 'story.bin');
+    final outgoing = (await sA.loadMessages(b.hex)).single;
+    expect(await sA.hasFile(outgoing.fileId!), isTrue);
+    final incoming = (await waitFiles(sB, a, 1)).single;
+    expect(incoming.id, outgoing.id);
+  });
+
+  test('a partial bare-content write cannot publish an offer', () async {
+    final data = rnd(1024 * 1024 + 1, 22);
+    sA.rejectPiecesAfterFirst = true;
+    await expectLater(mA.sendContent(b, data, 'story.bin'), throwsStateError);
+    expect(tA.offers, 0);
+
+    sA.rejectPiecesAfterFirst = false;
+    final id = await mA.sendContent(b, data, 'story.bin');
+    expect(await sA.hasFile(id), isTrue);
+    expect(tA.offers, 1);
+  });
 
   // A content offer carries the sender's event slot in the manifest, so that
   // number reaches storage by a route of its own — and takes the same bound as

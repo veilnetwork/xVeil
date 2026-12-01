@@ -83,6 +83,38 @@ class _DownloadPicker extends FilePickerPlatform {
   }) async => path;
 }
 
+class _AttachmentPicker extends FilePickerPlatform {
+  @override
+  Future<FilePickerResult?> pickFiles({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    int compressionQuality = 0,
+    bool allowMultiple = false,
+    bool withData = false,
+    bool withReadStream = false,
+    bool lockParentWindow = false,
+    bool readSequential = false,
+    bool cancelUploadOnWindowBlur = true,
+  }) async => FilePickerResult([
+    PlatformFile(name: 'story.bin', size: 1, bytes: Uint8List(1)),
+  ]);
+}
+
+class _AttachmentSendRefused extends MessagingService {
+  _AttachmentSendRefused(super.transport, super.storage);
+
+  @override
+  Future<void> sendFile(
+    NodeId dst,
+    Uint8List bytes,
+    String name, {
+    String? sourcePath,
+  }) async => throw const FileSystemException('Attachment write refused');
+}
+
 class _CountingStorage extends HiddenVolumeStorage {
   _CountingStorage(FakeKvLogStore backing)
     : super(({required password, required bool create}) => backing);
@@ -257,6 +289,35 @@ void main() {
     await tester.pumpWidget(_host(_c(ContactStatus.accepted)));
     await tester.pump();
     expect(find.byIcon(Icons.attach_file), findsOneWidget);
+  });
+
+  testWidgets('a refused attachment send shows an error in the chat', (
+    tester,
+  ) async {
+    final previous = FilePickerPlatform.instance;
+    FilePickerPlatform.instance = _AttachmentPicker();
+    addTearDown(() => FilePickerPlatform.instance = previous);
+    final storage = _CountingStorage(FakeKvLogStore());
+    final wire = LoopbackTransport();
+    final messaging = _AttachmentSendRefused(wire, storage);
+    addTearDown(() async {
+      await messaging.dispose();
+      await wire.dispose();
+    });
+    await tester.pumpWidget(
+      _host(_c(ContactStatus.accepted), storage: storage, messaging: messaging),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.attach_file));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Upload file'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Could not send the attachment. Try again.'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   Message txt(

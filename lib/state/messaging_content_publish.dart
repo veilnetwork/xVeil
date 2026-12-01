@@ -618,25 +618,6 @@ extension _MessagingContentPublish on MessagingService {
   void _retireServeSourceForContent(String cid, ServeSource source) =>
       _contentServing.retireForContent(cid, source);
 
-  /// Persist [bytes] to the blob store (streamed pieces) and advertise. One
-  /// source of truth for the in-RAM serve+advertise tail (the bare-content API
-  /// and the in-RAM message path); [bytes] is not retained past the store.
-  Future<void> _advertise(
-    NodeId dst,
-    ContentManifest manifest,
-    Uint8List bytes, {
-    required _ContentMessagePublication? post,
-  }) async {
-    try {
-      await _storeServedBlob(manifest, bytes);
-    } catch (e) {
-      devLog(
-        () => 'xVeil[content]: serve-store failed for ${manifest.name}: $e',
-      );
-    }
-    await _advertiseStored(dst, manifest, post: post);
-  }
-
   /// Offer [bytes] as a bare content transfer to [dst] (no chat message / event
   /// identity): build the manifest, serve it, advertise it. Returns the contentId
   /// (the bytes' self-authenticating address). Used by tests + the recovery
@@ -654,7 +635,8 @@ extension _MessagingContentPublish on MessagingService {
     );
     final contact = await _storage.getContact(dst);
     if (contact?.status == ContactStatus.accepted) {
-      await _advertise(dst, manifest, bytes, post: null);
+      await _storeServedBlob(manifest, bytes);
+      await _advertiseStored(dst, manifest, post: null);
     }
     return manifest.contentId;
   }
@@ -818,16 +800,9 @@ extension _MessagingContentPublish on MessagingService {
       chunkBytes: MessagingService._contentChunkBytes,
     );
     final cid = base.contentId;
-    // Store the blob under its HASH as streamed pieces (uncapped), de-duped: a
-    // re-send of identical bytes keeps ONE copy, and a receiver that already
-    // holds it skips the re-download. ([_advertise] would also ensure-store, but
-    // do it here too so a send to a not-yet-accepted contact still retains the
-    // local copy for a later re-ship.)
-    try {
-      await _storeServedBlob(base, bytes);
-    } catch (e) {
-      devLog(() => 'xVeil[content]: local store failed for $name: $e');
-    }
+    // Publish only after all pieces can be served. A retry reuses pieces the
+    // store already accepted.
+    await _storeServedBlob(base, bytes);
     // Fresh per-send msgId = a NEW event each send (the (author,seq) event is the
     // identity, NOT the byte-hash → re-send surfaces, even after a delete).
     // fileId = contentId binds the message to its hash-keyed blob.
@@ -848,7 +823,7 @@ extension _MessagingContentPublish on MessagingService {
     _signal();
     // Advertise carrying THIS send's event identity so the receiver folds a
     // first-class filePost and acks by msgId (not the shared contentId).
-    await _advertise(
+    await _advertiseStored(
       dst,
       base.withEvent(
         msgId: msgId,
@@ -857,7 +832,6 @@ extension _MessagingContentPublish on MessagingService {
         ts: stored.timestamp.millisecondsSinceEpoch,
         thumbB64: thumb,
       ),
-      bytes,
       post: (message: stored, epoch: epoch),
     );
   }

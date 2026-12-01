@@ -1026,6 +1026,7 @@
   "chatFileSaveFailed": "Не удалось сохранить файл",
   "chatFileTooLarge": "Файл слишком большой",
   "chatFileUnreadable": "Не удалось прочитать файл",
+  "chatAttachmentSendFailed": "Не удалось отправить вложение. Попробуйте ещё раз.",
   "chatMsgEdit": "Изменить",
   "chatMsgDeleteForEveryone": "Удалить у всех",
   "chatMsgDeleteForMe": "Удалить у себя",

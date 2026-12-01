@@ -4358,6 +4358,12 @@ abstract class AppL10n {
   /// **'Couldn\'t read the file'**
   String get chatFileUnreadable;
 
+  /// No description provided for @chatAttachmentSendFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not send the attachment. Try again.'**
+  String get chatAttachmentSendFailed;
+
   /// No description provided for @chatMsgEdit.
   ///
   /// In en, this message translates to:

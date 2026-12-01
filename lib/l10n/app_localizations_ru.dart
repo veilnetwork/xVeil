@@ -2548,6 +2548,10 @@ class AppL10nRu extends AppL10n {
   String get chatFileUnreadable => 'Не удалось прочитать файл';
 
   @override
+  String get chatAttachmentSendFailed =>
+      'Не удалось отправить вложение. Попробуйте ещё раз.';
+
+  @override
   String get chatMsgEdit => 'Изменить';
 
   @override

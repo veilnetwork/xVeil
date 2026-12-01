@@ -2546,6 +2546,10 @@ class AppL10nEs extends AppL10n {
   String get chatFileUnreadable => 'No se pudo leer el archivo';
 
   @override
+  String get chatAttachmentSendFailed =>
+      'No se pudo enviar el archivo adjunto. Inténtalo de nuevo.';
+
+  @override
   String get chatMsgEdit => 'Editar';
 
   @override
