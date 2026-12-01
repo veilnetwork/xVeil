@@ -8816,6 +8816,10 @@ class AppL10nEn extends AppL10n {
       'A system restriction blocks access to the microphone or camera.';
 
   @override
+  String get transferArchivePickFailed =>
+      'Could not select an archive. Try choosing the file again.';
+
+  @override
   String transferArchiveReadFailed(String path, String reason) {
     return 'Could not read the archive at $path. $reason';
   }

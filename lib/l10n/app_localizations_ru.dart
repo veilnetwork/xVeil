@@ -8887,6 +8887,10 @@ class AppL10nRu extends AppL10n {
       'Системное ограничение блокирует доступ к микрофону или камере.';
 
   @override
+  String get transferArchivePickFailed =>
+      'Не удалось выбрать архив. Попробуйте выбрать файл снова.';
+
+  @override
   String transferArchiveReadFailed(String path, String reason) {
     return 'Не удалось прочитать архив по пути $path. $reason';
   }

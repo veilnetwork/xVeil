@@ -369,6 +369,21 @@ class DataImporter {
     }
   }
 
+  /// Merge the archive whose header the caller already showed to the user.
+  /// The caller owns [reader] and closes it even when the merge is refused.
+  Future<DataImportReport> runReader(
+    DataTransferReader reader, {
+    String? password,
+    void Function(int records)? onProgress,
+    bool Function()? stillOurs,
+  }) => _runOn(
+    reader,
+    _appliers.snapshot(),
+    password: password,
+    onProgress: onProgress,
+    stillOurs: stillOurs,
+  );
+
   Future<DataImportReport> _runOn(
     DataTransferReader reader,
     DeviceSyncAppliers appliers, {

@@ -69,7 +69,11 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
   String? _result;
   String? _error;
   DataExportCancellation? _exportCancellation;
+  DataTransferReader? _importPreview;
   bool _exporting = false;
+  bool _importing = false;
+
+  bool get _transferInProgress => _busy != null || _importing;
 
   void _announce(String text) {
     if (!mounted) return;
@@ -80,6 +84,7 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
 
   @override
   void dispose() {
+    unawaited(_importPreview?.close(ignoreFailure: true));
     unawaited(
       _exportCancellation?.cancel().catchError((Object error) {
         devLog(() => 'transfer: export cleanup failed (${error.runtimeType})');
@@ -129,13 +134,8 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
   bool _stillOurs(IdentityLease lease, AppL10n l) {
     if (!mounted) return false;
     if (ref.holdsIdentity(lease)) return true;
-    if (mounted) {
-      setState(() {
-        _busy = null;
-        _error = l.transferIdentitySwitched;
-      });
-      _announce(l.transferIdentitySwitched);
-    }
+    setState(() => _error = l.transferIdentitySwitched);
+    _announce(l.transferIdentitySwitched);
     return false;
   }
 
@@ -187,7 +187,7 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
   }
 
   Future<void> _export({required bool sealed}) async {
-    if (_busy != null) return;
+    if (_transferInProgress) return;
     final l = AppL10n.of(context);
     setState(() {
       _exporting = true;
@@ -280,87 +280,86 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
   }
 
   Future<void> _import() async {
+    if (_transferInProgress) return;
     final l = AppL10n.of(context);
-    // Taken BEFORE the file picker and the password dialog — both of which a
-    // person can leave open while they switch identity (report27 X02).
-    final owner = await _operationOwner();
-    if (!_stillOurs(owner.lease, l)) return;
-    final picked = await FilePicker.pickFiles(withReadStream: false);
-    if (!_stillOurs(owner.lease, l)) return;
-    final path = picked?.files.single.path;
-    if (path == null) return;
-    final file = File(path);
-
-    TransferHeader header;
-    try {
-      header = await DataImporter.inspect(file.openRead());
-    } catch (e) {
-      if (_stillOurs(owner.lease, l)) {
-        setState(
-          () => _error = switch (e) {
-            final TransferReadFailure error => _archiveReadFailure(
-              l,
-              path,
-              error,
-            ),
-            TransferException(:final failure) => _archiveFormatFailure(
-              l,
-              failure,
-            ),
-            _ => shownCause(e, kind: 'transfer'),
-          },
-        );
-      }
-      return;
-    }
-
-    if (!_stillOurs(owner.lease, l)) return;
-    String? password;
-    if (header.isSealed) {
-      password = await _askPassword(title: l.transferImportPasswordTitle);
-      if (password == null || password.isEmpty || !_stillOurs(owner.lease, l)) {
-        return;
-      }
-    }
-
-    if (!mounted) return;
-    final go = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(l.transferImportConfirmTitle),
-        content: Text(
-          l.transferImportConfirmBody(
-            header.nodeIdHex.substring(0, 8),
-            DateTime.fromMillisecondsSinceEpoch(
-              header.createdMs,
-            ).toLocal().toString().split('.').first,
-            header.counts['messages'] ?? 0,
-            header.counts['files'] ?? 0,
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: Text(l.actionCancel),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: Text(l.transferImportAction),
-          ),
-        ],
-      ),
-    );
-    if (go != true) return;
-    // The confirmation named THIS identity's container; applying the records
-    // into another one is not what was agreed to.
-    if (!_stillOurs(owner.lease, l)) return;
-
     setState(() {
-      _busy = l.transferWorking;
+      _importing = true;
       _result = null;
       _error = null;
     });
+    IdentityLease? lease;
+    String? archivePath;
+    DataTransferReader? reader;
     try {
+      final owner = await _operationOwner();
+      lease = owner.lease;
+      if (!_stillOurs(owner.lease, l)) return;
+
+      final FilePickerResult? picked;
+      try {
+        picked = await FilePicker.pickFiles(withReadStream: false);
+      } catch (error) {
+        if (!_stillOurs(owner.lease, l)) return;
+        final reason = shownCause(error, kind: 'transfer-picker');
+        setState(() => _error = '${l.transferArchivePickFailed}\n$reason');
+        return;
+      }
+      if (!_stillOurs(owner.lease, l) || picked == null) return;
+      final path = picked.files.singleOrNull?.path;
+      if (path == null || path.isEmpty) {
+        setState(() => _error = l.transferArchivePickFailed);
+        return;
+      }
+      archivePath = path;
+
+      // Keep reading from the handle that provided the preview. The path can
+      // point to another file by the time the person confirms the import.
+      final source = reader = await DataTransferReader.open(
+        File(path).openRead(),
+      );
+      if (!_stillOurs(owner.lease, l)) return;
+      _importPreview = source;
+      final header = source.header;
+      String? password;
+      if (header.isSealed) {
+        password = await _askPassword(title: l.transferImportPasswordTitle);
+        if (password == null ||
+            password.isEmpty ||
+            !_stillOurs(owner.lease, l)) {
+          return;
+        }
+      }
+      if (!mounted) return;
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(l.transferImportConfirmTitle),
+          content: Text(
+            l.transferImportConfirmBody(
+              header.nodeIdHex.substring(0, 8),
+              DateTime.fromMillisecondsSinceEpoch(
+                header.createdMs,
+              ).toLocal().toString().split('.').first,
+              header.counts['messages'] ?? 0,
+              header.counts['files'] ?? 0,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: Text(l.actionCancel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: Text(l.transferImportAction),
+            ),
+          ],
+        ),
+      );
+      if (go != true || !_stillOurs(owner.lease, l)) return;
+
+      _importPreview = null;
+      setState(() => _busy = l.transferWorking);
       final report =
           await DataImporter(
             storage: owner.storage,
@@ -369,8 +368,8 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
             localDeviceNodeIdHex: owner.deviceHex,
             groups: ref.read(groupServiceProvider),
             cloud: _cloudLayers(),
-          ).run(
-            bytes: file.openRead(),
+          ).runReader(
+            source,
             password: password,
             stillOurs: () => mounted && ref.holdsIdentity(owner.lease),
             onProgress: (records) {
@@ -380,7 +379,6 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
           );
       if (!mounted) return;
       setState(() {
-        _busy = null;
         if (report.stoppedForIdentityChange ||
             !ref.holdsIdentity(owner.lease)) {
           _error = _interruptedImportText(
@@ -407,57 +405,42 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
                 report.settingsFilled,
               );
       });
-    } on ImportRefused catch (e) {
-      if (!_stillOurs(owner.lease, l)) return;
-      setState(() {
-        _busy = null;
-        _error = _importRefusalText(l, e.reason);
-      });
     } on ImportInterrupted catch (e) {
       // The import applies records as it reads them. Show the reported progress
       // together with the reason it stopped.
       if (!mounted) return;
       final why =
-          e.partial.stoppedForIdentityChange || !ref.holdsIdentity(owner.lease)
+          e.partial.stoppedForIdentityChange ||
+              (lease != null && !ref.holdsIdentity(lease))
           ? l.transferIdentitySwitched
-          : switch (e.cause) {
-              final TransferReadFailure error => _archiveReadFailure(
-                l,
-                path,
-                error,
-              ),
-              TransferException(:final failure) => _archiveFormatFailure(
-                l,
-                failure,
-              ),
-              ImportRefused(:final reason) => _importRefusalText(l, reason),
-              final error => shownCause(error, kind: 'transfer'),
-            };
-      setState(() {
-        _busy = null;
-        _error = _interruptedImportText(l, why, e.partial);
-      });
-    } on TransferReadFailure catch (error) {
-      if (!_stillOurs(owner.lease, l)) return;
-      setState(() {
-        _busy = null;
-        _error = _archiveReadFailure(l, path, error);
-      });
-    } on TransferException catch (e) {
-      if (!_stillOurs(owner.lease, l)) return;
-      setState(() {
-        _busy = null;
-        _error = _archiveFormatFailure(l, e.failure);
-      });
+          : _importErrorText(l, e.cause, archivePath);
+      setState(() => _error = _interruptedImportText(l, why, e.partial));
     } catch (e) {
-      if (!_stillOurs(owner.lease, l)) return;
-      devLog(() => 'transfer: import failed: $e');
-      setState(() {
-        _busy = null;
-        _error = shownCause(e, kind: 'transfer');
-      });
+      if (!mounted || (lease != null && !_stillOurs(lease, l))) return;
+      devLog(() => 'transfer: import failed (${e.runtimeType})');
+      setState(() => _error = _importErrorText(l, e, archivePath));
+    } finally {
+      _importPreview = null;
+      await reader?.close(ignoreFailure: true);
+      if (mounted) {
+        setState(() {
+          _busy = null;
+          _importing = false;
+        });
+      }
     }
   }
+
+  String _importErrorText(AppL10n l, Object error, String? path) =>
+      switch (error) {
+        final TransferReadFailure error => l.transferArchiveReadFailed(
+          path ?? error.error.path ?? '',
+          error.error.osError?.message ?? error.error.message,
+        ),
+        TransferException(:final failure) => _archiveFormatFailure(l, failure),
+        ImportRefused(:final reason) => _importRefusalText(l, reason),
+        _ => shownCause(error, kind: 'transfer'),
+      };
 
   String _interruptedImportText(
     AppL10n l,
@@ -491,15 +474,6 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
         TransferFailure.corrupt => l.transferCorrupt,
         TransferFailure.recordTooLarge => l.transferTooLarge,
       };
-
-  String _archiveReadFailure(
-    AppL10n l,
-    String path,
-    TransferReadFailure failure,
-  ) => l.transferArchiveReadFailed(
-    path,
-    failure.error.osError?.message ?? failure.error.message,
-  );
 
   Future<String?> _askPassword({required String title}) => showDialog<String>(
     context: context,
@@ -557,9 +531,9 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               value: _includeFiles,
-              onChanged: _busy == null
-                  ? (v) => setState(() => _includeFiles = v)
-                  : null,
+              onChanged: _transferInProgress
+                  ? null
+                  : (v) => setState(() => _includeFiles = v),
               title: Text(l.transferIncludeFiles),
               // The two sizes, side by side: this is the question being asked.
               subtitle: Text(
@@ -580,9 +554,9 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               value: _includeIdentity,
-              onChanged: _busy == null
-                  ? (v) => setState(() => _includeIdentity = v)
-                  : null,
+              onChanged: _transferInProgress
+                  ? null
+                  : (v) => setState(() => _includeIdentity = v),
               title: Text(l.transferIncludeIdentity),
               subtitle: Text(l.transferIncludeIdentityHint),
             ),
@@ -642,14 +616,16 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
               runSpacing: 8,
               children: [
                 OutlinedButton.icon(
-                  onPressed: _busy != null
+                  onPressed: _transferInProgress
                       ? null
                       : () => _export(sealed: false),
                   icon: const Icon(Icons.lock_open_outlined),
                   label: Text(l.transferExportOpen),
                 ),
                 FilledButton.icon(
-                  onPressed: _busy != null ? null : () => _export(sealed: true),
+                  onPressed: _transferInProgress
+                      ? null
+                      : () => _export(sealed: true),
                   icon: const Icon(Icons.lock_outline),
                   label: Text(l.transferExportSealed),
                 ),
@@ -663,7 +639,7 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
           Text(l.transferImportBody, style: theme.textTheme.bodySmall),
           const SizedBox(height: 12),
           OutlinedButton.icon(
-            onPressed: _busy != null ? null : _import,
+            onPressed: _transferInProgress ? null : _import,
             icon: const Icon(Icons.file_open_outlined),
             label: Text(l.transferImportPick),
           ),

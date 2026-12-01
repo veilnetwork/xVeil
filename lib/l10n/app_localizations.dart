@@ -15192,6 +15192,12 @@ abstract class AppL10n {
   /// **'A system restriction blocks access to the microphone or camera.'**
   String get mediaPermissionRestricted;
 
+  /// No description provided for @transferArchivePickFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not select an archive. Try choosing the file again.'**
+  String get transferArchivePickFailed;
+
   /// No description provided for @transferArchiveReadFailed.
   ///
   /// In en, this message translates to:

@@ -3958,6 +3958,7 @@
   "startupUnlockVaultUnavailable": "The system credential store or biometric authentication is unavailable. Check your device and security settings before saving again.",
   "networkBackgroundRequestUnavailable": "Android could not open the battery exemption request. You can check this permission in system settings.",
   "mediaPermissionRestricted": "A system restriction blocks access to the microphone or camera.",
+  "transferArchivePickFailed": "Could not select an archive. Try choosing the file again.",
   "transferArchiveReadFailed": "Could not read the archive at {path}. {reason}",
   "@transferArchiveReadFailed": {
     "placeholders": {

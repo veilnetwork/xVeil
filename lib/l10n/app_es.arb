@@ -3454,6 +3454,7 @@
   "startupUnlockVaultUnavailable": "El almacén del sistema o la autenticación biométrica no están disponibles. Revisa el dispositivo y los ajustes de seguridad antes de volver a guardar.",
   "networkBackgroundRequestUnavailable": "Android no pudo abrir la solicitud de exención de batería. Puedes revisar este permiso en los ajustes del sistema.",
   "mediaPermissionRestricted": "Una restricción del sistema bloquea el acceso al micrófono o a la cámara.",
+  "transferArchivePickFailed": "No se pudo seleccionar un archivo. Intenta elegirlo de nuevo.",
   "transferArchiveReadFailed": "No se pudo leer el archivo en {path}. {reason}",
   "plainDownloadChooseDestinationAgain": "La aplicación no pudo verificar el archivo original de la descarga. Vuelve a elegir dónde guardarlo.",
   "profileAclAllowSession": "Permitir hasta reiniciar",
