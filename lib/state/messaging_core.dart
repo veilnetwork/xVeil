@@ -3964,7 +3964,7 @@ class MessagingService {
       unawaited(_clearContentGone(contentId));
       _markContentDownloadStarted(contentId);
       final hasStoredCopy = await preparation.wait(
-        () => _storage.hasFile(contentId),
+        () => _hasLocalDownloadCopy(contentId),
       );
       // The selected path supersedes any previous request even when the
       // container already holds a copy.
@@ -4135,7 +4135,7 @@ class MessagingService {
       _markContentDownloadStarted(contentId);
       final hasStoredCopy =
           localCopyOnly ||
-          await preparation.wait(() => _storage.hasFile(contentId));
+          await preparation.wait(() => _hasLocalDownloadCopy(contentId));
       final candidates = hasStoredCopy
           ? peers
           : await preparation.wait(

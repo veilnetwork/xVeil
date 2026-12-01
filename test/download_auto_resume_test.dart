@@ -372,6 +372,69 @@ void main() {
     tB.peer = tA;
   }
 
+  for (final streamAlreadyOpen in [false, true]) {
+    test(
+      'plaintext download survives a local copy lookup error '
+      '(stream already open: $streamAlreadyOpen)',
+      () async {
+        await mB.dispose();
+        await sB.close();
+        final storage = _HeldFileLookupStorage(_mem());
+        await storage.open(password: 'b', createIfMissing: true);
+        await storage.upsertContact(
+          Contact(nodeId: a, status: ContactStatus.accepted),
+        );
+        sB = storage;
+        mB = _makeService(tB, sB)..start();
+
+        final bytes = _rnd(100000, 263);
+        final cid = await offerToB(bytes, 'local-copy-unavailable.bin');
+        if (streamAlreadyOpen) {
+          tB.onStreamOpen = () => storage.heldContentId = cid;
+        } else {
+          storage.heldContentId = cid;
+        }
+        addTearDown(() {
+          if (!storage.release.isCompleted) storage.release.complete();
+        });
+
+        final received = mB.contentReceived.firstWhere(
+          (event) => event.contentId == cid,
+        );
+        final actual = Uint8List(bytes.length);
+        var closed = 0;
+        const path = '/virtual/local-copy-unavailable.bin';
+        final started = mB.downloadContentToFile(
+          a,
+          cid,
+          path,
+          write: (offset, data) async =>
+              actual.setRange(offset, offset + data.length, data),
+          close: () async => closed++,
+        );
+        final lookup = expectLater(
+          started,
+          completion(ContentDownloadResult.started),
+        );
+        await storage.entered.future.timeout(const Duration(seconds: 5));
+        expect(tB.openStreamAttempts[a.hex] ?? 0, streamAlreadyOpen ? 1 : 0);
+        storage.release.completeError(
+          const FileSystemException('Cannot look up the local copy'),
+        );
+
+        await lookup;
+        expect(
+          (await received.timeout(const Duration(seconds: 5))).savedToPath,
+          path,
+        );
+        expect(actual, bytes);
+        expect(closed, 1);
+        expect(await mB.contentSavedPath(cid), path);
+        expect(tB.openStreamAttempts[a.hex], 1);
+      },
+    );
+  }
+
   test(
     'cold download queue retries a transient registry read refusal',
     () async {

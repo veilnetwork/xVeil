@@ -264,6 +264,15 @@ extension _MessagingContentPull on MessagingService {
     return _eligiblePullSources(current, contentId);
   }
 
+  Future<bool> _hasLocalDownloadCopy(String contentId) async {
+    try {
+      return await _storage.hasFile(contentId);
+    } catch (error) {
+      devLog(() => 'xVeil[content]: local download copy lookup failed: $error');
+      return false;
+    }
+  }
+
   Future<bool> _pullStream(
     NodeId peer,
     String cid,
@@ -2096,7 +2105,7 @@ extension _MessagingContentPull on MessagingService {
         !_cancelledDownloads.contains(cid) &&
         (sink == null || _ownsFetchSavePath(cid, sink));
     if (!isCurrent()) {
-      await initialStream.abort();
+      await _MessagingContentStreamLifecycle._abort(initialStream);
       if (sink != null && closeSinkOnFailure) {
         try {
           await sink.close();
@@ -2125,12 +2134,19 @@ extension _MessagingContentPull on MessagingService {
         // Another receive path may have completed the verified local blob
         // while this stream was waiting for its manifest. Save that copy
         // before reopening a route that may still be unavailable.
-        if (sink != null && savedPath != null && await _storage.hasFile(cid)) {
-          await stream?.abort();
-          stream = null;
+        if (sink != null && savedPath != null) {
+          final hasLocalCopy = await _hasLocalDownloadCopy(cid);
           if (!isCurrent()) break;
-          ok = await _exportStoredContentToSink(cid, sink, savedPath);
-          break;
+          if (hasLocalCopy) {
+            final unusedStream = stream;
+            stream = null;
+            if (unusedStream != null) {
+              await _MessagingContentStreamLifecycle._abort(unusedStream);
+            }
+            if (!isCurrent()) break;
+            ok = await _exportStoredContentToSink(cid, sink, savedPath);
+            break;
+          }
         }
         var payloadStarted = false;
         var readBytes = 0;
@@ -2434,6 +2450,10 @@ extension _MessagingContentPull on MessagingService {
         }
       }
     } finally {
+      final unusedStream = stream;
+      if (unusedStream != null) {
+        await _MessagingContentStreamLifecycle._abort(unusedStream);
+      }
       _pullEnded(cid);
       if (!ok && lastError != null) {
         devLog(
