@@ -1952,6 +1952,7 @@ class MessagingService {
   /// ack can still land.
   void onDirectSessionUp(NodeId peer) {
     _messageDelivery.nudge(peer.hex, force: true);
+    _outbox.onDirectSessionUp(peer);
     _downloadResume.noteHolderReachable(peer);
   }
 

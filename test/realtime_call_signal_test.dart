@@ -150,6 +150,26 @@ class _BoundedFallbackProbe extends _RealtimeProbe
   }
 }
 
+class _HeldOrdinaryProbe extends _RealtimeProbe {
+  _HeldOrdinaryProbe(super.me);
+
+  final ordinaryEntered = Completer<void>();
+  final releaseOrdinary = Completer<void>();
+
+  @override
+  Future<void> send(
+    NodeId dst,
+    Uint8List payload, {
+    bool anonymous = false,
+  }) async {
+    if (WireEnvelope.decode(payload).frameId == 'held-ordinary') {
+      ordinaryEntered.complete();
+      await releaseOrdinary.future;
+    }
+    await super.send(dst, payload, anonymous: anonymous);
+  }
+}
+
 /// The same ordinary channel without advertising optional realtime features.
 class _OrdinaryProbe implements VeilTransport {
   _OrdinaryProbe(this.delegate);
@@ -1010,6 +1030,143 @@ void main() {
       }
     });
   });
+
+  for (final deviceRoute in [false, true]) {
+    test('direct ${deviceRoute ? 'device' : 'identity'} recovery wakes only '
+        'that contact’s queued call before its retry deadline', () {
+      fakeAsync((time) {
+        final probe = _HeldOrdinaryProbe(me);
+        final store = HiddenVolumeStorage(_memOpener());
+        var now = DateTime(2026);
+        final service = MessagingService(probe, store, now: () => now);
+        final other = _id(7), device = _id(8);
+        if (deviceRoute) {
+          service.routeFor = (dst) => dst == peer ? device : null;
+        }
+        final callSends = <NodeId>[];
+        probe.onNormalSend = (dst, wire) {
+          if (WireEnvelope.decode(wire).kind == WireKind.callSignal) {
+            callSends.add(dst);
+          }
+        };
+        try {
+          unawaited(() async {
+            await store.open(password: 'pw', createIfMissing: true);
+            for (final dst in [peer, other]) {
+              await store.upsertContact(
+                Contact(nodeId: dst, status: ContactStatus.accepted),
+              );
+              final id = 'call:resume-dial:offer:${dst.hex}';
+              final offer = CallSignal(
+                callId: 'resume-dial',
+                type: CallSignalType.offer,
+                sentAtMs: now.millisecondsSinceEpoch,
+              );
+              await store.enqueueOutboxFrame(
+                id,
+                dst.hex,
+                WireEnvelope.callSignal(
+                  offer.encode(),
+                ).withFrameId(id).encode(),
+              );
+            }
+            await service.debugFlushOutboxFrames();
+          }());
+          time.flushMicrotasks();
+          expect(callSends, unorderedEquals([peer, other]));
+          now = now.add(const Duration(seconds: 1));
+          unawaited(service.debugFlushOutboxFrames());
+          time.flushMicrotasks();
+          expect(callSends, hasLength(4));
+          callSends.clear();
+
+          // A slow ordinary frame can already own the normal flush when the
+          // endpoint becomes reachable, as well as that contact's send slot.
+          unawaited(() async {
+            const ordinary = 'held-ordinary';
+            await store.enqueueOutboxFrame(
+              ordinary,
+              peer.hex,
+              const WireEnvelope.reconnect('').withFrameId(ordinary).encode(),
+            );
+            await service.debugFlushOutboxFrames();
+          }());
+          time.flushMicrotasks();
+          expect(probe.ordinaryEntered.isCompleted, isTrue);
+
+          now = now.add(const Duration(milliseconds: 260));
+          for (var i = 0; i < 10; i++) {
+            service.onDirectSessionUp(deviceRoute ? device : peer);
+            time.flushMicrotasks();
+          }
+          expect(callSends, [peer]);
+          expect(probe.releaseOrdinary.isCompleted, isFalse);
+          unawaited(
+            service.deliverInbound(
+              InboundMessage(
+                src: peer,
+                provenance: SenderProvenance.sessionPeer,
+                payload: WireEnvelope.ack(
+                  'call:resume-dial:offer:${peer.hex}',
+                ).encode(),
+              ),
+            ),
+          );
+          time.flushMicrotasks();
+          now = now.add(const Duration(seconds: 1));
+          service.onDirectSessionUp(deviceRoute ? device : peer);
+          time.flushMicrotasks();
+          expect(callSends, [peer], reason: 'an ACK retires the retry');
+        } finally {
+          probe.releaseOrdinary.complete();
+          unawaited(service.dispose());
+          unawaited(probe.dispose());
+          unawaited(store.close());
+          time.flushMicrotasks();
+        }
+      });
+    });
+  }
+
+  test(
+    'a stalled ordinary frame for a peer does not block their call retry',
+    () async {
+      final probe = _HeldOrdinaryProbe(me);
+      final service = MessagingService(probe, storage)
+        ..liveLegDeadline = const Duration(milliseconds: 20);
+      addTearDown(probe.dispose);
+      addTearDown(service.dispose);
+      addTearDown(probe.releaseOrdinary.complete);
+      const ordinary = 'held-ordinary';
+      await storage.enqueueOutboxFrame(
+        ordinary,
+        peer.hex,
+        const WireEnvelope.reconnect('').withFrameId(ordinary).encode(),
+      );
+      final initialPass = service.debugFlushOutboxFrames();
+      await probe.ordinaryEntered.future.timeout(const Duration(seconds: 2));
+      await initialPass;
+      final id = 'call:waiting-for-peer:offer:${peer.hex}';
+      final offer = CallSignal(
+        callId: 'waiting-for-peer',
+        type: CallSignalType.offer,
+        sentAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      await storage.enqueueOutboxFrame(
+        id,
+        peer.hex,
+        WireEnvelope.callSignal(offer.encode()).withFrameId(id).encode(),
+      );
+      await service.debugFlushOutboxFrames();
+      expect(probe.realtimeSends, 1);
+      expect(probe.relayRealtimeSends, 1);
+      expect(probe.releaseOrdinary.isCompleted, isFalse);
+      expect(
+        (await storage.pendingOutboxFrames()).map((f) => f.frameId),
+        unorderedEquals([ordinary, id]),
+      );
+    },
+  );
 
   test('group announce reaches contact while realtime cannot finish', () async {
     transport.blockRealtime = true;

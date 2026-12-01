@@ -381,7 +381,7 @@ void main() {
     for (final holdFlush in [false, true]) {
       test(
         holdFlush
-            ? 'an in-flight flush retains the overlay wake for a queued call'
+            ? 'an overlay wake delivers a queued call during an ordinary flush'
             : 'a first overlay session wakes a backed-off call before the next tick',
         () async {
           const callId = 'cold-bootstrap';
@@ -394,8 +394,11 @@ void main() {
             ).encode(),
           ).withFrameId(frameId).encode();
           final received = <CallSignal>[];
+          final delivered = Completer<void>();
           mB.onCallSignal = (peer, signal) {
-            if (peer == a) received.add(signal);
+            if (peer != a) return;
+            received.add(signal);
+            if (!delivered.isCompleted) delivered.complete();
           };
           await sA.enqueueOutboxFrame(frameId, b.hex, offer);
           tA.peer = null;
@@ -428,10 +431,7 @@ void main() {
               await entered.future.timeout(const Duration(seconds: 2));
             }
             tA.sessions.add(1);
-            if (holdFlush) {
-              await _settle();
-              expect(received, isEmpty);
-            }
+            await delivered.future.timeout(const Duration(seconds: 2));
           } finally {
             release.complete();
             await runningFlush;

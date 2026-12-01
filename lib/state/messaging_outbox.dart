@@ -8,6 +8,8 @@ typedef _OutboxRedrive = ({
   Object consentEpoch,
 });
 
+typedef _OutboxLiveLane = ({String peerHex, bool call});
+
 class _GroupSliceAcks {
   _GroupSliceAcks(this.count)
     : _known = Uint8List((count + 7) >> 3),
@@ -98,23 +100,33 @@ class _MessagingOutbox {
   final _retirements = AsyncTasks();
 
   _OutboxFlushSnapshot? _flushSnapshot;
-  _OutboxRecovery? _pendingRecovery;
+  _OutboxFlushSnapshot? _callRecoverySnapshot;
+  bool _pendingFullRecovery = false;
+  bool _pendingCallRecovery = false;
 
   // A wait deadline does not cancel the underlying transport future. Keep
   // the recipient occupied until that future actually settles, across flush
   // passes, so late operations cannot pile up behind repeated deadlines.
-  final _activeLivePeers = <String, _LiveOutboxAttempt>{};
+  final _activeLiveLanes = <_OutboxLiveLane, _LiveOutboxAttempt>{};
+
+  static _OutboxLiveLane _laneFor(String peerHex, String frameId) => (
+    peerHex: peerHex,
+    call: _MessagingMailboxDelivery.isCallSignalId(frameId),
+  );
 
   bool hasActiveLiveFrame(OutboxFrame frame) =>
-      _activeLivePeers[frame.peerHex]?.frameId == frame.frameId;
+      _activeLiveLanes[_laneFor(frame.peerHex, frame.frameId)]?.frameId ==
+      frame.frameId;
 
   bool _sendingInitialAcceptance(OutboxFrame frame) =>
       frame.frameId.startsWith('accept:') &&
       _owner._contactResponseQueue.isActive(frame.frameId);
 
   void _invalidateCandidate(String peerHex, String frameId) {
-    _flushSnapshot?.invalidate(_key(peerHex, frameId));
-    final attempt = _activeLivePeers[peerHex];
+    final key = _key(peerHex, frameId);
+    _flushSnapshot?.invalidate(key);
+    _callRecoverySnapshot?.invalidate(key);
+    final attempt = _activeLiveLanes[_laneFor(peerHex, frameId)];
     if (attempt != null && attempt.frameId == frameId) {
       attempt.invalidated = true;
     }
@@ -844,12 +856,29 @@ class _MessagingOutbox {
   /// A real overlay session became available after a period with none.
   /// Give backed-off calls one early pass, using the same stored frames and
   /// consent checks. The fast call timers already own their initial retries.
-  void onOverlayRestored() {
+  void onOverlayRestored() => _wakeWaitingCalls();
+
+  void onDirectSessionUp(NodeId peer) => _wakeWaitingCalls(directPeer: peer);
+
+  void _wakeWaitingCalls({NodeId? directPeer}) {
     final now = _owner._retryNow();
+    final directHex = directPeer?.hex;
+    final routeFor = _owner._anonymous ? null : _owner.routeFor;
     var hasWaitingCall = false;
     for (final key in _callReceiptKeys) {
       final backoff = _liveBackoff[key];
       if (backoff == null || !_pendingKeys.contains(key)) continue;
+      if (directPeer != null) {
+        if (backoff.peer != directHex &&
+            (routeFor == null ||
+                routeFor(NodeId.fromHex(backoff.peer)) != directPeer)) {
+          continue;
+        }
+        // Give the last copy time to be acknowledged during a route-up burst.
+        if (now.difference(backoff.lastSentAt) < _callSignalLiveResend) {
+          continue;
+        }
+      }
       final frameId = key.substring(backoff.peer.length + 1);
       if (_fastCallRetryTimers.containsKey(frameId)) continue;
       if (backoff.nextAt.isAfter(now)) {
@@ -881,24 +910,43 @@ class _MessagingOutbox {
     // The periodic timer outlives lock/unlock; a deliberately closed volume is
     // not an error and must not wake its worker every three seconds.
     if (!_owner._storage.isOpen || _owner._disposed) return;
+    if (recovery == _OutboxRecovery.callsOnly) {
+      await _flushRecoveredCalls();
+      return;
+    }
     if (_flushSnapshot != null) {
-      // The active snapshot may have passed the newly reachable frame.
-      // A full wake subsumes a call-only wake, in either arrival order.
-      if (recovery != null && _pendingRecovery != _OutboxRecovery.full) {
-        _pendingRecovery = recovery;
-      }
+      if (recovery == _OutboxRecovery.full) _pendingFullRecovery = true;
       return;
     }
     final snapshot = _OutboxFlushSnapshot();
     _flushSnapshot = snapshot;
     try {
-      await _flush(snapshot, callsOnly: recovery == _OutboxRecovery.callsOnly);
+      await _flush(snapshot, callsOnly: false);
     } finally {
       _flushSnapshot = null;
-      final pending = _pendingRecovery;
-      _pendingRecovery = null;
-      if (pending != null) {
-        unawaited(_flushAfterRecovery(pending));
+      if (_pendingFullRecovery) {
+        _pendingFullRecovery = false;
+        unawaited(_flushAfterRecovery(_OutboxRecovery.full));
+      }
+    }
+  }
+
+  Future<void> _flushRecoveredCalls() async {
+    // Call recovery can race the ordinary pass. A timed-out ordinary send
+    // still owns its lane, so it cannot delay signaling on a restored route.
+    if (_callRecoverySnapshot != null) {
+      _pendingCallRecovery = true;
+      return;
+    }
+    final snapshot = _OutboxFlushSnapshot();
+    _callRecoverySnapshot = snapshot;
+    try {
+      await _flush(snapshot, callsOnly: true);
+    } finally {
+      _callRecoverySnapshot = null;
+      if (_pendingCallRecovery) {
+        _pendingCallRecovery = false;
+        unawaited(_flushAfterRecovery(_OutboxRecovery.callsOnly));
       }
     }
   }
@@ -921,15 +969,16 @@ class _MessagingOutbox {
         !_owner._replication._expiry.blocks(frame.peerHex, frame.frameId);
     // The authoritative count, once per cycle. Everything between cycles only
     // adjusts it.
-    _pendingByPeer.clear();
-    _pendingKeys.clear();
-    for (final frame in pending) {
-      _rememberCallReceipt(frame.peerHex, frame.frameId, frame.wire);
-      _pendingKeys.add(_key(frame.peerHex, frame.frameId));
-      _pendingByPeer[frame.peerHex] = (_pendingByPeer[frame.peerHex] ?? 0) + 1;
-    }
-    _pendingSeeded = true;
     if (!callsOnly) {
+      _pendingByPeer.clear();
+      _pendingKeys.clear();
+      for (final frame in pending) {
+        _rememberCallReceipt(frame.peerHex, frame.frameId, frame.wire);
+        _pendingKeys.add(_key(frame.peerHex, frame.frameId));
+        _pendingByPeer[frame.peerHex] =
+            (_pendingByPeer[frame.peerHex] ?? 0) + 1;
+      }
+      _pendingSeeded = true;
       final oldest = <String, int>{};
       for (final frame in pending) {
         final at = frame.enqueuedAtMs;
@@ -956,7 +1005,7 @@ class _MessagingOutbox {
     // nothing else. Attempts retain serial order within each recipient and their ladder.
     // A bounded number of recipient lanes prevents a single stalled dial
     // from holding every other peer behind it.
-    final redrive = <String, List<_OutboxRedrive>>{};
+    final redrive = <_OutboxLiveLane, List<_OutboxRedrive>>{};
     final plannedSilentPeers = <String>{};
     NodeId? selfNode;
     String? selfIdentityHex;
@@ -1171,7 +1220,8 @@ class _MessagingOutbox {
       }
       final now = _owner._now();
       if (!snapshot.contains(frame.peerHex, frame.frameId)) continue;
-      if (_activeLivePeers.containsKey(frame.peerHex) ||
+      final lane = (peerHex: frame.peerHex, call: isCallSignal);
+      if (_activeLiveLanes.containsKey(lane) ||
           _sendingInitialAcceptance(frame)) {
         continue;
       }
@@ -1191,7 +1241,7 @@ class _MessagingOutbox {
       //
       // Frames past the ceiling remain queued for the next pass. Nothing is
       // dropped and no attempt is counted against an unsent frame.
-      if ((redrive[frame.peerHex]?.length ?? 0) >= _maxLiveRedrivesPerPass) {
+      if ((redrive[lane]?.length ?? 0) >= _maxLiveRedrivesPerPass) {
         continue;
       }
       // Reserve only this pass's slot here. The persisted probe cadence and
@@ -1206,7 +1256,7 @@ class _MessagingOutbox {
           continue;
         }
       }
-      (redrive[frame.peerHex] ??= []).add((
+      (redrive[lane] ??= []).add((
         peer: peer,
         frame: frame,
         callSignal: isCallSignal,
@@ -1217,11 +1267,17 @@ class _MessagingOutbox {
     // Give each due recipient a slot before taking another from its backlog.
     // The global ceiling stays 16 attempts; a cold first peer must not consume
     // all of them while a healthy peer waits at the end of the stored list.
-    final selected = <String, List<_OutboxRedrive>>{};
+    final selected = <_OutboxLiveLane, List<_OutboxRedrive>>{};
+    final priority = [
+      for (final lane in redrive.entries)
+        if (lane.key.call) lane,
+      for (final lane in redrive.entries)
+        if (!lane.key.call) lane,
+    ];
     var left = _maxLiveRedrivesPerPass;
     for (var index = 0; left > 0; index++) {
       var added = false;
-      for (final lane in redrive.entries) {
+      for (final lane in priority) {
         if (index >= lane.value.length) continue;
         (selected[lane.key] ??= []).add(lane.value[index]);
         added = true;
@@ -1280,8 +1336,8 @@ class _MessagingOutbox {
     // The initial response can have started while this candidate was waiting
     // for a worker or storage. Leave its retry budget intact until it settles.
     if (_sendingInitialAcceptance(entry.frame)) return true;
-    final peerHex = entry.frame.peerHex;
-    if (_activeLivePeers.containsKey(peerHex)) return false;
+    final lane = (peerHex: entry.frame.peerHex, call: entry.callSignal);
+    if (_activeLiveLanes.containsKey(lane)) return false;
     final now = _owner._retryNow();
     final key = _key(entry.frame.peerHex, entry.frame.frameId);
     final backoff = _liveBackoff[key];
@@ -1317,7 +1373,7 @@ class _MessagingOutbox {
     // A timed-out flush releases its snapshot while the transport can still
     // be preparing. Keep just this attempt's invalidation state until it ends.
     final attempt = _LiveOutboxAttempt(entry.frame.frameId);
-    _activeLivePeers[peerHex] = attempt;
+    _activeLiveLanes[lane] = attempt;
     var completed = false;
     Future<void> send() async {
       try {
@@ -1329,8 +1385,8 @@ class _MessagingOutbox {
         );
       } finally {
         completed = true;
-        if (identical(_activeLivePeers[peerHex], attempt)) {
-          _activeLivePeers.remove(peerHex);
+        if (identical(_activeLiveLanes[lane], attempt)) {
+          _activeLiveLanes.remove(lane);
         }
       }
     }
@@ -1363,12 +1419,14 @@ class _MessagingOutbox {
           wire,
           contactIdentity: contactIdentity,
           callFrameId: frame.frameId,
+          admitTransport: admitTransport,
         );
       case WireKind.groupCallSignal:
         return _owner._realtimeControl._sendCallLive(
           peer,
           wire,
           contactIdentity: true,
+          admitTransport: admitTransport,
         );
       case WireKind.p2pEndpoints:
         return _owner._realtimeControl._sendP2PBootstrap(
@@ -2012,9 +2070,11 @@ class _MessagingOutbox {
 
   void dispose() {
     _callReceiptKeys.clear();
-    _pendingRecovery = null;
+    _pendingFullRecovery = false;
+    _pendingCallRecovery = false;
     _flushSnapshot?.cancel();
-    _activeLivePeers.clear();
+    _callRecoverySnapshot?.cancel();
+    _activeLiveLanes.clear();
     for (final timer in _fastCallRetryTimers.values) {
       timer.cancel();
     }

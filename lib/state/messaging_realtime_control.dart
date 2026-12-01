@@ -793,13 +793,20 @@ class _MessagingRealtimeControl {
     Uint8List wire, {
     required bool contactIdentity,
     String? callFrameId,
+    bool Function()? admitTransport,
   }) async {
+    if (admitTransport?.call() == false) return;
     if (!_racesCallPaths) {
       await _observeSend(
         _RealtimeControlKind.call,
         () => _owner._anonymous
-            ? sendRealtime(peer, wire)
-            : _owner._send(peer, wire, requireIdentityAddress: contactIdentity),
+            ? sendRealtime(peer, wire, admitTransport: admitTransport)
+            : _owner._send(
+                peer,
+                wire,
+                requireIdentityAddress: contactIdentity,
+                admitTransport: admitTransport,
+              ),
       );
       return;
     }
@@ -814,6 +821,7 @@ class _MessagingRealtimeControl {
           wire,
           requireIdentityAddress: contactIdentity,
           boundedCallFallback: callFrameId != null,
+          admitTransport: admitTransport,
         ),
         callFrameId: callFrameId,
       ),
@@ -824,6 +832,7 @@ class _MessagingRealtimeControl {
         'call-sig',
         peer,
         wire,
+        admitTransport: admitTransport,
         callFrameId: callFrameId,
       ),
     ];
