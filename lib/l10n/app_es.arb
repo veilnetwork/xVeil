@@ -1110,6 +1110,8 @@
   "cloudSelectHelp": "Se aplica en el modo «Lo seleccionado». Desactivarlo no borra lo que ya se descargó.",
   "cloudVerify": "Verificar y reparar",
   "cloudVerifyOk": "Los archivos locales de la nube pasaron la verificación",
+  "cloudVerifyFailed": "No se pudieron verificar los archivos de la nube. {reason}",
+  "cloudManifestUnavailable": "Los datos necesarios para verificar el archivo local faltan o están dañados.",
   "cloudRepairStarted": "Reparación solicitada para {count} archivos dañados",
   "@cloudRepairStarted": {
     "placeholders": {

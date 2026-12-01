@@ -2774,6 +2774,15 @@ class AppL10nEs extends AppL10n {
       'Los archivos locales de la nube pasaron la verificación';
 
   @override
+  String cloudVerifyFailed(String reason) {
+    return 'No se pudieron verificar los archivos de la nube. $reason';
+  }
+
+  @override
+  String get cloudManifestUnavailable =>
+      'Los datos necesarios para verificar el archivo local faltan o están dañados.';
+
+  @override
   String cloudRepairStarted(int count) {
     return 'Reparación solicitada para $count archivos dañados';
   }

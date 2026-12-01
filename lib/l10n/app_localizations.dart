@@ -4736,6 +4736,18 @@ abstract class AppL10n {
   /// **'Local cloud files passed verification'**
   String get cloudVerifyOk;
 
+  /// No description provided for @cloudVerifyFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not verify cloud files. {reason}'**
+  String cloudVerifyFailed(String reason);
+
+  /// No description provided for @cloudManifestUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The data needed to verify the local file is missing or damaged.'**
+  String get cloudManifestUnavailable;
+
   /// No description provided for @cloudRepairStarted.
   ///
   /// In en, this message translates to:

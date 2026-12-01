@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -136,6 +137,25 @@ class _CloudIndexWriteGate extends HiddenVolumeStorage {
       await before();
     }
     await super.putSetting(key, value);
+  }
+}
+
+class _CloudVerificationStorage extends HiddenVolumeStorage {
+  _CloudVerificationStorage()
+    : super(({required password, required create}) => FakeKvLogStore());
+
+  static const refusal = FileSystemException(
+    'Cannot read the blob',
+    '/storage/blob/p0',
+    OSError('Permission denied', 13),
+  );
+
+  String? unreadableContent;
+
+  @override
+  Future<Uint8List?> readFileRange(String fileId, int offset, int length) async {
+    if (fileId == unreadableContent) throw refusal;
+    return super.readFileRange(fileId, offset, length);
   }
 }
 
@@ -1737,6 +1757,113 @@ void main() {
       expect(claims.last.present, isFalse);
       await service.close();
       await storage.close();
+    },
+  );
+
+  test('scheduled repair preserves unreadable bytes and retries', () async {
+    const retryDelay = Duration(minutes: 1);
+    const dailyDelay = Duration(hours: 24);
+    var armed = Completer<({Duration delay, void Function() run})>();
+    Future<({Duration delay, void Function() run})> nextCheck() async {
+      final result = await armed.future.timeout(const Duration(seconds: 5));
+      armed = Completer();
+      return result;
+    }
+
+    await runZoned(
+      () async {
+        final storage = _CloudVerificationStorage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        final sync = _FakeSync(_id(1));
+        final service = CloudService(
+          storage,
+          sync,
+          contentReceived: const Stream.empty(),
+          now: () => DateTime(2026),
+        );
+        try {
+          final bytes = _bytes(300);
+          final item = await service.importContent(
+            name: 'local.bin',
+            size: bytes.length,
+            readRange: _reader(bytes),
+          );
+          final cid = item.contentId!;
+          storage.unreadableContent = cid;
+          const checkpoint = 'cloud.last_verify.v1';
+
+          final initial = await nextCheck();
+          expect(initial.delay, retryDelay);
+          initial.run();
+          final retry = await nextCheck();
+          expect(retry.delay, retryDelay);
+          expect(await storage.getSetting(checkpoint), isNull);
+          expect(await storage.loadFile(cid), orderedEquals(bytes));
+          expect(await storage.hasFile('mf:$cid'), isTrue);
+          expect(service.replicaCount(item), 1);
+
+          await expectLater(
+            service.verifyItem(item, repair: true),
+            throwsA(same(_CloudVerificationStorage.refusal)),
+          );
+          storage.unreadableContent = null;
+          retry.run();
+          expect((await nextCheck()).delay, dailyDelay);
+          expect(await storage.getSetting(checkpoint), isNotNull);
+          expect(await service.verifyItem(item), isTrue);
+          expect(sync.fetches, isEmpty);
+        } finally {
+          await service.close();
+          await storage.close();
+        }
+      },
+      zoneSpecification: ZoneSpecification(
+        createTimer: (_, parent, zone, delay, callback) {
+          final timer = parent.createTimer(zone, delay, callback);
+          if (delay == retryDelay || delay == dailyDelay) {
+            armed.complete((
+              delay: delay,
+              run: () {
+                timer.cancel();
+                callback();
+              },
+            ));
+          }
+          return timer;
+        },
+      ),
+    );
+  });
+
+  test(
+    'failed verification with a missing manifest preserves the file',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final sync = _FakeSync(_id(1));
+      final service = CloudService(
+        storage,
+        sync,
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      addTearDown(service.close);
+      final bytes = _bytes(1024);
+      final item = await service.importContent(
+        name: 'kept.bin',
+        size: bytes.length,
+        readRange: _reader(bytes),
+      );
+      final cid = item.contentId!;
+      await storage.deleteStoredFile('mf:$cid');
+
+      await expectLater(
+        service.verifyItem(item, repair: true),
+        throwsA(isA<CloudManifestUnavailable>()),
+      );
+      expect(await storage.loadFile(cid), orderedEquals(bytes));
+      expect(sync.fetches, isEmpty);
     },
   );
 

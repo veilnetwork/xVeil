@@ -25,10 +25,18 @@ import '../../state/cloud_capability_service.dart';
 import '../../state/cloud_document_providers.dart';
 import '../../state/cloud_document_replication_service.dart';
 import '../../state/cloud_service.dart';
+import '../common/shown_cause.dart';
 import 'cloud_collection_editor.dart';
 import 'cloud_item_actions.dart';
 import 'cloud_note_editor.dart';
 import 'cloud_shared_document_editor.dart';
+
+String _cloudVerificationFailure(AppL10n l, Object error) =>
+    l.cloudVerifyFailed(
+      error is CloudManifestUnavailable
+          ? l.cloudManifestUnavailable
+          : shownCause(error, kind: 'cloud-verification'),
+    );
 
 /// Personal-cloud surface. The signed device-group log owns the logical index;
 /// this screen only selects local replication policy and asks the service to
@@ -741,6 +749,10 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
             ? AppL10n.of(context).cloudVerifyOk
             : AppL10n.of(context).cloudRepairStarted(damaged),
       );
+    } catch (error) {
+      if (mounted) {
+        _notice(_cloudVerificationFailure(AppL10n.of(context), error));
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -2870,7 +2882,7 @@ class _CloudItemTileState extends State<_CloudItemTile> {
   @override
   void initState() {
     super.initState();
-    _refresh();
+    _refreshInBackground();
   }
 
   @override
@@ -2879,7 +2891,15 @@ class _CloudItemTileState extends State<_CloudItemTile> {
     // Replica claims and integrity results can change without changing the
     // logical item's revision. Re-read local presence on every parent update
     // so the tile never keeps a stale "on this device" badge.
-    unawaited(_refresh());
+    _refreshInBackground();
+  }
+
+  void _refreshInBackground() {
+    unawaited(
+      _refresh().catchError((Object error) {
+        if (mounted) shownCause(error, kind: 'cloud-item-read');
+      }),
+    );
   }
 
   Future<void> _refresh() async {
@@ -2916,6 +2936,22 @@ class _CloudItemTileState extends State<_CloudItemTile> {
     try {
       await widget.service.ensureLocal(widget.item);
       await _refresh();
+    } catch (error) {
+      if (mounted) _notice(shownCause(error, kind: 'cloud-download'));
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
+  }
+
+  Future<void> _verify() async {
+    if (_working) return;
+    setState(() => _working = true);
+    try {
+      await widget.service.verifyItem(widget.item, repair: true);
+    } catch (error) {
+      if (mounted) {
+        _notice(_cloudVerificationFailure(AppL10n.of(context), error));
+      }
     } finally {
       if (mounted) setState(() => _working = false);
     }
@@ -3294,9 +3330,7 @@ class _CloudItemTileState extends State<_CloudItemTile> {
                   case 'move':
                     unawaited(_move());
                   case 'verify':
-                    unawaited(
-                      widget.service.verifyItem(widget.item, repair: true),
-                    );
+                    unawaited(_verify());
                   case 'export':
                     unawaited(_export());
                   case 'share':

@@ -156,6 +156,14 @@ class CloudServiceClosed implements Exception {
       'this identity is no longer active: the change was not made';
 }
 
+/// Local bytes exist but the metadata needed to verify them is unavailable.
+class CloudManifestUnavailable implements Exception {
+  const CloudManifestUnavailable();
+
+  @override
+  String toString() => 'The local file manifest is missing or invalid';
+}
+
 class CloudService implements ArchiveCloud {
   CloudService(
     this._storage,
@@ -1736,51 +1744,56 @@ class CloudService implements ArchiveCloud {
       item.contentId != null && await _storage.hasFile(item.contentId!);
 
   Future<bool> verifyItem(CloudItem item, {bool repair = false}) async {
-    if (item.deleted || item.contentId == null) return false;
-    final raw = await _storage.loadFile('$_manifestPrefix${item.contentId}');
+    final cid = item.contentId;
+    if (_closed || item.deleted || cid == null) return false;
+    final manifestId = '$_manifestPrefix$cid';
+    final raw = await _storage.loadFile(manifestId);
     ContentManifest? manifest;
     if (raw != null) {
       try {
         final json = jsonDecode(utf8.decode(raw));
         if (json is Map<String, dynamic>) {
           manifest = ContentManifest.fromJson(json);
-        } else if (json is Map) {
-          manifest = ContentManifest.fromJson(Map<String, dynamic>.from(json));
         }
-      } catch (_) {}
+      } on FormatException {
+        // A missing or unreadable manifest cannot establish data corruption.
+      }
     }
-    var valid =
+    final hasManifest =
         manifest != null &&
-        manifest.contentId == item.contentId &&
+        manifest.contentId == cid &&
         manifest.size == item.size;
-    if (valid) {
+    var valid = hasManifest;
+    if (!hasManifest) {
+      if (await _storage.hasFile(cid)) throw const CloudManifestUnavailable();
+    } else {
       if (manifest.pieceCount == 0) {
-        valid = await _storage.hasFile(item.contentId!);
+        valid = await _storage.hasFile(cid);
       } else {
         for (var piece = 0; piece < manifest.pieceCount; piece++) {
-          try {
-            final bytes = await _storage.readFileRange(
-              item.contentId!,
-              piece * manifest.pieceSize,
-              manifest.pieceLength(piece),
-            );
-            if (bytes == null || !manifest.verifyPiece(piece, bytes)) {
-              valid = false;
-              break;
-            }
-          } catch (_) {
+          final bytes = await _storage.readFileRange(
+            cid,
+            piece * manifest.pieceSize,
+            manifest.pieceLength(piece),
+          );
+          if (bytes == null || !manifest.verifyPiece(piece, bytes)) {
             valid = false;
             break;
           }
         }
       }
     }
+    if (_closed) return false;
     await _setLocalClaim(item, present: valid);
     _emit();
-    if (!valid && repair) {
-      await _storage.deleteStoredFile(item.contentId!);
-      await _storage.deleteStoredFile('$_manifestPrefix${item.contentId}');
-      await _storage.scrubDeleted();
+    if (!valid && repair && !_closed) {
+      if (hasManifest) {
+        // A read exception would have exited before this point. Only a
+        // completed integrity check can authorize removing local bytes.
+        await _storage.deleteStoredFile(cid);
+        await _storage.deleteStoredFile(manifestId);
+        await _storage.scrubDeleted();
+      }
       await ensureLocal(item);
     }
     return valid;
@@ -1789,18 +1802,28 @@ class CloudService implements ArchiveCloud {
   Future<Map<String, bool>> verifyAll({bool repair = false}) async {
     await start();
     final result = <String, bool>{};
+    (Object, StackTrace)? firstFailure;
     for (final item in _visibleItems()) {
       final candidates = item.kind == CloudItemKind.note
           ? noteHeads(item)
           : [item];
       for (final candidate in candidates) {
-        if (await _storage.hasFile(candidate.contentId!)) {
+        if (_closed) return result;
+        final cid = candidate.contentId;
+        if (cid == null) continue;
+        try {
+          if (!await _storage.hasFile(cid)) continue;
           final key = candidate.contentId == item.contentId
               ? item.id
               : '${item.id}:${candidate.contentId}';
           result[key] = await verifyItem(candidate, repair: repair);
+        } catch (error, stack) {
+          firstFailure ??= (error, stack);
         }
       }
+    }
+    if (firstFailure case (final error, final stack)) {
+      Error.throwWithStackTrace(error, stack);
     }
     return result;
   }
@@ -1809,15 +1832,21 @@ class CloudService implements ArchiveCloud {
   /// off the unlock path: overdue/new stores wait one minute, then persist the
   /// completion timestamp and schedule the next daily pass.
   Future<void> _scheduleIntegrityCheck() async {
-    _integrityTimer?.cancel();
-    final raw = await _storage.getSetting(_lastVerifySetting);
-    final last = int.tryParse(raw ?? '') ?? 0;
     const interval = Duration(hours: 24);
-    final now = _now().millisecondsSinceEpoch;
-    final dueAt = last + interval.inMilliseconds;
-    final delay = last == 0 || dueAt <= now
-        ? const Duration(minutes: 1)
-        : Duration(milliseconds: dueAt - now);
+    var delay = const Duration(minutes: 1);
+    try {
+      final raw = await _storage.getSetting(_lastVerifySetting);
+      final last = int.tryParse(raw ?? '') ?? 0;
+      final now = _now().millisecondsSinceEpoch;
+      final dueAt = last + interval.inMilliseconds;
+      if (last != 0 && dueAt > now) {
+        delay = Duration(milliseconds: dueAt - now);
+      }
+    } catch (error, stack) {
+      _recordVerificationFailure(error, stack);
+    }
+    if (_closed) return;
+    _integrityTimer?.cancel();
     _integrityTimer = Timer(delay, () => unawaited(_runIntegrityCheck()));
   }
 
@@ -1825,13 +1854,25 @@ class CloudService implements ArchiveCloud {
     if (_closed) return;
     try {
       await verifyAll(repair: true);
+      if (_closed) return;
       await _storage.putSetting(
         _lastVerifySetting,
         _now().millisecondsSinceEpoch.toString(),
       );
+    } catch (error, stack) {
+      _recordVerificationFailure(error, stack);
     } finally {
       if (!_closed) await _scheduleIntegrityCheck();
     }
+  }
+
+  void _recordVerificationFailure(Object error, StackTrace stack) {
+    errorJournal.record(
+      kind: 'cloud-verification',
+      error: error,
+      stack: stack,
+      atMs: _now().millisecondsSinceEpoch,
+    );
   }
 
   Future<bool> ensureLocal(CloudItem item) async {
@@ -1967,9 +2008,14 @@ class CloudService implements ArchiveCloud {
 
   Future<void> _onContentReceived(String cid) async {
     _fetching.remove(cid);
-    for (final item in _indexRows()) {
-      if (!item.deleted && item.contentId == cid) {
+    final items = _indexRows()
+        .where((item) => !item.deleted && item.contentId == cid)
+        .toList();
+    for (final item in items) {
+      try {
         await verifyItem(item);
+      } catch (error, stack) {
+        _recordVerificationFailure(error, stack);
       }
     }
     _emit();
@@ -2026,7 +2072,11 @@ class CloudService implements ArchiveCloud {
           ? noteHeads(item)
           : [item];
       for (final candidate in candidates) {
-        unawaited(ensureLocal(candidate));
+        unawaited(
+          ensureLocal(
+            candidate,
+          ).then<void>((_) {}, onError: _recordVerificationFailure),
+        );
       }
     }
   }

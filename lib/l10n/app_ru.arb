@@ -1110,6 +1110,8 @@
   "cloudSelectHelp": "Действует в режиме «Выбранное». Снятие отметки не удаляет уже загруженное.",
   "cloudVerify": "Проверить и восстановить",
   "cloudVerifyOk": "Локальные файлы облака прошли проверку",
+  "cloudVerifyFailed": "Не удалось проверить файлы в облаке. {reason}",
+  "cloudManifestUnavailable": "Данные для проверки локального файла отсутствуют или повреждены.",
   "cloudRepairStarted": "Запрошено восстановление повреждённых файлов: {count}",
   "@cloudRepairStarted": {
     "placeholders": {

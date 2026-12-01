@@ -2777,6 +2777,15 @@ class AppL10nRu extends AppL10n {
   String get cloudVerifyOk => 'Локальные файлы облака прошли проверку';
 
   @override
+  String cloudVerifyFailed(String reason) {
+    return 'Не удалось проверить файлы в облаке. $reason';
+  }
+
+  @override
+  String get cloudManifestUnavailable =>
+      'Данные для проверки локального файла отсутствуют или повреждены.';
+
+  @override
   String cloudRepairStarted(int count) {
     return 'Запрошено восстановление повреждённых файлов: $count';
   }

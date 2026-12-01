@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/filesystem_errors.dart';
 import 'package:xveil/data/storage/on_disk_blob_store.dart';
 
 Uint8List _seq(int n) => Uint8List.fromList(List.generate(n, (i) => i % 251));
@@ -9,23 +10,35 @@ Uint8List _seq(int n) => Uint8List.fromList(List.generate(n, (i) => i % 251));
 class _GrowingPiece implements File {
   _GrowingPiece(this.file);
   final File file;
-  int unboundedReads = 0;
+  int requestedBytes = 0;
   @override
-  Future<bool> exists() => file.exists();
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async =>
+      _GrowingPieceHandle(this, await file.open(mode: mode));
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _GrowingPieceHandle implements RandomAccessFile {
+  _GrowingPieceHandle(this.owner, this.input);
+
+  final _GrowingPiece owner;
+  final RandomAccessFile input;
+
   @override
   Future<int> length() async {
-    final before = await file.length();
-    await file.writeAsBytes(Uint8List(4 * 1024 * 1024));
+    final before = await input.length();
+    await owner.file.writeAsBytes(Uint8List(4 * 1024 * 1024));
     return before;
   }
+
   @override
-  Future<Uint8List> readAsBytes() {
-    unboundedReads++;
-    return file.readAsBytes();
+  Future<Uint8List> read(int count) {
+    owner.requestedBytes += count;
+    return input.read(count);
   }
+
   @override
-  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) =>
-      file.open(mode: mode);
+  Future<void> close() => input.close();
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -34,6 +47,9 @@ void main() {
   late Directory root;
   late OnDiskBlobStore store;
   final key = Uint8List.fromList(List.generate(32, (i) => (i * 7 + 1) & 0xff));
+  final canTestAccessRefusal =
+      (Platform.isMacOS || Platform.isLinux) &&
+      Process.runSync('/usr/bin/id', ['-u']).stdout.toString().trim() != '0';
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('xveil-blob-test');
@@ -43,14 +59,35 @@ void main() {
     if (await root.exists()) await root.delete(recursive: true);
   });
 
+  test('an unreadable blob path reports the OS refusal', () async {
+    await store.storePiece('blocked', key, 0, _seq(32));
+    expect((await Process.run('/bin/chmod', ['000', root.path])).exitCode, 0);
+    try {
+      final denied = throwsA(
+        isA<FileSystemException>().having(
+          fileSystemAccessDenied,
+          'access denied',
+          isTrue,
+        ),
+      );
+      await expectLater(store.readPiece('blocked', key, 0), denied);
+      await expectLater(store.piecesPresent('blocked', 1), denied);
+    } finally {
+      expect((await Process.run('/bin/chmod', ['700', root.path])).exitCode, 0);
+    }
+    expect(await store.readPiece('blocked', key, 0), _seq(32));
+  }, skip: !canTestAccessRefusal);
+
   test('growth after stat cannot enter the whole-file read path', () async {
     await store.storePiece('growing', key, 0, _seq(32));
     final piece = _GrowingPiece(File('${root.path}/growing/p0'));
     await IOOverrides.runZoned(() async {
-      expect(await store.readPiece('growing', key, 0, maxPlaintextBytes: 64), isNull);
+      expect(
+        await store.readPiece('growing', key, 0, maxPlaintextBytes: 64),
+        isNull,
+      );
     }, createFile: (_) => piece);
-    expect(piece.unboundedReads, 0,
-        reason: 'the actual read must be bounded even after a valid stat');
+    expect(piece.requestedBytes, 64 + 16 + 1);
   });
 
   test('a stray high-index piece cannot stand in for a missing one', () async {

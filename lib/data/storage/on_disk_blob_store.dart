@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 
+import '../../core/filesystem_errors.dart';
 import '../../domain/content_manifest.dart';
 
 /// Encrypted blob store on the NORMAL filesystem — the LARGE-FILE tier (Phase B).
@@ -85,6 +86,7 @@ class OnDiskBlobStore {
 
   /// Decrypt + return the whole plaintext of piece [pieceIndex], or null if it is
   /// not stored / fails authentication (tampered ciphertext, wrong key).
+  /// Other filesystem failures are reported to the caller.
   ///
   /// [maxPlaintextBytes] bounds what this will pull into memory. The size check
   /// happens BEFORE the read, not after: a piece file is attacker-influenced
@@ -93,19 +95,26 @@ class OnDiskBlobStore {
   /// the allocation before any MAC has been checked. The ceiling defaults to
   /// the largest piece this project will ever produce, and callers that know
   /// the real layout pass it.
-  Future<Uint8List?> readPiece(String name, Uint8List key, int pieceIndex,
-      {int maxPlaintextBytes = ContentManifest.maxPieceBytes}) async {
+  Future<Uint8List?> readPiece(
+    String name,
+    Uint8List key,
+    int pieceIndex, {
+    int maxPlaintextBytes = ContentManifest.maxPieceBytes,
+  }) async {
     final f = _pieceFile(name, pieceIndex);
-    if (!await f.exists()) return null;
-    final sealedLen = await f.length();
-    if (sealedLen < _macLen) return null;
-    if (sealedLen > maxPlaintextBytes + _macLen) return null;
-    // A writer may grow/replace the piece after length(). Bound the actual
-    // reads too, including one extra byte to detect an oversized ciphertext.
     final cap = maxPlaintextBytes + _macLen;
-    final input = await f.open();
+    final RandomAccessFile input;
+    try {
+      input = await f.open();
+    } on FileSystemException catch (error) {
+      if (fileSystemPathMissing(error)) return null;
+      rethrow;
+    }
     final chunks = BytesBuilder(copy: false);
     try {
+      final sealedLen = await input.length();
+      if (sealedLen < _macLen || sealedLen > cap) return null;
+      // The opened file can still grow. Read at most cap + 1 in total.
       while (chunks.length <= cap) {
         final chunk = await input.read(cap + 1 - chunks.length);
         if (chunk.isEmpty) break;
@@ -183,16 +192,20 @@ class OnDiskBlobStore {
   Future<int> piecesPresent(String name, int expectedPieces) async {
     if (expectedPieces <= 0) return 0;
     final d = _blobDir(name);
-    if (!await d.exists()) return 0;
     final seen = <int>{};
     final re = RegExp(r'^p(\d+)$');
-    await for (final e in d.list(followLinks: false)) {
-      if (e is! File) continue;
-      final m = re.firstMatch(e.uri.pathSegments.last);
-      if (m == null) continue;
-      final idx = int.tryParse(m.group(1)!);
-      if (idx == null || idx < 0 || idx >= expectedPieces) continue;
-      seen.add(idx);
+    try {
+      await for (final e in d.list(followLinks: false)) {
+        if (e is! File) continue;
+        final m = re.firstMatch(e.uri.pathSegments.last);
+        if (m == null) continue;
+        final idx = int.tryParse(m.group(1)!);
+        if (idx == null || idx < 0 || idx >= expectedPieces) continue;
+        seen.add(idx);
+      }
+    } on FileSystemException catch (error) {
+      if (fileSystemPathMissing(error)) return 0;
+      rethrow;
     }
     return seen.length;
   }

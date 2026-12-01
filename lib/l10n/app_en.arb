@@ -1124,6 +1124,15 @@
   "cloudSelectHelp": "Applies in Selected mode. Turning it off does not delete files already downloaded.",
   "cloudVerify": "Verify and repair",
   "cloudVerifyOk": "Local cloud files passed verification",
+  "cloudVerifyFailed": "Could not verify cloud files. {reason}",
+  "cloudManifestUnavailable": "The data needed to verify the local file is missing or damaged.",
+  "@cloudVerifyFailed": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
   "cloudRepairStarted": "Repair requested for {count} damaged files",
   "@cloudRepairStarted": {
     "placeholders": {

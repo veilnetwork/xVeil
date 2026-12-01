@@ -316,6 +316,51 @@ void main() {
     }
   });
 
+  testWidgets('a cloud verification refusal explains what is missing', (
+    tester,
+  ) async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final service = CloudService(
+      storage,
+      _Sync(),
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(() => unawaited(service.close().then((_) => storage.close())));
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    final item = await service.importContent(
+      name: 'kept.bin',
+      size: bytes.length,
+      readRange: (offset, length) async =>
+          Uint8List.sublistView(bytes, offset, offset + length),
+    );
+    await storage.deleteStoredFile('mf:${item.contentId}');
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [cloudServiceProvider.overrideWithValue(service)],
+        child: const MaterialApp(
+          locale: Locale('en'),
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+          home: CloudStorageScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey('cloud-item-menu-${item.id}')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Verify and repair'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('data needed to verify the local file'),
+      findsOneWidget,
+    );
+    expect(await storage.loadFile(item.contentId!), orderedEquals(bytes));
+  });
+
   testWidgets('shared-document invite stays explicit and can be rejected', (
     tester,
   ) async {

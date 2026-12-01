@@ -2747,6 +2747,15 @@ class AppL10nEn extends AppL10n {
   String get cloudVerifyOk => 'Local cloud files passed verification';
 
   @override
+  String cloudVerifyFailed(String reason) {
+    return 'Could not verify cloud files. $reason';
+  }
+
+  @override
+  String get cloudManifestUnavailable =>
+      'The data needed to verify the local file is missing or damaged.';
+
+  @override
   String cloudRepairStarted(int count) {
     return 'Repair requested for $count damaged files';
   }
