@@ -84,6 +84,17 @@ void main() {
     expect(find.text(l.networkStatusConnecting), findsOneWidget);
   });
 
+  testWidgets('a running node with zero peers is shown offline', (tester) async {
+    await tester.pumpWidget(
+      _host(const NodeStatus(phase: NodePhase.connected), sessions: 0),
+    );
+    await tester.pump();
+
+    final l = AppL10n.of(tester.element(find.byType(NetworkScreen)));
+    expect(find.text(l.reachOffline), findsOneWidget);
+    expect(find.text(l.networkStatusConnected), findsNothing);
+  });
+
   testWidgets('renders the secondary controls (proxy / nodes)', (tester) async {
     await tester.pumpWidget(
         _host(const NodeStatus(phase: NodePhase.connected, peerCount: 1)));

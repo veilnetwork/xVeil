@@ -90,9 +90,7 @@ class NetworkScreen extends ConsumerWidget {
           );
       }
     });
-    // Real peer count from the live transport (not the controller's snapshot,
-    // which only carries phase). 0 until a real node is up.
-    final peers = ref.watch(sessionCountProvider).asData?.value ?? 0;
+    final peers = ref.watch(sessionCountProvider).asData?.value;
     return Scaffold(
       appBar: AppBar(
         leading: const RootedBackButton(),
@@ -102,10 +100,9 @@ class NetworkScreen extends ConsumerWidget {
         children: [
           status.when(
             loading: () =>
-                const _StatusCard(phase: NodePhase.starting, peers: 0),
+                const _StatusCard(phase: NodePhase.starting),
             error: (e, _) => _StatusCard(
               phase: NodePhase.error,
-              peers: 0,
               message: shownCause(e, kind: 'node'),
             ),
             data: (s) =>
@@ -836,22 +833,28 @@ class _NoWayToTheNetworkCard extends ConsumerWidget {
 }
 
 class _StatusCard extends ConsumerWidget {
-  const _StatusCard({required this.phase, required this.peers, this.message});
+  const _StatusCard({required this.phase, this.peers, this.message});
   final NodePhase phase;
-  final int peers;
+  final int? peers;
   final String? message;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l = AppL10n.of(context);
     final scheme = Theme.of(context).colorScheme;
+    final peers = this.peers;
     final (label, color, icon) = switch (phase) {
-      NodePhase.connected => (
+      NodePhase.connected when peers == 0 => (
+        l.reachOffline,
+        scheme.outline,
+        Icons.wifi_tethering_off,
+      ),
+      NodePhase.connected when peers != null => (
         l.networkStatusConnected,
         Colors.green,
         Icons.check_circle,
       ),
-      NodePhase.starting => (
+      NodePhase.starting || NodePhase.connected => (
         l.networkStatusConnecting,
         scheme.tertiary,
         Icons.sync,
@@ -872,15 +875,10 @@ class _StatusCard extends ConsumerWidget {
         Icons.power_settings_new,
       ),
     };
-    // Sub-line: real peer count when connected; the failure detail when the node
-    // couldn't come up; a dash otherwise. Never a fabricated count.
-    final sub = phase == NodePhase.connected
+    final sub = phase == NodePhase.connected && peers != null
         ? l.networkPeers(peers)
         : ((message != null && message!.isNotEmpty) ? message! : '—');
-    // The peer count drills into the per-peer list. Only meaningful with a real
-    // node up (connected) — disabled otherwise, so the dev/loopback "0" isn't a
-    // dead tap into an empty screen.
-    final tappable = phase == NodePhase.connected;
+    final tappable = phase == NodePhase.connected && (peers ?? 0) > 0;
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Card(

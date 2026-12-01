@@ -17,7 +17,11 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   /// Mounts the sheet over a host, the way a home section opens it.
-  Future<AppL10n> openSheet(WidgetTester tester, _FakeApp app) async {
+  Future<AppL10n> openSheet(
+    WidgetTester tester,
+    _FakeApp app, {
+    int sessions = 2,
+  }) async {
     late BuildContext hostContext;
     await tester.pumpWidget(
       ProviderScope(
@@ -28,7 +32,7 @@ void main() {
               const NodeStatus(phase: NodePhase.connected, peerCount: 2),
             ),
           ),
-          sessionCountProvider.overrideWith((ref) => Stream.value(2)),
+          sessionCountProvider.overrideWith((ref) => Stream.value(sessions)),
         ],
         child: MaterialApp(
           localizationsDelegates: AppL10n.localizationsDelegates,
@@ -52,6 +56,19 @@ void main() {
     await tester.pumpAndSettle();
     return AppL10n.of(hostContext);
   }
+
+  testWidgets('a running node with zero peers is shown offline', (
+    tester,
+  ) async {
+    final l = await openSheet(
+      tester,
+      _FakeApp(anonymous: false),
+      sessions: 0,
+    );
+
+    expect(find.text(l.reachOffline), findsOneWidget);
+    expect(find.text(l.networkStatusConnected), findsNothing);
+  });
 
   testWidgets('a toggle nobody touched does not claim a pending restart', (
     tester,

@@ -133,7 +133,7 @@ class _SecurityCenterSheetState extends ConsumerState<_SecurityCenterSheet> {
     final app = ref.watch(appControllerProvider);
     final appCtrl = ref.read(appControllerProvider.notifier);
     final node = ref.watch(nodeStatusProvider).asData?.value;
-    final peers = ref.watch(sessionCountProvider).asData?.value ?? 0;
+    final peers = ref.watch(sessionCountProvider).asData?.value;
     final routing = ref.watch(proxyRoutingProvider);
     final vpn = ref.watch(vpnControllerProvider);
     final vpnTransportGap = vpnTransportGapForPolicy(routing, vpn.policy);
@@ -148,9 +148,11 @@ class _SecurityCenterSheetState extends ConsumerState<_SecurityCenterSheet> {
         : appCtrl.singleIdentityAnonymous;
     _anonymousAtOpen ??= anonymous;
     final anonymityPending = _anonymousAtOpen != anonymous;
-    final connected = node?.phase == NodePhase.connected;
+    final connected = node?.phase == NodePhase.connected && (peers ?? 0) > 0;
     final nodeLabel = switch (node?.phase) {
-      NodePhase.connected => l.networkStatusConnected,
+      NodePhase.connected when connected => l.networkStatusConnected,
+      NodePhase.connected when peers == 0 => l.reachOffline,
+      NodePhase.connected => l.networkStatusConnecting,
       NodePhase.starting => l.networkStatusConnecting,
       NodePhase.error => l.networkStatusError,
       NodePhase.offline || NodePhase.stopped || null => l.networkStatusOffline,
@@ -174,7 +176,7 @@ class _SecurityCenterSheetState extends ConsumerState<_SecurityCenterSheet> {
               color: connected ? Colors.green : scheme.outline,
             ),
             title: Text(nodeLabel),
-            subtitle: Text(l.networkPeers(peers)),
+            subtitle: Text(peers == null ? '—' : l.networkPeers(peers)),
             trailing: const Icon(Icons.chevron_right),
             onTap: connected ? () => _open('/peers') : () => _open('/network'),
           ),
