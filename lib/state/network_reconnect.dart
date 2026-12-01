@@ -161,6 +161,16 @@ final networkReconnectProvider = Provider<void>((ref) {
   var disposed = false;
 
   void remember(NetworkObservation observation) {
+    if (observation.metered != latest?.metered) {
+      diagnosticJournal.record(
+        DiagnosticEvent.networkCostChange,
+        values: {
+          DiagnosticMetric.state: observation.attachment.index,
+          if (observation.metered case final bool metered)
+            DiagnosticMetric.networkMetered: metered ? 1 : 0,
+        },
+      );
+    }
     latest = observation;
     final attachment = observation.attachment;
     if (attachment != diagnosticAttachment) {

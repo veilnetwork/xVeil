@@ -108,5 +108,20 @@ fun main() {
     access.close()
     access.blockedStatusChanged("next", true)
     check(accessEvents.size == 5)
-    println("DefaultNetworkState: network replacements, link changes, access, duplicates, stale events, retirement and privacy passed")
+
+    val costEvents = mutableListOf<Map<String, Any>>()
+    val cost = DefaultNetworkState<String> { costEvents.add(it) }
+    cost.seed("wifi", "wifi", false)
+    cost.capabilities("wifi", "wifi", true)
+    cost.capabilities("wifi", "wifi", true)
+    check(costEvents.size == 2)
+    check(cost.snapshot() == mapOf("kind" to "wifi", "revision" to 1L, "metered" to true))
+    cost.available("cellular")
+    cost.capabilities("cellular", "cellular", false)
+    cost.capabilities("wifi", "wifi", true)
+    check(costEvents.size == 3)
+    check(cost.snapshot() == mapOf("kind" to "cellular", "revision" to 2L, "metered" to false))
+    cost.lost("cellular")
+    check(cost.snapshot() == mapOf("kind" to "offline", "revision" to 3L))
+    println("DefaultNetworkState: network replacements, link changes, access, cost, duplicates, stale events, retirement and privacy passed")
 }

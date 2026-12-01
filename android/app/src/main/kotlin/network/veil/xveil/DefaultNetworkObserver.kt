@@ -27,7 +27,7 @@ internal class DefaultNetworkMonitorPlugin : FlutterPlugin {
     }
 }
 
-/** Observes the engine's default network and publishes only a category and revision. */
+/** Observes the default network without exporting its identifier or addresses. */
 internal class DefaultNetworkObserver(context: Context, messenger: BinaryMessenger) : EventChannel.StreamHandler {
     private val manager = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val handler = Handler(Looper.getMainLooper())
@@ -60,6 +60,13 @@ internal class DefaultNetworkObserver(context: Context, messenger: BinaryMesseng
         else -> "unknown"
     }
 
+    private fun metered(capabilities: NetworkCapabilities?): Boolean? =
+        capabilities?.let {
+            !it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
+                !(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    it.hasCapability(NetworkCapabilities.NET_CAPABILITY_TEMPORARILY_NOT_METERED))
+        }
+
     private fun watch(): DefaultNetworkState<Network> {
         check(!disposed && Build.VERSION.SDK_INT >= 26)
         state?.let { return it }
@@ -69,7 +76,7 @@ internal class DefaultNetworkObserver(context: Context, messenger: BinaryMesseng
         val listener = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) { owner.available(network) }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                owner.capabilities(network, kind(caps))
+                owner.capabilities(network, kind(caps), metered(caps))
             }
             override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
                 owner.linkChanged(
@@ -93,7 +100,8 @@ internal class DefaultNetworkObserver(context: Context, messenger: BinaryMesseng
             // carry the ordered capabilities for that exact default Network.
             manager.registerDefaultNetworkCallback(listener, handler)
             val initial = manager.activeNetwork
-            owner.seed(initial, kind(initial?.let(manager::getNetworkCapabilities)))
+            val caps = initial?.let(manager::getNetworkCapabilities)
+            owner.seed(initial, kind(caps), metered(caps))
         } catch (error: Exception) {
             stop()
             throw error

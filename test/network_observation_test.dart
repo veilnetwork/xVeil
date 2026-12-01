@@ -31,12 +31,13 @@ void main() {
   late List<String> streamCalls;
 
   Future<void> flush() => Future<void>.delayed(Duration.zero);
-  Future<void> event(String kind, int revision) async {
+  Future<void> event(String kind, int revision, {bool? metered}) async {
     await messenger.handlePlatformMessage(
       '$channel/events',
       const StandardMethodCodec().encodeSuccessEnvelope({
         'kind': kind,
         'revision': revision,
+        'metered': ?metered,
       }),
       (_) {},
     );
@@ -119,6 +120,33 @@ void main() {
   );
 
   test(
+    'metering changes on the same default network do not reconnect it',
+    () async {
+      final received = <bool?>[];
+      final notified = <NetworkAttachment>[];
+      final subscription = source.changes.listen(
+        (observation) => received.add(observation.metered),
+      );
+      final observer = NetworkReconnect.observations(
+        current: source.current,
+        changes: source.changes,
+        notify: (attachment, _) async => notified.add(attachment),
+      );
+      try {
+        await observer.start();
+        await event('wifi', 1, metered: true);
+        await event('wifi', 1, metered: false);
+        await event('cellular', 2, metered: false);
+        expect(received, [true, false, false]);
+        expect(notified, [NetworkAttachment.wifi, NetworkAttachment.cellular]);
+      } finally {
+        await subscription.cancel();
+        await observer.dispose();
+      }
+    },
+  );
+
+  test(
     'native observation is authoritative over duplicate legacy type events',
     () async {
       final observed = <NetworkAttachment>[];
@@ -197,7 +225,7 @@ void main() {
     await subscription.cancel();
   });
 
-  test('the wire accepts only a category and a nonnegative local revision', () {
+  test('the wire validates the category, revision and metering flag', () {
     for (final bad in [
       null,
       {},
@@ -205,11 +233,13 @@ void main() {
       {'kind': 'wifi', 'revision': -1},
       {'kind': 'secret-canary', 'revision': 1},
       {'kind': 'wifi', 'revision': 'secret-canary'},
+      {'kind': 'wifi', 'revision': 1, 'metered': 'true'},
     ]) {
       expect(() => NetworkObservation.decode(bad), throwsFormatException);
     }
     final value = NetworkObservation.decode({'kind': 'wifi', 'revision': 2});
     expect(value.attachment, NetworkAttachment.wifi);
     expect(value.revision, 2);
+    expect(value.metered, isNull);
   });
 }

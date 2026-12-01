@@ -69,6 +69,7 @@ enum DiagnosticEvent {
   windowsRuntimeLocalAppData,
   windowsRuntimeProgramData,
   windowsRuntimeOverride,
+  networkCostChange,
 }
 
 enum SpaceDiscoveryFailureStage {
@@ -678,6 +679,7 @@ class DiagnosticJournal {
     DiagnosticEvent.cameraPermission,
     DiagnosticEvent.notificationPermission,
     DiagnosticEvent.networkChange,
+    DiagnosticEvent.networkCostChange,
     DiagnosticEvent.callAudioOutput,
     DiagnosticEvent.audioOutputSnapshot,
     DiagnosticEvent.microphoneControl,

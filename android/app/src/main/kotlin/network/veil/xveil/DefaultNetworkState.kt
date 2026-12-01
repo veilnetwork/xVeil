@@ -14,38 +14,47 @@ internal class DefaultNetworkState<N : Any>(
 ) {
     private var announced: N? = null
     private var announcedKind: String? = null
+    private var announcedMetered: Boolean? = null
     private var blocked: Boolean? = null
     private var announcedLink: DefaultNetworkLink? = null
     private var observed: N? = null
     private var kind = "offline"
+    private var metered: Boolean? = null
     private var revision = 0L
     private var closed = false
 
-    fun snapshot(): Map<String, Any> = mapOf("kind" to kind, "revision" to revision)
+    fun snapshot(): Map<String, Any> = buildMap {
+        put("kind", kind)
+        put("revision", revision)
+        metered?.let { put("metered", it) }
+    }
 
-    fun seed(network: N?, type: String) {
+    fun seed(network: N?, type: String, metered: Boolean? = null) {
         if (closed) return
         announced = network
         announcedKind = if (network == null) null else type
+        announcedMetered = metered
         // A non-null ConnectivityManager.activeNetwork is usable by this app.
         blocked = if (network == null) null else false
         announcedLink = null
-        update(network, if (network == null) "offline" else type)
+        update(network, if (network == null) "offline" else type, metered)
     }
 
     fun available(network: N) {
         if (closed || announced == network) return
         announced = network
         announcedKind = null
+        announcedMetered = null
         announcedLink = null
         // Android 10+ supplies the initial policy status after capabilities
         // and link properties. Keep those updates pending until then.
         blocked = if (reportsBlockedStatus) null else false
     }
 
-    fun capabilities(network: N, type: String) {
+    fun capabilities(network: N, type: String, metered: Boolean? = null) {
         if (closed || announced != network) return
         announcedKind = type
+        announcedMetered = metered
         updateUsability()
     }
 
@@ -75,17 +84,20 @@ internal class DefaultNetworkState<N : Any>(
 
     private fun updateUsability() {
         when (blocked) {
-            true -> update(null, "offline")
-            false -> announcedKind?.let { update(announced, it) }
+            true -> update(null, "offline", null)
+            false -> announcedKind?.let { update(announced, it, announcedMetered) }
             null -> Unit
         }
     }
 
-    private fun update(network: N?, type: String) {
-        if (observed == network && kind == type) return
+    private fun update(network: N?, type: String, networkMetered: Boolean?) {
+        val routeChanged = observed != network || kind != type
+        val cost = if (network == null) null else networkMetered
+        if (!routeChanged && metered == cost) return
         observed = network
         kind = type
-        advanceRevision()
+        metered = cost
+        if (routeChanged) advanceRevision() else publish(snapshot())
     }
 
     private fun advanceRevision() {
