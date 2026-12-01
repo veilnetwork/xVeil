@@ -2375,6 +2375,7 @@
   "groupCallTitle": "Llamada de grupo",
   "groupCallIncoming": "Llamada de grupo entrante",
   "groupCallStartAudio": "Iniciar una llamada de grupo de voz",
+  "groupCallConnectionFailed": "No se pudo conectar a la llamada de grupo.",
   "groupCallStartVideo": "Iniciar una videollamada de grupo",
   "groupCallBusy": "Ya hay otra llamada activa",
   "groupCallLeave": "Salir de la llamada",

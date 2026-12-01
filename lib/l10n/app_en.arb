@@ -2434,6 +2434,7 @@
   "groupCallTitle": "Group call",
   "groupCallIncoming": "Incoming group call",
   "groupCallStartAudio": "Start group audio call",
+  "groupCallConnectionFailed": "Could not connect to the group call.",
   "groupCallStartVideo": "Start group video call",
   "groupCallBusy": "Another call is already active",
   "groupCallLeave": "Leave call",

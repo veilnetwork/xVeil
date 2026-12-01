@@ -5852,6 +5852,10 @@ class AppL10nEn extends AppL10n {
   String get groupCallStartAudio => 'Start group audio call';
 
   @override
+  String get groupCallConnectionFailed =>
+      'Could not connect to the group call.';
+
+  @override
   String get groupCallStartVideo => 'Start group video call';
 
   @override

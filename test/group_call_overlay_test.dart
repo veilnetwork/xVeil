@@ -140,6 +140,51 @@ Future<void> _pumpForFrame(WidgetTester tester, Finder frame) async {
 }
 
 void main() {
+  for (final scenario in ['failed', 'hangup', 'replaced']) {
+    testWidgets('group call connection notice respects $scenario', (
+      tester,
+    ) async {
+      final calls = _ScreenCalls();
+      final changes = StreamController<GroupCall?>.broadcast();
+      addTearDown(changes.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appControllerProvider.overrideWith(_ReadyApp.new),
+            currentGroupCallProvider.overrideWith((_) => changes.stream),
+            groupCallServiceProvider.overrideWithValue(calls),
+            groupServiceProvider.overrideWithValue(_Groups()),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ru'),
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: const Scaffold(body: SizedBox.expand()),
+            builder: (_, child) =>
+                Stack(children: [?child, const GroupCallOverlay()]),
+          ),
+        ),
+      );
+      final connecting = _call(status: GroupCallStatus.connecting);
+      calls.current = connecting;
+      changes.add(connecting);
+      await tester.pumpAndSettle();
+      final ended = connecting.copyWith(
+        status: GroupCallStatus.ended,
+        endReason: scenario == 'hangup'
+            ? CallEndReason.hangup
+            : CallEndReason.error,
+      );
+      calls.current = scenario == 'replaced'
+          ? _call(status: GroupCallStatus.active, callId: 'replacement')
+          : ended;
+      changes.add(ended);
+      await tester.pumpAndSettle();
+      final notice = find.text('Не удалось подключиться к групповому звонку.');
+      expect(notice, scenario == 'failed' ? findsOneWidget : findsNothing);
+    });
+  }
+
   for (final path in [
     'settings',
     'screen list',

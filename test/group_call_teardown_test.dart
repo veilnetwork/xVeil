@@ -149,11 +149,14 @@ class _GatedMedia extends GroupCallMediaController {
   /// How many times media was actually asked to start.
   int starts = 0;
   int stops = 0;
+  Completer<bool>? nextStart;
 
   @override
   Future<bool> start(GroupCall call) async {
     starts++;
-    return true;
+    final pending = nextStart;
+    nextStart = null;
+    return pending == null ? true : await pending.future;
   }
 
   @override
@@ -695,6 +698,98 @@ void main() {
       ),
     );
     await ringing;
+  }
+
+  for (final join in [false, true]) {
+    test(
+      'media startup failure ends the ${join ? 'joined' : 'outgoing'} room locally',
+      () async {
+        final groups = _FakeGroups(NodeId.fromHex('a' * 64));
+        final startup = Completer<bool>();
+        final media = _GatedMedia()..nextStart = startup;
+        final slot = CallSlot();
+        final service = GroupCallService(groups, media: media, callSlot: slot)
+          ..start();
+        addTearDown(() async {
+          groups.sendGate?.complete();
+          await service.dispose();
+          await groups.close();
+        });
+        if (join) await ring(service, groups);
+        expect(
+          await (join
+              ? service.join()
+              : service.startCall(groupId, const CallMedia(audio: true))),
+          isTrue,
+        );
+        expect(service.current?.status, GroupCallStatus.connecting);
+        expect(media.starts, 1);
+        final leaveGate = groups.sendGate = Completer<void>();
+        if (join) {
+          startup.completeError(StateError('media engine failed'));
+        } else {
+          startup.complete(false);
+        }
+        await pumpEventQueue();
+        expect(service.current?.status, GroupCallStatus.ended);
+        expect(service.current?.endReason, CallEndReason.error);
+        expect(media.stops, 1);
+        expect(slot.owner, isNull);
+        expect(groups.sent, isNot(contains(GroupCallSignalType.leave)));
+        leaveGate.complete();
+        groups.sendGate = null;
+        await pumpEventQueue();
+        expect(groups.sent.last, GroupCallSignalType.leave);
+        expect(groups.sent, isNot(contains(GroupCallSignalType.end)));
+        expect(
+          await service.startCall(groupId, const CallMedia(audio: true)),
+          isTrue,
+        );
+        await pumpEventQueue();
+        expect(service.current?.status, GroupCallStatus.active);
+      },
+    );
+  }
+
+  for (final ready in [false, true]) {
+    test(
+      'late media reply (ready=$ready) cannot change a new join attempt',
+      () async {
+        final groups = _FakeGroups(NodeId.fromHex('a' * 64));
+        final startup = Completer<bool>();
+        final media = _GatedMedia()..nextStart = startup;
+        final slot = CallSlot();
+        final service = GroupCallService(groups, media: media, callSlot: slot)
+          ..start();
+        addTearDown(() async {
+          groups.sendGate?.complete();
+          await service.dispose();
+          await groups.close();
+        });
+        await ring(service, groups);
+        expect(await service.join(), isTrue);
+        final firstAttempt = service.current;
+        await service.leave();
+        await pumpEventQueue();
+        expect(slot.owner, isNull);
+        final joinGate = groups.sendGate = Completer<void>();
+        final rejoining = service.joinRoom(groupId);
+        await pumpEventQueue();
+        expect(service.current?.status, GroupCallStatus.connecting);
+        expect(service.current?.callId, firstAttempt?.callId);
+        expect(media.starts, 1);
+        startup.complete(ready);
+        await pumpEventQueue();
+        expect(service.current?.status, GroupCallStatus.connecting);
+        expect(media.stops, 1);
+        expect(slot.owner, CallSlotOwner.group);
+        joinGate.complete();
+        groups.sendGate = null;
+        expect(await rejoining, isTrue);
+        await pumpEventQueue();
+        expect(service.current?.status, GroupCallStatus.active);
+      },
+    );
   }
 
   for (final operation in ['start', 'join']) {

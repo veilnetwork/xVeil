@@ -10268,6 +10268,12 @@ abstract class AppL10n {
   /// **'Start group audio call'**
   String get groupCallStartAudio;
 
+  /// No description provided for @groupCallConnectionFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not connect to the group call.'**
+  String get groupCallConnectionFailed;
+
   /// No description provided for @groupCallStartVideo.
   ///
   /// In en, this message translates to:

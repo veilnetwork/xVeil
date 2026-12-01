@@ -162,6 +162,7 @@ class GroupCallService {
   StreamSubscription<void>? _screenShareStoppedSubscription;
   StreamSubscription<GroupCallCameraFailure>? _cameraUnavailableSubscription;
   int _cameraOperationEpoch = 0;
+  int _mediaStartEpoch = 0;
   Timer? _ringTimer;
   Timer? _heartbeatTimer;
   Timer? _reannounceTimer;
@@ -499,22 +500,26 @@ class GroupCallService {
   Future<void> leave() async {
     final call = _current;
     if (call == null || !call.isLive) return;
+    _leave(call, CallEndReason.hangup);
+  }
+
+  void _leave(GroupCall call, CallEndReason reason) {
     // Local teardown never waits on the network: the leave broadcast is a
     // durable enqueue PER MEMBER, so awaiting it held the UI "in call" for
     // seconds (same class as the 1:1 hangup fix). A lost leave only costs the
     // peers one liveness timeout before they drop us.
+    _end(reason);
     if (call.isJoined(_groups.selfId)) {
-      unawaited(
-        _groups.broadcastGroupCallSignal(
+      Future<GroupCallSignal?>.sync(
+        () => _groups.broadcastGroupCallSignal(
           call.groupId,
           channelId: call.channelId,
           callId: call.callId,
           type: GroupCallSignalType.leave,
-          reason: CallEndReason.hangup,
+          reason: reason,
         ),
-      );
+      ).ignore();
     }
-    _end(CallEndReason.hangup);
   }
 
   Future<bool> endForEveryone() async {
@@ -862,18 +867,24 @@ class GroupCallService {
         call.status != GroupCallStatus.connecting) {
       return;
     }
-    bool ready = false;
+    final request = ++_mediaStartEpoch;
+    bool ready;
     try {
       ready = await controller.start(call);
     } catch (_) {
       ready = false;
     }
     final current = _current;
-    if (ready &&
-        current != null &&
-        current.callId == callId &&
-        current.status == GroupCallStatus.connecting) {
+    if (request != _mediaStartEpoch ||
+        !_stillOn(call) ||
+        current == null ||
+        current.status != GroupCallStatus.connecting) {
+      return;
+    }
+    if (ready) {
       _set(current.copyWith(status: GroupCallStatus.active));
+    } else {
+      _leave(current, CallEndReason.error);
     }
   }
 
@@ -1099,6 +1110,7 @@ class GroupCallService {
   void _end(CallEndReason reason, {bool roomOver = false}) {
     final call = _current;
     if (call == null) return;
+    ++_mediaStartEpoch;
     _audioExpectedSince.clear();
     _lastMediaRepairJoinAt = null;
     if (roomOver) {

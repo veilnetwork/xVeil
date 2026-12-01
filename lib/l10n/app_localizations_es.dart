@@ -5920,6 +5920,10 @@ class AppL10nEs extends AppL10n {
   String get groupCallStartAudio => 'Iniciar una llamada de grupo de voz';
 
   @override
+  String get groupCallConnectionFailed =>
+      'No se pudo conectar a la llamada de grupo.';
+
+  @override
   String get groupCallStartVideo => 'Iniciar una videollamada de grupo';
 
   @override

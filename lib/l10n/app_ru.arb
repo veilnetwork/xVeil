@@ -2367,6 +2367,7 @@
   "groupCallTitle": "Групповой звонок",
   "groupCallIncoming": "Входящий групповой звонок",
   "groupCallStartAudio": "Начать групповой аудиозвонок",
+  "groupCallConnectionFailed": "Не удалось подключиться к групповому звонку.",
   "groupCallStartVideo": "Начать групповой видеозвонок",
   "groupCallBusy": "Уже активен другой звонок",
   "groupCallLeave": "Выйти из звонка",

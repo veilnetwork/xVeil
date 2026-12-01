@@ -5901,6 +5901,10 @@ class AppL10nRu extends AppL10n {
   String get groupCallStartAudio => 'Начать групповой аудиозвонок';
 
   @override
+  String get groupCallConnectionFailed =>
+      'Не удалось подключиться к групповому звонку.';
+
+  @override
   String get groupCallStartVideo => 'Начать групповой видеозвонок';
 
   @override

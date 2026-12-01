@@ -116,6 +116,30 @@ class _GroupCallOverlayState extends ConsumerState<GroupCallOverlay> {
         identical(ref.read(groupCallServiceProvider), owner.calls);
   }
 
+  void _showConnectionFailure(
+    AsyncValue<GroupCall?>? previous,
+    AsyncValue<GroupCall?> next,
+  ) {
+    final before = previous?.asData?.value;
+    final failed = next.asData?.value;
+    if (before == null ||
+        failed == null ||
+        before.status != GroupCallStatus.connecting ||
+        failed.status != GroupCallStatus.ended ||
+        failed.endReason != CallEndReason.error) {
+      return;
+    }
+    final calls = ref.read(groupCallServiceProvider);
+    if (calls == null ||
+        !identical(calls.current, failed) ||
+        _ownerFor(calls, before) != _ownerFor(calls, failed)) {
+      return;
+    }
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(AppL10n.of(context).groupCallConnectionFailed)),
+    );
+  }
+
   Future<List<CallMediaDevice>?> _loadScreenDevices(
     _GroupScreenOwner owner,
   ) async {
@@ -246,6 +270,7 @@ class _GroupCallOverlayState extends ConsumerState<GroupCallOverlay> {
       _updateRoom(null);
       return const SizedBox.shrink();
     }
+    ref.listen(currentGroupCallProvider, _showConnectionFailure);
     final call = ref.watch(currentGroupCallProvider).value;
     final calls = ref.watch(groupCallServiceProvider);
     final groups = ref.watch(groupServiceProvider);
