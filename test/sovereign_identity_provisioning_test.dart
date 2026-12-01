@@ -10,6 +10,7 @@
 // result look right" — a run that re-provisions and then happens to produce
 // usable material passes every check on the returned value.
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -17,6 +18,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart';
 import 'package:xveil/data/veil_stack.dart';
 
+import 'support/fake_hv_container.dart';
 import 'support/fake_setting_storage.dart';
 
 /// The shared fake answers settings and nothing else, on purpose. Adoption also
@@ -370,6 +372,113 @@ void main() {
         (await readSovereignMaterial(storage))!,
       )!;
       expect(kept[kIdentityDocumentFile], hasLength(200));
+    });
+
+    test(
+      'concurrent device documents merge into the latest stored version',
+      () async {
+        final storage = await provisioned();
+        final otherIdentity = await provisioned();
+        final firstStaged = Completer<void>();
+        final resume = Completer<void>();
+        final secondStaged = Completer<void>();
+
+        Future<SovereignDocumentAdoption> merge(
+          _ConfigStorage destination,
+          int device, {
+          Future<void> Function()? onStaged,
+        }) => RealVeilStack.adoptSovereignDocument(
+          destination,
+          document: Uint8List.fromList([device]),
+          stagingBase: tmp.path,
+          merge: (_, dir, incoming) async {
+            final files = await collectSovereignIdentity(dir);
+            await onStaged?.call();
+            files[kIdentityDocumentFile] = Uint8List.fromList([
+              ...files[kIdentityDocumentFile]!,
+              ...incoming,
+            ]);
+            await materialiseSovereignIdentity(dir, files);
+          },
+        );
+
+        final first = merge(
+          storage,
+          4,
+          onStaged: () async {
+            firstStaged.complete();
+            await resume.future;
+          },
+        );
+        await firstStaged.future;
+        final second = merge(
+          storage,
+          5,
+          onStaged: () async {
+            secondStaged.complete();
+          },
+        );
+        try {
+          expect(
+            await merge(otherIdentity, 6).timeout(const Duration(seconds: 3)),
+            SovereignDocumentAdoption.adopted,
+          );
+          expect(secondStaged.isCompleted, isFalse);
+        } finally {
+          resume.complete();
+          await Future.wait([first, second]);
+        }
+
+        expect(await RealVeilStack.storedSovereignDocument(storage), [
+          1,
+          2,
+          3,
+          4,
+          5,
+        ]);
+        expect(await RealVeilStack.storedSovereignDocument(otherIdentity), [
+          1,
+          2,
+          3,
+          6,
+        ]);
+      },
+    );
+
+    test('storage close joins an amendment staged for that space', () async {
+      final storage = FakeHvContainer().storage();
+      expect(await storage.open(password: 'fixture', createIfMissing: true), isTrue);
+      addTearDown(storage.close);
+      await storage.saveNodeConfig('a device config');
+      final before = encodeSovereignIdentity(_material());
+      await writeSovereignMaterial(storage, before);
+      final staged = Completer<void>();
+      final resume = Completer<void>();
+      final amendment = RealVeilStack.adoptSovereignDocument(
+        storage,
+        document: Uint8List.fromList([4]),
+        stagingBase: tmp.path,
+        merge: (_, dir, incoming) async {
+          staged.complete();
+          await resume.future;
+          await materialiseSovereignIdentity(dir, {
+            ..._material(),
+            kIdentityDocumentFile: incoming,
+          });
+        },
+      );
+      await staged.future;
+      var closed = false;
+      final closing = storage.close().then((_) => closed = true);
+      await Future<void>.delayed(Duration.zero);
+      final closedWhileStaged = closed;
+      resume.complete();
+
+      expect(await amendment, SovereignDocumentAdoption.refused);
+      await closing;
+      expect(closedWhileStaged, isFalse);
+      expect(await storage.open(password: 'fixture'), isTrue);
+      expect(await readSovereignMaterial(storage), before);
     });
 
     // THE SAFETY PROPERTY. A delegation that fails — a document from another

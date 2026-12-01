@@ -1964,6 +1964,26 @@ class RealVeilStack {
     return read.bundle;
   }
 
+  // A mutation stages a private copy and commits the whole document. Keep
+  // the read, native amendment and commit in one queue per unlocked storage.
+  static final _sovereignMutations = Expando<Future<void>>();
+
+  static Future<T> _mutateSovereignMaterial<T>(
+    Storage storage,
+    Future<T> Function() mutate,
+  ) {
+    Future<T> enqueue() {
+      final previous = _sovereignMutations[storage] ?? Future<void>.value();
+      final work = previous.then((_) => mutate());
+      _sovereignMutations[storage] = work.then<void>((_) {}, onError: (_, _) {});
+      return work;
+    }
+
+    return storage is HiddenVolumeStorage
+        ? storage.runSovereignMutation(enqueue)
+        : enqueue();
+  }
+
   static Future<Map<String, Uint8List>?> ensureSovereignIdentity(
     Storage storage, {
     required String stagingBase,
@@ -1983,7 +2003,7 @@ class RealVeilStack {
     // The invariant is worth that: a second provisioning mints a second device
     // key and orphans the document already published for this identity.
     Future<void> Function(String phrase, String veilDir)? provision,
-  }) async {
+  }) => _mutateSovereignMaterial(storage, () async {
     final stored = await readSovereignMaterial(storage);
     if (stored != null) {
       final decoded = decodeSovereignIdentity(stored);
@@ -2236,7 +2256,7 @@ class RealVeilStack {
         // Nothing was created, or it is already gone.
       }
     }
-  }
+  });
 
   /// The address this identity RECEIVES under, or null when this device has no
   /// sovereign document.
@@ -2406,7 +2426,7 @@ class RealVeilStack {
     required Uint8List devicePubkey,
     required String stagingBase,
     DynamicLibrary? lib,
-  }) async {
+  }) => _mutateSovereignMaterial(storage, () async {
     if (secret.isEmpty || devicePubkey.length != 32) {
       return DeviceDelegation.failed;
     }
@@ -2492,7 +2512,7 @@ class RealVeilStack {
         // Never created, or already gone.
       }
     }
-  }
+  });
 
   /// Move THIS device's delegation window forward in the stored document.
   ///
@@ -2519,7 +2539,7 @@ class RealVeilStack {
     required String stagingBase,
     Uint8List? credential,
     DynamicLibrary? lib,
-  }) async {
+  }) => _mutateSovereignMaterial(storage, () async {
     if (secret.isEmpty) return false;
     final storedRaw = await readSovereignMaterial(storage);
     if (storedRaw == null) return false;
@@ -2584,7 +2604,7 @@ class RealVeilStack {
         // Already gone.
       }
     }
-  }
+  });
 
   /// Retire a revoked device's key from the stored identity document — the
   /// cryptographic half of revocation, run right after the group-membership
@@ -2601,7 +2621,7 @@ class RealVeilStack {
     required Uint8List deviceId,
     required String stagingBase,
     DynamicLibrary? lib,
-  }) async {
+  }) => _mutateSovereignMaterial(storage, () async {
     if (secret.isEmpty || deviceId.length != 32) {
       return DocumentRevocation.failed;
     }
@@ -2676,7 +2696,7 @@ class RealVeilStack {
         // Never created, or already gone.
       }
     }
-  }
+  });
 
   /// Adopt an identity document received from ANOTHER device of this identity,
   /// adding this device to it.
@@ -2731,7 +2751,7 @@ class RealVeilStack {
       Uint8List document,
     )?
     adoptNamed,
-  }) async {
+  }) => _mutateSovereignMaterial(storage, () async {
     if (document.isEmpty) return SovereignDocumentAdoption.nothingOffered;
     final storedRaw = await readSovereignMaterial(storage);
     if (storedRaw == null) {
@@ -2943,7 +2963,7 @@ class RealVeilStack {
         // Never created, or already gone.
       }
     }
-  }
+  });
 
   /// Production boot: identity comes from the unlocked [storage] (mined +
   /// stored on first run), the node boots in-process via deferred-init and has

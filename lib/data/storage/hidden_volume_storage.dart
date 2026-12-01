@@ -8224,6 +8224,12 @@ class HiddenVolumeStorage
     }
   }
 
+  /// Own an accepted document amendment until its staging and writes settle,
+  /// including time queued behind an earlier amendment. A close cannot hand
+  /// the same facade to a different unlocked space during that work.
+  Future<T> runSovereignMutation<T>(Future<T> Function() amend) =>
+      _trackLogWrite((_) => amend());
+
   Future<T> _trackLogWrite<T>(Future<T> Function(AsyncKvLogStore) body) {
     final store = _store;
     if (store == null ||
