@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/state/messaging.dart';
 
@@ -81,6 +82,37 @@ void main() {
       expect(notifier.state.containsKey('c1'), isFalse);
     },
   );
+
+  test('completed transfers age out while the notifier stays open', () {
+    fakeAsync((clock) {
+      final events = StreamController<_Ev>.broadcast();
+      final observer = ContentProgressNotifier.forStreams(
+        events.stream,
+        const Stream.empty(),
+      );
+      try {
+        events.add((contentId: 'c1', done: 10, total: 10));
+        clock.flushMicrotasks();
+        clock.elapse(const Duration(seconds: 29));
+        events.add((contentId: 'c1', done: 5, total: 10));
+        clock.flushMicrotasks();
+        expect(observer.state, isEmpty);
+
+        clock.elapse(const Duration(seconds: 2));
+        events.add((contentId: 'c1', done: 1, total: 10));
+        clock.flushMicrotasks();
+        expect(observer.state['c1'], 0.1);
+
+        events.add((contentId: 'c2', done: 10, total: 10));
+        clock.flushMicrotasks();
+      } finally {
+        observer.dispose();
+        unawaited(events.close());
+        clock.flushMicrotasks();
+      }
+      expect(clock.pendingTimers, isEmpty);
+    });
+  });
 
   test('independent contents track independently', () async {
     await emit('c1', 5, 10);

@@ -306,26 +306,25 @@ class ContentProgressNotifier extends StateNotifier<Map<String, double>> {
       final frac = e.total <= 0 ? 0.0 : e.done / e.total;
       // Late echoes of a transfer that already completed (a duplicate pull
       // draining out) must not resurrect the bar.
-      final doneAt = _completedAt[e.contentId];
-      if (doneAt != null) {
-        if (DateTime.now().difference(doneAt) < const Duration(seconds: 30)) {
-          return;
-        }
-        _completedAt.remove(e.contentId);
-      }
+      if (_recentCompletions.containsKey(e.contentId)) return;
       // Monotonic latch: several emitters share this per-contentId channel
       // (restart markers are 0/1; retries and concurrent pulls count from
       // their own resume baselines) — the bar only ever moves forward. The
       // entry resets only via the completion cleanup / failure listener.
       final prev = state[e.contentId];
       if (prev != null && frac < prev) return;
-      state = {...state, e.contentId: frac};
       if (e.done >= e.total) {
-        _completedAt[e.contentId] = DateTime.now();
-        Future<void>.delayed(const Duration(milliseconds: 800), () {
-          if (mounted) state = {...state}..remove(e.contentId);
-        });
+        final contentId = e.contentId;
+        _recentCompletions[contentId] = (
+          clearProgress: Timer(const Duration(milliseconds: 800), () {
+            state = {...state}..remove(contentId);
+          }),
+          expire: Timer(const Duration(seconds: 30), () {
+            _recentCompletions.remove(contentId);
+          }),
+        );
       }
+      state = {...state, e.contentId: frac};
     });
     _failedSub = failed.listen((contentId) {
       state = {...state}..remove(contentId);
@@ -335,7 +334,7 @@ class ContentProgressNotifier extends StateNotifier<Map<String, double>> {
     });
   }
 
-  final Map<String, DateTime> _completedAt = {};
+  final _recentCompletions = <String, ({Timer clearProgress, Timer expire})>{};
   StreamSubscription<({String contentId, int done, int total})>? _sub;
   StreamSubscription<String>? _failedSub;
   StreamSubscription<String>? _cancelledSub;
@@ -345,6 +344,11 @@ class ContentProgressNotifier extends StateNotifier<Map<String, double>> {
     _sub?.cancel();
     _failedSub?.cancel();
     _cancelledSub?.cancel();
+    for (final timers in _recentCompletions.values) {
+      timers.clearProgress.cancel();
+      timers.expire.cancel();
+    }
+    _recentCompletions.clear();
     super.dispose();
   }
 }
