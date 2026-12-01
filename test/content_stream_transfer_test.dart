@@ -3284,6 +3284,112 @@ void main() {
     );
   });
 
+  for (final originalRecovers in [false, true]) {
+    test(
+      originalRecovers
+          ? 'a completed range closes a late stream from the second holder'
+          : 'a range hedge uses a second holder and interrupts the stalled header',
+      () async {
+        final c = _id(3);
+        final tC = _StreamLink(c)..peer = tB;
+        tB.routes[c.hex] = tC;
+        final sC = HiddenVolumeStorage(_mem());
+        await sC.open(password: 'c', createIfMissing: true);
+        final mC = MessagingService(tC, sC, contentPacing: Duration.zero)
+          ..start();
+        addTearDown(() async {
+          await mC.dispose();
+          await sC.close();
+        });
+        await sB.upsertContact(
+          Contact(nodeId: c, status: ContactStatus.accepted),
+        );
+        await sC.upsertContact(
+          Contact(nodeId: b, status: ContactStatus.accepted),
+        );
+        await mB.dispose();
+        mB = MessagingService(
+          tB,
+          sB,
+          contentPacing: Duration.zero,
+          plainFileStream: true,
+          streamRangeHedgeAfter: const Duration(milliseconds: 100),
+          streamRangeParallelism: 3,
+          streamRangeTargetBytes: 1024 * 1024,
+        )..start();
+        final data = _rnd(700000, 68);
+        const name = 'range-second-holder.bin';
+        final cid = await advertiseFromA(data, name: name);
+        await mC.sendFileStreaming(
+          b,
+          name,
+          data.length,
+          (offset, length) async =>
+              Uint8List.sublistView(data, offset, offset + length),
+          close: () async {},
+        );
+        final offerWait = Stopwatch()..start();
+        while (!(await sB.loadMessages(
+              c.hex,
+            )).any((m) => m.fileContentId == cid) &&
+            offerWait.elapsed < const Duration(seconds: 2)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(
+          (await sB.loadMessages(c.hex)).any((m) => m.fileContentId == cid),
+          isTrue,
+        );
+        final originalBlocked = Completer<_GateWriteStream>();
+        final hedgeStarted = Completer<void>();
+        final releaseLateOpen = Completer<void>();
+        if (originalRecovers) {
+          tA.acceptStreamWrappers.add(
+            (stream) => _GateWriteStream(
+              stream,
+              chunkBytes: 4 * 1024,
+              onBlocked: originalBlocked.complete,
+            ),
+          );
+          tB.beforeStreamOpen = (peer) async {
+            if (peer != c) return;
+            hedgeStarted.complete();
+            await releaseLateOpen.future;
+          };
+          addTearDown(() {
+            if (!releaseLateOpen.isCompleted) releaseLateOpen.complete();
+          });
+        } else {
+          for (var i = 0; i < 2; i++) {
+            tA.acceptStreamWrappers.add(
+              (stream) => _BlackholeWriteStream(stream, passBytes: 0),
+            );
+          }
+        }
+
+        final got = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+        got.ignore();
+        expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+        if (originalRecovers) {
+          await hedgeStarted.future.timeout(const Duration(seconds: 3));
+          (await originalBlocked.future).release();
+        }
+        await got.timeout(const Duration(seconds: 3));
+        expect(tB.openStreamAttemptsByPeer, {a.hex: 1, c.hex: 1});
+        expect(await sB.loadFile(cid), data);
+        if (originalRecovers) {
+          expect(tB.localStreamCloses, 1);
+          releaseLateOpen.complete();
+          final closing = Stopwatch()..start();
+          while (tB.localStreamCloses != 2 &&
+              closing.elapsed < const Duration(seconds: 2)) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+        }
+        expect(tB.localStreamCloses, 2);
+      },
+    );
+  }
+
   test(
     'STREAM range pull resumes from already stored verified pieces',
     () async {

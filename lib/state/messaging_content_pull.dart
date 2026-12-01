@@ -1346,14 +1346,12 @@ extension _MessagingContentPull on MessagingService {
       if (activeHedges >= MessagingService._maxStreamRangeHedges) return null;
       _ActiveRangeTask? best;
       for (final task in activeTasks) {
-        if (task.hedges > 0) continue;
+        if (task.hedge != null || task.isFinished) continue;
         if (task.lastChunk.elapsed < _streamRangeHedgeAfter) continue;
         if (best == null || task.lastChunk.elapsed > best.lastChunk.elapsed) {
           best = task;
         }
       }
-      if (best == null) return null;
-      best.hedges++;
       return best;
     }
 
@@ -1375,10 +1373,19 @@ extension _MessagingContentPull on MessagingService {
             'silent=${hedge.lastChunk.elapsed.inMilliseconds}ms',
       );
       try {
+        var peer = hedge.peer;
+        for (final source in sourceList()) {
+          if (source != hedge.peer && await _eligiblePullSource(source, cid)) {
+            peer = source;
+            break;
+          }
+        }
+        if (!isCurrent() || hedge.isFinished) return;
         final pulled = await _pullPieceRangeToStorage(
-          hedge.peer,
+          peer,
           manifest,
           pieces,
+          task: hedge,
           writePiece: writePiece,
           beforeStreamOpen: beforeStreamOpen,
           swarmTick: swarmTick,
@@ -1388,8 +1395,11 @@ extension _MessagingContentPull on MessagingService {
         // owns the range's retry/requeue budget, so do not shrink the adaptive
         // fanout for it either.
         if (pulled == null) return;
+        hedge.finish();
         noteRangeSuccess(hedgeBytes);
         recordPulled(pulled);
+      } catch (error) {
+        _bulkStreamLog(() => 'xVeil[content]: range hedge failed: $error');
       } finally {
         activeRangeWorkers--;
         activeHedges--;
@@ -1413,7 +1423,9 @@ extension _MessagingContentPull on MessagingService {
           // stalled route cannot pin the transfer until its idle timeout.
           final hedge = takeHedge();
           if (hedge != null) {
-            await runHedge(hedge);
+            final running = runHedge(hedge);
+            hedge.hedge = running;
+            await running;
             continue;
           }
           if (activeTasks.isEmpty) return;
@@ -1429,6 +1441,7 @@ extension _MessagingContentPull on MessagingService {
             task.peer,
             manifest,
             task.pieces,
+            task: tracked,
             writePiece: writePiece,
             beforeStreamOpen: beforeStreamOpen,
             swarmTick: swarmTick,
@@ -1444,6 +1457,11 @@ extension _MessagingContentPull on MessagingService {
           activeTasks.remove(tracked);
         }
         if (pulled == null) {
+          // The hedge still owns this range until it succeeds or fails. Keep
+          // another worker from requeueing the same pieces in the meantime.
+          await tracked.hedge;
+          tracked.finish();
+          if (!isCurrent()) return;
           if (task.pieces.every(completed.contains)) {
             // A hedge finished this range while the original attempt was
             // failing — nothing to requeue and no failure to adapt on.
@@ -1461,6 +1479,7 @@ extension _MessagingContentPull on MessagingService {
           );
           continue;
         }
+        tracked.finish();
         noteRangeSuccess(task.bytes);
         recordPulled(pulled);
       }
@@ -1512,6 +1531,7 @@ extension _MessagingContentPull on MessagingService {
     NodeId peer,
     ContentManifest expected,
     List<int> pieceIndices, {
+    required _ActiveRangeTask task,
     required Future<void> Function(int pieceIndex, Uint8List piece) writePiece,
     Future<void> Function()? beforeStreamOpen,
     int Function()? swarmTick,
@@ -1527,16 +1547,22 @@ extension _MessagingContentPull on MessagingService {
     for (final piece in pieces) {
       rangeLen += expected.pieceLength(piece);
     }
-    if (beforeStreamOpen != null) await beforeStreamOpen();
-    final stream = await _openInitialPullStream(peer, cid);
-    if (stream == null) return null;
-    ReliableStream? current = stream;
+    ReliableStream? current;
     var failed = false;
     try {
+      if (beforeStreamOpen != null) await beforeStreamOpen();
+      final stream = await _openInitialPullStream(
+        peer,
+        cid,
+        stop: task.finished,
+      );
+      if (stream == null || !task.track(stream)) return null;
+      current = stream;
       final pulled = await _readRangePayloadResumable(
         peer,
         expected,
         current,
+        task: task,
         offset: offset,
         rangeLen: rangeLen,
         firstPiece: firstPiece,
@@ -1560,11 +1586,14 @@ extension _MessagingContentPull on MessagingService {
         cursor += pieceLen;
       }
       for (final piece in verifiedPieces) {
+        if (task.isFinished) return null;
         await writePiece(piece.index, piece.bytes);
       }
+      if (task.isFinished) return null;
       return (peer: peer, manifest: m, pieces: pieces);
     } catch (e) {
       failed = true;
+      if (task.isFinished) return null;
       devLog(
         () =>
             'xVeil[content]: swarm-range piece failed '
@@ -1598,6 +1627,7 @@ extension _MessagingContentPull on MessagingService {
     NodeId peer,
     ContentManifest expected,
     ReliableStream initialStream, {
+    required _ActiveRangeTask task,
     required int offset,
     required int rangeLen,
     required int firstPiece,
@@ -1622,6 +1652,7 @@ extension _MessagingContentPull on MessagingService {
       var attempt = 1;
       got < rangeLen &&
           attempt <= _streamPullMaxAttempts &&
+          !task.isFinished &&
           !_disposed &&
           !_cancelledDownloads.contains(cid);
       attempt++
@@ -1631,13 +1662,19 @@ extension _MessagingContentPull on MessagingService {
         if (current == null && beforeStreamOpen != null) {
           await beforeStreamOpen();
         }
-        current ??= await _openRetryStream(
-          peer,
-          cid,
-          attempt,
-          timeout: MessagingService._streamRangeRetryOpenTimeout,
-        );
-        if (current == null) throw StateError('range retry-open unavailable');
+        if (current == null) {
+          final reopened = await _openRetryStream(
+            peer,
+            cid,
+            attempt,
+            timeout: MessagingService._streamRangeRetryOpenTimeout,
+            stop: task.finished,
+          );
+          if (reopened == null || !task.track(reopened)) {
+            throw StateError('range retry-open unavailable');
+          }
+          current = reopened;
+        }
         final remaining = rangeLen - got;
         final resumeOffset = offset + got;
         final req = _streamRequest(
@@ -1720,6 +1757,7 @@ extension _MessagingContentPull on MessagingService {
           tickAtLastChunk = swarmTick?.call() ?? 0;
         }
       } catch (e) {
+        if (task.isFinished) break;
         if (e is _LegacyContentStream &&
             !legacy &&
             !_disposed &&
@@ -1780,13 +1818,15 @@ extension _MessagingContentPull on MessagingService {
     NodeId peer,
     String cid, {
     Completer<void>? selectionFinished,
+    Completer<void>? stop,
   }) async {
+    final retire = stop ?? selectionFinished;
     bool canOpen() =>
         !_disposed &&
         !_contentStreams.closing &&
         !_cancelledDownloads.contains(cid) &&
         !_contentAvailability.isGoneSource(cid, peer.hex) &&
-        selectionFinished?.isCompleted != true;
+        retire?.isCompleted != true;
     if (!canOpen()) return null;
     final t = _transport;
     if (t is! StreamTransport) return null;
@@ -1833,7 +1873,7 @@ extension _MessagingContentPull on MessagingService {
         stream = await _contentStreams.awaitOpen(
           () => (t as P2PStreamTransport).openP2PStream(peer),
           timeout: _streamRequestTimeout,
-          stop: selectionFinished?.future,
+          stop: retire?.future,
         );
         openedDirect = stream != null;
       }
@@ -1843,7 +1883,7 @@ extension _MessagingContentPull on MessagingService {
             _contentAvailability.streamTargetFor(peer, cid),
           ),
           timeout: _streamRequestTimeout,
-          stop: selectionFinished?.future,
+          stop: retire?.future,
         );
       }
     } finally {
@@ -2241,10 +2281,13 @@ extension _MessagingContentPull on MessagingService {
     String cid,
     int attempt, {
     Duration? timeout,
+    Completer<void>? stop,
   }) async {
     bool canOpen() =>
         !_disposed &&
+        !_contentStreams.closing &&
         !_cancelledDownloads.contains(cid) &&
+        stop?.isCompleted != true &&
         !_contentAvailability.isGoneSource(cid, peer.hex);
     if (!canOpen()) return null;
     final t = _transport;
@@ -2257,12 +2300,17 @@ extension _MessagingContentPull on MessagingService {
       // request before retrying; the source learns ownership through its
       // ordinary verified-message path, without trusting the stream claim.
       try {
-        await _contentAvailability.requestContentReoffer(
+        final reoffer = _contentAvailability.requestContentReoffer(
           peer,
           cid,
           confirmationTimeout: timeout ?? _streamRequestTimeout,
           isWanted: canOpen,
         );
+        if (stop == null) {
+          await reoffer;
+        } else {
+          await Future.any<void>([reoffer.then((_) {}), stop.future]);
+        }
       } catch (error) {
         devLog(
           () =>
@@ -2279,6 +2327,7 @@ extension _MessagingContentPull on MessagingService {
             (_p2pStreamsEnabled &&
                 !_anonymous &&
                 await _p2pStreamAllowed(peer)));
+    if (!canOpen()) return null;
     // See _openInitialPullStream: retries are exactly where the warmed-up
     // ladder pays off, so keep asking (the warm self-throttles).
     if (useP2P) prepareDirectRoute?.call(peer);
@@ -2295,16 +2344,19 @@ extension _MessagingContentPull on MessagingService {
         stream = await _contentStreams.awaitOpen(
           () => (t as P2PStreamTransport).openP2PStream(peer),
           timeout: timeout ?? _streamRequestTimeout,
+          stop: stop?.future,
         );
         openedDirect = stream != null;
       }
-      if (_disposed || _contentStreams.closing) return null;
-      stream ??= await _contentStreams.awaitOpen(
-        () => streamTransport.openStream(
-          _contentAvailability.streamTargetFor(peer, cid),
-        ),
-        timeout: timeout ?? _streamRequestTimeout,
-      );
+      if (stream == null && canOpen()) {
+        stream = await _contentStreams.awaitOpen(
+          () => streamTransport.openStream(
+            _contentAvailability.streamTargetFor(peer, cid),
+          ),
+          timeout: timeout ?? _streamRequestTimeout,
+          stop: stop?.future,
+        );
+      }
       if (stream == null) return null;
       if (!canOpen()) {
         await stream.abort();

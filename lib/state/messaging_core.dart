@@ -4686,9 +4686,8 @@ class MessagingService {
   // the quietest in-flight range on a fresh stream instead of exiting. At the
   // tail there may be no "other workers progressing" signal left for the stall
   // detector, so a single stalled range would otherwise pin the transfer until
-  // its full idle timeout. The duplicate pull also revives the swarm progress
-  // tick, which in turn lets the stalled original abandon early. First result
-  // wins; pieces are verified before write, so a duplicate is byte-identical.
+  // its full idle timeout. Prefer another holder when one is available. The
+  // first pull to verify and write the range retires its companion stream.
   static const int _maxStreamRangeHedges = 2;
   // Experimental: range workers share the same small native route/control pool,
   // so a future per-route scheduler may want to pace stream opens/retry-opens.
@@ -5111,15 +5110,36 @@ class _PendingDownload {
 
 /// One in-flight swarm-range pull, tracked for tail hedging: [lastChunk]
 /// restarts on every payload chunk the owning worker receives, so an idle
-/// worker can duplicate the quietest range on a fresh stream. [hedges] caps
-/// duplication at one hedge per task.
+/// worker can duplicate the quietest range on a fresh stream.
 class _ActiveRangeTask {
   _ActiveRangeTask(this.pieces, this.peer) : lastChunk = Stopwatch()..start();
 
   final List<int> pieces;
   final NodeId peer;
   final Stopwatch lastChunk;
-  int hedges = 0;
+  Future<void>? hedge;
+  final finished = Completer<void>();
+  final _streams = <ReliableStream>{};
+
+  bool get isFinished => finished.isCompleted;
+
+  bool track(ReliableStream stream) {
+    if (isFinished) {
+      unawaited(_MessagingContentStreamLifecycle._abort(stream));
+      return false;
+    }
+    _streams.add(stream);
+    return true;
+  }
+
+  void finish() {
+    if (isFinished) return;
+    finished.complete();
+    for (final stream in _streams) {
+      unawaited(_MessagingContentStreamLifecycle._abort(stream));
+    }
+    _streams.clear();
+  }
 }
 
 /// A range payload read abandoned early because the swarm kept receiving
