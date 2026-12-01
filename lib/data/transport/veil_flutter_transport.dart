@@ -10,6 +10,7 @@ import 'package:meta/meta.dart';
 // `wireByte` — the one representation both sides agree on by construction.
 import 'package:veil_flutter/veil_ffi.dart' hide SenderProvenance;
 
+import '../../core/cleanup_legs.dart';
 import '../../core/ids.dart';
 import '../../core/log.dart';
 import '../../core/diagnostic_journal.dart';
@@ -241,35 +242,28 @@ class VeilFlutterTransport
     this._nodeId,
     this._client,
     this._capabilityClient,
-    this._realtimeClient,
     this._mediaClient,
     this._mailboxClient,
     this._app,
     this._mediaApp,
-    this._mediaDeviceClient,
     this._mediaDeviceApp,
-    this._mediaAuxClient,
     this._mediaAuxApp,
-    this._mediaDeviceAuxClient,
     this._mediaDeviceAuxApp,
-    this._screenClient,
     this._screenApp,
-    this._screenDeviceClient,
     this._screenDeviceApp,
     this._realtimeApp,
-    this._siblingClient,
     this._siblingApp,
-    this._p2pStreamClient,
     this._p2pStreamApp,
+    this._connectionCleanup,
   );
 
   final String _socketPath;
   final NodeId _nodeId;
   final VeilClient _client;
   final VeilClient _capabilityClient;
-  final VeilClient _realtimeClient;
   final VeilClient _mediaClient;
   final VeilClient _mailboxClient;
+  final List<(String, Future<void> Function())> _connectionCleanup;
   final _networkAttachments = StreamController<NetworkAttachment>.broadcast();
   final _networkChangeStarts = StreamController<void>.broadcast(sync: true);
   NetworkAttachment? _lastNetworkAttachment;
@@ -344,7 +338,6 @@ class VeilFlutterTransport
   // open receipt holds the FFI AppSender mutex, so it needs its own sender
   // and IPC writer to keep ordinary chat independent of that wait.
   static const _p2pStreamEndpointId = 16;
-  final VeilClient _p2pStreamClient;
   final AppHandle _p2pStreamApp;
   final AppHandle _mediaApp;
   static const _feedbackEndpointId = 19; // Local sender only.
@@ -467,21 +460,16 @@ class VeilFlutterTransport
   bool takeRelayProbeRequest(int chan) =>
       !_disposing && _mediaApp.takeRelayProbeRequest(chan);
 
-  final VeilClient? _mediaDeviceClient;
   final AppHandle? _mediaDeviceApp;
   // Sender-only IPC bindings: their app identity is unchanged and inbound
   // packets still target endpoint 13. Endpoint 15 is used only on this node.
   static const _mediaAuxEndpointId = 15;
-  final VeilClient _mediaAuxClient;
   final AppHandle _mediaAuxApp;
-  final VeilClient? _mediaDeviceAuxClient;
   final AppHandle? _mediaDeviceAuxApp;
   // Separate sender-only screen IPC connections. Endpoint 17 is local only;
   // the remote destination and source app identity match camera and audio.
   static const _screenEndpointId = 17;
-  final VeilClient _screenClient;
   final AppHandle _screenApp;
-  final VeilClient? _screenDeviceClient;
   final AppHandle? _screenDeviceApp;
   final AppHandle _realtimeApp;
 
@@ -492,7 +480,6 @@ class VeilFlutterTransport
   /// older node that cannot bind device-scoped. Both mean the same thing here:
   /// a sibling reaches this device through the mailbox only, exactly as it did
   /// before this inbox existed.
-  final VeilClient? _siblingClient;
   final AppHandle? _siblingApp;
 
   /// Whether this node has an inbox a sibling device can address directly.
@@ -593,25 +580,23 @@ class VeilFlutterTransport
   /// Connect to a running node's app IPC socket and bind the chat endpoint.
   static Future<VeilFlutterTransport> connect(String socketPath) async {
     final client = await VeilClient.connect(socketPath);
-    VeilClient? capabilityClient;
-    VeilClient? realtimeClient;
-    VeilClient? mediaClient;
-    VeilClient? mediaDeviceClient;
-    VeilClient? mediaAuxClient;
-    VeilClient? mediaDeviceAuxClient;
-    VeilClient? screenClient;
-    VeilClient? screenDeviceClient;
-    VeilClient? mailboxClient;
-    VeilClient? siblingClient;
-    VeilClient? p2pStreamClient;
-    AppHandle? realtimeApp;
-    AppHandle? mediaDeviceApp;
-    AppHandle? mediaAuxApp;
-    AppHandle? mediaDeviceAuxApp;
-    AppHandle? screenApp;
-    AppHandle? screenDeviceApp;
-    AppHandle? siblingApp;
-    AppHandle? p2pStreamApp;
+    // A native app handle keeps its client's IPC connection alive. Register
+    // each close as soon as the handle is acquired, before the next await.
+    final acquired = <(String, Future<void> Function())>[
+      ('chat client', client.close),
+    ];
+
+    Future<void> discardOptionalBindings(int from) async {
+      final failure = await runCleanupLegs(
+        'transport-bind',
+        acquired.sublist(from).reversed.toList(),
+      );
+      if (failure != null) {
+        Error.throwWithStackTrace(failure.error, failure.stack);
+      }
+      acquired.removeRange(from, acquired.length);
+    }
+
     try {
       // Node identity is immutable for this transport lifetime. Cache it while
       // the IPC connection is otherwise idle so call setup never queues a
@@ -621,11 +606,13 @@ class VeilFlutterTransport
       // client may spend seconds inside mailbox/rendezvous lookups while
       // holding its native mutex; sharing it made public-link bind/send wait
       // behind unrelated traffic even though Flutter itself was responsive.
-      capabilityClient = await VeilClient.connect(socketPath);
+      final capabilityClient = await VeilClient.connect(socketPath);
+      acquired.add(('capability client', capabilityClient.close));
       // Call accept/end must not queue behind a slow mailbox/DHT operation on
       // the main IPC client. A separate sender-only binding preserves the same
       // node identity and destination inbox while isolating its writer/locks.
-      realtimeClient = await VeilClient.connect(socketPath);
+      final realtimeClient = await VeilClient.connect(socketPath);
+      acquired.add(('call signaling client', realtimeClient.close));
       // Per-packet call media gets its OWN IPC connection too. The node
       // handles each connection's requests inline in one loop, so a single
       // slow send on the shared main client (an anonymous send inside a
@@ -634,7 +621,8 @@ class VeilFlutterTransport
       // the wire, the relay and the peer's node all measured healthy
       // (RTT-stall campaign, 2026-07-17). Same isolation precedent as
       // capabilityClient/realtimeClient above.
-      mediaClient = await VeilClient.connect(socketPath);
+      final mediaClient = await VeilClient.connect(socketPath);
+      acquired.add(('media client', mediaClient.close));
       // Source framing reads this connection's authenticated local node id.
       // It has its own native bundle/cache, separate from the main client.
       // Resolve once while idle; packet-cost polling never issues an RPC.
@@ -650,25 +638,30 @@ class VeilFlutterTransport
       // wake events — lives on this one dedicated connection, which also
       // keeps the non-spoofable src_app_id check (per-connection state)
       // intact.
-      mailboxClient = await VeilClient.connect(socketPath);
+      final mailboxClient = await VeilClient.connect(socketPath);
+      acquired.add(('mailbox client', mailboxClient.close));
       final app = await client.bindNamed(
         namespace: veilChatNamespace,
         name: veilChatName,
         endpointId: veilChatEndpointId,
       );
+      acquired.add(('chat endpoint', app.close));
       // Endpoint 16 is local sender state only. Opens still address the
       // peer's chat endpoint 0; incoming streams remain on the chat inboxes.
-      p2pStreamClient = await VeilClient.connect(socketPath);
-      p2pStreamApp = await p2pStreamClient.bindNamed(
+      final p2pStreamClient = await VeilClient.connect(socketPath);
+      acquired.add(('file stream client', p2pStreamClient.close));
+      final p2pStreamApp = await p2pStreamClient.bindNamed(
         namespace: veilChatNamespace,
         name: veilChatName,
         endpointId: _p2pStreamEndpointId,
       );
+      acquired.add(('file stream endpoint', p2pStreamApp.close));
       final mediaApp = await mediaClient.bindNamed(
         namespace: veilChatNamespace,
         name: veilMediaName,
         endpointId: veilMediaEndpointId,
       );
+      acquired.add(('media endpoint', mediaApp.close));
       mediaApp.startDirectMediaReceiver(
         sourceNamespace: veilChatNamespace,
         sourceName: veilMediaName,
@@ -678,14 +671,18 @@ class VeilFlutterTransport
       // the device had no endpoint 13 and vanished before the media cipher.
       // Use a separate IPC connection because its receive table is keyed by
       // endpoint id alone, while the node distinguishes the two app ids.
-      mediaDeviceClient = await VeilClient.connect(socketPath);
-      await mediaDeviceClient.nodeId();
+      AppHandle? mediaDeviceApp;
+      final beforeDeviceMedia = acquired.length;
       try {
+        final mediaDeviceClient = await VeilClient.connect(socketPath);
+        acquired.add(('device media client', mediaDeviceClient.close));
+        await mediaDeviceClient.nodeId();
         mediaDeviceApp = await mediaDeviceClient.bindDeviceScoped(
           namespace: veilChatNamespace,
           name: veilMediaName,
           endpointId: veilMediaEndpointId,
         );
+        acquired.add(('device media endpoint', mediaDeviceApp.close));
         mediaDeviceApp.startDirectMediaReceiver(
           sourceNamespace: veilChatNamespace,
           sourceName: veilMediaName,
@@ -696,47 +693,62 @@ class VeilFlutterTransport
         devLog(
           () => 'xVeil[call-media]: no device-scoped media inbox ($error)',
         );
-        await mediaDeviceApp?.close();
-        await mediaDeviceClient.close();
+        await discardOptionalBindings(beforeDeviceMedia);
         mediaDeviceApp = null;
-        mediaDeviceClient = null;
       }
       // Audio and video have independent writer queues and sender locks.
       // Both bindings use the existing media app name, so no media role is
       // exposed in the source app id or in outgoing network headers.
-      mediaAuxClient = await VeilClient.connect(socketPath);
-      mediaAuxApp = await mediaAuxClient.bindNamed(
+      final mediaAuxClient = await VeilClient.connect(socketPath);
+      acquired.add(('auxiliary media client', mediaAuxClient.close));
+      final mediaAuxApp = await mediaAuxClient.bindNamed(
         namespace: veilChatNamespace,
         name: veilMediaName,
         endpointId: _mediaAuxEndpointId,
       );
+      acquired.add(('auxiliary media endpoint', mediaAuxApp.close));
+      AppHandle? mediaDeviceAuxApp;
       if (mediaDeviceApp != null) {
-        mediaDeviceAuxClient = await VeilClient.connect(socketPath);
+        final mediaDeviceAuxClient = await VeilClient.connect(socketPath);
+        acquired.add((
+          'auxiliary device media client',
+          mediaDeviceAuxClient.close,
+        ));
         mediaDeviceAuxApp = await mediaDeviceAuxClient.bindDeviceScoped(
           namespace: veilChatNamespace,
           name: veilMediaName,
           endpointId: _mediaAuxEndpointId,
         );
+        acquired.add((
+          'auxiliary device media endpoint',
+          mediaDeviceAuxApp.close,
+        ));
       }
-      screenClient = await VeilClient.connect(socketPath);
-      screenApp = await screenClient.bindNamed(
+      final screenClient = await VeilClient.connect(socketPath);
+      acquired.add(('screen client', screenClient.close));
+      final screenApp = await screenClient.bindNamed(
         namespace: veilChatNamespace,
         name: veilMediaName,
         endpointId: _screenEndpointId,
       );
+      acquired.add(('screen endpoint', screenApp.close));
+      AppHandle? screenDeviceApp;
       if (mediaDeviceApp != null) {
-        screenDeviceClient = await VeilClient.connect(socketPath);
+        final screenDeviceClient = await VeilClient.connect(socketPath);
+        acquired.add(('device screen client', screenDeviceClient.close));
         screenDeviceApp = await screenDeviceClient.bindDeviceScoped(
           namespace: veilChatNamespace,
           name: veilMediaName,
           endpointId: _screenEndpointId,
         );
+        acquired.add(('device screen endpoint', screenDeviceApp.close));
       }
-      realtimeApp = await realtimeClient.bindNamed(
+      final realtimeApp = await realtimeClient.bindNamed(
         namespace: veilChatNamespace,
         name: veilRealtimeName,
         endpointId: veilRealtimeEndpointId,
       );
+      acquired.add(('call signaling endpoint', realtimeApp.close));
       // THE INBOX A SIBLING DEVICE CAN ADDRESS.
       //
       // `app` above answers to this node's PEER-FACING name, which for a
@@ -763,13 +775,17 @@ class VeilFlutterTransport
       // already derives `chatAppIdFor(dst)` from whatever name it addresses,
       // so a frame aimed at a device id matches this binding with NO change on
       // the sending side and no new wire format.
-      siblingClient = await VeilClient.connect(socketPath);
+      AppHandle? siblingApp;
+      final beforeSiblingInbox = acquired.length;
       try {
+        final siblingClient = await VeilClient.connect(socketPath);
+        acquired.add(('sibling inbox client', siblingClient.close));
         siblingApp = await siblingClient.bindDeviceScoped(
           namespace: veilChatNamespace,
           name: veilChatName,
           endpointId: veilChatEndpointId,
         );
+        acquired.add(('sibling inbox endpoint', siblingApp.close));
       } on Object catch (e) {
         // EXPECTED on a node whose two names coincide — one with no sovereign
         // document, where the device id IS the published address. There the
@@ -786,8 +802,7 @@ class VeilFlutterTransport
               'xVeil[transport]: no device-scoped inbox ($e) — a sibling '
               'reaches this device through the mailbox only',
         );
-        await siblingClient.close();
-        siblingClient = null;
+        await discardOptionalBindings(beforeSiblingInbox);
         siblingApp = null;
       }
       return VeilFlutterTransport._(
@@ -795,48 +810,22 @@ class VeilFlutterTransport
         nodeId,
         client,
         capabilityClient,
-        realtimeClient,
         mediaClient,
         mailboxClient,
         app,
         mediaApp,
-        mediaDeviceClient,
         mediaDeviceApp,
-        mediaAuxClient,
         mediaAuxApp,
-        mediaDeviceAuxClient,
         mediaDeviceAuxApp,
-        screenClient,
         screenApp,
-        screenDeviceClient,
         screenDeviceApp,
         realtimeApp,
-        siblingClient,
         siblingApp,
-        p2pStreamClient,
         p2pStreamApp,
+        List.unmodifiable(acquired.reversed),
       );
     } catch (_) {
-      await p2pStreamApp?.close();
-      await p2pStreamClient?.close();
-      await siblingApp?.close();
-      await siblingClient?.close();
-      await realtimeApp?.close();
-      await screenDeviceApp?.close();
-      await screenApp?.close();
-      await screenDeviceClient?.close();
-      await screenClient?.close();
-      await mediaDeviceAuxApp?.close();
-      await mediaAuxApp?.close();
-      await mediaDeviceAuxClient?.close();
-      await mediaAuxClient?.close();
-      await mediaDeviceApp?.close();
-      await mediaDeviceClient?.close();
-      await realtimeClient?.close();
-      await mediaClient?.close();
-      await mailboxClient?.close();
-      await capabilityClient?.close();
-      await client.close();
+      await runCleanupLegs('transport-bind', acquired.reversed.toList());
       rethrow;
     }
   }
@@ -1759,8 +1748,12 @@ class VeilFlutterTransport
     VeilPeerDirection.unknown => PeerDirection.unknown,
   };
 
+  Future<void>? _disposal;
+
   @override
-  Future<void> dispose() async {
+  Future<void> dispose() => _disposal ??= _dispose();
+
+  Future<void> _dispose() async {
     _disposing = true;
     unawaited(_networkAttachments.close());
     unawaited(_networkChangeStarts.close());
@@ -1771,34 +1764,18 @@ class VeilFlutterTransport
     ]) {
       try {
         final sender = await pending;
-        await sender.app.close();
-        await sender.client.close();
+        await runCleanupLegs('transport-sender', [
+          ('endpoint', sender.app.close),
+          ('client', sender.client.close),
+        ]);
       } catch (_) {}
     }
     _callControlSenders.clear();
     _feedbackSenders.clear();
-    await _p2pStreamApp.close();
-    await _siblingApp?.close();
-    await _realtimeApp.close();
-    await _mediaApp.close();
-    await _mediaDeviceApp?.close();
-    await _screenApp.close();
-    await _screenDeviceApp?.close();
-    await _screenClient.close();
-    await _screenDeviceClient?.close();
-    await _mediaAuxApp.close();
-    await _mediaDeviceAuxApp?.close();
-    await _app.close();
-    await _p2pStreamClient.close();
-    await _siblingClient?.close();
-    await _realtimeClient.close();
-    await _mediaClient.close();
-    await _mediaDeviceClient?.close();
-    await _mediaAuxClient.close();
-    await _mediaDeviceAuxClient?.close();
-    await _mailboxClient.close();
-    await _capabilityClient.close();
-    await _client.close();
+    final failure = await runCleanupLegs('transport', _connectionCleanup);
+    if (failure != null) {
+      Error.throwWithStackTrace(failure.error, failure.stack);
+    }
   }
 }
 
