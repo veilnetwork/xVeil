@@ -137,6 +137,91 @@ void main() {
     expect(transport.peakByPeer[peer.hex], 1);
   });
 
+  for (final mappedDevice in [false, true]) {
+    test('a recovered direct route wakes its acceptance during an ordinary '
+        'send (mappedDevice=$mappedDevice)', () async {
+      final peer = _id(2), other = _id(3);
+      final directPeer = mappedDevice ? _id(8) : peer;
+      var clock = DateTime.now();
+      service = MessagingService(transport, storage, now: () => clock);
+      for (final contact in [peer, other]) {
+        await storage.upsertContact(
+          Contact(nodeId: contact, status: ContactStatus.pendingIncoming),
+        );
+        await service.acceptContact(contact);
+      }
+      final id = transport.sent.first.id;
+      final otherId = transport.sent.last.id;
+      await queue(peer, 'edit:held-during-recovery');
+      final held = transport.blocked['edit:held-during-recovery'] =
+          Completer<void>();
+      flush();
+      await _until(() => transport.active == 1);
+
+      clock = clock.add(const Duration(seconds: 8));
+      if (mappedDevice) {
+        service.routeFor = (identity) => identity == peer ? directPeer : null;
+      }
+      for (var i = 0; i < 10; i++) {
+        service.onDirectSessionUp(directPeer);
+      }
+      Iterable<({NodeId peer, String id})> sends(String frameId) =>
+          transport.sent.where((frame) => frame.id == frameId);
+      await _until(() => sends(id).length == 2);
+      expect(sends(id).last.peer, directPeer);
+      expect(held.isCompleted, isFalse);
+      expect(sends(otherId), hasLength(1));
+      await pumpEventQueue();
+      expect(sends(id), hasLength(2));
+
+      await service.deliverInbound(
+        InboundMessage(src: peer, payload: WireEnvelope.ack(id).encode()),
+      );
+      clock = clock.add(const Duration(seconds: 8));
+      service.onDirectSessionUp(directPeer);
+      await pumpEventQueue();
+      expect(sends(id), hasLength(2));
+      expect(
+        (await storage.pendingOutboxFrames()).map((f) => f.frameId),
+        isNot(contains(id)),
+      );
+    });
+  }
+
+  for (final heldFirstAttempt in [false, true]) {
+    test('a direct route hint survives the ACK grace '
+        '(heldFirstAttempt=$heldFirstAttempt)', () async {
+      final peer = _id(2);
+      var clock = DateTime.now();
+      service = MessagingService(transport, storage, now: () => clock)
+        ..liveLegDeadline = const Duration(milliseconds: 20);
+      await storage.upsertContact(
+        Contact(nodeId: peer, status: ContactStatus.pendingIncoming),
+      );
+      final first = heldFirstAttempt
+          ? (transport.blockedPeers[peer] = Completer<void>())
+          : null;
+      await service.acceptContact(peer);
+      final id = transport.sent.single.id;
+
+      clock = clock.add(const Duration(seconds: 1));
+      service.onDirectSessionUp(peer);
+      await service.debugFlushOutboxFrames();
+      expect(transport.sent.map((frame) => frame.id), [id]);
+
+      clock = clock.add(const Duration(seconds: 2));
+      if (first != null) {
+        await service.debugFlushOutboxFrames();
+        expect(transport.sent.map((frame) => frame.id), [id]);
+        first.complete();
+        await _until(() => transport.active == 0);
+      }
+      await service.debugFlushOutboxFrames();
+      expect(transport.sent.map((frame) => frame.id), [id, id]);
+      expect(transport.peakByPeer[peer.hex], 1);
+    });
+  }
+
   test('a repeated approval coalesces with an active outbox retry', () async {
     final peer = _id(2);
     service.liveLegDeadline = const Duration(milliseconds: 20);

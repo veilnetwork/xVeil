@@ -89,6 +89,68 @@ class _HeldRatchet extends Fake implements RatchetPersistence {
 }
 
 void main() {
+  for (final change in ['route', 'ack', 'block']) {
+    test(
+      'a recovered acceptance revalidates $change at transport admission',
+      () async {
+        final peer = _id(2), device = _id(8);
+        final ratchet = _HeldRatchet(device);
+        final kv = FakeKvLogStore();
+        final storage = HiddenVolumeStorage(
+          ({required password, required create}) => kv,
+        );
+        final wire = _Wire();
+        var clock = DateTime.now();
+        final service = MessagingService(wire, storage, now: () => clock);
+        addTearDown(() async {
+          if (!ratchet.release.isCompleted) ratchet.release.complete();
+          await service.dispose();
+          await wire.dispose();
+          await storage.close();
+        });
+        expect(
+          await storage.open(password: 'fixture', createIfMissing: true),
+          isTrue,
+        );
+        await storage.upsertContact(
+          Contact(nodeId: peer, status: ContactStatus.pendingIncoming),
+        );
+        await service.acceptContact(peer);
+        final frame = (await storage.pendingOutboxFrames()).single;
+        expect(wire.sent.single.kind, WireKind.accept);
+        service.routeFor = (id) => id == peer ? device : null;
+        service.ratchet = ratchet;
+        clock = clock.add(const Duration(seconds: 8));
+        service.onDirectSessionUp(peer);
+        await ratchet.entered.future.timeout(const Duration(seconds: 2));
+        if (change == 'route') {
+          service.routeFor = (_) => null;
+        } else if (change == 'ack') {
+          await service.deliverInbound(
+            InboundMessage(
+              src: peer,
+              payload: WireEnvelope.ack(frame.frameId).encode(),
+            ),
+          );
+        } else {
+          await service.blockContact(peer);
+        }
+        ratchet.release.complete();
+        await pumpEventQueue();
+        expect(wire.sent.where((e) => e.kind == WireKind.accept), hasLength(1));
+        if (change == 'route') {
+          expect(await storage.containsOutboxFrame(frame), isTrue);
+          service.onDirectSessionUp(peer);
+          await pumpEventQueue();
+          expect(
+            wire.sent.where((e) => e.kind == WireKind.accept),
+            hasLength(2),
+          );
+        }
+      },
+    );
+  }
+
   for (final native in [false, true]) {
     for (final decision in [
       'block',

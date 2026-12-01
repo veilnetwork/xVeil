@@ -390,7 +390,11 @@ class _MessagingContacts {
     return true;
   }
 
-  Future<void> _sendStoredAcceptance(NodeId peer, OutboxFrame frame) {
+  Future<void> _sendStoredAcceptance(
+    NodeId peer,
+    OutboxFrame frame, {
+    NodeId? recoveredRoute,
+  }) {
     if (_owner._disposed) return Future.value();
     final frameId = frame.frameId, wire = frame.wire;
     return _owner._contactResponseQueue.submit(
@@ -405,7 +409,9 @@ class _MessagingContacts {
             !_owner._disposed &&
             identical(_acceptanceAdmissions[frameId], admission);
         try {
-          final skipLive = await _owner._outbox._longSilent(peer.hex);
+          final outbox = _owner._outbox;
+          final skipLive =
+              recoveredRoute == null && await outbox._longSilent(peer.hex);
           final consent = await _owner._realtimeControl._readContactConsent(
             peer,
           );
@@ -419,23 +425,45 @@ class _MessagingContacts {
               !consentCurrent()) {
             return;
           }
-          _owner._stashInBackground(
-            peer,
-            frameId,
-            wire,
-            isCurrent: consentCurrent,
-          );
+          if (recoveredRoute == null) {
+            _owner._stashInBackground(
+              peer,
+              frameId,
+              wire,
+              isCurrent: consentCurrent,
+            );
+          }
           // A retained response can have been selected by the outbox before
           // this initial-send job reached the transport.
-          if (skipLive || _owner._outbox.hasActiveLiveFrame(frame)) return;
-          _owner._outbox.recordQueued(frameId, peer.hex);
+          if (skipLive || outbox.hasActiveLiveFrame(frame)) return;
+          if (recoveredRoute == null) {
+            outbox.recordQueued(frameId, peer.hex);
+          } else if (!outbox._canRetryAcceptanceOnRoute(
+            peer,
+            frameId,
+            recoveredRoute,
+          )) {
+            return;
+          }
           await _owner._send(
             peer,
             wire,
+            warmDirectRoute: recoveredRoute == null,
             admitTransport: () {
               // Ratchet preparation can wait on storage after the queue's
               // membership read. Recheck the admission at the actual handoff.
-              return current() && consentCurrent();
+              if (!current() || !consentCurrent()) return false;
+              if (recoveredRoute != null) {
+                if (!outbox._canRetryAcceptanceOnRoute(
+                  peer,
+                  frameId,
+                  recoveredRoute,
+                )) {
+                  return false;
+                }
+                outbox._recordLiveRedrive(frame, _owner._retryNow());
+              }
+              return true;
             },
           );
         } finally {

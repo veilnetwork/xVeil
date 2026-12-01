@@ -449,7 +449,12 @@ void main() {
           for (var i = 0; i < 3; i++) {
             f.routeUp(peer);
           }
-          expect(f.frameCopies(acceptance.frameId), 1);
+          expect(
+            f.frameCopies(acceptance.frameId),
+            2,
+            reason: 'acceptance uses its own queue during an ordinary pass',
+          );
+          expect(hold.isCompleted, isFalse);
           if (acknowledged) {
             f.finish(
               f.service.deliverInbound(
@@ -468,13 +473,18 @@ void main() {
           hold.complete();
           if (manual != null) f.finish(manual);
           f.drain();
-          expect(f.frameCopies(acceptance.frameId), acknowledged ? 1 : 2);
+          expect(f.frameCopies(acceptance.frameId), 2);
           expect(
             f.frameCopies(control),
             2,
             reason: 'other peer kept its grace',
           );
           expect(f.time.elapsed, elapsed, reason: 'no periodic tick fired');
+          if (acknowledged) {
+            f.clock = f.clock.add(const Duration(seconds: 8));
+            f.routeUp(peer);
+            expect(f.frameCopies(acceptance.frameId), 2);
+          }
         } finally {
           if (!hold.isCompleted) hold.complete();
           f.drain();

@@ -103,6 +103,8 @@ class _MessagingOutbox {
   _OutboxFlushSnapshot? _callRecoverySnapshot;
   bool _pendingFullRecovery = false;
   bool _pendingCallRecovery = false;
+  final _acceptanceRoutesToRetry = <String, NodeId>{};
+  bool _readingAcceptanceRoutes = false;
 
   // A wait deadline does not cancel the underlying transport future. Keep
   // the recipient occupied until that future actually settles, across flush
@@ -858,7 +860,105 @@ class _MessagingOutbox {
   /// consent checks. The fast call timers already own their initial retries.
   void onOverlayRestored() => _wakeWaitingCalls();
 
-  void onDirectSessionUp(NodeId peer) => _wakeWaitingCalls(directPeer: peer);
+  void onDirectSessionUp(NodeId peer) {
+    _wakeWaitingCalls(directPeer: peer);
+    _wakeWaitingAcceptances(peer);
+  }
+
+  // Give the last copy time to be acknowledged and slow down repeated
+  // hints on a flapping route. The ordinary retry ladder stays in place.
+  static Duration _acceptanceRouteGrace(int count) =>
+      Duration(seconds: 3 << (count - 1).clamp(0, 2));
+
+  bool _canRetryAcceptanceOnRoute(NodeId peer, String frameId, NodeId route) {
+    final key = _key(peer.hex, frameId);
+    final backoff = _liveBackoff[key];
+    if (_owner._disposed || backoff == null || !_pendingKeys.contains(key)) {
+      return false;
+    }
+    return _owner._retryNow().difference(backoff.lastSentAt) >=
+            _acceptanceRouteGrace(backoff.count) &&
+        (_owner.routeFor?.call(peer) ?? peer) == route;
+  }
+
+  void _wakeWaitingAcceptances(NodeId directPeer) {
+    if (_owner._anonymous || _owner._disposed || !_owner._storage.isOpen) {
+      return;
+    }
+    final now = _owner._retryNow();
+    for (final entry in _liveBackoff.entries) {
+      final backoff = entry.value;
+      final peerHex = backoff.peer;
+      final frameId = entry.key.substring(peerHex.length + 1);
+      if (!frameId.startsWith('accept:') || !_pendingKeys.contains(entry.key)) {
+        continue;
+      }
+      final peer = NodeId.fromHex(peerHex);
+      final route = _owner.routeFor?.call(peer) ?? peer;
+      if (peer != directPeer && route != directPeer) continue;
+      final graceEnds = backoff.lastSentAt.add(
+        _acceptanceRouteGrace(backoff.count),
+      );
+      final inFlight =
+          _owner._contactResponseQueue.isActive(frameId) ||
+          _activeLiveLanes[_laneFor(peerHex, frameId)]?.frameId == frameId;
+      if (graceEnds.isAfter(now) || inFlight) {
+        // Retain a wake that arrives too early for a new job. The next
+        // periodic pass can retry once the prior attempt releases ownership.
+        final nextAt = graceEnds.isAfter(now) ? graceEnds : now;
+        if (backoff.nextAt.isAfter(nextAt)) {
+          _liveBackoff[entry.key] = (
+            count: backoff.count,
+            nextAt: nextAt,
+            peer: peerHex,
+            lastSentAt: backoff.lastSentAt,
+          );
+        }
+        continue;
+      }
+      _acceptanceRoutesToRetry[entry.key] = route;
+    }
+    if (!_readingAcceptanceRoutes && _acceptanceRoutesToRetry.isNotEmpty) {
+      unawaited(_retryWaitingAcceptances());
+    }
+  }
+
+  Future<void> _retryWaitingAcceptances() async {
+    _readingAcceptanceRoutes = true;
+    try {
+      final pending = await _owner._storage.pendingOutboxFrames();
+      if (_owner._disposed) return;
+      for (final frame in pending) {
+        final route = _acceptanceRoutesToRetry.remove(
+          _key(frame.peerHex, frame.frameId),
+        );
+        if (route == null) continue;
+        try {
+          final wire = WireEnvelope.decode(frame.wire);
+          if (wire.kind != WireKind.accept || wire.frameId != frame.frameId) {
+            continue;
+          }
+        } catch (_) {
+          continue;
+        }
+        final peer = NodeId.fromHex(frame.peerHex);
+        if (_canRetryAcceptanceOnRoute(peer, frame.frameId, route)) {
+          unawaited(
+            _owner._contacts._sendStoredAcceptance(
+              peer,
+              frame,
+              recoveredRoute: route,
+            ),
+          );
+        }
+      }
+    } catch (_) {
+      // The durable rows remain available to the periodic pass.
+    } finally {
+      _acceptanceRoutesToRetry.clear();
+      _readingAcceptanceRoutes = false;
+    }
+  }
 
   void _wakeWaitingCalls({NodeId? directPeer}) {
     final now = _owner._retryNow();
@@ -1346,30 +1446,7 @@ class _MessagingOutbox {
         !_takeSilentProbe(entry.frame.peerHex, _owner._now())) {
       return true;
     }
-    final count = (backoff?.count ?? 0) + 1;
-    final baseMs = entry.callSignal
-        ? _callSignalLiveResend.inMilliseconds
-        : _liveResend.inMilliseconds;
-    final delayMs = _jittered(
-      (baseMs * (1 << (count - 1).clamp(0, 10))).clamp(
-        0,
-        (entry.callSignal ? _callSignalResendCap : _liveResendCap)
-            .inMilliseconds,
-      ),
-      entry.frame.frameId,
-    );
-    _liveBackoff[key] = (
-      count: count,
-      nextAt: now.add(Duration(milliseconds: delayMs)),
-      peer: entry.frame.peerHex,
-      lastSentAt: now,
-    );
-    devLog(
-      () =>
-          'xVeil[durable]: re-drive fid=${entry.frame.frameId} '
-          'dst=${entry.peer.short} attempt=$count '
-          't=${DateTime.now().millisecondsSinceEpoch}',
-    );
+    _recordLiveRedrive(entry.frame, now, callSignal: entry.callSignal);
     // A timed-out flush releases its snapshot while the transport can still
     // be preparing. Keep just this attempt's invalidation state until it ends.
     final attempt = _LiveOutboxAttempt(entry.frame.frameId);
@@ -1393,6 +1470,37 @@ class _MessagingOutbox {
 
     await boundedLiveLeg(send());
     return completed;
+  }
+
+  void _recordLiveRedrive(
+    OutboxFrame frame,
+    DateTime now, {
+    bool callSignal = false,
+  }) {
+    final key = _key(frame.peerHex, frame.frameId);
+    final count = (_liveBackoff[key]?.count ?? 0) + 1;
+    final baseMs = callSignal
+        ? _callSignalLiveResend.inMilliseconds
+        : _liveResend.inMilliseconds;
+    final delayMs = _jittered(
+      (baseMs * (1 << (count - 1).clamp(0, 10))).clamp(
+        0,
+        (callSignal ? _callSignalResendCap : _liveResendCap).inMilliseconds,
+      ),
+      frame.frameId,
+    );
+    _liveBackoff[key] = (
+      count: count,
+      nextAt: now.add(Duration(milliseconds: delayMs)),
+      peer: frame.peerHex,
+      lastSentAt: now,
+    );
+    devLog(
+      () =>
+          'xVeil[durable]: re-drive fid=${frame.frameId} '
+          'dst=${frame.peerHex.substring(0, 8)} attempt=$count '
+          't=${DateTime.now().millisecondsSinceEpoch}',
+    );
   }
 
   /// Restore the original live lanes after restart and after the fast retry
@@ -2070,6 +2178,7 @@ class _MessagingOutbox {
 
   void dispose() {
     _callReceiptKeys.clear();
+    _acceptanceRoutesToRetry.clear();
     _pendingFullRecovery = false;
     _pendingCallRecovery = false;
     _flushSnapshot?.cancel();
