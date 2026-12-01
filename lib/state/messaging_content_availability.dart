@@ -143,14 +143,19 @@ class _MessagingContentAvailability {
     _FetchSink? sink,
   ) {
     if (_owner._cancelledDownloads.contains(contentId)) {
-      if (sink != null) _closeLater(sink);
-      _owner._forgetFetchSavePath(contentId);
+      if (sink != null) {
+        _owner._forgetFetchSavePath(contentId, owner: sink.saveOwner);
+        _closeLater(sink);
+      }
       return ContentDownloadResult.noOffer;
     }
     final sources = _owner._uniquePeers(peers);
     if (sources.isEmpty) {
-      if (sink != null) _closeLater(sink);
-      _owner._forgetFetchSavePath(contentId);
+      if (sink != null) {
+        _owner._forgetFetchSavePath(contentId, owner: sink.saveOwner);
+        _closeLater(sink);
+      }
+      _owner._downloadResume.pauseWithoutSources(contentId, 0);
       return ContentDownloadResult.noOffer;
     }
     devLog(

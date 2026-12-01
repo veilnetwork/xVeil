@@ -596,6 +596,27 @@ class _MessagingDownloadResume {
 
   bool isPaused(String contentId) => _parked.contains(contentId);
 
+  bool _park(String contentId) {
+    _timers.remove(contentId)?.cancel();
+    if (!_parked.add(contentId)) return false;
+    _emitResumeState();
+    return true;
+  }
+
+  void pauseWithoutSources(String contentId, int candidates) {
+    if (!_canResume ||
+        _owner._cancelledDownloads.contains(contentId) ||
+        _pendingCache?.containsKey(contentId) != true) {
+      return;
+    }
+    if (!_park(contentId)) return;
+    diagnosticJournal.record(
+      DiagnosticEvent.downloadParked,
+      values: {DiagnosticMetric.sources: candidates},
+    );
+    devLog(() => 'xVeil[content]: paused — no eligible download source');
+  }
+
   Future<void> onOffer(
     String contentId, {
     required bool fresh,
@@ -669,15 +690,15 @@ class _MessagingDownloadResume {
     if (after != null) {
       delay = after;
     } else if (backoff) {
+      if (isPaused(contentId)) return;
       final attempt = (_attempts[contentId] ?? 0) + 1;
       _attempts[contentId] = attempt;
       if (attempt >= _resumeParkAfterAttempts) {
-        if (_parked.add(contentId)) _emitResumeState();
+        _park(contentId);
         diagnosticJournal.record(
           DiagnosticEvent.downloadParked,
           values: {DiagnosticMetric.attempt: attempt},
         );
-        _timers.remove(contentId)?.cancel();
         devLog(
           () =>
               'xVeil[content]: auto-resume PARKED '
@@ -765,39 +786,24 @@ class _MessagingDownloadResume {
           recorded.add(NodeId.fromHex(hex));
         } catch (_) {}
       }
-      final peers = _owner._uniquePeers([
-        ...recorded,
-        ...?_owner._offered[contentId]?.peers.values,
-        ...?_owner._offeredRefs[contentId]?.peers.values,
-      ]);
-      // Nobody left we are allowed to ask. This is not a slow download, it is
-      // an impossible one: every recorded holder has since stopped being a
-      // source we may pull from (contact removed, membership gone). Retrying
-      // on a timer would never end — and did not: each attempt asked the same
-      // ineligible peer to re-offer, the offer that came back cleared the
-      // attempt counter, and the backoff sat at one forever, every ten
-      // seconds, for as long as the app ran.
-      //
-      // Park instead. The un-parking path already exists and is the right one:
-      // it waits for something to actually happen — an offer, or an inbound
-      // frame from a recorded holder — rather than for a clock.
-      final eligible =
-          peers.isEmpty ||
-          await _anyEligibleSource(peers, contentId, isCurrent);
+      var peers = await _owner._downloadSourceCandidates(
+        contentId,
+        recorded,
+        includeStored: false,
+      );
+      if (!isCurrent()) return;
+      var eligible = await _anyEligibleSource(peers, contentId, isCurrent);
       if (!isCurrent()) return;
       if (!eligible) {
-        if (_parked.add(contentId)) _emitResumeState();
-        diagnosticJournal.record(
-          DiagnosticEvent.downloadParked,
-          values: {DiagnosticMetric.sources: peers.length},
-        );
-        _timers.remove(contentId)?.cancel();
-        devLog(
-          () =>
-              'xVeil[content]: auto-resume PARKED $short — no eligible source '
-              'among ${peers.length} recorded holder(s); waiting for one to '
-              'return rather than retrying on a timer',
-        );
+        // A legacy or empty registry entry can still have an offer in chat
+        // history. A source may also have been mirrored while we were closed.
+        peers = await _owner._downloadSourceCandidates(contentId, peers);
+        if (!isCurrent()) return;
+        eligible = await _anyEligibleSource(peers, contentId, isCurrent);
+        if (!isCurrent()) return;
+      }
+      if (!eligible) {
+        pauseWithoutSources(contentId, peers.length);
         return;
       }
       if (_owner._offered[contentId] == null && peers.isNotEmpty) {
@@ -909,7 +915,7 @@ class _MessagingDownloadResume {
       throw StateError('Download destination unavailable');
     }
     _reportedAccessDenied.remove(contentId);
-    final result = await _owner._downloadContentToFileFromAny(
+    await _owner._downloadContentToFileFromAny(
       peers,
       contentId,
       path,
@@ -918,9 +924,6 @@ class _MessagingDownloadResume {
       localCopyOnly: localCopyOnly,
       destinationIdentity: expected,
     );
-    if (result == ContentDownloadResult.noOffer) {
-      await sink.close();
-    }
   }
 
   Future<void> dispose() async {

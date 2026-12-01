@@ -16,6 +16,7 @@ import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/state/messaging.dart';
 
 NodeId _id(int s) => NodeId(Uint8List.fromList(List.filled(32, s)));
@@ -203,6 +204,7 @@ class _HeldFileLookupStorage extends HiddenVolumeStorage {
 class _ObservedResumeStorage extends HiddenVolumeStorage {
   _ObservedResumeStorage(super.opener);
   void Function(Uint8List)? onRegistryWrite;
+  Future<void> Function()? beforeRegistryWrite;
   void Function()? onForbiddenRead;
 
   @override
@@ -212,6 +214,7 @@ class _ObservedResumeStorage extends HiddenVolumeStorage {
     String? name,
     List<String> retireHints = const [],
   }) async {
+    if (id == 'download-resume.registry.v1') await beforeRegistryWrite?.call();
     await super.storeFile(id, bytes, name: name, retireHints: retireHints);
     if (id == 'download-resume.registry.v1') onRegistryWrite?.call(bytes);
   }
@@ -462,11 +465,16 @@ void main() {
         await mB.dispose();
         final observed = _ObservedResumeStorage(_mem());
         await observed.open(password: 'b', createIfMissing: true);
+        await observed.upsertContact(
+          Contact(nodeId: a, status: ContactStatus.accepted),
+        );
         sB = observed;
         cutLink();
         const oldPath = '/virtual/slot-old.bin';
         const newPath = '/virtual/slot-new.bin';
-        final cid = _id(86).hex;
+        const name = 'replacement-slot.bin';
+        final bytes = _rnd(4096, 86);
+        final cid = ContentManifest.fromBytes(name, bytes).contentId;
         mB = _makeService(tB, sB);
         expect(
           await mB.downloadContentToFileFromAny(
@@ -495,8 +503,13 @@ void main() {
           return newOpen.future;
         };
         mB.start();
+        healLink();
+        expect(await offerToB(bytes, name), cid);
         await oldEntered.future.timeout(const Duration(seconds: 10));
         await mB.cancelContentDownload(cid);
+        await observed.upsertContact(
+          Contact(nodeId: a, status: ContactStatus.blocked),
+        );
         expect(
           await mB.downloadContentToFileFromAny(
             const [],
@@ -507,8 +520,16 @@ void main() {
           ),
           ContentDownloadResult.noOffer,
         );
-        await mB.reconcileOnConnect();
+        await observed.upsertContact(
+          Contact(nodeId: a, status: ContactStatus.accepted),
+        );
+        expect(await offerToB(bytes, name), cid);
         await newEntered.future.timeout(const Duration(seconds: 10));
+        // The authorization can change while the current file opener waits.
+        // The new attempt must still hand off its intent and close its sink once.
+        await observed.upsertContact(
+          Contact(nodeId: a, status: ContactStatus.blocked),
+        );
         var replacementWrites = 0;
         observed.onRegistryWrite = (bytes) {
           final entries = jsonDecode(utf8.decode(bytes)) as List;
@@ -532,14 +553,17 @@ void main() {
         // opener. No network-speed threshold determines this interleaving.
         await Future<void>.delayed(Duration.zero);
         final newClosed = Completer<void>();
+        var newCloses = 0;
         newOpen.complete((
           write: (_, _) async {},
           close: () async {
+            newCloses++;
             if (!newClosed.isCompleted) newClosed.complete();
           },
           read: null,
         ));
         await newClosed.future.timeout(const Duration(seconds: 10));
+        await Future<void>.delayed(Duration.zero);
         observed.onRegistryWrite = null;
         expect(
           replacementWrites,
@@ -548,6 +572,11 @@ void main() {
               'the current attempt must still hand off, not just close as stale',
         );
         expect(oldCloses, oldResult == 'sink' ? 1 : 0);
+        expect(newCloses, 1);
+        expect(
+          (await mB.contentResumeState.first)[cid],
+          ContentResumeState.paused,
+        );
         expect(opens, 2);
       },
       timeout: const Timeout(Duration(minutes: 1)),
@@ -906,6 +935,152 @@ void main() {
       reason: 'parked, not forgotten — it resumes when a holder shows up',
     );
   }, timeout: const Timeout(Duration(minutes: 1)));
+
+  for (final (plaintext, blockedHolder) in [
+    (false, false),
+    (true, false),
+    (false, true),
+    (true, true),
+  ]) {
+    test(
+      'a ${plaintext ? 'plaintext' : 'stored'} request with '
+      '${blockedHolder ? 'a blocked holder' : 'no candidate'} pauses immediately and recovers',
+      () async {
+        final bytes = _rnd(400000, 88);
+        const name = 'late-offer.bin';
+        final cid = ContentManifest.fromBytes(name, bytes).contentId;
+        if (blockedHolder) {
+          await sB.upsertContact(
+            Contact(nodeId: a, status: ContactStatus.blocked),
+          );
+        }
+        final sources = [if (blockedHolder) a];
+        final oldFrames = tB.sendsTo[a.hex] ?? 0;
+        final dir = Directory.systemTemp.createTempSync('xveil-await-offer-');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final file = File('${dir.path}/save.bin');
+        final partial = bytes.sublist(0, ContentManifest.defaultPieceSize);
+        if (plaintext) file.writeAsBytesSync(partial);
+        final closes = Completer<void>();
+        final result = plaintext
+            ? await mB.downloadContentToFileFromAny(
+                sources,
+                cid,
+                file.path,
+                write: (_, _) async => fail('no source can write yet'),
+                close: () async => closes.complete(),
+              )
+            : await mB.downloadContentFromAny(sources, cid);
+        expect(result, ContentDownloadResult.noOffer);
+        if (plaintext) await closes.future.timeout(const Duration(seconds: 2));
+        expect(
+          (await mB.contentResumeState.first)[cid],
+          ContentResumeState.paused,
+        );
+        expect(await mB.pendingAutoResumeContentIds(), contains(cid));
+        if (plaintext) expect(await file.readAsBytes(), partial);
+        expect(tB.sendsTo[a.hex] ?? 0, oldFrames);
+        expect(tB.openStreamAttempts[a.hex] ?? 0, 0);
+
+        final received = mB.contentReceived.firstWhere(
+          (e) => e.contentId == cid,
+        );
+        if (blockedHolder) {
+          await sB.upsertContact(
+            Contact(nodeId: a, status: ContactStatus.accepted),
+          );
+        }
+        expect(await offerToB(bytes, name), cid);
+        final event = await received.timeout(const Duration(seconds: 15));
+        if (plaintext) {
+          expect(event.savedToPath, file.path);
+          expect(await file.readAsBytes(), bytes);
+        } else {
+          expect(await sB.loadFile(cid), bytes);
+        }
+      },
+    );
+  }
+
+  test(
+    'an empty resume registry entry can discover a saved offer on startup',
+    () async {
+      final bytes = _rnd(400000, 89);
+      const name = 'restored-offer.bin';
+      final cid = ContentManifest.fromBytes(name, bytes).contentId;
+      expect(
+        await mB.downloadContentFromAny(const [], cid),
+        ContentDownloadResult.noOffer,
+      );
+      await mB.dispose();
+
+      // The full manifest is only on the holder. A chat event can be restored
+      // before startup, with no live offer or holder id in the resume entry.
+      expect(
+        await mA.sendFileStreaming(
+          b,
+          name,
+          bytes.length,
+          (offset, length) async =>
+              Uint8List.sublistView(bytes, offset, offset + length),
+          close: () async {},
+        ),
+        cid,
+      );
+      await sB.appendMessage(
+        Message(
+          id: 'restored-offer',
+          conversationId: a.hex,
+          direction: MessageDirection.incoming,
+          body: name,
+          timestamp: DateTime.now(),
+          fileContentId: cid,
+          fileName: name,
+          fileSize: bytes.length,
+        ),
+      );
+      mB = _makeService(tB, sB)..downloadResumeStartDelay = Duration.zero;
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+      mB.start();
+      await received.timeout(const Duration(seconds: 15));
+      expect(await sB.loadFile(cid), bytes);
+    },
+  );
+
+  test(
+    'an offer arriving during the intent write supplies the missing holder',
+    () async {
+      await mB.dispose();
+      final observed = _ObservedResumeStorage(_mem());
+      await observed.open(password: 'b', createIfMissing: true);
+      await observed.upsertContact(
+        Contact(nodeId: a, status: ContactStatus.accepted),
+      );
+      sB = observed;
+      mB = _makeService(tB, sB)..start();
+      final bytes = _rnd(400000, 90);
+      const name = 'offer-during-save.bin';
+      final cid = ContentManifest.fromBytes(name, bytes).contentId;
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      observed.beforeRegistryWrite = () {
+        observed.beforeRegistryWrite = null;
+        entered.complete();
+        return release.future;
+      };
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+      final download = mB.downloadContentFromAny(const [], cid);
+      try {
+        await entered.future.timeout(const Duration(seconds: 5));
+        expect(await offerToB(bytes, name), cid);
+      } finally {
+        release.complete();
+      }
+      expect(await download, ContentDownloadResult.started);
+      await received.timeout(const Duration(seconds: 15));
+      expect(await sB.loadFile(cid), bytes);
+    },
+  );
 
   test('auto-resume does not stack a second pull while the original transfer '
       'is still owned (no duplicate sink, pending record survives)', () async {

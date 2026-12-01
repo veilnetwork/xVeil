@@ -454,7 +454,8 @@ enum ContentDownloadResult {
   /// continues automatically if the sender is still serving, else nothing comes.
   requestedReoffer,
 
-  /// No live offer AND no peer to ask — the sender must re-send.
+  /// This attempt could not start or continue. A saved request can resume
+  /// when an eligible holder becomes available.
   noOffer,
 }
 

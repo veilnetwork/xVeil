@@ -213,6 +213,41 @@ extension _MessagingContentPull on MessagingService {
     return out.values.toList(growable: false);
   }
 
+  Future<List<NodeId>> _downloadSourceCandidates(
+    String contentId,
+    Iterable<NodeId> peers, {
+    bool includeStored = true,
+  }) async {
+    final stored = includeStored
+        ? await _storedContentSourcePeers(contentId)
+        : const <NodeId>[];
+    return _filterGoneSources(
+      contentId,
+      await _withSiblingsForOwnIdentity(
+        _uniquePeers([
+          ...peers,
+          ...?_offered[contentId]?.peers.values,
+          ...?_offeredRefs[contentId]?.peers.values,
+          ...stored,
+        ]),
+      ),
+    );
+  }
+
+  Future<List<NodeId>> _eligibleCurrentDownloadSources(
+    String contentId,
+    Iterable<NodeId> candidates,
+  ) async {
+    // Saving the request can wait for disk I/O. Include offers that arrived
+    // before the durable request existed to receive their wake-up.
+    final current = await _downloadSourceCandidates(
+      contentId,
+      candidates,
+      includeStored: false,
+    );
+    return _eligiblePullSources(current, contentId);
+  }
+
   Future<bool> _pullStream(
     NodeId peer,
     String cid,

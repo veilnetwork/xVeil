@@ -3745,23 +3745,8 @@ class MessagingService {
         _signal();
         return ContentDownloadResult.started;
       }
-      final offered = _offered[contentId];
-      final offeredRef = _offeredRefs[contentId];
-      final storedSources = await preparation.wait(
-        () => _storedContentSourcePeers(contentId),
-      );
-      final sources = _filterGoneSources(
-        contentId,
-        await preparation.wait(
-          () => _withSiblingsForOwnIdentity(
-            _uniquePeers([
-              ...peers,
-              if (offered != null) ...offered.peers.values,
-              if (offeredRef != null) ...offeredRef.peers.values,
-              ...storedSources,
-            ]),
-          ),
-        ),
+      final candidates = await preparation.wait(
+        () => _downloadSourceCandidates(contentId, peers),
       );
       final seen = <String>{};
       var attempted = 0;
@@ -3771,11 +3756,20 @@ class MessagingService {
           contentId,
           preparation: preparation,
           mode: _PendingDownload.modeStore,
-          peers: sources,
+          peers: candidates,
         ),
       )) {
         return ContentDownloadResult.noOffer;
       }
+      final sources = await preparation.wait(
+        () => _eligibleCurrentDownloadSources(contentId, candidates),
+      );
+      if (sources.isEmpty) {
+        _downloadResume.pauseWithoutSources(contentId, candidates.length);
+        return ContentDownloadResult.noOffer;
+      }
+      final offered = _offered[contentId];
+      final offeredRef = _offeredRefs[contentId];
       if (offered != null) {
         // A fresh advertisement identifies peers that actually answered with
         // this content. Start the range swarm from those holders only; mixing
@@ -3783,7 +3777,10 @@ class MessagingService {
         // non-holders ahead of the live announcer and recreate the timeout the
         // holder hint is meant to avoid. The blind candidate loop below remains
         // the compatibility fallback if every advertised holder fails.
-        final advertisedSources = _uniquePeers(offered.peers.values);
+        final advertisedSources = [
+          for (final source in sources)
+            if (offered.peers.containsKey(source.hex)) source,
+        ];
         if (advertisedSources.isNotEmpty &&
             await preparation.wait(
               () => _pullSwarmPiecesToCompletion(
@@ -3795,10 +3792,12 @@ class MessagingService {
         }
       }
       if (offeredRef != null &&
-          sources.isNotEmpty &&
           await preparation.wait(
             () => _beginFetchFromManifestRef(
-              _offerRefPeer(offeredRef, preferred: sources.first),
+              sources.firstWhere(
+                (source) => offeredRef.peers.containsKey(source.hex),
+                orElse: () => sources.first,
+              ),
               contentId,
               offeredRef.ref,
               null,
@@ -3813,12 +3812,7 @@ class MessagingService {
       // non-holding member. The probe asks for one payload byte, validates the
       // content-addressed manifest, and closes; the first real holder wins.
       final discovered = await preparation.wait(
-        () async => _raceManifestHeaders(
-          await preparation.wait(
-            () => _eligiblePullSources(sources, contentId),
-          ),
-          contentId,
-        ),
+        () => _raceManifestHeaders(sources, contentId),
       );
       if (discovered != null) {
         seen.add(discovered.$1.hex);
@@ -4094,22 +4088,8 @@ class MessagingService {
             ? ContentDownloadResult.started
             : ContentDownloadResult.noOffer;
       }
-      final offered = _offered[contentId];
-      final offeredRef = _offeredRefs[contentId];
-      final sources = _filterGoneSources(
-        contentId,
-        await preparation.wait(
-          () async => _withSiblingsForOwnIdentity(
-            _uniquePeers([
-              ...peers,
-              if (offered != null) ...offered.peers.values,
-              if (offeredRef != null) ...offeredRef.peers.values,
-              ...await preparation.wait(
-                () => _storedContentSourcePeers(contentId),
-              ),
-            ]),
-          ),
-        ),
+      final candidates = await preparation.wait(
+        () => _downloadSourceCandidates(contentId, peers),
       );
       if (!await preparation.wait(
         () => _recordPendingDownload(
@@ -4118,7 +4098,7 @@ class MessagingService {
           mode: _PendingDownload.modeFile,
           savedPath: savedPath,
           destinationIdentity: destinationIdentity,
-          peers: sources,
+          peers: candidates,
           failedClose: closeSink,
         ),
       )) {
@@ -4131,13 +4111,20 @@ class MessagingService {
         );
         return ContentDownloadResult.started;
       }
+      final sources = await preparation.wait(
+        () => _eligibleCurrentDownloadSources(contentId, candidates),
+      );
+      if (sources.isEmpty) {
+        _downloadResume.pauseWithoutSources(contentId, candidates.length);
+        return _requestReofferFromAny(sources, contentId, sink);
+      }
+      final offered = _offered[contentId];
+      final offeredRef = _offeredRefs[contentId];
       if (offered != null) {
-        if (sources.isEmpty && offered.peers.isEmpty) {
-          return _requestReofferFromAny(sources, contentId, sink);
-        }
-        final preferred = sources.isNotEmpty
-            ? sources.first
-            : offered.peers.values.first;
+        final preferred = sources.firstWhere(
+          (source) => offered.peers.containsKey(source.hex),
+          orElse: () => sources.first,
+        );
         if (_plainFileStream &&
             await preparation.wait(
               () => _pullSwarmStreamToFile(
@@ -4152,38 +4139,34 @@ class MessagingService {
           return ContentDownloadResult.started;
         }
         await preparation.wait(
-          () => _beginFetch(
-            _offerPeer(offered, preferred: preferred),
-            offered.manifest,
-            sink: sink,
-          ),
+          () => _beginFetch(preferred, offered.manifest, sink: sink),
         );
         return ContentDownloadResult.started;
       }
-      if (offeredRef != null) {
-        if (sources.isNotEmpty &&
-            await preparation.wait(
-              () => _beginFetchFromManifestRef(
-                _offerRefPeer(offeredRef, preferred: sources.first),
-                contentId,
-                offeredRef.ref,
-                sink,
-                savedPath,
-              ),
-            )) {
-          return ContentDownloadResult.started;
-        }
-      }
-      if (sources.isNotEmpty &&
+      if (offeredRef != null &&
           await preparation.wait(
-            () => _beginFetchFromStreamManifest(
-              sources.first,
+            () => _beginFetchFromManifestRef(
+              sources.firstWhere(
+                (source) => offeredRef.peers.containsKey(source.hex),
+                orElse: () => sources.first,
+              ),
               contentId,
+              offeredRef.ref,
               sink,
-              savedPath: savedPath,
-              peers: sources,
+              savedPath,
             ),
           )) {
+        return ContentDownloadResult.started;
+      }
+      if (await preparation.wait(
+        () => _beginFetchFromStreamManifest(
+          sources.first,
+          contentId,
+          sink,
+          savedPath: savedPath,
+          peers: sources,
+        ),
+      )) {
         return ContentDownloadResult.started;
       }
       return _requestReofferFromAny(sources, contentId, sink);
@@ -4545,8 +4528,8 @@ class MessagingService {
 
   /// Ask all known candidate holders to re-advertise [contentId] (we have an
   /// offer message but not the live manifest) and park the download until one
-  /// manifest arrives. A timeout frees a parked file sink (so a RandomAccessFile
-  /// handle isn't leaked if nobody can serve — then the user must re-send).
+  /// manifest arrives. A timeout closes the file handle for this attempt
+  /// while the saved request remains available for a later retry.
   ContentDownloadResult _requestReofferFromAny(
     Iterable<NodeId> peers,
     String contentId,
