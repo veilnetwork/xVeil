@@ -4855,30 +4855,23 @@ class MessagingService {
     required int Function() otherRangeTick,
     required String Function(String reason) timeoutLabel,
   }) async {
-    final chunk = Completer<Uint8List>();
-    read.then(
-      (v) {
-        if (!chunk.isCompleted) chunk.complete(v);
-      },
-      onError: (Object e, StackTrace st) {
-        if (!chunk.isCompleted) chunk.completeError(e, st);
-      },
-    );
+    final pending = read.then<Uint8List?>((bytes) => bytes);
     while (true) {
       final remaining = idle - silence.elapsed;
       if (remaining <= Duration.zero) {
+        pending.ignore();
         throw TimeoutException(timeoutLabel('idle'), idle);
       }
       final slice = remaining < _streamRangeStallProbe
           ? remaining
           : _streamRangeStallProbe;
-      try {
-        return await chunk.future.timeout(slice);
-      } on TimeoutException {
-        if (otherRangeTick() != tickAtLastChunk &&
-            silence.elapsed >= stallAfter) {
-          throw _RangeStallTimeout(timeoutLabel('stalled'), silence.elapsed);
-        }
+      // Only a watchdog poll returns null. A failed read must reach the
+      // retry logic immediately, including a timeout while writing credit.
+      final bytes = await pending.timeout(slice, onTimeout: () => null);
+      if (bytes != null) return bytes;
+      if (otherRangeTick() != tickAtLastChunk &&
+          silence.elapsed >= stallAfter) {
+        throw _RangeStallTimeout(timeoutLabel('stalled'), silence.elapsed);
       }
     }
   }

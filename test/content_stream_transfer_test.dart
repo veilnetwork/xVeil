@@ -330,6 +330,30 @@ class _RecordingStream implements ReliableStream {
   Future<void> abort() => _inner.abort();
 }
 
+class _TimeoutCreditStream implements ReliableStream {
+  _TimeoutCreditStream(this._inner, this.onCreditTimeout);
+
+  final ReliableStream _inner;
+  final void Function() onCreditTimeout;
+
+  @override
+  Future<void> write(Uint8List data) async {
+    if (data.length == 8) {
+      onCreditTimeout();
+      throw TimeoutException('test credit write timed out');
+    }
+    await _inner.write(data);
+  }
+
+  @override
+  Future<Uint8List> read({int maxBytes = 65536}) =>
+      _inner.read(maxBytes: maxBytes);
+  @override
+  Future<void> close() => _inner.close();
+  @override
+  Future<void> abort() => _inner.abort();
+}
+
 class _OnCloseStream implements ReliableStream {
   _OnCloseStream(this._inner, {required this.onClose});
 
@@ -3336,6 +3360,41 @@ void main() {
       expect(await sB.loadFile(cid), data);
     },
   );
+
+  test('a range resumes promptly when a credit write times out', () async {
+    await mB.dispose();
+    const idle = Duration(seconds: 3);
+    mB = MessagingService(
+      tB,
+      sB,
+      contentPacing: Duration.zero,
+      plainFileStream: true,
+      streamRangeParallelism: 1,
+      streamRangeTargetBytes: 1024 * 1024,
+      streamPayloadIdleTimeout: idle,
+    )..start();
+
+    final data = _rnd(400000, 55);
+    final cid = await advertiseFromA(data, name: 'credit-write-timeout.bin');
+    final sinceTimeout = Stopwatch();
+    tB.openStreamWrappers.add(
+      (stream) => _TimeoutCreditStream(stream, sinceTimeout.start),
+    );
+    final retryDelay = Completer<Duration>();
+    tB.beforeStreamOpen = (_) async {
+      if (sinceTimeout.isRunning && !retryDelay.isCompleted) {
+        retryDelay.complete(sinceTimeout.elapsed);
+      }
+    };
+
+    final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+    received.ignore();
+    expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+    final delay = await retryDelay.future.timeout(const Duration(seconds: 8));
+    await received.timeout(const Duration(seconds: 8));
+    expect(delay, lessThan(idle), reason: 'the read error is already known');
+    expect(await sB.loadFile(cid), data);
+  });
 
   test('STREAM range pull resumes a partially read range stream', () async {
     await mB.dispose();
