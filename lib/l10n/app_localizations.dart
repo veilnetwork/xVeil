@@ -11120,6 +11120,12 @@ abstract class AppL10n {
   /// **'Device removed locally. Publication of the revocation could not be confirmed.'**
   String get devicesRevokePublishFailed;
 
+  /// No description provided for @devicesIdentityRefreshTimedOut.
+  ///
+  /// In en, this message translates to:
+  /// **'Timed out waiting for the node to confirm the identity document. Try again.'**
+  String get devicesIdentityRefreshTimedOut;
+
   /// No description provided for @devicesDocumentNotAmended.
   ///
   /// In en, this message translates to:

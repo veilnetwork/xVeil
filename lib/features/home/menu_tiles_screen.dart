@@ -66,7 +66,7 @@ class MenuTilesScreen extends ConsumerWidget {
             icon: Icons.lock,
             label: l.settingsLockNow,
             color: Theme.of(context).colorScheme.error,
-            onTap: () => ref.read(appControllerProvider.notifier).lock(),
+            onTap: () => ref.read(appControllerProvider.notifier).lockFromUi(),
           ),
         ],
       ),

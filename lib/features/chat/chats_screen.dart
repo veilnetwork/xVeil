@@ -709,7 +709,7 @@ class HomeNavigationDrawer extends ConsumerWidget {
                 l.settingsLockNow,
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
-              onTap: () => ref.read(appControllerProvider.notifier).lock(),
+              onTap: () => ref.read(appControllerProvider.notifier).lockFromUi(),
             ),
           ],
         ),

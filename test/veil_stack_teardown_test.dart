@@ -312,6 +312,104 @@ void main() {
     expect(requests, 2);
   });
 
+  test(
+    'expired refreshes leave the active request owned and skip queued work',
+    () async {
+      final lease = await RuntimeDirLease.acquire(base.path);
+      await materialiseSovereignIdentity(lease.path, _material(1));
+      final storage = FakeSettingStorage();
+      await writeSovereignMaterial(storage, encodeSovereignIdentity(_material(2)));
+      final queued = _PausedReadStorage()..resume.complete();
+      await writeSovereignMaterial(queued, encodeSovereignIdentity(_material(3)));
+      final started = Completer<void>();
+      final resume = Completer<void>();
+      var requests = 0;
+      final stack = RealVeilStack.overParts(
+        controller: _Controller(),
+        transport: _Transport(),
+        myInvite: _invite(),
+        runtimeLease: lease,
+        identityRefreshTimeout: const Duration(milliseconds: 250),
+        embeddedNode: _ReloadNode(() async {
+          if (++requests == 1) {
+            started.complete();
+            await resume.future;
+          }
+        }),
+      );
+      addTearDown(stack.dispose);
+
+      final first = expectLater(
+        stack.refreshSovereignDocument(storage),
+        throwsA(isA<TimeoutException>()),
+      );
+      try {
+        await started.future.timeout(const Duration(seconds: 3));
+        final waiting = expectLater(
+          stack.refreshSovereignDocument(queued),
+          throwsA(isA<TimeoutException>()),
+        );
+        await Future.wait([first, waiting]);
+        await expectLater(
+          stack.refreshSovereignDocument(queued),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(requests, 1);
+        expect(queued.reading.isCompleted, isFalse);
+      } finally {
+        resume.complete();
+      }
+
+      await Future<void>.delayed(Duration.zero);
+      expect(await stack.refreshSovereignDocument(storage), [2]);
+      expect(queued.reading.isCompleted, isFalse);
+      expect(requests, 1, reason: 'the late acknowledgement is valid');
+      await writeSovereignMaterial(storage, encodeSovereignIdentity(_material(3)));
+      expect(await stack.refreshSovereignDocument(storage), [3]);
+      expect(requests, 2);
+    },
+  );
+
+  test('a caller timeout does not release the runtime directory during stop', () async {
+    final lease = await RuntimeDirLease.acquire(base.path);
+    await materialiseSovereignIdentity(lease.path, _material(1));
+    final storage = FakeSettingStorage();
+    await writeSovereignMaterial(storage, encodeSovereignIdentity(_material(2)));
+    final started = Completer<void>();
+    final resume = Completer<void>();
+    final controller = _Controller();
+    final stack = RealVeilStack.overParts(
+      controller: controller,
+      transport: _Transport(),
+      myInvite: _invite(),
+      runtimeLease: lease,
+      identityRefreshTimeout: const Duration(milliseconds: 250),
+      embeddedNode: _ReloadNode(() {
+        started.complete();
+        return resume.future;
+      }),
+    );
+
+    final waiting = expectLater(
+      stack.refreshSovereignDocument(storage),
+      throwsA(isA<TimeoutException>()),
+    );
+    Future<void>? disposing;
+    try {
+      await started.future.timeout(const Duration(seconds: 3));
+      await waiting;
+      disposing = stack.dispose();
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.stopped, 1);
+      expect(Directory(lease.path).existsSync(), isTrue);
+    } finally {
+      resume.complete();
+      await (disposing ?? stack.dispose());
+    }
+
+    expect(base.listSync(), isEmpty);
+  });
+
   test('a start that fails after claiming the directory leaves nothing behind',
       () async {
     // Every failure inside the boot — the readiness check, the IPC connect,

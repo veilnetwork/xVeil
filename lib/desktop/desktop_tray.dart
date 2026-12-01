@@ -253,7 +253,7 @@ class _DesktopTrayHostState extends ConsumerState<DesktopTrayHost>
         await windowManager.hide();
       case kTrayLockKey:
         devLog(() => 'xVeil[tray]: lock');
-        await ref.read(appControllerProvider.notifier).lock();
+        await ref.read(appControllerProvider.notifier).lockFromUi();
       case kTrayQuitKey:
         await windowManager.setPreventClose(false);
         await windowManager.destroy();

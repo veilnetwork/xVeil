@@ -6818,6 +6818,17 @@ class AppController extends Notifier<AppState> {
     }
   }
 
+  /// UI callbacks rely on the lock screen to show an incomplete teardown.
+  Future<void> lockFromUi() async {
+    try {
+      await lock();
+    } catch (error) {
+      devLog(
+        () => 'xVeil[lock]: UI lock did not complete (${error.runtimeType})',
+      );
+    }
+  }
+
   Future<void> _lockOwned() async {
     // FIRST, before any await and before anything is torn down: end the
     // lifecycle. What this teardown cannot see — a node or a hosted session
@@ -7156,7 +7167,25 @@ class AppController extends Notifier<AppState> {
     StackTrace? firstStack;
     for (final entry in _retiringStacks.entries.toList()) {
       try {
-        if (!await entry.value) {
+        final stopped = await entry.value.timeout(
+          _teardownBudget,
+          onTimeout: () {
+            if (!_incomplete.contains('node')) _incomplete.add('node');
+            // Keep the original disposal in the map. A later check must
+            // join that work before accepting retirement as complete.
+            final error = TimeoutException(
+              'node teardown is still finishing',
+              _teardownBudget,
+            );
+            errorJournal.record(
+              kind: 'node-stop-pending',
+              error: error,
+              atMs: DateTime.now().millisecondsSinceEpoch,
+            );
+            throw error;
+          },
+        );
+        if (!stopped) {
           // This native stop consumed the handle while detaching its thread.
           // Neither an empty provider nor another check proves it stopped.
           _incomplete.add('node');
@@ -7198,6 +7227,8 @@ class AppController extends Notifier<AppState> {
   }
 
   Future<void> _cleanRuntimeBase() async {
+    // The parent can still contain a retiring stack's leased directory.
+    if (_retiringStacks.isNotEmpty || _retiringSessions.isNotEmpty) return;
     final base = ref.read(deniableBootProvider)?.runtimeDir;
     if (base == null || !runtimeCleanupAllowed(base)) return;
     // Only a directory WE marked (audit X-12). The path can come from

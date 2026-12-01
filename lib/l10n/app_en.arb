@@ -2647,6 +2647,7 @@
   "devicesRevokeKeyStillCertified": "Not revoked: the identity document still certifies this device's key. Use the credential that owns the identity and try again.",
   "devicesRevokeFailed": "Could not complete device revocation.",
   "devicesRevokePublishFailed": "Device removed locally. Publication of the revocation could not be confirmed.",
+  "devicesIdentityRefreshTimedOut": "Timed out waiting for the node to confirm the identity document. Try again.",
   "devicesDocumentNotAmended": "Not linked: the identity document could not be updated, so the device was left out. Use the credential that owns this identity and try again.",
   "devicesOperationFailed": "Could not complete device linking",
   "devicesCancelPending": "Cancel waiting",

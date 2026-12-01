@@ -40,7 +40,7 @@ class _IdentityPickerScreenState extends ConsumerState<IdentityPickerScreen> {
             icon: const Icon(Icons.lock_outline),
             onPressed: _busy
                 ? null
-                : () => ref.read(appControllerProvider.notifier).lock(),
+                : () => ref.read(appControllerProvider.notifier).lockFromUi(),
           ),
         ],
       ),

@@ -188,7 +188,7 @@ class _IdentitySetupRecoveryScreenState
                       onPressed: () async {
                         _password.clear();
                         _childPassword.clear();
-                        await controller.lock();
+                        await controller.lockFromUi();
                       },
                       icon: const Icon(Icons.lock_outline),
                       label: Text(l.identityEraseRecoveryLock),

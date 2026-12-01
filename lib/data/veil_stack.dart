@@ -1638,6 +1638,8 @@ enum SovereignDocumentAdoption {
 }
 
 class RealVeilStack {
+  static const _defaultIdentityRefreshTimeout = Duration(seconds: 8);
+
   RealVeilStack._({
     required this.controller,
     required this.transport,
@@ -1653,11 +1655,14 @@ class RealVeilStack {
     this.peerAuthorization,
     this.embeddedNode,
     this.identityDir,
+    Duration identityRefreshTimeout = _defaultIdentityRefreshTimeout,
     List<BootstrapPeerCfg> registeredSeeds = const [],
     Future<void> Function(String uri)? joinEndpoint,
   }) : _cli = veilCliPath,
        _config = configPath,
        _flutterTransport = nodeIpc,
+       // ignore: prefer_initializing_formals
+       _identityRefreshTimeout = identityRefreshTimeout,
        // An initializing formal is what the analyzer asks for and what Dart
        // forbids here: these are NAMED parameters, and a named parameter
        // cannot begin with an underscore, so `this._registeredSeeds` does not
@@ -1680,6 +1685,7 @@ class RealVeilStack {
     required BootstrapInvite myInvite,
     RuntimeDirLease? runtimeLease,
     EmbeddedNode? embeddedNode,
+    Duration identityRefreshTimeout = _defaultIdentityRefreshTimeout,
   }) => RealVeilStack._(
     controller: controller,
     transport: transport,
@@ -1687,6 +1693,7 @@ class RealVeilStack {
     runtimeLease: runtimeLease,
     embeddedNode: embeddedNode,
     identityDir: embeddedNode == null ? null : runtimeLease?.path,
+    identityRefreshTimeout: identityRefreshTimeout,
   );
 
   final NodeController controller;
@@ -1725,9 +1732,11 @@ class RealVeilStack {
   /// as read-only.
   final EmbeddedNode? embeddedNode;
   final String? identityDir;
+  final Duration _identityRefreshTimeout;
   crypto.Digest? _acknowledgedSovereignDigest;
   Future<void>? _identityRefreshes;
   Future<void>? _identityDirectoryInUse;
+  bool _identityRefreshOverdue = false;
   bool _disposing = false;
 
   /// The port this instance's node listener is bound on, and whether that bind
@@ -2363,22 +2372,51 @@ class RealVeilStack {
   /// already accepted by a previous refresh.
   Future<Uint8List?> refreshSovereignDocument(Storage storage) {
     if (_disposing) return Future.value(null);
+    if (_identityRefreshOverdue) {
+      return Future.error(
+        TimeoutException('previous identity refresh is still finishing'),
+      );
+    }
     // Read storage inside the queue so a late write cannot supersede a newer
-    // document. Keep the queue usable after failures while reporting them to
-    // the caller that requested the refresh.
+    // document. The queue retains the actual work even after the caller
+    // times out, so only one refresh can use the directory at a time.
+    var expired = false;
+    var running = false;
     final refresh = (_identityRefreshes ?? Future<void>.value()).then(
-      (_) => _refreshSovereignIdentity(storage),
+      (_) async {
+        if (expired) return null;
+        running = true;
+        try {
+          return await _refreshSovereignIdentity(storage, () => expired);
+        } finally {
+          running = false;
+          _identityRefreshOverdue = false;
+        }
+      },
     );
     _identityRefreshes = refresh.then<void>((_) {}, onError: (_, _) {});
-    return refresh;
+    return refresh.timeout(
+      _identityRefreshTimeout,
+      onTimeout: () {
+        expired = true;
+        if (running) _identityRefreshOverdue = true;
+        throw TimeoutException(
+          'node did not confirm the identity document',
+          _identityRefreshTimeout,
+        );
+      },
+    );
   }
 
-  Future<Uint8List?> _refreshSovereignIdentity(Storage storage) async {
+  Future<Uint8List?> _refreshSovereignIdentity(
+    Storage storage,
+    bool Function() expired,
+  ) async {
     final node = embeddedNode;
     final dir = identityDir;
     if (_disposing || node == null || dir == null) return null;
     final raw = await readSovereignMaterial(storage, strict: true);
-    if (_disposing || raw == null) return null;
+    if (_disposing || expired() || raw == null) return null;
     final files = decodeSovereignIdentity(raw);
     if (files == null || missingSovereignIdentityFiles(files).isNotEmpty) {
       return null;
@@ -2406,7 +2444,7 @@ class RealVeilStack {
     _acknowledgedSovereignDigest = null;
     try {
       await materialiseSovereignIdentity(dir, files, createDirectory: false);
-      if (_disposing) return null;
+      if (_disposing || expired()) return null;
       await node.reloadIdentity();
       if (_disposing) return null;
       _acknowledgedSovereignDigest = digest;
@@ -3988,7 +4026,15 @@ class RealVeilStack {
       // and only while it can still prove that is what it is looking at. The
       // bare `delete(recursive: true)` this replaced would have removed
       // whatever the configured path happened to name (audit C-02).
-      ('runtime dir', () async => _runtimeLease?.release()),
+      ('runtime dir', () async {
+        final owner = controller;
+        if (owner is EmbeddedNodeController && owner.lastStopWasAbandoned) {
+          // A detached node may still use the directory. Leave the lease
+          // in place for process-exit cleanup.
+          return;
+        }
+        await _runtimeLease?.release();
+      }),
     ]);
     if (failure != null) {
       Error.throwWithStackTrace(failure.error, failure.stack);

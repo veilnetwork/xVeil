@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:fake_async/fake_async.dart';
@@ -64,8 +65,9 @@ class _Notifications extends NotificationService {
 
 class _Storage extends HiddenVolumeStorage {
   _Storage() : super(({required password, required create}) => null);
+  int closes = 0;
   @override
-  Future<void> close() async {}
+  Future<void> close() async => closes++;
 }
 
 class _Node extends EmbeddedNodeController {
@@ -84,13 +86,15 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late ProviderContainer app;
   late AppController controller;
+  late _Storage storage;
   late _Transport transport;
   late _Node node;
   setUp(() async {
     SharedPreferences.setMockInitialValues({'onboarded': true});
+    storage = _Storage();
     app = ProviderContainer(
       overrides: [
-        singleSpaceStorageProvider.overrideWithValue(_Storage()),
+        singleSpaceStorageProvider.overrideWithValue(storage),
         backgroundServiceProvider.overrideWithValue(
           BackgroundServiceActions(start: () async {}, stop: () async {}),
         ),
@@ -147,6 +151,43 @@ void main() {
     expect(node.stops, 1, reason: 'independent cleanup still stops the node');
   });
 
+  test('the lock button reports incomplete teardown without throwing', () async {
+    transport.refuse = true;
+    await controller.lockFromUi();
+    expect(app.read(appControllerProvider).phase, AppPhase.locked);
+    expect(controller.lastTeardown.complete, isFalse);
+  });
+
+  test('lock times out but retains a teardown that can still finish', () {
+    fakeAsync((clock) {
+      final gate = transport.gate = Completer<void>();
+      Object? failure;
+      unawaited(controller.lock().then<void>((_) {}, onError: (Object error) {
+        failure = error;
+      }));
+      clock.flushMicrotasks();
+      expect(transport.entered.isCompleted, isTrue);
+
+      clock.elapse(const Duration(seconds: 15));
+      expect(failure, isA<TimeoutException>());
+      expect(app.read(appControllerProvider).phase, AppPhase.locked);
+      expect(storage.closes, 1);
+      expect(controller.lastTeardown.incomplete, contains('node'));
+      expect(transport.disposals, 1);
+      expect(node.stops, 0);
+
+      gate.complete();
+      clock.flushMicrotasks();
+      var retried = false;
+      unawaited(controller.lock().then((_) => retried = true));
+      clock.flushMicrotasks();
+      expect(retried, isTrue);
+      expect(controller.lastTeardown.complete, isTrue);
+      expect(transport.disposals, 1);
+      expect(node.stops, 1);
+    });
+  });
+
   test(
     'native stop abandonment remains visible after the provider is empty',
     () async {
@@ -165,4 +206,24 @@ void main() {
       );
     },
   );
+
+  test('an unconfirmed native stop keeps the runtime lease', () async {
+    final base = await Directory.systemTemp.createTemp('xveil-retiring-stack-');
+    final lease = await RuntimeDirLease.acquire(base.path);
+    addTearDown(() async {
+      await lease.release();
+      await base.delete(recursive: true);
+    });
+    final stack = RealVeilStack.overParts(
+      controller: node..abandoned = true,
+      transport: transport,
+      myInvite: BootstrapInvite(publicKey: Uint8List(32), nonce: Uint8List(8)),
+      runtimeLease: lease,
+    );
+    app.read(realStackProvider.notifier).state = stack;
+
+    await expectLater(controller.lock(), throwsStateError);
+    expect(controller.lastTeardown.incomplete, contains('node'));
+    expect(Directory(lease.path).existsSync(), isTrue);
+  });
 }

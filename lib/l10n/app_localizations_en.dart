@@ -6353,6 +6353,10 @@ class AppL10nEn extends AppL10n {
       'Device removed locally. Publication of the revocation could not be confirmed.';
 
   @override
+  String get devicesIdentityRefreshTimedOut =>
+      'Timed out waiting for the node to confirm the identity document. Try again.';
+
+  @override
   String get devicesDocumentNotAmended =>
       'Not linked: the identity document could not be updated, so the device was left out. Use the credential that owns this identity and try again.';
 

@@ -6432,6 +6432,10 @@ class AppL10nEs extends AppL10n {
       'El dispositivo se eliminó de la lista local. No se pudo confirmar la publicación de la revocación.';
 
   @override
+  String get devicesIdentityRefreshTimedOut =>
+      'Se agotó el tiempo de espera para que el nodo confirmara el documento de identidad. Inténtalo de nuevo.';
+
+  @override
   String get devicesDocumentNotAmended =>
       'No vinculado: no se pudo actualizar el documento de identidad, así que el dispositivo quedó fuera. Inténtalo con la credencial propietaria de esta identidad.';
 

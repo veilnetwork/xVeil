@@ -1725,6 +1725,8 @@ class _SourceLinkSheetState extends State<_SourceLinkSheet> {
       // Not "could not complete": this refusal is permanent, and the person
       // needs to know the way forward is a fresh device key, not a retry.
       if (mounted) setState(() => _error = l.devicesRelinkRevoked);
+    } on TimeoutException {
+      if (mounted) setState(() => _error = l.devicesIdentityRefreshTimedOut);
     } catch (_) {
       if (mounted) setState(() => _error = l.devicesOperationFailed);
     } finally {
@@ -2279,6 +2281,8 @@ class _TargetLinkSheetState extends State<_TargetLinkSheet> {
             ? l.devicesExpiredToken
             : l.devicesInvalidToken,
       );
+    } on TimeoutException {
+      if (mounted) setState(() => _error = l.devicesIdentityRefreshTimedOut);
     } catch (_) {
       if (mounted) setState(() => _error = l.devicesOperationFailed);
     } finally {

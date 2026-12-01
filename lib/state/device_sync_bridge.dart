@@ -1203,6 +1203,9 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
               await completeAdoption();
             } on DeviceSyncApplyDeferred {
               rethrow;
+            } on TimeoutException {
+              // The original native request can still be active.
+              rethrow;
             } on Object {
               // Exact duplicates usually stay in the group journal without
               // triggering its live stream a second time.

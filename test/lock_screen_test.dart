@@ -45,6 +45,14 @@ class _RewriteWipeReport extends WipeReportController {
   );
 }
 
+class _PendingNodeTeardown extends AppController {
+  @override
+  AppState build() => const AppState(AppPhase.locked);
+
+  @override
+  TeardownOutcome get lastTeardown => const TeardownOutcome(['node']);
+}
+
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -61,6 +69,19 @@ void main() {
           const MethodChannel('network.veil.xveil/vpn'),
           (call) async => <String, Object?>{'phase': 'stopped'},
         );
+  });
+
+  testWidgets('a pending node stop is shown on the lock screen', (tester) async {
+    errorJournal.clear();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [appControllerProvider.overrideWith(_PendingNodeTeardown.new)],
+        child: _appAround(const LockScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(LockScreen)));
+    expect(find.text(l.lockTeardownIncomplete), findsOneWidget);
   });
 
   for (final error in [

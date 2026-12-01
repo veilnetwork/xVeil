@@ -555,7 +555,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             IconButton(
               icon: const Icon(Icons.lock_outline),
               tooltip: AppL10n.of(context).identityEraseRecoveryLock,
-              onPressed: () => ref.read(appControllerProvider.notifier).lock(),
+              onPressed: () => ref.read(appControllerProvider.notifier).lockFromUi(),
             ),
           if (kDiagnosticReportEnabled)
             IconButton(
