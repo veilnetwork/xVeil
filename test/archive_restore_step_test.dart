@@ -120,12 +120,18 @@ void main() {
   testWidgets('a file that will not read is reported, not swallowed', (
     tester,
   ) async {
+    const internalId = 'be98e8c1deed872a68e8c419dab23e7c';
     await tester.pumpWidget(
-      host(open: ({required password, reuseLast = false}) async => throw const FormatException()),
+      host(
+        open: ({required password, reuseLast = false}) async =>
+            throw const FormatException('Invalid identity $internalId'),
+      ),
     );
     await tester.pumpAndSettle();
     await pick(tester);
     expect(find.text(AppL10nEn().onboardArchiveBad), findsOneWidget);
+    expect(find.textContaining('Invalid identity <id>'), findsOneWidget);
+    expect(find.textContaining(internalId), findsNothing);
   });
 
   testWidgets('the refusal says WHY, not just that it was refused', (

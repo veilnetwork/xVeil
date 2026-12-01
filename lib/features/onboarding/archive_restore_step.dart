@@ -29,6 +29,7 @@ import '../../data/node/sovereign_identity_material.dart'
     show isRecoveryCertificate;
 import '../../domain/data_transfer.dart';
 import '../common/archive_error_text.dart';
+import '../common/shown_cause.dart';
 import 'credential_check.dart';
 import '../../l10n/app_localizations.dart';
 
@@ -179,10 +180,8 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
       // "damaged" was the only thing anyone could see. A single opaque
       // sentence is the reason that report could not be acted on.
       //
-      // The reason is shown small and last, under the plain message. It is a
-      // path or an exception type and it costs the person nothing to ignore,
-      // while being the whole difference between "my backup is ruined" and a
-      // defect somebody can find.
+      // Show the selected path for a typed read failure. Unexpected errors
+      // may include identifiers unrelated to the selected archive.
       devLog(() => 'xVeil[onboard-archive]: open failed (${e.runtimeType})');
       if (mounted) {
         final l = AppL10n.of(context);
@@ -202,7 +201,7 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
               error,
             ),
             final FileSystemException error => archiveReadFailureText(l, error),
-            _ => e.toString(),
+            _ => shownCause(e, kind: 'onboard-archive-open'),
           };
         });
       }
