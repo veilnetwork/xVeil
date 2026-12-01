@@ -1410,13 +1410,17 @@ extension _MessagingContentPull on MessagingService {
       }
     }
 
-    // Swarm-wide payload progress tick plus per-task last-chunk tracking. The
-    // tick lets an individual range reader distinguish "everything is quiet"
-    // (global route churn — keep the long idle timeout) from "only MY stream is
-    // quiet" (stalled route — abandon early and resume on a fresh stream). The
-    // per-task stopwatches let tail hedging pick the quietest in-flight range.
+    // Progress on a different range can justify early abandonment. The
+    // original and hedge of one range share a task: until one verifies its
+    // bytes, progress on either copy must not reset the other.
     var swarmPayloadTick = 0;
-    int swarmTick() => swarmPayloadTick;
+    int otherRangeTick(_ActiveRangeTask task) =>
+        swarmPayloadTick - task.payloadTicks;
+    void notePayloadChunk(_ActiveRangeTask task) {
+      swarmPayloadTick++;
+      task.payloadTicks++;
+    }
+
     final activeTasks = <_ActiveRangeTask>{};
     unawaited(retired.future.then((_) {
       for (final task in activeTasks) {
@@ -1496,8 +1500,8 @@ extension _MessagingContentPull on MessagingService {
           task: hedge,
           writePiece: writePiece,
           beforeStreamOpen: beforeStreamOpen,
-          swarmTick: swarmTick,
-          onPayloadChunk: () => swarmPayloadTick++,
+          otherRangeTick: () => otherRangeTick(hedge),
+          onPayloadChunk: () => notePayloadChunk(hedge),
         );
         // A failed hedge is not a transfer failure: the original worker still
         // owns the range's retry/requeue budget, so do not shrink the adaptive
@@ -1552,9 +1556,9 @@ extension _MessagingContentPull on MessagingService {
             task: tracked,
             writePiece: writePiece,
             beforeStreamOpen: beforeStreamOpen,
-            swarmTick: swarmTick,
+            otherRangeTick: () => otherRangeTick(tracked),
             onPayloadChunk: () {
-              swarmPayloadTick++;
+              notePayloadChunk(tracked);
               tracked.lastChunk
                 ..reset()
                 ..start();
@@ -1646,8 +1650,8 @@ extension _MessagingContentPull on MessagingService {
     required _ActiveRangeTask task,
     required Future<void> Function(int pieceIndex, Uint8List piece) writePiece,
     Future<void> Function()? beforeStreamOpen,
-    int Function()? swarmTick,
-    void Function()? onPayloadChunk,
+    required int Function() otherRangeTick,
+    required void Function() onPayloadChunk,
   }) async {
     final cid = expected.contentId;
     if (pieceIndices.isEmpty) return null;
@@ -1681,7 +1685,7 @@ extension _MessagingContentPull on MessagingService {
         firstPiece: firstPiece,
         lastPiece: lastPiece,
         beforeStreamOpen: beforeStreamOpen,
-        swarmTick: swarmTick,
+        otherRangeTick: otherRangeTick,
         onPayloadChunk: onPayloadChunk,
       );
       current = null; // consumed/closed by _readRangePayloadResumable
@@ -1725,16 +1729,7 @@ extension _MessagingContentPull on MessagingService {
     }
   }
 
-  /// Await one payload chunk while watching for a per-stream stall.
-  ///
-  /// The underlying FFI read blocks a worker isolate until data arrives or the
-  /// stream is aborted, so the read future cannot be cancelled directly. This
-  /// polls the same future in short slices and throws when either the full
-  /// [idle] window elapses ([TimeoutException], same semantics as before) or
-  /// the swarm made progress elsewhere while this stream stayed silent for at
-  /// least [stallAfter] ([_RangeStallTimeout]); the caller then aborts the
-  /// stream, which releases the blocked read.
-
+  /// Resume a partially read range on a fresh stream after a stall or reset.
   Future<({ContentManifest manifest, Uint8List bytes})>
   _readRangePayloadResumable(
     NodeId peer,
@@ -1746,8 +1741,8 @@ extension _MessagingContentPull on MessagingService {
     required int firstPiece,
     required int lastPiece,
     Future<void> Function()? beforeStreamOpen,
-    int Function()? swarmTick,
-    void Function()? onPayloadChunk,
+    required int Function() otherRangeTick,
+    required void Function() onPayloadChunk,
   }) async {
     final cid = expected.contentId;
     final idle =
@@ -1858,7 +1853,7 @@ extension _MessagingContentPull on MessagingService {
               '<- ${peer.short} (${got > 0 ? 'resume=$got/' : ''}$rangeLen)',
         );
         final silence = Stopwatch()..start();
-        var tickAtLastChunk = swarmTick?.call() ?? 0;
+        var tickAtLastChunk = otherRangeTick();
         while (got < rangeLen) {
           final nextRemaining = rangeLen - got;
           final maxBytes = nextRemaining < MessagingService._streamReadChunk
@@ -1870,7 +1865,7 @@ extension _MessagingContentPull on MessagingService {
             stallAfter: _streamRangeStallAbandon,
             silence: silence,
             tickAtLastChunk: tickAtLastChunk,
-            swarmTick: swarmTick,
+            otherRangeTick: otherRangeTick,
             timeoutLabel: (reason) =>
                 'pieces $firstPiece..$lastPiece $reason after $got/$rangeLen',
           );
@@ -1881,11 +1876,11 @@ extension _MessagingContentPull on MessagingService {
           }
           out.add(chunk);
           got += chunk.length;
-          onPayloadChunk?.call();
+          onPayloadChunk();
           silence
             ..reset()
             ..start();
-          tickAtLastChunk = swarmTick?.call() ?? 0;
+          tickAtLastChunk = otherRangeTick();
         }
       } catch (e) {
         if (task.isFinished) break;

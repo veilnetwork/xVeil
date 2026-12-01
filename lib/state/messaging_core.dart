@@ -4852,7 +4852,7 @@ class MessagingService {
     required Duration stallAfter,
     required Stopwatch silence,
     required int tickAtLastChunk,
-    required int Function()? swarmTick,
+    required int Function() otherRangeTick,
     required String Function(String reason) timeoutLabel,
   }) async {
     final chunk = Completer<Uint8List>();
@@ -4875,9 +4875,7 @@ class MessagingService {
       try {
         return await chunk.future.timeout(slice);
       } on TimeoutException {
-        final tick = swarmTick?.call();
-        if (tick != null &&
-            tick != tickAtLastChunk &&
+        if (otherRangeTick() != tickAtLastChunk &&
             silence.elapsed >= stallAfter) {
           throw _RangeStallTimeout(timeoutLabel('stalled'), silence.elapsed);
         }
@@ -5144,6 +5142,7 @@ class _ActiveRangeTask {
   final NodeId peer;
   final Completer<void> retired;
   final Stopwatch lastChunk;
+  int payloadTicks = 0;
   Future<void>? hedge;
   final finished = Completer<void>();
   final _streams = <ReliableStream>{};

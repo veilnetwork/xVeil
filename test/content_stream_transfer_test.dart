@@ -366,12 +366,15 @@ class _GateWriteStream implements ReliableStream {
     this._inner, {
     required this.chunkBytes,
     required this.onBlocked,
+    this.passBytes = 1,
   });
 
   final ReliableStream _inner;
   final int chunkBytes;
+  final int passBytes;
   final void Function(_GateWriteStream stream) onBlocked;
   final Completer<void> _release = Completer<void>();
+  int _written = 0;
   bool _blocked = false;
   bool aborted = false;
 
@@ -385,7 +388,8 @@ class _GateWriteStream implements ReliableStream {
     while (off < data.length) {
       final end = min(off + chunkBytes, data.length);
       await _inner.write(Uint8List.sublistView(data, off, end));
-      if (!_blocked) {
+      _written += end - off;
+      if (!_blocked && _written >= passBytes) {
         _blocked = true;
         onBlocked(this);
         await _release.future;
@@ -3476,9 +3480,8 @@ void main() {
 
     final got = mB.contentReceived.firstWhere((e) => e.contentId == cid);
     expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
-    // Well below the 30s idle timeout: only a tail hedge (whose payload
-    // chunks then also release the stalled original via the stall detector)
-    // can complete this in time.
+    // The hedge verifies the range and releases the stalled original before
+    // the original reaches its idle timeout.
     await got.timeout(const Duration(seconds: 10));
 
     expect(await sB.loadFile(cid), data);
@@ -3488,6 +3491,64 @@ void main() {
       reason: 'the stalled range must be duplicated on a hedge stream',
     );
   });
+
+  test(
+    'a hedge cannot abandon the original before verifying the same range',
+    () async {
+      await mB.dispose();
+      mB = MessagingService(
+        tB,
+        sB,
+        contentPacing: Duration.zero,
+        plainFileStream: true,
+        streamRangeStallAbandon: const Duration(milliseconds: 300),
+        streamRangeHedgeAfter: const Duration(milliseconds: 300),
+        streamRangeParallelism: 2,
+        streamRangeTargetBytes: 1024 * 1024,
+      )..start();
+
+      final data = _rnd(400000, 69);
+      final cid = await advertiseFromA(data, name: 'same-range-hedge.bin');
+      final originalBlocked = Completer<_GateWriteStream>();
+      final hedgeBlocked = Completer<_GateWriteStream>();
+      final gated = <_GateWriteStream>[];
+      for (final blocked in [originalBlocked, hedgeBlocked]) {
+        tA.acceptStreamWrappers.add((stream) {
+          final gate = _GateWriteStream(
+            stream,
+            chunkBytes: 4096,
+            passBytes: 100 * 1024,
+            onBlocked: blocked.complete,
+          );
+          gated.add(gate);
+          return gate;
+        });
+      }
+
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+      received.ignore();
+      final downloading = mB.downloadContent(a, cid);
+      try {
+        final original = await originalBlocked.future.timeout(
+          const Duration(seconds: 3),
+        );
+        await hedgeBlocked.future.timeout(const Duration(seconds: 3));
+        // The hedge has supplied payload, but neither stream verified a piece.
+        // Wait past the 500 ms poll of the early stall detector.
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+        expect(tB.localStreamCloses, 0);
+        original.release();
+        expect(await downloading, ContentDownloadResult.started);
+        await received.timeout(const Duration(seconds: 3));
+        expect(await sB.loadFile(cid), data);
+        expect(tB.openedStreamCount, 2);
+      } finally {
+        for (final gate in gated) {
+          gate.release();
+        }
+      }
+    },
+  );
 
   for (final originalRecovers in [false, true]) {
     test(
