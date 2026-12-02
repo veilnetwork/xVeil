@@ -96,6 +96,7 @@ class _MessagingDownloadResume {
   Future<void> _writeChain = Future.value();
   final Map<String, _ScheduledDownloadResume> _timers = {};
   final Map<String, int> _attempts = {};
+  final Map<String, Set<NodeId>> _datagramTimeoutOrder = {};
   final Map<String, DateTime> _progressAt = {};
   final Map<String, ({DateTime latest, DateTime? holder})> _sourceWakeDuringPull =
       {};
@@ -171,6 +172,7 @@ class _MessagingDownloadResume {
     _inFlight.remove(contentId);
     _preparations.remove(contentId);
     _sourceWakeDuringPull.remove(contentId);
+    _datagramTimeoutOrder.remove(contentId);
     _retireStoredRepairOffer(contentId);
     _rejectedStoredCopies.remove(contentId);
     _owner._contentStreams.retirePull(contentId);
@@ -590,6 +592,25 @@ class _MessagingDownloadResume {
       _owner._contentFetching.contains(contentId) ||
       _owner._contentAvailability.hasPending(contentId);
 
+  void noteDatagramTimeout(String contentId, NodeId peer) {
+    if (_pendingCache?.containsKey(contentId) != true) return;
+    final expired = _datagramTimeoutOrder.putIfAbsent(contentId, () => {});
+    expired.remove(peer);
+    expired.add(peer);
+  }
+
+  List<NodeId> orderDatagramSources(String contentId, List<NodeId> peers) {
+    final expired = _datagramTimeoutOrder[contentId];
+    if (expired == null) return peers;
+    return [
+      for (final peer in peers)
+        if (!expired.contains(peer)) peer,
+      // When all holders have timed out, retry the least recent one first.
+      for (final peer in expired)
+        if (peers.contains(peer)) peer,
+    ];
+  }
+
   Future<void> persistManifestIfPending(ContentManifest manifest) async {
     final cid = manifest.contentId;
     if (_owner._disposed || _persistedManifests.containsKey(cid)) return;
@@ -808,6 +829,7 @@ class _MessagingDownloadResume {
     _storedFinalizations.remove(contentId)?.retry?.cancel();
     _retireStoredRepairOffer(contentId);
     _attempts.remove(contentId);
+    _datagramTimeoutOrder.remove(contentId);
     _progressAt.remove(contentId);
     _sourceWakeDuringPull.remove(contentId);
     _parked.remove(contentId);

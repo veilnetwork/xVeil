@@ -1449,6 +1449,105 @@ void main() {
     );
   }
 
+  test('datagram retries advance past holders that send no pieces', () async {
+    await mB.dispose();
+    mB =
+        MessagingService(
+            tB,
+            sB,
+            contentPacing: Duration.zero,
+            streamPayloadIdleTimeout: const Duration(milliseconds: 180),
+            streamPullMaxAttempts: 1,
+          )
+          ..downloadResumeLiveGrace = Duration.zero
+          ..downloadResumeBackoffBase = const Duration(milliseconds: 20)
+          ..downloadResumeBackoffCap = const Duration(milliseconds: 20)
+          ..start();
+    final data = _rnd(48000, 805);
+    const name = 'datagram-holders.bin';
+    final cid = await advertiseFromA(data, name: name);
+    tA.dropPieceChunks = true;
+    final oldOffer = tA.sentPayloads.firstWhere(
+      (payload) =>
+          WireEnvelope.decode(payload).kind == WireKind.contentManifest,
+    );
+    var deliveredLateOffer = false;
+
+    final sources = [a];
+    for (final index in [3, 4]) {
+      final holder = _id(index);
+      final transport = _StreamLink(holder)..dropPieceChunks = index == 3;
+      final storage = HiddenVolumeStorage(_mem());
+      await storage.open(password: 'fixture', createIfMissing: true);
+      final service = MessagingService(
+        transport,
+        storage,
+        contentPacing: Duration.zero,
+      )..start();
+      addTearDown(() async {
+        await service.dispose();
+        await transport.dispose();
+        await storage.close();
+      });
+      transport.routes[b.hex] = tB;
+      tB.routes[holder.hex] = transport;
+      if (!transport.dropPieceChunks) {
+        transport.beforeSend = (payload) async {
+          if (deliveredLateOffer ||
+              WireEnvelope.decode(payload).kind != WireKind.pieceChunk) {
+            return;
+          }
+          deliveredLateOffer = true;
+          await mB.deliverInbound(
+            InboundMessage(
+              src: a,
+              payload: oldOffer,
+              provenance: SenderProvenance.sessionPeer,
+            ),
+          );
+          await pumpEventQueue();
+        };
+      }
+      await storage.upsertContact(
+        Contact(nodeId: b, status: ContactStatus.accepted),
+      );
+      await sB.upsertContact(
+        Contact(nodeId: holder, status: ContactStatus.accepted),
+      );
+      expect(await service.sendContent(b, data, name), cid);
+      final deadline = Stopwatch()..start();
+      Future<bool> hasOffer() async => (await sB.loadMessages(
+        holder.hex,
+      )).any((message) => message.fileContentId == cid);
+      while (!await hasOffer() &&
+          deadline.elapsed < const Duration(seconds: 2)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(await hasOffer(), isTrue);
+      sources.add(holder);
+    }
+
+    tB.openStreamFailures = 100;
+    // Alternate offers are already known. Do not let a new reoffer pick the
+    // datagram sender indirectly while testing idle failover.
+    tB.holdReoffers = true;
+    final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+    received.ignore();
+    expect(
+      await mB.downloadContentFromAny(sources, cid),
+      ContentDownloadResult.noOffer,
+    );
+    await received.timeout(const Duration(seconds: 4));
+    expect(await sB.loadFile(cid), data);
+    expect(deliveredLateOffer, isTrue);
+    expect([
+      for (var i = 0; i < tB.sentPayloads.length; i++)
+        if (WireEnvelope.decode(tB.sentPayloads[i]).kind ==
+            WireKind.pieceRequest)
+          tB.sentTo[i],
+    ], sources.map((node) => node.hex).toList());
+  });
+
   for (final firstSource in ['opening', 'connecting', 'healthy']) {
     test(
       'a sequential download selects a ready holder (first=$firstSource)',

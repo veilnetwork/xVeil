@@ -201,8 +201,15 @@ class _MessagingContentFetching {
     final cid = manifest.contentId;
     final current = _entries[cid];
     if (current == null) return false;
-    final transfer = current.xfer.withChunkLayout(manifest);
     final oldRequest = current.requestId;
+    // A timed fallback can retry alternate offers if the current holder stalls.
+    // Keep that request with its chosen holder until it expires or goes away.
+    if (peer != current.peer &&
+        oldRequest != null &&
+        _idleDeadlines.containsKey(cid)) {
+      return true;
+    }
+    final transfer = current.xfer.withChunkLayout(manifest);
     final keepRequest =
         oldRequest != null &&
         peer == current.peer &&
@@ -364,6 +371,7 @@ class _MessagingContentFetching {
         !_owner._disposed &&
         !_owner._cancelledDownloads.contains(contentId) &&
         !_owner._contentFailed.isClosed) {
+      _owner._downloadResume.noteDatagramTimeout(contentId, fetch.peer);
       _owner._contentFailed.add(contentId);
     }
     if (sink != null) {

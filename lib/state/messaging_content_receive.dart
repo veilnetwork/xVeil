@@ -61,7 +61,8 @@ extension _MessagingContentReceive on MessagingService {
       await _send(peer, WireEnvelope.ack(m.msgId ?? m.contentId).encode());
       return;
     }
-    // Already pulling it (a re-advertise mid-download) → keep the latest identity.
+    // Record the offer for retry and let the fetch decide whether it can
+    // update its active request.
     //
     // This was the one branch here that returned in SILENCE, and it is the one
     // that decides a re-advertised offer will not start a download. On the
@@ -75,8 +76,7 @@ extension _MessagingContentReceive on MessagingService {
       devLog(
         () =>
             'xVeil[content]: ${m.contentId.substring(0, 12)} re-advertised '
-            'while a fetch is ALREADY ACTIVE <- ${peer.short} — refreshed, not '
-            'restarted',
+            'while a fetch is ALREADY ACTIVE <- ${peer.short}',
       );
       return;
     }

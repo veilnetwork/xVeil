@@ -1019,7 +1019,7 @@ extension _MessagingContentPull on MessagingService {
     // within the regular inbound attachment size bound.
     if (manifest.size > kMaxIncomingFileBytes || !isCurrent()) return false;
     final cid = manifest.contentId;
-    for (final peer in peers) {
+    for (final peer in _downloadResume.orderDatagramSources(cid, peers)) {
       final offers = _offered[cid];
       final offer =
           offers?[peer] ??
