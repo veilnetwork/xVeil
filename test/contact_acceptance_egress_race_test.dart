@@ -89,6 +89,107 @@ class _HeldRatchet extends Fake implements RatchetPersistence {
 }
 
 void main() {
+  for (final native in [false, true]) {
+    test('a late request cannot replace a different pending acceptance '
+        'native=$native', () async {
+      final peer = _id(2), wire = _Wire();
+      late final HiddenVolumeStorage storage;
+      if (native) {
+        expect(ensureHiddenVolumeLoaded(), isTrue);
+        final dir = await Directory.systemTemp.createTemp(
+          'xveil-accept-replay-',
+        );
+        addTearDown(() => dir.delete(recursive: true));
+        final path = '${dir.path}/store.hv';
+        HvKvLogStore(
+          hv.HvSpace.create(
+            path: path,
+            password: Uint8List.fromList(utf8.encode('fixture')),
+            argon: hv.ArgonPreset.min,
+          ),
+        ).close();
+        storage = HiddenVolumeStorage.async(workerSpaceOpener(path));
+      } else {
+        final kv = FakeKvLogStore();
+        storage = HiddenVolumeStorage(
+          ({required password, required create}) => kv,
+        );
+      }
+      var service = MessagingService(wire, storage);
+      addTearDown(() async {
+        await service.dispose();
+        await wire.dispose();
+        await storage.close();
+      });
+      expect(
+        await storage.open(password: 'fixture', createIfMissing: true),
+        isTrue,
+      );
+      const currentId = '00000000-0000-4000-8000-000000000002';
+      const olderId = '00000000-0000-4000-8000-000000000001';
+      await storage.prepareContactRequest(
+        peer,
+        incoming: true,
+        requestId: currentId,
+      );
+      await service.acceptContact(peer);
+      final current = (await storage.pendingOutboxFrames()).single;
+      expect(WireEnvelope.decode(current.wire).contactRequestId, currentId);
+
+      Future<void> deliver(WireEnvelope frame) => service.deliverInbound(
+        InboundMessage(
+          src: peer,
+          provenance: SenderProvenance.sessionPeer,
+          payload: frame.encode(),
+        ),
+      );
+      Future<OutboxFrame> olderReply() async =>
+          (await storage.pendingOutboxFrames()).singleWhere(
+            (row) => WireEnvelope.decode(row.wire).contactRequestId == olderId,
+          );
+      const replay = WireEnvelope.request('', contactRequestId: olderId);
+      await deliver(replay.withFrameId('delayed-replay'));
+      final older = await olderReply();
+      await deliver(replay.withFrameId('another-delayed-replay'));
+      expect((await olderReply()).frameId, older.frameId);
+      await deliver(WireEnvelope.ack(older.frameId));
+
+      await service.dispose();
+      await storage.close();
+      expect(await storage.open(password: 'fixture'), isTrue);
+      expect((await storage.pendingOutboxFrames()).map((row) => row.frameId), [
+        current.frameId,
+      ]);
+      wire.sent.clear();
+      service = MessagingService(wire, storage);
+      await service.flushOutbox();
+      expect(
+        wire.sent
+            .where((frame) => frame.kind == WireKind.accept)
+            .map((frame) => frame.contactRequestId),
+        [currentId],
+      );
+
+      String requestId(int generation) =>
+          '00000000-0000-4000-8000-${generation.toString().padLeft(12, '0')}';
+      for (var generation = 3; generation <= 11; generation++) {
+        await deliver(
+          WireEnvelope.request('', contactRequestId: requestId(generation)),
+        );
+      }
+      expect(
+        (await storage.pendingOutboxFrames()).map(
+          (row) => WireEnvelope.decode(row.wire).contactRequestId,
+        ),
+        unorderedEquals([
+          currentId,
+          for (var generation = 5; generation <= 11; generation++)
+            requestId(generation),
+        ]),
+      );
+    }, skip: native && Platform.environment['XVEIL_HV_DYLIB'] == null);
+  }
+
   for (final change in ['route', 'ack', 'block']) {
     test(
       'a recovered acceptance revalidates $change at transport admission',

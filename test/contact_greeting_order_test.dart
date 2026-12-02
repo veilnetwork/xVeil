@@ -199,11 +199,18 @@ void main() {
             expect((await sA.loadMessages(b.hex)).single.body, 'new greeting');
 
             await _deliver(mB, a, replacement);
-            final current = WireEnvelope.decode(
-              (await sB.pendingOutboxFrames()).single.wire,
+            final replies = (await sB.pendingOutboxFrames())
+                .map((frame) => WireEnvelope.decode(frame.wire))
+                .toList();
+            expect(replies, hasLength(2));
+            expect(
+              replies.map((reply) => reply.frameId),
+              contains(delayed.frameId),
+            );
+            final current = replies.singleWhere(
+              (reply) => reply.contactRequestId == replacement.contactRequestId,
             );
             expect(current.frameId, isNot(delayed.frameId));
-            expect(current.contactRequestId, replacement.contactRequestId);
             await _deliver(mA, b, current);
             expect((await sA.getContact(b))?.status, ContactStatus.accepted);
           });

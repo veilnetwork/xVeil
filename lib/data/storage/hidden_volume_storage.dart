@@ -6768,6 +6768,7 @@ class HiddenVolumeStorage
   // A valid 512-KiB stored text edit also needs its original retry frame;
   // the outbox's JSON/base64 wrapper expands it beyond the event's size.
   static const _outboxMaxPayloadBytes = 1024 * 1024;
+  static const _maxPendingContactAcceptances = 8;
 
   int _outboxPartCount(Uint8List payload) {
     if (payload.length > _outboxMaxPayloadBytes) {
@@ -7348,7 +7349,7 @@ class HiddenVolumeStorage
                       row.frame.frameId.startsWith('$prefix:')) &&
                   _isAcceptanceFrame(row.frame))
                 row,
-          ];
+          ]..sort((a, b) => a.logId.compareTo(b.logId));
           // A repeated local approval or an unbound reconnect can reuse the
           // pending response. A different bound request needs a new frame ID
           // so the old receipt cannot retire the replacement response.
@@ -7364,9 +7365,20 @@ class HiddenVolumeStorage
             }
           }
           final selected = held ?? record.frame;
-          final obsolete = pending.where(
+          final otherReplies = pending.where(
             (row) => row.frame.frameId != selected.frameId,
-          );
+          ).toList(growable: false);
+          final oldest = pending.firstOrNull?.frame.frameId;
+          final excess = otherReplies.length + 1 - _maxPendingContactAcceptances;
+          // A delayed request can still need its own reply. Preserve the
+          // first outstanding acceptance and the most recent other replies
+          // within the same accepted relationship. A new local approval of
+          // a pending contact replaces the previous relationship's replies.
+          final obsolete = alreadyAccepted
+              ? otherReplies
+                    .where((row) => row.frame.frameId != oldest)
+                    .take(max(0, excess))
+              : otherReplies;
           final retiredIds = [for (final row in obsolete) row.frame.frameId];
           final retiredLogs = {for (final row in obsolete) ...row.logIds};
           final ops = <KvLogOp>[

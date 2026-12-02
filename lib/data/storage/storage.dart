@@ -233,9 +233,10 @@ abstract interface class Storage {
   /// the current pending response. A lost commit reply may leave both durable;
   /// an uncommitted failure must not publish only the accepted status.
   /// A reply to an already accepted peer makes no new local decision and only
-  /// proceeds while that relationship is current. Null means the operation was
-  /// superseded. A superseded local approval may throw
-  /// [ContactAcceptanceSuperseded].
+  /// proceeds while that relationship is current. Replies bound to different
+  /// requests are queued separately and acknowledged by frame ID.
+  /// Null means the operation was superseded. A superseded local approval may
+  /// throw [ContactAcceptanceSuperseded].
   Future<ContactAcceptanceAdmission?> acceptContactAndEnqueue(
     NodeId peer,
     String frameId,
