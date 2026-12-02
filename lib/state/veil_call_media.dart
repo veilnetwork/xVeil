@@ -2541,13 +2541,14 @@ class VeilCallMediaController implements CallMediaController {
           // our outbound leg (RTCP report blocks) plus local queue drops. The
           // route profile stays the ceiling; adaptation only spends less.
           final receipt = _sourceRecoveryProbeReceipt;
+          final sourceBudgetPressured =
+              _sourceFeedbackQueued > 0 &&
+              (sourcePressured == true ||
+                  _sourcePressure.waitingForReserveConfirmation);
           adapter.onNativeStats(
             stats,
             sampledAt: now,
-            sourceBudgetPressured:
-                _sourceFeedbackQueued > 0 &&
-                (sourcePressured == true ||
-                    _sourcePressure.waitingForReserveConfirmation),
+            sourceBudgetPressured: sourceBudgetPressured,
             filledJitterReserveConfirmed:
                 _sourceFeedbackQueued > 0 &&
                 _sourcePressure.filledJitterReserveConfirmed,
@@ -2650,6 +2651,8 @@ class VeilCallMediaController implements CallMediaController {
           if (kDiagnosticReportEnabled) {
             diagnosticJournal.recordVideoDelivery(
               adapter.videoDeliveryDiagnostics,
+              appliedFps: adapter.acknowledgedTarget?.maxFps,
+              sourceBudgetPressured: sourceBudgetPressured,
             );
           }
         }

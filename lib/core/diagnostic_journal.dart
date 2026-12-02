@@ -204,6 +204,8 @@ enum DiagnosticMetric {
   videoDeliveryQueuePressure,
   videoDeliveryKbps,
   videoProbeIntervalMs,
+  videoAppliedFps,
+  videoSourceBudgetPressured,
   videoPauseSharedSourcePressure,
   videoPauseRecoveryTrialFailed,
   videoPauseRecoveryProbeUnavailable,
@@ -714,6 +716,7 @@ class DiagnosticJournal {
     DiagnosticEvent.callHistoryRestore,
     DiagnosticEvent.callRelayRecovery,
     DiagnosticEvent.mediaSample,
+    DiagnosticEvent.videoDelivery,
     DiagnosticEvent.videoPauseDecision,
     DiagnosticEvent.videoPauseApply,
     DiagnosticEvent.videoResumeApply,
@@ -753,7 +756,11 @@ class DiagnosticJournal {
   /// Source-controller state, sampled after applying the current observation.
   /// Phase codes: startup=0, drain=1, cruise=2, probe=3. No history, peer maps
   /// or native clocks are copied. Unknown fields and malformed values stay out.
-  void recordVideoDelivery(Map<String, Object?> snapshot) {
+  void recordVideoDelivery(
+    Map<String, Object?> snapshot, {
+    double? appliedFps,
+    bool? sourceBudgetPressured,
+  }) {
     if (!enabled) return;
     final phase = switch (snapshot['phase']) {
       'startup' => 0,
@@ -775,6 +782,11 @@ class DiagnosticJournal {
           DiagnosticMetric.videoDeliveryKbps: kbps,
         if (interval is int && interval >= 950 && interval <= 3000)
           DiagnosticMetric.videoProbeIntervalMs: interval,
+        if (appliedFps != null && appliedFps > 0 && appliedFps <= 60)
+          DiagnosticMetric.videoAppliedFps: appliedFps,
+        if (sourceBudgetPressured != null)
+          DiagnosticMetric.videoSourceBudgetPressured:
+              sourceBudgetPressured ? 1 : 0,
       },
       minInterval: const Duration(seconds: 5),
     );

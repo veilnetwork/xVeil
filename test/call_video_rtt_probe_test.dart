@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/state/call_audio_source_pressure.dart';
 import 'package:xveil/state/call_bitrate_adapter.dart';
 
 final _epoch = DateTime.utc(2026, 10, 25);
@@ -97,6 +98,60 @@ CallBitrateAdapter _started() {
 }
 
 void main() {
+  test('confirmed audio recovery lets delivered video grow above the floor', () {
+    final source = CallAudioSourcePressure(singlePeerPlayout: true);
+    final adapter = CallBitrateAdapter(baseBitrateKbps: 900, baseFps: 60);
+    adapter.applyPendingTarget((_) => true);
+    adapter.applyPendingPause((_) => true);
+    const stats = {
+      'audio_rtt_route_epoch': 1,
+      'rtt_ms': 81,
+      'worker_stalled': 0,
+      'audio_soft_loss_duration_supported': 1,
+      'audio_local_soft_loss_report_us': 0,
+      'audio_peer_soft_loss_duration_supported': 1,
+      'audio_peer_soft_loss_report_us': 0,
+      'audio_local_soft_loss_window_ms': 56.5,
+      'audio_peer_soft_loss_window_ms': 93,
+    };
+
+    for (var n = 1; n <= 8; n++) {
+      final sequence = n < 7 ? 1 : 2;
+      final pressure = source.observe(
+        sampledAt: _epoch.add(Duration(seconds: n)),
+        sendExpected: true,
+        receiveExpected: true,
+        requirePeerPlayout: true,
+        peerDelayMs: 100,
+        peerCurrentDelayMs: 100,
+        peerTargetDelayMs: 80,
+        peerSampleSequence: sequence,
+        peerBufferGrowing: false,
+        receiveDelayMs: 305,
+        receiveTargetDelayMs: 300,
+        receiveAgeMs: 10,
+        interrupted: n == 1,
+        recovered: n > 1,
+        audioTxDrops: 0,
+        nativeStats: stats,
+      );
+      _sample(
+        adapter,
+        n,
+        receiveDelay: 305,
+        receiveTarget: 300,
+        peerDelay: 100,
+        peerTarget: 80,
+        peerSequence: sequence,
+        sourcePressure: pressure == true || source.waitingForReserveConfirmation,
+        extra: stats,
+      );
+      if (n < 7) expect(adapter.acknowledgedTarget?.maxFps, 1);
+    }
+
+    expect(adapter.acknowledgedTarget!.maxFps, greaterThan(1));
+  });
+
   Map<String, dynamic> videoTiming() => {
     'rtt_ms': 0,
     'audio_feedback_reports': 0,

@@ -1410,6 +1410,38 @@ void main() {
     }
   });
 
+  test('measured quiet audio clears source pressure with mixed reserves', () {
+    final policy = CallAudioSourcePressure(singlePeerPlayout: true);
+    bool? observe(int sequence, {bool interrupted = false}) => sample(
+      policy,
+      peer: 100,
+      currentPeer: 100,
+      targetPeer: 80,
+      peerSequence: sequence,
+      peerGrowing: false,
+      local: 305,
+      bufferedLocal: 305,
+      targetLocal: 300,
+      interrupted: interrupted,
+      recovered: !interrupted,
+      nativeStats: {
+        ...measured,
+        'audio_rtt_route_epoch': 1,
+        'rtt_ms': 81,
+        'audio_local_soft_loss_window_ms': 56.5,
+        'audio_peer_soft_loss_window_ms': 93,
+      },
+    );
+
+    expect(observe(1, interrupted: true), isTrue);
+    for (var n = 0; n < 6; n++) {
+      expect(observe(1), isNot(isFalse), reason: 'cached peer sample');
+    }
+    expect(observe(2), isFalse);
+    expect(policy.waitingForReserveConfirmation, isFalse);
+    expect(observe(3, interrupted: true), isTrue);
+  });
+
   test('upstream age cannot treat an unfilled reserve as healthy', () {
     for (final incoming in [false, true]) {
       final policy = CallAudioSourcePressure(singlePeerPlayout: true);

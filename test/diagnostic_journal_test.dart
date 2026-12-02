@@ -980,13 +980,16 @@ void main() {
     const phases = ['startup', 'drain', 'cruise', 'probe'];
     for (var code = 0; code < phases.length; code++) {
       final journal = DiagnosticJournal(enabled: true);
-      journal.recordVideoDelivery({
-        'phase': phases[code],
-        'probe_interval_ms': code.isEven ? 950 : 3000,
-      });
+      journal.recordVideoDelivery(
+        {'phase': phases[code], 'probe_interval_ms': code.isEven ? 950 : 3000},
+        appliedFps: 1.25,
+        sourceBudgetPressured: false,
+      );
       expect(((journal.toJson()['events'] as List).single as Map)['values'], {
         'videoDeliveryPhase': code,
         'videoProbeIntervalMs': code.isEven ? 950 : 3000,
+        'videoAppliedFps': 1.25,
+        'videoSourceBudgetPressured': 0,
       });
     }
   });

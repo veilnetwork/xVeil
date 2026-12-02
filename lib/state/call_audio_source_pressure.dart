@@ -322,11 +322,11 @@ class CallAudioSourcePressure {
         nativeStats?['worker_stalled'] == 0 &&
         (!sendExpected || soft.send != null) &&
         (!receiveExpected || soft.receive != null);
-    // Both ends need current playout and a filled, bounded target.
-    final reserveMeasured =
+    final playoutMeasured =
         playoutStable &&
         singlePeerPlayout &&
         peerNeeded &&
+        hasCurrentPeerDelay &&
         receiveExpected &&
         fullyMeasured &&
         sampledAt != null &&
@@ -335,11 +335,11 @@ class CallAudioSourcePressure {
         rttMs is num &&
         rttMs > 0 &&
         rttMs < CallBitrateAdapter.severeRttMs &&
-        peerCredit > 0 &&
-        receiveCredit > 0 &&
         peerBufferGrowing == false &&
         peerSampleSequence != null &&
         peerSampleSequence > 0;
+    final reserveMeasured =
+        playoutMeasured && peerCredit > 0 && receiveCredit > 0;
     const fastReservePressureMs =
         playoutRecoverMs + CallAudioPlayoutReserve.nominalTargetMs;
     final fastReserve =
@@ -394,15 +394,27 @@ class CallAudioSourcePressure {
     // more information than repeatedly counting small concealment or trims.
     // Keep the pause for recent RTP loss and the event-only fallback.
     final assessReserve = (_hardRecoveryRequired || !playoutHealthy) && !bad;
-    final fastConfirmed = _fastReserveWindow.observe(
-      assessReserve && fastReserve && good && !shortHold ? sampledAt : null,
-      peerSampleSequence,
-    );
     final damageBelowThreshold = CallAudioSoftLoss.bothWindowsBelowThreshold(
       nativeStats,
     );
     final belowDamageThreshold =
         damageBelowThreshold == true && !_networkAudioLoss.holdingGrowth;
+    // Both ends have fresh, quiet playout. A nominal reserve on one side and
+    // repaired audio below the damage threshold can confirm recovery too.
+    final quietPlayout =
+        playoutMeasured &&
+        playoutHealthy &&
+        peerTarget != null &&
+        receiveTarget != null &&
+        !bad &&
+        belowDamageThreshold;
+    final fastConfirmed = _fastReserveWindow.observe(
+      quietPlayout || (assessReserve && fastReserve && good && !shortHold)
+          ? sampledAt
+          : null,
+      peerSampleSequence,
+    );
+    final quietConfirmed = quietPlayout && fastConfirmed;
     final hold = (transient || shortHold) && !belowDamageThreshold;
     final sustainedConfirmed = _sustainedReserveWindow.observe(
       assessReserve &&
@@ -430,7 +442,7 @@ class CallAudioSourcePressure {
       _healthy = 0;
       _measuredHealthy = 0;
       _pressured = true;
-    } else if (good || sustainedConfirmed) {
+    } else if (good || sustainedConfirmed || quietConfirmed) {
       _healthy = good ? _healthy + 1 : 0;
       if (playoutHealthy && fullyMeasured) {
         if (_measuredHealthy < CallBitrateAdapter.probeResumeAfter) {
@@ -448,7 +460,8 @@ class CallAudioSourcePressure {
           (!_hardRecoveryRequired &&
               _measuredHealthy >= CallBitrateAdapter.probeResumeAfter) ||
           fastConfirmed;
-      if (sustainedConfirmed ||
+      if (quietConfirmed ||
+          sustainedConfirmed ||
           (!shortHold &&
               ((playoutHealthy && _healthy >= _recoverySamples) ||
                   measuredRecovery))) {
@@ -486,6 +499,10 @@ class CallAudioSourcePressure {
     _filledJitterReserveConfirmed =
         !_pressured &&
         ((fastReserve && good && !shortHold) || sustainedConfirmed);
+    if (quietConfirmed) {
+      _growthHoldStartedAt = null;
+      return false;
+    }
     if (_reserveGrowthHeld) return false;
     if (waitingForReserveConfirmation) return null;
     return _pressured
