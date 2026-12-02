@@ -93,6 +93,7 @@ class SpacePostBodyEditor extends StatefulWidget {
     required this.hintText,
     this.onChanged,
     this.autofocus = false,
+    this.readOnly = false,
     this.mentionTargets = const [],
   });
 
@@ -101,6 +102,7 @@ class SpacePostBodyEditor extends StatefulWidget {
   final String hintText;
   final ValueChanged<String>? onChanged;
   final bool autofocus;
+  final bool readOnly;
   final Iterable<NodeId> mentionTargets;
 
   @override
@@ -120,7 +122,7 @@ class _SpacePostBodyEditorState extends State<SpacePostBodyEditor> {
   }
 
   void _setValue(({String text, TextSelection selection}) result) {
-    if (result.text.length > widget.maxLength) return;
+    if (widget.readOnly || result.text.length > widget.maxLength) return;
     widget.controller.value = widget.controller.value.copyWith(
       text: result.text,
       selection: result.selection,
@@ -163,7 +165,7 @@ class _SpacePostBodyEditorState extends State<SpacePostBodyEditor> {
                 PopupMenuButton<SpacePostBlockStyle>(
                   key: const ValueKey('space-post-block-menu'),
                   tooltip: l.spacePostBlocks,
-                  enabled: !_preview,
+                  enabled: !_preview && !widget.readOnly,
                   onSelected: _applyBlock,
                   itemBuilder: (_) => [
                     for (final style in SpacePostBlockStyle.values)
@@ -197,7 +199,7 @@ class _SpacePostBodyEditorState extends State<SpacePostBodyEditor> {
                 PopupMenuButton<String>(
                   key: const ValueKey('space-post-inline-format-menu'),
                   tooltip: l.chatFormatTooltip,
-                  enabled: !_preview,
+                  enabled: !_preview && !widget.readOnly,
                   onSelected: _applyInline,
                   icon: const Icon(Icons.text_format),
                   itemBuilder: (_) => [
@@ -248,24 +250,28 @@ class _SpacePostBodyEditorState extends State<SpacePostBodyEditor> {
                 : SpacePostBody(_wireBody),
           )
         else
-          MentionComposerRegion(
-            controller: widget.controller,
-            focusNode: _focusNode,
-            targets: widget.mentionTargets,
-            onChanged: () => widget.onChanged?.call(_wireBody),
-            child: TextField(
-              key: const ValueKey('space-post-body-field'),
+          IgnorePointer(
+            ignoring: widget.readOnly,
+            child: MentionComposerRegion(
               controller: widget.controller,
               focusNode: _focusNode,
-              autofocus: widget.autofocus,
-              minLines: 5,
-              maxLines: 12,
-              maxLength: widget.maxLength,
-              onChanged: (_) => widget.onChanged?.call(_wireBody),
-              decoration: InputDecoration(
-                hintText: widget.hintText,
-                counterText: '',
-                border: const OutlineInputBorder(),
+              targets: widget.mentionTargets,
+              onChanged: () => widget.onChanged?.call(_wireBody),
+              child: TextField(
+                key: const ValueKey('space-post-body-field'),
+                controller: widget.controller,
+                focusNode: _focusNode,
+                autofocus: widget.autofocus,
+                readOnly: widget.readOnly,
+                minLines: 5,
+                maxLines: 12,
+                maxLength: widget.maxLength,
+                onChanged: (_) => widget.onChanged?.call(_wireBody),
+                decoration: InputDecoration(
+                  hintText: widget.hintText,
+                  counterText: '',
+                  border: const OutlineInputBorder(),
+                ),
               ),
             ),
           ),

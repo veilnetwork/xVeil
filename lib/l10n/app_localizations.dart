@@ -1593,6 +1593,24 @@ abstract class AppL10n {
   /// **'Saved encrypted on this device. The draft is not shared until you publish it.'**
   String get spacePostDraftHint;
 
+  /// No description provided for @spacePostDraftWriteFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save the draft on this device. Try again.'**
+  String get spacePostDraftWriteFailed;
+
+  /// No description provided for @spacePostSubmitFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save the publication. You can try again from this editor.'**
+  String get spacePostSubmitFailed;
+
+  /// No description provided for @spacePostDraftCleanupFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The publication was saved, but its local draft could not be removed.'**
+  String get spacePostDraftCleanupFailed;
+
   /// No description provided for @spacePostSchedule.
   ///
   /// In en, this message translates to:
@@ -1634,6 +1652,12 @@ abstract class AppL10n {
   /// In en, this message translates to:
   /// **'Not published. Review it and retry or cancel.'**
   String get spacePostScheduledFailed;
+
+  /// No description provided for @spacePostScheduledReadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load scheduled publications.'**
+  String get spacePostScheduledReadFailed;
 
   /// No description provided for @spacePostPublishNow.
   ///

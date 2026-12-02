@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/legacy.dart' show StateController;
 import 'package:go_router/go_router.dart';
 
 import '../../core/ids.dart';
+import '../../core/log.dart';
 import '../../domain/group_policy.dart';
 import '../../domain/group_reaction.dart';
 import '../../domain/space_post.dart';
@@ -51,6 +52,7 @@ class SpacePostsScreen extends ConsumerStatefulWidget {
 
 class _SpacePostsScreenState extends ConsumerState<SpacePostsScreen> {
   StateController<String?>? _activeConversation;
+  bool _editorOpen = false;
 
   String get _conversationKey => 'space:${widget.spaceIdHex}';
 
@@ -116,72 +118,89 @@ class _SpacePostsScreenState extends ConsumerState<SpacePostsScreen> {
   ) async {
     final l = AppL10n.of(context);
     final service = ref.read(groupServiceProvider);
-    if (service == null) return;
-    final saved = await service.spacePostDraft(spaceId);
-    if (!context.mounted) return;
-    final draft = await showDialog<_PostComposerValue>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => _PostComposerDialog(
-        initialTitle: saved?.title ?? '',
-        initialBody: saved?.body ?? '',
-        initialType: saved?.type ?? SpacePostType.post,
-        initialMedia: saved?.media ?? const [],
-        initialScheduledAtMs: saved?.scheduledAtMs,
-        mentionTargets: mentionTargets,
-        onPickMedia: (remaining) =>
-            widget.mediaPicker?.call(remaining) ??
-            pickAndRegisterSpacePostMedia(ref, remaining: remaining),
-        onRecordVoice: (clip) => _registerVoice(ref, clip),
-        onRecordVnote: (clip) => _registerVnote(ref, clip),
-        onSaveDraft: (title, body, type, media, scheduledAtMs) =>
-            service.saveSpacePostDraft(
+    if (service == null || _editorOpen) return;
+    _editorOpen = true;
+    try {
+      final saved = await service.spacePostDraft(spaceId);
+      if (!context.mounted || !_ownsPostEditor(service, spaceId)) return;
+      var scheduled = false;
+      var draftCleared = false;
+      final submitted = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _PostComposerDialog(
+          initialTitle: saved?.title ?? '',
+          initialBody: saved?.body ?? '',
+          initialType: saved?.type ?? SpacePostType.post,
+          initialMedia: saved?.media ?? const [],
+          initialScheduledAtMs: saved?.scheduledAtMs,
+          mentionTargets: mentionTargets,
+          onPickMedia: (remaining) =>
+              widget.mediaPicker?.call(remaining) ??
+              pickAndRegisterSpacePostMedia(ref, remaining: remaining),
+          onRecordVoice: (clip) => _registerVoice(ref, clip),
+          onRecordVnote: (clip) => _registerVnote(ref, clip),
+          onSaveDraft: (draft) async {
+            if (!_ownsPostEditor(service, spaceId)) return false;
+            return service.saveSpacePostDraft(
               spaceId,
-              title: title,
-              body: body,
-              type: type,
-              media: media,
-              scheduledAtMs: scheduledAtMs,
-            ),
-      ),
-    );
-    if (draft == null || !draft.hasContent) return;
-    final scheduledAtMs = draft.scheduledAtMs;
-    final succeeded = scheduledAtMs == null
-        ? await service.publishSpacePost(
-                spaceId,
-                title: draft.title,
-                body: draft.body,
-                type: draft.type,
-                media: draft.media,
-              ) !=
-              null
-        : await service.scheduleSpacePost(
-                spaceId,
-                title: draft.title,
-                body: draft.body,
-                type: draft.type,
-                media: draft.media,
-                scheduledAtMs: scheduledAtMs,
-              ) !=
-              null;
-    if (succeeded) {
-      final cleared = await service.clearSpacePostDraft(spaceId);
-      if (!cleared && context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(l.spaceOperationFailed)));
-      } else if (scheduledAtMs != null && context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(l.spacePostScheduledSuccess)));
+              title: draft.title,
+              body: draft.body,
+              type: draft.type,
+              media: draft.media,
+              scheduledAtMs: draft.scheduledAtMs,
+            );
+          },
+          onSubmit: (draft) async {
+            if (!_ownsPostEditor(service, spaceId)) return false;
+            final scheduledAtMs = draft.scheduledAtMs;
+            final published = scheduledAtMs == null
+                ? await service.publishSpacePost(
+                    spaceId,
+                    title: draft.title,
+                    body: draft.body,
+                    type: draft.type,
+                    media: draft.media,
+                  )
+                : await service.scheduleSpacePost(
+                    spaceId,
+                    title: draft.title,
+                    body: draft.body,
+                    type: draft.type,
+                    media: draft.media,
+                    scheduledAtMs: scheduledAtMs,
+                  );
+            if (published == null) return false;
+            scheduled = scheduledAtMs != null;
+            draftCleared = await service.clearSpacePostDraft(spaceId);
+            return true;
+          },
+        ),
+      );
+      if (!context.mounted ||
+          submitted != true ||
+          !_ownsPostEditor(service, spaceId)) {
+        return;
       }
-    } else if (context.mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(l.spaceOperationFailed)));
+      final message = !draftCleared
+          ? l.spacePostDraftCleanupFailed
+          : scheduled
+          ? l.spacePostScheduledSuccess
+          : null;
+      if (message != null) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(message)));
+      }
+    } finally {
+      _editorOpen = false;
     }
   }
+
+  bool _ownsPostEditor(GroupService service, NodeId spaceId) =>
+      mounted &&
+      widget.spaceIdHex.toLowerCase() == spaceId.hex &&
+      identical(ref.read(groupServiceProvider), service);
 
   Future<void> _edit(
     BuildContext context,
@@ -190,38 +209,41 @@ class _SpacePostsScreenState extends ConsumerState<SpacePostsScreen> {
     SpacePostView post,
     Iterable<NodeId> mentionTargets,
   ) async {
-    final l = AppL10n.of(context);
-    final draft = await showDialog<_PostComposerValue>(
-      context: context,
-      builder: (_) => _PostComposerDialog(
-        initialTitle: post.title,
-        initialBody: post.body,
-        initialType: post.type,
-        initialMedia: post.media,
-        mentionTargets: mentionTargets,
-        editing: true,
-        onPickMedia: (remaining) =>
-            widget.mediaPicker?.call(remaining) ??
-            pickAndRegisterSpacePostMedia(ref, remaining: remaining),
-        onRecordVoice: (clip) => _registerVoice(ref, clip),
-        onRecordVnote: (clip) => _registerVnote(ref, clip),
-      ),
-    );
-    if (draft == null) return;
-    final updated = await ref
-        .read(groupServiceProvider)
-        ?.editSpacePost(
-          spaceId,
-          post.postId,
-          title: draft.title,
-          body: draft.body,
-          type: draft.type,
-          media: draft.media,
-        );
-    if (updated == null && context.mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(l.spaceOperationFailed)));
+    final service = ref.read(groupServiceProvider);
+    if (service == null || _editorOpen) return;
+    _editorOpen = true;
+    try {
+      await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _PostComposerDialog(
+          initialTitle: post.title,
+          initialBody: post.body,
+          initialType: post.type,
+          initialMedia: post.media,
+          mentionTargets: mentionTargets,
+          editing: true,
+          onPickMedia: (remaining) =>
+              widget.mediaPicker?.call(remaining) ??
+              pickAndRegisterSpacePostMedia(ref, remaining: remaining),
+          onRecordVoice: (clip) => _registerVoice(ref, clip),
+          onRecordVnote: (clip) => _registerVnote(ref, clip),
+          onSubmit: (draft) async {
+            if (!_ownsPostEditor(service, spaceId)) return false;
+            return await service.editSpacePost(
+                  spaceId,
+                  post.postId,
+                  title: draft.title,
+                  body: draft.body,
+                  type: draft.type,
+                  media: draft.media,
+                ) !=
+                null;
+          },
+        ),
+      );
+    } finally {
+      _editorOpen = false;
     }
   }
 
@@ -231,11 +253,11 @@ class _SpacePostsScreenState extends ConsumerState<SpacePostsScreen> {
     NodeId spaceId,
     ScheduledSpacePost scheduled,
   ) async {
-    final published = await service.publishScheduledSpacePostNow(
-      spaceId,
-      scheduled.id,
+    if (!_ownsPostEditor(service, spaceId)) return;
+    final published = await _tryScheduledAction(
+      () => service.publishScheduledSpacePostNow(spaceId, scheduled.id),
     );
-    if (!context.mounted) return;
+    if (!context.mounted || !_ownsPostEditor(service, spaceId)) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -272,12 +294,11 @@ class _SpacePostsScreenState extends ConsumerState<SpacePostsScreen> {
         ],
       ),
     );
-    if (confirmed != true) return;
-    final removed = await service.cancelScheduledSpacePost(
-      spaceId,
-      scheduled.id,
+    if (confirmed != true || !_ownsPostEditor(service, spaceId)) return;
+    final removed = await _tryScheduledAction(
+      () => service.cancelScheduledSpacePost(spaceId, scheduled.id),
     );
-    if (!context.mounted) return;
+    if (!context.mounted || !_ownsPostEditor(service, spaceId)) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -285,6 +306,31 @@ class _SpacePostsScreenState extends ConsumerState<SpacePostsScreen> {
         ),
       ),
     );
+  }
+
+  Future<bool> _tryScheduledAction(Future<bool> Function() action) async {
+    try {
+      return await action();
+    } catch (error) {
+      devLog(
+        () => 'xVeil[spaces]: schedule action failed (${error.runtimeType})',
+      );
+      return false;
+    }
+  }
+
+  Future<List<ScheduledSpacePost>?> _readScheduledPosts(
+    GroupService service,
+    NodeId spaceId,
+  ) async {
+    try {
+      return await service.scheduledSpacePosts(spaceId);
+    } catch (error) {
+      devLog(
+        () => 'xVeil[spaces]: schedule list failed (${error.runtimeType})',
+      );
+      return null;
+    }
   }
 
   Widget _scheduledPostsPanel(
@@ -391,7 +437,7 @@ class _SpacePostsScreenState extends ConsumerState<SpacePostsScreen> {
           service.postsOf(spaceId),
           service.isSpaceFeedEnabled(spaceId),
           service.spacePostReactionsOf(spaceId),
-          service.scheduledSpacePosts(spaceId),
+          _readScheduledPosts(service, spaceId),
         ]),
         builder: (context, snapshot) {
           if (!snapshot.hasData) {
@@ -403,7 +449,7 @@ class _SpacePostsScreenState extends ConsumerState<SpacePostsScreen> {
           final posts = snapshot.data![1] as List<SpacePostView>;
           final enabled = snapshot.data![2] as bool;
           final reactions = snapshot.data![3] as Map<String, MessageReactions>;
-          final scheduled = snapshot.data![4] as List<ScheduledSpacePost>;
+          final scheduled = snapshot.data![4] as List<ScheduledSpacePost>?;
           if (state == null) {
             // An unknown or already-left space (stale deep link) must still
             // offer a way out — a bare error body would be a dead end.
@@ -475,7 +521,19 @@ class _SpacePostsScreenState extends ConsumerState<SpacePostsScreen> {
                 : null,
             body: Column(
               children: [
-                if (scheduled.isNotEmpty)
+                if (scheduled == null)
+                  ListTile(
+                    title: Text(l.spacePostScheduledReadFailed),
+                    trailing: IconButton(
+                      key: const ValueKey('space-post-retry-scheduled'),
+                      tooltip: MaterialLocalizations.of(
+                        context,
+                      ).refreshIndicatorSemanticLabel,
+                      onPressed: () => setState(() {}),
+                      icon: const Icon(Icons.refresh),
+                    ),
+                  )
+                else if (scheduled.isNotEmpty)
                   _scheduledPostsPanel(
                     context,
                     service,
@@ -727,6 +785,7 @@ class _PostComposerDialog extends ConsumerStatefulWidget {
     this.onRecordVoice,
     this.onRecordVnote,
     this.onSaveDraft,
+    required this.onSubmit,
     this.mentionTargets = const [],
   });
 
@@ -740,19 +799,15 @@ class _PostComposerDialog extends ConsumerStatefulWidget {
   final Future<SpacePostMediaPickResult> Function(int remaining)? onPickMedia;
   final SpacePostVoiceMediaRegistrar? onRecordVoice;
   final SpacePostVnoteMediaRegistrar? onRecordVnote;
-  final Future<bool> Function(
-    String title,
-    String body,
-    SpacePostType type,
-    List<MediaObject> media,
-    int? scheduledAtMs,
-  )?
-  onSaveDraft;
+  final Future<bool> Function(_PostComposerValue draft)? onSaveDraft;
+  final Future<bool> Function(_PostComposerValue draft) onSubmit;
 
   @override
   ConsumerState<_PostComposerDialog> createState() =>
       _PostComposerDialogState();
 }
+
+enum _PostComposerError { draft, submission }
 
 class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
   late final TextEditingController _title;
@@ -763,7 +818,7 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
   Timer? _draftTimer;
   bool _draftSettled = false;
   bool _saving = false;
-  bool _saveFailed = false;
+  _PostComposerError? _saveError;
   bool _ownsVoiceRecording = false;
   bool _ownsVnoteRecording = false;
   bool _startingVoiceRecording = false;
@@ -803,16 +858,7 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
       ref.read(vnoteRecordControllerProvider.notifier).cancel();
     }
     if (!widget.editing && !_draftSettled && widget.onSaveDraft != null) {
-      final value = _value;
-      unawaited(
-        widget.onSaveDraft!(
-          value.title,
-          value.body,
-          value.type,
-          value.media,
-          value.scheduledAtMs,
-        ),
-      );
+      unawaited(_saveDraft(_value));
     }
     _title.dispose();
     _body.dispose();
@@ -828,24 +874,30 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
     scheduledAtMs: _scheduledAt?.millisecondsSinceEpoch,
   );
 
+  Future<bool> _saveDraft(_PostComposerValue value) async {
+    try {
+      return await widget.onSaveDraft!(value);
+    } catch (error) {
+      devLog(() => 'xVeil[spaces]: draft write failed (${error.runtimeType})');
+      return false;
+    }
+  }
+
   void _scheduleDraft() {
+    setState(() => _saveError = null);
     if (widget.editing || widget.onSaveDraft == null) {
-      setState(() {});
       return;
     }
-    setState(() => _saveFailed = false);
+    _draftSettled = false;
     _draftTimer?.cancel();
-    _draftTimer = Timer(const Duration(milliseconds: 450), () async {
-      final value = _value;
-      final saved = await widget.onSaveDraft!(
-        value.title,
-        value.body,
-        value.type,
-        value.media,
-        value.scheduledAtMs,
-      );
-      if (mounted && !saved) setState(() => _saveFailed = true);
+    final timer = Timer(const Duration(milliseconds: 450), () async {
+      final attempt = _draftTimer;
+      final saved = await _saveDraft(_value);
+      if (!mounted || !identical(_draftTimer, attempt)) return;
+      _draftSettled = saved;
+      if (!saved) setState(() => _saveError = _PostComposerError.draft);
     });
+    _draftTimer = timer;
   }
 
   Future<void> _finish({required bool publish}) async {
@@ -853,31 +905,42 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
     final value = _value;
     if (publish && !value.hasContent) return;
     _draftTimer?.cancel();
-    setState(() => _saving = true);
-    if (!widget.editing && widget.onSaveDraft != null) {
-      bool saved;
-      try {
-        saved = await widget.onSaveDraft!(
-          value.title,
-          value.body,
-          value.type,
-          value.media,
-          value.scheduledAtMs,
-        );
-      } catch (_) {
-        saved = false;
-      }
+    _draftTimer = null;
+    setState(() {
+      _saving = true;
+      _saveError = null;
+    });
+    if (widget.onSaveDraft != null) {
+      final saved = await _saveDraft(value);
       if (!mounted) return;
       if (!saved) {
         setState(() {
           _saving = false;
-          _saveFailed = true;
+          _saveError = _PostComposerError.draft;
         });
         return;
       }
       _draftSettled = true;
     }
-    if (mounted) Navigator.of(context).pop(publish ? value : null);
+    if (publish) {
+      var submitted = false;
+      try {
+        submitted = await widget.onSubmit(value);
+      } catch (error) {
+        devLog(
+          () => 'xVeil[spaces]: post submission failed (${error.runtimeType})',
+        );
+      }
+      if (!mounted) return;
+      if (!submitted) {
+        setState(() {
+          _saving = false;
+          _saveError = _PostComposerError.submission;
+        });
+        return;
+      }
+    }
+    if (mounted) Navigator.of(context).pop(publish);
   }
 
   Future<void> _pickMedia() async {
@@ -1301,7 +1364,12 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
       280.0,
       680.0,
     );
-    return AlertDialog(
+    final error = switch (_saveError) {
+      _PostComposerError.draft => l.spacePostDraftWriteFailed,
+      _PostComposerError.submission => l.spacePostSubmitFailed,
+      null => null,
+    };
+    final dialog = AlertDialog(
       title: Text(widget.editing ? l.spacePostEdit : l.spacePostCreateTitle),
       content: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: contentMaxHeight),
@@ -1313,6 +1381,7 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
               TextField(
                 key: const ValueKey('space-post-title-field'),
                 controller: _title,
+                readOnly: _saving,
                 maxLength: kSpacePostTitleMax,
                 onChanged: (_) => _scheduleDraft(),
                 decoration: InputDecoration(hintText: l.spacePostTitleHint),
@@ -1321,6 +1390,7 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
                 controller: _body,
                 mentionTargets: widget.mentionTargets,
                 autofocus: true,
+                readOnly: _saving,
                 maxLength: kSpacePostBodyMax,
                 hintText: l.spacePostBodyHint,
                 onChanged: (_) => _scheduleDraft(),
@@ -1336,7 +1406,10 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
                       child: Text(_postTypeLabel(l, type)),
                     ),
                 ],
-                onChanged: _startingVoiceRecording || _startingVnoteRecording
+                onChanged:
+                    _saving ||
+                        _startingVoiceRecording ||
+                        _startingVnoteRecording
                     ? null
                     : (value) {
                         if (value != null) {
@@ -1470,7 +1543,8 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
                     ),
                   ),
               ],
-              if (!widget.editing) ...[
+              if (!widget.editing &&
+                  _saveError != _PostComposerError.draft) ...[
                 const SizedBox(height: 12),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1482,14 +1556,8 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        _saveFailed
-                            ? l.spaceOperationFailed
-                            : l.spacePostDraftHint,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: _saveFailed
-                              ? Theme.of(context).colorScheme.error
-                              : null,
-                        ),
+                        l.spacePostDraftHint,
+                        style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ),
                   ],
@@ -1500,6 +1568,14 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
         ),
       ),
       actions: [
+        if (error != null)
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              error,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
         TextButton(
           onPressed: _saving ? null : () => _finish(publish: false),
           child: Text(l.actionCancel),
@@ -1521,6 +1597,7 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
         ),
       ],
     );
+    return PopScope(canPop: !_saving, child: dialog);
   }
 }
 

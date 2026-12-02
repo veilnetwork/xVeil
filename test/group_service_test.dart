@@ -706,6 +706,50 @@ class _PostWriteGatedStorage extends HiddenVolumeStorage
   }
 }
 
+class _ScheduledPublicationStorage extends HiddenVolumeStorage {
+  _ScheduledPublicationStorage() : super(FakeHvContainer().passwordOpener);
+
+  static const indexKey = 'space.scheduled-posts.index.v1';
+  bool loseJobReply = false;
+  bool loseIndexReply = false;
+  bool refuseJobRead = false;
+  bool refuseIndexRemoval = false;
+
+  @override
+  Future<void> putSetting(String key, String value) async {
+    if (key == indexKey && refuseIndexRemoval && value == '{"v":1,"ids":[]}') {
+      throw StateError('scheduled index removal refused');
+    }
+    await super.putSetting(key, value);
+    if (key == indexKey && loseIndexReply) {
+      loseIndexReply = false;
+      throw StateError('scheduled index committed but reply was lost');
+    }
+  }
+
+  @override
+  Future<void> storeFile(
+    String fileId,
+    Uint8List bytes, {
+    String? name,
+    List<String> retireHints = const [],
+  }) async {
+    await super.storeFile(fileId, bytes, name: name, retireHints: retireHints);
+    if (name == 'scheduled-space-post' && loseJobReply) {
+      loseJobReply = false;
+      throw StateError('scheduled job committed but reply was lost');
+    }
+  }
+
+  @override
+  Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async {
+    if (refuseJobRead && fileId.startsWith('space.scheduled-post.v1:')) {
+      throw StateError('scheduled file unavailable');
+    }
+    return super.loadFile(fileId, maxBytes: maxBytes);
+  }
+}
+
 class _ControlledGroupWriteStorage extends HiddenVolumeStorage
     with _IndividualFixtureWrites {
   _ControlledGroupWriteStorage()
@@ -25216,6 +25260,99 @@ void main() {
         isTrue,
       );
       expect(await reopened.postsOf(spaceId), hasLength(2));
+    },
+  );
+
+  test(
+    'scheduled publication survives lost write replies and a refused read',
+    () async {
+      final storage = _ScheduledPublicationStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final service = GroupService(storage, _FakeSigner(owner));
+      addTearDown(service.dispose);
+      final spaceId = await service.createSpace(
+        'Scheduled faults',
+        visibility: SpaceVisibility.public,
+      );
+      final dueAt = DateTime.now()
+          .add(const Duration(minutes: 10))
+          .millisecondsSinceEpoch;
+      storage.loseIndexReply = true;
+      storage.loseJobReply = true;
+      final scheduled = await service.scheduleSpacePost(
+        spaceId,
+        body: 'Publish exactly once',
+        scheduledAtMs: dueAt,
+      );
+      expect(scheduled, isNotNull);
+      expect(storage.loseIndexReply || storage.loseJobReply, isFalse);
+
+      storage.refuseJobRead = true;
+      await expectLater(service.scheduledSpacePosts(spaceId), throwsStateError);
+      expect(
+        await storage.getSetting(_ScheduledPublicationStorage.indexKey),
+        contains(scheduled!.id),
+      );
+      storage.refuseJobRead = false;
+      expect(
+        (await service.scheduledSpacePosts(spaceId)).single.id,
+        scheduled.id,
+      );
+
+      expect(
+        (await service.runDueScheduledSpacePosts(nowMs: dueAt)).published,
+        1,
+      );
+      expect(
+        (await service.runDueScheduledSpacePosts(nowMs: dueAt + 1)).published,
+        0,
+      );
+      expect(
+        (await service.postsOf(spaceId)).single.body,
+        'Publish exactly once',
+      );
+      expect(await service.scheduledSpacePosts(spaceId), isEmpty);
+    },
+  );
+
+  test(
+    'publishing now does not resurrect a completed and deleted scheduled post',
+    () async {
+      final storage = _ScheduledPublicationStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final service = GroupService(storage, _FakeSigner(owner));
+      addTearDown(service.dispose);
+      final spaceId = await service.createSpace(
+        'Scheduled retry',
+        visibility: SpaceVisibility.public,
+      );
+      final job = (await service.scheduleSpacePost(
+        spaceId,
+        body: 'Publish and remove',
+        scheduledAtMs: DateTime.now()
+            .add(const Duration(minutes: 5))
+            .millisecondsSinceEpoch,
+      ))!;
+      service.debugWallClockMs = () => job.scheduledAtMs + 1;
+      storage.refuseIndexRemoval = true;
+      await expectLater(
+        service.runDueScheduledSpacePosts(nowMs: job.scheduledAtMs),
+        throwsStateError,
+      );
+      final published = (await service.postsOf(spaceId)).single;
+      expect(await service.deleteSpacePost(spaceId, published.postId), isTrue);
+      expect(await service.postsOf(spaceId), isEmpty);
+      storage.refuseIndexRemoval = false;
+
+      expect(
+        await service.publishScheduledSpacePostNow(spaceId, job.id),
+        isTrue,
+      );
+      expect(await service.scheduledSpacePosts(spaceId), isEmpty);
+      expect(await service.postsOf(spaceId), isEmpty);
+      expect((await service.load(spaceId))!.posts, hasLength(2));
     },
   );
 

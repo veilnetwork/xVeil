@@ -103,6 +103,20 @@ class FaultedGroupPublicationStorage extends HiddenVolumeStorage {
   bool losePublicationReply = false;
 
   @override
+  Future<void> storeFile(
+    String fileId,
+    Uint8List bytes, {
+    String? name,
+    List<String> retireHints = const [],
+  }) async {
+    if (name == 'group') await beforePublication?.call();
+    await super.storeFile(fileId, bytes, name: name, retireHints: retireHints);
+    if (name == 'group' && losePublicationReply) {
+      throw StateError('group header committed but the reply was lost');
+    }
+  }
+
+  @override
   Future<bool> tryStoreFilePair(
     StoredFileWrite prerequisite,
     StoredFileWrite publication, {

@@ -268,6 +268,18 @@ Widget _routerHost(GroupService service, GoRouter router, {Storage? storage}) =>
       ),
     );
 
+class _ScheduleReadFixture extends GroupService {
+  _ScheduleReadFixture(super.storage, super.signer);
+
+  bool refuseReads = false;
+
+  @override
+  Future<List<ScheduledSpacePost>> scheduledSpacePosts(NodeId spaceId) async {
+    if (refuseReads) throw StateError('scheduled list temporarily unavailable');
+    return super.scheduledSpacePosts(spaceId);
+  }
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
@@ -925,6 +937,95 @@ void main() {
     await tester.pumpAndSettle();
     expect(await bobService.spaceFeed(), isEmpty);
   });
+
+  for (final editing in [false, true]) {
+    testWidgets(
+      'a failed Space publication retains the editor editing=$editing',
+      (tester) async {
+        final storage = FaultedGroupPublicationStorage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        final service = GroupService(storage, _Signer(_id(2)));
+        final spaceId = await service.createSpace(
+          'Writers',
+          visibility: SpaceVisibility.public,
+        );
+        final original = editing
+            ? await service.publishSpacePost(spaceId, body: 'Original post')
+            : null;
+        final held = Completer<void>();
+        try {
+          await tester.pumpWidget(
+            _host(
+              service,
+              SpacePostsScreen(spaceIdHex: spaceId.hex),
+              storage: storage,
+            ),
+          );
+          await tester.pumpAndSettle();
+          final l = AppL10n.of(tester.element(find.byType(SpacePostsScreen)));
+          if (original != null) {
+            await tester.tap(
+              find.byKey(ValueKey('space-post-menu-${original.postId}')),
+            );
+            await tester.pumpAndSettle();
+            await tester.tap(find.text(l.spacePostEdit));
+          } else {
+            await tester.tap(find.byIcon(Icons.edit_outlined));
+          }
+          await tester.pumpAndSettle();
+
+          final body = find.byKey(const ValueKey('space-post-body-field'));
+          final submit = find.byKey(
+            ValueKey(editing ? 'space-post-save-edit' : 'space-post-publish'),
+          );
+          await tester.enterText(body, 'Keep these changes');
+          await tester.pump();
+          storage.beforePublication = () async {
+            await held.future;
+            throw StateError('write refused');
+          };
+          await tester.tap(submit);
+          await tester.pump();
+          expect(tester.widget<TextField>(body).readOnly, isTrue);
+          expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+          held.complete();
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(
+            tester.widget<TextField>(body).controller?.text,
+            'Keep these changes',
+          );
+          expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
+          expect(find.text(l.spacePostSubmitFailed), findsOneWidget);
+          expect(
+            (await service.load(spaceId))!.posts,
+            hasLength(editing ? 1 : 0),
+          );
+
+          storage.beforePublication = null;
+          storage.losePublicationReply = true;
+          await tester.tap(submit);
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(body, findsNothing);
+          expect(
+            (await service.postsOf(spaceId)).single.body,
+            'Keep these changes',
+          );
+          expect(
+            (await service.load(spaceId))!.posts,
+            hasLength(editing ? 2 : 1),
+          );
+          expect(await service.spacePostDraft(spaceId), isNull);
+        } finally {
+          if (!held.isCompleted) held.complete();
+          await tester.pumpWidget(const SizedBox.shrink());
+          await service.dispose();
+          await storage.close();
+        }
+      },
+    );
+  }
 
   testWidgets('Space publications screen composes and publishes through ACL', (
     tester,
@@ -1736,7 +1837,7 @@ void main() {
     (tester) async {
       final storage = FakeHvContainer().storage();
       await storage.open(password: 'pw', createIfMissing: true);
-      final service = GroupService(storage, _Signer(_id(20)));
+      final service = _ScheduleReadFixture(storage, _Signer(_id(20)));
       final spaceId = await service.createSpace(
         'Scheduled writers',
         visibility: SpaceVisibility.public,
@@ -1785,6 +1886,17 @@ void main() {
       );
 
       final l = AppL10n.of(tester.element(find.byType(SpacePostsScreen)));
+      service.refuseReads = true;
+      service.changes.value++;
+      await tester.pumpAndSettle();
+      expect(find.text(l.spacePostScheduledReadFailed), findsOneWidget);
+      expect(find.byIcon(Icons.edit_outlined), findsOneWidget);
+      service.refuseReads = false;
+      await tester.tap(
+        find.byKey(const ValueKey('space-post-retry-scheduled')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(l.spacePostScheduledReadFailed), findsNothing);
       await tester.tap(
         find.byKey(ValueKey('space-post-scheduled-menu-${scheduled.id}')),
       );

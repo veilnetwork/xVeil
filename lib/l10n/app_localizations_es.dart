@@ -873,6 +873,18 @@ class AppL10nEs extends AppL10n {
       'Guardado cifrado en este dispositivo. El borrador no se comparte hasta que lo publiques.';
 
   @override
+  String get spacePostDraftWriteFailed =>
+      'No se pudo guardar el borrador en este dispositivo. Inténtalo de nuevo.';
+
+  @override
+  String get spacePostSubmitFailed =>
+      'No se pudo guardar la publicación. Puedes volver a intentarlo en este editor.';
+
+  @override
+  String get spacePostDraftCleanupFailed =>
+      'La publicación se guardó, pero no se pudo eliminar su borrador local.';
+
+  @override
   String get spacePostSchedule => 'Programar';
 
   @override
@@ -894,6 +906,10 @@ class AppL10nEs extends AppL10n {
   @override
   String get spacePostScheduledFailed =>
       'No se publicó. Revísala y reinténtalo o cancélala.';
+
+  @override
+  String get spacePostScheduledReadFailed =>
+      'No se pudieron cargar las publicaciones programadas.';
 
   @override
   String get spacePostPublishNow => 'Publicar ahora';

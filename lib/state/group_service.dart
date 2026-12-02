@@ -6954,6 +6954,52 @@ class GroupService implements ArchiveGroups {
     return b.copyWith(controlReceipts: controlReceipts);
   }
 
+  Future<void> _saveWithPublicationReadback(
+    GroupBundle updated,
+    bool Function(GroupBundle committed) containsPublication,
+  ) async {
+    try {
+      await _save(updated);
+    } catch (_) {
+      // The header may be durable even if the storage reply was lost.
+      var stored = false;
+      try {
+        final committed = await load(updated.manifest.groupId);
+        stored = committed != null && containsPublication(committed);
+      } catch (_) {
+        // Propagate the original write failure if readback is unavailable.
+      }
+      if (!stored) rethrow;
+      changes.value++;
+    }
+  }
+
+  void _broadcastPublication(
+    NodeId groupId, {
+    List<ControlEntry> control = const [],
+    List<GroupMessage> messages = const [],
+    List<SpacePost> posts = const [],
+    List<SpacePublicComment> publicComments = const [],
+  }) {
+    unawaited(
+      broadcastDelta(
+        groupId,
+        control: control,
+        messages: messages,
+        posts: posts,
+        publicComments: publicComments,
+      ).then<void>(
+        (_) {},
+        onError: (Object error, StackTrace _) {
+          // The local log is durable and still available for group sync.
+          devLog(
+            () => 'xVeil[group]: post fanout failed (${error.runtimeType})',
+          );
+        },
+      ),
+    );
+  }
+
   /// Device logs with a size-triggered compaction already queued.
   final Set<String> _deviceLogCompactionQueued = {};
 
@@ -12008,50 +12054,26 @@ class GroupService implements ArchiveGroups {
       publicComments: [...b.publicComments, ?publicComment],
     );
     if (deviceBatch == null) {
-      try {
-        await _save(updated);
-      } catch (_) {
-        // The new header may be durable even if the storage reply was lost.
-        // Verify the exact signed row before inviting a second publication.
-        var stored = false;
-        try {
-          final committed = await load(groupId);
-          final hash = groupMessageHash(signed);
-          stored =
-              committed?.messages.any(
-                (row) =>
-                    row.seq == signed.seq &&
-                    row.author == signed.author &&
-                    _listEquals(row.authorPubKey, signed.authorPubKey) &&
-                    groupMessageHash(row) == hash,
-              ) ??
-              false;
-        } catch (_) {
-          // Propagate the original write failure if readback is unavailable.
-        }
-        if (!stored) rethrow;
-        changes.value++;
-      }
+      await _saveWithPublicationReadback(updated, (committed) {
+        final hash = groupMessageHash(signed);
+        return committed.messages.any(
+          (row) =>
+              row.seq == signed.seq &&
+              row.author == signed.author &&
+              _listEquals(row.authorPubKey, signed.authorPubKey) &&
+              groupMessageHash(row) == hash,
+        );
+      });
     } else {
       deviceBatch.bundle = updated;
     }
     // Ship only the NEW message (delta), not the whole log — a post to a group
     // that already holds an image must not re-chunk that image over the wire.
     if (broadcast) {
-      unawaited(
-        broadcastDelta(
-          groupId,
-          messages: [signed],
-          publicComments: [?publicComment],
-        ).then<void>(
-          (_) {},
-          onError: (Object error, StackTrace _) {
-            // The local log is durable and still available for group sync.
-            devLog(
-              () => 'xVeil[group]: post fanout failed (${error.runtimeType})',
-            );
-          },
-        ),
+      _broadcastPublication(
+        groupId,
+        messages: [signed],
+        publicComments: [?publicComment],
       );
     }
     return true;
@@ -12185,39 +12207,46 @@ class GroupService implements ArchiveGroups {
   Future<List<String>> _scheduledSpacePostIndex() async {
     final raw = await _storage.getSetting(_scheduledSpacePostIndexSetting);
     if (raw == null || raw.isEmpty) return const [];
+    final value = jsonDecode(raw);
+    if (value is! Map || value['v'] != 1 || value['ids'] is! List) {
+      throw const FormatException('invalid scheduled publication index');
+    }
+    final ids = <String>[];
+    final seen = <String>{};
+    for (final value in (value['ids'] as List).take(_maxScheduledSpacePosts)) {
+      if (value is String &&
+          _scheduledSpacePostIdPattern.hasMatch(value) &&
+          seen.add(value)) {
+        ids.add(value);
+      }
+    }
+    return ids;
+  }
+
+  Future<void> _saveScheduledSpacePostIndex(Iterable<String> ids) async {
+    final raw = jsonEncode({
+      'v': 1,
+      'ids': ids.take(_maxScheduledSpacePosts).toList(),
+    });
     try {
-      final value = jsonDecode(raw);
-      if (value is! Map || value['v'] != 1 || value['ids'] is! List) {
-        return const [];
-      }
-      final ids = <String>[];
-      final seen = <String>{};
-      for (final value in (value['ids'] as List).take(
-        _maxScheduledSpacePosts,
-      )) {
-        if (value is String &&
-            _scheduledSpacePostIdPattern.hasMatch(value) &&
-            seen.add(value)) {
-          ids.add(value);
-        }
-      }
-      return ids;
+      await _storage.putSetting(_scheduledSpacePostIndexSetting, raw);
     } catch (_) {
-      return const [];
+      var stored = false;
+      try {
+        stored =
+            await _storage.getSetting(_scheduledSpacePostIndexSetting) == raw;
+      } catch (_) {}
+      if (!stored) rethrow;
     }
   }
 
-  Future<void> _saveScheduledSpacePostIndex(Iterable<String> ids) =>
-      _storage.putSetting(
-        _scheduledSpacePostIndexSetting,
-        jsonEncode({'v': 1, 'ids': ids.take(_maxScheduledSpacePosts).toList()}),
-      );
-
   Future<ScheduledSpacePost?> _loadScheduledSpacePost(String id) async {
     if (!_scheduledSpacePostIdPattern.hasMatch(id)) return null;
+    // The index repair can remove only a confirmed missing or invalid record.
+    // A recoverable storage read error must keep the scheduled job reachable.
+    final bytes = await _storage.loadFile(_scheduledSpacePostKey(id));
+    if (bytes == null || bytes.isEmpty) return null;
     try {
-      final bytes = await _storage.loadFile(_scheduledSpacePostKey(id));
-      if (bytes == null || bytes.isEmpty) return null;
       return ScheduledSpacePost.fromJson(
         jsonDecode(utf8.decode(bytes, allowMalformed: false)),
         expectedId: id,
@@ -12228,11 +12257,18 @@ class GroupService implements ArchiveGroups {
   }
 
   Future<void> _storeScheduledSpacePost(ScheduledSpacePost post) async {
-    await _storage.storeFile(
-      _scheduledSpacePostKey(post.id),
-      Uint8List.fromList(utf8.encode(jsonEncode(post.toJson()))),
-      name: 'scheduled-space-post',
-    );
+    final key = _scheduledSpacePostKey(post.id);
+    final bytes = utf8.encode(jsonEncode(post.toJson()));
+    try {
+      await _storage.storeFile(key, bytes, name: 'scheduled-space-post');
+    } catch (_) {
+      var stored = false;
+      try {
+        final committed = await _storage.loadFile(key);
+        stored = committed != null && _listEquals(committed, bytes);
+      } catch (_) {}
+      if (!stored) rethrow;
+    }
   }
 
   Future<List<ScheduledSpacePost>> _indexedScheduledSpacePosts({
@@ -12348,10 +12384,20 @@ class GroupService implements ArchiveGroups {
           candidate.id,
         ]);
       } catch (_) {
+        bool? indexed;
         try {
-          await _storage.deleteStoredFile(_scheduledSpacePostKey(candidate.id));
+          indexed = (await _scheduledSpacePostIndex()).contains(candidate.id);
         } catch (_) {}
-        rethrow;
+        if (indexed != true) {
+          if (indexed == false) {
+            try {
+              await _storage.deleteStoredFile(
+                _scheduledSpacePostKey(candidate.id),
+              );
+            } catch (_) {}
+          }
+          rethrow;
+        }
       }
       changes.value++;
       return candidate;
@@ -12378,18 +12424,26 @@ class GroupService implements ArchiveGroups {
       if (!ids.contains(id)) return false;
       final job = await _loadScheduledSpacePost(id);
       if (job == null || job.spaceId != spaceId) return false;
-      await _saveScheduledSpacePostIndex(ids.where((value) => value != id));
-      try {
-        await _storage.deleteStoredFile(_scheduledSpacePostKey(id));
-      } catch (_) {
-        // The index is authoritative. A detached encrypted blob is inert and
-        // can be reclaimed by storage maintenance without resurrecting work.
-      }
-      changes.value++;
+      await _removeScheduledSpacePost(ids, id);
       return true;
     });
     if (removed) _requestScheduledSpacePostMaintenance();
     return removed;
+  }
+
+  Future<void> _removeScheduledSpacePost(
+    List<String> indexedIds,
+    String id,
+  ) async {
+    await _saveScheduledSpacePostIndex(
+      indexedIds.where((value) => value != id),
+    );
+    try {
+      await _storage.deleteStoredFile(_scheduledSpacePostKey(id));
+    } catch (_) {
+      // The index is authoritative. A detached encrypted blob is inert.
+    }
+    changes.value++;
   }
 
   bool _scheduledAuthorizationMatches(
@@ -12400,30 +12454,41 @@ class GroupService implements ArchiveGroups {
       job.lifecycleGeneration == authorization.lifecycle &&
       job.policyVersion == authorization.policyVersion;
 
-  bool _publishedPostMatchesSchedule(
-    SpacePostView view,
-    ScheduledSpacePost job,
-  ) {
+  Future<bool> _scheduledPostAlreadyPublished(ScheduledSpacePost job) async {
     final publicationAt = job.publicationAtMs;
     if (publicationAt == null) return false;
-    final root = view.root;
-    return root.author == _signer.selfId &&
-        root.operation == SpacePostOperation.publish &&
-        root.createdAtMs == publicationAt &&
-        root.publishedAtMs == publicationAt &&
-        root.type == job.type &&
-        root.title == job.title &&
-        root.body == job.body &&
-        jsonEncode([for (final item in root.media) item.toJson()]) ==
-            jsonEncode([for (final item in job.media) item.toJson()]);
-  }
-
-  Future<bool> _scheduledPostAlreadyPublished(ScheduledSpacePost job) async {
-    if (job.publicationAtMs == null) return false;
     final bundle = await load(job.spaceId);
-    if (bundle == null || !bundle.manifest.isSpace) return false;
-    final posts = await _postsOfBundle(bundle);
-    return posts.any((view) => _publishedPostMatchesSchedule(view, job));
+    if (bundle == null) {
+      throw StateError('could not verify the previous scheduled publication');
+    }
+    if (!bundle.manifest.isSpace) return false;
+    // The creation record remains evidence after an edit or a tombstone hides
+    // the publication from the feed.
+    final authored = _acceptedPostChain(
+      job.spaceId,
+      bundle.posts,
+      _signer.selfId,
+      generationHash: job.lifecycleGeneration,
+    );
+    for (final row in authored) {
+      if (row.operation != SpacePostOperation.publish ||
+          row.createdAtMs != publicationAt ||
+          row.publishedAtMs != publicationAt ||
+          row.type != job.type) {
+        continue;
+      }
+      final root = await _materializeEncryptedPost(bundle, row);
+      if (root == null) {
+        throw StateError('could not read the previous scheduled publication');
+      }
+      if (root.title == job.title &&
+          root.body == job.body &&
+          jsonEncode([for (final item in root.media) item.toJson()]) ==
+              jsonEncode([for (final item in job.media) item.toJson()])) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Execute due jobs in a bounded batch. Failed authorization or persistence
@@ -12573,11 +12638,20 @@ class GroupService implements ArchiveGroups {
   });
 
   Future<bool> publishScheduledSpacePostNow(NodeId spaceId, String id) async {
+    var reconciled = false;
     final dueAt = await _serializeScheduledSpacePosts(() async {
       final ids = await _scheduledSpacePostIndex();
       if (!ids.contains(id)) return null;
       final job = await _loadScheduledSpacePost(id);
       if (job == null || job.spaceId != spaceId) return null;
+      if (await _serialized(
+        spaceId,
+        () => _scheduledPostAlreadyPublished(job),
+      )) {
+        await _removeScheduledSpacePost(ids, id);
+        reconciled = true;
+        return null;
+      }
       final authorization = await _scheduledSpacePostAuthorization(spaceId);
       if (authorization == null) return null;
       final now = _now();
@@ -12597,7 +12671,10 @@ class GroupService implements ArchiveGroups {
       await _storeScheduledSpacePost(reset);
       return now;
     });
-    if (dueAt == null) return false;
+    if (dueAt == null) {
+      if (reconciled) _requestScheduledSpacePostMaintenance();
+      return reconciled;
+    }
     await runDueScheduledSpacePosts(nowMs: dueAt);
     final remainsIndexed = await _serializeScheduledSpacePosts(
       () async => (await _scheduledSpacePostIndex()).contains(id),
@@ -12646,15 +12723,24 @@ class GroupService implements ArchiveGroups {
 
   Future<void> _armScheduledSpacePostTimer(int wakeGeneration) async {
     if (_disposed || !_scheduledSpacePostMaintenanceStarted) return;
-    final jobs = await _serializeScheduledSpacePosts(
-      () => _indexedScheduledSpacePosts(repair: true),
-    );
     int? nextAt;
-    for (final job in jobs) {
-      if (job.status != ScheduledSpacePostStatus.pending) continue;
-      if (nextAt == null || job.scheduledAtMs < nextAt) {
-        nextAt = job.scheduledAtMs;
+    try {
+      final jobs = await _serializeScheduledSpacePosts(
+        () => _indexedScheduledSpacePosts(repair: true),
+      );
+      for (final job in jobs) {
+        if (job.status != ScheduledSpacePostStatus.pending) continue;
+        if (nextAt == null || job.scheduledAtMs < nextAt) {
+          nextAt = job.scheduledAtMs;
+        }
       }
+    } catch (error) {
+      devLog(
+        () => 'xVeil[spaces]: schedule read deferred (${error.runtimeType})',
+      );
+      nextAt = DateTime.now()
+          .add(const Duration(minutes: 1))
+          .millisecondsSinceEpoch;
     }
     if (nextAt == null ||
         _disposed ||
@@ -12858,20 +12944,12 @@ class GroupService implements ArchiveGroups {
     }
     final signed = _signer.signPost(unsigned);
     if (!_validPostFor(spaceId, signed)) return null;
-    await _save(
-      workingBundle.copyWith(posts: [...workingBundle.posts, signed]),
+    await _storeSpacePublication(
+      workingBundle,
+      signed,
+      checkpointResult.created,
+      broadcast: broadcast,
     );
-    if (broadcast) {
-      unawaited(
-        broadcastDelta(
-          spaceId,
-          control: checkpointResult.created == null
-              ? const []
-              : [checkpointResult.created!],
-          posts: [signed],
-        ),
-      );
-    }
     _observeSpace(
       SpaceObservationType.postPublished,
       SpaceObservationOutcome.succeeded,
@@ -13157,23 +13235,40 @@ class GroupService implements ArchiveGroups {
     }
     final signed = _signer.signPost(unsigned);
     if (!_validPostFor(spaceId, signed)) return null;
-    await _save(
-      checkpointResult.bundle.copyWith(
-        posts: [...checkpointResult.bundle.posts, signed],
-      ),
+    await _storeSpacePublication(
+      checkpointResult.bundle,
+      signed,
+      checkpointResult.created,
+      broadcast: broadcast,
+    );
+    return signed.withDecryptedContent(cleartext);
+  }
+
+  Future<void> _storeSpacePublication(
+    GroupBundle bundle,
+    SpacePost signed,
+    ControlEntry? checkpoint, {
+    required bool broadcast,
+  }) async {
+    await _saveWithPublicationReadback(
+      bundle.copyWith(posts: [...bundle.posts, signed]),
+      (committed) {
+        final hash = _spacePostHash(signed);
+        return committed.posts.any(
+          (row) =>
+              row.postId == signed.postId &&
+              _listEquals(row.authorPubKey, signed.authorPubKey) &&
+              _spacePostHash(row) == hash,
+        );
+      },
     );
     if (broadcast) {
-      unawaited(
-        broadcastDelta(
-          spaceId,
-          control: checkpointResult.created == null
-              ? const []
-              : [checkpointResult.created!],
-          posts: [signed],
-        ),
+      _broadcastPublication(
+        signed.spaceId,
+        control: [?checkpoint],
+        posts: [signed],
       );
     }
-    return signed.withDecryptedContent(cleartext);
   }
 
   ({GroupBundle bundle, ControlEntry entry, ControlEntry? created})?

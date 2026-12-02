@@ -868,6 +868,18 @@ class AppL10nRu extends AppL10n {
       'Черновик зашифрован и сохранён на этом устройстве. До публикации он никуда не отправляется.';
 
   @override
+  String get spacePostDraftWriteFailed =>
+      'Не удалось сохранить черновик на этом устройстве. Попробуйте ещё раз.';
+
+  @override
+  String get spacePostSubmitFailed =>
+      'Не удалось сохранить публикацию. Можно повторить попытку прямо в редакторе.';
+
+  @override
+  String get spacePostDraftCleanupFailed =>
+      'Публикация сохранена. Не удалось удалить её локальный черновик.';
+
+  @override
   String get spacePostSchedule => 'Запланировать';
 
   @override
@@ -889,6 +901,10 @@ class AppL10nRu extends AppL10n {
   @override
   String get spacePostScheduledFailed =>
       'Не опубликовано. Проверьте и повторите либо отмените.';
+
+  @override
+  String get spacePostScheduledReadFailed =>
+      'Не удалось загрузить отложенные публикации.';
 
   @override
   String get spacePostPublishNow => 'Опубликовать сейчас';

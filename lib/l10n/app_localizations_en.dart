@@ -868,6 +868,18 @@ class AppL10nEn extends AppL10n {
       'Saved encrypted on this device. The draft is not shared until you publish it.';
 
   @override
+  String get spacePostDraftWriteFailed =>
+      'Could not save the draft on this device. Try again.';
+
+  @override
+  String get spacePostSubmitFailed =>
+      'Could not save the publication. You can try again from this editor.';
+
+  @override
+  String get spacePostDraftCleanupFailed =>
+      'The publication was saved, but its local draft could not be removed.';
+
+  @override
   String get spacePostSchedule => 'Schedule';
 
   @override
@@ -889,6 +901,10 @@ class AppL10nEn extends AppL10n {
   @override
   String get spacePostScheduledFailed =>
       'Not published. Review it and retry or cancel.';
+
+  @override
+  String get spacePostScheduledReadFailed =>
+      'Could not load scheduled publications.';
 
   @override
   String get spacePostPublishNow => 'Publish now';
