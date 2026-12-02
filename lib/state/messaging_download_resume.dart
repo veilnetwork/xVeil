@@ -106,6 +106,7 @@ class _MessagingDownloadResume {
   // A stale continuation may close its own sink, never retire a newer slot.
   final Map<String, Object> _inFlight = {};
   final Map<String, Object> _preparations = {};
+  final Map<String, Object> _automaticOffers = {};
   final Map<String, _DownloadCancellation> _cancellations = {};
   final Map<String, _DownloadCompletion> _completions = {};
   final Map<String, _StoredDownloadFinalization> _storedFinalizations = {};
@@ -172,6 +173,7 @@ class _MessagingDownloadResume {
 
   /// Replace suspended preparation and manifest waits before choosing a new sink.
   void beginUserRequest(String contentId) {
+    forgetAutomaticOffer(contentId);
     _cancellations.remove(contentId)?.retry?.cancel();
     _inFlight.remove(contentId);
     _preparations.remove(contentId);
@@ -598,6 +600,48 @@ class _MessagingDownloadResume {
       (_activePullCount[contentId] ?? 0) > 0 ||
       _owner._contentFetching.contains(contentId) ||
       _owner._contentAvailability.hasPending(contentId);
+
+  Object noteAutomaticOffer(String contentId, {required bool newPost}) {
+    if (newPost) return _automaticOffers[contentId] = Object();
+    return _automaticOffers.putIfAbsent(contentId, Object.new);
+  }
+
+  bool ownsAutomaticOffer(String contentId, Object? offer) =>
+      offer != null && identical(_automaticOffers[contentId], offer);
+
+  void forgetAutomaticOffer(String contentId) {
+    _automaticOffers.remove(contentId);
+  }
+
+  Future<void> retireAutomaticAfterDeletion(String contentId) async {
+    final offer = _automaticOffers[contentId];
+    bool canRetire() =>
+        _canResume &&
+        ownsAutomaticOffer(contentId, offer) &&
+        !_preparations.containsKey(contentId) &&
+        !_inFlight.containsKey(contentId) &&
+        _pendingCache?.containsKey(contentId) != true &&
+        !_owner._fetchSavePath.containsKey(contentId) &&
+        !_owner._contentAvailability.hasPending(contentId) &&
+        _owner._contentFetching.active(contentId)?.sink == null;
+    if (!canRetire()) return;
+    await _pendingDownloads();
+    if (!canRetire() || _pendingReadFailure != null) return;
+    final references = await _owner._storage.sharedContentReferenceSnapshot();
+    if (!references.complete ||
+        references.referencedContentIds.contains(contentId) ||
+        !canRetire()) {
+      return;
+    }
+    // Drop the current work instead of setting the user-cancel latch. A
+    // future post can legitimately offer the same content again.
+    _owner._contentAvailability.forgetOffer(contentId);
+    _clearRetryState(contentId);
+    _owner._contentFetching.take(contentId);
+    _owner._contentStreams.runPull(
+      () => _owner._contentStreams.abortPulls(contentId),
+    );
+  }
 
   void noteDatagramFailure(String contentId, NodeId peer) {
     if (_pendingCache?.containsKey(contentId) != true) return;
@@ -1776,6 +1820,7 @@ class _MessagingDownloadResume {
   }
 
   Future<void> dispose() async {
+    _automaticOffers.clear();
     _stopPendingReadRetry();
     for (final cancellation in _cancellations.values) {
       cancellation.retry?.cancel();

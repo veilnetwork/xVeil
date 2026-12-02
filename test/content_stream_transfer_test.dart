@@ -821,6 +821,60 @@ void main() {
     return cid;
   }
 
+  test('withdrawal aborts a pending automatic compact-offer stream', () async {
+    const id = 'compact-file-withdrawn';
+    final data = _rnd(8192, 102);
+    final m = ContentManifest.fromBytes('withdrawn.bin', data);
+    final opening = Completer<void>();
+    final release = Completer<void>();
+    final closed = Completer<void>();
+    tB.beforeStreamOpen = (_) async {
+      if (!opening.isCompleted) opening.complete();
+      await release.future;
+    };
+    tB.openStreamWrappers.add(
+      (stream) => _OnCloseStream(
+        stream,
+        onClose: () {
+          if (!closed.isCompleted) closed.complete();
+        },
+      ),
+    );
+    Future<void> deliver(WireEnvelope frame) => mB.deliverInbound(
+      InboundMessage(
+        src: a,
+        payload: frame.encode(),
+        provenance: SenderProvenance.sessionPeer,
+      ),
+    );
+    try {
+      await deliver(
+        contentManifestEnvelope(
+          jsonEncode({
+            'ref': 1,
+            'id': m.contentId,
+            'name': m.name,
+            'size': m.size,
+            'mid': id,
+            'sq': 1,
+          }),
+        ),
+      );
+      await opening.future.timeout(const Duration(seconds: 2));
+      await deliver(
+        const WireEnvelope.del(id).withFrameId('delete-compact-file'),
+      );
+      expect(await sB.isMessageDeleted(a.hex, id), isTrue);
+      expect(mB.offeredContentCount, 0);
+    } finally {
+      release.complete();
+    }
+    await closed.future.timeout(const Duration(seconds: 2));
+    expect(tB.openStreamAttemptCount, 1);
+    expect(mB.fetchingCount, 0);
+    expect(await sB.hasFile(m.contentId), isFalse);
+  });
+
   for (final stream in [false, true]) {
     test(
       'a stored copy can serve with unreadable source metadata (stream=$stream)',

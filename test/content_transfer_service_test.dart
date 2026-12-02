@@ -206,6 +206,79 @@ void main() {
     throw TimeoutException('no persisted chunk request to the expected holder');
   }
 
+  for (final owner in ['only-offer', 'second-message', 'explicit-download']) {
+    test(
+      'an unsend retires only an unneeded automatic download ($owner)',
+      () async {
+        tB.dropPieceRequests = true;
+        final bytes = rnd(4096, 105);
+        final cid = await mA.sendContent(b, bytes, 'withdrawn.bin');
+        await waitForRequest(a);
+        final id = (await sB.loadMessages(a.hex)).single.id;
+        Future<void> resend() async {
+          final offer = ContentManifest.fromBytes('withdrawn.bin', bytes)
+              .withEvent(
+                msgId: 'distinct-file-post',
+                author: a.hex,
+                seq: 2,
+                ts: DateTime.now().millisecondsSinceEpoch,
+              );
+          expect(offer.contentId, cid);
+          await mB.deliverInbound(
+            InboundMessage(
+              src: a,
+              payload: contentManifestEnvelope(
+                jsonEncode(offer.toJson()),
+              ).encode(),
+              provenance: SenderProvenance.sessionPeer,
+            ),
+          );
+        }
+
+        if (owner == 'second-message') {
+          await resend();
+          expect(await sB.loadMessages(a.hex), hasLength(2));
+        } else if (owner == 'explicit-download') {
+          expect(
+            await mB.downloadContent(a, cid),
+            ContentDownloadResult.started,
+          );
+        }
+
+        await mB.deliverInbound(
+          InboundMessage(
+            src: a,
+            payload: WireEnvelope.del(
+              id,
+            ).withFrameId('withdrawn:fixture').encode(),
+            provenance: SenderProvenance.sessionPeer,
+          ),
+        );
+        expect(await sB.isMessageDeleted(a.hex, id), isTrue);
+        if (owner != 'only-offer') {
+          expect(mB.fetchingCount, 1);
+          await waitForRequest(a);
+          return;
+        }
+        expect(mB.fetchingCount, 0);
+        await pumpEventQueue();
+        expect(
+          (await sB.pendingOutboxFrames()).where(
+            (f) => f.frameId.startsWith('creq:'),
+          ),
+          isEmpty,
+        );
+        expect(await sB.hasFile(cid), isFalse);
+
+        await resend();
+        await waitForRequest(a);
+        final resent = (await sB.loadMessages(a.hex)).single;
+        expect(resent.id, isNot(id));
+        expect(mB.fetchingCount, 1);
+      },
+    );
+  }
+
   for (final retry in [false, true]) {
     test(
       'a cancelled chunk request cannot return after its write (retry=$retry)',

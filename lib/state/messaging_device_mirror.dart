@@ -423,11 +423,15 @@ class _MessagingDeviceMirror {
       await _erasureWrites.run(() async {
         final storage = _owner._storage;
         if (!await storage.recordUnseenMessageDeletion(peer.hex, msgId)) {
-          await storage.deleteMessage(peer.hex, msgId);
-          await storage.scrubDeleted();
+          await _owner._mutations.completeDelete(
+            peer,
+            msgId,
+            notifyDevices: false,
+          );
+        } else {
+          _owner._mutations.rememberDeleteCompleted(peer, msgId);
+          _owner._signal();
         }
-        _owner._mutations.rememberDeleteCompleted(peer, msgId);
-        _owner._signal();
       });
     } catch (e) {
       devLog(() => 'xVeil[devices]: mirrored delete of $msgId failed: $e');

@@ -375,7 +375,12 @@ class _MessagingMutations {
     String id, {
     required bool notifyDevices,
   }) async {
+    final contentId =
+        (await _owner._storage.loadMessageById(peer.hex, id))?.fileContentId;
     await _owner._storage.deleteMessage(peer.hex, id);
+    if (contentId != null) {
+      await _owner._downloadResume.retireAutomaticAfterDeletion(contentId);
+    }
     await _owner._storage.scrubDeleted();
     // The local erasure already happened even if publishing to our own
     // devices fails. Do not leave the deleted body visible until another event.
@@ -437,6 +442,7 @@ class _MessagingMutations {
   /// Drop live and durable serve state unless another post references it.
   /// Failure is retried from the body-less tombstone, not silently forgotten.
   Future<void> _releaseServeStateForContent(String contentId) async {
+    await _owner._downloadResume.retireAutomaticAfterDeletion(contentId);
     if (await _contentReferencedByAnyMessage(contentId)) return;
     final live = _owner._serving[contentId];
     if (live?.source != null) await live!.source!.close();

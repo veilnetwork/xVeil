@@ -664,17 +664,25 @@ extension _MessagingContentPull on MessagingService {
     NodeId preferred,
     String cid,
     _ContentManifestRef ref,
-    Iterable<NodeId> peers,
-  ) async {
+    Iterable<NodeId> peers, {
+    Completer<void>? stop,
+  }) async {
     final sources = await _eligibleStreamSources(
       _orderedPullPeers(preferred, peers),
       contentId: cid,
     );
+    if (stop?.isCompleted == true) return null;
     final discovered = await _selectContentSource<ContentManifest>(
       sources,
-      (peer, finished) =>
-          _readManifestHeader(peer, cid, ref: ref, selectionFinished: finished),
+      (peer, finished) => _readManifestHeader(
+        peer,
+        cid,
+        ref: ref,
+        selectionFinished: finished,
+        stop: stop,
+      ),
     );
+    if (stop?.isCompleted == true) return null;
     if (discovered != null) {
       _rememberOfferedManifest(discovered.$1, discovered.$2);
     }
@@ -727,6 +735,7 @@ extension _MessagingContentPull on MessagingService {
     String cid, {
     _ContentManifestRef? ref,
     Completer<void>? selectionFinished,
+    Completer<void>? stop,
     bool legacy = false,
     bool anonymousOnly = false,
   }) async {
@@ -734,6 +743,7 @@ extension _MessagingContentPull on MessagingService {
       peer,
       cid,
       selectionFinished: selectionFinished,
+      stop: stop,
       anonymousOnly: anonymousOnly,
     );
     if (opened == null) return null;
@@ -759,7 +769,8 @@ extension _MessagingContentPull on MessagingService {
         stream,
         req,
         cid,
-        canRequest: () => selectionFinished?.isCompleted != true,
+        canRequest: () =>
+            selectionFinished?.isCompleted != true && stop?.isCompleted != true,
       );
       // Bound a connected source's silence independently of route/handshake
       // setup. A timeout does not establish that the source refused service.
@@ -839,6 +850,7 @@ extension _MessagingContentPull on MessagingService {
       } catch (_) {}
     }
     if ((!retryLegacy && !retryAnonymously) ||
+        stop?.isCompleted == true ||
         selectionFinished?.isCompleted == true) {
       return null;
     }
@@ -847,6 +859,7 @@ extension _MessagingContentPull on MessagingService {
       cid,
       ref: ref,
       selectionFinished: selectionFinished,
+      stop: stop,
       legacy: legacy || retryLegacy,
       anonymousOnly: anonymousOnly || retryAnonymously,
     );
@@ -863,8 +876,10 @@ extension _MessagingContentPull on MessagingService {
     _FetchSink? sink,
     String? savedPath, {
     Iterable<NodeId>? retryPeers,
+    bool Function()? stillCurrent,
   }) async {
     retryPeers ??= await _contentSourcePeers(preferred: peer, contentId: cid);
+    if (stillCurrent?.call() == false) return ContentDownloadResult.noOffer;
     if (sink != null) {
       if (_plainFileStream) {
         final result = await _pullSwarmStreamToFile(
@@ -879,12 +894,15 @@ extension _MessagingContentPull on MessagingService {
       }
     } else {
       if (await _pullSwarmStream(peer, cid, manifest, retryPeers) ||
-          await _pullStream(peer, cid, null, retryPeers: retryPeers)) {
+          (stillCurrent?.call() != false &&
+              await _pullStream(peer, cid, null, retryPeers: retryPeers))) {
         return ContentDownloadResult.started;
       }
     }
-    final current = sink == null || _ownsFetchSavePath(cid, sink);
-    await _beginFetch(peer, manifest, sink: sink);
+    final current =
+        stillCurrent?.call() != false &&
+        (sink == null || _ownsFetchSavePath(cid, sink));
+    await _beginFetch(peer, manifest, sink: sink, stillCurrent: stillCurrent);
     return current
         ? ContentDownloadResult.started
         : ContentDownloadResult.noOffer;
@@ -895,21 +913,37 @@ extension _MessagingContentPull on MessagingService {
     String cid,
     _ContentManifestRef ref,
     _FetchSink? sink,
-    String? savedPath,
-  ) async {
+    String? savedPath, {
+    bool Function()? stillCurrent,
+    Completer<void>? stop,
+  }) async {
     final offeredRef = _offeredRefs[cid];
     final sources = _uniquePeers([
       peer,
       if (offeredRef != null) ...offeredRef.peers.values,
       ...await _storedContentSourcePeers(cid),
     ]);
+    if (stillCurrent?.call() == false) return null;
     if (await _pipelinedPullToFile(peer, cid, sink, savedPath, sources)) {
       return ContentDownloadResult.started;
     }
-    final discovered = await _fetchManifestFromRef(peer, cid, ref, sources);
-    if (discovered == null) return null;
+    final discovered = await _fetchManifestFromRef(
+      peer,
+      cid,
+      ref,
+      sources,
+      stop: stop,
+    );
+    if (discovered == null || stillCurrent?.call() == false) return null;
     final (holder, manifest) = discovered;
-    return _beginDownloadWithManifest(holder, cid, manifest, sink, savedPath);
+    return _beginDownloadWithManifest(
+      holder,
+      cid,
+      manifest,
+      sink,
+      savedPath,
+      stillCurrent: stillCurrent,
+    );
   }
 
   Future<ContentDownloadResult?> _beginFetchFromStreamManifest(
@@ -2958,6 +2992,7 @@ extension _MessagingContentPull on MessagingService {
         peer,
         m,
         surfaceOffer: surfaceOffer && sameConsent(),
+        isCurrent: isCurrent,
       );
       if (!isCurrent()) return;
       if (!groupScoped && sameConsent()) {
@@ -3073,6 +3108,7 @@ extension _MessagingContentPull on MessagingService {
     NodeId peer,
     ContentManifest m, {
     bool surfaceOffer = true,
+    required bool Function() isCurrent,
   }) async {
     if (surfaceOffer) {
       await _surfaceFileOffer(peer, m, route: 'persisted');
@@ -3085,7 +3121,9 @@ extension _MessagingContentPull on MessagingService {
     }
     // Keep the offer and the pending download until the manifest is durable.
     // Its piece hashes are needed to verify the local copy after a restart.
+    if (!isCurrent()) return;
     await _writeServeManifest(m);
+    if (!isCurrent()) return;
     _contentAvailability.forgetOffer(m.contentId);
     _serving[m.contentId] = (
       manifest: m,

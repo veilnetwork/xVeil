@@ -258,6 +258,7 @@ class _MessagingContentAvailability {
   }
 
   void forgetOffer(String contentId) {
+    _owner._downloadResume.forgetAutomaticOffer(contentId);
     offered.remove(contentId);
     offeredRefs.remove(contentId);
     _offerOrder.remove(contentId);

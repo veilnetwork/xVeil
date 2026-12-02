@@ -69,7 +69,16 @@ extension _MessagingContentReceive on MessagingService {
     // stand a file sat undelivered while its offer was re-sent 94 times, and
     // the log could not say whether the handler skipped it here, held it
     // already, or fell through to the policy. Say it.
+    if (await _storage.isMessageDeleted(peer.hex, m.msgId ?? m.contentId)) {
+      return;
+    }
     _contentAvailability.rememberManifest(peer, m);
+    final automatic = _filePolicy.allowsAuto(m.size, m.name)
+        ? _downloadResume.noteAutomaticOffer(
+            m.contentId,
+            newPost: admission == _FileOfferAdmission.inserted,
+          )
+        : null;
     unawaited(_contentAvailability.clearContentGone(m.contentId, peer: peer));
     if (_contentFetching.refreshManifest(peer, m)) {
       unawaited(_persistManifestIfPending(m));
@@ -151,7 +160,12 @@ extension _MessagingContentReceive on MessagingService {
             'xVeil[content]: ${m.contentId.substring(0, 12)} '
             '(${m.size}B "${m.name}") <- ${peer.short} — auto-downloading (<= cap)',
       );
-      await _beginFetch(peer, m);
+      await _beginFetch(
+        peer,
+        m,
+        stillCurrent: () =>
+            _downloadResume.ownsAutomaticOffer(m.contentId, automatic),
+      );
     } else {
       devLog(
         () =>
@@ -305,7 +319,14 @@ extension _MessagingContentReceive on MessagingService {
       _signal();
       return;
     }
+    if (await _storage.isMessageDeleted(peer.hex, ref.msgId ?? cid)) return;
     _contentAvailability.rememberRef(peer, ref);
+    final automatic = _filePolicy.allowsAuto(ref.size, ref.name)
+        ? _downloadResume.noteAutomaticOffer(
+            cid,
+            newPost: admission == _FileOfferAdmission.inserted,
+          )
+        : null;
     unawaited(_contentAvailability.clearContentGone(cid, peer: peer));
     unawaited(_downloadResume.onOffer(cid, fresh: fresh));
     if (_downloadResume.isPausedForLocalFailure(cid) ||
@@ -325,7 +346,23 @@ extension _MessagingContentReceive on MessagingService {
       return;
     }
     if (_filePolicy.allowsAuto(ref.size, ref.name)) {
-      unawaited(_beginFetchFromManifestRef(peer, cid, ref, null, null));
+      _contentStreams.runPull(
+        () => _contentStreams.withPullOperation<void>(cid, (retired) async {
+          bool current() =>
+              !retired.isCompleted &&
+              _downloadResume.ownsAutomaticOffer(cid, automatic);
+          if (!current()) return;
+          await _beginFetchFromManifestRef(
+            peer,
+            cid,
+            ref,
+            null,
+            null,
+            stillCurrent: current,
+            stop: retired,
+          );
+        }),
+      );
     } else {
       devLog(
         () =>
