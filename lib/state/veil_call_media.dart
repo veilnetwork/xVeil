@@ -526,18 +526,79 @@ class VeilCallMediaController implements CallMediaController {
     required bool camera,
   }) {
     if (_activeCall?.callId != callId) return;
-    _reportCapturePermission(callId, status, camera: camera);
-    if (!camera && status == MediaPermissionStatus.allowed) {
-      // The explicit system recheck supersedes the initial Android prompt.
-      _microphonePermission = null;
+    if (!camera && status != MediaPermissionStatus.unavailable) {
+      // A confirmed recheck supersedes the in-flight call-start request.
+      final revision = ++_microphonePermissionRevision;
       final epoch = _mediaEpoch;
-      unawaited(
-        _microphoneForeground.activateWhenMicrophoneGranted(
-          Future<bool>.value(true),
-          isCurrent: () => _mediaEpoch == epoch && _activeCall?.callId == callId,
-        ),
-      );
+      if (status == MediaPermissionStatus.allowed) {
+        final engine = _engine;
+        final wasGated = _microphonePermission?.captureMuted(false) == true;
+        _microphonePermission = null;
+        if (engine != null &&
+            wasGated &&
+            !_microphoneState.mutedForCall(callId)) {
+          _applyMicrophoneGrant(callId, engine, muted: false);
+        }
+        unawaited(
+          _microphoneForeground
+              .activateWhenMicrophoneGranted(
+                Future<bool>.value(true),
+                isCurrent: () =>
+                    _mediaEpoch == epoch &&
+                    _microphonePermissionRevision == revision &&
+                    _activeCall?.callId == callId,
+              )
+              .catchError((Object _) {}),
+        );
+      } else {
+        _microphonePermission = CallMicrophonePermission.denied();
+        _markMicrophoneUnavailable(callId);
+        unawaited(
+          _microphoneForeground.setActive(false).catchError((Object _) {}),
+        );
+      }
     }
+    _reportCapturePermission(callId, status, camera: camera);
+  }
+
+  void _applyMicrophoneGrant(
+    String callId,
+    VeilMediaEngine engine, {
+    required bool muted,
+  }) {
+    try {
+      if (engine.trySetMicMuted(muted)) {
+        if (!muted) _startedWithoutMicrophone = false;
+        devLog(
+          () =>
+              'xVeil[call-media]: microphone grant applied captureMuted=$muted',
+        );
+        return;
+      }
+    } catch (_) {}
+    _markMicrophoneUnavailable(callId);
+    devLog(() => 'xVeil[call-media]: microphone capture refused after grant');
+  }
+
+  void _markMicrophoneUnavailable(String callId) {
+    final call = _activeCall;
+    if (call == null || call.callId != callId) return;
+    final requestedMuted = _microphoneState.mutedForCall(callId);
+    if (_startedWithoutMicrophone && requestedMuted) return;
+    _microphoneState.setMuted(true);
+    _activeCall = call.copyWith(micOn: false);
+    _startedWithoutMicrophone = true;
+    try {
+      _engine?.trySetMicMuted(true);
+    } catch (_) {}
+    diagnosticJournal.record(
+      DiagnosticEvent.microphoneControl,
+      values: {
+        DiagnosticMetric.enabled: requestedMuted ? 0 : 1,
+        DiagnosticMetric.success: 0,
+      },
+    );
+    _microphoneUnavailable.add(callId);
   }
 
   void _reportCapturePermission(
@@ -656,6 +717,7 @@ class VeilCallMediaController implements CallMediaController {
   bool _startedWithoutMicrophone = false;
   @override
   bool get startedWithoutMicrophone => _startedWithoutMicrophone;
+  int _microphonePermissionRevision = 0;
   CallMicrophonePermission? _microphonePermission;
   final _cameraState = CallCameraState();
   bool _startedWithoutCamera = false;
@@ -1941,13 +2003,16 @@ class VeilCallMediaController implements CallMediaController {
         _mediaEpoch == epoch &&
         _activeCall?.callId == call.callId &&
         _microphoneState.belongsToCall(call.callId);
+    final permissionRevision = _microphonePermissionRevision;
+    bool currentMicrophoneRequest() =>
+        currentStart() && _microphonePermissionRevision == permissionRevision;
     await _loadDevicePreferences(call.callId);
     if (!currentStart()) return false;
     await _networkActivity.acquire(_networkActivityOwner);
     if (!currentStart()) return false;
     // Before capture opens: the grant must exist by the time the screen can
     // lock, and the typed service may only start while the app is visible.
-    if (call.media.audio) {
+    if (call.media.audio && currentMicrophoneRequest()) {
       await _microphoneForeground.setActive(true);
       if (!currentStart()) return false;
     }
@@ -1959,14 +2024,13 @@ class VeilCallMediaController implements CallMediaController {
     // so a prompt can still complete while the call comes up.
     final permissionRequests = <Future<void>>[];
     Future<bool>? cameraPermission;
-    _microphonePermission = null;
-    if (call.media.audio) {
+    if (currentMicrophoneRequest()) _microphonePermission = null;
+    if (call.media.audio && currentMicrophoneRequest()) {
       diagnosticJournal.recordMediaPermission(video: false);
       final microphonePermission = MacMediaPermissions.requestMicrophoneAccess()
           .then((status) async {
-            if (currentStart()) {
-              _reportCapturePermission(call.callId, status, camera: false);
-            }
+            if (!currentMicrophoneRequest()) return false;
+            _reportCapturePermission(call.callId, status, camera: false);
             final granted = status == MediaPermissionStatus.allowed;
             devLog(() => 'xVeil[call-media]: mic permission=$granted');
             diagnosticJournal.recordMediaPermission(
@@ -1975,10 +2039,7 @@ class VeilCallMediaController implements CallMediaController {
             );
             await _microphoneForeground.activateWhenMicrophoneGranted(
               Future<bool>.value(granted),
-              isCurrent: () =>
-                  _mediaEpoch == epoch &&
-                  _activeCall?.callId == call.callId &&
-                  _microphoneState.belongsToCall(call.callId),
+              isCurrent: currentMicrophoneRequest,
             );
             return granted;
           });
@@ -2593,14 +2654,19 @@ class VeilCallMediaController implements CallMediaController {
     // Android endpoint configured mic-off neither opens AudioRecord briefly
     // nor burns capture/Opus CPU just to encode silence. A pending Android
     // permission also keeps capture stopped while the receive path starts.
-    final microphonePermission = _microphonePermission;
-    final requestedMuted = _microphoneState.mutedForCall(call.callId);
-    engine.setMicMuted(
-      microphonePermission?.captureMuted(requestedMuted) ?? requestedMuted,
-    );
+    bool captureMuted(CallMicrophonePermission? permission) {
+      final requested = _microphoneState.mutedForCall(call.callId);
+      return permission?.captureMuted(requested) ?? requested;
+    }
+
+    final initialMute = captureMuted(_microphonePermission);
+    engine.setMicMuted(initialMute);
     // Select communication/headset routing before opening the physical streams.
     await whileOnNetwork(_audioRouter.useDefaultFor(call.media));
     if (!currentStartupEngine()) return retireStartup();
+    final microphonePermission = _microphonePermission;
+    final mute = captureMuted(microphonePermission);
+    if (mute != initialMute) engine.setMicMuted(mute);
     var nativeAudioOk = engine.startAudio(send: true, recv: true);
     var startupStats = nativeAudioOk
         ? const <String, dynamic>{}
@@ -2626,7 +2692,7 @@ class VeilCallMediaController implements CallMediaController {
       started: nativeAudioOk,
       stats: startupStats,
     );
-    _startedWithoutMicrophone = false;
+    _startedWithoutMicrophone = microphonePermission?.denied == true;
     if (audioStart == CallAudioStartState.receiveOnly) {
       // A desktop without an input device must still hear its caller. Keep
       // only the proven working output, and expose the actual mute posture.
@@ -2668,44 +2734,24 @@ class VeilCallMediaController implements CallMediaController {
           _microphoneState.belongsToCall(call.callId);
       void unavailable() {
         if (!isCurrent()) return;
-        final requestedMuted = _microphoneState.mutedForCall(call.callId);
-        _microphoneState.setMuted(true);
-        _activeCall = _activeCall!.copyWith(micOn: false);
-        _startedWithoutMicrophone = true;
-        try {
-          engine.trySetMicMuted(true);
-        } catch (_) {}
-        diagnosticJournal.record(
-          DiagnosticEvent.microphoneControl,
-          values: {
-            DiagnosticMetric.enabled: requestedMuted ? 0 : 1,
-            DiagnosticMetric.success: 0,
-          },
-        );
-        _microphoneUnavailable.add(call.callId);
+        _markMicrophoneUnavailable(call.callId);
       }
+
       unawaited(
-        microphonePermission.applyWhenGranted(
-          isCurrent: isCurrent,
-          isMuted: () => _microphoneState.mutedForCall(call.callId),
-          onDenied: unavailable,
-          apply: (muted) {
-            if (!engine.trySetMicMuted(muted)) {
+        microphonePermission
+            .applyWhenGranted(
+              isCurrent: isCurrent,
+              isMuted: () => _microphoneState.mutedForCall(call.callId),
+              onDenied: unavailable,
+              apply: (muted) =>
+                  _applyMicrophoneGrant(call.callId, engine, muted: muted),
+            )
+            .catchError((Object _) {
               unavailable();
               devLog(
-                () => 'xVeil[call-media]: microphone capture refused after grant',
+                () => 'xVeil[call-media]: microphone grant capture failed',
               );
-              return;
-            }
-            if (!muted) _startedWithoutMicrophone = false;
-            devLog(
-              () => 'xVeil[call-media]: microphone grant applied captureMuted=$muted',
-            );
-          },
-        ).catchError((Object _) {
-          unavailable();
-          devLog(() => 'xVeil[call-media]: microphone grant capture failed');
-        }),
+            }),
       );
     }
     var videoOk = false;
@@ -3280,6 +3326,7 @@ class VeilCallMediaController implements CallMediaController {
 
   @override
   Future<bool> setMicMuted(bool muted) async {
+    if (!muted && _microphonePermission?.denied == true) return false;
     final changed = muted != _microphoneState.muted;
     if (changed) {
       _peerAudioPlayout.invalidateMeasurement();

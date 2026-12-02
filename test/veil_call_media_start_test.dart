@@ -21,6 +21,7 @@ import 'package:xveil/state/android_native_call_camera.dart';
 import 'package:xveil/state/call_audio_route.dart';
 import 'package:xveil/state/call_microphone_state.dart';
 import 'package:xveil/state/call_service.dart';
+import 'package:xveil/state/mac_media_permissions.dart';
 import 'package:xveil/state/messaging.dart';
 
 NodeId _id(int value) => NodeId(Uint8List.fromList(List.filled(32, value)));
@@ -4034,6 +4035,72 @@ void main() {
         await sub.cancel();
       }
     });
+  }
+
+  for (final (latest, duringCall, startMuted) in [
+    (MediaPermissionStatus.allowed, false, false),
+    (MediaPermissionStatus.allowed, true, false),
+    (MediaPermissionStatus.allowed, true, true),
+    (MediaPermissionStatus.denied, true, false),
+    (MediaPermissionStatus.restricted, false, false),
+  ]) {
+    test('microphone startup reply cannot replace a newer ${latest.name} '
+        'result (media started=$duringCall, mic muted=$startMuted)', () async {
+      const channel = MethodChannel('xveil/media_permissions');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final entered = Completer<void>();
+      final initial = Completer<bool>();
+      messenger.setMockMethodCallHandler(channel, (_) {
+        entered.complete();
+        return initial.future;
+      });
+      final engine = _Engine(nativeStarted: true, capture: 1);
+      final controller = VeilCallMediaController(
+        _Transport(),
+        engineFactory:
+            ({required veilChan, required localId, required peerId}) => engine,
+        microphonePermissionFactory: CallMicrophonePermission.new,
+      );
+      final call = _call().copyWith(micOn: !startMuted);
+      final starting = controller.start(call);
+      final allowed = latest == MediaPermissionStatus.allowed;
+      try {
+        await entered.future.timeout(const Duration(seconds: 5));
+        if (duringCall) {
+          expect(await starting, isTrue);
+          expect(engine.mutes.last, isTrue);
+        }
+        controller.reportCapturePermission(call.callId, latest, camera: false);
+        initial.complete(!allowed);
+        expect(await starting, isTrue);
+        await pumpEventQueue();
+
+        expect(controller.capturePermissions.value?.microphone, latest);
+        expect(engine.mutes.last, !allowed || startMuted);
+        expect(controller.startedWithoutMicrophone, !allowed);
+        expect(engine.disposed, isFalse);
+        if (!allowed) {
+          expect(engine.mutes, everyElement(isTrue));
+          expect(await controller.setMicMuted(false), isFalse);
+          controller.reportCapturePermission(
+            call.callId,
+            MediaPermissionStatus.allowed,
+            camera: false,
+          );
+          expect(await controller.setMicMuted(false), isTrue);
+          expect(engine.mutes.last, isFalse);
+        }
+      } finally {
+        if (!initial.isCompleted) initial.complete(false);
+        try {
+          await starting;
+          await controller.stop();
+        } finally {
+          messenger.setMockMethodCallHandler(channel, null);
+        }
+      }
+    }, skip: !MacMediaPermissions.hasPermissionBridge);
   }
 
   test(

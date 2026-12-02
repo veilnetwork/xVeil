@@ -36,10 +36,16 @@ class CallMicrophonePermission {
     });
   }
 
-  bool _granted = false;
+  CallMicrophonePermission.denied() : _granted = false {
+    result = Future<bool>.value(false);
+  }
+
+  bool? _granted;
   late final Future<bool> result;
 
-  bool captureMuted(bool requestedMuted) => !_granted || requestedMuted;
+  bool get denied => _granted == false;
+
+  bool captureMuted(bool requestedMuted) => _granted != true || requestedMuted;
 
   Future<void> applyWhenGranted({
     required bool Function() isCurrent,
