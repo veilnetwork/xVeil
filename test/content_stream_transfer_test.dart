@@ -729,6 +729,20 @@ SpaceOpener _mem() {
   return ({required password, required bool create}) => s;
 }
 
+class _ServeRecordReadFailure extends HiddenVolumeStorage {
+  _ServeRecordReadFailure() : super(_mem());
+
+  String? unreadableKey;
+
+  @override
+  Future<String?> getSetting(String key) async {
+    if (key == unreadableKey) {
+      throw const FileSystemException('cannot read external source record');
+    }
+    return super.getSetting(key);
+  }
+}
+
 void main() {
   late NodeId a, b;
   late _StreamLink tA, tB;
@@ -783,6 +797,79 @@ void main() {
     );
     await Future<void>.delayed(const Duration(milliseconds: 80));
     return cid;
+  }
+
+  for (final stream in [false, true]) {
+    test(
+      'a stored copy can serve with unreadable source metadata (stream=$stream)',
+      () async {
+        await mA.dispose();
+        final storage = _ServeRecordReadFailure();
+        sA = storage;
+        await sA.open(password: 'a', createIfMissing: true);
+        await sA.upsertContact(
+          Contact(nodeId: b, status: ContactStatus.accepted),
+        );
+        await mB.setFileDownloadPolicy(
+          mB.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
+        );
+        mA = MessagingService(tA, sA, contentPacing: Duration.zero)..start();
+        final data = _rnd(40000, 221);
+        final cid = await mA.sendContent(b, data, 'stored-copy.bin');
+        expect(await sA.hasFile(cid), isTrue);
+        expect(await sA.loadFile('mf:$cid'), isNotNull);
+        await mA.dispose();
+        storage.unreadableKey = 'served:$cid';
+        mA = MessagingService(tA, sA, contentPacing: Duration.zero)..start();
+
+        if (stream) {
+          final client = (await tB.openStream(a))!;
+          try {
+            await client.write(
+              Uint8List(48)..setAll(0, [
+                for (var i = 0; i < cid.length; i += 2)
+                  int.parse(cid.substring(i, i + 2), radix: 16),
+              ]),
+            );
+            final received = BytesBuilder(copy: false);
+            while (true) {
+              final next = await client.read().timeout(
+                const Duration(seconds: 4),
+              );
+              if (next.isEmpty) break;
+              received.add(next);
+            }
+            expect(_containsSlice(received.takeBytes(), data), isTrue);
+          } finally {
+            await client.close();
+          }
+        } else {
+          final chunk = tB
+              .messages()
+              .map((inbound) => WireEnvelope.decode(inbound.payload))
+              .where((envelope) => envelope.kind == WireKind.pieceChunk)
+              .map((envelope) => parsePieceChunk(envelope.body))
+              .firstWhere(
+                (part) => part.contentId == cid && part.chunkIndex == 0,
+              )
+              .timeout(const Duration(seconds: 4));
+          final delivered = expectLater(chunk, completes);
+          await mA.deliverInbound(
+            InboundMessage(
+              src: b,
+              payload: pieceRequestEnvelope(
+                contentId: cid,
+                indices: [0],
+              ).withFrameId('creq:$cid').encode(),
+              provenance: SenderProvenance.sessionPeer,
+            ),
+          );
+          await delivered;
+          final payload = (await chunk).data;
+          expect(payload, Uint8List.sublistView(data, 0, payload.length));
+        }
+      },
+    );
   }
 
   test(

@@ -7,6 +7,25 @@ part of 'messaging_core.dart';
 /// fields of [MessagingService], so extraction does not alter lifecycle, wire
 /// format or the public API.
 extension _MessagingContentServer on MessagingService {
+  Future<({_ServedRecord? record, bool useStoredBlob})> _readServeRecord(
+    String cid,
+    ContentManifest? manifest, {
+    _ServedRecord? liveRecord,
+  }) async {
+    if (liveRecord != null) return (record: liveRecord, useStoredBlob: false);
+    try {
+      final raw = await _storage.getSetting('served:$cid');
+      return (record: _parseServedRecord(raw), useStoredBlob: false);
+    } catch (error, stack) {
+      // The encrypted copy can serve independently of the original path.
+      // An unreadable record gives no authorization to read an external file.
+      if (!_disposed && manifest != null && await _storage.hasFile(cid)) {
+        return (record: null, useStoredBlob: true);
+      }
+      Error.throwWithStackTrace(error, stack);
+    }
+  }
+
   /// Put [contentId] back into [_serving] from what survived on disk, then
   /// answer the request that found it missing.
   ///
@@ -20,16 +39,17 @@ extension _MessagingContentServer on MessagingService {
     final cid = req.contentId;
     try {
       var manifest = await _loadPersistedManifest(cid);
-      final record = _parseServedRecord(
-        await _storage.getSetting('served:$cid'),
-      );
+      final stored = await _readServeRecord(cid, manifest);
+      final record = stored.record;
       if (manifest == null &&
           record != null &&
           await _servedSourceStillAuthorized(cid, record)) {
         manifest = await _rebuildManifestFromServedRecord(cid, record);
       }
       if (manifest == null ||
-          (record == null && !await _storage.hasFile(cid))) {
+          (record == null &&
+              !stored.useStoredBlob &&
+              !await _storage.hasFile(cid))) {
         return;
       }
       // Restore metadata; the detached serve selects and owns its own handle.
@@ -159,16 +179,19 @@ extension _MessagingContentServer on MessagingService {
     var preparationExpired = false;
     Future<({ServeSource? source, bool owned, bool available})>
     prepare() async {
-      final record =
-          live.sourceRecord ??
-          _parseServedRecord(
-            await _storage.getSetting('served:${manifest.contentId}'),
-          );
+      final stored = await _readServeRecord(
+        manifest.contentId,
+        manifest,
+        liveRecord: live.sourceRecord,
+      );
+      if (stored.useStoredBlob) {
+        return (source: null, owned: false, available: true);
+      }
       final selected = await _selectServedSource(
         manifest.contentId,
         manifest,
         live,
-        record,
+        stored.record,
       );
       return (
         source: selected.source,
@@ -561,24 +584,27 @@ extension _MessagingContentServer on MessagingService {
         return;
       }
       ServeSource? source;
-      var canReadStoredBlob = false;
       final live = _serving[cid];
-      final record =
-          live?.sourceRecord ??
-          _parseServedRecord(await _storage.getSetting('served:$cid'));
       var manifest = live?.manifest ?? await _loadPersistedManifest(cid);
+      final stored = await _readServeRecord(
+        cid,
+        manifest,
+        liveRecord: live?.sourceRecord,
+      );
+      final record = stored.record;
+      var canReadStoredBlob = stored.useStoredBlob;
       // Rebuild a missing or unusable manifest from the durable source record.
       if (manifest == null) {
         if (record != null && await _servedSourceStillAuthorized(cid, record)) {
           manifest = await _rebuildManifestFromServedRecord(cid, record);
         }
       }
-      if (manifest != null) {
+      if (manifest != null && !canReadStoredBlob) {
         final selected = await _selectServedSource(cid, manifest, live, record);
         source = selected.source;
         if (selected.owned) durable = source;
       }
-      if (source == null && manifest != null) {
+      if (source == null && manifest != null && !canReadStoredBlob) {
         canReadStoredBlob = await _storage.hasFile(cid);
       }
       if (manifest == null || (source == null && !canReadStoredBlob)) {
