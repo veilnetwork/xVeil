@@ -2563,15 +2563,7 @@ extension _MessagingContentPull on MessagingService {
             if (sink != null) {
               await sink.write(pi * m.pieceSize, piece);
             } else {
-              await _storage.storeFilePiece(
-                cid,
-                pi,
-                m.pieceCount,
-                m.pieceSize,
-                m.size,
-                piece,
-                name: m.name,
-              );
+              await _storage.storeVerifiedFilePiece(m, pi, piece);
             }
             committedPieces++;
             if (isCurrent() && piece.isNotEmpty) {
@@ -3018,15 +3010,7 @@ extension _MessagingContentPull on MessagingService {
           await sink.write(f.pieceIndex * m.pieceSize, piece);
         } else {
           // Store via the Storage port (encrypted on-disk tier / in-volume).
-          await _storage.storeFilePiece(
-            m.contentId,
-            f.pieceIndex,
-            m.pieceCount,
-            m.pieceSize,
-            m.size,
-            piece,
-            name: m.name,
-          );
+          await _storage.storeVerifiedFilePiece(m, f.pieceIndex, piece);
         }
       } catch (e) {
         fetch.xfer.unverify(f.pieceIndex); // write failed → re-request it
@@ -3075,8 +3059,7 @@ extension _MessagingContentPull on MessagingService {
     }
   }
 
-  /// A content transfer completed: its pieces were already streamed to disk
-  /// (storeFilePiece in [_onPieceChunk]), so the blob is hasFile-complete.
+  /// Finalize a content transfer after all verified pieces are stored.
   /// Ordinary 1:1 transfers ensure the OFFER exists; group-scoped pulls retain
   /// the same manifest/serving state without creating a direct-chat row.
   Future<void> _persistReceivedContent(

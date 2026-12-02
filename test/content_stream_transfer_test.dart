@@ -1128,6 +1128,50 @@ void main() {
     );
   }
 
+  for (final datagrams in [false, true]) {
+    test(
+      'download replaces a damaged stored piece (datagrams=$datagrams)',
+      () async {
+        await mB.dispose();
+        mB = MessagingService(
+          tB,
+          sB,
+          contentPacing: Duration.zero,
+          streamRangeEnabled: false,
+          streamPullMaxAttempts: 1,
+          streamRequestTimeout: const Duration(milliseconds: 150),
+        )..start();
+        const name = 'repair.bin';
+        const pieceSize = ContentManifest.defaultPieceSize;
+        final data = _rnd(pieceSize + 4096, 335);
+        final manifest = ContentManifest.fromBytes(name, data);
+        final cid = manifest.contentId;
+        final damaged = Uint8List.fromList(data.sublist(0, pieceSize));
+        damaged[0] ^= 0xff;
+        await sB.storeFilePiece(
+          cid,
+          0,
+          manifest.pieceCount,
+          pieceSize,
+          manifest.size,
+          damaged,
+          name: name,
+        );
+        expect(await sB.hasFile(cid), isFalse);
+        expect(await advertiseFromA(data, name: name), cid);
+        if (datagrams) tB.openStreamFailures = 100;
+        final received = mB.contentReceived.firstWhere(
+          (e) => e.contentId == cid,
+        );
+        received.ignore();
+        expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+        await received.timeout(const Duration(seconds: 10));
+        expect(tB.openedStreamCount, datagrams ? 0 : 1);
+        expect(await sB.loadFile(cid), data);
+      },
+    );
+  }
+
   test('an unanswered datagram probe leaves a slow stream available', () async {
     final bytes = _rnd(ContentManifest.defaultPieceSize + 8192, 275);
     final cid = await advertiseFromA(bytes, name: 'slow-handshake.bin');
