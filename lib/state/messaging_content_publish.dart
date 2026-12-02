@@ -220,7 +220,7 @@ extension _MessagingContentPublish on MessagingService {
     final manifest =
         _serving[cid]?.manifest ??
         await _loadPersistedManifest(cid) ??
-        await _recoverRetryManifest(cid);
+        await _recoverSourceManifest(cid, message);
     if (manifest == null) return null;
     // Re-bind THIS message's event identity rather than whichever send last
     // occupied `_serving[cid]`: one blob may be offered to several contacts,
@@ -236,30 +236,54 @@ extension _MessagingContentPublish on MessagingService {
     ).frame;
   }
 
-  Future<ContentManifest?> _recoverRetryManifest(String cid) async {
+  Future<ContentManifest?> _recoverSourceManifest(
+    String cid,
+    Message message,
+  ) async {
     if (_disposed || sourceOpener == null) return null;
     final key = 'served:$cid';
     try {
       final setting = await _storage.getSetting(key);
       final record = _parseServedRecord(setting);
-      if (setting == null || record == null || record.size == null) return null;
+      if (setting == null || record == null) return null;
+      final size = record.size ?? message.fileSize;
+      final name = record.name ?? message.fileName;
+      if (size == null || size < 0 || name == null) return null;
       final stamp = await veilSourceStamp(record.path);
-      if (_disposed || (stamp != null && stamp.size != record.size)) {
+      if (_disposed || (stamp != null && stamp.size != size)) {
         return null;
       }
+      final preferred =
+          record.pieceSize ?? MessagingService.adaptivePieceSize(size);
+      // Older senders limited their manifest to 70 pieces and saved only the
+      // path. Try that layout as well, retaining the current piece-size bound.
+      final oldPieceSize = size ~/ 70 + (size % 70 == 0 ? 0 : 1);
+      final pieceSizes = [
+        preferred,
+        if (record.pieceSize == null &&
+            oldPieceSize > preferred &&
+            oldPieceSize <= ContentManifest.maxPieceBytes)
+          oldPieceSize,
+      ];
       return await _contentServing.recoverOfferManifest(
         cid,
         (setting: setting, stamp: stamp),
         () async {
           try {
-            if (!await _servedSourceStillAuthorized(cid, record) || _disposed) {
-              return null;
+            ContentManifest? manifest;
+            for (final pieceSize in pieceSizes) {
+              if (!await _servedSourceStillAuthorized(cid, record) ||
+                  _disposed) {
+                return null;
+              }
+              manifest = await _rebuildManifestFromServedRecord(
+                cid,
+                _recordWithLayout(record, name, size, pieceSize),
+                persist: false,
+              );
+              if (manifest != null || _disposed) break;
+              if (stamp != await veilSourceStamp(record.path)) return null;
             }
-            final manifest = await _rebuildManifestFromServedRecord(
-              cid,
-              record,
-              persist: false,
-            );
             if (manifest == null ||
                 _disposed ||
                 await _storage.getSetting(key) != setting ||
@@ -276,7 +300,12 @@ extension _MessagingContentPublish on MessagingService {
             _serving[cid] = (
               manifest: manifest,
               source: null,
-              sourceRecord: record,
+              sourceRecord: _recordWithLayout(
+                record,
+                manifest.name,
+                manifest.size,
+                manifest.pieceSize,
+              ),
               servedAt: _now(),
             );
             _evictServing();
@@ -300,6 +329,19 @@ extension _MessagingContentPublish on MessagingService {
       return null;
     }
   }
+
+  _ServedRecord _recordWithLayout(
+    _ServedRecord record,
+    String name,
+    int size,
+    int pieceSize,
+  ) => (
+    path: record.path,
+    size: record.size ?? size,
+    pieceSize: record.pieceSize ?? pieceSize,
+    name: record.name ?? name,
+    roots: record.roots,
+  );
 
   /// Parsed `served:$cid` record. Legacy records are a bare path string; new
   /// ones are JSON `{path,size,pieceSize,name,roots}` so the manifest can be
@@ -354,7 +396,13 @@ extension _MessagingContentPublish on MessagingService {
   }) async {
     final size = rec.size;
     final pieceSize = rec.pieceSize;
-    if (size == null || pieceSize == null) return null;
+    if (size == null ||
+        size < 0 ||
+        pieceSize == null ||
+        pieceSize <= 0 ||
+        pieceSize > ContentManifest.maxPieceBytes) {
+      return null;
+    }
     final src = openedSource ?? await sourceOpener?.call(rec.path);
     if (src == null) return null;
     try {
@@ -559,10 +607,17 @@ extension _MessagingContentPublish on MessagingService {
   /// takes effect on a timer is not a revoke.
   Future<ServeSource?> _openVerifiedServedSource(
     String cid,
-    _ServedRecord rec,
+    _ServedRecord record,
+    ContentManifest manifest,
   ) async {
     final opener = sourceOpener;
     if (opener == null) return null;
+    final rec = _recordWithLayout(
+      record,
+      manifest.name,
+      manifest.size,
+      manifest.pieceSize,
+    );
     if (!await _servedSourceStillAuthorized(cid, rec)) return null;
     final before = await veilSourceStamp(rec.path);
     final source = await opener(rec.path);
@@ -631,7 +686,7 @@ extension _MessagingContentPublish on MessagingService {
       return absent;
     }
     if (sourceOpener != null && record != null) {
-      final opened = await _openVerifiedServedSource(cid, record);
+      final opened = await _openVerifiedServedSource(cid, record, manifest);
       if (opened != null) {
         return (source: _guardServedReads(cid, opened, record), owned: true);
       }

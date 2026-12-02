@@ -522,7 +522,11 @@ class _MessagingContentAvailability {
 
       var served = _owner._serving[contentId];
       if (served == null) {
-        final restored = await _restoreReofferSource(contentId, isCurrent);
+        final restored = await _restoreReofferSource(
+          contentId,
+          isCurrent,
+          post: post,
+        );
         // A different send can install this content while disk I/O is pending.
         served = _owner._serving[contentId];
         if (restored != null) {
@@ -604,8 +608,9 @@ class _MessagingContentAvailability {
 
   Future<_ServedContent?> _restoreReofferSource(
     String contentId,
-    bool Function() isCurrent,
-  ) async {
+    bool Function() isCurrent, {
+    required Message? post,
+  }) async {
     var manifest = await _owner._loadPersistedManifest(contentId);
     if (!isCurrent()) return null;
     if (manifest != null && await _owner._storage.hasFile(contentId)) {
@@ -621,13 +626,25 @@ class _MessagingContentAvailability {
       await _owner._storage.getSetting('served:$contentId'),
     );
     if (record == null || !isCurrent()) return null;
+    if (manifest == null && record.pieceSize == null && post != null) {
+      // Old source paths need the original file message's name and size.
+      await _owner._recoverSourceManifest(contentId, post);
+      return isCurrent() ? _owner._serving[contentId] : null;
+    }
     // A full container may have kept the source record but lost the manifest.
-    manifest ??= await _owner._rebuildManifestFromServedRecord(
+    if (manifest == null &&
+        await _owner._servedSourceStillAuthorized(contentId, record)) {
+      manifest = await _owner._rebuildManifestFromServedRecord(
+        contentId,
+        record,
+      );
+    }
+    if (manifest == null || !isCurrent()) return null;
+    final source = await _owner._openVerifiedServedSource(
       contentId,
       record,
+      manifest,
     );
-    if (manifest == null || !isCurrent()) return null;
-    final source = await _owner._openVerifiedServedSource(contentId, record);
     if (source == null) return null;
     return (
       manifest: manifest,

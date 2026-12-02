@@ -312,7 +312,15 @@ void main() {
     );
   }
 
-  for (final scenario in ['intact', 'changed', 'changed-on-disk', 'revoked']) {
+  for (final scenario in [
+    'intact',
+    'changed',
+    'changed-on-disk',
+    'revoked',
+    'legacy-path',
+    'legacy-path-with-manifest',
+    'legacy-path-reoffer',
+  ]) {
     test(
       'a cold file offer retries from its recorded source ($scenario)',
       () async {
@@ -346,7 +354,22 @@ void main() {
         ))!;
         final outgoing = (await sA.loadMessages(b.hex)).single;
         expect(tA.offers, 1);
-        await sA.deleteStoredFile('$kContentManifestFilePrefix$cid');
+        if (scenario.startsWith('legacy-path')) {
+          await sA.putSetting('served:$cid', path);
+        }
+        if (scenario != 'legacy-path-with-manifest') {
+          await sA.deleteStoredFile('$kContentManifestFilePrefix$cid');
+        }
+        if (scenario == 'legacy-path-reoffer') {
+          expect(
+            await sA.markMessageStatus(
+              b.hex,
+              outgoing.id,
+              MessageStatus.delivered,
+            ),
+            isTrue,
+          );
+        }
         await mA.dispose();
 
         tA.peer = tB;
@@ -376,7 +399,7 @@ void main() {
               }
               ..start();
 
-        if (scenario != 'intact') {
+        if (scenario == 'changed' || file != null || delegated) {
           await mA.reconcileOnConnect();
           await mA.flushOutbox();
           expect(reopens, 1, reason: 'failed verification is rate limited');
@@ -399,13 +422,67 @@ void main() {
             .firstWhere((event) => event.contentId == cid)
             .timeout(const Duration(seconds: 4));
         final delivered = expectLater(received, completes);
-        await mA.reconcileOnConnect();
+        if (scenario == 'legacy-path-reoffer') {
+          expect(
+            await mB.downloadContent(a, cid),
+            ContentDownloadResult.requestedReoffer,
+          );
+        } else {
+          await mA.reconcileOnConnect();
+        }
         await delivered;
         expect((await waitFiles(sB, a, 1)).single.id, outgoing.id);
         expect(await sB.loadFile(cid), bytes);
       },
     );
   }
+
+  test('a path-only record with the former 70-piece layout retries', () async {
+    const name = 'legacy-layout.bin';
+    const path = 'mem://legacy-layout.bin';
+    final size = 70 * ContentManifest.defaultPieceSize + 1;
+    final bytes = Uint8List(size)..[size - 1] = 37;
+    final manifest = ContentManifest.fromBytes(
+      name,
+      bytes,
+      pieceSize: (size + 69) ~/ 70,
+    );
+    await sA.putSetting('served:${manifest.contentId}', path);
+    final outgoing = await sA.appendMessage(
+      Message(
+        id: 'legacy-file-layout',
+        conversationId: b.hex,
+        direction: MessageDirection.outgoing,
+        body: name,
+        status: MessageStatus.sent,
+        timestamp: DateTime.now(),
+        author: a.hex,
+        fileId: manifest.contentId,
+        fileName: name,
+        fileSize: size,
+      ),
+    );
+    await mA.dispose();
+    mA = MessagingService(tA, sA, contentPacing: Duration.zero)
+      ..sourceOpener = (candidate) async {
+        expect(candidate, path);
+        return (
+          read: (int offset, int length) async =>
+              Uint8List.sublistView(bytes, offset, offset + length),
+          close: () async {},
+        );
+      }
+      ..start();
+    await mA.reconcileOnConnect();
+    final incoming = await waitFiles(
+      sB,
+      a,
+      1,
+      timeout: const Duration(seconds: 4),
+    );
+    expect(incoming.single.id, outgoing.id);
+    expect(incoming.single.fileContentId, manifest.contentId);
+  });
 
   // A content offer carries the sender's event slot in the manifest, so that
   // number reaches storage by a route of its own — and takes the same bound as
