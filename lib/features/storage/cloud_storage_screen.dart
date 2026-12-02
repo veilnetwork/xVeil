@@ -8,7 +8,6 @@ import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../core/error_journal.dart';
 import '../../core/ids.dart';
 import '../../data/storage/materialized_view.dart'
     show MaterializedViewUnreadable;
@@ -1745,9 +1744,9 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
                               Text(
                                 error is MaterializedViewUnreadable
                                     ? l.cloudIndexUnreadable
-                                    : ErrorJournal.redact(
-                                        error.toString(),
-                                        maxLength: 160,
+                                    : shownCause(
+                                        error,
+                                        kind: 'cloud-load',
                                       ),
                                 textAlign: TextAlign.center,
                               ),

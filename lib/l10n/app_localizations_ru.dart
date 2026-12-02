@@ -2261,6 +2261,10 @@ class AppL10nRu extends AppL10n {
   String get chatHeldDiscard => 'Удалить';
 
   @override
+  String get chatHeldLoadFailed =>
+      'Не удалось загрузить сообщения, сохранённые во время блокировки контакта.';
+
+  @override
   String get chatRequestHint => 'Напишите запрос на связь…';
 
   @override
@@ -2999,16 +3003,10 @@ class AppL10nRu extends AppL10n {
   String get cloudFolderMoved => 'Документ перемещён';
 
   @override
-  String get cloudFolderFailed => 'Не удалось изменить папку';
-
-  @override
   String get cloudRename => 'Переименовать';
 
   @override
   String get cloudRenameHint => 'Имя файла';
-
-  @override
-  String get cloudRenameFailed => 'Не удалось переименовать файл';
 
   @override
   String get cloudSearch => 'Поиск';

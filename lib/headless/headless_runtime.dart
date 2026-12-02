@@ -337,12 +337,12 @@ class HeadlessRuntime {
               contentId,
               ttl: kSpacePublicMediaGrantRequestWindow,
             ),
-        startContentPull: (holder, contentId) async {
-          await messaging!.downloadContent(holder, contentId);
-        },
-        startContentPullFromAny: (holders, contentId) async {
-          await messaging!.downloadGroupContentFromAny(holders, contentId);
-        },
+        startContentPull: (holder, contentId) async =>
+            await messaging!.downloadContent(holder, contentId) !=
+            ContentDownloadResult.noOffer,
+        startContentPullFromAny: (holders, contentId) async =>
+            await messaging!.downloadGroupContentFromAny(holders, contentId) !=
+            ContentDownloadResult.noOffer,
         startPublicContentPullFromAny: (holders, contentId) async {
           await messaging!.downloadPublicSpaceContentFromAny(
             holders,

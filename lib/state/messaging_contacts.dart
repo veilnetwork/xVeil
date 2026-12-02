@@ -37,8 +37,15 @@ class _MessagingContacts {
   }
 
   Future<void> close() async {
-    while (_acceptances.isNotEmpty) {
-      await Future.wait(_acceptances.toList());
+    while (_acceptances.isNotEmpty ||
+        _heldWrites.isNotEmpty ||
+        _heldReleases.isNotEmpty) {
+      await Future.wait([
+        ..._acceptances,
+        ..._heldWrites.values,
+        for (final release in _heldReleases.values)
+          release.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+      ]);
     }
   }
 
@@ -835,6 +842,28 @@ class _MessagingContacts {
 
   final Map<String, Set<String>> _heldIdsByPeer = {};
   final Set<String> _releasingHeldIds = {};
+  final _heldWrites = <String, Future<void>>{};
+  final _heldReleases = <String, Future<int>>{};
+
+  Future<T> _withHeldQueue<T>(NodeId peer, Future<T> Function() work) {
+    if (_owner._disposed) {
+      return Future.error(StateError('messaging service is closed'));
+    }
+    final key = peer.hex;
+    final previous = _heldWrites[key] ?? Future<void>.value();
+    final result = previous.then((_) {
+      if (_owner._disposed) throw StateError('messaging service is closed');
+      return work();
+    });
+    late final Future<void> tail;
+    tail = result
+        .then<void>((_) {}, onError: (Object _, StackTrace _) {})
+        .whenComplete(() {
+          if (identical(_heldWrites[key], tail)) _heldWrites.remove(key);
+        });
+    _heldWrites[key] = tail;
+    return result;
+  }
 
   String _heldIdKey(NodeId peer, String id) => '${peer.hex}\u001f$id';
 
@@ -844,9 +873,11 @@ class _MessagingContacts {
   Future<bool> isHeld(NodeId peer, String id) async {
     final cached = _heldIdsByPeer[peer.hex];
     if (cached != null) return cached.contains(id);
-    final held = await _loadHeld(peer);
-    final ids = _heldIdsByPeer[peer.hex] = {for (final h in held) h.id};
-    return ids.contains(id);
+    return _withHeldQueue(peer, () async {
+      final held = await _loadHeld(peer);
+      final ids = _heldIdsByPeer[peer.hex] = {for (final h in held) h.id};
+      return ids.contains(id);
+    });
   }
 
   String _heldKey(NodeId peer) => 'held-while-blocked:${peer.hex}';
@@ -865,23 +896,41 @@ class _MessagingContacts {
   );
 
   Future<List<_HeldBlockedMessage>> _loadHeld(NodeId peer) async {
-    try {
-      final raw = await _owner._storage.loadFile(_heldKey(peer));
-      if (raw == null) return [];
-      final list = jsonDecode(utf8.decode(raw));
-      if (list is! List) return [];
-      return [
-        for (final e in list)
-          if (e is Map && e['i'] is String && e['w'] is String)
-            (
-              id: e['i'] as String,
-              wire: e['w'] as String,
-              receivedAtMs: e['t'] is int ? e['t'] as int : null,
-            ),
-      ];
-    } catch (_) {
+    final id = _heldKey(peer);
+    final storage = _owner._storage;
+    final raw = await storage.loadFile(id, maxBytes: kMaxStoredFileBytes);
+    if (raw == null) {
+      // An existing object can fail a bounded or incomplete read. Only an
+      // absent object is an empty queue that we may recreate.
+      if (await storage.fileSize(id) != null || await storage.hasFile(id)) {
+        throw const FormatException('Held message queue could not be read');
+      }
       return [];
     }
+    final Object? list;
+    try {
+      list = jsonDecode(utf8.decode(raw));
+    } on FormatException {
+      throw const FormatException('Invalid held message queue');
+    }
+    if (list is! List) {
+      throw const FormatException('Invalid held message queue');
+    }
+    final held = <_HeldBlockedMessage>[];
+    for (final row in list) {
+      if (row is! Map ||
+          row['i'] is! String ||
+          row['w'] is! String ||
+          (row['t'] != null && row['t'] is! int)) {
+        throw const FormatException('Invalid held message queue entry');
+      }
+      held.add((
+        id: row['i'] as String,
+        wire: row['w'] as String,
+        receivedAtMs: row['t'] as int?,
+      ));
+    }
+    return held;
   }
 
   Future<void> _saveHeld(
@@ -889,6 +938,7 @@ class _MessagingContacts {
     List<_HeldBlockedMessage> held, {
     Uint8List? encoded,
   }) async {
+    _heldIdsByPeer.remove(peer.hex);
     if (held.isEmpty) {
       await _owner._storage.deleteStoredFile(_heldKey(peer));
       _heldIdsByPeer[peer.hex] = {};
@@ -905,7 +955,11 @@ class _MessagingContacts {
   /// Keep [wire] (a message envelope from blocked [peer]) aside. False when
   /// the payload store is full: the caller still records a body-less marker
   /// and ACKs it, so an overflow cannot arrive unasked after unblock.
-  Future<bool> holdWhileBlocked(NodeId peer, String id, Uint8List wire) async {
+  Future<bool> holdWhileBlocked(
+    NodeId peer,
+    String id,
+    Uint8List wire,
+  ) => _withHeldQueue(peer, () async {
     final held = await _loadHeld(peer);
     if (held.any((h) => h.id == id)) return true;
     if (held.length >= kHeldWhileBlockedMax) return false;
@@ -922,21 +976,34 @@ class _MessagingContacts {
     await _saveHeld(peer, held, encoded: encoded);
     _owner._signal();
     return true;
-  }
+  });
 
   /// How many messages from [peer] arrived while it was blocked here.
-  Future<int> heldWhileBlocked(NodeId peer) async =>
-      (await _loadHeld(peer)).length;
+  Future<int> heldWhileBlocked(NodeId peer) =>
+      _withHeldQueue(peer, () async => (await _loadHeld(peer)).length);
 
   /// Show them: each goes through the ordinary receive path, as if it had
   /// just arrived — now that the contact is no longer blocked.
-  Future<int> releaseHeld(NodeId peer) async {
+  Future<int> releaseHeld(NodeId peer) {
+    if (_owner._disposed) {
+      return Future.error(StateError('messaging service is closed'));
+    }
+    return _heldReleases.putIfAbsent(
+      peer.hex,
+      () => _releaseHeld(peer).whenComplete(() {
+        _heldReleases.remove(peer.hex);
+      }),
+    );
+  }
+
+  Future<int> _releaseHeld(NodeId peer) async {
     final contact = await _owner._storage.getContact(peer);
-    if (contact?.status == ContactStatus.blocked) return 0;
-    final held = await _loadHeld(peer);
-    final remaining = <_HeldBlockedMessage>[];
+    if (_owner._disposed || contact?.status == ContactStatus.blocked) return 0;
+    final held = await _withHeldQueue(peer, () => _loadHeld(peer));
+    final settled = <_HeldBlockedMessage>{};
     var released = 0;
     for (final h in held) {
+      if (_owner._disposed) return released;
       final key = _heldIdKey(peer, h.id);
       _releasingHeldIds.add(key);
       try {
@@ -951,44 +1018,57 @@ class _MessagingContacts {
         // held copy unless it actually reached the conversation; a restart
         // then offers Show again instead of silently losing the message.
         if (await _owner._storage.loadMessageById(peer.hex, h.id) != null) {
+          settled.add(h);
           released++;
-        } else if (!await _owner._storage.isMessageDeleted(peer.hex, h.id)) {
-          remaining.add(h);
+        } else if (await _owner._storage.isMessageDeleted(peer.hex, h.id)) {
+          settled.add(h);
         }
       } catch (e) {
-        remaining.add(h);
         devLog(() => 'xVeil[recv]: releasing held message failed: $e');
       } finally {
         _releasingHeldIds.remove(key);
       }
     }
-    await _saveHeld(peer, remaining);
-    _owner._signal();
+    if (!_owner._disposed && settled.isNotEmpty) {
+      // Replaying can wait on ingress. Do not hold the queue while it runs,
+      // and retire only the exact entries still present after the replay.
+      await _withHeldQueue(peer, () async {
+        final latest = await _loadHeld(peer);
+        final remaining = latest.where((h) => !settled.contains(h)).toList();
+        if (remaining.length != latest.length) {
+          await _saveHeld(peer, remaining);
+          _owner._signal();
+        }
+      });
+    }
     return released;
   }
 
   /// Forget them, unread.
-  Future<void> discardHeld(NodeId peer) async {
+  Future<void> discardHeld(NodeId peer) => _withHeldQueue(peer, () async {
     await _saveHeld(peer, const []);
     _owner._signal();
-  }
+  });
 
   /// A sibling's clear may arrive after newer blocked messages. Keep those
   /// received after the clear; old queue rows had no receipt time and cannot
   /// be shown safely once that history has been cleared.
-  Future<void> discardHeldThrough(NodeId peer, int atMs) async {
-    // Match applyRemoteClear's cap on a sibling clock running ahead of ours.
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final throughMs = atMs < nowMs ? atMs : nowMs;
-    final held = await _loadHeld(peer);
-    final remaining = [
-      for (final h in held)
-        if (_heldAfterClear(h, throughMs)) h,
-    ];
-    if (remaining.length == held.length) return;
-    await _saveHeld(peer, remaining);
-    _owner._signal();
-  }
+  Future<void> discardHeldThrough(NodeId peer, int atMs) => _withHeldQueue(
+    peer,
+    () async {
+      // Match applyRemoteClear's cap on a sibling clock running ahead of ours.
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final throughMs = atMs < nowMs ? atMs : nowMs;
+      final held = await _loadHeld(peer);
+      final remaining = [
+        for (final h in held)
+          if (_heldAfterClear(h, throughMs)) h,
+      ];
+      if (remaining.length == held.length) return;
+      await _saveHeld(peer, remaining);
+      _owner._signal();
+    },
+  );
 
   bool _heldAfterClear(_HeldBlockedMessage held, int throughMs) {
     final receivedAt = held.receivedAtMs;

@@ -90,7 +90,8 @@ void main() {
           actual.fold<int>(0, (sum, file) => sum + file.lengthSync()),
         );
         expect(usage.files, actual.length);
-        expect(usage.blobBytes, 123 + 16 + 7);
+        // Plaintext, XChaCha20 nonce, authentication tag, and staging file.
+        expect(usage.blobBytes, 123 + 24 + 16 + 7);
         expect(usage.dataBytes, greaterThan(0));
         expect(usage.metadataBytes, greaterThan(0));
         expect(usage.otherBytes, 0);

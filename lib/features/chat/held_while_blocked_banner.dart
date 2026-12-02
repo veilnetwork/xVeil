@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/ids.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/messaging_providers.dart';
+import '../common/shown_cause.dart';
 
 /// "N messages arrived while this contact was blocked — Show / Delete".
 ///
@@ -27,6 +28,9 @@ class HeldWhileBlockedBanner extends ConsumerStatefulWidget {
 class _HeldWhileBlockedBannerState
     extends ConsumerState<HeldWhileBlockedBanner> {
   int _count = 0;
+  int _readRequest = 0;
+  bool _busy = false;
+  String? _readError;
   StreamSubscription<void>? _changes;
 
   @override
@@ -40,10 +44,55 @@ class _HeldWhileBlockedBannerState
   }
 
   Future<void> _refresh() async {
-    final n = await ref
-        .read(messagingServiceProvider)
-        .heldWhileBlocked(widget.peer);
-    if (mounted && n != _count) setState(() => _count = n);
+    final request = ++_readRequest;
+    final peer = widget.peer;
+    bool current() => mounted && widget.peer == peer && request == _readRequest;
+    try {
+      final n = await ref.read(messagingServiceProvider).heldWhileBlocked(peer);
+      if (current() && (n != _count || _readError != null)) {
+        setState(() {
+          _count = n;
+          _readError = null;
+        });
+      }
+    } catch (error) {
+      if (!current()) return;
+      final reason = shownCause(error, kind: 'held-messages-read');
+      if (reason != _readError) setState(() => _readError = reason);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant HeldWhileBlockedBanner oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.peer != widget.peer) {
+      _count = 0;
+      _busy = false;
+      _readError = null;
+      unawaited(_refresh());
+    }
+  }
+
+  Future<void> _act(Future<void> Function() action) async {
+    if (_busy) return;
+    final peer = widget.peer;
+    setState(() => _busy = true);
+    try {
+      await action();
+    } catch (error) {
+      if (mounted && widget.peer == peer) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text(shownCause(error, kind: 'held-messages-update')),
+          ),
+        );
+      }
+    } finally {
+      if (mounted && widget.peer == peer) {
+        await _refresh();
+        if (mounted && widget.peer == peer) setState(() => _busy = false);
+      }
+    }
   }
 
   @override
@@ -54,7 +103,8 @@ class _HeldWhileBlockedBannerState
 
   @override
   Widget build(BuildContext context) {
-    if (_count == 0) return const SizedBox.shrink();
+    final readError = _readError;
+    if (_count == 0 && readError == null) return const SizedBox.shrink();
     final l = AppL10n.of(context);
     final svc = ref.read(messagingServiceProvider);
     final scheme = Theme.of(context).colorScheme;
@@ -65,26 +115,40 @@ class _HeldWhileBlockedBannerState
         padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
         child: Row(
           children: [
-            Icon(Icons.mark_email_unread_outlined,
-                size: 18, color: scheme.onSurfaceVariant),
+            Icon(
+              Icons.mark_email_unread_outlined,
+              size: 18,
+              color: scheme.onSurfaceVariant,
+            ),
             const SizedBox(width: 8),
-            Expanded(child: Text(l.chatHeldWhileBlocked(_count))),
+            Expanded(
+              child: Text(
+                readError == null
+                    ? l.chatHeldWhileBlocked(_count)
+                    : '${l.chatHeldLoadFailed} $readError',
+              ),
+            ),
             TextButton(
               key: const ValueKey('held-discard'),
-              onPressed: () async {
-                await svc.discardHeldWhileBlocked(widget.peer);
-                await _refresh();
-              },
+              onPressed: _busy
+                  ? null
+                  : () => _act(() => svc.discardHeldWhileBlocked(widget.peer)),
               child: Text(l.chatHeldDiscard),
             ),
-            TextButton(
-              key: const ValueKey('held-show'),
-              onPressed: () async {
-                await svc.releaseHeldWhileBlocked(widget.peer);
-                await _refresh();
-              },
-              child: Text(l.chatHeldShow),
-            ),
+            if (readError != null)
+              TextButton(
+                onPressed: _busy ? null : _refresh,
+                child: Text(l.startupRetry),
+              )
+            else
+              TextButton(
+                key: const ValueKey('held-show'),
+                onPressed: _busy
+                    ? null
+                    : () =>
+                          _act(() => svc.releaseHeldWhileBlocked(widget.peer)),
+                child: Text(l.chatHeldShow),
+              ),
           ],
         ),
       ),

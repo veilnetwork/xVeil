@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -48,6 +49,31 @@ class _FailHeldStorage extends HiddenVolumeStorage {
       : super(({required password, required bool create}) => store);
 
   bool failHeldWrite = false;
+  bool failHeldRead = false;
+  bool hideHeldBytes = false;
+  Future<void> Function()? afterHeldRead;
+  Future<void> Function()? afterReplayedMessageRead;
+
+  @override
+  Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async {
+    final isHeldFile = fileId.startsWith('held-while-blocked:');
+    if (isHeldFile) {
+      if (failHeldRead) {
+        throw const FileSystemException('Held file read refused');
+      }
+      if (hideHeldBytes) return null;
+    }
+    final bytes = await super.loadFile(fileId, maxBytes: maxBytes);
+    if (isHeldFile) await afterHeldRead?.call();
+    return bytes;
+  }
+
+  @override
+  Future<Message?> loadMessageById(String conversationId, String messageId) async {
+    final message = await super.loadMessageById(conversationId, messageId);
+    if (message != null) await afterReplayedMessageRead?.call();
+    return message;
+  }
 
   @override
   Future<void> storeFile(
@@ -333,6 +359,122 @@ void main() {
     expect(await storage.loadMessageById(peer.hex, 'write-failed'), isNull);
   });
 
+  test('a blocked arrival cannot replace an unreadable held queue', () async {
+    await arrive('first');
+    storage.failHeldRead = true;
+    await arrive('during-refusal');
+    storage.failHeldRead = false;
+    await m.unblockContact(peer);
+
+    expect(await m.releaseHeldWhileBlocked(peer), 1);
+    expect(await storage.loadMessageById(peer.hex, 'first'), isNotNull);
+    expect(
+      await storage.loadMessageById(peer.hex, 'during-refusal'),
+      isNull,
+    );
+  });
+
+  test('Show preserves the held queue when storage refuses a read', () async {
+    await arrive('first');
+    await m.unblockContact(peer);
+    storage.failHeldRead = true;
+    await expectLater(
+      m.releaseHeldWhileBlocked(peer),
+      throwsA(isA<FileSystemException>()),
+    );
+    storage.failHeldRead = false;
+
+    expect(await m.heldWhileBlocked(peer), 1);
+    expect(await m.releaseHeldWhileBlocked(peer), 1);
+    expect(await storage.loadMessageById(peer.hex, 'first'), isNotNull);
+  });
+
+  test('missing bytes for an existing held queue do not authorize a rewrite', () async {
+    await arrive('first');
+    storage.hideHeldBytes = true;
+    await arrive('during-incomplete-read');
+    await expectLater(m.heldWhileBlocked(peer), throwsFormatException);
+    storage.hideHeldBytes = false;
+    await m.unblockContact(peer);
+
+    expect(await m.releaseHeldWhileBlocked(peer), 1);
+    expect(await storage.loadMessageById(peer.hex, 'first'), isNotNull);
+    expect(
+      await storage.loadMessageById(peer.hex, 'during-incomplete-read'),
+      isNull,
+    );
+  });
+
+  test('discard settles after a blocked arrival already editing the queue', () async {
+    await arrive('first');
+    final loaded = Completer<void>();
+    final resume = Completer<void>();
+    storage.afterHeldRead = () async {
+      storage.afterHeldRead = null;
+      loaded.complete();
+      await resume.future;
+    };
+    final arrival = arrive('second', settle: false);
+    await loaded.future;
+    final clearing = m.discardHeldWhileBlocked(peer);
+    await Future<void>.delayed(Duration.zero);
+    resume.complete();
+    await Future.wait([arrival, clearing]);
+    expect(await m.heldWhileBlocked(peer), 0);
+  });
+
+  test('Show keeps messages queued while its previous replay is finishing', () async {
+    await arrive('first');
+    await m.unblockContact(peer);
+    final checked = Completer<void>();
+    final resume = Completer<void>();
+    storage.afterReplayedMessageRead = () async {
+      storage.afterReplayedMessageRead = null;
+      checked.complete();
+      await resume.future;
+    };
+    final releasing = m.releaseHeldWhileBlocked(peer);
+    await checked.future;
+    try {
+      await m.blockContact(peer);
+      await arrive('second');
+    } finally {
+      resume.complete();
+    }
+
+    expect(await releasing, 1);
+    expect(await m.heldWhileBlocked(peer), 1);
+    expect(await storage.loadMessageById(peer.hex, 'second'), isNull);
+    await m.unblockContact(peer);
+    expect(await m.releaseHeldWhileBlocked(peer), 1);
+    expect(await storage.loadMessageById(peer.hex, 'second'), isNotNull);
+  });
+
+  test('closing the service joins a held-queue read already in progress', () async {
+    await arrive('first');
+    await m.unblockContact(peer);
+    final loaded = Completer<void>();
+    final resume = Completer<void>();
+    storage.afterHeldRead = () async {
+      storage.afterHeldRead = null;
+      loaded.complete();
+      await resume.future;
+    };
+    final releasing = m.releaseHeldWhileBlocked(peer);
+    await loaded.future;
+    var stopped = false;
+    final closing = m.dispose().then((_) => stopped = true);
+    await Future<void>.delayed(Duration.zero);
+    try {
+      expect(stopped, isFalse);
+    } finally {
+      resume.complete();
+    }
+    expect(await releasing, 0);
+    await closing;
+    expect(await storage.loadMessageById(peer.hex, 'first'), isNull);
+  });
+
   test('Show keeps a held copy if replay fails', () async {
     await m.unblockContact(peer);
     await storage.storeFile(
@@ -354,35 +496,63 @@ void main() {
     expect(await storage.loadMessageById(peer.hex, 'm1'), isNull);
   });
 
+  Widget heldBanner() => ProviderScope(
+    overrides: [messagingServiceProvider.overrideWithValue(m)],
+    child: MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: AppL10n.localizationsDelegates,
+      supportedLocales: AppL10n.supportedLocales,
+      home: Scaffold(body: HeldWhileBlockedBanner(peer: peer)),
+    ),
+  );
+
+  testWidgets('an unreadable queue exposes a retry without losing the choice', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      await arrive('m1');
+      await m.unblockContact(peer);
+      storage.failHeldRead = true;
+    });
+    await tester.pumpWidget(heldBanner());
+    await tester.pump();
+
+    expect(find.textContaining('Held file read refused'), findsOneWidget);
+    expect(find.byKey(const ValueKey('held-show')), findsNothing);
+    storage.failHeldRead = false;
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('held-show')), findsOneWidget);
+  });
+
   testWidgets('the chat offers to show them, and shows them', (tester) async {
     await tester.runAsync(() async {
       await arrive('m1');
       await m.unblockContact(peer);
     });
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [messagingServiceProvider.overrideWithValue(m)],
-        child: MaterialApp(
-          localizationsDelegates: AppL10n.localizationsDelegates,
-          supportedLocales: AppL10n.supportedLocales,
-          home: Scaffold(body: HeldWhileBlockedBanner(peer: peer)),
-        ),
-      ),
-    );
+    await tester.pumpWidget(heldBanner());
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 100)),
     );
     await tester.pump();
     expect(find.byKey(const ValueKey('held-while-blocked')), findsOneWidget,
         reason: 'the choice was never offered');
-    await tester.runAsync(() async {
-      await tester.tap(find.byKey(const ValueKey('held-show')));
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-    });
-    await tester.pump();
+    await tester.runAsync(
+      () => tester.tap(find.byKey(const ValueKey('held-show'))),
+    );
+    final visible = find.byKey(const ValueKey('held-while-blocked'));
+    for (var turn = 0; turn < 100 && visible.evaluate().isNotEmpty; turn++) {
+      // The service was started outside the widget's fake clock. Alternate
+      // its storage/ingress work with the widget's own stream and frame work.
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 10));
+    }
     await tester.runAsync(() async {
       expect(await storage.loadMessageById(peer.hex, 'm1'), isNotNull);
+      expect(await storage.loadFile('held-while-blocked:${peer.hex}'), isNull);
     });
-    expect(find.byKey(const ValueKey('held-while-blocked')), findsNothing);
+    expect(visible, findsNothing);
   });
 }

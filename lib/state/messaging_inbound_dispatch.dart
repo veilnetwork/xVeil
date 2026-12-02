@@ -320,25 +320,33 @@ extension _MessagingInboundDispatch on MessagingService {
         // Fix the refusal durably before storing the optional held body. A
         // file-write fault must not leave an unmarked message whose retry can
         // enter the ordinary chat after unblock.
-        var held = false;
+        bool? held;
         try {
           held = await _contacts.holdWhileBlocked(m.src, env.id!, m.payload);
-        } catch (error) {
+        } catch (error, stack) {
+          errorJournal.record(
+            kind: 'held-messages-write',
+            error: error,
+            stack: stack,
+            atMs: DateTime.now().millisecondsSinceEpoch,
+          );
           devLog(
             () =>
-                'xVeil[recv]: blocked message ${env.id} could not be held: '
-                '$error',
+                'xVeil[recv]: blocked message could not be held '
+                '(${error.runtimeType})',
           );
         }
         // Acked as a message is — by its id, not a frame id (it has none).
         await _ackTo(m, env.id!, direct: true);
-        devLog(
-          () => held
-              ? 'xVeil[recv]: message from blocked ${m.src.short} held aside '
-                    '— shown only if the person asks after unblocking'
-              : 'xVeil[recv]: message from blocked ${m.src.short} dropped '
-                    'at the 200-message cap',
-        );
+        if (held case final bool retained) {
+          devLog(
+            () => retained
+                ? 'xVeil[recv]: message from blocked ${m.src.short} held aside '
+                      '— shown only if the person asks after unblocking'
+                : 'xVeil[recv]: message from blocked ${m.src.short} dropped '
+                      'at the held-message limit',
+          );
+        }
         return;
       }
       devLog(

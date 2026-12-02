@@ -3854,6 +3854,12 @@ abstract class AppL10n {
   /// **'Delete'**
   String get chatHeldDiscard;
 
+  /// No description provided for @chatHeldLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load messages saved while this contact was blocked.'**
+  String get chatHeldLoadFailed;
+
   /// No description provided for @chatRequestHint.
   ///
   /// In en, this message translates to:
@@ -5120,12 +5126,6 @@ abstract class AppL10n {
   /// **'Document moved'**
   String get cloudFolderMoved;
 
-  /// No description provided for @cloudFolderFailed.
-  ///
-  /// In en, this message translates to:
-  /// **'Could not update the folder'**
-  String get cloudFolderFailed;
-
   /// No description provided for @cloudRename.
   ///
   /// In en, this message translates to:
@@ -5137,12 +5137,6 @@ abstract class AppL10n {
   /// In en, this message translates to:
   /// **'File name'**
   String get cloudRenameHint;
-
-  /// No description provided for @cloudRenameFailed.
-  ///
-  /// In en, this message translates to:
-  /// **'Could not rename the file'**
-  String get cloudRenameFailed;
 
   /// No description provided for @cloudSearch.
   ///

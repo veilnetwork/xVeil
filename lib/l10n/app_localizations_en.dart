@@ -2239,6 +2239,10 @@ class AppL10nEn extends AppL10n {
   String get chatHeldDiscard => 'Delete';
 
   @override
+  String get chatHeldLoadFailed =>
+      'Could not load messages saved while this contact was blocked.';
+
+  @override
   String get chatRequestHint => 'Write a connection request…';
 
   @override
@@ -2967,16 +2971,10 @@ class AppL10nEn extends AppL10n {
   String get cloudFolderMoved => 'Document moved';
 
   @override
-  String get cloudFolderFailed => 'Could not update the folder';
-
-  @override
   String get cloudRename => 'Rename';
 
   @override
   String get cloudRenameHint => 'File name';
-
-  @override
-  String get cloudRenameFailed => 'Could not rename the file';
 
   @override
   String get cloudSearch => 'Search';
