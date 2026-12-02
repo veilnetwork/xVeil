@@ -415,9 +415,7 @@ class NativeCallCamera(
         imageReader = null
         previewSurface = null
         textureEntry = null
-        try {
-            pendingImage.getAndSet(null)?.close()
-        } catch (_: Exception) {}
+        closeImage(pendingImage.getAndSet(null))
         processorScheduled.set(false)
         handler = null
         thread = null
@@ -520,8 +518,8 @@ class NativeCallCamera(
         } catch (_: IllegalStateException) {
             null
         } ?: return
-        if (engineAddress == 0L || image.planes.size < 3) {
-            image.close()
+        if (engineAddress == 0L) {
+            closeImage(image)
             return
         }
         val nowNs = SystemClock.elapsedRealtimeNanos()
@@ -540,7 +538,7 @@ class NativeCallCamera(
         // keeps latency bounded while maxImages=3 leaves one slot for Camera2;
         // no FIFO is allowed to accumulate behind a slow copy/conversion.
         pendingImage.getAndSet(image)?.let { replaced ->
-            replaced.close()
+            closeImage(replaced)
             synchronized(statsLock) { replacedFrames++ }
         }
         scheduleProcessor(rotation, generation)
@@ -550,8 +548,9 @@ class NativeCallCamera(
         if (!processorScheduled.compareAndSet(false, true)) return
         val target = processingHandler
         if (target == null || !target.post { drainImages(rotation, generation) }) {
-            processorScheduled.set(false)
-            pendingImage.getAndSet(null)?.close()
+            // The copy looper cannot accept any more work. Retire this
+            // capture so the call can report that its camera stopped.
+            stop()
         }
     }
 
@@ -575,6 +574,7 @@ class NativeCallCamera(
 
     @Synchronized
     private fun processImage(image: android.media.Image, rotation: Int, generation: Long) {
+        var bridgeFailed = false
         try {
             if (captureGeneration != generation) return
             val address = engineAddress
@@ -610,8 +610,24 @@ class NativeCallCamera(
                 if (pushNs >= 16_000_000L) pushHolds16Ms++
                 if (pushNs >= 33_000_000L) pushHolds33Ms++
             }
+        } catch (_: LinkageError) {
+            // The JNI entry point may be missing even if the library loaded.
+            bridgeFailed = true
+        } catch (_: RuntimeException) {
+            // A vendor can invalidate an individual image buffer. Skip it
+            // and keep the copy looper available for the next image.
         } finally {
-            image.close()
+            closeImage(image)
+        }
+        // Return the acquired image before retiring its reader.
+        if (bridgeFailed) stop()
+    }
+
+    private fun closeImage(image: android.media.Image?) {
+        try {
+            image?.close()
+        } catch (_: Exception) {
+            // A rejected close must not prevent further capture or teardown.
         }
     }
 
