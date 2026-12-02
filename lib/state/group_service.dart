@@ -12137,16 +12137,18 @@ class GroupService implements ArchiveGroups {
 
   Future<SpacePostDraft?> _readSpacePostDraft(NodeId spaceId) async {
     final bytes = await _storage.loadFile(_spacePostDraftKey(spaceId));
-    if (bytes == null || bytes.isEmpty) return null;
-    return SpacePostDraft.fromJson(
+    if (bytes == null) return null;
+    final draft = SpacePostDraft.fromJson(
       jsonDecode(utf8.decode(bytes, allowMalformed: false)),
       spaceId,
     );
+    if (draft == null) throw const FormatException('invalid Space post draft');
+    return draft;
   }
 
   String? _spacePostDraftReceipt(SpacePostDraft draft) {
     final id = draft.localId;
-    if (id == null || draft.scheduledAtMs != null) return null;
+    if (id == null) return null;
     return crypto.sha256
         .convert(
           utf8.encode(
@@ -12157,6 +12159,7 @@ class GroupService implements ArchiveGroups {
               draft.title.trim(),
               draft.body.trim(),
               [for (final item in draft.media) item.toJson()],
+              if (draft.scheduledAtMs != null) draft.scheduledAtMs,
             ]),
           ),
         )
@@ -12168,23 +12171,35 @@ class GroupService implements ArchiveGroups {
   /// is revoked, even if stale local bytes remain until storage maintenance.
   Future<SpacePostDraft?> spacePostDraft(NodeId spaceId) =>
       _serializeSpacePostDrafts(() async {
+        final GroupBundle? bundle;
+        final SpacePostDraft? draft;
         try {
-          final bundle = await load(spaceId);
+          bundle = await load(spaceId);
           if (!_canKeepSpacePostDraft(bundle)) return null;
-          final draft = await _readSpacePostDraft(spaceId);
-          if (draft != null) {
-            final receipt = _spacePostDraftReceipt(draft);
-            if (receipt != null && bundle!.publishedDraftReceipt == receipt) {
-              await _removeSpacePostDraft(spaceId);
-              return null;
-            }
-          }
-          return draft;
+          draft = await _readSpacePostDraft(spaceId);
         } catch (_) {
           // Storage/corruption must not block opening the publication list.
           devLog(() => 'xVeil[spaces]: failed to load local post draft');
           return null;
         }
+        if (draft == null) return null;
+        final receipt = _spacePostDraftReceipt(draft);
+        if (receipt == null) return draft;
+        if (draft.scheduledAtMs != null) {
+          final queued = await _serializeScheduledSpacePosts(
+            () => _indexedScheduledDraft(spaceId, receipt),
+          );
+          if (queued == null) return draft;
+          if (await _removeSpacePostDraft(spaceId)) {
+            _requestScheduledSpacePostMaintenance();
+          }
+          return null;
+        }
+        if (bundle!.publishedDraftReceipt == receipt) {
+          await _removeSpacePostDraft(spaceId);
+          return null;
+        }
+        return draft;
       });
 
   /// Save an identity-local draft. Empty content means an explicit clear.
@@ -12246,7 +12261,10 @@ class GroupService implements ArchiveGroups {
   Future<({bool published, bool draftCleared})> publishSpacePostDraft(
     SpacePostDraft submitted,
   ) => _serializeSpacePostDrafts(() async {
-    if (_disposed || !submitted.isStructurallyValid || !submitted.hasContent) {
+    if (_disposed ||
+        submitted.scheduledAtMs != null ||
+        !submitted.isStructurallyValid ||
+        !submitted.hasContent) {
       return (published: false, draftCleared: false);
     }
     final receipt = _spacePostDraftReceipt(submitted);
@@ -12279,6 +12297,42 @@ class GroupService implements ArchiveGroups {
       draftCleared:
           published && (!matches || await _removeSpacePostDraft(spaceId)),
     );
+  });
+
+  /// Queues the exact snapshot saved by the composer. Its durable job ID is
+  /// also the receipt that distinguishes the leftover draft from new work.
+  Future<({bool scheduled, bool draftCleared})> scheduleSpacePostDraft(
+    SpacePostDraft submitted,
+  ) => _serializeSpacePostDrafts(() async {
+    final dueAt = submitted.scheduledAtMs;
+    if (_disposed ||
+        dueAt == null ||
+        !submitted.isStructurallyValid ||
+        !submitted.hasContent) {
+      return (scheduled: false, draftCleared: false);
+    }
+    final receipt = _spacePostDraftReceipt(submitted);
+    if (receipt == null) return (scheduled: false, draftCleared: false);
+    final spaceId = submitted.spaceId;
+    final stored = await _readSpacePostDraft(spaceId);
+    final matches = stored != null && _spacePostDraftReceipt(stored) == receipt;
+    final job = matches
+        ? await _scheduleSpacePost(
+            spaceId,
+            body: stored.body,
+            title: stored.title,
+            type: stored.type,
+            media: stored.media,
+            scheduledAtMs: dueAt,
+            draftReceipt: receipt,
+          )
+        : await _serializeScheduledSpacePosts(
+            () => _indexedScheduledDraft(spaceId, receipt),
+          );
+    if (job == null) return (scheduled: false, draftCleared: false);
+    final cleared = !matches || await _removeSpacePostDraft(spaceId);
+    if (cleared) _requestScheduledSpacePostMaintenance();
+    return (scheduled: true, draftCleared: cleared);
   });
 
   String _scheduledSpacePostKey(String id) => 'space.scheduled-post.v1:$id';
@@ -12337,7 +12391,9 @@ class GroupService implements ArchiveGroups {
 
   Future<void> _storeScheduledSpacePost(ScheduledSpacePost post) async {
     final key = _scheduledSpacePostKey(post.id);
-    final bytes = utf8.encode(jsonEncode(post.toJson()));
+    final bytes = utf8.encode(
+      jsonEncode(post.toJson(includeDraftOrigin: true)),
+    );
     try {
       await _storage.storeFile(key, bytes, name: 'scheduled-space-post');
     } catch (_) {
@@ -12366,6 +12422,18 @@ class GroupService implements ArchiveGroups {
       await _saveScheduledSpacePostIndex(validIds);
     }
     return jobs;
+  }
+
+  Future<ScheduledSpacePost?> _indexedScheduledDraft(
+    NodeId spaceId,
+    String receipt,
+  ) async {
+    if (!(await _scheduledSpacePostIndex()).contains(receipt)) return null;
+    final job = await _loadScheduledSpacePost(receipt);
+    if (job == null || job.spaceId != spaceId || !job.fromDraft) {
+      throw StateError('could not verify indexed scheduled draft');
+    }
+    return job;
   }
 
   Future<({String grant, String lifecycle, int policyVersion})?>
@@ -12420,8 +12488,30 @@ class GroupService implements ArchiveGroups {
     String title = '',
     SpacePostType type = SpacePostType.post,
     List<MediaObject> media = const [],
+  }) => _scheduleSpacePost(
+    spaceId,
+    body: body,
+    scheduledAtMs: scheduledAtMs,
+    title: title,
+    type: type,
+    media: media,
+  );
+
+  Future<ScheduledSpacePost?> _scheduleSpacePost(
+    NodeId spaceId, {
+    required String body,
+    required int scheduledAtMs,
+    required String title,
+    required SpacePostType type,
+    required List<MediaObject> media,
+    String? draftReceipt,
   }) async {
     final result = await _serializeScheduledSpacePosts(() async {
+      if (_disposed) return null;
+      if (draftReceipt != null) {
+        final existing = await _indexedScheduledDraft(spaceId, draftReceipt);
+        if (existing != null) return existing;
+      }
       final queuedAt = _now();
       if (scheduledAtMs <= queuedAt ||
           scheduledAtMs > queuedAt + const Duration(days: 365).inMilliseconds) {
@@ -12436,7 +12526,7 @@ class GroupService implements ArchiveGroups {
       final authorization = await _scheduledSpacePostAuthorization(spaceId);
       if (authorization == null) return null;
       final candidate = ScheduledSpacePost(
-        id: _newSpaceInviteId(),
+        id: draftReceipt ?? _newSpaceInviteId(),
         spaceId: spaceId,
         title: cleartext.title,
         body: cleartext.body,
@@ -12447,11 +12537,15 @@ class GroupService implements ArchiveGroups {
         membershipGrant: authorization.grant,
         lifecycleGeneration: authorization.lifecycle,
         policyVersion: authorization.policyVersion,
+        fromDraft: draftReceipt != null,
       );
       if (!candidate.isStructurallyValid) return null;
       final jobs = await _indexedScheduledSpacePosts(repair: true);
       for (final existing in jobs) {
-        if (_sameScheduledSpacePostContent(existing, candidate)) {
+        if (existing.id == candidate.id) return null;
+        if (draftReceipt == null &&
+            existing.status != ScheduledSpacePostStatus.retired &&
+            _sameScheduledSpacePostContent(existing, candidate)) {
           return existing;
         }
       }
@@ -12489,7 +12583,13 @@ class GroupService implements ArchiveGroups {
       _serializeScheduledSpacePosts(() async {
         final jobs = await _indexedScheduledSpacePosts(repair: true);
         final result =
-            jobs.where((job) => job.spaceId == spaceId).toList(growable: false)
+            jobs
+                .where(
+                  (job) =>
+                      job.spaceId == spaceId &&
+                      job.status != ScheduledSpacePostStatus.retired,
+                )
+                .toList(growable: false)
               ..sort((left, right) {
                 final due = left.scheduledAtMs.compareTo(right.scheduledAtMs);
                 return due != 0 ? due : left.id.compareTo(right.id);
@@ -12502,27 +12602,65 @@ class GroupService implements ArchiveGroups {
       final ids = await _scheduledSpacePostIndex();
       if (!ids.contains(id)) return false;
       final job = await _loadScheduledSpacePost(id);
-      if (job == null || job.spaceId != spaceId) return false;
-      await _removeScheduledSpacePost(ids, id);
+      if (job == null ||
+          job.spaceId != spaceId ||
+          job.status == ScheduledSpacePostStatus.retired) {
+        return false;
+      }
+      await _finishScheduledSpacePost(ids, job);
       return true;
     });
     if (removed) _requestScheduledSpacePostMaintenance();
     return removed;
   }
 
-  Future<void> _removeScheduledSpacePost(
+  Future<void> _finishScheduledSpacePost(
     List<String> indexedIds,
-    String id,
+    ScheduledSpacePost job,
   ) async {
-    await _saveScheduledSpacePostIndex(
-      indexedIds.where((value) => value != id),
-    );
-    try {
-      await _storage.deleteStoredFile(_scheduledSpacePostKey(id));
-    } catch (_) {
-      // The index is authoritative. A detached encrypted blob is inert.
+    if (await _retireScheduledSpacePost(job)) {
+      await _removeScheduledSpacePosts(indexedIds, {job.id});
     }
     changes.value++;
+  }
+
+  /// The scheduler holds only its own lane here. It can read the draft to
+  /// decide whether its terminal receipt is still needed, but the draft lane
+  /// owns all draft writes so a newer snapshot can never be deleted here.
+  Future<bool> _scheduledDraftRetainsJob(ScheduledSpacePost job) async {
+    if (!job.fromDraft) return false;
+    try {
+      final draft = await _readSpacePostDraft(job.spaceId);
+      return draft != null && _spacePostDraftReceipt(draft) == job.id;
+    } catch (_) {
+      // Unknown draft state must preserve the evidence that it was queued.
+      return true;
+    }
+  }
+
+  /// Returns whether the terminal job is safe to remove from the index.
+  Future<bool> _retireScheduledSpacePost(ScheduledSpacePost job) async {
+    if (!await _scheduledDraftRetainsJob(job)) return true;
+    await _storeScheduledSpacePost(
+      job.withProgress(status: ScheduledSpacePostStatus.retired),
+    );
+    return false;
+  }
+
+  Future<void> _removeScheduledSpacePosts(
+    List<String> indexedIds,
+    Set<String> removed,
+  ) async {
+    await _saveScheduledSpacePostIndex(
+      indexedIds.where((id) => !removed.contains(id)),
+    );
+    for (final id in removed) {
+      try {
+        await _storage.deleteStoredFile(_scheduledSpacePostKey(id));
+      } catch (_) {
+        // The index is authoritative. A detached encrypted blob is inert.
+      }
+    }
   }
 
   bool _scheduledAuthorizationMatches(
@@ -12593,6 +12731,12 @@ class GroupService implements ArchiveGroups {
     var failed = 0;
     var reconciled = 0;
     for (final original in jobs) {
+      if (original.status == ScheduledSpacePostStatus.retired) {
+        if (!await _scheduledDraftRetainsJob(original)) {
+          removed.add(original.id);
+        }
+        continue;
+      }
       if (scanned >= limit ||
           original.status != ScheduledSpacePostStatus.pending ||
           original.scheduledAtMs > effectiveNow) {
@@ -12605,25 +12749,15 @@ class GroupService implements ArchiveGroups {
         () => _scheduledPostAlreadyPublished(job),
       );
       if (alreadyPublished) {
-        removed.add(job.id);
+        if (await _retireScheduledSpacePost(job)) removed.add(job.id);
         reconciled++;
         continue;
       }
       final publicationAt = effectiveNow < job.scheduledAtMs
           ? job.scheduledAtMs
           : effectiveNow;
-      job = ScheduledSpacePost(
-        id: job.id,
-        spaceId: job.spaceId,
-        title: job.title,
-        body: job.body,
-        type: job.type,
-        media: job.media,
-        queuedAtMs: job.queuedAtMs,
-        scheduledAtMs: job.scheduledAtMs,
-        membershipGrant: job.membershipGrant,
-        lifecycleGeneration: job.lifecycleGeneration,
-        policyVersion: job.policyVersion,
+      job = job.withProgress(
+        status: ScheduledSpacePostStatus.pending,
         publicationAtMs: publicationAt,
       );
       await _storeScheduledSpacePost(job);
@@ -12653,7 +12787,7 @@ class GroupService implements ArchiveGroups {
         post = null;
       }
       if (post != null) {
-        removed.add(job.id);
+        if (await _retireScheduledSpacePost(job)) removed.add(job.id);
         published++;
         continue;
       }
@@ -12671,25 +12805,14 @@ class GroupService implements ArchiveGroups {
         () => _scheduledPostAlreadyPublished(job),
       );
       if (committedDespiteError) {
-        removed.add(job.id);
+        if (await _retireScheduledSpacePost(job)) removed.add(job.id);
         reconciled++;
         continue;
       }
       final attemptedAt = effectiveNow < publicationAt
           ? publicationAt
           : effectiveNow;
-      final failedJob = ScheduledSpacePost(
-        id: job.id,
-        spaceId: job.spaceId,
-        title: job.title,
-        body: job.body,
-        type: job.type,
-        media: job.media,
-        queuedAtMs: job.queuedAtMs,
-        scheduledAtMs: job.scheduledAtMs,
-        membershipGrant: job.membershipGrant,
-        lifecycleGeneration: job.lifecycleGeneration,
-        policyVersion: job.policyVersion,
+      final failedJob = job.withProgress(
         status: ScheduledSpacePostStatus.failed,
         publicationAtMs: publicationAt,
         lastAttemptAtMs: attemptedAt,
@@ -12698,16 +12821,11 @@ class GroupService implements ArchiveGroups {
       failed++;
     }
     if (removed.isNotEmpty) {
-      await _saveScheduledSpacePostIndex(
-        ids.where((id) => !removed.contains(id)),
-      );
-      for (final id in removed) {
-        try {
-          await _storage.deleteStoredFile(_scheduledSpacePostKey(id));
-        } catch (_) {}
-      }
+      await _removeScheduledSpacePosts(ids, removed);
     }
-    if (removed.isNotEmpty || failed > 0) changes.value++;
+    if (removed.isNotEmpty || failed > 0 || published > 0 || reconciled > 0) {
+      changes.value++;
+    }
     return ScheduledSpacePostSweep(
       scanned: scanned,
       published: published,
@@ -12722,12 +12840,16 @@ class GroupService implements ArchiveGroups {
       final ids = await _scheduledSpacePostIndex();
       if (!ids.contains(id)) return null;
       final job = await _loadScheduledSpacePost(id);
-      if (job == null || job.spaceId != spaceId) return null;
+      if (job == null ||
+          job.spaceId != spaceId ||
+          job.status == ScheduledSpacePostStatus.retired) {
+        return null;
+      }
       if (await _serialized(
         spaceId,
         () => _scheduledPostAlreadyPublished(job),
       )) {
-        await _removeScheduledSpacePost(ids, id);
+        await _finishScheduledSpacePost(ids, job);
         reconciled = true;
         return null;
       }
@@ -12746,6 +12868,7 @@ class GroupService implements ArchiveGroups {
         membershipGrant: authorization.grant,
         lifecycleGeneration: authorization.lifecycle,
         policyVersion: authorization.policyVersion,
+        fromDraft: job.fromDraft,
       );
       await _storeScheduledSpacePost(reset);
       return now;
@@ -12755,11 +12878,13 @@ class GroupService implements ArchiveGroups {
       return reconciled;
     }
     await runDueScheduledSpacePosts(nowMs: dueAt);
-    final remainsIndexed = await _serializeScheduledSpacePosts(
-      () async => (await _scheduledSpacePostIndex()).contains(id),
-    );
+    final finished = await _serializeScheduledSpacePosts(() async {
+      if (!(await _scheduledSpacePostIndex()).contains(id)) return true;
+      return (await _loadScheduledSpacePost(id))?.status ==
+          ScheduledSpacePostStatus.retired;
+    });
     _requestScheduledSpacePostMaintenance();
-    return !remainsIndexed;
+    return finished;
   }
 
   void startScheduledSpacePostMaintenance() {

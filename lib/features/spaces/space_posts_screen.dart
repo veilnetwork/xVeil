@@ -122,7 +122,17 @@ class _SpacePostsScreenState extends ConsumerState<SpacePostsScreen> {
     if (service == null || _editorOpen) return;
     _editorOpen = true;
     try {
-      final saved = await service.spacePostDraft(spaceId);
+      final SpacePostDraft? saved;
+      try {
+        saved = await service.spacePostDraft(spaceId);
+      } catch (_) {
+        if (context.mounted && _ownsPostEditor(service, spaceId)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(l.spacePostScheduledReadFailed)),
+          );
+        }
+        return;
+      }
       if (!context.mounted || !_ownsPostEditor(service, spaceId)) return;
       final localDraftId = saved?.localId ?? const Uuid().v4();
       var scheduled = false;
@@ -156,34 +166,25 @@ class _SpacePostsScreenState extends ConsumerState<SpacePostsScreen> {
           },
           onSubmit: (draft) async {
             if (!_ownsPostEditor(service, spaceId)) return false;
-            final scheduledAtMs = draft.scheduledAtMs;
-            if (scheduledAtMs == null) {
-              final result = await service.publishSpacePostDraft(
-                SpacePostDraft(
-                  spaceId: spaceId,
-                  title: draft.title,
-                  body: draft.body,
-                  type: draft.type,
-                  media: draft.media,
-                  updatedAtMs: DateTime.now().millisecondsSinceEpoch,
-                  localId: localDraftId,
-                ),
-              );
-              draftCleared = result.draftCleared;
-              return result.published;
-            }
-            final job = await service.scheduleSpacePost(
-              spaceId,
+            final submitted = SpacePostDraft(
+              spaceId: spaceId,
               title: draft.title,
               body: draft.body,
               type: draft.type,
               media: draft.media,
-              scheduledAtMs: scheduledAtMs,
+              updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+              scheduledAtMs: draft.scheduledAtMs,
+              localId: localDraftId,
             );
-            if (job == null) return false;
-            scheduled = true;
-            draftCleared = await service.clearSpacePostDraft(spaceId);
-            return true;
+            if (submitted.scheduledAtMs == null) {
+              final result = await service.publishSpacePostDraft(submitted);
+              draftCleared = result.draftCleared;
+              return result.published;
+            }
+            final result = await service.scheduleSpacePostDraft(submitted);
+            scheduled = result.scheduled;
+            draftCleared = result.draftCleared;
+            return result.scheduled;
           },
         ),
       );

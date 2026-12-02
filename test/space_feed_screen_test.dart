@@ -1891,7 +1891,7 @@ void main() {
   testWidgets(
     'Space composer schedules locally and exposes publish-now and cancel controls',
     (tester) async {
-      final storage = FakeHvContainer().storage();
+      final storage = FaultedGroupPublicationStorage();
       await storage.open(password: 'pw', createIfMissing: true);
       final service = _ScheduleReadFixture(storage, _Signer(_id(20)));
       final spaceId = await service.createSpace(
@@ -1926,12 +1926,14 @@ void main() {
         find.byKey(const ValueKey('space-post-pick-schedule')),
         findsOneWidget,
       );
+      storage.refuseDraftRemoval = true;
       await tester.tap(find.byKey(const ValueKey('space-post-publish')));
       await tester.pumpAndSettle();
 
       expect(await service.postsOf(spaceId), isEmpty);
       final scheduled = (await service.scheduledSpacePosts(spaceId)).single;
       expect(scheduled.title, 'Planned release');
+      expect(scheduled.fromDraft, isTrue);
       expect(
         find.byKey(const ValueKey('space-posts-scheduled-panel')),
         findsOneWidget,
@@ -1961,6 +1963,23 @@ void main() {
       await tester.pumpAndSettle();
       expect(await service.scheduledSpacePosts(spaceId), isEmpty);
       expect((await service.postsOf(spaceId)).single.title, 'Planned release');
+      expect(
+        await storage.loadFile('space.post-draft.v1:${spaceId.hex}'),
+        isNotNull,
+      );
+
+      await tester.tap(find.byIcon(Icons.edit_outlined));
+      await tester.pumpAndSettle();
+      final composer = find.byKey(const ValueKey('space-post-body-field'));
+      expect(tester.widget<TextField>(composer).controller?.text, isEmpty);
+      expect(
+        find.byKey(const ValueKey('space-post-clear-schedule')),
+        findsNothing,
+      );
+      storage.refuseDraftRemoval = false;
+      await tester.tap(find.text(l.actionCancel));
+      await tester.pumpAndSettle();
+      expect(await service.postsOf(spaceId), hasLength(1));
 
       final cancelCandidate = await service.scheduleSpacePost(
         spaceId,

@@ -357,7 +357,8 @@ class SpacePostDraft {
 
 enum ScheduledSpacePostStatus {
   pending,
-  failed;
+  failed,
+  retired;
 
   static ScheduledSpacePostStatus? fromName(String? value) {
     for (final status in values) {
@@ -390,6 +391,7 @@ class ScheduledSpacePost {
     this.status = ScheduledSpacePostStatus.pending,
     this.publicationAtMs,
     this.lastAttemptAtMs,
+    this.fromDraft = false,
   });
 
   final String id;
@@ -406,6 +408,9 @@ class ScheduledSpacePost {
   final ScheduledSpacePostStatus status;
   final int? publicationAtMs;
   final int? lastAttemptAtMs;
+
+  /// The ID doubles as a receipt for the exact local draft that queued it.
+  final bool fromDraft;
 
   bool get hasContent =>
       title.trim().isNotEmpty || body.trim().isNotEmpty || media.isNotEmpty;
@@ -424,15 +429,39 @@ class ScheduledSpacePost {
           RegExp(r'^[0-9a-f]{64}$').hasMatch(membershipGrant)) &&
       RegExp(r'^[0-9a-f]{64}$').hasMatch(lifecycleGeneration) &&
       policyVersion >= 0 &&
-      (status == ScheduledSpacePostStatus.pending
-          ? lastAttemptAtMs == null
-          : publicationAtMs != null &&
-                lastAttemptAtMs != null &&
-                lastAttemptAtMs! >= publicationAtMs!) &&
+      (lastAttemptAtMs == null ||
+          (publicationAtMs != null && lastAttemptAtMs! >= publicationAtMs!)) &&
+      (switch (status) {
+        ScheduledSpacePostStatus.pending => lastAttemptAtMs == null,
+        ScheduledSpacePostStatus.failed => lastAttemptAtMs != null,
+        ScheduledSpacePostStatus.retired => fromDraft,
+      }) &&
       (publicationAtMs == null || publicationAtMs! >= scheduledAtMs) &&
-      hasContent;
+      (hasContent || status == ScheduledSpacePostStatus.retired);
 
-  Map<String, dynamic> toJson() => {
+  ScheduledSpacePost withProgress({
+    required ScheduledSpacePostStatus status,
+    int? publicationAtMs,
+    int? lastAttemptAtMs,
+  }) => ScheduledSpacePost(
+    id: id,
+    spaceId: spaceId,
+    title: status == ScheduledSpacePostStatus.retired ? '' : title,
+    body: status == ScheduledSpacePostStatus.retired ? '' : body,
+    type: type,
+    media: status == ScheduledSpacePostStatus.retired ? const [] : media,
+    queuedAtMs: queuedAtMs,
+    scheduledAtMs: scheduledAtMs,
+    membershipGrant: membershipGrant,
+    lifecycleGeneration: lifecycleGeneration,
+    policyVersion: policyVersion,
+    status: status,
+    publicationAtMs: publicationAtMs ?? this.publicationAtMs,
+    lastAttemptAtMs: lastAttemptAtMs ?? this.lastAttemptAtMs,
+    fromDraft: fromDraft,
+  );
+
+  Map<String, dynamic> toJson({bool includeDraftOrigin = false}) => {
     'v': 1,
     'id': id,
     'sid': spaceId.hex,
@@ -448,6 +477,7 @@ class ScheduledSpacePost {
     'status': status.name,
     if (publicationAtMs != null) 'publicationAt': publicationAtMs,
     if (lastAttemptAtMs != null) 'lastAttemptAt': lastAttemptAtMs,
+    if (includeDraftOrigin && fromDraft) 'fromDraft': true,
   };
 
   static ScheduledSpacePost? fromJson(Object? value, {String? expectedId}) {
@@ -466,6 +496,7 @@ class ScheduledSpacePost {
         value['lifecycle'] is! String ||
         value['pv'] is! int ||
         value['status'] is! String ||
+        (value['fromDraft'] != null && value['fromDraft'] is! bool) ||
         (value['publicationAt'] != null && value['publicationAt'] is! int) ||
         (value['lastAttemptAt'] != null && value['lastAttemptAt'] is! int)) {
       return null;
@@ -495,6 +526,7 @@ class ScheduledSpacePost {
         status: status,
         publicationAtMs: value['publicationAt'] as int?,
         lastAttemptAtMs: value['lastAttemptAt'] as int?,
+        fromDraft: value['fromDraft'] == true,
       );
       return scheduled.isStructurallyValid ? scheduled : null;
     } catch (_) {

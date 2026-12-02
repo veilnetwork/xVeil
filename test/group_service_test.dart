@@ -706,9 +706,7 @@ class _PostWriteGatedStorage extends HiddenVolumeStorage
   }
 }
 
-class _ScheduledPublicationStorage extends HiddenVolumeStorage {
-  _ScheduledPublicationStorage() : super(FakeHvContainer().passwordOpener);
-
+class _ScheduledPublicationStorage extends FaultedGroupPublicationStorage {
   static const indexKey = 'space.scheduled-posts.index.v1';
   bool loseJobReply = false;
   bool loseIndexReply = false;
@@ -25362,6 +25360,125 @@ void main() {
       expect(await reopened.postsOf(spaceId), hasLength(2));
     },
   );
+
+  for (final finish in ['due', 'now', 'cancel']) {
+    test(
+      'a $finish scheduled submission survives residual draft cleanup',
+      () async {
+        final storage = _ScheduledPublicationStorage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        addTearDown(storage.close);
+        final service = GroupService(storage, _FakeSigner(owner));
+        addTearDown(service.dispose);
+        final spaceId = await service.createSpace(
+          'Retained schedule receipt',
+          visibility: SpaceVisibility.public,
+        );
+        final dueAt = DateTime.now()
+            .add(const Duration(minutes: 8))
+            .millisecondsSinceEpoch;
+        const body = 'One scheduled publication';
+        const localId = '697bec4a-0d8c-44d1-ae64-9546283e3639';
+        final submitted = SpacePostDraft(
+          spaceId: spaceId,
+          title: '',
+          body: body,
+          type: SpacePostType.post,
+          updatedAtMs: dueAt - 100,
+          scheduledAtMs: dueAt,
+          localId: localId,
+        );
+        Future<bool> saveDraft(GroupService groups, String id) =>
+            groups.saveSpacePostDraft(
+              spaceId,
+              title: '',
+              body: body,
+              type: SpacePostType.post,
+              scheduledAtMs: dueAt,
+              localId: id,
+            );
+        expect(await saveDraft(service, localId), isTrue);
+        storage.refuseDraftRemoval = true;
+        storage.loseIndexReply = true;
+        expect(await service.scheduleSpacePostDraft(submitted), (
+          scheduled: true,
+          draftCleared: false,
+        ));
+        expect(await service.spacePostDraft(spaceId), isNull);
+        final job = (await service.scheduledSpacePosts(spaceId)).single;
+        expect(job.fromDraft, isTrue);
+        expect(job.toJson().containsKey('fromDraft'), isFalse);
+
+        switch (finish) {
+          case 'due':
+            service.debugWallClockMs = () => dueAt + 1;
+            expect(
+              (await service.runDueScheduledSpacePosts(nowMs: dueAt)).published,
+              1,
+            );
+          case 'now':
+            expect(
+              await service.publishScheduledSpacePostNow(spaceId, job.id),
+              isTrue,
+            );
+          case 'cancel':
+            expect(
+              await service.cancelScheduledSpacePost(spaceId, job.id),
+              isTrue,
+            );
+        }
+        expect(await service.scheduledSpacePosts(spaceId), isEmpty);
+        final raw = await storage.loadFile('space.scheduled-post.v1:${job.id}');
+        final terminal = ScheduledSpacePost.fromJson(
+          jsonDecode(utf8.decode(raw!)),
+        );
+        expect(terminal?.status, ScheduledSpacePostStatus.retired);
+        expect(terminal?.hasContent, isFalse);
+        await service.dispose();
+        await storage.close();
+        await storage.open(password: 'pw', createIfMissing: false);
+
+        final reopened = GroupService(storage, _FakeSigner(owner));
+        addTearDown(reopened.dispose);
+        storage.refuseJobRead = true;
+        await expectLater(reopened.spacePostDraft(spaceId), throwsStateError);
+        storage.refuseJobRead = false;
+        expect(await reopened.spacePostDraft(spaceId), isNull);
+        expect(await reopened.scheduleSpacePostDraft(submitted), (
+          scheduled: true,
+          draftCleared: false,
+        ));
+        expect(
+          await reopened.publishScheduledSpacePostNow(spaceId, job.id),
+          isFalse,
+        );
+        expect(
+          (await reopened.runDueScheduledSpacePosts(
+            nowMs: dueAt + 1,
+          )).published,
+          0,
+        );
+        expect(
+          await reopened.postsOf(spaceId),
+          hasLength(finish == 'cancel' ? 0 : 1),
+        );
+
+        const nextId = '93b1a65f-5c47-477d-82b5-366b7915dfc2';
+        expect(await saveDraft(reopened, nextId), isTrue);
+        expect(await reopened.scheduleSpacePostDraft(submitted), (
+          scheduled: true,
+          draftCleared: true,
+        ));
+        expect((await reopened.spacePostDraft(spaceId))?.localId, nextId);
+        await reopened.runDueScheduledSpacePosts(nowMs: dueAt + 1);
+        expect(
+          await storage.loadFile('space.scheduled-post.v1:${job.id}'),
+          isNull,
+        );
+        expect((await reopened.spacePostDraft(spaceId))?.localId, nextId);
+      },
+    );
+  }
 
   test(
     'scheduled publication survives lost write replies and a refused read',
