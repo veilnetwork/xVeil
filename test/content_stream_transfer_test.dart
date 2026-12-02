@@ -5851,6 +5851,104 @@ void main() {
     },
   );
 
+  for (final stream in [false, true]) {
+    for (final malformed in [false, true]) {
+      test(
+        'a durable source recovers a corrupt manifest (stream=$stream malformed=$malformed)',
+        () async {
+          final workdir = await Directory.systemTemp.createTemp(
+            'xveil-corrupt-manifest',
+          );
+          addTearDown(() => workdir.delete(recursive: true));
+          await mB.setFileDownloadPolicy(
+            mB.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
+          );
+          const name = 'manifest-recovery.bin';
+          final bytes = _rnd(300000, 213);
+          final source = await File(
+            '${workdir.path}/$name',
+          ).writeAsBytes(bytes);
+          final cid = (await mA.sendFileStreaming(
+            b,
+            name,
+            bytes.length,
+            (offset, length) async =>
+                Uint8List.sublistView(bytes, offset, offset + length),
+            close: () async {},
+            sourcePath: source.path,
+          ))!;
+          await mA.dispose();
+          final unrelated = ContentManifest.fromBytes('other.bin', bytes);
+          await sA.storeFile(
+            '$kContentManifestFilePrefix$cid',
+            malformed
+                ? Uint8List.fromList([0xff])
+                : Uint8List.fromList(
+                    utf8.encode(jsonEncode(unrelated.toJson())),
+                  ),
+          );
+          mA = MessagingService(tA, sA, contentPacing: Duration.zero)
+            ..sourceOpener = veilSourceOpener
+            ..start();
+
+          if (stream) {
+            final client = (await tB.openStream(a))!;
+            try {
+              await client.write(
+                Uint8List(48)..setAll(0, [
+                  for (var i = 0; i < cid.length; i += 2)
+                    int.parse(cid.substring(i, i + 2), radix: 16),
+                ]),
+              );
+              final response = BytesBuilder(copy: false);
+              while (true) {
+                final block = await client.read().timeout(
+                  const Duration(seconds: 4),
+                );
+                if (block.isEmpty) break;
+                response.add(block);
+              }
+              final raw = response.takeBytes();
+              expect(raw.length, greaterThan(4));
+              final manifestEnd = 4 + ByteData.sublistView(raw).getUint32(0);
+              final manifest = ContentManifest.fromJson(
+                jsonDecode(
+                      utf8.decode(Uint8List.sublistView(raw, 4, manifestEnd)),
+                    )
+                    as Map<String, dynamic>,
+              );
+              expect(manifest?.contentId, cid);
+              expect(Uint8List.sublistView(raw, manifestEnd), bytes);
+            } finally {
+              await client.close();
+            }
+          } else {
+            final received = tB
+                .messages()
+                .firstWhere((message) {
+                  final envelope = WireEnvelope.decode(message.payload);
+                  return envelope.kind == WireKind.pieceChunk &&
+                      parsePieceChunk(envelope.body).contentId == cid;
+                })
+                .timeout(const Duration(seconds: 4));
+            final delivered = expectLater(received, completes);
+            await mA.deliverInbound(
+              InboundMessage(
+                src: b,
+                payload: pieceRequestEnvelope(
+                  contentId: cid,
+                  indices: [0],
+                ).withFrameId('creq:$cid').encode(),
+                provenance: SenderProvenance.sessionPeer,
+              ),
+            );
+            await delivered;
+          }
+        },
+      );
+    }
+  }
+
   /// NOT SERVING IT RIGHT NOW IS NOT THE SAME AS NOT HAVING IT.
   ///
   /// The serve registry is in RAM, so a restart empties it — while the

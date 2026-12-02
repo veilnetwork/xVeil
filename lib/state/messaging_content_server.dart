@@ -19,13 +19,7 @@ extension _MessagingContentServer on MessagingService {
   ) async {
     final cid = req.contentId;
     try {
-      ContentManifest? manifest;
-      final mfBytes = await _storage.loadFile('mf:$cid');
-      if (mfBytes != null) {
-        manifest = ContentManifest.fromJson(
-          jsonDecode(utf8.decode(mfBytes)) as Map<String, dynamic>,
-        );
-      }
+      var manifest = await _loadPersistedManifest(cid);
       final record = _parseServedRecord(
         await _storage.getSetting('served:$cid'),
       );
@@ -566,25 +560,14 @@ extension _MessagingContentServer on MessagingService {
         );
         return;
       }
-      ContentManifest? manifest;
       ServeSource? source;
       var canReadStoredBlob = false;
       final live = _serving[cid];
       final record =
           live?.sourceRecord ??
           _parseServedRecord(await _storage.getSetting('served:$cid'));
-      manifest = live?.manifest;
-      if (manifest == null) {
-        final mfBytes = await _storage.loadFile('mf:$cid');
-        if (mfBytes != null) {
-          manifest = ContentManifest.fromJson(
-            jsonDecode(utf8.decode(mfBytes)) as Map<String, dynamic>,
-          );
-        }
-      }
-      // No mf: blob (its persist is the first casualty of a bloated store —
-      // IndexFull) but the served: record carries the hashing params: rebuild
-      // the manifest from the source file instead of answering UNSERVED.
+      var manifest = live?.manifest ?? await _loadPersistedManifest(cid);
+      // Rebuild a missing or unusable manifest from the durable source record.
       if (manifest == null) {
         if (record != null && await _servedSourceStillAuthorized(cid, record)) {
           manifest = await _rebuildManifestFromServedRecord(cid, record);
