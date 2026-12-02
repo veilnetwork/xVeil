@@ -335,6 +335,7 @@ extension _MessagingContentReceive on MessagingService {
     NodeId peer,
     ContentManifest m, {
     _FetchSink? sink,
+    Duration? idleTimeout,
   }) async {
     final cid = m.contentId;
     bool canStart() =>
@@ -378,6 +379,7 @@ extension _MessagingContentReceive on MessagingService {
       peer: peer,
       name: m.name,
       sink: sink,
+      idleTimeout: idleTimeout,
     );
     _ensureContentTimer();
     // Transport settlement can wait on routing. The registered fetch and its

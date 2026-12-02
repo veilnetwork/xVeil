@@ -961,6 +961,37 @@ extension _MessagingContentPull on MessagingService {
     );
   }
 
+  Future<bool> _tryDatagramFallback(
+    NodeId preferred,
+    List<NodeId> peers,
+    ContentManifest manifest,
+    bool Function() isCurrent, {
+    _FetchSink? sink,
+  }) async {
+    // All-piece requests put work on both clients. Keep this recovery path
+    // within the regular inbound attachment size bound.
+    if (manifest.size > kMaxIncomingFileBytes || !isCurrent()) return false;
+    final cid = manifest.contentId;
+    for (final peer in peers) {
+      final offers = _offered[cid];
+      final offer =
+          offers?[peer] ??
+          ((offers?.isNotEmpty != true && peer == preferred) ? manifest : null);
+      if (offer == null) continue;
+      final allowed = await _eligiblePullSource(peer, cid);
+      if (!isCurrent()) return false;
+      if (!allowed) continue;
+      await _beginFetch(
+        peer,
+        offer,
+        sink: sink,
+        idleTimeout: _streamPayloadIdleTimeout,
+      );
+      return true;
+    }
+    return false;
+  }
+
   Future<void> _runSwarmPullThenFallback(
     NodeId preferred,
     String cid,
@@ -999,6 +1030,15 @@ extension _MessagingContentPull on MessagingService {
       final ok = await _pullStreamToCompletion(preferred, cid);
       if (ok == true || !current()) return;
       if (await _storage.hasFile(cid) || !current()) return;
+      if (await _tryDatagramFallback(
+            preferred,
+            fallbackPeers,
+            manifest,
+            current,
+          ) ||
+          !current()) {
+        return;
+      }
       if (!_contentFailed.isClosed) _contentFailed.add(cid);
     });
   }
@@ -1044,6 +1084,14 @@ extension _MessagingContentPull on MessagingService {
               true;
           if (ok || !current()) return;
         }
+        // A registered datagram fetch now owns the sink and will finalize it.
+        ok = await _tryDatagramFallback(
+          preferred,
+          fallbackPeers,
+          manifest,
+          current,
+          sink: sink,
+        );
       } finally {
         if (!ok) {
           try {

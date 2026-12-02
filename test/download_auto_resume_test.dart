@@ -1486,11 +1486,19 @@ void main() {
       expect(await mB.pendingAutoResumeContentIds(), contains(cid));
       await mB.dispose();
 
-      mB = _makeService(tB, sB)
-        ..downloadResumeStartDelay = Duration.zero
-        ..downloadResumeBackoffBase = const Duration(milliseconds: 15)
-        ..downloadResumeBackoffCap = const Duration(milliseconds: 15)
-        ..downloadResumeLiveGrace = Duration.zero;
+      mB =
+          MessagingService(
+              tB,
+              sB,
+              contentPacing: Duration.zero,
+              plainFileStream: true,
+              streamPullMaxAttempts: 2,
+              streamPayloadIdleTimeout: const Duration(milliseconds: 150),
+            )
+            ..downloadResumeStartDelay = Duration.zero
+            ..downloadResumeBackoffBase = const Duration(milliseconds: 15)
+            ..downloadResumeBackoffCap = const Duration(milliseconds: 15)
+            ..downloadResumeLiveGrace = Duration.zero;
       var failures = 0;
       var scans = 0;
       final eightFailures = Completer<void>();

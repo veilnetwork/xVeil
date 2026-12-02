@@ -464,6 +464,7 @@ class _StreamLink
   Future<void> Function(Uint8List payload)? beforeSend;
   bool holdReoffers = false;
   bool dropAckFrames = false;
+  bool dropPieceChunks = false;
   final heldReoffers = <({InboundMessage message, _StreamLink receiver})>[];
 
   void releaseReoffers() {
@@ -545,6 +546,10 @@ class _StreamLink
     );
     if (receiver == null) return;
     if (dropAckFrames && WireEnvelope.decode(payload).kind == WireKind.ack) {
+      return;
+    }
+    if (dropPieceChunks &&
+        WireEnvelope.decode(payload).kind == WireKind.pieceChunk) {
       return;
     }
     if (holdReoffers &&
@@ -950,6 +955,59 @@ void main() {
       }
     },
   );
+
+  for (final plain in [false, true]) {
+    test(
+      'a file falls back to datagrams when every reliable stream is unavailable (plain=$plain)',
+      () async {
+        await mB.dispose();
+        mB = MessagingService(
+          tB,
+          sB,
+          contentPacing: Duration.zero,
+          plainFileStream: true,
+          streamRangeParallelism: 2,
+          streamPullMaxAttempts: 1,
+          streamRequestTimeout: const Duration(milliseconds: 150),
+        )..start();
+        const name = 'datagram-recovery.bin';
+        final data = _rnd(700000, 219);
+        final cid = await advertiseFromA(data, name: name);
+        tB.openStreamFailures = 100;
+        final output = Uint8List(data.length);
+        const destination = 'mem://datagram-recovery.bin';
+        var closes = 0;
+        final event = mB.contentReceived
+            .firstWhere((event) => event.contentId == cid)
+            .timeout(const Duration(seconds: 10));
+        final received = expectLater(event, completes);
+        final result = plain
+            ? await mB.downloadContentToFile(
+                a,
+                cid,
+                destination,
+                write: (offset, bytes) async {
+                  output.setRange(offset, offset + bytes.length, bytes);
+                },
+                close: () async {
+                  closes++;
+                },
+              )
+            : await mB.downloadContent(a, cid);
+        expect(result, ContentDownloadResult.started);
+        await received;
+        expect(tB.openedStreamCount, 0);
+        expect(tB.openStreamAttemptCount, greaterThan(0));
+        if (plain) {
+          expect(output, data);
+          expect(await sB.getSetting('saved:$cid'), destination);
+          expect(closes, 1);
+        } else {
+          expect(await sB.loadFile(cid), data);
+        }
+      },
+    );
+  }
 
   for (final scenario in ['header', 'payload', 'range', 'compact offer']) {
     test(
@@ -5684,6 +5742,7 @@ void main() {
       for (var i = 0; i < 7; i++) {
         tA.acceptStreamWrappers.add((stream) => _CloseOnWriteStream(stream));
       }
+      tA.dropPieceChunks = true;
 
       final dir = await Directory.systemTemp.createTemp(
         'xveil-stream-dead-file',

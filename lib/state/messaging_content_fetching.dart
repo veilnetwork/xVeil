@@ -41,6 +41,7 @@ class _MessagingContentFetching {
   static const _quiescentDelay = Duration(seconds: 2);
 
   final Map<String, Timer> _quiescent = {};
+  final Map<String, ({Duration duration, Timer timer})> _idleDeadlines = {};
 
   int get count => _entries.length;
 
@@ -99,6 +100,7 @@ class _MessagingContentFetching {
     required NodeId peer,
     required String name,
     required _FetchSink? sink,
+    Duration? idleTimeout,
   }) {
     final requestId = _newRequestId(contentId);
     _entries[contentId] = (
@@ -110,12 +112,23 @@ class _MessagingContentFetching {
       requestId: requestId,
     );
     _activity[contentId] = _owner._now();
+    if (idleTimeout != null) _armIdleDeadline(contentId, idleTimeout);
     return requestId;
   }
 
   void touch(String contentId) {
     _activity[contentId] = _owner._now();
+    final idle = _idleDeadlines[contentId];
+    if (idle != null) _armIdleDeadline(contentId, idle.duration);
     _armQuiescent(contentId);
+  }
+
+  void _armIdleDeadline(String contentId, Duration duration) {
+    _idleDeadlines.remove(contentId)?.timer.cancel();
+    _idleDeadlines[contentId] = (
+      duration: duration,
+      timer: Timer(duration, () => unawaited(_expire(contentId))),
+    );
   }
 
   /// Re-arm the "burst went quiet" one-shot for this content.
@@ -157,6 +170,7 @@ class _MessagingContentFetching {
 
   _ActiveContentFetch? take(String contentId) {
     _activity.remove(contentId);
+    _idleDeadlines.remove(contentId)?.timer.cancel();
     _cancelQuiescent(contentId);
     final fetch = _entries.remove(contentId);
     final requestId = fetch?.requestId;
@@ -181,32 +195,37 @@ class _MessagingContentFetching {
     for (final contentId in _entries.keys.toList(growable: false)) {
       final last = _activity[contentId];
       if (last == null || cutoff.difference(last) <= _staleTimeout) continue;
-      final fetch = take(contentId);
-      if (fetch == null) continue;
-      final sink =
-          fetch.sink ??
-          _owner._contentAvailability.takeParkedFileSave(contentId);
-      final ownsDestination =
-          sink == null || _owner._ownsFetchSavePath(contentId, sink);
-      if (sink != null) {
-        _owner._forgetFetchSavePath(contentId, owner: sink.saveOwner);
-      }
-      // The persisted request and partial bytes are available for the retry.
-      if (contentId != restarting &&
-          ownsDestination &&
-          !_owner._disposed &&
-          !_owner._cancelledDownloads.contains(contentId) &&
-          !_owner._contentFailed.isClosed) {
-        _owner._contentFailed.add(contentId);
-      }
-      if (sink != null) {
-        _owner._pullStarted(contentId);
-        closing.add(
-          _close(sink).whenComplete(() => _owner._pullEnded(contentId)),
-        );
-      }
+      closing.add(_expire(contentId, restarting: contentId == restarting));
     }
     await Future.wait(closing);
+  }
+
+  Future<void> _expire(String contentId, {bool restarting = false}) async {
+    final fetch = take(contentId);
+    if (fetch == null) return;
+    final sink =
+        fetch.sink ?? _owner._contentAvailability.takeParkedFileSave(contentId);
+    final ownsDestination =
+        sink == null || _owner._ownsFetchSavePath(contentId, sink);
+    if (sink != null) {
+      _owner._forgetFetchSavePath(contentId, owner: sink.saveOwner);
+    }
+    // The persisted request and partial bytes are available for the retry.
+    if (!restarting &&
+        ownsDestination &&
+        !_owner._disposed &&
+        !_owner._cancelledDownloads.contains(contentId) &&
+        !_owner._contentFailed.isClosed) {
+      _owner._contentFailed.add(contentId);
+    }
+    if (sink != null) {
+      _owner._pullStarted(contentId);
+      try {
+        await _close(sink);
+      } finally {
+        _owner._pullEnded(contentId);
+      }
+    }
   }
 
   void ensureTimer() {
@@ -290,6 +309,10 @@ class _MessagingContentFetching {
       timer.cancel();
     }
     _quiescent.clear();
+    for (final deadline in _idleDeadlines.values) {
+      deadline.timer.cancel();
+    }
+    _idleDeadlines.clear();
     final sinks = Set<_FetchSink>.identity();
     for (final fetch in _entries.values) {
       if (fetch.sink != null) sinks.add(fetch.sink!);
