@@ -26,6 +26,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:veil_flutter/veil_flutter.dart' as veil;
 import 'package:xveil/data/identity/veil_identity.dart';
 import 'package:xveil/data/node/embedded_node.dart';
+import 'package:xveil/data/node/identity_config_fields.dart';
+import 'package:xveil/data/transport/bootstrap_invite.dart';
 
 void main() {
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
@@ -39,15 +41,23 @@ void main() {
     // below is read as "the other half", not as "phrases do nothing".
     final lib = DynamicLibrary.open(dylib!);
     final phrase = veilGeneratePhrase()!;
-    final first = EmbeddedNode.configFromPhrase(phrase, lib: lib);
-    final second = EmbeddedNode.configFromPhrase(phrase, lib: lib);
-    expect(
-      first,
-      second,
-      reason:
-          'the classic identity IS the phrase; if this ever differs, writing '
-          'the words down buys nothing at all',
-    );
+    BootstrapInvite restore() {
+      final config = EmbeddedNode.configFromPhrase(phrase, lib: lib);
+      final fields = identityConfigFields(config);
+      expect(fields, isNotNull);
+      return BootstrapInvite(
+        publicKey: fields!.publicKey,
+        nonce: fields.nonce,
+        algo: fields.algo,
+      );
+    }
+
+    final first = restore();
+    final second = restore();
+    expect(first.algo, 'ed25519');
+    expect(second.algo, first.algo);
+    // Mining can find a different valid nonce for the same public key.
+    expect(second.nodeId, first.nodeId);
   }, skip: skip);
 
   test('the same phrase mints a DIFFERENT hybrid identity each time', () async {
