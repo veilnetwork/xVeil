@@ -3464,10 +3464,18 @@ class MessagingService {
   void _publishContentReceived(
     String contentId,
     String name, {
+    required int progressTotal,
     String? savedToPath,
   }) {
     if (_contentReceived.isClosed) return;
     _downloadResume.received(contentId, savedToPath);
+    if (!_contentProgress.isClosed) {
+      _contentProgress.add((
+        contentId: contentId,
+        done: progressTotal,
+        total: progressTotal,
+      ));
+    }
     _contentReceived.add((
       contentId: contentId,
       name: name,
@@ -3475,9 +3483,8 @@ class MessagingService {
     ));
   }
 
-  /// Download progress for an in-flight fetch (verified/total pieces), emitted as
-  /// each piece is stored/written — the UI shows it on the file bubble. The final
-  /// emit has done == total; a fetch that never starts emits nothing.
+  /// Download progress in pieces or bytes, shown on the file bubble.
+  /// The final update has done == total and is published with completion.
   final _contentProgress =
       StreamController<({String contentId, int done, int total})>.broadcast();
   Stream<({String contentId, int done, int total})> get contentProgress =>
@@ -4509,7 +4516,7 @@ class MessagingService {
           await sink.write(offset, bytes);
           checkOwner();
           offset += want;
-          if (!_contentProgress.isClosed) {
+          if (offset < total && !_contentProgress.isClosed) {
             _contentProgress.add((
               contentId: contentId,
               done: offset,
@@ -4538,10 +4545,12 @@ class MessagingService {
       checkOwner();
       await _storage.putSetting('saved:$contentId', savedPath);
       checkOwner();
-      if (mfBytes == null && !_contentProgress.isClosed) {
-        _contentProgress.add((contentId: contentId, done: total, total: total));
-      }
-      _publishContentReceived(contentId, name, savedToPath: savedPath);
+      _publishContentReceived(
+        contentId,
+        name,
+        progressTotal: total,
+        savedToPath: savedPath,
+      );
       if (mfBytes == null) _clearGroupPullSources(contentId);
       devLog(
         () =>

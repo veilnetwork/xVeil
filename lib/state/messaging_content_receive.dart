@@ -378,7 +378,6 @@ extension _MessagingContentReceive on MessagingService {
       manifest: m,
       xfer: transfer,
       peer: peer,
-      name: m.name,
       sink: sink,
       idleTimeout: idleTimeout,
     );

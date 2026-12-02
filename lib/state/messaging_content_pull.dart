@@ -1232,13 +1232,6 @@ extension _MessagingContentPull on MessagingService {
       )) {
         return false;
       }
-      if (!_contentProgress.isClosed) {
-        _contentProgress.add((
-          contentId: cid,
-          done: manifest.size,
-          total: manifest.size,
-        ));
-      }
       return true;
     }
 
@@ -1703,13 +1696,6 @@ extension _MessagingContentPull on MessagingService {
       stillCurrent: isCurrent,
     )) {
       return false;
-    }
-    if (sink == null && !_contentProgress.isClosed) {
-      _contentProgress.add((
-        contentId: cid,
-        done: manifest.size,
-        total: manifest.size,
-      ));
     }
     return true;
   }
@@ -2432,10 +2418,10 @@ extension _MessagingContentPull on MessagingService {
                 '(attempt $attempt'
                 '${readBytes > 0 ? ', resume=$readBytes' : ''})',
           );
-          if (isCurrent() && !_contentProgress.isClosed) {
+          if (m.size > 0 && isCurrent() && !_contentProgress.isClosed) {
             _contentProgress.add((
               contentId: cid,
-              done: readBytes,
+              done: readBytes.clamp(0, m.size - 1),
               total: m.size,
             ));
           }
@@ -2528,9 +2514,6 @@ extension _MessagingContentPull on MessagingService {
             break;
           }
           ok = true;
-          if (sink == null && !_contentProgress.isClosed) {
-            _contentProgress.add((contentId: cid, done: m.size, total: m.size));
-          }
           break;
         } catch (e) {
           attemptFailed = true;
@@ -2772,6 +2755,7 @@ extension _MessagingContentPull on MessagingService {
     _FetchSink sink, {
     required bool reseed,
     NodeId? receiptPeer,
+    int? progressTotal,
     bool verifiedOnDisk = false,
     bool Function()? stillCurrent,
   }) async {
@@ -2839,14 +2823,12 @@ extension _MessagingContentPull on MessagingService {
       _queueContentReceipt(receiptPeer, manifest.msgId ?? cid);
     }
     _forgetFetchSavePath(cid, owner: sink.saveOwner);
-    if (reseed && !_contentProgress.isClosed) {
-      _contentProgress.add((
-        contentId: cid,
-        done: manifest.size,
-        total: manifest.size,
-      ));
-    }
-    _publishContentReceived(cid, manifest.name, savedToPath: savedPath);
+    _publishContentReceived(
+      cid,
+      manifest.name,
+      progressTotal: progressTotal ?? manifest.size,
+      savedToPath: savedPath,
+    );
     if (reseed) _clearGroupPullSources(cid);
     devLog(
       () =>
@@ -2862,6 +2844,7 @@ extension _MessagingContentPull on MessagingService {
     _FetchSink? sink, {
     required bool Function() stillCurrent,
     Iterable<NodeId>? verifiedSources,
+    bool datagrams = false,
   }) async {
     if (!stillCurrent()) return false;
     final ackId = m.msgId ?? m.contentId;
@@ -2869,20 +2852,17 @@ extension _MessagingContentPull on MessagingService {
     final groupScoped = actualSources.any(
       (source) => _groupPullSourceAllowed(source, m.contentId),
     );
+    final progressTotal = datagrams ? m.pieceCount : m.size;
     if (sink != null) {
       return _finishPlainFile(
         m,
         sink,
-        reseed: true,
+        reseed: !datagrams,
         receiptPeer: groupScoped ? null : peer,
+        progressTotal: progressTotal,
         stillCurrent: stillCurrent,
       );
     }
-    devLog(
-      () =>
-          'xVeil[content]: COMPLETE ${m.contentId.substring(0, 12)} '
-          '(${m.size}B) stored',
-    );
     // Pulled from MY OTHER DEVICE: the message already has its row in the
     // conversation it belongs to. Surfaced under the source, it opened a
     // conversation with the sibling itself — on the stand every file one
@@ -2890,31 +2870,30 @@ extension _MessagingContentPull on MessagingService {
     // with that device, mirrored back to the device it came from.
     final fromSibling = await _isSiblingDevice(peer);
     if (!stillCurrent()) return false;
-    final persisted = await _persistReceivedContent(
+    await _persistReceivedContent(
       peer,
       m,
       surfaceOffer: !groupScoped && !fromSibling,
     );
     if (!stillCurrent()) return false;
-    if (persisted && !groupScoped) {
+    if (!groupScoped) {
       _queueContentReceipt(peer, ackId);
     }
-    if (persisted) {
-      // The holder receipt is live-only observability. The verified blob is
-      // already durable, so group folding/storage latency must not postpone
-      // the user's completion event (or turn a successful download into a
-      // failed one).
-      unawaited(
-        _groupContent.reportVerifiedSources(m.contentId, actualSources),
-      );
-    }
-    if (persisted) _clearGroupPullSources(m.contentId);
-    if (persisted && await _consumeParkedPlainFileSave(m.contentId)) {
+    // The verified blob is already durable. Group folding and receipt
+    // delivery can proceed independently of the local completion.
+    unawaited(_groupContent.reportVerifiedSources(m.contentId, actualSources));
+    _clearGroupPullSources(m.contentId);
+    if (await _consumeParkedPlainFileSave(m.contentId)) {
       return true;
     }
     if (!stillCurrent()) return false;
-    _publishContentReceived(m.contentId, m.name);
-    return persisted;
+    _publishContentReceived(m.contentId, m.name, progressTotal: progressTotal);
+    devLog(
+      () =>
+          'xVeil[content]: COMPLETE ${m.contentId.substring(0, 12)} '
+          '(${m.size}B) stored',
+    );
+    return true;
   }
 
   /// Read EXACTLY [n] bytes (looping); null on EOF before [n] arrives.
@@ -2984,7 +2963,7 @@ extension _MessagingContentPull on MessagingService {
             '${m.contentId.substring(0, 12)} '
             '(${fetch.xfer.verifiedCount}/${fetch.xfer.pieceCount})',
       );
-      if (!_contentProgress.isClosed) {
+      if (!fetch.xfer.isComplete && !_contentProgress.isClosed) {
         _contentProgress.add((
           contentId: f.contentId,
           done: fetch.xfer.verifiedCount,
@@ -2993,56 +2972,32 @@ extension _MessagingContentPull on MessagingService {
       }
     }
     if (!fetch.xfer.isComplete) return;
-    // Every piece verified AND written → done.
-    _contentFetching.take(f.contentId);
-    final groupScoped = _groupPullSourceAllowed(fetch.peer, f.contentId);
-    final ackId = fetch.manifest.msgId ?? f.contentId;
-    if (sink != null) {
-      await _finishPlainFile(
+    final cid = f.contentId;
+    _contentFetching.take(cid);
+    bool stillCurrent() => !_disposed && !_cancelledDownloads.contains(cid);
+    try {
+      await _finishReceived(
+        fetch.peer,
         fetch.manifest,
         sink,
-        reseed: false,
-        receiptPeer: groupScoped ? null : fetch.peer,
+        stillCurrent: stillCurrent,
+        datagrams: true,
       );
-      return;
+    } catch (_) {
+      if (stillCurrent() && !_contentFailed.isClosed) _contentFailed.add(cid);
+      rethrow; // Inbound dispatch records the storage failure.
     }
-    // Stored in the app (encrypted tier / in-volume) → surface offer→downloaded.
-    devLog(
-      () =>
-          'xVeil[content]: COMPLETE ${f.contentId.substring(0, 12)} '
-          '(${fetch.manifest.size}B) streamed to disk',
-    );
-    final persisted = await _persistReceivedContent(
-      fetch.peer,
-      fetch.manifest,
-      surfaceOffer: !groupScoped,
-    );
-    // Ack by the per-send msgId (the EVENT identity) so the SENDER's specific
-    // file message flips sent->delivered = actually received (a legacy sender
-    // without msgId falls back to the contentId — old behaviour).
-    if (persisted && !groupScoped) {
-      _queueContentReceipt(fetch.peer, ackId);
-    }
-    if (persisted && groupScoped) {
-      unawaited(_groupContent.reportVerifiedSources(f.contentId, [fetch.peer]));
-      _clearGroupPullSources(f.contentId);
-    }
-    if (persisted && await _consumeParkedPlainFileSave(f.contentId)) {
-      return;
-    }
-    _publishContentReceived(f.contentId, fetch.name);
   }
 
   /// A content transfer completed: its pieces were already streamed to disk
   /// (storeFilePiece in [_onPieceChunk]), so the blob is hasFile-complete.
   /// Ordinary 1:1 transfers ensure the OFFER exists; group-scoped pulls retain
   /// the same manifest/serving state without creating a direct-chat row.
-  Future<bool> _persistReceivedContent(
+  Future<void> _persistReceivedContent(
     NodeId peer,
     ContentManifest m, {
     bool surfaceOffer = true,
   }) async {
-    _contentAvailability.forgetOffer(m.contentId);
     if (surfaceOffer) {
       await _surfaceFileOffer(peer, m, route: 'persisted');
     } else {
@@ -3053,6 +3008,7 @@ extension _MessagingContentPull on MessagingService {
       );
     }
     await _persistServeManifest(m);
+    _contentAvailability.forgetOffer(m.contentId);
     _serving[m.contentId] = (
       manifest: m,
       source: null,
@@ -3062,7 +3018,6 @@ extension _MessagingContentPull on MessagingService {
     _evictServing();
     _ensureContentTimer();
     _signal();
-    return true;
   }
 
   /// Surface a received file as an incoming filePost — an OFFER carrying the

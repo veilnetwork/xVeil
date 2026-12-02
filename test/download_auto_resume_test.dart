@@ -1916,6 +1916,90 @@ void main() {
     });
   }
 
+  for (final fromContainer in [false, true]) {
+    test('a refused saved path never reports full progress '
+        '(from container=$fromContainer)', () async {
+      await mB.dispose();
+      await sB.close();
+      final storage = _ObservedResumeStorage(_mem());
+      sB = storage;
+      await sB.open(password: 'fixture', createIfMissing: true);
+      await sB.upsertContact(
+        Contact(nodeId: a, status: ContactStatus.accepted),
+      );
+      mB = _makeService(tB, sB)..start();
+
+      final bytes = _rnd(32000, 203);
+      final id = await offerToB(bytes, 'final-progress.bin');
+      if (fromContainer) {
+        final stored = mB.contentReceived.firstWhere((e) => e.contentId == id);
+        stored.ignore();
+        await mB.downloadContent(a, id);
+        await stored.timeout(const Duration(seconds: 5));
+        expect(await sB.loadFile('mf:$id'), isNotNull);
+        cutLink();
+      } else {
+        tB.streamOpensFail = true;
+      }
+
+      final dir = await Directory.systemTemp.createTemp('xveil-final-progress');
+      addTearDown(() => dir.delete(recursive: true));
+      final path = '${dir.path}/completed.bin';
+      final sink = (await veilPlainFileSinkOpener(path))!;
+      addTearDown(sink.close);
+      storage.refuseSavedPathFor = id;
+      var progressComplete = 0;
+      var received = 0;
+      final progressSub = mB.contentProgress.listen((e) {
+        if (e.contentId == id && e.done >= e.total) progressComplete++;
+      });
+      addTearDown(progressSub.cancel);
+      final receivedSub = mB.contentReceived.listen((e) {
+        if (e.contentId == id) received++;
+      });
+      addTearDown(receivedSub.cancel);
+      final failed = mB.contentDownloadFailed.firstWhere((cid) => cid == id);
+      failed.ignore();
+      await mB.downloadContentToFile(
+        a,
+        id,
+        path,
+        write: sink.write,
+        close: sink.close,
+      );
+      await failed.timeout(const Duration(seconds: 5));
+      await pumpEventQueue();
+
+      expect(await File(path).readAsBytes(), bytes);
+      expect(await mB.contentSavedPath(id), isNull);
+      expect(await mB.pendingAutoResumeContentIds(), [id]);
+      expect(received, 0);
+      expect(progressComplete, 0);
+
+      cutLink();
+      await mB.dispose();
+      tB.openStreamAttempts.clear();
+      storage.refuseSavedPathFor = null;
+      mB = _makeService(tB, sB)..downloadResumeStartDelay = Duration.zero;
+      final recovered = mB.contentReceived.firstWhere((e) => e.contentId == id);
+      recovered.ignore();
+      final completedProgress = mB.contentProgress.firstWhere(
+        (e) => e.contentId == id && e.done == e.total,
+      );
+      completedProgress.ignore();
+      mB.start();
+
+      expect(
+        (await recovered.timeout(const Duration(seconds: 5))).savedToPath,
+        path,
+      );
+      await completedProgress.timeout(const Duration(seconds: 5));
+      expect(await mB.contentSavedPath(id), path);
+      expect(await File(path).readAsBytes(), bytes);
+      expect(tB.openStreamAttempts, isEmpty);
+    });
+  }
+
   test(
     'a refused saved path keeps a finished plaintext download recoverable',
     () async {
