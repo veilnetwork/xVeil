@@ -751,6 +751,7 @@ class VeilCallMediaController implements CallMediaController {
   // the teardown of a previous engine. A later same-call start must win too.
   int _startOperationEpoch = 0;
   Future<void>? _devicePreferencesReady;
+  String? _devicePreferencesFailedForCall;
   String? _selectedCameraId;
   String? _selectedMicrophoneId;
   String? _selectedScreenId;
@@ -1940,7 +1941,7 @@ class VeilCallMediaController implements CallMediaController {
         _mediaEpoch == epoch &&
         _activeCall?.callId == call.callId &&
         _microphoneState.belongsToCall(call.callId);
-    await _loadDevicePreferences();
+    await _loadDevicePreferences(call.callId);
     if (!currentStart()) return false;
     await _networkActivity.acquire(_networkActivityOwner);
     if (!currentStart()) return false;
@@ -3361,19 +3362,29 @@ class VeilCallMediaController implements CallMediaController {
     return true;
   }
 
-  // A replacement start must await the same read, rather than treating an
-  // in-flight load as completed and starting on the default devices.
-  Future<void> _loadDevicePreferences() =>
-      _devicePreferencesReady ??= _readDevicePreferences();
+  // Engine replacements share one bounded read. If it fails, this call keeps
+  // its devices and the next call can try loading preferences again.
+  Future<void> _loadDevicePreferences(String callId) {
+    final failedCall = _devicePreferencesFailedForCall;
+    if (failedCall != null && failedCall != callId) {
+      _devicePreferencesReady = null;
+      _devicePreferencesFailedForCall = null;
+    }
+    return _devicePreferencesReady ??= _readDevicePreferences(callId);
+  }
 
-  Future<void> _readDevicePreferences() async {
+  Future<void> _readDevicePreferences(String startedForCall) async {
     try {
-      final prefs = await profilePreferences();
+      final owner = ProfilePreferencesLifetime.current();
+      final prefs = await owner.preferences.timeout(
+        const Duration(seconds: 1),
+      );
+      if (!owner.isCurrent) return;
       _selectedCameraId = prefs.getString(_cameraPreferenceKey);
       _preferredMicrophoneLabel = prefs.getString(_microphonePreferenceKey);
       _preferredSpeakerLabel = prefs.getString(_speakerPreferenceKey);
     } catch (_) {
-      // A device preference must never prevent media startup.
+      _devicePreferencesFailedForCall = _activeCall?.callId ?? startedForCall;
     }
   }
 

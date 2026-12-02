@@ -3943,6 +3943,56 @@ void main() {
     );
   }
 
+  test('a stalled device preference read does not block call media', () async {
+    final original = SharedPreferencesStorePlatform.instance;
+    final prefs = _PreflightPreferences();
+    SharedPreferencesStorePlatform.instance = prefs;
+    SharedPreferences.resetStatic();
+    final engines = <_RestoreStageEngine>[];
+    final controller = VeilCallMediaController(
+      _Transport(),
+      engineFactory: ({required veilChan, required localId, required peerId}) {
+        final engine = _RestoreStageEngine('none', 'call');
+        engines.add(engine);
+        return engine;
+      },
+    );
+    final call = _call();
+    final starting = controller.start(call);
+    starting.ignore();
+    try {
+      await prefs.entered.future.timeout(const Duration(seconds: 3));
+      expect(await starting.timeout(const Duration(seconds: 3)), isTrue);
+      expect(prefs.ready.isCompleted, isFalse);
+      expect(engines.single.audioStarts, 1);
+      expect(engines.single.selectedInputs, isEmpty);
+
+      prefs.ready.complete();
+      await pumpEventQueue();
+      expect(await controller.start(call), isTrue);
+      expect(
+        engines.last.selectedInputs,
+        isEmpty,
+        reason: 'a late preference cannot reroute the current call',
+      );
+      await controller.stop();
+      expect(
+        await controller.start(_call(callId: 'after-preferences-recovered')),
+        isTrue,
+      );
+      expect(engines.last.selectedInputs, ['call-input']);
+    } finally {
+      if (!prefs.ready.isCompleted) prefs.ready.complete();
+      try {
+        await starting;
+      } finally {
+        await controller.stop();
+        SharedPreferencesStorePlatform.instance = original;
+        SharedPreferences.resetStatic();
+      }
+    }
+  });
+
   for (final end in ['stop', 'new-call', 'new-engine']) {
     test('late denial cannot affect $end', () async {
       final permission = Completer<bool>();
