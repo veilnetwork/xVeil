@@ -186,15 +186,23 @@ class _CloudVerificationStorage extends HiddenVolumeStorage {
 class _MemoryExport implements ExportDocument {
   final bytes = BytesBuilder();
   bool finished = false;
+  bool aborted = false;
+  int bytesWritten = 0;
 
   @override
-  Future<void> write(List<int> part) async => bytes.add(part);
+  Future<void> write(List<int> part) async {
+    bytesWritten += part.length;
+    bytes.add(part);
+  }
 
   @override
   Future<void> finish() async => finished = true;
 
   @override
-  Future<void> abort() async => bytes.clear();
+  Future<void> abort() async {
+    aborted = true;
+    bytes.clear();
+  }
 }
 
 void main() {
@@ -1999,6 +2007,10 @@ void main() {
       expect(picked, isFalse);
 
       await storage.storeFile(manifest.contentId, bytes);
+      await storage.storeFile(
+        'mf:${manifest.contentId}',
+        utf8.encode(jsonEncode(manifest.toJson())),
+      );
       received.add(manifest.contentId);
       expect(await Future.wait([first, second]), [true, true]);
       expect(await export, CloudExportResult.done);
@@ -2010,6 +2022,195 @@ void main() {
       if (!admitted.isCompleted) admitted.complete(false);
     }
   });
+
+  test('cloud export waits for the manifest of a just-received file', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final bytes = _bytes(24);
+    final manifest = ContentManifest.fromBytes('remote.bin', bytes);
+    final cid = manifest.contentId;
+    final item = CloudItem(
+      id: 'remote-file',
+      kind: CloudItemKind.file,
+      name: manifest.name,
+      contentId: cid,
+      size: manifest.size,
+      createdAtMs: 1,
+      modifiedAtMs: 1,
+      revision: 1,
+      deleted: false,
+    );
+    final bodyArrived = Completer<void>();
+    final received = StreamController<String>.broadcast();
+    addTearDown(received.close);
+    final self = _id(1), sibling = _id(2);
+    final sync = _FakeSync(self)
+      ..memberList = [self, sibling]
+      ..onFetch = (_) async {
+        await storage.storeFile(cid, bytes);
+        bodyArrived.complete();
+        return true;
+      };
+    final service = CloudService(
+      storage,
+      sync,
+      contentReceived: received.stream,
+      integrityChecks: false,
+    );
+    addTearDown(service.close);
+    var done = false;
+    final destination = _MemoryExport();
+    final saving =
+        exportCloudItem(service, item, pick: (_) async => destination).then((
+          result,
+        ) {
+          done = true;
+          return result;
+        });
+    await bodyArrived.future;
+    await Future<void>.delayed(Duration.zero);
+    expect(await storage.hasFile(cid), isTrue);
+    expect(done, isFalse);
+    await storage.storeFile(
+      'mf:$cid',
+      utf8.encode(jsonEncode(manifest.toJson())),
+    );
+    received.add(cid);
+
+    expect(
+      await saving.timeout(const Duration(seconds: 5)),
+      CloudExportResult.done,
+    );
+    expect(destination.bytes.takeBytes(), bytes);
+  });
+
+  for (final changedDuringPicker in [false, true]) {
+    test('cloud export refuses damaged bytes despite a local claim '
+        '(changed during picker: $changedDuringPicker)', () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final service = CloudService(
+        storage,
+        _FakeSync(_id(1)),
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      addTearDown(service.close);
+      final bytes = _bytes(ContentManifest.defaultPieceSize + 11);
+      final item = await service.importContent(
+        name: 'checked-export.bin',
+        size: bytes.length,
+        readRange: _reader(bytes),
+      );
+      final cid = item.contentId!;
+      expect(service.replicaCount(item), 1);
+      final damaged = Uint8List.fromList(bytes)..[bytes.length - 1] ^= 0xff;
+      if (!changedDuringPicker) await storage.storeFile(cid, damaged);
+
+      final destination = _MemoryExport();
+      final result = await exportCloudItem(
+        service,
+        item,
+        pick: (_) async {
+          if (changedDuringPicker) await storage.storeFile(cid, damaged);
+          return destination;
+        },
+      );
+      expect(result, CloudExportResult.integrityFailed);
+      expect(destination.finished, isFalse);
+      expect(destination.aborted, isTrue);
+      expect(destination.bytesWritten, ContentManifest.defaultPieceSize);
+      expect(destination.bytes.length, 0);
+      expect(await storage.loadFile(cid), damaged);
+    });
+  }
+
+  for (final (kind, expected) in [
+    ('missing manifest', CloudExportResult.manifestUnavailable),
+    ('wrong manifest', CloudExportResult.manifestUnavailable),
+    ('wrong length', CloudExportResult.integrityFailed),
+  ]) {
+    test('cloud export rejects $kind before choosing a destination', () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final service = CloudService(
+        storage,
+        _FakeSync(_id(1)),
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      addTearDown(service.close);
+      final bytes = _bytes(24);
+      final item = await service.importContent(
+        name: 'checked-export.bin',
+        size: bytes.length,
+        readRange: _reader(bytes),
+      );
+      final cid = item.contentId!;
+      switch (kind) {
+        case 'missing manifest':
+          await storage.deleteStoredFile('mf:$cid');
+        case 'wrong manifest':
+          final manifest = ContentManifest.fromBytes('other.bin', bytes);
+          await storage.storeFile(
+            'mf:$cid',
+            utf8.encode(jsonEncode(manifest.toJson())),
+          );
+        case 'wrong length':
+          await storage.storeFile(cid, Uint8List(bytes.length + 1));
+      }
+
+      expect(
+        await exportCloudItem(
+          service,
+          item,
+          pick: (_) async => fail('the source is not safe to export'),
+        ),
+        expected,
+      );
+      expect(await storage.hasFile(cid), isTrue);
+    });
+  }
+
+  test(
+    'cloud export aborts when its identity closes during the picker',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final service = CloudService(
+        storage,
+        _FakeSync(_id(1)),
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      addTearDown(service.close);
+      final bytes = _bytes(24);
+      final item = await service.importContent(
+        name: 'checked-export.bin',
+        size: bytes.length,
+        readRange: _reader(bytes),
+      );
+      final destination = _MemoryExport();
+      expect(
+        await exportCloudItem(
+          service,
+          item,
+          pick: (_) async {
+            await service.close();
+            return destination;
+          },
+        ),
+        CloudExportResult.cancelled,
+      );
+      expect(destination.aborted, isTrue);
+      expect(destination.finished, isFalse);
+      expect(destination.bytes.length, 0);
+    },
+  );
 
   for (final timeout in [false, true]) {
     test(

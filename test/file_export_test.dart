@@ -4,7 +4,10 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/document_export.dart';
 import 'package:xveil/core/posix_file_facts.dart';
+import 'package:xveil/domain/chat_file_export.dart';
+import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/domain/file_export.dart';
 import 'package:xveil/domain/file_names.dart';
 
@@ -65,6 +68,45 @@ void main() {
     expect(target('notes (1).txt').readAsStringSync(), 'new');
     expect(dir.listSync(), hasLength(2));
   });
+
+  test(
+    'a corrupt piece aborts automatic export without publishing a file',
+    () async {
+      final file = target('notes.txt')..writeAsStringSync('previous export');
+      final bytes = Uint8List(2501)..fillRange(0, 2501, 42);
+      final manifest = ContentManifest.fromBytes(
+        'notes.txt',
+        bytes,
+        pieceSize: 1024,
+      );
+      bytes[2048] ^= 0xff;
+
+      await expectLater(
+        writeStreamedFile(
+          file: file,
+          size: manifest.size,
+          chunk: manifest.pieceSize,
+          replaceExisting: false,
+          onDestinationOccupied: () =>
+              File(uncontestedPath(dir.path, 'notes.txt')),
+          read: (offset, want) async => requireVerifiedExportPiece(
+            manifest,
+            offset,
+            Uint8List.sublistView(bytes, offset, offset + want),
+          ),
+        ),
+        throwsA(
+          isA<DocumentExportException>().having(
+            (e) => e.stage,
+            'stage',
+            'source-integrity',
+          ),
+        ),
+      );
+      expect(file.readAsStringSync(), 'previous export');
+      expect(dir.listSync().map((entry) => entry.path), [file.path]);
+    },
+  );
 
   test(
     'automatic export skips a directory occupying its chosen name',

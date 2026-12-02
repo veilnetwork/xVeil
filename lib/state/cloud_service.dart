@@ -8,7 +8,11 @@ import 'package:uuid/uuid.dart';
 import '../core/error_journal.dart';
 import '../core/ids.dart';
 import '../data/storage/file_store.dart'
-    show StoredFileRepair, StoredFileRepairResult, kMaxStoredFileBytes;
+    show
+        StoredContentManifestReads,
+        StoredFileRepair,
+        StoredFileRepairResult,
+        kMaxStoredFileBytes;
 import '../data/storage/materialized_view.dart';
 import '../data/storage/storage.dart';
 import '../domain/chat.dart';
@@ -171,6 +175,13 @@ class CloudManifestUnavailable implements Exception {
 
   @override
   String toString() => 'The local file manifest is missing or invalid';
+}
+
+class CloudFileIntegrityFailure implements Exception {
+  const CloudFileIntegrityFailure();
+
+  @override
+  String toString() => 'The local file does not match the cloud item';
 }
 
 class _CloudFileDownload {
@@ -1957,31 +1968,32 @@ class CloudService implements ArchiveCloud {
   Future<bool> isLocal(CloudItem item) async =>
       item.contentId != null && await _storage.hasFile(item.contentId!);
 
+  Future<ContentManifest?> _matchingManifest(String cid, int size) async {
+    try {
+      final manifest = await _storage.loadStoredContentManifest(
+        cid,
+        checkOwner: () {
+          if (_closed) throw const CloudServiceClosed();
+        },
+      );
+      return manifest?.size == size ? manifest : null;
+    } on FormatException {
+      return null;
+    } on CloudServiceClosed {
+      return null;
+    }
+  }
+
   Future<bool> verifyItem(CloudItem item, {bool repair = false}) async {
     final cid = item.contentId;
     if (_closed || item.deleted || cid == null) return false;
     await start();
     if (_closed) return false;
-    final manifestId = '$_manifestPrefix$cid';
-    final raw = await _storage.loadFile(manifestId);
-    ContentManifest? manifest;
-    if (raw != null) {
-      try {
-        final json = jsonDecode(utf8.decode(raw));
-        if (json is Map<String, dynamic>) {
-          manifest = ContentManifest.fromJson(json);
-        }
-      } on FormatException {
-        // A missing or unreadable manifest cannot establish data corruption.
-      }
-    }
-    final hasManifest =
-        manifest != null &&
-        manifest.contentId == cid &&
-        manifest.size == item.size;
-    var valid = hasManifest;
+    final manifest = await _matchingManifest(cid, item.size);
+    if (_closed) return false;
+    var valid = manifest != null;
     int? failedPiece;
-    if (!hasManifest) {
+    if (manifest == null) {
       if (await _storage.hasFile(cid)) throw const CloudManifestUnavailable();
     } else {
       if (manifest.pieceCount == 0) {
@@ -2134,6 +2146,20 @@ class CloudService implements ArchiveCloud {
     }
   }
 
+  /// Wait for the bytes and bind the export to the item's immutable content.
+  /// The writer must still verify each piece as it reads it.
+  Future<ContentManifest?> prepareFileExport(CloudItem item) async {
+    final cid = item.contentId;
+    if (cid == null || !await ensureLocal(item) || _closed) return null;
+    final manifest = await _matchingManifest(cid, item.size);
+    if (_closed) return null;
+    if (manifest == null) throw const CloudManifestUnavailable();
+    final storedSize = await _storage.fileSize(cid);
+    if (_closed) return null;
+    if (storedSize != manifest.size) throw const CloudFileIntegrityFailure();
+    return manifest;
+  }
+
   Future<void> _loadOrRequest(
     CloudItem item,
     String cid,
@@ -2155,7 +2181,10 @@ class CloudService implements ArchiveCloud {
         download.beginAttempt();
         final requested = await _sync.fetch(cid, holder);
         if (download.result.isCompleted) return;
-        if (await _storage.hasFile(cid)) {
+        // The last piece can be visible while an accepted pull is still
+        // committing its manifest. Let its receipt settle that window.
+        if (await _storage.hasFile(cid) &&
+            (!requested || await _storage.hasFile('$_manifestPrefix$cid'))) {
           download.finish(true);
           return;
         }

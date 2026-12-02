@@ -74,19 +74,13 @@ Future<bool> exportChatFile({
     var offset = 0;
     while (offset < size) {
       final want = (size - offset).clamp(0, chunkSize);
-      final bytes = await read(offset, want);
+      final part = await read(offset, want);
       checkOwner();
+      final bytes = manifest == null
+          ? part
+          : requireVerifiedExportPiece(manifest, offset, part);
       if (bytes == null || bytes.isEmpty || bytes.length > want) {
-        throw DocumentExportException(
-          manifest == null ? 'read' : 'source-integrity',
-        );
-      }
-      if (manifest != null &&
-          !manifest.verifyPiece(
-            offset ~/ chunkSize,
-            bytes is Uint8List ? bytes : Uint8List.fromList(bytes),
-          )) {
-        throw const DocumentExportException('source-integrity');
+        throw const DocumentExportException('read');
       }
       await document.write(bytes);
       checkOwner();
@@ -101,4 +95,18 @@ Future<bool> exportChatFile({
       stack,
     );
   }
+}
+
+/// Check a complete, aligned piece and pass the same bytes to the writer.
+Uint8List requireVerifiedExportPiece(
+  ContentManifest manifest,
+  int offset,
+  List<int>? part,
+) {
+  final pieceSize = manifest.pieceSize;
+  if (part != null && pieceSize > 0 && offset >= 0 && offset % pieceSize == 0) {
+    final bytes = part is Uint8List ? part : Uint8List.fromList(part);
+    if (manifest.verifyPiece(offset ~/ pieceSize, bytes)) return bytes;
+  }
+  throw const DocumentExportException('source-integrity');
 }

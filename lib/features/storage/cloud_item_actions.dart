@@ -30,6 +30,9 @@ enum CloudExportResult {
   accessPolicy,
   destinationChanged,
   destinationType,
+  manifestUnavailable,
+  integrityFailed,
+  integrityFailedWithPartial,
   failed,
 }
 
@@ -44,6 +47,10 @@ String cloudExportResultText(AppL10n l, CloudExportResult result) =>
       CloudExportResult.accessPolicy => l.exportAccessPolicyCannotBePreserved,
       CloudExportResult.destinationChanged => l.exportDestinationChanged,
       CloudExportResult.destinationType => l.exportDestinationNotFile,
+      CloudExportResult.manifestUnavailable => l.cloudManifestUnavailable,
+      CloudExportResult.integrityFailed => l.chatFileIntegrityFailed,
+      CloudExportResult.integrityFailedWithPartial =>
+        '${l.chatFileIntegrityFailed} ${l.exportPartialMayRemain}',
       _ => l.cloudExportFailed,
     };
 
@@ -92,9 +99,8 @@ Future<CloudItem?> importPickedCloudFile(
 
 /// Copy one item's content out of the volume and into an ordinary file.
 ///
-/// [CloudService.ensureLocal] brings bytes onto this device but leaves them
-/// encrypted and reachable only through the app; this is the other half — the
-/// one that makes the storage usable from the rest of the machine.
+/// Verify each piece as it leaves local storage, even if the device has
+/// already claimed a complete replica.
 Future<CloudExportResult> exportCloudItem(
   CloudService service,
   CloudItem item, {
@@ -102,40 +108,50 @@ Future<CloudExportResult> exportCloudItem(
   Future<bool> Function(Object)? onExportFailure,
 }) async {
   if (item.contentId == null || item.deleted) return CloudExportResult.failed;
-  if (service.isClosed) return CloudExportResult.failed;
+  bool current() => !service.isClosed;
+  if (!current()) return CloudExportResult.cancelled;
   try {
     // The bytes may live only on another device. Waiting for them is the whole
     // point of the action, so unlike a preview this one blocks.
-    if (!await service.ensureLocal(item)) return CloudExportResult.failed;
+    final manifest = await service.prepareFileExport(item);
+    if (!current()) return CloudExportResult.cancelled;
+    if (manifest == null) return CloudExportResult.failed;
     final name = safeCloudExportName(item.name);
-    Future<List<int>?> read(int offset, int want) => service.isClosed
-        ? Future.value(null)
-        : service.readContentRange(item, offset, want);
+    Future<Uint8List?> read(int offset, int want) =>
+        service.readContentRange(item, offset, want);
     if (Platform.isAndroid || Platform.isIOS) {
       final directory = (await getApplicationDocumentsDirectory()).path;
       File chooseDestination() => File(uncontestedPath(directory, name));
       final destination = chooseDestination();
-      if (service.isClosed) return CloudExportResult.failed;
+      if (!current()) return CloudExportResult.cancelled;
       final complete = await writeStreamedFile(
         file: destination,
-        size: item.size,
-        read: read,
+        size: manifest.size,
+        chunk: manifest.pieceSize,
+        read: (offset, want) async => requireVerifiedExportPiece(
+          manifest,
+          offset,
+          await read(offset, want),
+        ),
         replaceExisting: false,
         onDestinationOccupied: chooseDestination,
-        stillOurs: () => !service.isClosed,
+        stillOurs: current,
       );
+      if (!current()) return CloudExportResult.cancelled;
       return complete ? CloudExportResult.done : CloudExportResult.failed;
     }
     final saved = await exportChatFile(
       name: name,
-      size: item.size,
-      stillOurs: () => !service.isClosed,
+      size: manifest.size,
+      manifest: manifest,
+      stillOurs: current,
       read: read,
       pick: pick,
     );
     return saved ? CloudExportResult.done : CloudExportResult.cancelled;
   } on DocumentExportException catch (error) {
-    if (await onExportFailure?.call(error) == true) {
+    if (!current()) return CloudExportResult.cancelled;
+    if (await onExportFailure?.call(error) == true || !current()) {
       return CloudExportResult.cancelled;
     }
     return switch ((
@@ -145,18 +161,32 @@ Future<CloudExportResult> exportCloudItem(
     )) {
       (true, true, _) => CloudExportResult.permissionDeniedWithPartial,
       (true, false, _) => CloudExportResult.permissionDenied,
+      (false, true, 'source-integrity') =>
+        CloudExportResult.integrityFailedWithPartial,
+      (false, false, 'source-integrity') => CloudExportResult.integrityFailed,
       (false, true, _) => CloudExportResult.partial,
       (_, _, 'access-policy') => CloudExportResult.accessPolicy,
       (_, _, 'destination-changed') => CloudExportResult.destinationChanged,
       (_, _, 'destination-type') => CloudExportResult.destinationType,
       _ => CloudExportResult.failed,
     };
+  } on CloudManifestUnavailable {
+    return current()
+        ? CloudExportResult.manifestUnavailable
+        : CloudExportResult.cancelled;
+  } on CloudFileIntegrityFailure {
+    return current()
+        ? CloudExportResult.integrityFailed
+        : CloudExportResult.cancelled;
+  } on CloudServiceClosed {
+    return CloudExportResult.cancelled;
   } on FileSystemException catch (error) {
+    if (!current()) return CloudExportResult.cancelled;
     return fileSystemAccessDenied(error)
         ? CloudExportResult.permissionDenied
         : CloudExportResult.failed;
   } catch (_) {
-    return CloudExportResult.failed;
+    return current() ? CloudExportResult.failed : CloudExportResult.cancelled;
   }
 }
 
