@@ -3960,6 +3960,7 @@ class MessagingService {
     try {
       final _FetchSink sink = (
         saveOwner: preparation.token,
+        destinationIdentity: destinationIdentity,
         write: write,
         close: closeSink,
         read: null,
@@ -4131,6 +4132,7 @@ class MessagingService {
     try {
       final sink = (
         saveOwner: preparation.token,
+        destinationIdentity: destinationIdentity,
         write: destination.write,
         close: closeSink,
         read: destination.read,
@@ -4485,6 +4487,7 @@ class MessagingService {
       checkOwner();
       final String name;
       final int total;
+      final Uint8List? legacyBytes;
       if (mfBytes != null) {
         final manifest = ContentManifest.fromJson(
           jsonDecode(utf8.decode(mfBytes)) as Map<String, dynamic>,
@@ -4494,36 +4497,7 @@ class MessagingService {
         }
         name = manifest.name;
         total = manifest.size;
-        if (sink.read != null) {
-          await _verifyPlainFileEndAt(sink, total);
-          checkOwner();
-        }
-        devLog(
-          () =>
-              'xVeil[content]: exporting stored $short '
-              '(${manifest.size}B) -> $savedPath',
-        );
-        const chunkSize = 1024 * 1024;
-        var offset = 0;
-        while (offset < manifest.size) {
-          var want = manifest.size - offset;
-          if (want > chunkSize) want = chunkSize;
-          final bytes = await _storage.readFileRange(contentId, offset, want);
-          checkOwner();
-          if (bytes == null || bytes.length != want) {
-            throw StateError('stored range missing at $offset+$want');
-          }
-          await sink.write(offset, bytes);
-          checkOwner();
-          offset += want;
-          if (offset < total && !_contentProgress.isClosed) {
-            _contentProgress.add((
-              contentId: contentId,
-              done: offset,
-              total: manifest.size,
-            ));
-          }
-        }
+        legacyBytes = null;
       } else {
         // Old stores may have a local blob without a stream manifest.
         final bytes = await _storage.loadFile(contentId);
@@ -4533,16 +4507,77 @@ class MessagingService {
         }
         name = contentId;
         total = bytes.length;
-        if (sink.read != null) {
-          await _verifyPlainFileEndAt(sink, total);
+        legacyBytes = bytes;
+      }
+
+      final read = sink.read;
+      if (read != null) {
+        await _verifyPlainFileEndAt(sink, total, requireVerifiedEnd: true);
+        checkOwner();
+      }
+      devLog(
+        () =>
+            'xVeil[content]: exporting stored $short '
+            '(${total}B) -> $savedPath',
+      );
+      const chunkSize = 1024 * 1024;
+      var offset = 0;
+      while (offset < total) {
+        final end = (offset + chunkSize).clamp(offset, total);
+        final length = end - offset;
+        final bytes = legacyBytes == null
+            ? await _storage.readFileRange(contentId, offset, length)
+            : Uint8List.sublistView(legacyBytes, offset, end);
+        checkOwner();
+        if (bytes == null || bytes.length != length) {
+          throw StateError('stored range missing at $offset+$length');
+        }
+        var matching = 0;
+        if (read != null) {
+          final existing = await read(offset, length);
+          checkOwner();
+          if (existing == null || existing.length > length) {
+            throw FileSystemException(
+              'Cannot verify download destination',
+              savedPath,
+            );
+          }
+          while (matching < existing.length &&
+              existing[matching] == bytes[matching]) {
+            matching++;
+          }
+        }
+        if (matching < length) {
+          await sink.write(
+            offset + matching,
+            Uint8List.sublistView(bytes, matching),
+          );
           checkOwner();
         }
-        await sink.write(0, bytes);
+        offset = end;
+        if (offset < total && !_contentProgress.isClosed) {
+          _contentProgress.add((
+            contentId: contentId,
+            done: offset,
+            total: total,
+          ));
+        }
+      }
+
+      if (read != null) {
+        await _verifyPlainFileEndAt(sink, total, requireVerifiedEnd: true);
         checkOwner();
       }
 
       await sink.close();
       checkOwner();
+      final identity = sink.destinationIdentity;
+      if (read != null &&
+          identity != null &&
+          plainDownloadDestinationIdentity(savedPath, reportFailure: true) !=
+              identity) {
+        throw FileSystemException('Download destination changed', savedPath);
+      }
       await _storage.putSetting('saved:$contentId', savedPath);
       checkOwner();
       _publishContentReceived(

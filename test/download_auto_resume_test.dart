@@ -1980,7 +1980,25 @@ void main() {
       await mB.dispose();
       tB.openStreamAttempts.clear();
       storage.refuseSavedPathFor = null;
-      mB = _makeService(tB, sB)..downloadResumeStartDelay = Duration.zero;
+      var recoveryWrites = 0;
+      final identity = plainDownloadDestinationIdentity(path)!;
+      mB = _makeService(tB, sB)
+        ..downloadResumeStartDelay = Duration.zero
+        ..plainFileSinkOpener = (target, {bool resume = false}) async {
+          final reopened = (await veilPlainFileSinkOpener(
+            target,
+            resume: resume,
+            expectedIdentity: identity,
+          ))!;
+          return (
+            read: reopened.read,
+            close: reopened.close,
+            write: (offset, bytes) async {
+              recoveryWrites++;
+              await reopened.write(offset, bytes);
+            },
+          );
+        };
       final recovered = mB.contentReceived.firstWhere((e) => e.contentId == id);
       recovered.ignore();
       final completedProgress = mB.contentProgress.firstWhere(
@@ -1996,6 +2014,7 @@ void main() {
       await completedProgress.timeout(const Duration(seconds: 5));
       expect(await mB.contentSavedPath(id), path);
       expect(await File(path).readAsBytes(), bytes);
+      expect(recoveryWrites, 0);
       expect(tB.openStreamAttempts, isEmpty);
     });
   }
@@ -2214,6 +2233,102 @@ void main() {
       },
     );
   }
+
+  for (final withManifest in [true, false]) {
+    test('resuming a local export writes only the missing suffix '
+        '(stored manifest=$withManifest)', () async {
+      const blockSize = 1024 * 1024;
+      final bytes = _rnd(blockSize + 32, 205);
+      final manifest = ContentManifest.fromBytes('local-export.bin', bytes);
+      final id = manifest.contentId;
+      await sB.storeFile(id, bytes);
+      if (withManifest) {
+        await sB.storeFile(
+          'mf:$id',
+          Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+        );
+      }
+      cutLink();
+      final dir = await Directory.systemTemp.createTemp('xveil-export-resume');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/completed.bin');
+      const matchingBytes = blockSize + 6;
+      await file.writeAsBytes(Uint8List.sublistView(bytes, 0, matchingBytes));
+      final reopened = (await veilPlainFileSinkOpener(
+        file.path,
+        resume: true,
+        expectedIdentity: plainDownloadDestinationIdentity(file.path),
+      ))!;
+      addTearDown(reopened.close);
+      final writes = <(int, int)>[];
+
+      expect(
+        await mB.downloadContentToFileFromAny(
+          const [],
+          id,
+          file.path,
+          write: (offset, data) {
+            writes.add((offset, data.length));
+            return reopened.write(offset, data);
+          },
+          close: reopened.close,
+          read: reopened.read,
+        ),
+        ContentDownloadResult.started,
+      );
+
+      expect(writes, [(matchingBytes, bytes.length - matchingBytes)]);
+      expect(await file.readAsBytes(), bytes);
+      expect(await mB.contentSavedPath(id), file.path);
+      expect(tB.openStreamAttempts, isEmpty);
+    });
+  }
+
+  test(
+    'a resumed local export rejects a replacement made during close',
+    () async {
+      final bytes = _rnd(32000, 206);
+      final id = ContentManifest.fromBytes('moved-export.bin', bytes).contentId;
+      await sB.storeFile(id, bytes);
+      cutLink();
+      final dir = await Directory.systemTemp.createTemp(
+        'xveil-export-replaced',
+      );
+      addTearDown(() => dir.delete(recursive: true));
+      final path = '${dir.path}/completed.bin';
+      final file = File(path);
+      await file.writeAsBytes(bytes);
+      final reopened = (await veilPlainFileSinkOpener(
+        path,
+        resume: true,
+        expectedIdentity: plainDownloadDestinationIdentity(path),
+      ))!;
+      addTearDown(reopened.close);
+      final moved = File('${dir.path}/original.bin');
+      const replacement = 'replacement';
+
+      expect(
+        await mB.downloadContentToFileFromAny(
+          const [],
+          id,
+          path,
+          write: (_, _) async => fail('the original file is already complete'),
+          close: () async {
+            await reopened.close();
+            await file.rename(moved.path);
+            await file.writeAsString(replacement);
+          },
+          read: reopened.read,
+        ),
+        ContentDownloadResult.noOffer,
+      );
+
+      expect(await mB.contentSavedPath(id), isNull);
+      expect(await mB.pendingAutoResumeContentIds(), contains(id));
+      expect(await file.readAsString(), replacement);
+      expect(await moved.readAsBytes(), bytes);
+    },
+  );
 
   test(
     'a live container download completes the pending external save',
