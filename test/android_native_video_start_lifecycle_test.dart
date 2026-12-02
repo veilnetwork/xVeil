@@ -381,6 +381,78 @@ void main() {
     expect(androidNativeCallVideoTexture.value, isNull);
   });
 
+  test('unanswered video start detaches before returning a fallback', () async {
+    final owner = platform.owner();
+    final gate = platform.holdStart();
+    final starting = platform.start(owner, 1);
+    var settled = false;
+    final result = starting.then((value) {
+      settled = true;
+      return value;
+    });
+    await gate.entered.future;
+    final detach = platform.holdStop();
+    await detach.entered.future.timeout(const Duration(seconds: 3));
+    expect(platform.stops.last, 1);
+    expect(platform.hardware, isNull);
+    expect(owner.isRunning, isFalse);
+    expect(settled, isFalse);
+    detach.release.complete();
+    expect(await result, isFalse);
+    expect(await platform.start(owner, 2), isTrue);
+    gate.release.complete();
+    await pumpEventQueue();
+    expect(platform.hardware, 2);
+    expect(androidNativeCallVideoTexture.value?.textureId, 2);
+  });
+
+  test('unanswered native video stats allow a later poll', () async {
+    final owner = platform.owner();
+    final gate = platform.holdStats();
+    expect(await platform.start(owner, 1), isTrue);
+    await gate.entered.future;
+    final calls = platform.statsCalls;
+    final framesReady = Completer<void>();
+    void receivedFrame() {
+      if (androidNativeCallVideoTexture.value?.hasFrame == true &&
+          !framesReady.isCompleted) {
+        framesReady.complete();
+      }
+    }
+
+    androidNativeCallVideoTexture.addListener(receivedFrame);
+    try {
+      await framesReady.future.timeout(const Duration(seconds: 3));
+      expect(platform.statsCalls, greaterThan(calls));
+      expect(owner.isRunning, isTrue);
+      gate.release.complete();
+      await pumpEventQueue();
+      expect(androidNativeCallVideoTexture.value?.frames, 5);
+    } finally {
+      androidNativeCallVideoTexture.removeListener(receivedFrame);
+    }
+  });
+
+  test(
+    'older stopped stats cannot retire a renderer that has replied',
+    () async {
+      final owner = platform.owner();
+      expect(await platform.start(owner, 1), isTrue);
+      await pumpEventQueue();
+      platform.stoppedStats = true;
+      final gate = platform.holdStats();
+      final older = owner.refreshStats();
+      await gate.entered.future;
+      platform.stoppedStats = false;
+      await owner.refreshStats();
+      gate.release.complete();
+      await older;
+      expect(owner.isRunning, isTrue);
+      expect(platform.hardware, 1);
+      expect(androidNativeCallVideoTexture.value?.hasFrame, isTrue);
+    },
+  );
+
   test('retired video owner cannot stop or clear replacement', () async {
     final old = platform.owner(), next = platform.owner();
     expect(await platform.start(old, 1), isTrue);

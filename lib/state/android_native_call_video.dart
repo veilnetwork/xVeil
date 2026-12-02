@@ -33,10 +33,15 @@ class _VideoRequest {
   _VideoRequest(this.owner);
 
   final AndroidNativeCallVideoRenderer owner;
+  int pendingStats = 0;
+  int lastIssuedStats = 0;
+  int lastAppliedStats = 0;
 }
 
 /// Control-only bridge for Android's native decoded-video texture.
 class AndroidNativeCallVideoRenderer {
+  static const _platformReplyTimeout = Duration(seconds: 2);
+
   AndroidNativeCallVideoRenderer({MethodChannel? channel})
     : _channel = channel ?? const MethodChannel('xveil/native_call_video');
 
@@ -48,16 +53,6 @@ class AndroidNativeCallVideoRenderer {
   static _VideoRequest? _activeRequest;
   _VideoRequest? _request;
   final Set<Future<void>> _drainingStops = {};
-
-  /// Whether a stats poll is in flight.
-  ///
-  /// Read by the TIMER only. The timer fires every 200ms and a poll slower
-  /// than that used to overlap itself, with two answers publishing in whatever
-  /// order the platform returned them. An explicit [refreshStats] still always
-  /// polls: a caller asking for fresh numbers and silently getting none is a
-  /// worse contract than an occasional overlap, and the existing renderer test
-  /// says so.
-  bool _polling = false;
 
   Timer? _statsTimer;
   int? _textureId;
@@ -79,9 +74,9 @@ class AndroidNativeCallVideoRenderer {
     await stopped;
     if (!_owns(request)) return _finishSupersededStart();
     try {
-      final value = await _channel.invokeMapMethod<Object?, Object?>('start', {
-        'engine': engineAddress,
-      });
+      final value = await _channel
+          .invokeMapMethod<Object?, Object?>('start', {'engine': engineAddress})
+          .timeout(_platformReplyTimeout);
       // The replacement has already issued the platform stop for this source.
       // Never clean up a stale answer with a global stop of its new surface.
       if (!_owns(request)) return _finishSupersededStart();
@@ -94,7 +89,7 @@ class AndroidNativeCallVideoRenderer {
       _lastFrames = 0;
       _lastFrameAt = null;
       _statsTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
-        if (_polling) return; // the previous tick has not answered yet
+        if (request.pendingStats != 0) return;
         unawaited(refreshStats());
       });
       androidNativeCallVideoTexture.value = AndroidNativeCallVideoTexture(
@@ -128,13 +123,20 @@ class AndroidNativeCallVideoRenderer {
     final request = _request;
     final textureId = _textureId;
     if (request == null || !_owns(request) || textureId == null) return;
-    _polling = true;
+    // Explicit refreshes may overlap each other. Only the timer waits for the
+    // current polls, and an older reply must not overwrite newer evidence.
+    final poll = ++request.lastIssuedStats;
+    request.pendingStats++;
     try {
-      final value = await _channel.invokeMapMethod<Object?, Object?>('stats');
-      if (value == null) return;
-      // Everything below publishes. A stop or a restart in the await above
-      // means this answer describes a texture that is gone.
-      if (!_owns(request)) return;
+      final value = await _channel
+          .invokeMapMethod<Object?, Object?>('stats')
+          .timeout(_platformReplyTimeout);
+      if (value == null ||
+          !_owns(request) ||
+          poll <= request.lastAppliedStats) {
+        return;
+      }
+      request.lastAppliedStats = poll;
       final diagnostics = value.map(
         (key, item) => MapEntry(key?.toString() ?? '', item),
       )..remove('');
@@ -167,8 +169,7 @@ class AndroidNativeCallVideoRenderer {
     } catch (_) {
       // A diagnostics poll is advisory and cannot disturb a running renderer.
     } finally {
-      // An old poll must not reopen the timer gate of a newer request.
-      if (_owns(request)) _polling = false;
+      request.pendingStats--;
     }
   }
 
@@ -191,7 +192,6 @@ class AndroidNativeCallVideoRenderer {
     _lastFrames = 0;
     _lastFrameAt = null;
     _diagnostics = const {};
-    _polling = false;
   }
 
   void _trackStop(Future<void> stopped) {
@@ -208,7 +208,7 @@ class AndroidNativeCallVideoRenderer {
       try {
         await _channel.invokeMethod<void>('stop');
       } catch (_) {
-        // Idempotent teardown; MainActivity has a final cleanup as well.
+        // The native plugin also retires its texture when the window detaches.
       }
     }();
     _trackStop(stopped);

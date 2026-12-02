@@ -30,18 +30,21 @@ class NativeCallVideoRenderer(private val textures: TextureRegistry) {
         stop()
         require(engineAddress != 0L) { "media engine is not available" }
         val entry = textures.createSurfaceTexture()
-        entry.surfaceTexture().setDefaultBufferSize(640, 360)
-        val target = Surface(entry.surfaceTexture())
-        val rc = nativeAttachRemoteSurface(engineAddress, target)
-        if (rc != 0) {
-            target.release()
-            entry.release()
-            throw IllegalStateException("native remote surface attach failed: $rc")
+        var target: Surface? = null
+        try {
+            val result = mapOf("textureId" to entry.id())
+            val texture = entry.surfaceTexture()
+            texture.setDefaultBufferSize(640, 360)
+            target = Surface(texture)
+            val rc = nativeAttachRemoteSurface(engineAddress, target)
+            check(rc == 0) { "native remote surface attach failed: $rc" }
+            textureEntry = entry
+            surface = target
+            this.engineAddress = engineAddress
+            return result
+        } finally {
+            if (textureEntry !== entry) releaseOutput(target, entry)
         }
-        textureEntry = entry
-        surface = target
-        this.engineAddress = engineAddress
-        return mapOf("textureId" to entry.id())
     }
 
     /** Native detach waits on the sink mutex, so return means no decode thread
@@ -49,19 +52,24 @@ class NativeCallVideoRenderer(private val textures: TextureRegistry) {
     fun stop() {
         val address = engineAddress
         engineAddress = 0
-        if (address != 0L) {
-            try {
-                nativeDetachRemoteSurface(address)
-            } catch (_: Exception) {}
+        try {
+            if (address != 0L) nativeDetachRemoteSurface(address)
+        } catch (_: Exception) {
+            // The Kotlin handles still need release if the native surface is lost.
+        } finally {
+            releaseOutput(surface, textureEntry)
+            surface = null
+            textureEntry = null
         }
+    }
+
+    private fun releaseOutput(target: Surface?, entry: TextureRegistry.SurfaceTextureEntry?) {
         try {
-            surface?.release()
+            target?.release()
         } catch (_: Exception) {}
-        surface = null
         try {
-            textureEntry?.release()
+            entry?.release()
         } catch (_: Exception) {}
-        textureEntry = null
     }
 
     fun stats(): Map<String, Any> {
