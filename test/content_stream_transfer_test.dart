@@ -6204,6 +6204,76 @@ void main() {
     );
   });
 
+  for (final keepsProgressing in [true, false]) {
+    test('sequential retries count only attempts without verified progress '
+        '(keeps progressing: $keepsProgressing)', () async {
+      await mB.dispose();
+      mB = MessagingService(
+        tB,
+        sB,
+        contentPacing: Duration.zero,
+        plainFileStream: true,
+        streamRangeEnabled: false,
+        streamPayloadIdleTimeout: const Duration(milliseconds: 120),
+        streamPullMaxAttempts: 2,
+        p2pStreamAllowed: (_) async => false,
+      )..start();
+      const pieceSize = ContentManifest.defaultPieceSize;
+      final bytes = _rnd(4 * pieceSize + 12345, 271);
+      final cid = await advertiseFromA(bytes, name: 'repeated-resume.bin');
+      tA.dropPieceChunks = true;
+      for (var stream = 0; stream < 3; stream++) {
+        final pass = keepsProgressing || stream == 0 ? 350 * 1024 : 32 * 1024;
+        tA.acceptStreamWrappers.add(
+          (stream) => _BlackholeWriteStream(stream, passBytes: pass),
+        );
+      }
+
+      final output = Uint8List(bytes.length);
+      final offsets = <int>[];
+      final done = Future.any([
+        mB.contentReceived
+            .firstWhere((e) => e.contentId == cid)
+            .then((_) => true),
+        mB.contentDownloadFailed
+            .firstWhere((id) => id == cid)
+            .then((_) => false),
+      ]).timeout(const Duration(seconds: 8));
+      done.ignore();
+      const path = 'mem://repeated-resume.bin';
+      expect(
+        await mB.downloadContentToFile(
+          a,
+          cid,
+          path,
+          write: (offset, piece) async {
+            offsets.add(offset);
+            output.setRange(offset, offset + piece.length, piece);
+          },
+          close: () async {},
+        ),
+        ContentDownloadResult.started,
+      );
+      expect(await done, keepsProgressing);
+      if (keepsProgressing) {
+        expect(offsets, [
+          0,
+          pieceSize,
+          2 * pieceSize,
+          3 * pieceSize,
+          4 * pieceSize,
+        ]);
+        expect(tB.openedStreamCount, 4);
+        expect(output, bytes);
+        expect(await mB.contentSavedPath(cid), path);
+      } else {
+        expect(offsets, [0]);
+        expect(tB.openedStreamCount, 3);
+        expect(await mB.contentSavedPath(cid), isNull);
+      }
+    });
+  }
+
   /// A RETRY MUST BE SERVED, OR A LOST CHUNK IS A LOST FILE.
   ///
   /// The re-request frame id is `creq:<contentId>` — stable per content, on

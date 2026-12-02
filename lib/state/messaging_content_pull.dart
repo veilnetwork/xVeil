@@ -2219,20 +2219,23 @@ extension _MessagingContentPull on MessagingService {
     Object? lastError;
     ReliableStream? stream = initialStream;
     final peers = _orderedPullPeers(peer, retryPeers);
-    // `_streamPullMaxAttempts` protects a single-source transfer from retrying
-    // forever, but a group/swarm transfer may know more holders than that cap.
-    // Give every known holder at least one stream attempt; after that, cycle up
-    // to the configured retry budget.
-    final maxAttempts = _streamPullMaxAttempts < peers.length
+    // Bound attempts between verified resume points. Give every known holder
+    // a chance even when there are more holders than the configured budget.
+    final maxAttemptsWithoutProgress = _streamPullMaxAttempts < peers.length
         ? peers.length
         : _streamPullMaxAttempts;
+    var attemptsWithoutProgress = 0;
     final legacyPeers = <NodeId>{};
     NodeId? anonymousRetry;
     ContentManifest? resumeManifest;
     var resumePiece = 0;
     _pullStarted(cid);
     try {
-      for (var attempt = 1; attempt <= maxAttempts && isCurrent(); attempt++) {
+      for (
+        var attempt = 1;
+        attemptsWithoutProgress < maxAttemptsWithoutProgress && isCurrent();
+        attempt++
+      ) {
         // Another receive path may have completed the verified local blob
         // while this stream was waiting for its manifest. Save that copy
         // before reopening a route that may still be unavailable.
@@ -2274,6 +2277,7 @@ extension _MessagingContentPull on MessagingService {
           if (_contentAvailability.isGoneSource(cid, attemptPeer.hex)) {
             current = attemptStream;
             attemptFailed = true;
+            attemptsWithoutProgress++;
             continue;
           }
           final resumeFrom = resumeManifest;
@@ -2573,6 +2577,7 @@ extension _MessagingContentPull on MessagingService {
             continue;
           }
           lastError = e;
+          final previousResumePiece = resumePiece;
           if (payloadStarted && committedPieces > 0) {
             final completed = (resumePiece + committedPieces)
                 .clamp(
@@ -2582,6 +2587,7 @@ extension _MessagingContentPull on MessagingService {
                 .toInt();
             if (completed > resumePiece) {
               resumePiece = completed;
+              attemptsWithoutProgress = 0;
               final m = resumeManifest;
               final resumeBytes = m == null
                   ? 0
@@ -2608,7 +2614,8 @@ extension _MessagingContentPull on MessagingService {
             attempt--;
             continue;
           }
-          if (attempt == maxAttempts) {
+          if (resumePiece == previousResumePiece) attemptsWithoutProgress++;
+          if (attemptsWithoutProgress >= maxAttemptsWithoutProgress) {
             break;
           }
         } finally {
@@ -2624,7 +2631,9 @@ extension _MessagingContentPull on MessagingService {
 
         if (!_contentAvailability.isGoneSource(cid, attemptPeer.hex)) {
           await Future<void>.delayed(
-            MessagingService._streamPullRetryDelay(attempt),
+            MessagingService._streamPullRetryDelay(
+              attemptsWithoutProgress.clamp(1, maxAttemptsWithoutProgress),
+            ),
           );
         }
       }
