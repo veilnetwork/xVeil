@@ -1394,22 +1394,12 @@ class CloudDocumentReplicationService {
         } else {
           await _fetchMemberFile(
             network,
+            storage,
             documentId: documentId,
             currentEpoch: currentEpoch,
             epochKey: key,
             manifest: content,
-            onPiece: (index, bytes) {
-              _requireMemberDownloadOpen();
-              return storage.storeFilePiece(
-                content.contentId,
-                index,
-                content.pieceCount,
-                content.pieceSize,
-                content.size,
-                bytes,
-                name: file.name,
-              );
-            },
+            fileName: file.name,
             onProgress: onProgress,
           );
         }
@@ -1426,13 +1416,7 @@ class CloudDocumentReplicationService {
           // A previous attempt may have completed the payload but lost its
           // manifest write. Verify the shared bytes before repairing metadata.
           for (var index = 0; index < content.pieceCount; index++) {
-            _requireMemberDownloadOpen();
-            final bytes = await storage.readFileRange(
-              content.contentId,
-              index * content.pieceSize,
-              content.pieceLength(index),
-            );
-            if (bytes == null || !content.verifyPiece(index, bytes)) {
+            if (!await _hasVerifiedMemberPiece(storage, content, index)) {
               throw StateError('stored member file failed verification');
             }
           }
@@ -1451,13 +1435,28 @@ class CloudDocumentReplicationService {
     }
   }
 
+  Future<bool> _hasVerifiedMemberPiece(
+    CloudMemberFolderStoragePort storage,
+    ContentManifest manifest,
+    int index,
+  ) async {
+    _requireMemberDownloadOpen();
+    final bytes = await storage.readFileRange(
+      manifest.contentId,
+      index * manifest.pieceSize,
+      manifest.pieceLength(index),
+    );
+    return bytes != null && manifest.verifyPiece(index, bytes);
+  }
+
   Future<void> _fetchMemberFile(
-    CloudCapabilityNetworkPort network, {
+    CloudCapabilityNetworkPort network,
+    CloudMemberFolderStoragePort storage, {
     required String documentId,
     required int currentEpoch,
     required Uint8List epochKey,
     required ContentManifest manifest,
-    required Future<void> Function(int index, Uint8List bytes) onPiece,
+    required String fileName,
     required void Function(int received, int total)? onProgress,
   }) async {
     final docBytes = NodeId.fromHex(documentId).bytes;
@@ -1520,7 +1519,23 @@ class CloudDocumentReplicationService {
         );
         await client.fetchFileStreaming(
           manifest,
-          onPiece,
+          (index, bytes) async {
+            _requireMemberDownloadOpen();
+            await storage.storeFilePiece(
+              manifest.contentId,
+              index,
+              manifest.pieceCount,
+              manifest.pieceSize,
+              manifest.size,
+              bytes,
+              name: fileName,
+            );
+            if (!await _hasVerifiedMemberPiece(storage, manifest, index)) {
+              throw StateError('stored member piece failed verification');
+            }
+          },
+          hasVerifiedPiece: (index) =>
+              _hasVerifiedMemberPiece(storage, manifest, index),
           onProgress: (received, total) {
             _requireMemberDownloadOpen();
             onProgress?.call(received, total);

@@ -444,16 +444,19 @@ class CloudMemberContentClient {
   /// piece is only ever passed on AFTER [ContentManifest.verifyPiece] accepts
   /// it, so a sink may persist it immediately — unverified bytes never escape.
   ///
-  /// [onProgress] reports `(received, manifest.size)` as chunks land, which is
-  /// the only granularity that says anything: a piece is 256 KiB, so a file
+  /// [onProgress] reports `(received, manifest.size)` as chunks land or local
+  /// pieces are reused. Reporting by chunk matters: a piece is 256 KiB, so a file
   /// below that size is a single piece and piece-level reporting would jump
   /// from nothing to done with the entire wait in between. Chunks are 256 bytes
   /// and each costs a full anonymous round trip, so this ticks often enough for
-  /// a caller to show real movement. Received counts DECRYPTED bytes, so a
+  /// a caller to show real movement. Received counts plaintext bytes, so a
   /// short final chunk is accounted correctly.
+  /// [hasVerifiedPiece] lets the caller reuse a piece it has checked against
+  /// the manifest. Reused bytes count toward progress and bypass [onPiece].
   Future<int> fetchFileStreaming(
     ContentManifest manifest,
     Future<void> Function(int pieceIndex, Uint8List bytes) onPiece, {
+    Future<bool> Function(int pieceIndex)? hasVerifiedPiece,
     void Function(int received, int total)? onProgress,
   }) async {
     final capability = CloudCapabilityCodec.memberFileCapability(
@@ -552,6 +555,13 @@ class CloudMemberContentClient {
     }
 
     for (var piece = 0; piece < manifest.pieceCount; piece++) {
+      if (hasVerifiedPiece != null && await hasVerifiedPiece(piece)) {
+        final length = manifest.pieceLength(piece);
+        total += length;
+        received += length;
+        onProgress?.call(received, manifest.size);
+        continue;
+      }
       final clearPiece = BytesBuilder(copy: false);
       final chunks = CloudCapabilityCodec.chunkCount(capability, piece);
       // Batched rather than one-at-a-time: each chunk costs a full anonymous

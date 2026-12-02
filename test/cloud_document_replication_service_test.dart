@@ -2313,13 +2313,64 @@ void main() {
       );
       addTearDown(retrying.close);
       final manifestId = 'mf:${manifest.contentId}';
-      retryFiles.beforeStore = (id) async {
-        if (id == manifestId) throw StateError('manifest write failed');
+      retryFiles.beforeStorePiece = (piece) async {
+        if (piece == 1) throw StateError('download interrupted');
       };
       expect(
         await retrying.downloadSharedFolderFile(documentId, regrantedEntry.id),
         isNull,
       );
+      expect(retryFiles.piecesSeen[manifest.contentId], [0]);
+      expect(
+        await retryFiles.readFileRange(
+          manifest.contentId,
+          0,
+          manifest.pieceSize,
+        ),
+        bytes.sublist(0, manifest.pieceSize),
+      );
+      expect(await retrying.isSharedFileLocal(manifest.contentId), isFalse);
+
+      // A cached piece with the correct length and wrong bytes must be fetched.
+      retryFiles._partial[manifest.contentId]!.pieces[0]![0] ^= 0xff;
+      expect(
+        await retrying.downloadSharedFolderFile(documentId, regrantedEntry.id),
+        isNull,
+      );
+      expect(retryFiles.piecesSeen[manifest.contentId], [0, 0]);
+      expect(
+        await retryFiles.readFileRange(
+          manifest.contentId,
+          0,
+          manifest.pieceSize,
+        ),
+        bytes.sublist(0, manifest.pieceSize),
+      );
+
+      retryFiles.beforeStorePiece = null;
+      retryFiles.beforeStore = (id) async {
+        if (id == manifestId) throw StateError('manifest write failed');
+      };
+      final progressOnRetry = <int>[];
+      expect(
+        await retrying.downloadSharedFolderFile(
+          documentId,
+          regrantedEntry.id,
+          onProgress: (received, _) => progressOnRetry.add(received),
+        ),
+        isNull,
+      );
+      final retryEndpoint = net.endpoints.lastWhere(
+        (endpoint) =>
+            endpoint.endpointId == CloudCapabilityCodec.memberReturnEndpointId,
+      );
+      expect(
+        retryEndpoint.sentCount,
+        2,
+        reason: 'two chunks in the last piece',
+      );
+      expect(retryFiles.piecesSeen[manifest.contentId], [0, 0, 1]);
+      expect(progressOnRetry, [manifest.pieceSize, bytes.length]);
       expect(retryFiles.files[manifest.contentId], bytes);
       expect(retryFiles.files, isNot(contains(manifestId)));
       expect(await retrying.isSharedFileLocal(manifest.contentId), isFalse);
@@ -2528,6 +2579,7 @@ class _MemberStorage implements CloudMemberFolderStoragePort {
   final files = <String, Uint8List>{};
   Future<void> Function()? beforeRead;
   Future<void> Function(String id)? beforeStore;
+  Future<void> Function(int index)? beforeStorePiece;
 
   @override
   Future<Uint8List?> readFileRange(
@@ -2536,11 +2588,20 @@ class _MemberStorage implements CloudMemberFolderStoragePort {
     int length,
   ) async {
     if (beforeRead case final wait?) await wait();
-    final bytes = files[contentId];
-    if (bytes == null || offset < 0 || offset + length > bytes.length) {
+    if (offset < 0 || length < 0) return null;
+    final whole = files[contentId];
+    if (whole != null) {
+      if (offset + length > whole.length) return null;
+      return Uint8List.sublistView(whole, offset, offset + length);
+    }
+    final partial = _partial[contentId];
+    if (partial == null) return null;
+    final start = offset % partial.pieceSize;
+    final piece = partial.pieces[offset ~/ partial.pieceSize];
+    if (piece == null || start + length > piece.length) {
       return null;
     }
-    return Uint8List.sublistView(bytes, offset, offset + length);
+    return Uint8List.sublistView(piece, start, start + length);
   }
 
   @override
@@ -2559,7 +2620,7 @@ class _MemberStorage implements CloudMemberFolderStoragePort {
   /// Pieces seen per contentId, in arrival order — lets a test prove the fetch
   /// streamed rather than assembled.
   final piecesSeen = <String, List<int>>{};
-  final _partial = <String, Map<int, Uint8List>>{};
+  final _partial = <String, ({int pieceSize, Map<int, Uint8List> pieces})>{};
 
   @override
   Future<void> storeFilePiece(
@@ -2571,8 +2632,13 @@ class _MemberStorage implements CloudMemberFolderStoragePort {
     Uint8List bytes, {
     String? name,
   }) async {
+    if (beforeStorePiece case final write?) await write(pieceIndex);
     (piecesSeen[contentId] ??= <int>[]).add(pieceIndex);
-    final parts = _partial[contentId] ??= <int, Uint8List>{};
+    final partial = _partial[contentId] ??= (
+      pieceSize: pieceSize,
+      pieces: <int, Uint8List>{},
+    );
+    final parts = partial.pieces;
     parts[pieceIndex] = Uint8List.fromList(bytes);
     if (parts.length != pieceCount) return; // still incomplete: not a file yet
     final whole = BytesBuilder(copy: false);
