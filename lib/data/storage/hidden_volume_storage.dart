@@ -160,6 +160,7 @@ class HiddenVolumeStorage
         AtomicRatchetSnapshotReservations,
         StoredFileBatchReader,
         StoredFilePresenceReader,
+        StoredFileRepair,
         StoredFilePairWriter,
         StoredFileSettingWriter,
         PreparedMessageBatchStore,
@@ -2664,7 +2665,26 @@ class HiddenVolumeStorage
   }
 
   @override
-  Future<void> deleteStoredFile(String fileId) => _fileSerialized(() async {
+  Future<void> deleteStoredFile(String fileId) =>
+      _fileSerialized(() => _deleteStoredFile(fileId));
+
+  @override
+  Future<StoredFileRepairResult> prepareFileRepair(
+    String fileId,
+    int offset,
+    int length,
+    bool Function(Uint8List) isValid,
+  ) => _fileSerialized(() async {
+    final bytes = await _readStoredFileRange(fileId, offset, length);
+    if (bytes != null && isValid(bytes)) return StoredFileRepairResult.recheck;
+    if (bytes == null && !await hasFile(fileId)) {
+      return StoredFileRepairResult.resume;
+    }
+    await _deleteStoredFile(fileId);
+    return StoredFileRepairResult.discarded;
+  });
+
+  Future<void> _deleteStoredFile(String fileId) async {
     final blobNames = <String>[];
     final ops = <KvLogOp>[
       ...await AsyncFileStore(_as).deleteFileOps(fileId),
@@ -2672,7 +2692,7 @@ class HiddenVolumeStorage
     ];
     if (ops.isNotEmpty) await _as.commit(ops);
     await _deleteBlobFiles(blobNames);
-  });
+  }
 
   @override
   Future<bool> hasFile(String fileId) => _readFileSession((session) async {
@@ -2867,6 +2887,13 @@ class HiddenVolumeStorage
 
   @override
   Future<Uint8List?> readFileRange(String fileId, int offset, int length) =>
+      _readStoredFileRange(fileId, offset, length);
+
+  Future<Uint8List?> _readStoredFileRange(
+    String fileId,
+    int offset,
+    int length,
+  ) =>
       _readFileSession((session) async {
         final meta = await _odMeta(fileId, store: session.store);
         _checkFileReadSession(session);

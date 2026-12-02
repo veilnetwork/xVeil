@@ -28,6 +28,20 @@ abstract interface class StoredFilePresenceReader {
   Future<List<bool>> hasFiles(List<String> fileIds);
 }
 
+enum StoredFileRepairResult { recheck, resume, discarded }
+
+/// Recheck the failed range under the same gate as file and piece writes.
+/// A matching range requires another verification pass. A missing range in an
+/// unfinished download leaves its stored pieces available for resuming.
+abstract interface class StoredFileRepair {
+  Future<StoredFileRepairResult> prepareFileRepair(
+    String fileId,
+    int offset,
+    int length,
+    bool Function(Uint8List) isValid,
+  );
+}
+
 /// A small prerequisite file and the file which publishes its reference.
 /// False means unsupported, without writes; callers retain their ordinary
 /// prerequisite-first path. A failed commit may leave unreferenced staged

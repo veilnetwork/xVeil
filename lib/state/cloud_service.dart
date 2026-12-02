@@ -7,7 +7,8 @@ import 'package:uuid/uuid.dart';
 
 import '../core/error_journal.dart';
 import '../core/ids.dart';
-import '../data/storage/file_store.dart' show kMaxStoredFileBytes;
+import '../data/storage/file_store.dart'
+    show StoredFileRepair, StoredFileRepairResult, kMaxStoredFileBytes;
 import '../data/storage/materialized_view.dart';
 import '../data/storage/storage.dart';
 import '../domain/chat.dart';
@@ -1979,6 +1980,7 @@ class CloudService implements ArchiveCloud {
         manifest.contentId == cid &&
         manifest.size == item.size;
     var valid = hasManifest;
+    int? failedPiece;
     if (!hasManifest) {
       if (await _storage.hasFile(cid)) throw const CloudManifestUnavailable();
     } else {
@@ -1994,6 +1996,7 @@ class CloudService implements ArchiveCloud {
           );
           if (bytes == null || !manifest.verifyPiece(piece, bytes)) {
             valid = false;
+            failedPiece = piece;
             break;
           }
         }
@@ -2002,21 +2005,36 @@ class CloudService implements ArchiveCloud {
     if (_closed) return false;
     // Hashing can run alongside other work. Publish only one claim snapshot
     // at a time, and check the item again once the writer admits this result.
-    final relevant = await _serialized(() async {
-      if (!_isReplicaTarget(item)) return false;
+    final piece = failedPiece;
+    final storedManifest = manifest;
+    final storage = _storage;
+    final action = await _serialized(() async {
+      if (!_isReplicaTarget(item)) return null;
+      StoredFileRepairResult? result;
+      if (!valid && repair) {
+        result = StoredFileRepairResult.resume;
+        if (piece != null &&
+            storedManifest != null &&
+            storage is StoredFileRepair) {
+          result = await (storage as StoredFileRepair).prepareFileRepair(
+            cid,
+            piece * storedManifest.pieceSize,
+            storedManifest.pieceLength(piece),
+            (bytes) => storedManifest.verifyPiece(piece, bytes),
+          );
+          if (result == StoredFileRepairResult.recheck) return result;
+        }
+      }
       await _setLocalClaim(item, present: valid);
       _emit();
-      return true;
+      return result;
     });
-    if (!valid && repair && relevant && !_closed && _isReplicaTarget(item)) {
-      if (hasManifest) {
-        // A read exception would have exited before this point. Only a
-        // completed integrity check can authorize removing local bytes.
-        await _storage.deleteStoredFile(cid);
-        await _storage.deleteStoredFile(manifestId);
+    if (action == StoredFileRepairResult.recheck) return verifyItem(item);
+    if (action != null && !_closed && _isReplicaTarget(item)) {
+      if (action == StoredFileRepairResult.discarded) {
         await _storage.scrubDeleted();
       }
-      await ensureLocal(item);
+      if (!_closed && _isReplicaTarget(item)) await ensureLocal(item);
     }
     return valid;
   }

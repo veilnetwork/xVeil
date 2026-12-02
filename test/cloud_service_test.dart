@@ -2309,7 +2309,122 @@ void main() {
   );
 
   test(
-    'corruption is claimed absent and repair scrubs before refetch',
+    'repair keeps a verified replacement written after the failed read',
+    () async {
+      final storage = _CloudVerificationStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final sync = _FakeSync(_id(1))..memberList = [_id(1), _id(2)];
+      final service = CloudService(
+        storage,
+        sync,
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      addTearDown(service.close);
+      final bytes = _bytes(1024);
+      final item = await service.importContent(
+        name: 'repaired.bin',
+        size: bytes.length,
+        readRange: _reader(bytes),
+      );
+      final cid = item.contentId!;
+      final manifest = (await storage.loadFile('mf:$cid'))!;
+      await storage.storeFile(cid, Uint8List(bytes.length));
+      final read = Completer<void>();
+      final release = Completer<void>();
+      storage.afterRead = (id) async {
+        if (id == cid) {
+          storage.afterRead = null;
+          read.complete();
+          await release.future;
+        }
+      };
+      sync.onFetch = (_) async => false;
+      final checking = service.verifyItem(item, repair: true);
+      await read.future;
+      try {
+        await storage.storeFile(cid, bytes);
+      } finally {
+        release.complete();
+      }
+
+      expect(await checking, isTrue);
+      expect(await storage.loadFile(cid), bytes);
+      expect(await storage.loadFile('mf:$cid'), manifest);
+      expect(sync.fetches, isEmpty);
+      expect(service.replicaCount(item), 1);
+    },
+  );
+
+  for (final onDisk in [false, true]) {
+    test(
+      'repair resumes an incomplete blob without dropping stored pieces (on disk: $onDisk)',
+      () async {
+        final storage = FakeHvContainer().storage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        if (onDisk) {
+          final directory = await Directory.systemTemp.createTemp(
+            'xveil-cloud-repair-',
+          );
+          addTearDown(() => directory.delete(recursive: true));
+          storage.useOnDiskTier(directory, minBytes: 1);
+        }
+        addTearDown(storage.close);
+        final sync = _FakeSync(_id(1))..memberList = [_id(1), _id(2)];
+        final service = CloudService(
+          storage,
+          sync,
+          contentReceived: const Stream.empty(),
+          integrityChecks: false,
+        );
+        addTearDown(service.close);
+        final bytes = _bytes(ContentManifest.defaultPieceSize + 7);
+        final item = await service.importContent(
+          name: 'resumable.bin',
+          size: bytes.length,
+          readRange: _reader(bytes),
+        );
+        final manifest = ContentManifest.fromBytes(item.name, bytes);
+        final cid = manifest.contentId;
+        expect(item.contentId, cid);
+        final metadata = (await storage.loadFile('mf:$cid'))!;
+        Uint8List piece(int index) => Uint8List.sublistView(
+          bytes,
+          index * manifest.pieceSize,
+          index * manifest.pieceSize + manifest.pieceLength(index),
+        );
+        Future<void> storePiece(int index) => storage.storeFilePiece(
+          cid,
+          index,
+          manifest.pieceCount,
+          manifest.pieceSize,
+          bytes.length,
+          piece(index),
+        );
+        await storage.deleteStoredFile(cid);
+        await storePiece(0);
+        expect(await storage.hasFile(cid), isFalse);
+        sync.onFetch = (_) async {
+          expect(
+            await storage.readFileRange(cid, 0, manifest.pieceSize),
+            piece(0),
+          );
+          expect(await storage.loadFile('mf:$cid'), metadata);
+          await storePiece(1);
+          return true;
+        };
+
+        expect(await service.verifyItem(item, repair: true), isFalse);
+        expect(sync.fetches, [(cid, _id(2))]);
+        expect(await storage.loadFile(cid), bytes);
+        expect(await service.verifyItem(item), isTrue);
+      },
+    );
+  }
+
+  test(
+    'corruption is claimed absent and only the damaged payload is discarded',
     () async {
       final storage = FakeHvContainer().storage();
       await storage.open(password: 'pw', createIfMissing: true);
@@ -2329,8 +2444,14 @@ void main() {
         size: bytes.length,
         readRange: _reader(bytes),
       );
-      await storage.deleteStoredFile(item.contentId!);
-      await storage.scrubDeleted();
+      final cid = item.contentId!;
+      final metadata = (await storage.loadFile('mf:$cid'))!;
+      await storage.storeFile(cid, Uint8List(bytes.length));
+      sync.onFetch = (_) async {
+        expect(await storage.hasFile(cid), isFalse);
+        expect(await storage.loadFile('mf:$cid'), metadata);
+        return false;
+      };
       expect(await service.verifyItem(item, repair: true), isFalse);
       expect(sync.fetches.single.$1, item.contentId);
       expect(sync.fetches.single.$2, _id(2));
