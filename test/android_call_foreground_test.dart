@@ -6,6 +6,47 @@ import 'package:xveil/state/android_call_foreground.dart';
 void main() {
   tearDown(AndroidCallForegroundService.debugReset);
 
+  for (final lostStart in [true, false]) {
+    test('microphone service retries after a lost reply on '
+        '${lostStart ? 'start' : 'stop'}', () async {
+      final reply = Completer<bool>();
+      final entered = Completer<void>();
+      final calls = <bool>[];
+      AndroidCallForegroundService.debugInvokeOverride = (active) async {
+        calls.add(active);
+        if (calls.length == (lostStart ? 1 : 2)) {
+          entered.complete();
+          return reply.future;
+        }
+        return true;
+      };
+      final starting = AndroidCallForegroundService.setActive(true);
+      if (lostStart) {
+        await entered.future;
+      } else {
+        await starting;
+      }
+      final stopping = AndroidCallForegroundService.setActive(false);
+      try {
+        await entered.future;
+        await stopping.timeout(const Duration(seconds: 3));
+        expect(AndroidCallForegroundService.isActive, isFalse);
+        if (!lostStart) await AndroidCallForegroundService.setActive(false);
+        expect(calls, lostStart ? [true, false] : [true, false, false]);
+
+        await AndroidCallForegroundService.setActive(true);
+        reply.complete(true);
+        await pumpEventQueue();
+        expect(AndroidCallForegroundService.isActive, isTrue);
+        await AndroidCallForegroundService.setActive(false);
+      } finally {
+        if (!reply.isCompleted) reply.complete(true);
+        await starting;
+        await stopping;
+      }
+    });
+  }
+
   test('activates only when the platform accepted the start', () async {
     final requests = <bool>[];
     AndroidCallForegroundService.debugInvokeOverride = (active) async {

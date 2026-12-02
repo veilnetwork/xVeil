@@ -448,6 +448,7 @@ class VeilCallMediaController implements CallMediaController {
     Future<void>? audioProcessingReady,
     Future<bool> Function()? requestCamera,
     CallMicrophonePermission? Function(Future<bool>)? microphonePermissionFactory,
+    @visibleForTesting CallAudioRouter? audioRouter,
     @visibleForTesting DateTime Function()? statsNow,
     @visibleForTesting bool? androidCameraCapture,
     @visibleForTesting
@@ -459,6 +460,7 @@ class VeilCallMediaController implements CallMediaController {
        // ignore: prefer_initializing_formals
        _audioProcessingReady = audioProcessingReady,
        _engineFactory = engineFactory ?? VeilMediaEngine.create,
+       _audioRouter = audioRouter ?? callAudioRouter,
        _requestCamera = requestCamera == null
            ? MacMediaPermissions.requestCameraAccess
            : (() async => await requestCamera()
@@ -472,6 +474,7 @@ class VeilCallMediaController implements CallMediaController {
            microphonePermissionFactory ?? _platformMicrophonePermission;
 
   final CallMediaEngineFactory _engineFactory;
+  final CallAudioRouter _audioRouter;
   final Future<MediaPermissionStatus> Function() _requestCamera;
   final DateTime Function() _statsNow;
   final Future<void>? _audioProcessingReady;
@@ -1819,10 +1822,40 @@ class VeilCallMediaController implements CallMediaController {
     bool retryInactiveDirect = true,
     int? rebuildNetworkGeneration,
   }) async {
+    final retired = rebuildNetworkGeneration == null ? null : Completer<void>();
+    final networkChanges = retired == null
+        ? null
+        : _transport.networkChangeStarts.listen((_) {
+            if (!retired.isCompleted) retired.complete();
+          });
+    try {
+      return await _startOnNetwork(
+        call,
+        request,
+        retryInactiveDirect: retryInactiveDirect,
+        rebuildNetworkGeneration: rebuildNetworkGeneration,
+        retired: retired,
+      );
+    } finally {
+      unawaited(networkChanges?.cancel());
+    }
+  }
+
+  Future<bool> _startOnNetwork(
+    Call call,
+    int request, {
+    required bool retryInactiveDirect,
+    required int? rebuildNetworkGeneration,
+    required Completer<void>? retired,
+  }) async {
     bool requested() => request == _startOperationEpoch;
     bool onRebuildNetwork() =>
-        rebuildNetworkGeneration == null ||
-        rebuildNetworkGeneration == _transport.networkChangeGeneration;
+        retired?.isCompleted != true &&
+        (rebuildNetworkGeneration == null ||
+            rebuildNetworkGeneration == _transport.networkChangeGeneration);
+    Future<T?> whileOnNetwork<T>(Future<T?> pending) => retired == null
+        ? pending
+        : Future.any<T?>([pending, retired.future.then<T?>((_) => null)]);
     if (!onRebuildNetwork()) return false;
     _startedWithoutCamera = false;
     final previousCall = _activeCall;
@@ -1974,15 +2007,6 @@ class VeilCallMediaController implements CallMediaController {
     final int chan;
     final CallTransportKind transport;
     String? fallbackReason = _transportFallbackReason;
-    final retired = rebuildNetworkGeneration == null ? null : Completer<void>();
-    final networkChanges = retired == null
-        ? null
-        : _transport.networkChangeStarts.listen((_) {
-            if (!retired.isCompleted) retired.complete();
-          });
-    Future<T?> whileOnNetwork<T>(Future<T?> pending) => retired == null
-        ? pending
-        : Future.any<T?>([pending, retired.future.then<T?>((_) => null)]);
     int? uncommittedChannel;
     try {
       if (!currentStart()) return false;
@@ -2037,7 +2061,6 @@ class VeilCallMediaController implements CallMediaController {
       if (!currentStart()) return false;
       uncommittedChannel = null;
     } finally {
-      unawaited(networkChanges?.cancel());
       if (uncommittedChannel != null) {
         try {
           _transport.closeMediaChannel(uncommittedChannel);
@@ -2556,7 +2579,7 @@ class VeilCallMediaController implements CallMediaController {
       microphonePermission?.captureMuted(requestedMuted) ?? requestedMuted,
     );
     // Select communication/headset routing before opening the physical streams.
-    await callAudioRouter.useDefaultFor(call.media);
+    await whileOnNetwork(_audioRouter.useDefaultFor(call.media));
     if (!currentStartupEngine()) return retireStartup();
     var nativeAudioOk = engine.startAudio(send: true, recv: true);
     var startupStats = nativeAudioOk
@@ -2978,7 +3001,7 @@ class VeilCallMediaController implements CallMediaController {
         }
         devLog(() => 'xVeil[call-media]: mid-call video mount=$ok');
         if (!ok) return false;
-        await callAudioRouter.useDefaultFor(
+        await _audioRouter.useDefaultFor(
           currentCall.media.copyWith(video: true),
         );
         if (!isCurrent()) return false;
@@ -3227,7 +3250,7 @@ class VeilCallMediaController implements CallMediaController {
     // radio in low-latency mode and the microphone foreground grant across
     // that internal gap; release them only when the call itself ends.
     if (clearActiveCall && epoch == _mediaEpoch) {
-      await callAudioRouter.release();
+      await _audioRouter.release();
       if (epoch != _mediaEpoch) return;
       await _networkActivity.release(_networkActivityOwner);
       if (epoch != _mediaEpoch) return;

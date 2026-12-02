@@ -18,6 +18,7 @@ import 'package:xveil/domain/call.dart';
 import 'package:xveil/domain/call_signal.dart';
 import 'package:xveil/state/veil_call_media.dart';
 import 'package:xveil/state/android_native_call_camera.dart';
+import 'package:xveil/state/call_audio_route.dart';
 import 'package:xveil/state/call_microphone_state.dart';
 import 'package:xveil/state/call_service.dart';
 import 'package:xveil/state/messaging.dart';
@@ -2971,6 +2972,66 @@ void main() {
       }
     });
   }
+
+  test(
+    'a network change retires a media rebuild awaiting phone routing',
+    () async {
+      const channel = MethodChannel('xveil/test_rebuild_phone_route');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final settingRoute = Completer<void>();
+      final routeReply = Completer<bool>();
+      var requests = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method != 'setRoute') return null;
+        requests++;
+        if (requests == 1) return false;
+        if (requests != 2) return true;
+        settingRoute.complete();
+        return routeReply.future;
+      });
+      final transport = _HandoverTransport();
+      final first = _RestoreStageEngine('none', 'first');
+      final obsolete = _RestoreStageEngine('none', 'obsolete');
+      final replacement = _RestoreStageEngine('none', 'replacement');
+      final engines = {42: first, 43: obsolete, 44: replacement};
+      final controller = VeilCallMediaController(
+        transport,
+        audioRouter: CallAudioRouter(
+          channel: channel,
+          hasNativePhoneRoute: true,
+        ),
+        engineFactory:
+            ({required veilChan, required localId, required peerId}) =>
+                engines[veilChan]!,
+      );
+      Future<bool>? repairing;
+      try {
+        expect(await controller.start(_call(direct: true)), isTrue);
+        repairing = controller.repairRoute();
+        await settingRoute.future.timeout(const Duration(seconds: 5));
+        transport.dispatchNetworkChange();
+        expect(await repairing.timeout(const Duration(seconds: 1)), isFalse);
+        expect(transport.closed, [42, 43]);
+        expect(obsolete.disposed, isTrue);
+        expect(obsolete.audioStarts, 0);
+
+        expect(await controller.switchRoute(CallTransportKind.relay), isTrue);
+        routeReply.complete(true);
+        await pumpEventQueue();
+        expect(transport.opened, [42, 43, 44]);
+        expect(transport.closed, [42, 43]);
+        expect(controller.activeTransport, CallTransportKind.relay);
+        expect(replacement.audioStarts, 1);
+      } finally {
+        if (!routeReply.isCompleted) routeReply.complete(false);
+        await repairing;
+        await controller.stop();
+        await transport.networkDispatches.close();
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    },
+  );
 
   test('stale direct repair does not open a fallback relay', () async {
     final transport = _HandoverTransport();

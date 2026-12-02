@@ -1,3 +1,4 @@
+import 'dart:async' show TimeoutException;
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
@@ -15,6 +16,8 @@ enum CallAudioRoute { earpiece, speaker, external }
 /// the route stays in place across camera changes until release or an explicit
 /// user selection. Reapplying a default can disconnect Android's audio devices.
 class CallAudioRouter {
+  static const _platformReplyTimeout = Duration(seconds: 2);
+
   CallAudioRouter({
     MethodChannel? channel,
     bool? hasNativePhoneRoute,
@@ -61,10 +64,12 @@ class CallAudioRouter {
         effective = next;
       } else {
         try {
-          final result = await _channel.invokeMethod<Object?>('setRoute', {
-            'speaker': next == CallAudioRoute.speaker,
-            if (preferExternal) 'preferExternal': true,
-          });
+          final result = await _channel
+              .invokeMethod<Object?>('setRoute', {
+                'speaker': next == CallAudioRoute.speaker,
+                if (preferExternal) 'preferExternal': true,
+              })
+              .timeout(_platformReplyTimeout);
           if (!current()) return false;
           // Android reports the effective route; iOS and older hosts return bool.
           if (result is String) {
@@ -82,6 +87,9 @@ class CallAudioRouter {
           return false;
         } on MissingPluginException {
           code = 2;
+          return false;
+        } on TimeoutException {
+          code = 3;
           return false;
         }
       }
@@ -127,11 +135,13 @@ class CallAudioRouter {
     if (operation == _operationEpoch) route.value = CallAudioRoute.earpiece;
     if (stopped != null) {
       try {
-        await stopped;
+        await stopped.timeout(_platformReplyTimeout);
       } on PlatformException {
         // Route cleanup is best-effort during media teardown.
       } on MissingPluginException {
         // Older builds do not expose the route channel.
+      } on TimeoutException {
+        // Continue tearing down the call if the platform lost the reply.
       }
     }
     // New setup may already own the route; this reply changes no local state.

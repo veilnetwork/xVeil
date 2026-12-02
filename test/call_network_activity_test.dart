@@ -4,6 +4,48 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/state/call_network_activity.dart';
 
 void main() {
+  for (final lostAcquire in [true, false]) {
+    test('network activity retries after a lost reply on '
+        '${lostAcquire ? 'acquire' : 'release'}', () async {
+      final reply = Completer<bool>();
+      final entered = Completer<void>();
+      final calls = <bool>[];
+      final activity = CallNetworkActivity(
+        setActive: (active) async {
+          calls.add(active);
+          if (calls.length == (lostAcquire ? 1 : 2)) {
+            entered.complete();
+            return reply.future;
+          }
+          return active;
+        },
+      );
+      final owner = Object();
+      final opening = activity.acquire(owner);
+      if (!lostAcquire) expect(await opening, isTrue);
+      final closing = activity.release(owner);
+      try {
+        await entered.future;
+        await closing.timeout(const Duration(seconds: 3));
+        if (lostAcquire) expect(await opening, isFalse);
+        expect(activity.heldBy(owner), isFalse);
+        if (!lostAcquire) await activity.release(owner);
+        expect(calls, lostAcquire ? [true, false] : [true, false, false]);
+
+        final nextOwner = Object();
+        expect(await activity.acquire(nextOwner), isTrue);
+        reply.complete(lostAcquire);
+        await pumpEventQueue();
+        expect(activity.heldBy(nextOwner), isTrue);
+        await activity.release(nextOwner);
+      } finally {
+        if (!reply.isCompleted) reply.complete(lostAcquire);
+        await opening;
+        await closing;
+      }
+    });
+  }
+
   test(
     'repeated acquisition owns one platform activity until the last release',
     () async {

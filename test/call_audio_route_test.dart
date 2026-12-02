@@ -87,6 +87,60 @@ class _RoutePort {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('unanswered route setup keeps the previous route', () async {
+    final port = _RoutePort();
+    final journal = DiagnosticJournal(enabled: true);
+    final router = CallAudioRouter(
+      channel: _RoutePort.channel,
+      hasNativePhoneRoute: true,
+      diagnostics: journal,
+    );
+    addTearDown(port.dispose);
+    port.nextReply = 'external';
+    expect(await router.setRoute(CallAudioRoute.external), isTrue);
+    final gate = port.holdSet();
+    final pending = router.setRoute(CallAudioRoute.speaker);
+    await gate.entered.future;
+    expect(await pending.timeout(const Duration(seconds: 3)), isFalse);
+    expect(router.route.value, CallAudioRoute.external);
+    expect(await router.setRoute(CallAudioRoute.earpiece), isTrue);
+    final events = journal.toJson()['events'] as List;
+    expect((events[1] as Map)['values'], {
+      'supported': 1,
+      'success': 0,
+      'state': CallAudioRoute.external.index,
+      'code': 3,
+    });
+    final before = jsonEncode(journal.toJson());
+    gate.release.complete();
+    await pumpEventQueue();
+    expect(router.route.value, CallAudioRoute.earpiece);
+    expect(jsonEncode(journal.toJson()), before);
+  });
+
+  test('unanswered route release lets the next call set up audio', () async {
+    final port = _RoutePort();
+    final router = CallAudioRouter(
+      channel: _RoutePort.channel,
+      hasNativePhoneRoute: true,
+    );
+    addTearDown(port.dispose);
+    expect(await router.setRoute(CallAudioRoute.speaker), isTrue);
+    final gate = port.holdRelease();
+    final ending = router.release();
+    await gate.entered.future;
+    await ending.timeout(const Duration(seconds: 3));
+    expect(router.route.value, CallAudioRoute.earpiece);
+    expect(
+      await router.useDefaultFor(const CallMedia(audio: true, video: true)),
+      isTrue,
+    );
+    gate.release.complete();
+    await pumpEventQueue();
+    expect(router.route.value, CallAudioRoute.speaker);
+    expect(port.hardware, CallAudioRoute.speaker);
+  });
+
   for (final reply in [true, 'external']) {
     for (final terminal in ['release', 'replacement']) {
       test('late audio route reply=$reply respects $terminal', () async {

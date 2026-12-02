@@ -19,6 +19,7 @@ class CallNetworkActivity {
        _retireResources = retireResources;
 
   static const _channel = MethodChannel('xveil/call_network');
+  static const _platformReplyTimeout = Duration(seconds: 2);
   static CallNetworkActivity _current = _platform();
   static CallNetworkActivity get shared => _current;
   static CallNetworkActivity _platform() => CallNetworkActivity(
@@ -104,7 +105,7 @@ class CallNetworkActivity {
     return _serialized(() async {
       if (!_active || _cleanupPending) {
         try {
-          _active = await _setActive(true);
+          _active = await _setActive(true).timeout(_platformReplyTimeout);
           _cleanupPending = !_active;
         } catch (_) {
           _active = false;
@@ -126,7 +127,7 @@ class CallNetworkActivity {
       if (!_cleanupPending) return;
       try {
         // false acknowledges inactive; true reports that resources remain.
-        _active = await _setActive(false);
+        _active = await _setActive(false).timeout(_platformReplyTimeout);
         _cleanupPending = _active;
       } catch (_) {
         // Teardown stays non-throwing, but it cannot turn an absent/failed reply

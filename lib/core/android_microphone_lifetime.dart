@@ -68,6 +68,7 @@ final class AndroidMicrophoneLifetime {
   static AndroidMicrophoneLifetime _current = AndroidMicrophoneLifetime._();
   static AndroidMicrophoneLifetime current() => _current;
   static const channel = MethodChannel('xveil/call_foreground');
+  static const _platformReplyTimeout = Duration(seconds: 2);
 
   @visibleForTesting
   static Future<bool?> Function(bool active)? debugInvokeOverride;
@@ -111,11 +112,10 @@ final class AndroidMicrophoneLifetime {
         final wanted = _wanted;
         if (_knownActive == wanted) return;
         try {
-          final ok = invoke != null
-              ? await invoke(wanted)
-              : await channel.invokeMethod<bool>('setActive', {
-                  'active': wanted,
-                });
+          final reply =
+              invoke?.call(wanted) ??
+              channel.invokeMethod<bool>('setActive', {'active': wanted});
+          final ok = await reply.timeout(_platformReplyTimeout);
           _knownActive = ok == true ? wanted : (wanted ? false : null);
           devLog(
             () =>
