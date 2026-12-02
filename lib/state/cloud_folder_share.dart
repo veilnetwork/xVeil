@@ -714,7 +714,7 @@ class CloudFolderShareClient {
       returnEndpointId: returnEndpointId,
       nonce: nonce,
     );
-    final pending = incoming
+    final replies = incoming
         .map(_ListingResponse.parse)
         .where(
           (response) =>
@@ -722,23 +722,8 @@ class CloudFolderShareClient {
               _equal(response.shareId, capability.shareId) &&
               _equal(response.nonce, nonce),
         )
-        .cast<_ListingResponse>()
-        .first;
-    // The matcher has to be listening before the request goes out, but the
-    // budget must not start until it has: building the anonymous circuit is
-    // part of the send, and charging the wait for a reply with the cost of
-    // arranging one burned most of the window before anyone could answer.
-    Object? sendError;
-    try {
-      await _send(request.encode());
-    } catch (error) {
-      sendError = error;
-    }
-    if (sendError != null) {
-      unawaited(pending.timeout(_timeout).then((_) {}, onError: (_) {}));
-      throw sendError;
-    }
-    final response = await pending.timeout(_timeout);
+        .cast<_ListingResponse>();
+    final response = await _requestReply(request.encode(), replies);
     return CloudCapabilityCodec.openListing(
       capability: capability,
       revision: response.revision,
@@ -868,7 +853,7 @@ class CloudFolderShareClient {
       nonce: nonce,
       mac: mac,
     );
-    final pending = incoming
+    final replies = incoming
         .map(_FolderChunkResponse.parse)
         .where(
           (response) =>
@@ -879,27 +864,31 @@ class CloudFolderShareClient {
               response.chunkIndex == chunk &&
               _equal(response.nonce, nonce),
         )
-        .cast<_FolderChunkResponse>()
-        .first;
-    // Same reason as the listing above: the clock starts at the send.
-    Object? sendError;
-    try {
-      await _send(request.encode());
-    } catch (error) {
-      sendError = error;
-    }
-    if (sendError != null) {
-      // Nothing was asked for, so nothing will answer. Drain the matcher
-      // so it cannot outlive this attempt as an unhandled error.
-      unawaited(pending.timeout(_timeout).then((_) {}, onError: (_) {}));
-      throw sendError;
-    }
-    final response = await pending.timeout(_timeout);
+        .cast<_FolderChunkResponse>();
+    final response = await _requestReply(request.encode(), replies);
     return CloudCapabilityCodec.openChunk(
       capability: fileCapability,
       pieceIndex: piece,
       chunkIndex: chunk,
       sealed: response.sealed,
     );
+  }
+
+  Future<T> _requestReply<T>(Uint8List request, Stream<T> matching) async {
+    final replies = StreamIterator(matching);
+    // Listen before sending; closing the response stream can finish this
+    // matcher while a send is still in progress.
+    final pending = replies.moveNext();
+    pending.ignore();
+    try {
+      await _send(request);
+      // Circuit setup takes time. Give the reply its full budget afterwards.
+      if (!await pending.timeout(_timeout)) {
+        throw StateError('folder capability reply stream closed');
+      }
+      return replies.current;
+    } finally {
+      await replies.cancel();
+    }
   }
 }

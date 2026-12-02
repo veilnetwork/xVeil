@@ -47,6 +47,7 @@ class _DownloadWriteFails extends HiddenVolumeStorage {
   final writtenPieces = <int>[];
   int? rejectedPiece;
   String? rejectedFile;
+  Future<void> Function(String fileId)? beforeWrite;
 
   @override
   Future<void> storeFilePiece(
@@ -78,6 +79,7 @@ class _DownloadWriteFails extends HiddenVolumeStorage {
     String? name,
     List<String> retireHints = const [],
   }) async {
+    await beforeWrite?.call(fileId);
     if (rejectedFile == fileId) throw failure;
     await super.storeFile(fileId, bytes, name: name, retireHints: retireHints);
   }
@@ -154,6 +156,8 @@ class _Network implements CloudCapabilityNetworkPort {
   final endpoints = <_Endpoint>[];
   final sent = <Uint8List>[];
   Completer<void>? nextCloseGate;
+  Completer<void>? enteredSend;
+  Completer<void>? sendGate;
 
   /// Holds `host` open, standing in for the seconds a real onion registration
   /// takes — the window in which a close can land.
@@ -212,6 +216,10 @@ class _Network implements CloudCapabilityNetworkPort {
     required Uint8List data,
   }) async {
     sent.add(Uint8List.fromList(data));
+    if (enteredSend case final entered? when !entered.isCompleted) {
+      entered.complete();
+    }
+    if (sendGate case final gate?) await gate.future;
     final target = endpoints.where(
       (endpoint) =>
           !endpoint.closed &&
@@ -300,79 +308,114 @@ Uint8List _request(
 Future<void> _settle() =>
     Future<void>.delayed(const Duration(milliseconds: 20));
 
+Future<
+  ({
+    _DownloadWriteFails recipientStorage,
+    CloudCapabilityService recipient,
+    CloudCapabilityService owner,
+    _Network network,
+    Uint8List bytes,
+    ContentManifest manifest,
+    String link,
+    Future<CloudCapability> Function() download,
+  })
+>
+_publicDownloadFixture(bool folder, {_Network? recipientNetwork}) async {
+  final network = _Network();
+  final ownerStorage = FakeHvContainer().storage();
+  await ownerStorage.open(password: 'owner', createIfMissing: true);
+  addTearDown(ownerStorage.close);
+  final owner = CloudCapabilityService(
+    ownerStorage,
+    network,
+    now: () => DateTime(2030),
+    random: _Random(),
+  );
+  addTearDown(owner.close);
+  final bytes = Uint8List.fromList(List.generate(500, (i) => i % 251));
+  final manifest = ContentManifest.fromBytes(
+    'shared.bin',
+    bytes,
+    pieceSize: 256,
+  );
+  final cid = manifest.contentId;
+  final manifestId = 'mf:$cid';
+  final manifestBytes = Uint8List.fromList(
+    utf8.encode(jsonEncode(manifest.toJson())),
+  );
+  await ownerStorage.storeFile(cid, bytes);
+  await ownerStorage.storeFile(manifestId, manifestBytes);
+  final entry = CloudFolderListingEntry.file(
+    name: manifest.name,
+    manifest: manifest,
+  );
+  final link = folder
+      ? (await owner.createFolderShare(
+          folderId: 'folder-1',
+          folderName: 'Shared',
+          entries: [entry],
+        )).link
+      : (await owner.createShare(
+          CloudItem(
+            id: 'item-1',
+            kind: CloudItemKind.file,
+            name: manifest.name,
+            contentId: cid,
+            size: bytes.length,
+            createdAtMs: 1,
+            modifiedAtMs: 1,
+            revision: 1,
+            deleted: false,
+          ),
+        )).link;
+
+  final recipientBox = FakeHvContainer();
+  final recipientStorage = _DownloadWriteFails(recipientBox.passwordOpener);
+  await recipientStorage.open(password: 'recipient', createIfMissing: true);
+  addTearDown(recipientStorage.close);
+  final recipient = CloudCapabilityService(
+    recipientStorage,
+    recipientNetwork ?? network,
+    now: () => DateTime(2030),
+    random: _Random()..value = 99,
+    folderClientTimeout: const Duration(seconds: 2),
+  );
+  addTearDown(recipient.close);
+  Future<CloudCapability> download() => folder
+      ? recipient.downloadFolderFile(link, entry)
+      : recipient.download(link);
+  return (
+    recipientStorage: recipientStorage,
+    recipient: recipient,
+    owner: owner,
+    network: network,
+    bytes: bytes,
+    manifest: manifest,
+    link: link,
+    download: download,
+  );
+}
+
 void main() {
   for (final folder in [false, true]) {
     final linkType = folder ? 'folder' : 'file';
     test(
       '$linkType link resumes verified bytes and saves a missing manifest offline',
       () async {
-        final network = _Network();
-        final ownerStorage = FakeHvContainer().storage();
-        await ownerStorage.open(password: 'owner', createIfMissing: true);
-        addTearDown(ownerStorage.close);
-        final owner = CloudCapabilityService(
-          ownerStorage,
-          network,
-          now: () => DateTime(2030),
-          random: _Random(),
-        );
-        addTearDown(owner.close);
-        final bytes = Uint8List.fromList(List.generate(500, (i) => i % 251));
-        final manifest = ContentManifest.fromBytes(
-          'shared.bin',
-          bytes,
-          pieceSize: 256,
+        final (
+          :recipientStorage,
+          :owner,
+          :network,
+          :bytes,
+          :manifest,
+          link: _,
+          :download,
+          recipient: _,
+        ) = await _publicDownloadFixture(
+          folder,
         );
         final cid = manifest.contentId;
         final manifestId = 'mf:$cid';
-        final manifestBytes = Uint8List.fromList(
-          utf8.encode(jsonEncode(manifest.toJson())),
-        );
-        await ownerStorage.storeFile(cid, bytes);
-        await ownerStorage.storeFile(manifestId, manifestBytes);
-        final entry = CloudFolderListingEntry.file(
-          name: manifest.name,
-          manifest: manifest,
-        );
-        final link = folder
-            ? (await owner.createFolderShare(
-                folderId: 'folder-1',
-                folderName: 'Shared',
-                entries: [entry],
-              )).link
-            : (await owner.createShare(
-                CloudItem(
-                  id: 'item-1',
-                  kind: CloudItemKind.file,
-                  name: manifest.name,
-                  contentId: cid,
-                  size: bytes.length,
-                  createdAtMs: 1,
-                  modifiedAtMs: 1,
-                  revision: 1,
-                  deleted: false,
-                ),
-              )).link;
-
-        final recipientBox = FakeHvContainer();
-        final recipientStorage = _DownloadWriteFails(
-          recipientBox.passwordOpener,
-        );
-        await recipientStorage.open(
-          password: 'recipient',
-          createIfMissing: true,
-        );
-        addTearDown(recipientStorage.close);
-        final recipient = CloudCapabilityService(
-          recipientStorage,
-          network,
-          now: () => DateTime(2030),
-          random: _Random()..value = 99,
-        );
-        addTearDown(recipient.close);
-        Future<CloudCapability> download() => folder
-            ? recipient.downloadFolderFile(link, entry)
-            : recipient.download(link);
 
         recipientStorage.rejectedPiece = 1;
         await expectLater(download(), throwsA(same(recipientStorage.failure)));
@@ -411,6 +454,100 @@ void main() {
         recipientStorage.rejectedFile = manifestId;
         expect((await download()).manifest.contentId, cid);
         expect(await recipientStorage.loadFile(manifestId), attachmentManifest);
+      },
+    );
+  }
+
+  for (final folder in [false, true]) {
+    final linkType = folder ? 'folder' : 'file';
+    test('closing $linkType link interrupts a pending reply', () async {
+      final recipientNetwork = _Network()..enteredSend = Completer<void>();
+      final fixture = await _publicDownloadFixture(
+        folder,
+        recipientNetwork: recipientNetwork,
+      );
+      final downloading = fixture.download();
+      downloading.ignore();
+      await recipientNetwork.enteredSend!.future.timeout(
+        const Duration(seconds: 2),
+      );
+
+      await fixture.recipient.close().timeout(
+        const Duration(milliseconds: 400),
+      );
+      await expectLater(
+        downloading.timeout(const Duration(milliseconds: 400)),
+        throwsStateError,
+      );
+      expect(recipientNetwork.endpoints.single.closed, isTrue);
+      expect(recipientNetwork.sent, hasLength(1));
+      expect(
+        await fixture.recipientStorage.hasFile(fixture.manifest.contentId),
+        isFalse,
+      );
+    });
+
+    test(
+      'closing $linkType link joins a send before closing its endpoint',
+      () async {
+        final sending = Completer<void>();
+        final release = Completer<void>();
+        final network = _Network()
+          ..enteredSend = sending
+          ..sendGate = release;
+        final fixture = await _publicDownloadFixture(
+          folder,
+          recipientNetwork: network,
+        );
+        final reading = folder
+            ? fixture.recipient.fetchFolderListing(fixture.link)
+            : fixture.download();
+        reading.ignore();
+        await sending.future.timeout(const Duration(seconds: 2));
+
+        var closed = false;
+        final closing = fixture.recipient.close().then((_) => closed = true);
+        try {
+          await _settle();
+          expect(closed, isFalse);
+          expect(network.endpoints.single.closed, isFalse);
+        } finally {
+          release.complete();
+          await closing;
+        }
+        await expectLater(reading, throwsStateError);
+        expect(network.endpoints.single.closed, isTrue);
+        expect(network.sent, hasLength(1));
+      },
+    );
+
+    test(
+      'closing $linkType link joins a manifest write already in progress',
+      () async {
+        final fixture = await _publicDownloadFixture(folder);
+        final manifestId = 'mf:${fixture.manifest.contentId}';
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        fixture.recipientStorage.beforeWrite = (fileId) async {
+          if (fileId != manifestId) return;
+          entered.complete();
+          await release.future;
+        };
+        final downloading = fixture.download();
+        downloading.ignore();
+        await entered.future.timeout(const Duration(seconds: 2));
+        var closed = false;
+        final closing = fixture.recipient.close().then((_) => closed = true);
+        try {
+          await _settle();
+          expect(closed, isFalse);
+        } finally {
+          release.complete();
+          await closing;
+        }
+        await expectLater(downloading, throwsStateError);
+        expect(await fixture.recipientStorage.loadFile(manifestId), isNotNull);
+        expect(fixture.network.endpoints.last.closed, isTrue);
       },
     );
   }

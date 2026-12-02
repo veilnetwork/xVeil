@@ -1285,24 +1285,28 @@ void main() {
         ),
       ),
     );
-    // The listing fetch is a real anonymous round-trip over the fake network;
-    // let its microtasks/timers run against the real clock, then render.
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 100)),
-    );
-    await tester.pump();
-    expect(find.text('Shared'), findsOneWidget);
+    // Let crypto futures outside the widget test's clock and frame callbacks
+    // complete in turn. The listing may run several rounds of both.
+    Future<void> waitFor(Finder finder) async {
+      final elapsed = Stopwatch()..start();
+      while (finder.evaluate().isEmpty &&
+          elapsed.elapsed < const Duration(seconds: 2)) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump();
+      }
+      expect(finder, findsOneWidget);
+    }
+
+    await waitFor(find.text('Shared'));
     expect(find.text('shared.bin'), findsOneWidget);
 
     await tester.tap(
       find.byKey(ValueKey('cloud-folder-file-${manifest.contentId}')),
     );
     await tester.pump();
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 150)),
-    );
-    await tester.pump();
-    expect(find.byIcon(Icons.cloud_done), findsOneWidget);
+    await waitFor(find.byIcon(Icons.cloud_done));
     // The file is now in the downloader's cloud index.
     final items = await downloaderCloud.listItems();
     expect(items.single.contentId, manifest.contentId);
