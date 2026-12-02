@@ -50,8 +50,6 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
     private val callActionChannelName = "xveil/call_actions"
     private val screenCaptureChannelName = "xveil/screen_capture"
     private val cameraCapabilitiesChannelName = "xveil/camera_capabilities"
-    private val nativeCallCameraChannelName = "xveil/native_call_camera"
-    private val nativeCallVideoChannelName = "xveil/native_call_video"
     private val audioDevicesChannelName = "xveil/audio_devices"
     private val callAudioRouteChannelName = "xveil/call_audio_route"
     private val callNetworkChannelName = "xveil/call_network"
@@ -77,8 +75,6 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
     private var screenCaptureEngine: FlutterEngine? = null
     private var callForegroundEngine: FlutterEngine? = null
     private var callForegroundOwner: String? = null
-    private var nativeCallCamera: NativeCallCamera? = null
-    private var nativeCallVideoRenderer: NativeCallVideoRenderer? = null
     private var callNetworkOwner: CallNetworkLocks? = null
     private var callNetworkEngine: FlutterEngine? = null
     private var pendingCallAction: Map<String, String>? = null
@@ -252,8 +248,9 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
         val exportPlugin = flutterEngine.plugins.get(DocumentExportPlugin::class.java)
             as? DocumentExportPlugin ?: DocumentExportPlugin().also { flutterEngine.plugins.add(it) }
         documentExport = exportPlugin.exporter.also { it.attachHost(this, ::launchDocumentExport) }
-        nativeCallCamera = NativeCallCamera(this, flutterEngine.renderer)
-        nativeCallVideoRenderer = NativeCallVideoRenderer(flutterEngine.renderer)
+        if (!flutterEngine.plugins.has(NativeCallMediaPlugin::class.java)) {
+            flutterEngine.plugins.add(NativeCallMediaPlugin())
+        }
         // FLAG_SECURE, driven PER ROUTE from Dart (core/secure_screen.dart).
         //
         // Never set once at startup: the flag blacks the window out inside this
@@ -433,73 +430,6 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
                         result.success(exactCameraFps(cameraId))
                     }
                 }
-                else -> result.notImplemented()
-            }
-        }
-        MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            nativeCallCameraChannelName,
-        ).setMethodCallHandler { call, result ->
-            when (call.method) {
-                "start" -> {
-                    if (!granted("video")) {
-                        result.error("permission", "Camera permission is not granted", null)
-                        return@setMethodCallHandler
-                    }
-                    val engine = call.argument<Number>("engine")?.toLong() ?: 0L
-                    val width = call.argument<Int>("width") ?: 640
-                    val height = call.argument<Int>("height") ?: 480
-                    val fps = call.argument<Int>("fps") ?: 30
-                    val cameraId = call.argument<String>("cameraId")
-                    nativeCallCamera?.start(engine, width, height, fps, cameraId) { value, error ->
-                        runOnUiThread {
-                            if (error == null) {
-                                result.success(value)
-                            } else {
-                                result.error("camera_start", error, null)
-                            }
-                        }
-                    } ?: result.error("camera_start", "Camera bridge is unavailable", null)
-                }
-                "list" -> result.success(
-                    try {
-                        nativeCallCamera?.devices() ?: emptyList<Map<String, Any?>>()
-                    } catch (error: Exception) {
-                        emptyList<Map<String, Any?>>()
-                    },
-                )
-                "stop" -> {
-                    val camera = nativeCallCamera
-                    if (camera == null) {
-                        result.success(true)
-                    } else {
-                        camera.stop { runOnUiThread { result.success(true) } }
-                    }
-                }
-                "stats" -> result.success(nativeCallCamera?.stats() ?: emptyMap<String, Any>())
-                else -> result.notImplemented()
-            }
-        }
-        MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            nativeCallVideoChannelName,
-        ).setMethodCallHandler { call, result ->
-            when (call.method) {
-                "start" -> {
-                    val engine = call.argument<Number>("engine")?.toLong() ?: 0L
-                    try {
-                        result.success(nativeCallVideoRenderer?.start(engine))
-                    } catch (error: Exception) {
-                        result.error("video_renderer_start", error.toString(), null)
-                    }
-                }
-                "stop" -> {
-                    nativeCallVideoRenderer?.stop()
-                    result.success(true)
-                }
-                "stats" -> result.success(
-                    nativeCallVideoRenderer?.stats() ?: emptyMap<String, Any>(),
-                )
                 else -> result.notImplemented()
             }
         }
@@ -1070,10 +1000,6 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
         if (mediaPermissionsEngine === flutterEngine) detachMediaPermissions()
         documentExport?.detachHost(this)
         documentExport = null
-        nativeCallCamera?.stop()
-        nativeCallCamera = null
-        nativeCallVideoRenderer?.stop()
-        nativeCallVideoRenderer = null
         if (screenCaptureEngine === flutterEngine) {
             screenCaptureSession?.let { stopScreenCapture(it, null) }
             screenCaptureChannel = null

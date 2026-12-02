@@ -19,6 +19,7 @@ import android.util.Range
 import android.util.Size
 import android.view.Surface
 import io.flutter.view.TextureRegistry
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
@@ -51,6 +52,7 @@ class NativeCallCamera(
     private var captureSession: CameraCaptureSession? = null
     // Guarded by this monitor, including asynchronous Camera2 callbacks.
     private var captureGeneration = 0L
+    private var stopFence = CompletableFuture.completedFuture<Void>(null)
 
     @Volatile private var engineAddress: Long = 0
     @Volatile private var running = false
@@ -376,12 +378,16 @@ class NativeCallCamera(
      */
     @Synchronized
     fun stop(done: (() -> Unit)? = null) {
+        val drained = CompletableFuture<Void>()
+        // Window detach and a later Dart stop may retire the same resources.
+        // A cleared camera field does not mean that its loopers have drained.
+        stopFence = CompletableFuture.allOf(stopFence, drained)
+        if (done != null) stopFence.thenRun { done() }
         captureGeneration++
         engineAddress = 0
         running = false
         val pending = pendingStartReply
         pendingStartReply = null
-        pending?.invoke(null, "Camera2 start cancelled")
         val oldHandler = handler
         val oldThread = thread
         val oldProcessingHandler = processingHandler
@@ -406,12 +412,15 @@ class NativeCallCamera(
         imageReader = null
         previewSurface = null
         textureEntry = null
-        pendingImage.getAndSet(null)?.close()
+        try {
+            pendingImage.getAndSet(null)?.close()
+        } catch (_: Exception) {}
         processorScheduled.set(false)
         handler = null
         thread = null
         processingHandler = null
         processingThread = null
+        pending?.invoke(null, "Camera2 start cancelled")
 
         // Fence BOTH loopers. An ImageReader callback can already have handed
         // an Image to the copy looper when stop() invalidates engineAddress;
@@ -428,7 +437,7 @@ class NativeCallCamera(
                 try {
                     oldTextureEntry?.release()
                 } catch (_: Exception) {}
-                done?.invoke()
+                drained.complete(null)
             }
         }
         val finishProcessing = {
