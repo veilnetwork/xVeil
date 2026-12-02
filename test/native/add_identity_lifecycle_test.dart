@@ -19,9 +19,12 @@ import 'package:xveil/domain/roster.dart';
 import 'package:xveil/state/app_controller.dart';
 import 'package:xveil/state/notifications.dart';
 import 'package:xveil/state/providers.dart';
+import 'package:xveil/state/startup_unlock.dart';
 import 'package:xveil/state/translation_model_controller.dart';
 import 'package:xveil/state/vpn_controller.dart';
 import 'package:xveil/state/whisper_model_controller.dart';
+
+import '../support/retirement_secret_store.dart';
 
 class _Controller extends AppController {
   @override
@@ -146,6 +149,7 @@ _fixture(String stage, {bool unlock = true}) async {
   final c = ProviderContainer(
     overrides: [
       appControllerProvider.overrideWith(() => ctrl),
+      quickUnlockSecretStoreProvider.overrideWithValue(RetirementSecretStore()),
       singleSpaceStorageProvider.overrideWithValue(storage),
       notificationServiceProvider.overrideWithValue(_Notifications()),
       vpnBackendProvider.overrideWithValue(_Vpn()),
