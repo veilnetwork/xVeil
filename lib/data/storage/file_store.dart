@@ -1125,10 +1125,20 @@ class AsyncFileStore {
     int totalSize,
     Uint8List bytes, {
     String? name,
+    required bool preserveComplete,
   }) async {
     if (await _store.get(Ns.settings, _k('filepiece:$fileId:$pieceIndex')) !=
         null) {
       return; // already have this piece
+    }
+    final metaRaw = await _store.get(Ns.settings, _k('file:$fileId'));
+    final meta = metaRaw != null
+        ? jsonDecode(utf8.decode(metaRaw)) as Map<String, dynamic>
+        : <String, dynamic>{};
+    if (preserveComplete && metaRaw != null && meta['streamed'] != true) {
+      // Another writer may already have published these content-addressed
+      // bytes as a whole file. A late piece must not hide that complete run.
+      return;
     }
     final chunks = chunkBytes(
       bytes,
@@ -1151,10 +1161,6 @@ class AsyncFileStore {
         PutOp(Ns.settings, _k(_kChunkGcKey), gc.encode()),
       ]);
     }
-    final metaRaw = await _store.get(Ns.settings, _k('file:$fileId'));
-    final meta = metaRaw != null
-        ? jsonDecode(utf8.decode(metaRaw)) as Map<String, dynamic>
-        : <String, dynamic>{};
     final stored = (meta['stored'] as int? ?? 0) + 1;
     await _store.commit([
       PutOp(

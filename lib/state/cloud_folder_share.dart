@@ -774,6 +774,7 @@ class CloudFolderShareClient {
   Future<int> fetchFileStreaming(
     CloudFolderListingEntry entry,
     Future<void> Function(int pieceIndex, Uint8List bytes) onPiece, {
+    Future<bool> Function(int pieceIndex)? hasVerifiedPiece,
     void Function(int received, int total)? onProgress,
   }) async {
     final fileCapability = CloudCapabilityCodec.folderFileCapability(
@@ -784,6 +785,11 @@ class CloudFolderShareClient {
     final contentIdBytes = _contentIdBytes(manifest.contentId);
     var received = 0;
     for (var piece = 0; piece < manifest.pieceCount; piece++) {
+      if (hasVerifiedPiece != null && await hasVerifiedPiece(piece)) {
+        received += manifest.pieceLength(piece);
+        onProgress?.call(received, manifest.size);
+        continue;
+      }
       final clearPiece = BytesBuilder(copy: false);
       final chunks = CloudCapabilityCodec.chunkCount(fileCapability, piece);
       for (var chunk = 0; chunk < chunks; chunk++) {

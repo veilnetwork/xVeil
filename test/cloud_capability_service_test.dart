@@ -40,6 +40,49 @@ class _EventsWriteFails extends HiddenVolumeStorage {
   }
 }
 
+class _DownloadWriteFails extends HiddenVolumeStorage {
+  _DownloadWriteFails(super.opener);
+
+  final failure = StateError('no space left on device');
+  final writtenPieces = <int>[];
+  int? rejectedPiece;
+  String? rejectedFile;
+
+  @override
+  Future<void> storeFilePiece(
+    String fileId,
+    int pieceIndex,
+    int pieceCount,
+    int pieceSize,
+    int totalSize,
+    Uint8List bytes, {
+    String? name,
+  }) async {
+    writtenPieces.add(pieceIndex);
+    if (rejectedPiece == pieceIndex) throw failure;
+    await super.storeFilePiece(
+      fileId,
+      pieceIndex,
+      pieceCount,
+      pieceSize,
+      totalSize,
+      bytes,
+      name: name,
+    );
+  }
+
+  @override
+  Future<void> storeFile(
+    String fileId,
+    Uint8List bytes, {
+    String? name,
+    List<String> retireHints = const [],
+  }) async {
+    if (rejectedFile == fileId) throw failure;
+    await super.storeFile(fileId, bytes, name: name, retireHints: retireHints);
+  }
+}
+
 class _Random implements Random {
   int value = 1;
   @override
@@ -258,6 +301,120 @@ Future<void> _settle() =>
     Future<void>.delayed(const Duration(milliseconds: 20));
 
 void main() {
+  for (final folder in [false, true]) {
+    final linkType = folder ? 'folder' : 'file';
+    test(
+      '$linkType link resumes verified bytes and saves a missing manifest offline',
+      () async {
+        final network = _Network();
+        final ownerStorage = FakeHvContainer().storage();
+        await ownerStorage.open(password: 'owner', createIfMissing: true);
+        addTearDown(ownerStorage.close);
+        final owner = CloudCapabilityService(
+          ownerStorage,
+          network,
+          now: () => DateTime(2030),
+          random: _Random(),
+        );
+        addTearDown(owner.close);
+        final bytes = Uint8List.fromList(List.generate(500, (i) => i % 251));
+        final manifest = ContentManifest.fromBytes(
+          'shared.bin',
+          bytes,
+          pieceSize: 256,
+        );
+        final cid = manifest.contentId;
+        final manifestId = 'mf:$cid';
+        final manifestBytes = Uint8List.fromList(
+          utf8.encode(jsonEncode(manifest.toJson())),
+        );
+        await ownerStorage.storeFile(cid, bytes);
+        await ownerStorage.storeFile(manifestId, manifestBytes);
+        final entry = CloudFolderListingEntry.file(
+          name: manifest.name,
+          manifest: manifest,
+        );
+        final link = folder
+            ? (await owner.createFolderShare(
+                folderId: 'folder-1',
+                folderName: 'Shared',
+                entries: [entry],
+              )).link
+            : (await owner.createShare(
+                CloudItem(
+                  id: 'item-1',
+                  kind: CloudItemKind.file,
+                  name: manifest.name,
+                  contentId: cid,
+                  size: bytes.length,
+                  createdAtMs: 1,
+                  modifiedAtMs: 1,
+                  revision: 1,
+                  deleted: false,
+                ),
+              )).link;
+
+        final recipientBox = FakeHvContainer();
+        final recipientStorage = _DownloadWriteFails(
+          recipientBox.passwordOpener,
+        );
+        await recipientStorage.open(
+          password: 'recipient',
+          createIfMissing: true,
+        );
+        addTearDown(recipientStorage.close);
+        final recipient = CloudCapabilityService(
+          recipientStorage,
+          network,
+          now: () => DateTime(2030),
+          random: _Random()..value = 99,
+        );
+        addTearDown(recipient.close);
+        Future<CloudCapability> download() => folder
+            ? recipient.downloadFolderFile(link, entry)
+            : recipient.download(link);
+
+        recipientStorage.rejectedPiece = 1;
+        await expectLater(download(), throwsA(same(recipientStorage.failure)));
+        expect(await recipientStorage.hasFile(cid), isFalse);
+        expect(
+          await recipientStorage.readFileRange(cid, 0, 256),
+          bytes.sublist(0, 256),
+        );
+
+        recipientStorage.writtenPieces.clear();
+        recipientStorage.rejectedPiece = null;
+        recipientStorage.rejectedFile = manifestId;
+        await expectLater(download(), throwsA(same(recipientStorage.failure)));
+        expect(recipientStorage.writtenPieces, [1]);
+        expect(network.endpoints.last.sentCount, 1);
+        expect(await recipientStorage.loadFile(cid), bytes);
+        expect(await recipientStorage.loadFile(manifestId), isNull);
+
+        await owner.close();
+        final endpoints = network.endpoints.length;
+        recipientStorage.rejectedFile = null;
+        expect((await download()).manifest.contentId, cid);
+        expect(network.endpoints, hasLength(endpoints));
+        final saved = await recipientStorage.loadFile(manifestId);
+        expect(
+          ContentManifest.fromJson(jsonDecode(utf8.decode(saved!)))?.contentId,
+          cid,
+        );
+
+        final attachmentManifest = Uint8List.fromList(
+          utf8.encode(
+            jsonEncode(manifest.withEvent(msgId: 'original').toJson()),
+          ),
+        );
+        await recipientStorage.storeFile(manifestId, attachmentManifest);
+        recipientStorage.rejectedFile = manifestId;
+        expect((await download()).manifest.contentId, cid);
+        expect(await recipientStorage.loadFile(manifestId), attachmentManifest);
+      },
+    );
+  }
+
   group('cloudProviderSlotFor', () {
     // Every device of an identity derives the SAME member/capability host seed
     // and alias, so the slot is the ONLY thing keeping two of them from

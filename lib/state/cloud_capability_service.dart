@@ -897,56 +897,86 @@ class CloudCapabilityService implements ArchiveCloud {
       entry,
     );
     final manifest = fileCapability.manifest;
-    if (await _storage.hasFile(manifest.contentId)) return fileCapability;
-    var stored = false;
-    try {
+    if (!await _hasCompleteVerifiedCopy(manifest)) {
       if (manifest.pieceCount == 0) {
         await _storage.storeFile(
           manifest.contentId,
           Uint8List(0),
           name: manifest.name,
         );
-        stored = true;
       } else {
-        // Each piece goes to disk as it verifies, so the file never exists in
-        // memory all at once. It used to be fetched whole and then written
-        // out, which meant a large or hostile entry in a shared folder grew
-        // the app to the size of the file before a single byte was persisted
-        // (report6 XV-08).
+        // Keep only one piece in memory while fetching into the shared store.
         await _withFolderClient(
           capability,
-          (client) => client.fetchFileStreaming(entry, (piece, bytes) async {
-            await _storage.storeFilePiece(
-              manifest.contentId,
-              piece,
-              manifest.pieceCount,
-              manifest.pieceSize,
-              manifest.size,
-              bytes,
-              name: manifest.name,
-            );
-            // Marked as soon as the first piece lands, so a failure part-way
-            // still scrubs the partial blob in the catch below.
-            stored = true;
-          }),
+          (client) => client.fetchFileStreaming(
+            entry,
+            (piece, bytes) => _storeDownloadedPiece(manifest, piece, bytes),
+            hasVerifiedPiece: (piece) => _hasVerifiedPiece(manifest, piece),
+          ),
         );
       }
-      await _storage.storeFile(
-        '$_manifestPrefix${manifest.contentId}',
-        Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
-        name: 'cloud-manifest',
-      );
-      return fileCapability;
-    } catch (_) {
-      if (stored) {
-        await _storage.deleteStoredFile(manifest.contentId);
-        await _storage.deleteStoredFile(
-          '$_manifestPrefix${manifest.contentId}',
-        );
-        await _storage.scrubDeleted();
-      }
-      rethrow;
     }
+    await _publishDownloadedManifest(manifest);
+    return fileCapability;
+  }
+
+  Future<bool> _hasCompleteVerifiedCopy(ContentManifest manifest) async {
+    if (!await _storage.hasFile(manifest.contentId) ||
+        await _storage.fileSize(manifest.contentId) != manifest.size) {
+      return false;
+    }
+    for (var piece = 0; piece < manifest.pieceCount; piece++) {
+      if (!await _hasVerifiedPiece(manifest, piece)) return false;
+    }
+    return true;
+  }
+
+  Future<bool> _hasVerifiedPiece(ContentManifest manifest, int piece) async {
+    final bytes = await _storage.readFileRange(
+      manifest.contentId,
+      piece * manifest.pieceSize,
+      manifest.pieceLength(piece),
+    );
+    return bytes != null && manifest.verifyPiece(piece, bytes);
+  }
+
+  Future<void> _storeDownloadedPiece(
+    ContentManifest manifest,
+    int piece,
+    Uint8List bytes,
+  ) async {
+    await _storage.storeFilePiece(
+      manifest.contentId,
+      piece,
+      manifest.pieceCount,
+      manifest.pieceSize,
+      manifest.size,
+      bytes,
+      name: manifest.name,
+    );
+    if (!await _hasVerifiedPiece(manifest, piece)) {
+      throw StateError('stored capability piece failed verification');
+    }
+  }
+
+  Future<void> _publishDownloadedManifest(ContentManifest manifest) async {
+    // Payloads belong to the shared content store. Leave verified pieces in
+    // place on failure so a retry or another consumer can use them.
+    if (!await _storage.hasFile(manifest.contentId) ||
+        await _storage.fileSize(manifest.contentId) != manifest.size) {
+      throw StateError('stored capability file is incomplete');
+    }
+    final id = '$_manifestPrefix${manifest.contentId}';
+    final existing = await _storage.loadFile(id);
+    if (existing != null &&
+        _decodeManifest(existing)?.contentId == manifest.contentId) {
+      return;
+    }
+    await _storage.storeFile(
+      id,
+      Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+      name: 'cloud-manifest',
+    );
   }
 
   Future<T> _withFolderClient<T>(
@@ -1051,7 +1081,18 @@ class CloudCapabilityService implements ArchiveCloud {
     if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) {
       throw StateError('cloud capability expired');
     }
-    if (await _storage.hasFile(capability.manifest.contentId)) {
+    final manifest = capability.manifest;
+    if (await _hasCompleteVerifiedCopy(manifest)) {
+      await _publishDownloadedManifest(manifest);
+      return capability;
+    }
+    if (manifest.pieceCount == 0) {
+      await _storage.storeFile(
+        manifest.contentId,
+        Uint8List(0),
+        name: manifest.name,
+      );
+      await _publishDownloadedManifest(manifest);
       return capability;
     }
     final seed = _randomBytes(32);
@@ -1059,7 +1100,6 @@ class CloudCapabilityService implements ArchiveCloud {
     CloudCapabilityEndpointPort? endpoint;
     StreamSubscription<Uint8List>? subscription;
     final responses = StreamController<_PieceResponse>.broadcast();
-    var storedAny = false;
     try {
       endpoint = await _network.host(
         identitySeed: seed,
@@ -1077,7 +1117,8 @@ class CloudCapabilityService implements ArchiveCloud {
           responses.add(response);
         }
       });
-      for (var piece = 0; piece < capability.manifest.pieceCount; piece++) {
+      for (var piece = 0; piece < manifest.pieceCount; piece++) {
+        if (await _hasVerifiedPiece(manifest, piece)) continue;
         final clearPiece = BytesBuilder(copy: false);
         final chunks = CloudCapabilityCodec.chunkCount(capability, piece);
         for (var chunk = 0; chunk < chunks; chunk++) {
@@ -1135,46 +1176,13 @@ class CloudCapabilityService implements ArchiveCloud {
           clearPiece.add(clear);
         }
         final bytes = clearPiece.toBytes();
-        if (!capability.manifest.verifyPiece(piece, bytes)) {
+        if (!manifest.verifyPiece(piece, bytes)) {
           throw StateError('capability piece hash mismatch');
         }
-        await _storage.storeFilePiece(
-          capability.manifest.contentId,
-          piece,
-          capability.manifest.pieceCount,
-          capability.manifest.pieceSize,
-          capability.manifest.size,
-          bytes,
-          name: capability.manifest.name,
-        );
-        storedAny = true;
+        await _storeDownloadedPiece(manifest, piece, bytes);
       }
-      // Empty files have zero pieces but still need a concrete local blob.
-      if (capability.manifest.pieceCount == 0) {
-        await _storage.storeFile(
-          capability.manifest.contentId,
-          Uint8List(0),
-          name: capability.manifest.name,
-        );
-        storedAny = true;
-      }
-      await _storage.storeFile(
-        '$_manifestPrefix${capability.manifest.contentId}',
-        Uint8List.fromList(
-          utf8.encode(jsonEncode(capability.manifest.toJson())),
-        ),
-        name: 'cloud-manifest',
-      );
+      await _publishDownloadedManifest(manifest);
       return capability;
-    } catch (_) {
-      if (storedAny) {
-        await _storage.deleteStoredFile(capability.manifest.contentId);
-        await _storage.deleteStoredFile(
-          '$_manifestPrefix${capability.manifest.contentId}',
-        );
-        await _storage.scrubDeleted();
-      }
-      rethrow;
     } finally {
       seed.fillRange(0, seed.length, 0);
       await subscription?.cancel();

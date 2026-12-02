@@ -2781,11 +2781,16 @@ class HiddenVolumeStorage
     // store while its earlier pieces sat on disk. One id, two tiers, each half
     // answering `hasFile` about its own half.
     return _fileSerialized(() async {
+      final inVolume = AsyncFileStore(_as);
+      final shared = _sharedContentIdPattern.hasMatch(fileId);
       final blobs = _blobs;
       final known = blobs == null ? null : await _odMeta(fileId);
       final onDisk =
           blobs != null && (known != null || totalSize > _onDiskMinBytes);
       if (onDisk) {
+        if (known == null && shared && await inVolume.hasFile(fileId)) {
+          return;
+        }
         return _storeFilePieceOnDisk(
           fileId,
           pieceIndex,
@@ -2796,7 +2801,7 @@ class HiddenVolumeStorage
           name,
         );
       }
-      return AsyncFileStore(_as).storeFilePiece(
+      return inVolume.storeFilePiece(
         fileId,
         pieceIndex,
         pieceCount,
@@ -2804,6 +2809,7 @@ class HiddenVolumeStorage
         totalSize,
         bytes,
         name: name,
+        preserveComplete: shared,
       );
     });
   }

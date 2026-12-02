@@ -7,6 +7,7 @@ import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/state/messaging.dart';
 
 SpaceOpener _mem() {
@@ -71,6 +72,39 @@ void main() {
   tearDown(() async {
     if (await blobDir.exists()) await blobDir.delete(recursive: true);
   });
+
+  for (final useDiskTier in [false, true]) {
+    test(
+      'a late piece leaves a complete shared file readable (disk: $useDiskTier)',
+      () async {
+        final storage = HiddenVolumeStorage(_mem());
+        await storage.open(password: 'p', createIfMissing: true);
+        addTearDown(storage.close);
+        final bytes = Uint8List.fromList(List.generate(500, (i) => i % 251));
+        final manifest = ContentManifest.fromBytes(
+          'shared.bin',
+          bytes,
+          pieceSize: 256,
+        );
+        final cid = manifest.contentId;
+        await storage.storeFile(cid, bytes);
+        if (useDiskTier) storage.useOnDiskTier(blobDir, minBytes: 1);
+
+        await storage.storeFilePiece(
+          cid,
+          0,
+          manifest.pieceCount,
+          manifest.pieceSize,
+          manifest.size,
+          Uint8List.sublistView(bytes, 0, manifest.pieceSize),
+        );
+
+        expect(await storage.hasFile(cid), isTrue);
+        expect(await storage.loadFile(cid), bytes);
+        expect(await blobDir.list().toList(), isEmpty);
+      },
+    );
+  }
 
   test(
     'a large file routes to the ENCRYPTED on-disk tier (out-of-order pieces; '
