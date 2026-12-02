@@ -349,14 +349,17 @@ void main() {
   test(
     'expiry of a stored greeting refuses the handshake without a replacement',
     () async {
+      var confirmations = 0;
       final sending = service.submitContactRequest(
         peer,
         'PRIVATE_DURING_APPEND',
+        onStored: () => confirmations++,
       );
       await storage.entered.future;
       now = now.add(const Duration(seconds: 31));
       storage.release.complete();
       expect(await sending, ContactRequestSubmission.refused);
+      expect(confirmations, 0);
       expect(published, isEmpty);
       expect(link.sent.where((e) => e.kind == WireKind.request), isEmpty);
       expect(await storage.pendingOutboxFrames(), isEmpty);

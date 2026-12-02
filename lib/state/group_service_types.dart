@@ -256,13 +256,17 @@ class ScheduledSpacePostSweep {
     required this.published,
     required this.failed,
     required this.reconciled,
+    this.deferred = 0,
   });
 
   final int scanned;
   final int published;
   final int failed;
   final int reconciled;
+  final int deferred;
 }
+
+enum _ScheduledSpacePostOutcome { published, failed, reconciled, deferred }
 
 /// Result of an idempotent local legacy-group -> signed-Space migration.
 class SpaceManifestMigration {

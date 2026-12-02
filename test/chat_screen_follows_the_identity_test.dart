@@ -175,7 +175,17 @@ void main() {
     expect(start, isNot(-1), reason: 'the screen was renamed');
     final end = source.indexOf('\n}\n', start);
     expect(end, isNot(-1));
-    final body = source.substring(start, end).replaceAll(RegExp(r'\s+'), '');
+    final sourceBody = source
+        .substring(start, end)
+        .replaceAll(RegExp(r'\s+'), '');
+    // The async composer compares current providers with its captured owners.
+    // Exempt only this predicate, keeping the count of operational reads exact.
+    const ownerGuard =
+        'bool_ownsGroupService(GroupServiceservice)=>mounted&&'
+        'identical(ref.read(storageProvider),_storage)&&'
+        'identical(ref.read(groupServiceProvider),service);';
+    expect(sourceBody.split(ownerGuard).length - 1, 1);
+    final body = sourceBody.replaceFirst(ownerGuard, '');
 
     expect(body, contains('_storage=ref.read(storageProvider)'));
     expect(body, contains('_messaging=ref.read(messagingServiceProvider)'));

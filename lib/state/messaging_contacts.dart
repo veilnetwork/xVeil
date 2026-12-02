@@ -521,16 +521,8 @@ class _MessagingContacts {
       // must not demote an established conversation or discard this text as
       // an ignored re-introduction at the other end.
       if (text.isEmpty) return ContactRequestSubmission.alreadyAccepted;
-      var saved = false;
-      final sent = await _owner.sendText(
-        dst,
-        text,
-        onStored: () {
-          saved = true;
-          onStored?.call();
-        },
-      );
-      return saved || sent
+      final submitted = await _owner._submitText(dst, text, onStored: onStored);
+      return submitted.retained
           ? ContactRequestSubmission.messageSubmitted
           : ContactRequestSubmission.refused;
     }

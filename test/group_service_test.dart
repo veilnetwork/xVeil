@@ -713,6 +713,9 @@ class _ScheduledPublicationStorage extends FaultedGroupPublicationStorage {
   bool loseJobReply = false;
   bool loseIndexReply = false;
   bool refuseJobRead = false;
+  String? refuseJobReadId;
+  final Set<String> refuseJobWriteIds = {};
+  int refusedJobWrites = 0;
   bool refuseIndexRemoval = false;
   bool refuseIndexMigration = false;
   bool loseIndexFileReply = false;
@@ -751,6 +754,13 @@ class _ScheduledPublicationStorage extends FaultedGroupPublicationStorage {
     String? name,
     List<String> retireHints = const [],
   }) async {
+    if (name == 'scheduled-space-post' &&
+        refuseJobWriteIds.any(
+          (id) => fileId == 'space.scheduled-post.v1:$id',
+        )) {
+      refusedJobWrites++;
+      throw StateError('scheduled file write refused');
+    }
     await super.storeFile(fileId, bytes, name: name, retireHints: retireHints);
     if (fileId == indexFile && loseIndexFileReply) {
       loseIndexFileReply = false;
@@ -764,7 +774,8 @@ class _ScheduledPublicationStorage extends FaultedGroupPublicationStorage {
 
   @override
   Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async {
-    if (refuseJobRead && fileId.startsWith('space.scheduled-post.v1:')) {
+    if ((refuseJobRead && fileId.startsWith('space.scheduled-post.v1:')) ||
+        fileId == 'space.scheduled-post.v1:$refuseJobReadId') {
       throw StateError('scheduled file unavailable');
     }
     return super.loadFile(fileId, maxBytes: maxBytes);
@@ -25701,6 +25712,148 @@ void main() {
       timeout: const Timeout(Duration(minutes: 2)),
     );
   }
+
+  test(
+    'an unreadable scheduled job leaves the rest of the queue runnable',
+    () async {
+      final storage = _ScheduledPublicationStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final service = GroupService(storage, _FakeSigner(owner));
+      addTearDown(service.dispose);
+      final spaceId = await service.createSpace(
+        'Schedule read recovery',
+        visibility: SpaceVisibility.public,
+      );
+      final dueAt = DateTime.now()
+          .add(const Duration(minutes: 5))
+          .millisecondsSinceEpoch;
+      final blocked = (await service.scheduleSpacePost(
+        spaceId,
+        body: 'Read temporarily refused',
+        scheduledAtMs: dueAt,
+      ))!;
+      await service.scheduleSpacePost(
+        spaceId,
+        body: 'Ready to publish',
+        scheduledAtMs: dueAt,
+      );
+      service.debugWallClockMs = () => dueAt + 1;
+
+      storage.refuseJobReadId = blocked.id;
+      final partial = await service.runDueScheduledSpacePosts(nowMs: dueAt);
+      expect(partial.published, 1);
+      expect(partial.deferred, 1);
+      expect(partial.failed, 0);
+      expect((await service.postsOf(spaceId)).single.body, 'Ready to publish');
+      expect(
+        await storage.getSetting(_ScheduledPublicationStorage.indexKey),
+        contains(blocked.id),
+      );
+
+      storage.refuseJobReadId = null;
+      expect(
+        (await service.runDueScheduledSpacePosts(nowMs: dueAt)).published,
+        1,
+      );
+      expect(
+        (await service.postsOf(spaceId)).map((post) => post.body),
+        unorderedEquals(['Read temporarily refused', 'Ready to publish']),
+      );
+      expect(await service.scheduledSpacePosts(spaceId), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'scheduled maintenance advances healthy jobs during a write backoff',
+    (tester) async {
+      final storage = _ScheduledPublicationStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final service = GroupService(storage, _FakeSigner(owner));
+      try {
+        var now = DateTime.now().millisecondsSinceEpoch;
+        service.debugWallClockMs = () => now;
+        final dueAt = now + 60000;
+        final spaceId = await service.createSpace(
+          'Schedule write recovery',
+          visibility: SpaceVisibility.public,
+        );
+        final ids = <String>[];
+        for (var index = 0; index < 18; index++) {
+          final job = (await service.scheduleSpacePost(
+            spaceId,
+            body: 'Post $index',
+            scheduledAtMs: dueAt,
+          ))!;
+          ids.add(job.id);
+        }
+        storage.refuseJobWriteIds.addAll(ids.take(16));
+        now = dueAt;
+        service.startScheduledSpacePostMaintenance();
+        await tester.pump();
+        expect(storage.refusedJobWrites, 16);
+        expect(await service.postsOf(spaceId), isEmpty);
+
+        now++;
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(storage.refusedJobWrites, 16);
+        expect(
+          (await service.postsOf(spaceId)).map((post) => post.body),
+          unorderedEquals(['Post 16', 'Post 17']),
+        );
+        expect(await service.scheduledSpacePosts(spaceId), hasLength(16));
+        now += 100;
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(storage.refusedJobWrites, 16);
+
+        storage.refuseJobWriteIds.clear();
+        now += 60000;
+        await tester.pump(const Duration(minutes: 1));
+        expect(await service.postsOf(spaceId), hasLength(18));
+        expect(await service.scheduledSpacePosts(spaceId), isEmpty);
+      } finally {
+        await service.dispose();
+        await storage.close();
+      }
+    },
+  );
+
+  test(
+    'publish now executes the selected scheduled job beyond the batch limit',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final service = GroupService(storage, _FakeSigner(owner));
+      addTearDown(service.dispose);
+      final spaceId = await service.createSpace(
+        'Schedule selected post',
+        visibility: SpaceVisibility.public,
+      );
+      final dueAt = DateTime.now()
+          .add(const Duration(minutes: 5))
+          .millisecondsSinceEpoch;
+      final ids = <String>[];
+      for (var index = 0; index < 17; index++) {
+        final job = (await service.scheduleSpacePost(
+          spaceId,
+          body: 'Post $index',
+          scheduledAtMs: dueAt + index,
+        ))!;
+        ids.add(job.id);
+      }
+      service.debugWallClockMs = () => dueAt + 100;
+      expect(
+        await service.publishScheduledSpacePostNow(spaceId, ids.last),
+        isTrue,
+      );
+      expect((await service.postsOf(spaceId)).single.body, 'Post 16');
+      expect(
+        (await service.scheduledSpacePosts(spaceId)).map((job) => job.id),
+        ids.take(16),
+      );
+    },
+  );
 
   test(
     'scheduled publication survives lost write replies and a refused read',

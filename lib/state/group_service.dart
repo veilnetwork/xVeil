@@ -1040,6 +1040,7 @@ class GroupService implements ArchiveGroups {
   bool _scheduledSpacePostMaintenanceRunning = false;
   bool _scheduledSpacePostWakeRequested = false;
   int _scheduledSpacePostWakeGeneration = 0;
+  final Map<String, int> _scheduledSpacePostRetryAfterMs = {};
   bool _disposed = false;
 
   /// Our own node id — the composer uses it to align outgoing bubbles.
@@ -12452,22 +12453,32 @@ class GroupService implements ArchiveGroups {
     }
   }
 
-  Future<List<ScheduledSpacePost>> _indexedScheduledSpacePosts({
-    bool repair = false,
-  }) async {
+  Future<
+    ({List<String> ids, List<ScheduledSpacePost> jobs, Set<String> unreadable})
+  >
+  _readScheduledSpacePostQueue({bool allowUnreadable = false}) async {
     final ids = await _scheduledSpacePostIndex();
     final jobs = <ScheduledSpacePost>[];
     final validIds = <String>[];
+    final unreadable = <String>{};
     for (final id in ids) {
-      final job = await _loadScheduledSpacePost(id);
+      final ScheduledSpacePost? job;
+      try {
+        job = await _loadScheduledSpacePost(id);
+      } catch (_) {
+        if (!allowUnreadable) rethrow;
+        unreadable.add(id);
+        validIds.add(id);
+        continue;
+      }
       if (job == null) continue;
       jobs.add(job);
       validIds.add(id);
     }
-    if (repair && !_listEquals(ids, validIds)) {
+    if (!_listEquals(ids, validIds)) {
       await _saveScheduledSpacePostIndex(validIds);
     }
-    return jobs;
+    return (ids: validIds, jobs: jobs, unreadable: unreadable);
   }
 
   Future<ScheduledSpacePost?> _indexedScheduledDraft(
@@ -12586,7 +12597,7 @@ class GroupService implements ArchiveGroups {
         fromDraft: draftReceipt != null,
       );
       if (!candidate.isStructurallyValid) return null;
-      final jobs = await _indexedScheduledSpacePosts(repair: true);
+      final jobs = (await _readScheduledSpacePostQueue()).jobs;
       for (final existing in jobs) {
         if (existing.id == candidate.id) return null;
         if (draftReceipt == null &&
@@ -12627,7 +12638,7 @@ class GroupService implements ArchiveGroups {
 
   Future<List<ScheduledSpacePost>> scheduledSpacePosts(NodeId spaceId) =>
       _serializeScheduledSpacePosts(() async {
-        final jobs = await _indexedScheduledSpacePosts(repair: true);
+        final jobs = (await _readScheduledSpacePostQueue()).jobs;
         final result =
             jobs
                 .where(
@@ -12754,12 +12765,19 @@ class GroupService implements ArchiveGroups {
     return false;
   }
 
-  /// Execute due jobs in a bounded batch. Failed authorization or persistence
-  /// is retained as an explicit failed item; it is never silently retried
-  /// after a later rejoin or policy change.
+  /// Execute due jobs in a bounded batch. Keep jobs with unknown storage state
+  /// indexed so one unavailable record cannot block the rest of the queue.
   Future<ScheduledSpacePostSweep> runDueScheduledSpacePosts({
     int? nowMs,
     int limit = 16,
+  }) async =>
+      (await _runDueScheduledSpacePosts(nowMs: nowMs, limit: limit)).sweep;
+
+  Future<({ScheduledSpacePostSweep sweep, Set<String> deferred})>
+  _runDueScheduledSpacePosts({
+    int? nowMs,
+    int limit = 16,
+    Map<String, int> retryAfterMs = const {},
   }) => _serializeScheduledSpacePosts(() async {
     if (limit <= 0 || limit > _maxScheduledSpacePosts) {
       throw ArgumentError.value(
@@ -12768,139 +12786,165 @@ class GroupService implements ArchiveGroups {
         'must be 1..$_maxScheduledSpacePosts',
       );
     }
-    final effectiveNow = nowMs ?? DateTime.now().millisecondsSinceEpoch;
-    final jobs = await _indexedScheduledSpacePosts(repair: true);
-    final ids = jobs.map((job) => job.id).toList();
+    final effectiveNow = nowMs ?? _clockNowMs();
+    final queue = await _readScheduledSpacePostQueue(allowUnreadable: true);
     final removed = <String>{};
+    final deferred = queue.unreadable;
     var scanned = 0;
     var published = 0;
     var failed = 0;
     var reconciled = 0;
-    for (final original in jobs) {
-      if (original.status == ScheduledSpacePostStatus.retired) {
-        if (!await _scheduledDraftRetainsJob(original)) {
-          removed.add(original.id);
-        }
+    for (final job in queue.jobs) {
+      if (_disposed) break;
+      if (job.status == ScheduledSpacePostStatus.retired) {
+        if (!await _scheduledDraftRetainsJob(job)) removed.add(job.id);
         continue;
       }
       if (scanned >= limit ||
-          original.status != ScheduledSpacePostStatus.pending ||
-          original.scheduledAtMs > effectiveNow) {
+          job.status != ScheduledSpacePostStatus.pending ||
+          (retryAfterMs[job.id] ?? 0) > effectiveNow ||
+          job.scheduledAtMs > effectiveNow) {
         continue;
       }
       scanned++;
-      var job = original;
-      final alreadyPublished = await _serialized(
-        job.spaceId,
-        () => _scheduledPostAlreadyPublished(job),
-      );
-      if (alreadyPublished) {
-        if (await _retireScheduledSpacePost(job)) removed.add(job.id);
-        reconciled++;
-        continue;
-      }
-      final publicationAt = effectiveNow < job.scheduledAtMs
-          ? job.scheduledAtMs
-          : effectiveNow;
-      job = job.withProgress(
-        status: ScheduledSpacePostStatus.pending,
-        publicationAtMs: publicationAt,
-      );
-      await _storeScheduledSpacePost(job);
-      SpacePost? post;
       try {
-        post = await _serialized(job.spaceId, () async {
-          if (_disposed) return null;
-          final authorization = await _scheduledSpacePostAuthorization(
-            job.spaceId,
-          );
-          if (authorization == null ||
-              !_scheduledAuthorizationMatches(job, authorization)) {
-            return null;
-          }
-          return _publishSpacePost(
-            job.spaceId,
-            body: job.body,
-            title: job.title,
-            type: job.type,
-            media: job.media,
-            broadcast: true,
-            createdAtMs: publicationAt,
-            publishedAtMs: publicationAt,
-          );
-        });
-      } catch (_) {
-        post = null;
+        final result = await _executeScheduledSpacePost(job, effectiveNow);
+        if (result.remove) removed.add(job.id);
+        switch (result.outcome) {
+          case _ScheduledSpacePostOutcome.published:
+            published++;
+          case _ScheduledSpacePostOutcome.failed:
+            failed++;
+          case _ScheduledSpacePostOutcome.reconciled:
+            reconciled++;
+          case _ScheduledSpacePostOutcome.deferred:
+            deferred.add(job.id);
+        }
+      } catch (error) {
+        // Any durable attempt witness is left in place for recovery.
+        deferred.add(job.id);
+        devLog(
+          () =>
+              'xVeil[spaces]: scheduled publication deferred (${error.runtimeType})',
+        );
       }
-      if (post != null) {
-        if (await _retireScheduledSpacePost(job)) removed.add(job.id);
-        published++;
-        continue;
-      }
-      if (_disposed) {
-        // Lock/identity teardown must not turn an untouched due job into a
-        // permanent failure. The next unlocked service instance catches up.
-        continue;
-      }
-      // A storage implementation may report an error after its durable write
-      // became visible. Re-read under the group gate before classifying the
-      // job as failed, otherwise an explicit retry could duplicate a post
-      // which was actually committed.
-      final committedDespiteError = await _serialized(
-        job.spaceId,
-        () => _scheduledPostAlreadyPublished(job),
-      );
-      if (committedDespiteError) {
-        if (await _retireScheduledSpacePost(job)) removed.add(job.id);
-        reconciled++;
-        continue;
-      }
-      final attemptedAt = effectiveNow < publicationAt
-          ? publicationAt
-          : effectiveNow;
-      final failedJob = job.withProgress(
-        status: ScheduledSpacePostStatus.failed,
-        publicationAtMs: publicationAt,
-        lastAttemptAtMs: attemptedAt,
-      );
-      await _storeScheduledSpacePost(failedJob);
-      failed++;
     }
     if (removed.isNotEmpty) {
-      await _removeScheduledSpacePosts(ids, removed);
+      await _removeScheduledSpacePosts(queue.ids, removed);
     }
     if (removed.isNotEmpty || failed > 0 || published > 0 || reconciled > 0) {
       changes.value++;
     }
-    return ScheduledSpacePostSweep(
-      scanned: scanned,
-      published: published,
-      failed: failed,
-      reconciled: reconciled,
+    return (
+      sweep: ScheduledSpacePostSweep(
+        scanned: scanned,
+        published: published,
+        failed: failed,
+        reconciled: reconciled,
+        deferred: deferred.length,
+      ),
+      deferred: deferred,
     );
   });
 
+  Future<({_ScheduledSpacePostOutcome outcome, bool remove})>
+  _executeScheduledSpacePost(
+    ScheduledSpacePost original,
+    int effectiveNow,
+  ) async {
+    if (await _serialized(
+      original.spaceId,
+      () => _scheduledPostAlreadyPublished(original),
+    )) {
+      return (
+        outcome: _ScheduledSpacePostOutcome.reconciled,
+        remove: await _retireScheduledSpacePost(original),
+      );
+    }
+    if (_disposed) {
+      return (outcome: _ScheduledSpacePostOutcome.deferred, remove: false);
+    }
+    final publicationAt = max(effectiveNow, original.scheduledAtMs);
+    final job = original.withProgress(
+      status: ScheduledSpacePostStatus.pending,
+      publicationAtMs: publicationAt,
+    );
+    await _storeScheduledSpacePost(job);
+    SpacePost? post;
+    try {
+      post = await _serialized(job.spaceId, () async {
+        if (_disposed) return null;
+        final authorization = await _scheduledSpacePostAuthorization(
+          job.spaceId,
+        );
+        if (authorization == null ||
+            !_scheduledAuthorizationMatches(job, authorization)) {
+          return null;
+        }
+        return _publishSpacePost(
+          job.spaceId,
+          body: job.body,
+          title: job.title,
+          type: job.type,
+          media: job.media,
+          broadcast: true,
+          createdAtMs: publicationAt,
+          publishedAtMs: publicationAt,
+        );
+      });
+    } catch (_) {
+      post = null;
+    }
+    if (post != null) {
+      return (
+        outcome: _ScheduledSpacePostOutcome.published,
+        remove: await _retireScheduledSpacePost(job),
+      );
+    }
+    if (_disposed) {
+      // Do not turn untouched work into a permanent failure during lock.
+      return (outcome: _ScheduledSpacePostOutcome.deferred, remove: false);
+    }
+    // A write can throw after committing. Confirm the original signed row
+    // before exposing a failed job that the person could try again.
+    if (await _serialized(
+      job.spaceId,
+      () => _scheduledPostAlreadyPublished(job),
+    )) {
+      return (
+        outcome: _ScheduledSpacePostOutcome.reconciled,
+        remove: await _retireScheduledSpacePost(job),
+      );
+    }
+    await _storeScheduledSpacePost(
+      job.withProgress(
+        status: ScheduledSpacePostStatus.failed,
+        publicationAtMs: publicationAt,
+        lastAttemptAtMs: publicationAt,
+      ),
+    );
+    return (outcome: _ScheduledSpacePostOutcome.failed, remove: false);
+  }
+
   Future<bool> publishScheduledSpacePostNow(NodeId spaceId, String id) async {
-    var reconciled = false;
-    final dueAt = await _serializeScheduledSpacePosts(() async {
+    final published = await _serializeScheduledSpacePosts(() async {
       final ids = await _scheduledSpacePostIndex();
-      if (!ids.contains(id)) return null;
+      if (!ids.contains(id) || _disposed) return false;
       final job = await _loadScheduledSpacePost(id);
       if (job == null ||
           job.spaceId != spaceId ||
           job.status == ScheduledSpacePostStatus.retired) {
-        return null;
+        return false;
       }
       if (await _serialized(
         spaceId,
         () => _scheduledPostAlreadyPublished(job),
       )) {
         await _finishScheduledSpacePost(ids, job);
-        reconciled = true;
-        return null;
+        return true;
       }
       final authorization = await _scheduledSpacePostAuthorization(spaceId);
-      if (authorization == null) return null;
+      if (authorization == null || _disposed) return false;
       final now = _now();
       final reset = ScheduledSpacePost(
         id: job.id,
@@ -12916,21 +12960,16 @@ class GroupService implements ArchiveGroups {
         policyVersion: authorization.policyVersion,
         fromDraft: job.fromDraft,
       );
-      await _storeScheduledSpacePost(reset);
-      return now;
-    });
-    if (dueAt == null) {
-      if (reconciled) _requestScheduledSpacePostMaintenance();
-      return reconciled;
-    }
-    await runDueScheduledSpacePosts(nowMs: dueAt);
-    final finished = await _serializeScheduledSpacePosts(() async {
-      if (!(await _scheduledSpacePostIndex()).contains(id)) return true;
-      return (await _loadScheduledSpacePost(id))?.status ==
-          ScheduledSpacePostStatus.retired;
+      final result = await _executeScheduledSpacePost(reset, now);
+      if (result.remove) await _removeScheduledSpacePosts(ids, {id});
+      if (result.outcome != _ScheduledSpacePostOutcome.deferred) {
+        changes.value++;
+      }
+      return result.outcome == _ScheduledSpacePostOutcome.published ||
+          result.outcome == _ScheduledSpacePostOutcome.reconciled;
     });
     _requestScheduledSpacePostMaintenance();
-    return finished;
+    return published;
   }
 
   void startScheduledSpacePostMaintenance() {
@@ -12954,9 +12993,22 @@ class GroupService implements ArchiveGroups {
   Future<void> _runScheduledSpacePostMaintenance() async {
     if (_scheduledSpacePostMaintenanceRunning || _disposed) return;
     _scheduledSpacePostMaintenanceRunning = true;
+    var sweepFailed = false;
     try {
-      await runDueScheduledSpacePosts();
+      final now = _clockNowMs();
+      _scheduledSpacePostRetryAfterMs.removeWhere(
+        (_, retryAt) => retryAt <= now,
+      );
+      final result = await _runDueScheduledSpacePosts(
+        nowMs: now,
+        retryAfterMs: _scheduledSpacePostRetryAfterMs,
+      );
+      final retryAt = _clockNowMs() + const Duration(minutes: 1).inMilliseconds;
+      for (final id in result.deferred) {
+        _scheduledSpacePostRetryAfterMs.putIfAbsent(id, () => retryAt);
+      }
     } catch (_) {
+      sweepFailed = true;
       devLog(() => 'xVeil[spaces]: scheduled publication maintenance failed');
     } finally {
       _scheduledSpacePostMaintenanceRunning = false;
@@ -12968,36 +13020,51 @@ class GroupService implements ArchiveGroups {
       return;
     }
     final wakeGeneration = _scheduledSpacePostWakeGeneration;
-    await _armScheduledSpacePostTimer(wakeGeneration);
+    await _armScheduledSpacePostTimer(wakeGeneration, sweepFailed);
   }
 
-  Future<void> _armScheduledSpacePostTimer(int wakeGeneration) async {
+  Future<void> _armScheduledSpacePostTimer(
+    int wakeGeneration,
+    bool sweepFailed,
+  ) async {
     if (_disposed || !_scheduledSpacePostMaintenanceStarted) return;
+    final retryAt = _clockNowMs() + const Duration(minutes: 1).inMilliseconds;
     int? nextAt;
     try {
-      final jobs = await _serializeScheduledSpacePosts(
-        () => _indexedScheduledSpacePosts(repair: true),
+      final queue = await _serializeScheduledSpacePosts(
+        () => _readScheduledSpacePostQueue(allowUnreadable: true),
       );
-      for (final job in jobs) {
+      if (wakeGeneration != _scheduledSpacePostWakeGeneration) return;
+      final indexed = queue.ids.toSet();
+      _scheduledSpacePostRetryAfterMs.removeWhere(
+        (id, _) => !indexed.contains(id),
+      );
+      for (final id in queue.unreadable) {
+        final wakeAt = _scheduledSpacePostRetryAfterMs[id] ?? retryAt;
+        if (nextAt == null || wakeAt < nextAt) nextAt = wakeAt;
+      }
+      for (final job in queue.jobs) {
         if (job.status != ScheduledSpacePostStatus.pending) continue;
-        if (nextAt == null || job.scheduledAtMs < nextAt) {
-          nextAt = job.scheduledAtMs;
-        }
+        final wakeAt = max(
+          job.scheduledAtMs,
+          sweepFailed
+              ? retryAt
+              : (_scheduledSpacePostRetryAfterMs[job.id] ?? 0),
+        );
+        if (nextAt == null || wakeAt < nextAt) nextAt = wakeAt;
       }
     } catch (error) {
       devLog(
         () => 'xVeil[spaces]: schedule read deferred (${error.runtimeType})',
       );
-      nextAt = DateTime.now()
-          .add(const Duration(minutes: 1))
-          .millisecondsSinceEpoch;
+      nextAt = retryAt;
     }
     if (nextAt == null ||
         _disposed ||
         wakeGeneration != _scheduledSpacePostWakeGeneration) {
       return;
     }
-    final remaining = nextAt - DateTime.now().millisecondsSinceEpoch;
+    final remaining = nextAt - _clockNowMs();
     final delayMs = remaining <= 0
         ? 1
         : min(remaining, const Duration(hours: 24).inMilliseconds);

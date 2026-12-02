@@ -2348,6 +2348,7 @@ class MessagingService {
         if (stored == null) rethrow;
       }
       if (stored == null) return null;
+      if (await _inboundExpiry.refuseStored(peer, stored)) return null;
       if (onStored != null) {
         _signal();
         try {
@@ -2358,7 +2359,6 @@ class MessagingService {
           );
         }
       }
-      if (await _inboundExpiry.refuseStored(peer, stored)) return null;
       // Multi-device mirror tap: after the single write path persists a 1:1 row,
       // let the device-sync bridge mirror it to my other devices. [_store] is the
       // one messaging write path; applyMirroredMessage bypasses it, so a mirrored
@@ -3170,15 +3170,32 @@ class MessagingService {
     String? forwardedFrom,
     List<InlineCustomEmoji> customEmoji = const [],
     void Function()? onStored,
+  }) async => (await _submitText(
+    dst,
+    text,
+    replyToId: replyToId,
+    forwardedFrom: forwardedFrom,
+    customEmoji: customEmoji,
+    onStored: onStored,
+  )).sent;
+
+  Future<({bool retained, bool sent})> _submitText(
+    NodeId dst,
+    String text, {
+    String? replyToId,
+    String? forwardedFrom,
+    List<InlineCustomEmoji> customEmoji = const [],
+    void Function()? onStored,
   }) async {
     final trimmed = text.trim();
-    if (trimmed.isEmpty) return false;
-    if (isSpaceRecommendationMessageBody(trimmed)) return false;
-    if (!isValidInlineCustomEmoji(trimmed, customEmoji)) return false;
+    const refused = (retained: false, sent: false);
+    if (trimmed.isEmpty) return refused;
+    if (isSpaceRecommendationMessageBody(trimmed)) return refused;
+    if (!isValidInlineCustomEmoji(trimmed, customEmoji)) return refused;
     // Consent gate — only free-message an accepted contact.
     final epoch = await _realtimeControl._acceptedContactEpoch(dst);
     if (epoch == null || !_realtimeControl._consentCurrent(dst, epoch)) {
-      return false;
+      return refused;
     }
     // One send time, used for BOTH our stored copy and the wire `sentAtMs`, so
     // both ends order this message identically. From the service clock ([_now])
@@ -3195,13 +3212,13 @@ class MessagingService {
       customEmoji: customEmoji,
       onStored: onStored,
     );
-    if (stored == null) return false;
+    if (stored == null) return refused;
     _signal();
     // Stays `sent` until the peer acks; the local outbox re-sends un-acked ones
     // on reconnect, so a message written offline goes out when we come back. The
     // event seq travels so the peer folds it under OUR (author, seq) and can spot
     // a gap for gap-fill.
-    return _sendStoredPost(
+    final sent = await _sendStoredPost(
       dst,
       stored,
       epoch,
@@ -3215,6 +3232,7 @@ class MessagingService {
         customEmoji: customEmoji,
       ),
     );
+    return (retained: true, sent: sent);
   }
 
   Future<bool> _sendStoredPost(
