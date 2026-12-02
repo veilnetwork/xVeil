@@ -355,6 +355,7 @@ class _MessagingContentAvailability {
     String contentId, {
     Duration? confirmationTimeout,
     bool Function()? isWanted,
+    Future<void>? stop,
   }) async {
     if (_owner._disposed ||
         _owner._cancelledDownloads.contains(contentId) ||
@@ -447,7 +448,7 @@ class _MessagingContentAvailability {
 
       // Timeout covers both local enqueue and the authenticated receipt.
       // Cancellation can leave an already admitted transport call running.
-      return await (() async {
+      final confirm = (() async {
         final sent = sendUntilConfirmed();
         await Future.any<void>([
           sent,
@@ -457,7 +458,11 @@ class _MessagingContentAvailability {
           }),
         ]);
         return await receipt.future && isCurrent();
-      })().timeout(confirmationTimeout!, onTimeout: () => false);
+      })();
+      return await (stop == null
+              ? confirm
+              : Future.any<bool>([confirm, stop.then((_) => false)]))
+          .timeout(confirmationTimeout!, onTimeout: () => false);
     } finally {
       retryTimer?.cancel();
       _reofferRequests.remove(frameId);

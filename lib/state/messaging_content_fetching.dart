@@ -15,7 +15,7 @@ class _ContentDatagramProbe {
   final NodeId peer;
   final ContentTransfer transfer;
   final bool Function() isCurrent;
-  final verified = Completer<Uint8List?>();
+  final verified = Completer<void>();
 
   int get pieceIndex => transfer.pieceCount - 1;
 
@@ -45,8 +45,7 @@ class _ContentDatagramProbe {
           chunk.data,
         ) !=
         null) {
-      // The race uses null to signal a verified piece from the datagram route.
-      verified.complete(null);
+      verified.complete();
     }
     return true;
   }
@@ -95,12 +94,14 @@ class _MessagingContentFetching {
   bool acceptProbeChunk(NodeId peer, PieceChunkFrame chunk) =>
       _probes[chunk.contentId]?.accept(peer, chunk) ?? false;
 
-  Future<Uint8List?> raceStreamStart(
+  /// Returns null if the datagram route returned a verified piece first.
+  Future<T?> raceStreamStart<T extends Object>(
     NodeId peer,
     ContentManifest manifest,
     bool Function() isCurrent,
-    Future<Uint8List> streamStart,
-  ) async {
+    Future<T> streamStart, {
+    required void Function() onProbeSent,
+  }) async {
     final cid = manifest.contentId;
     if (manifest.size <= 0 ||
         manifest.size > kMaxIncomingFileBytes ||
@@ -118,7 +119,12 @@ class _MessagingContentFetching {
     _probes[cid] = probe;
 
     Future<void> request() async {
-      if (!canProbe() || !await _owner._eligiblePullSource(peer, cid)) return;
+      if (!canProbe() ||
+          !await _owner._eligiblePullSource(peer, cid) ||
+          !canProbe()) {
+        return;
+      }
+      onProbeSent();
       await _owner._send(
         peer,
         pieceRequestEnvelope(
@@ -134,7 +140,10 @@ class _MessagingContentFetching {
     // piece is the smallest positive proof we can request from this holder.
     final timer = Timer(const Duration(seconds: 2), () => request().ignore());
     try {
-      return await Future.any<Uint8List?>([streamStart, probe.verified.future]);
+      return await Future.any<T?>([
+        streamStart,
+        probe.verified.future.then<T?>((_) => null),
+      ]);
     } finally {
       timer.cancel();
       if (identical(_probes[cid], probe)) _probes.remove(cid);

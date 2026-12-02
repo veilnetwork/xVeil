@@ -15,7 +15,19 @@ import 'content_manifest.dart';
 /// v1 holds verified pieces in memory (fine up to RAM-sized files); streaming
 /// each verified piece straight to the on-disk blob store is a later optimization.
 class ContentTransfer {
-  ContentTransfer(this.manifest);
+  /// [verifiedPrefix] counts consecutive pieces already verified and saved
+  /// by the same download before it switched transports.
+  ContentTransfer(this.manifest, {int verifiedPrefix = 0}) {
+    RangeError.checkValueInInterval(
+      verifiedPrefix,
+      0,
+      manifest.pieceCount,
+      'verifiedPrefix',
+    );
+    for (var index = 0; index < verifiedPrefix; index++) {
+      _verified.add(index);
+    }
+  }
 
   final ContentManifest manifest;
 

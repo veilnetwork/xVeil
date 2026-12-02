@@ -957,6 +957,73 @@ void main() {
   );
 
   for (final plain in [false, true]) {
+    test('a stalled stream resumes over datagrams during reoffer '
+        '(plain=$plain)', () async {
+      await mB.dispose();
+      mB = MessagingService(
+        tB,
+        sB,
+        contentPacing: Duration.zero,
+        plainFileStream: true,
+        streamPayloadIdleTimeout: const Duration(seconds: 3),
+      )..start();
+      final bytes = _rnd(2 * ContentManifest.defaultPieceSize + 8192, 277);
+      final cid = await advertiseFromA(bytes, name: 'resume-on-datagrams.bin');
+      tA.dropAckFrames = true;
+      tA.acceptStreamWrappers.add(
+        (stream) => _BlackholeWriteStream(stream, passBytes: 350 * 1024),
+      );
+      final output = Uint8List(bytes.length);
+      const path = 'mem://resume-on-datagrams.bin';
+      final writeOffsets = <int>[];
+      final received = mB.contentReceived
+          .firstWhere((event) => event.contentId == cid)
+          .timeout(const Duration(seconds: 10));
+      received.ignore();
+
+      final result = plain
+          ? await mB.downloadContentToFile(
+              a,
+              cid,
+              path,
+              write: (offset, piece) async {
+                writeOffsets.add(offset);
+                output.setRange(offset, offset + piece.length, piece);
+              },
+              close: () async {},
+            )
+          : await mB.downloadContent(a, cid);
+      expect(result, ContentDownloadResult.started);
+      await received;
+
+      final frames = tB.sentPayloads.map(WireEnvelope.decode).toList();
+      expect(
+        frames.map((frame) => frame.kind),
+        contains(WireKind.contentReoffer),
+      );
+      final requests = frames
+          .where((frame) => frame.kind == WireKind.pieceRequest)
+          .map((frame) => parsePieceRequest(frame.body))
+          .toList();
+      expect(requests.first.indices, [2]);
+      expect(requests[1].indices, [1, 2]);
+      expect(
+        requests
+            .skip(1)
+            .expand((request) => request.indices ?? request.bitmaps!.keys)
+            .toSet(),
+        {1, 2},
+      );
+      expect(tB.openStreamAttemptCount, 1);
+      if (plain) {
+        expect(writeOffsets, unorderedEquals([0, 262144, 524288]));
+        expect(output, bytes);
+        expect(await sB.getSetting('saved:$cid'), path);
+      } else {
+        expect(await sB.loadFile(cid), bytes);
+      }
+    });
+
     test('a stalled single-holder handshake switches to verified datagrams '
         '(plain=$plain)', () async {
       final bytes = _rnd(ContentManifest.defaultPieceSize + 8192, 274);

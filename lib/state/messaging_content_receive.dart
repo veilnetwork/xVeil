@@ -336,6 +336,7 @@ extension _MessagingContentReceive on MessagingService {
     ContentManifest m, {
     _FetchSink? sink,
     Duration? idleTimeout,
+    int verifiedPrefix = 0,
   }) async {
     final cid = m.contentId;
     bool canStart() =>
@@ -371,7 +372,7 @@ extension _MessagingContentReceive on MessagingService {
       }
       return;
     }
-    final transfer = ContentTransfer(m);
+    final transfer = ContentTransfer(m, verifiedPrefix: verifiedPrefix);
     final requestId = _contentFetching.add(
       cid,
       manifest: m,
@@ -384,9 +385,12 @@ extension _MessagingContentReceive on MessagingService {
     _ensureContentTimer();
     // Transport settlement can wait on routing. The registered fetch and its
     // retry timer already own this request, so receive dispatch can continue.
+    final indices = verifiedPrefix == 0
+        ? null
+        : transfer.nextUnverifiedPieces(MessagingService._reRequestPieceWindow);
     _send(
       peer,
-      pieceRequestEnvelope(contentId: cid, indices: null).encode(),
+      pieceRequestEnvelope(contentId: cid, indices: indices).encode(),
       admitTransport: () =>
           canStart() && _contentFetching.ownsRequest(peer.hex, requestId),
     ).ignore();

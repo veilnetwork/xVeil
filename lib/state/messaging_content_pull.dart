@@ -968,6 +968,7 @@ extension _MessagingContentPull on MessagingService {
     ContentManifest manifest,
     bool Function() isCurrent, {
     _FetchSink? sink,
+    int verifiedPrefix = 0,
   }) async {
     // All-piece requests put work on both clients. Keep this recovery path
     // within the regular inbound attachment size bound.
@@ -987,6 +988,7 @@ extension _MessagingContentPull on MessagingService {
         offer,
         sink: sink,
         idleTimeout: _streamPayloadIdleTimeout,
+        verifiedPrefix: verifiedPrefix,
       );
       return true;
     }
@@ -2181,6 +2183,7 @@ extension _MessagingContentPull on MessagingService {
     }
     var ok = false;
     var handedOff = false;
+    int? datagramProbeAtPiece;
     Object? lastError;
     ReliableStream? stream = initialStream;
     final peers = _orderedPullPeers(peer, retryPeers);
@@ -2238,55 +2241,74 @@ extension _MessagingContentPull on MessagingService {
             attemptFailed = true;
             continue;
           }
-          current =
-              attemptStream ??
-              (alternate != null
-                  ? await _openInitialPullStream(
-                      attemptPeer,
-                      cid,
-                      anonymousOnly: true,
-                      stop: retired,
-                    )
-                  : await _openRetryStream(
-                      attemptPeer,
-                      cid,
-                      attempt,
-                      stop: retired,
-                    ));
-          if (current == null) {
-            throw StateError('stream retry-open unavailable');
-          }
-          if (!isCurrent()) throw const _DownloadPreparationRetired();
-          final opened = current;
-          openedDirect = opened is _TrackedPullStream && opened.direct;
-          canSwitchRoute = true;
-          devLog(
-            () =>
-                'xVeil[content]: stream-pull request '
-                '${cid.substring(0, 12)} -> ${attemptPeer.short} '
-                '(attempt $attempt)',
-          );
           final resumeFrom = resumeManifest;
           final resumeOffset = resumeFrom == null
               ? 0
-              : (resumePiece * resumeFrom.pieceSize)
-                    .clamp(0, resumeFrom.size)
-                    .toInt();
-          // The sender consumes the whole fixed-size request frame. The first
-          // 32 bytes are contentId; bytes 32..40 carry an optional big-endian
-          // resume offset; bytes 40..48 carry an optional requested length.
-          // Keep this first write to a single onion-stream cell: padding this
-          // to several cells created a request burst before payload pacing had
-          // a chance to smooth the transfer.
-          final req = _streamRequest(
-            cid,
-            peer: attemptPeer,
-            offset: resumeOffset,
-            legacy: legacyPeers.contains(attemptPeer),
-          );
-          var negotiating = true;
-          bool canNegotiate() => negotiating && isCurrent();
-          Future<Uint8List> readPrefix() async {
+              : (resumePiece * resumeFrom.pieceSize).clamp(0, resumeFrom.size);
+          final advertised = _offered[cid]?[attemptPeer] ?? resumeFrom;
+          // A retry can probe again once the stream has saved more pieces.
+          // Leave zero-progress reoffers to the existing device-proof path.
+          final offer =
+              probeDatagrams &&
+                  (attemptStream != null || resumePiece > 0) &&
+                  datagramProbeAtPiece != resumePiece &&
+                  advertised != null &&
+                  resumePiece < advertised.pieceCount
+              ? advertised
+              : null;
+          final stopNegotiating = offer == null ? retired : Completer<void>();
+          if (offer != null) {
+            unawaited(
+              retired.future.then((_) {
+                if (!stopNegotiating.isCompleted) stopNegotiating.complete();
+              }),
+            );
+          }
+          bool canNegotiate() => !stopNegotiating.isCompleted && isCurrent();
+
+          Future<({ReliableStream stream, Uint8List request, Uint8List prefix})>
+          readPrefix() async {
+            final opened =
+                attemptStream ??
+                (alternate != null
+                    ? await _openInitialPullStream(
+                        attemptPeer,
+                        cid,
+                        anonymousOnly: true,
+                        stop: stopNegotiating,
+                      )
+                    : await _openRetryStream(
+                        attemptPeer,
+                        cid,
+                        attempt,
+                        stop: stopNegotiating,
+                      ));
+            if (!canNegotiate()) {
+              if (opened != null) {
+                await _MessagingContentStreamLifecycle._abort(opened);
+              }
+              throw const _DownloadPreparationRetired();
+            }
+            if (opened == null) {
+              throw StateError('stream retry-open unavailable');
+            }
+            current = opened;
+            openedDirect = opened is _TrackedPullStream && opened.direct;
+            canSwitchRoute = true;
+            devLog(
+              () =>
+                  'xVeil[content]: stream-pull request '
+                  '${cid.substring(0, 12)} -> ${attemptPeer.short} '
+                  '(attempt $attempt)',
+            );
+            // Keep the request in one onion-stream cell to avoid a burst
+            // before payload pacing starts.
+            final req = _streamRequest(
+              cid,
+              peer: attemptPeer,
+              offset: resumeOffset,
+              legacy: legacyPeers.contains(attemptPeer),
+            );
             await _writeContentStreamRequest(
               opened,
               req,
@@ -2315,54 +2337,70 @@ extension _MessagingContentPull on MessagingService {
                     MessagingService._streamManifestTimeout
                 ? streamManifestFirstByteTimeout
                 : MessagingService._streamManifestTimeout;
-            return _readContentManifestPrefix(opened, firstByteTimeout);
+            final prefix = await _readContentManifestPrefix(
+              opened,
+              firstByteTimeout,
+            );
+            return (stream: opened, request: req, prefix: prefix);
           }
 
-          final offer = probeDatagrams && attempt == 1 && alternate == null
-              ? (_offered[cid]?[attemptPeer])
-              : null;
-          final Uint8List? lenB;
+          final ({ReliableStream stream, Uint8List request, Uint8List prefix})?
+          start;
           try {
-            lenB = offer == null
+            start = offer == null
                 ? await readPrefix()
                 : await _contentFetching.raceStreamStart(
                     attemptPeer,
                     offer,
                     canNegotiate,
                     readPrefix(),
+                    onProbeSent: () => datagramProbeAtPiece = resumePiece,
                   );
           } finally {
-            negotiating = false;
+            if (offer != null && !stopNegotiating.isCompleted) {
+              stopNegotiating.complete();
+            }
             manifestWait?.cancel();
             manifestWait = null;
           }
           if (!isCurrent()) throw const _DownloadPreparationRetired();
-          if (lenB == null) {
-            await _MessagingContentStreamLifecycle._abort(opened);
+          if (start == null) {
+            final abandoned = current;
             current = null;
+            if (abandoned != null) {
+              await _MessagingContentStreamLifecycle._abort(abandoned);
+            }
             handedOff = await _tryDatagramFallback(
               attemptPeer,
               [attemptPeer],
               offer!,
               isCurrent,
               sink: sink,
+              verifiedPrefix: resumePiece,
             );
             if (!handedOff) throw StateError('datagram holder unavailable');
             devLog(
               () =>
                   'xVeil[content]: switched stalled stream to datagrams '
-                  '${cid.substring(0, 12)} <- ${attemptPeer.short}',
+                  '${cid.substring(0, 12)} <- ${attemptPeer.short} '
+                  '(resuming after $resumePiece verified pieces)',
             );
             break;
           }
-          final header = _contentStreamHeader(attemptPeer, opened, req, lenB);
-          current = header.stream;
+          final header = _contentStreamHeader(
+            attemptPeer,
+            start.stream,
+            start.request,
+            start.prefix,
+          );
+          final body = header.stream;
+          current = body;
           final mfLen = header.length;
           if (mfLen <= 0 || mfLen > (1 << 20)) {
             throw StateError('bad manifest len');
           }
           final mfBytes = await MessagingService._readExactly(
-            current,
+            body,
             mfLen,
           ).timeout(MessagingService._streamManifestTimeout);
           if (mfBytes == null) throw StateError('manifest truncated');
@@ -2431,7 +2469,7 @@ extension _MessagingContentPull on MessagingService {
             final pieceLen = m.pieceLength(pi);
             while (bufLen < pieceLen) {
               canSwitchRoute = true;
-              final chunk = await current
+              final chunk = await body
                   .read(maxBytes: MessagingService._streamReadChunk)
                   .timeout(
                     _streamPayloadIdleTimeout,
@@ -2620,13 +2658,13 @@ extension _MessagingContentPull on MessagingService {
       // request before retrying; the source learns ownership through its
       // ordinary verified-message path, without trusting the stream claim.
       try {
-        final reoffer = _contentAvailability.requestContentReoffer(
+        await _contentAvailability.requestContentReoffer(
           peer,
           cid,
           confirmationTimeout: timeout ?? _streamRequestTimeout,
           isWanted: canOpen,
+          stop: retire,
         );
-        await Future.any<void>([reoffer.then((_) {}), retire]);
       } catch (error) {
         devLog(
           () =>
