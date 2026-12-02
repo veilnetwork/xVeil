@@ -262,6 +262,99 @@ void main() {
     await b.close();
   });
 
+  test(
+    'an archived cloud index becomes visible only after publication',
+    () async {
+      final storage = _CloudIndexWriteGate();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      CloudService open() => CloudService(
+        storage,
+        _FakeSync(_id(1))..connected = false,
+        contentReceived: const Stream.empty(),
+        newId: () => 'local',
+        integrityChecks: false,
+      );
+
+      final service = open();
+      addTearDown(service.close);
+      final local = await service.createFolder('Local');
+      final committedSlot = await storage.getSetting('cloud.index.v1.active');
+      const folder = CloudFolder(
+        id: 'archived-folder',
+        name: 'Archived folder',
+        createdAtMs: 1,
+        modifiedAtMs: 1,
+        revision: 1,
+        deleted: false,
+      );
+      final note = CloudItem(
+        id: 'archived-note',
+        kind: CloudItemKind.note,
+        name: 'Archived note',
+        contentId: ContentManifest.fromBytes('note.md', _bytes(3)).contentId,
+        size: 3,
+        createdAtMs: 1,
+        modifiedAtMs: 1,
+        revision: 1,
+        deleted: false,
+        folderId: folder.id,
+      );
+      final rows = [folder.toEvent(), note.toEvent()];
+      const noSpace = FileSystemException(
+        'write failed',
+        '/storage/cloud-index',
+        OSError('No space left on device', 28),
+      );
+      final publishing = Completer<void>();
+      final refuse = Completer<void>();
+      storage.beforePublish = () async {
+        publishing.complete();
+        await refuse.future;
+        throw noSpace;
+      };
+      final refused = expectLater(
+        service.adoptArchivedCloudEvents(rows),
+        throwsA(same(noSpace)),
+      );
+      await publishing.future;
+      final List<String> foldersWhileSaving;
+      final List<CloudItem> itemsWhileSaving;
+      try {
+        foldersWhileSaving = service
+            .listFolders()
+            .map((row) => row.id)
+            .toList();
+        itemsWhileSaving = await service.listItems();
+      } finally {
+        refuse.complete();
+        await refused;
+      }
+
+      expect(await storage.getSetting('cloud.index.v1.active'), committedSlot);
+      expect(foldersWhileSaving, [local.id]);
+      expect(itemsWhileSaving, isEmpty);
+      expect(service.listFolders().map((row) => row.id), [local.id]);
+      expect(await service.listItems(), isEmpty);
+      expect((await service.archivableCloudEvents()).map((row) => row.key), [
+        local.id,
+      ]);
+
+      expect(await service.adoptArchivedCloudEvents(rows), 2);
+      expect(await service.adoptArchivedCloudEvents(rows), 0);
+      await service.close();
+
+      final restarted = open();
+      addTearDown(restarted.close);
+      expect(await restarted.adoptArchivedCloudEvents(rows), 0);
+      expect((await restarted.listItems()).single.contentId, note.contentId);
+      expect(restarted.listFolders().map((row) => row.id), [
+        folder.id,
+        local.id,
+      ]);
+    },
+  );
+
   test('a closed service refuses changes instead of writing them', () async {
     // report21 X21-H2. `close()` is what an identity switch does to the
     // service it leaves. A screen that captured the OLD one keeps working —

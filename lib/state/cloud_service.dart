@@ -522,23 +522,35 @@ class CloudService implements ArchiveCloud {
   Future<void> _saveMaterialized(String key, String value) =>
       writeMaterializedView(_storage, key, value);
 
-  Future<void> _saveIndex() => _saveMaterialized(
+  Future<void> _saveIndex() =>
+      _writeIndex(_indexRows(), _folders.values, _trash.values);
+
+  Future<void> _writeIndex(
+    Iterable<CloudItem> rows,
+    Iterable<CloudFolder> folders,
+    Iterable<CloudTrashEntry> trash,
+  ) => _saveMaterialized(
     _indexSetting,
     jsonEncode([
-      for (final item in _indexRows()) item.toEvent().toBody(),
-      for (final folder in _folders.values) folder.toEvent().toBody(),
+      for (final item in rows) item.toEvent().toBody(),
+      for (final folder in folders) folder.toEvent().toBody(),
       // Deliberately NOT from [_indexRows]: everything that iterator yields is
       // republished to the device group by the reconcile backfill, and posting
       // a trash row would resurrect the item everywhere.
-      for (final entry in _trash.values) entry.toEvent().toBody(),
+      for (final entry in trash) entry.toEvent().toBody(),
     ]),
   );
 
-  Iterable<CloudItem> _indexRows() sync* {
-    for (final item in _items.values) {
+  Iterable<CloudItem> _indexRows() => _indexRowsFrom(_items, _noteHeads);
+
+  Iterable<CloudItem> _indexRowsFrom(
+    Map<String, CloudItem> items,
+    Map<String, List<CloudItem>> noteHeads,
+  ) sync* {
+    for (final item in items.values) {
       yield item;
       final currentCid = item.contentId;
-      for (final head in _noteHeads[item.id] ?? const <CloudItem>[]) {
+      for (final head in noteHeads[item.id] ?? const <CloudItem>[]) {
         if (head.contentId != currentCid) yield head;
       }
     }
@@ -583,31 +595,41 @@ class CloudService implements ArchiveCloud {
   /// this device already has a newer version of loses here exactly as it would
   /// on the wire.
   @override
-  Future<int> adoptArchivedCloudEvents(List<DeviceSyncEvent> events) {
-    if (events.isEmpty) return Future.value(0);
+  Future<int> adoptArchivedCloudEvents(List<DeviceSyncEvent> events) async {
+    if (events.isEmpty) return 0;
+    await start();
     return _serialized(() async {
-      final before = _indexRows().length + _folders.length + _trash.length;
+      final previousRows = _indexRows().toList();
+      final before = previousRows.length + _folders.length + _trash.length;
       final merged = <DeviceSyncEvent>[
-        for (final item in _indexRows()) item.toEvent(),
+        for (final item in previousRows) item.toEvent(),
         for (final folder in _folders.values) folder.toEvent(),
         for (final entry in _trash.values) entry.toEvent(),
         ...events,
       ];
+      final items = foldCloudItems(merged);
+      final noteHeads = foldCloudNoteHeads(merged);
+      final folders = foldCloudFolders(merged);
+      final trash = foldCloudTrash(merged);
+      final rows = _indexRowsFrom(items, noteHeads).toList();
+
+      // Keep readers and later mutations on the last committed index until
+      // the storage pointer has been published.
+      await _writeIndex(rows, folders.values, trash.values);
       _items
         ..clear()
-        ..addAll(foldCloudItems(merged));
+        ..addAll(items);
       _noteHeads
         ..clear()
-        ..addAll(foldCloudNoteHeads(merged));
+        ..addAll(noteHeads);
       _folders
         ..clear()
-        ..addAll(foldCloudFolders(merged));
+        ..addAll(folders);
       _trash
         ..clear()
-        ..addAll(foldCloudTrash(merged));
-      await _saveIndex();
+        ..addAll(trash);
       _emit();
-      return (_indexRows().length + _folders.length + _trash.length) - before;
+      return rows.length + folders.length + trash.length - before;
     });
   }
 
