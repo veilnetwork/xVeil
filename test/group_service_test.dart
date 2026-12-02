@@ -708,19 +708,38 @@ class _PostWriteGatedStorage extends HiddenVolumeStorage
 
 class _ScheduledPublicationStorage extends FaultedGroupPublicationStorage {
   static const indexKey = 'space.scheduled-posts.index.v1';
+  static const indexFile = 'space.scheduled-posts.index.v2';
+  static const indexMarker = '{"v":2}';
   bool loseJobReply = false;
   bool loseIndexReply = false;
   bool refuseJobRead = false;
   bool refuseIndexRemoval = false;
+  bool refuseIndexMigration = false;
+  bool loseIndexFileReply = false;
+  int refuseIndexReadsAfterReplyLoss = 0;
+  int _remainingIndexReadFailures = 0;
+
+  @override
+  Future<String?> getSetting(String key) async {
+    if (key == indexKey && _remainingIndexReadFailures > 0) {
+      _remainingIndexReadFailures--;
+      throw StateError('scheduled index readback unavailable');
+    }
+    return super.getSetting(key);
+  }
 
   @override
   Future<void> putSetting(String key, String value) async {
+    if (key == indexKey && refuseIndexMigration && value == indexMarker) {
+      throw StateError('scheduled index migration marker refused');
+    }
     if (key == indexKey && refuseIndexRemoval && value == '{"v":1,"ids":[]}') {
       throw StateError('scheduled index removal refused');
     }
     await super.putSetting(key, value);
     if (key == indexKey && loseIndexReply) {
       loseIndexReply = false;
+      _remainingIndexReadFailures = refuseIndexReadsAfterReplyLoss;
       throw StateError('scheduled index committed but reply was lost');
     }
   }
@@ -733,6 +752,10 @@ class _ScheduledPublicationStorage extends FaultedGroupPublicationStorage {
     List<String> retireHints = const [],
   }) async {
     await super.storeFile(fileId, bytes, name: name, retireHints: retireHints);
+    if (fileId == indexFile && loseIndexFileReply) {
+      loseIndexFileReply = false;
+      throw StateError('scheduled index file committed but reply was lost');
+    }
     if (name == 'scheduled-space-post' && loseJobReply) {
       loseJobReply = false;
       throw StateError('scheduled job committed but reply was lost');
@@ -25477,6 +25500,205 @@ void main() {
         );
         expect((await reopened.spacePostDraft(spaceId))?.localId, nextId);
       },
+    );
+  }
+
+  for (final loseReadback in [false, true]) {
+    test(
+      'scheduled index migration preserves the legacy queue until publication readbackLost=$loseReadback',
+      () async {
+        final storage = _ScheduledPublicationStorage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        addTearDown(storage.close);
+        final service = GroupService(storage, _FakeSigner(owner));
+        addTearDown(service.dispose);
+        final spaceId = await service.createSpace(
+          'Legacy schedule queue',
+          visibility: SpaceVisibility.public,
+        );
+        final dueAt = DateTime.now()
+            .add(const Duration(hours: 1))
+            .millisecondsSinceEpoch;
+        final ids = <String>[];
+        for (var index = 0; index < 30; index++) {
+          final job = (await service.scheduleSpacePost(
+            spaceId,
+            body: 'Legacy scheduled post $index',
+            scheduledAtMs: dueAt + index,
+          ))!;
+          ids.add(job.id);
+        }
+        final indexKey = _ScheduledPublicationStorage.indexKey;
+        final indexFile = _ScheduledPublicationStorage.indexFile;
+        final marker = _ScheduledPublicationStorage.indexMarker;
+        final legacy = await storage.getSetting(indexKey);
+        expect((jsonDecode(legacy!) as Map)['ids'], ids);
+        expect(await storage.loadFile(indexFile), isNull);
+
+        storage.refuseIndexMigration = true;
+        await expectLater(
+          service.scheduleSpacePost(
+            spaceId,
+            body: 'Retry migration',
+            scheduledAtMs: dueAt + 30,
+          ),
+          throwsStateError,
+        );
+        expect(await storage.getSetting(indexKey), legacy);
+        final stagedIndex = (await storage.loadFile(indexFile))!;
+        final unpublished =
+            ((jsonDecode(utf8.decode(stagedIndex)) as Map)['ids'] as List).last;
+        expect(
+          await storage.loadFile('space.scheduled-post.v1:$unpublished'),
+          isNull,
+        );
+        await service.dispose();
+        await storage.close();
+        await storage.open(password: 'pw', createIfMissing: false);
+
+        final reopened = GroupService(storage, _FakeSigner(owner));
+        addTearDown(reopened.dispose);
+        expect(
+          (await reopened.scheduledSpacePosts(spaceId)).map((job) => job.id),
+          ids,
+        );
+        storage.refuseIndexMigration = false;
+        storage.loseIndexFileReply = true;
+        storage.loseIndexReply = true;
+        storage.refuseIndexReadsAfterReplyLoss = loseReadback ? 2 : 0;
+        Future<ScheduledSpacePost?> append() => reopened.scheduleSpacePost(
+          spaceId,
+          body: 'Retry migration',
+          scheduledAtMs: dueAt + 30,
+        );
+        if (loseReadback) await expectLater(append(), throwsStateError);
+        final extra = (await append())!;
+        expect(storage.loseIndexFileReply || storage.loseIndexReply, isFalse);
+        expect(await storage.getSetting(indexKey), marker);
+        expect(
+          (await reopened.scheduledSpacePosts(spaceId)).map((job) => job.id),
+          [...ids, extra.id],
+        );
+
+        final canceled = ids.removeAt(0);
+        storage.loseIndexFileReply = true;
+        expect(
+          await reopened.cancelScheduledSpacePost(spaceId, canceled),
+          isTrue,
+        );
+        expect(storage.loseIndexFileReply, isFalse);
+        expect(await storage.getSetting(indexKey), marker);
+        expect(
+          await storage.loadFile('space.scheduled-post.v1:$canceled'),
+          isNull,
+        );
+        final durable = (await storage.loadFile(indexFile))!;
+        await storage.deleteStoredFile(indexFile);
+        await expectLater(
+          reopened.scheduledSpacePosts(spaceId),
+          throwsStateError,
+        );
+        await storage.storeFile(indexFile, durable);
+        expect(
+          (await reopened.scheduledSpacePosts(spaceId)).map((job) => job.id),
+          [...ids, extra.id],
+        );
+      },
+    );
+  }
+
+  for (final native in [false, true]) {
+    test(
+      'scheduled queue crosses the settings ceiling native=$native',
+      () async {
+        final HiddenVolumeStorage storage;
+        if (native) {
+          expect(
+            ensureHiddenVolumeLoaded(
+              dylibPath: Platform.environment['XVEIL_HV_DYLIB'],
+            ),
+            isTrue,
+          );
+          final directory = await Directory.systemTemp.createTemp(
+            'xv-schedule-index-',
+          );
+          addTearDown(() => directory.delete(recursive: true));
+          final path = '${directory.path}/store.hv';
+          HvKvLogStore(
+            hv.HvSpace.create(
+              path: path,
+              password: utf8.encode('fixture'),
+              argon: hv.ArgonPreset.light,
+            ),
+          ).close();
+          storage = HiddenVolumeStorage.async(workerSpaceOpener(path));
+        } else {
+          storage = FakeHvContainer().storage();
+        }
+        expect(
+          await storage.open(password: 'fixture', createIfMissing: true),
+          isTrue,
+        );
+        addTearDown(storage.close);
+        final service = GroupService(storage, _FakeSigner(owner));
+        addTearDown(service.dispose);
+        final spaceId = await service.createSpace(
+          'Large schedule queue',
+          visibility: SpaceVisibility.public,
+        );
+        final dueAt = DateTime.now()
+            .add(const Duration(hours: 1))
+            .millisecondsSinceEpoch;
+        const target = 128;
+        final ids = <String>[];
+        for (var index = 0; index < target; index++) {
+          final job = await service.scheduleSpacePost(
+            spaceId,
+            body: 'Scheduled post $index',
+            scheduledAtMs: dueAt + index,
+          );
+          expect(job, isNotNull, reason: 'job ${index + 1} fits in the queue');
+          ids.add(job!.id);
+        }
+        expect(
+          await service.scheduleSpacePost(
+            spaceId,
+            body: 'Beyond capacity',
+            scheduledAtMs: dueAt + target,
+          ),
+          isNull,
+        );
+        expect(
+          await storage.getSetting(_ScheduledPublicationStorage.indexKey),
+          _ScheduledPublicationStorage.indexMarker,
+        );
+        await service.dispose();
+        await storage.close();
+        expect(
+          await storage.open(password: 'fixture', createIfMissing: false),
+          isTrue,
+        );
+
+        final reopened = GroupService(storage, _FakeSigner(owner));
+        addTearDown(reopened.dispose);
+        expect(
+          (await reopened.scheduledSpacePosts(spaceId)).map((job) => job.id),
+          ids,
+        );
+        expect(
+          (await reopened.runDueScheduledSpacePosts(
+            nowMs: dueAt + target,
+            limit: 1,
+          )).published,
+          1,
+        );
+        expect(
+          (await reopened.scheduledSpacePosts(spaceId)).map((job) => job.id),
+          ids.skip(1),
+        );
+      },
+      skip: native && (Platform.environment['XVEIL_HV_DYLIB'] ?? '').isEmpty,
+      timeout: const Timeout(Duration(minutes: 2)),
     );
   }
 

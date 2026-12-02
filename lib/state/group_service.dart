@@ -1668,6 +1668,11 @@ class GroupService implements ArchiveGroups {
 
   static const String _scheduledSpacePostIndexSetting =
       'space.scheduled-posts.index.v1';
+  static const String _scheduledSpacePostIndexFile =
+      'space.scheduled-posts.index.v2';
+  static const String _scheduledSpacePostIndexFileMarker = '{"v":2}';
+  // Hidden-volume stores each setting in one index value.
+  static const int _scheduledSpacePostInlineIndexMaxBytes = 2048;
   static const int _maxScheduledSpacePosts = 128;
   Future<void> _spacePostDraftMutationTail = Future<void>.value();
   Future<void> _scheduledSpacePostMutationTail = Future<void>.value();
@@ -12338,8 +12343,18 @@ class GroupService implements ArchiveGroups {
   String _scheduledSpacePostKey(String id) => 'space.scheduled-post.v1:$id';
 
   Future<List<String>> _scheduledSpacePostIndex() async {
-    final raw = await _storage.getSetting(_scheduledSpacePostIndexSetting);
-    if (raw == null || raw.isEmpty) return const [];
+    final setting = await _storage.getSetting(_scheduledSpacePostIndexSetting);
+    if (setting == null || setting.isEmpty) return const [];
+    var raw = setting;
+    if (setting == _scheduledSpacePostIndexFileMarker) {
+      final bytes = await _storage.loadFile(_scheduledSpacePostIndexFile);
+      if (bytes == null) {
+        // The marker makes the file authoritative. An unreadable index must
+        // not look like an empty queue to admission, publication or cleanup.
+        throw StateError('scheduled publication index file unavailable');
+      }
+      raw = utf8.decode(bytes, allowMalformed: false);
+    }
     final value = jsonDecode(raw);
     if (value is! Map || value['v'] != 1 || value['ids'] is! List) {
       throw const FormatException('invalid scheduled publication index');
@@ -12361,6 +12376,29 @@ class GroupService implements ArchiveGroups {
       'v': 1,
       'ids': ids.take(_maxScheduledSpacePosts).toList(),
     });
+    final bytes = utf8.encode(raw);
+    final setting = await _storage.getSetting(_scheduledSpacePostIndexSetting);
+    final usesFile = setting == _scheduledSpacePostIndexFileMarker;
+    if (!usesFile && bytes.length <= _scheduledSpacePostInlineIndexMaxBytes) {
+      await _writeScheduledSpacePostIndexSetting(raw);
+      return;
+    }
+
+    await _storeScheduledFile(
+      _scheduledSpacePostIndexFile,
+      bytes,
+      name: 'scheduled-space-post-index',
+    );
+    if (!usesFile) {
+      // The legacy index remains authoritative until the complete file has
+      // been written and the setting switches readers to it.
+      await _writeScheduledSpacePostIndexSetting(
+        _scheduledSpacePostIndexFileMarker,
+      );
+    }
+  }
+
+  Future<void> _writeScheduledSpacePostIndexSetting(String raw) async {
     try {
       await _storage.putSetting(_scheduledSpacePostIndexSetting, raw);
     } catch (_) {
@@ -12390,12 +12428,20 @@ class GroupService implements ArchiveGroups {
   }
 
   Future<void> _storeScheduledSpacePost(ScheduledSpacePost post) async {
-    final key = _scheduledSpacePostKey(post.id);
-    final bytes = utf8.encode(
-      jsonEncode(post.toJson(includeDraftOrigin: true)),
+    await _storeScheduledFile(
+      _scheduledSpacePostKey(post.id),
+      utf8.encode(jsonEncode(post.toJson(includeDraftOrigin: true))),
+      name: 'scheduled-space-post',
     );
+  }
+
+  Future<void> _storeScheduledFile(
+    String key,
+    Uint8List bytes, {
+    required String name,
+  }) async {
     try {
-      await _storage.storeFile(key, bytes, name: 'scheduled-space-post');
+      await _storage.storeFile(key, bytes, name: name);
     } catch (_) {
       var stored = false;
       try {
