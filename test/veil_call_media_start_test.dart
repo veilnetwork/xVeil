@@ -682,6 +682,9 @@ class _RestoreStageEngine extends _Engine {
   final selectedInputs = <String>[], selectedOutputs = <String>[];
   int audioStarts = 0;
 
+  @override
+  bool setMaxRtpPacketSize(int bytes) => true;
+
   void touch(String operation) {
     if (disposed) {
       retiredCalls.add(operation);
@@ -2913,6 +2916,56 @@ void main() {
         if (!gate.isCompleted) gate.complete(43);
         await repairing;
         await replacement;
+        await controller.stop();
+        await transport.networkDispatches.close();
+      }
+    });
+  }
+
+  for (final stage in ['probes', 'input', 'output', 'mute']) {
+    test('a network change retires a media rebuild during $stage', () async {
+      final transport = _HandoverTransport();
+      final first = _RestoreStageEngine('none', 'first');
+      final retired = _RestoreStageEngine(stage, 'retired');
+      final replacement = _RestoreStageEngine('none', 'replacement');
+      final engines = {42: first, 43: retired, 44: replacement};
+      final engineChannels = <int>[];
+      final controller = VeilCallMediaController(
+        transport,
+        engineFactory:
+            ({required veilChan, required localId, required peerId}) {
+              engineChannels.add(veilChan);
+              return engines[veilChan]!;
+            },
+      );
+      final probes = stage == 'probes' ? Completer<bool>() : null;
+      Future<bool>? repairing;
+      try {
+        expect(await controller.start(_call(direct: true)), isTrue);
+        transport.probesGate = probes;
+        repairing = controller.repairRoute();
+        await (probes == null
+                ? retired.entered.future
+                : transport.configuringProbes.future)
+            .timeout(const Duration(seconds: 5));
+        transport.dispatchNetworkChange();
+        transport.probesGate = null;
+        expect(await repairing.timeout(const Duration(seconds: 2)), isFalse);
+        expect(retired.audioStarts, 0);
+        expect(transport.closed, [42, 43]);
+        expect(controller.activeTransport, isNull);
+        if (probes == null) expect(retired.disposed, isTrue);
+
+        expect(await controller.switchRoute(CallTransportKind.relay), isTrue);
+        expect(controller.activeTransport, CallTransportKind.relay);
+        probes?.complete(true);
+        await pumpEventQueue();
+        expect(transport.closed, [42, 43]);
+        expect(transport.opened, [42, 43, 44]);
+        expect(engineChannels.last, 44);
+      } finally {
+        if (probes != null && !probes.isCompleted) probes.complete(false);
+        await repairing;
         await controller.stop();
         await transport.networkDispatches.close();
       }

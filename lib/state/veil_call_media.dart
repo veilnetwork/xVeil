@@ -1974,31 +1974,30 @@ class VeilCallMediaController implements CallMediaController {
     final int chan;
     final CallTransportKind transport;
     String? fallbackReason = _transportFallbackReason;
-    if (_chan != null && _chanPeer == call.mediaPeer.hex) {
-      chan = _chan!;
-      transport = _chanTransport!;
-    } else {
-      // Keys BEFORE the open, on every route: they are required parameters of
-      // the open itself, so a call whose material cannot be derived never gets
-      // a channel at all rather than getting an unsealed one. A route rebuild
-      // re-derives the SAME pair from the same call, which is what lets the
-      // native replay window outlive the channel.
-      final retired = rebuildNetworkGeneration == null
-          ? null
-          : Completer<void>();
-      final networkChanges = retired == null
-          ? null
-          : _transport.networkChangeStarts.listen((_) {
-              if (!retired.isCompleted) retired.complete();
-            });
-      final _OpenedCallMediaRoute? opened;
-      try {
+    final retired = rebuildNetworkGeneration == null ? null : Completer<void>();
+    final networkChanges = retired == null
+        ? null
+        : _transport.networkChangeStarts.listen((_) {
+            if (!retired.isCompleted) retired.complete();
+          });
+    Future<T?> whileOnNetwork<T>(Future<T?> pending) => retired == null
+        ? pending
+        : Future.any<T?>([pending, retired.future.then<T?>((_) => null)]);
+    int? uncommittedChannel;
+    try {
+      if (!currentStart()) return false;
+      if (_chan != null && _chanPeer == call.mediaPeer.hex) {
+        chan = _chan!;
+        transport = _chanTransport!;
+      } else {
+        // A rebuild derives the same sealed keys as the old session so the
+        // replay window can outlive the channel.
         final opening = openSealedCallMediaChannel(
           call: call,
           opener: _transport,
           localNodeId: localId,
           retryInactiveDirect: retryInactiveDirect,
-          canAttemptOpen: retired == null ? null : currentStart,
+          canAttemptOpen: currentStart,
           resolveDirectPeerOnRetry: () async {
             final admitted = (await _transport.peerPnetStatus(
               (call.peerDevice ?? call.peer).bytes,
@@ -2006,45 +2005,48 @@ class VeilCallMediaController implements CallMediaController {
             return callMediaRoutePeer(call, sessionAdmitted: admitted);
           },
         );
-        opened = retired == null
+        final opened = retired == null
             ? await opening
             : await _waitForRouteOpening(opening, retired);
-      } finally {
-        unawaited(networkChanges?.cancel());
+        if (opened == null) return false;
+        fallbackReason = opened.fallbackReason;
+        chan = opened.channel;
+        transport = opened.transport;
+        // Direct can fall back to a physical relay peer. Keep receive
+        // counters and repairs on the address that actually opened.
+        call = call.copyWith(mediaRoutePeer: opened.peer);
       }
-      if (opened == null) return false;
-      fallbackReason = opened.fallbackReason;
-      chan = opened.channel;
-      transport = opened.transport;
-      // A failed direct open can fall back to a physical relay peer. Keep
-      // channel reuse, receive counters and repairs on that actual address.
-      call = call.copyWith(mediaRoutePeer: opened.peer);
-    }
-    if (!onRebuildNetwork() ||
-        epoch != _mediaEpoch ||
-        _activeCall?.callId != call.callId) {
-      _transport.closeMediaChannel(chan);
-      return false;
-    }
-    if (transport != CallTransportKind.onion &&
-        !await _configureRouteProbes(chan, call, transport)) {
-      _transport.closeMediaChannel(chan);
-      return false;
-    }
-    // The identity's saved off-choice must reach the very first capture
-    // frame, including a call immediately after unlocking the container.
-    // This wait precedes the existing cancellation guard and native creation.
-    try {
-      if (_audioProcessingReady != null) await _audioProcessingReady;
-    } catch (_) {
-      _transport.closeMediaChannel(chan);
-      return false;
-    }
-    if (!onRebuildNetwork() ||
-        epoch != _mediaEpoch ||
-        _activeCall?.callId != call.callId) {
-      _transport.closeMediaChannel(chan);
-      return false;
+      uncommittedChannel = chan;
+      if (!currentStart()) return false;
+      if (transport != CallTransportKind.onion &&
+          await whileOnNetwork(_configureRouteProbes(chan, call, transport)) !=
+              true) {
+        return false;
+      }
+      if (!currentStart()) return false;
+      // Apply the identity's saved processing preference before capture.
+      try {
+        final ready = _audioProcessingReady;
+        if (ready != null &&
+            await whileOnNetwork(ready.then((_) => true)) != true) {
+          return false;
+        }
+      } catch (_) {
+        return false;
+      }
+      if (!currentStart()) return false;
+      uncommittedChannel = null;
+    } finally {
+      unawaited(networkChanges?.cancel());
+      if (uncommittedChannel != null) {
+        try {
+          _transport.closeMediaChannel(uncommittedChannel);
+        } catch (_) {
+          devLog(
+            () => 'xVeil[call-media]: detached startup channel close failed',
+          );
+        }
+      }
     }
     devLog(
       () =>
@@ -2169,13 +2171,23 @@ class VeilCallMediaController implements CallMediaController {
         _mediaEpoch == epoch &&
         _engine == engine &&
         _activeCall?.callId == call.callId;
-    await _restoreMicrophonePreference(engine, isCurrent: currentEngine);
-    if (!currentEngine()) return false;
+    bool currentStartupEngine() => currentStart() && currentEngine();
+    Future<bool> retireStartup() async {
+      if (requested() && currentEngine() && _chan == chan) {
+        // Release only this incomplete session. The live call and its
+        // capture preferences still belong to the next route attempt.
+        await _stopSession(clearActiveCall: false, startingRequest: request);
+      }
+      return false;
+    }
+
+    await _restoreMicrophonePreference(engine, isCurrent: currentStartupEngine);
+    if (!currentStartupEngine()) return retireStartup();
     final systemOutput = await _restoreSpeakerPreference(
       engine,
-      isCurrent: currentEngine,
+      isCurrent: currentStartupEngine,
     );
-    if (!currentEngine()) return false;
+    if (!currentStartupEngine()) return retireStartup();
     // Liveness signal for the call FSM: poll rx_pkts so it can tell the peer's
     // media is still arriving even when the durable signaling heartbeat lags.
     _statsTimer?.cancel();
@@ -2545,7 +2557,7 @@ class VeilCallMediaController implements CallMediaController {
     );
     // Select communication/headset routing before opening the physical streams.
     await callAudioRouter.useDefaultFor(call.media);
-    if (!currentEngine()) return false;
+    if (!currentStartupEngine()) return retireStartup();
     var nativeAudioOk = engine.startAudio(send: true, recv: true);
     var startupStats = nativeAudioOk
         ? const <String, dynamic>{}
@@ -2676,6 +2688,7 @@ class VeilCallMediaController implements CallMediaController {
       devLog(() => 'xVeil[call-media]: startVideo=$videoOk');
       if (videoOk) {
         if (Platform.isAndroid) await _startAndroidVideoRenderer(engine);
+        if (!currentStartupEngine()) return retireStartup();
       }
       // Drive the send stream from the real camera for a video call (screen
       // capture is a separate path). Apple platforms capture natively inside
@@ -2742,6 +2755,7 @@ class VeilCallMediaController implements CallMediaController {
         }
       }
     }
+    if (!currentStartupEngine()) return retireStartup();
     final ok = audioOk || videoOk;
     devLog(() => 'xVeil[call-media]: controller start result=$ok');
     return ok;
