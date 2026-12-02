@@ -7280,6 +7280,12 @@ abstract class AppL10n {
   /// **'Download paused'**
   String get fileDownloadPaused;
 
+  /// No description provided for @fileDownloadResumeAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue downloading'**
+  String get fileDownloadResumeAction;
+
   /// No description provided for @fileDownloadCancelSaveFailed.
   ///
   /// In en, this message translates to:

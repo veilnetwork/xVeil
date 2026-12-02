@@ -4215,6 +4215,9 @@ class AppL10nRu extends AppL10n {
   String get fileDownloadPaused => 'Загрузка приостановлена';
 
   @override
+  String get fileDownloadResumeAction => 'Продолжить загрузку';
+
+  @override
   String get fileDownloadCancelSaveFailed =>
       'Загрузка остановлена. Не удалось сохранить отмену. После перезапуска загрузка может возобновиться.';
 

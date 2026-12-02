@@ -1712,6 +1712,7 @@
   "fileRequestingResend": "Запрашиваем файл у отправителя…",
   "fileResuming": "Догрузка…",
   "fileDownloadPaused": "Загрузка приостановлена",
+  "fileDownloadResumeAction": "Продолжить загрузку",
   "fileDownloadCancelSaveFailed": "Загрузка остановлена. Не удалось сохранить отмену. После перезапуска загрузка может возобновиться.",
   "fileGoneAskResend": "У отправителя больше нет этого файла — попросите отправить его заново.",
   "addIdentityTitle": "Добавить личность",

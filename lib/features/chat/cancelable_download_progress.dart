@@ -23,7 +23,10 @@ Future<void> cancelFileDownload(
   }
 }
 
-/// Progress ring whose centre is an explicit cancel affordance. The whole
+enum _PausedDownloadAction { resume, cancel }
+
+/// Active downloads can be cancelled from the centre of the progress ring.
+/// A paused download exposes its available actions in a compact menu. The whole
 /// circular hit target is tappable, while the visual remains compact enough for
 /// file rows, voice notes, image previews, and round video messages.
 class CancelableDownloadProgress extends StatelessWidget {
@@ -32,6 +35,7 @@ class CancelableDownloadProgress extends StatelessWidget {
     required this.progress,
     required this.onCancel,
     this.paused = false,
+    this.onResume,
     this.size = 36,
     this.strokeWidth = 2.5,
     this.color,
@@ -39,6 +43,7 @@ class CancelableDownloadProgress extends StatelessWidget {
 
   final double? progress;
   final VoidCallback onCancel;
+  final VoidCallback? onResume;
   final bool paused;
   final double size;
   final double strokeWidth;
@@ -48,6 +53,32 @@ class CancelableDownloadProgress extends StatelessWidget {
   Widget build(BuildContext context) {
     final resolved = color ?? Theme.of(context).colorScheme.primary;
     final l = AppL10n.of(context);
+    final resume = onResume;
+    if (paused && resume != null) {
+      return PopupMenuButton<_PausedDownloadAction>(
+        tooltip: l.fileDownloadPaused,
+        padding: EdgeInsets.zero,
+        onSelected: (action) {
+          switch (action) {
+            case _PausedDownloadAction.resume:
+              resume();
+            case _PausedDownloadAction.cancel:
+              onCancel();
+          }
+        },
+        itemBuilder: (_) => [
+          PopupMenuItem(
+            value: _PausedDownloadAction.resume,
+            child: Text(l.fileDownloadResumeAction),
+          ),
+          PopupMenuItem(
+            value: _PausedDownloadAction.cancel,
+            child: Text(l.actionCancel),
+          ),
+        ],
+        child: Icon(Icons.pause_circle_outline, size: size, color: resolved),
+      );
+    }
     final target = InkResponse(
       onTap: onCancel,
       radius: size / 2 + 6,

@@ -61,6 +61,7 @@ class _StickerPackCard extends ConsumerStatefulWidget {
     required this.downloaded,
     this.progress,
     this.paused = false,
+    this.onResume,
     this.onDownload,
   });
 
@@ -69,6 +70,7 @@ class _StickerPackCard extends ConsumerStatefulWidget {
   final bool downloaded;
   final double? progress;
   final bool paused;
+  final VoidCallback? onResume;
   final VoidCallback? onDownload;
 
   @override
@@ -186,6 +188,7 @@ class _StickerPackCardState extends ConsumerState<_StickerPackCard> {
                   (widget.progress != null
                       ? CancelableDownloadProgress(
                           paused: widget.paused,
+                          onResume: widget.onResume,
                           progress: widget.progress,
                           onCancel: widget.onDownload!,
                           size: 24,
@@ -220,6 +223,7 @@ class _StickerContent extends ConsumerStatefulWidget {
     this.progress,
     this.paused = false,
     this.onCancel,
+    this.onResume,
     this.onDownload,
   });
 
@@ -228,6 +232,7 @@ class _StickerContent extends ConsumerStatefulWidget {
   final double? progress;
   final bool paused;
   final VoidCallback? onCancel;
+  final VoidCallback? onResume;
   final VoidCallback? onDownload;
 
   static const double _side = 160;
@@ -344,6 +349,7 @@ class _StickerContentState extends ConsumerState<_StickerContent> {
           Center(
             child: CancelableDownloadProgress(
               paused: widget.paused,
+              onResume: widget.onResume,
               progress: widget.progress,
               onCancel: widget.onCancel!,
               size: 32,
@@ -379,6 +385,7 @@ class _VnoteBubble extends ConsumerWidget {
     required this.downloaded,
     this.progress,
     this.paused = false,
+    this.onResume,
     this.onDownload,
   });
 
@@ -389,6 +396,7 @@ class _VnoteBubble extends ConsumerWidget {
   final bool downloaded;
   final double? progress;
   final bool paused;
+  final VoidCallback? onResume;
   final VoidCallback? onDownload;
 
   @override
@@ -402,7 +410,7 @@ class _VnoteBubble extends ConsumerWidget {
 
     void onTap() {
       if (!downloaded) {
-        onDownload?.call();
+        (paused ? onResume : onDownload)?.call();
         return;
       }
       ref.read(vnotePlayControllerProvider.notifier).toggle(messageId, fileKey);
@@ -458,6 +466,7 @@ class _VnoteBubble extends ConsumerWidget {
                             child: progress != null
                                 ? CancelableDownloadProgress(
                                     paused: paused,
+                                    onResume: onResume,
                                     progress: progress,
                                     onCancel: onDownload!,
                                     size: 36,
@@ -517,6 +526,7 @@ class _VoiceBubble extends ConsumerWidget {
     required this.downloaded,
     this.progress,
     this.paused = false,
+    this.onResume,
     this.onDownload,
   });
 
@@ -527,6 +537,7 @@ class _VoiceBubble extends ConsumerWidget {
   final bool downloaded;
   final double? progress;
   final bool paused;
+  final VoidCallback? onResume;
   final VoidCallback? onDownload;
 
   @override
@@ -544,7 +555,7 @@ class _VoiceBubble extends ConsumerWidget {
 
     void onLead() {
       if (!downloaded) {
-        onDownload?.call();
+        (paused ? onResume : onDownload)?.call();
         return;
       }
       ref.read(voicePlayControllerProvider.notifier).toggle(messageId, fileKey);
@@ -567,6 +578,7 @@ class _VoiceBubble extends ConsumerWidget {
                   child: progress != null
                       ? CancelableDownloadProgress(
                           paused: paused,
+                          onResume: onResume,
                           progress: progress,
                           onCancel: onDownload!,
                           size: 32,
@@ -1108,6 +1120,7 @@ class _ImagePreview extends ConsumerStatefulWidget {
     this.progress,
     this.paused = false,
     this.onCancel,
+    this.onResume,
     this.onOpen,
     this.onView,
   });
@@ -1124,6 +1137,7 @@ class _ImagePreview extends ConsumerStatefulWidget {
   final double? progress;
   final bool paused;
   final VoidCallback? onCancel;
+  final VoidCallback? onResume;
 
   /// Fallback tap (download/open) when the bytes aren't in the store yet.
   final VoidCallback? onOpen;
@@ -1238,6 +1252,11 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
         }
         final bytes = _resolved;
         if (bytes == null) {
+          final onTap = widget.paused
+              ? widget.onResume
+              : progress != null
+              ? onCancel
+              : onOpen;
           // Not downloaded yet. With an embedded micro-thumb → an instant
           // blurred preview (tap = the same download affordance); without →
           // the compact file chip.
@@ -1252,7 +1271,7 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
           }
           if (thumb != null) {
             return GestureDetector(
-              onTap: progress != null ? onCancel : onOpen,
+              onTap: onTap,
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(10),
                 // Fixed preview box: a 32-px micro-thumb has a tiny intrinsic
@@ -1275,6 +1294,7 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
                         child: progress != null && onCancel != null
                             ? CancelableDownloadProgress(
                                 paused: widget.paused,
+                                onResume: widget.onResume,
                                 progress: progress,
                                 onCancel: onCancel!,
                                 size: 40,
@@ -1303,7 +1323,7 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
             );
           }
           return InkWell(
-            onTap: progress != null ? onCancel : onOpen,
+            onTap: onTap,
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -1314,6 +1334,7 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
                   const SizedBox(width: 8),
                   CancelableDownloadProgress(
                     paused: widget.paused,
+                    onResume: widget.onResume,
                     progress: progress,
                     onCancel: onCancel!,
                     size: 24,
@@ -1820,12 +1841,16 @@ class _Bubble extends ConsumerWidget {
     );
     final resuming = pending && progress == null;
     final mediaProgress = pending ? (progress ?? 0.0) : null;
+    final service = cid == null ? null : ref.read(messagingServiceProvider);
+    final resumeDownload = cid == null
+        ? null
+        : () => service!.resumePausedContentDownload(cid);
     final cancelDownload = cid == null
         ? null
         : () => unawaited(
             cancelFileDownload(
               context,
-              ref.read(messagingServiceProvider),
+              service!,
               cid,
               discardPartial: true,
             ),
@@ -1943,6 +1968,7 @@ class _Bubble extends ConsumerWidget {
                       downloaded: !pending && message.fileId != null,
                       progress: mediaProgress,
                       paused: paused,
+                      onResume: resumeDownload,
                       onDownload: pending
                           ? cancelDownload
                           : onTapFile == null
@@ -1962,6 +1988,7 @@ class _Bubble extends ConsumerWidget {
                       downloaded: !pending && message.fileId != null,
                       progress: mediaProgress,
                       paused: paused,
+                      onResume: resumeDownload,
                       onDownload: pending
                           ? cancelDownload
                           : onTapFile == null
@@ -1975,6 +2002,7 @@ class _Bubble extends ConsumerWidget {
                       thumbB64: message.thumb,
                       progress: mediaProgress,
                       paused: paused,
+                      onResume: resumeDownload,
                       onCancel: cancelDownload,
                       onDownload: onTapFile == null
                           ? null
@@ -2000,6 +2028,7 @@ class _Bubble extends ConsumerWidget {
                           downloaded: downloaded,
                           progress: mediaProgress,
                           paused: paused,
+                          onResume: resumeDownload,
                           onDownload: pending
                               ? cancelDownload
                               : (!downloaded && onTapFile != null)
@@ -2028,6 +2057,7 @@ class _Bubble extends ConsumerWidget {
                           downloaded: downloaded,
                           progress: mediaProgress,
                           paused: paused,
+                          onResume: resumeDownload,
                           onDownload: pending
                               ? cancelDownload
                               : (!downloaded && onTapFile != null)
@@ -2045,6 +2075,7 @@ class _Bubble extends ConsumerWidget {
                       thumbB64: message.thumb,
                       progress: mediaProgress,
                       paused: paused,
+                      onResume: resumeDownload,
                       onCancel: cancelDownload,
                       onOpen: onTapFile == null
                           ? null
@@ -2103,7 +2134,9 @@ class _Bubble extends ConsumerWidget {
                           );
                         }
                         return InkWell(
-                          onTap: pending
+                          onTap: paused
+                              ? resumeDownload
+                              : pending
                               ? cancelDownload
                               : playable
                               ? () => onPlayVideo!(message)
@@ -2190,6 +2223,7 @@ class _Bubble extends ConsumerWidget {
                                 CancelableDownloadProgress(
                                   progress: progress,
                                   paused: paused,
+                                  onResume: resumeDownload,
                                   onCancel: cancelDownload!,
                                   size: 20,
                                   strokeWidth: 2,

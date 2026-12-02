@@ -4222,6 +4222,9 @@ class AppL10nEs extends AppL10n {
   String get fileDownloadPaused => 'Descarga en pausa';
 
   @override
+  String get fileDownloadResumeAction => 'Continuar la descarga';
+
+  @override
   String get fileDownloadCancelSaveFailed =>
       'Se detuvo la descarga. No se pudo guardar la cancelación. La descarga puede reanudarse después de reiniciar.';
 

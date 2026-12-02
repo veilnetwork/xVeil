@@ -2247,6 +2247,8 @@ class _GroupFileAttachment extends ConsumerWidget {
       contentDownloadStatusProvider(cid),
     );
     void cancel() => _cancelGroupContentDownload(context, ref, cid);
+    final service = ref.read(messagingServiceProvider);
+    void resume() => service.resumePausedContentDownload(cid);
     final isVideo = attachment.kind == 'video';
     Uint8List? thumb;
     if (isVideo && attachment.dataB64 != 'QQ==') {
@@ -2263,7 +2265,9 @@ class _GroupFileAttachment extends ConsumerWidget {
           return Padding(
             padding: const EdgeInsets.only(bottom: 6),
             child: InkWell(
-              onTap: downloading
+              onTap: paused
+                  ? resume
+                  : downloading
                   ? cancel
                   : held
                   ? () => Navigator.of(context).push(
@@ -2291,6 +2295,7 @@ class _GroupFileAttachment extends ConsumerWidget {
                         Center(
                           child: CancelableDownloadProgress(
                             paused: paused,
+                            onResume: resume,
                             progress: progress,
                             onCancel: cancel,
                             size: 42,
@@ -2330,7 +2335,9 @@ class _GroupFileAttachment extends ConsumerWidget {
           );
         }
         return InkWell(
-          onTap: downloading
+          onTap: paused
+              ? resume
+              : downloading
               ? cancel
               : held && isVideo
               ? () => Navigator.of(context).push(
@@ -2381,6 +2388,7 @@ class _GroupFileAttachment extends ConsumerWidget {
                 if (downloading)
                   CancelableDownloadProgress(
                     paused: paused,
+                    onResume: resume,
                     progress: progress,
                     onCancel: cancel,
                     size: 22,
@@ -2480,6 +2488,7 @@ class _GroupRefImageState extends ConsumerState<_GroupRefImage> {
       unawaited(_load());
     }
     void cancel() => _cancelGroupContentDownload(context, ref, cid);
+    final service = ref.read(messagingServiceProvider);
     Uint8List? thumbBytes;
     try {
       thumbBytes = base64Decode(widget.attachment.dataB64);
@@ -2512,6 +2521,7 @@ class _GroupRefImageState extends ConsumerState<_GroupRefImage> {
           Center(
             child: CancelableDownloadProgress(
               paused: paused,
+              onResume: () => service.resumePausedContentDownload(cid),
               progress: progress,
               onCancel: cancel,
               size: 40,
@@ -2557,6 +2567,10 @@ class _GroupVoiceRow extends ConsumerWidget {
     final (progress: fetching, pending: downloading, :paused) = ref.watch(
       contentDownloadStatusProvider(cid),
     );
+    final service = ref.read(messagingServiceProvider);
+    final resume = cid == null
+        ? null
+        : () => service.resumePausedContentDownload(cid);
     // durationMs rides in the attachment's `w` (see _toggleVoiceRecording).
     final label = active
         ? formatVoiceDuration(Duration(milliseconds: play.positionMs))
@@ -2575,6 +2589,10 @@ class _GroupVoiceRow extends ConsumerWidget {
             IconButton(
               visualDensity: VisualDensity.compact,
               onPressed: () {
+                if (paused) {
+                  resume?.call();
+                  return;
+                }
                 if (downloading && cid != null) {
                   _cancelGroupContentDownload(context, ref, cid);
                   return;
@@ -2602,6 +2620,7 @@ class _GroupVoiceRow extends ConsumerWidget {
               icon: downloading
                   ? CancelableDownloadProgress(
                       paused: paused,
+                      onResume: resume,
                       progress: fetching,
                       onCancel: () =>
                           _cancelGroupContentDownload(context, ref, cid!),
@@ -2658,6 +2677,10 @@ class _GroupVnoteCircle extends ConsumerWidget {
     final (progress: fetching, pending: downloading, :paused) = ref.watch(
       contentDownloadStatusProvider(cid),
     );
+    final service = ref.read(messagingServiceProvider);
+    final resume = cid == null
+        ? null
+        : () => service.resumePausedContentDownload(cid);
     final label = active
         ? formatVoiceDuration(Duration(milliseconds: play.positionMs))
         : formatVoiceDuration(Duration(milliseconds: attachment.w));
@@ -2673,6 +2696,10 @@ class _GroupVnoteCircle extends ConsumerWidget {
           children: [
             GestureDetector(
               onTap: () {
+                if (paused) {
+                  resume?.call();
+                  return;
+                }
                 if (downloading && cid != null) {
                   _cancelGroupContentDownload(context, ref, cid);
                   return;
@@ -2706,6 +2733,7 @@ class _GroupVnoteCircle extends ConsumerWidget {
                           child: downloading
                               ? CancelableDownloadProgress(
                                   paused: paused,
+                                  onResume: resume,
                                   progress: fetching,
                                   onCancel: () => _cancelGroupContentDownload(
                                     context,

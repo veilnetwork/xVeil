@@ -536,6 +536,9 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
     final (progress: progress, pending: downloading, :paused) = ref.watch(
       contentDownloadStatusProvider(_cid),
     );
+    final cid = _cid;
+    final service = ref.read(messagingServiceProvider);
+    void resume() => service.resumePausedContentDownload(cid);
     if (downloading && widget.media.kind == 'image') {
       _imageReadAttempted = false;
     } else if (_image == null && widget.media.kind == 'image') {
@@ -551,7 +554,9 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
           button: true,
           label: widget.media.name ?? widget.media.kind,
           child: InkWell(
-            onTap: downloading
+            onTap: paused
+                ? resume
+                : downloading
                 ? _cancelDownload
                 : _busy
                 ? null
@@ -601,6 +606,7 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
                                 child: downloading
                                     ? CancelableDownloadProgress(
                                         paused: paused,
+                                        onResume: resume,
                                         progress: progress,
                                         onCancel: _cancelDownload,
                                         size: 32,
@@ -653,6 +659,7 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
                           else if (downloading)
                             CancelableDownloadProgress(
                               paused: paused,
+                              onResume: resume,
                               progress: progress,
                               onCancel: _cancelDownload,
                               size: 24,

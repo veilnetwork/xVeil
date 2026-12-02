@@ -4373,6 +4373,10 @@ class MessagingService {
     bool discardPartial = false,
   }) => _downloadResume.cancel(contentId, discardPartial: discardPartial);
 
+  /// Retry a paused request with its persisted destination and saved pieces.
+  void resumePausedContentDownload(String contentId) =>
+      _downloadResume.resumePausedRequest(contentId);
+
   // ------------------------------------------------------------------------
   // AUTO-RESUME of interrupted downloads (torrent-like).
   //

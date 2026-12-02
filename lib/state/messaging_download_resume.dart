@@ -862,6 +862,19 @@ class _MessagingDownloadResume {
     }
   }
 
+  void resumePausedRequest(String contentId) {
+    if (!_canResume ||
+        !isPaused(contentId) ||
+        _pendingCache?.containsKey(contentId) != true ||
+        _isComplete(contentId) ||
+        _owner._cancelledDownloads.contains(contentId)) {
+      return;
+    }
+    _reportedAccessDenied.remove(contentId);
+    _unpark(contentId);
+    _schedule(contentId, earlierOnly: true);
+  }
+
   Future<void> _removePending(
     String contentId, {
     bool Function()? isCurrent,

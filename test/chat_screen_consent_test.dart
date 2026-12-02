@@ -184,12 +184,20 @@ class _CancellationResult extends MessagingService {
 class _DownloadCancellationRefused extends MessagingService {
   _DownloadCancellationRefused(LoopbackTransport wire)
     : super(wire, _CountingStorage(FakeKvLogStore()));
+  final resumed = <String>[];
+  int cancellations = 0;
+
+  @override
+  void resumePausedContentDownload(String contentId) => resumed.add(contentId);
 
   @override
   Future<String?> cancelContentDownload(
     String contentId, {
     bool discardPartial = false,
-  }) async => throw const FileSystemException('Queue write refused');
+  }) async {
+    cancellations++;
+    throw const FileSystemException('Queue write refused');
+  }
 }
 
 void main() {
@@ -628,22 +636,22 @@ void main() {
     },
   );
 
-  testWidgets('a refused file cancellation warns that it may resume', (
+  testWidgets('paused attachment resumes separately from cancellation', (
     tester,
   ) async {
     const cid = 'fixture-content';
     final wire = LoopbackTransport();
     final service = _DownloadCancellationRefused(wire);
-      final resume =
-          StreamController<Map<String, ContentResumeState>>.broadcast();
+    final resume =
+        StreamController<Map<String, ContentResumeState>>.broadcast();
     addTearDown(wire.dispose);
     addTearDown(service.dispose);
-      addTearDown(resume.close);
+    addTearDown(resume.close);
     await tester.pumpWidget(
       _host(
         _c(ContactStatus.accepted),
         messaging: service,
-          resumeState: resume.stream,
+        resumeState: resume.stream,
         messages: [
           Message(
             id: 'offer',
@@ -658,10 +666,23 @@ void main() {
       ),
     );
     await tester.pump();
-      resume.add({cid: ContentResumeState.paused});
-      await tester.pump();
-    await tester.tap(find.byType(CancelableDownloadProgress));
+    resume.add({cid: ContentResumeState.paused});
     await tester.pump();
+    await tester.tap(find.text('document.pdf'));
+    await tester.pump();
+    expect(service.resumed, [cid]);
+    expect(service.cancellations, 0);
+    await tester.tap(find.byType(CancelableDownloadProgress));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue downloading'));
+    await tester.pumpAndSettle();
+    expect(service.resumed, [cid, cid]);
+    expect(service.cancellations, 0);
+    await tester.tap(find.byType(CancelableDownloadProgress));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pump();
+    expect(service.cancellations, 1);
     expect(
       find.textContaining('The download may resume after a restart.'),
       findsOneWidget,

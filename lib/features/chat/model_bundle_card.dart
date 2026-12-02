@@ -10,6 +10,7 @@ import '../../state/model_message.dart';
 import '../../state/translation_model_controller.dart'
     show translationBundlePickerProvider;
 import '../common/ask_contacts_for_models_sheet.dart';
+import 'cancelable_download_progress.dart';
 import 'model_provenance_dialog.dart';
 import '../../state/providers.dart';
 
@@ -35,6 +36,7 @@ class ModelBundleCard extends ConsumerStatefulWidget {
     this.sizeBytes,
     this.progress,
     this.paused = false,
+    this.onResume,
     this.onDownload,
   });
 
@@ -44,6 +46,7 @@ class ModelBundleCard extends ConsumerStatefulWidget {
   final int? sizeBytes;
   final double? progress;
   final bool paused;
+  final VoidCallback? onResume;
   final VoidCallback? onDownload;
 
   @override
@@ -236,6 +239,22 @@ class _ModelBundleCardState extends ConsumerState<ModelBundleCard> {
                 ),
                 const SizedBox(width: 8),
                 Text(l.modelBundleInstalling),
+              ],
+            )
+          else if (widget.paused &&
+              widget.onResume != null &&
+              widget.onDownload != null)
+            Row(
+              children: [
+                Flexible(child: Text(l.fileDownloadPaused)),
+                const SizedBox(width: 8),
+                CancelableDownloadProgress(
+                  progress: null,
+                  paused: true,
+                  onResume: widget.onResume,
+                  onCancel: widget.onDownload!,
+                  size: 24,
+                ),
               ],
             )
           else if (!widget.downloaded)

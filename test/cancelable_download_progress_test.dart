@@ -29,10 +29,10 @@ void main() {
     expect(cancelled, isTrue);
   });
 
-  testWidgets('paused download has a static control and can be cancelled', (
+  testWidgets('paused download offers separate continue and cancel actions', (
     tester,
   ) async {
-    var cancelled = false;
+    final actions = <String>[];
     await tester.pumpWidget(
       MaterialApp(
         localizationsDelegates: AppL10n.localizationsDelegates,
@@ -41,14 +41,24 @@ void main() {
           body: CancelableDownloadProgress(
             progress: null,
             paused: true,
-            onCancel: () => cancelled = true,
+            onCancel: () => actions.add('cancel'),
+            onResume: () => actions.add('resume'),
           ),
         ),
       ),
     );
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(find.byTooltip('Download paused'), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.cancel_outlined));
-    expect(cancelled, isTrue);
+    await tester.tap(find.byIcon(Icons.pause_circle_outline));
+    await tester.pumpAndSettle();
+    expect(actions, isEmpty);
+    await tester.tap(find.text('Continue downloading'));
+    await tester.pumpAndSettle();
+    expect(actions, ['resume']);
+    await tester.tap(find.byIcon(Icons.pause_circle_outline));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(actions, ['resume', 'cancel']);
   });
 }

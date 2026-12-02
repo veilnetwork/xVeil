@@ -1771,6 +1771,7 @@
   "fileRequestingResend": "Requesting the file from the sender…",
   "fileResuming": "Resuming…",
   "fileDownloadPaused": "Download paused",
+  "fileDownloadResumeAction": "Continue downloading",
   "fileDownloadCancelSaveFailed": "Download stopped. xVeil could not save the cancellation. The download may resume after a restart.",
   "fileGoneAskResend": "The sender no longer has this file — ask them to send it again.",
   "addIdentityTitle": "Add identity",

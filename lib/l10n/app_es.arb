@@ -1719,6 +1719,7 @@
   "fileRequestingResend": "Pidiendo el archivo al remitente…",
   "fileResuming": "Reanudando…",
   "fileDownloadPaused": "Descarga en pausa",
+  "fileDownloadResumeAction": "Continuar la descarga",
   "fileDownloadCancelSaveFailed": "Se detuvo la descarga. No se pudo guardar la cancelación. La descarga puede reanudarse después de reiniciar.",
   "fileGoneAskResend": "El remitente ya no tiene este archivo: pídele que lo envíe otra vez.",
   "addIdentityTitle": "Añadir una identidad",

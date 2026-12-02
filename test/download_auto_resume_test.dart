@@ -1175,6 +1175,83 @@ void main() {
     expect(await mB.pendingAutoResumeContentIds(), isNot(contains(cid)));
   });
 
+  test(
+    'manual resume reuses a paused plaintext destination and its verified pieces',
+    () async {
+      const pieceSize = ContentManifest.defaultPieceSize;
+      final data = _rnd(pieceSize + 4096, 287);
+      final cid = await offerToB(data, 'paused-attachment.bin');
+      final dir = await Directory.systemTemp.createTemp('xveil-manual-resume');
+      addTearDown(() => dir.delete(recursive: true));
+      final path = '${dir.path}/completed.bin';
+      final initial = (await veilPlainFileSinkOpener(path))!;
+      addTearDown(initial.close);
+      await initial.write(0, Uint8List.sublistView(data, 0, pieceSize));
+      final identity = plainDownloadDestinationIdentity(path)!;
+      cutLink();
+      await mB.downloadContentToFile(
+        a,
+        cid,
+        path,
+        write: initial.write,
+        close: initial.close,
+      );
+      await mB.dispose();
+
+      var writable = false;
+      final writes = <int>[];
+      final reopened = <String>[];
+      healLink();
+      tB.streamOpensFail = true;
+      mB = _makeService(tB, sB)
+        ..downloadResumeStartDelay = Duration.zero
+        ..downloadResumeLiveGrace = Duration.zero
+        ..downloadResumeBackoffBase = const Duration(milliseconds: 1)
+        ..downloadResumeBackoffCap = const Duration(milliseconds: 1)
+        ..plainFileSinkOpener = (target, {bool resume = false}) async {
+          reopened.add(target);
+          if (!writable) return null;
+          final sink = (await veilPlainFileSinkOpener(
+            target,
+            resume: resume,
+            expectedIdentity: identity,
+          ))!;
+          return (
+            read: sink.read,
+            close: sink.close,
+            write: (offset, bytes) async {
+              writes.add(offset);
+              await sink.write(offset, bytes);
+            },
+          );
+        };
+      final paused = mB.contentResumeState.firstWhere(
+        (states) => states[cid] == ContentResumeState.paused,
+      );
+      paused.ignore();
+      mB.start();
+      await paused.timeout(const Duration(seconds: 5));
+      expect(await File(path).readAsBytes(), data.sublist(0, pieceSize));
+      final opensBeforeResume = reopened.length;
+
+      writable = true;
+      final completed = mB.contentReceived.firstWhere(
+        (e) => e.contentId == cid,
+      );
+      completed.ignore();
+      mB.resumePausedContentDownload(cid);
+      mB.resumePausedContentDownload(cid);
+      expect(
+        (await completed.timeout(const Duration(seconds: 8))).savedToPath,
+        path,
+      );
+      expect(reopened.skip(opensBeforeResume), [path]);
+      expect(plainDownloadDestinationIdentity(path), identity);
+      expect(writes, [pieceSize]);
+      expect(await File(path).readAsBytes(), data);
+    },
+  );
+
   test('encrypted download interrupted by shutdown auto-resumes on the next '
       'service start (durable pending registry)', () async {
     final data = _rnd(500000, 11);
