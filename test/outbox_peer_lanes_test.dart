@@ -349,6 +349,43 @@ void main() {
     });
   }
 
+  for (final graceExpired in [false, true]) {
+    test(
+      'overlay recovery advances ordinary durable retries (grace=$graceExpired)',
+      () async {
+        final peer = _id(2);
+        var clock = DateTime.now();
+        service = MessagingService(transport, storage, now: () => clock)
+          ..start();
+        const id = 'edit:after-outage';
+        await queue(peer, id);
+        for (var attempt = 0; attempt < 4; attempt++) {
+          if (attempt > 0) clock = clock.add(const Duration(seconds: 90));
+          await service.debugFlushOutboxFrames();
+        }
+        expect(transport.sent.map((frame) => frame.id), List.filled(4, id));
+
+        transport.peerCounts.add(0);
+        clock = clock.add(Duration(seconds: graceExpired ? 11 : 9));
+        transport.admissions.add(null);
+        await pumpEventQueue();
+        expect(transport.sent, hasLength(4));
+
+        transport.peerCounts.add(1);
+        if (!graceExpired) {
+          await pumpEventQueue();
+          await service.debugFlushOutboxFrames();
+          expect(transport.sent, hasLength(4));
+          clock = clock.add(const Duration(seconds: 1));
+          await service.debugFlushOutboxFrames();
+        }
+        await _until(() => transport.sent.length == 5);
+        expect(transport.sent.last.id, id);
+        expect((await storage.pendingOutboxFrames()).single.frameId, id);
+      },
+    );
+  }
+
   test('a repeated approval coalesces with an active outbox retry', () async {
     final peer = _id(2);
     service.liveLegDeadline = const Duration(milliseconds: 20);

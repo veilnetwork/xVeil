@@ -442,13 +442,17 @@ class _MessagingOutbox {
   bool nudge(String peerHex) =>
       _nudgeRetries((_, recipient) => recipient == peerHex);
 
-  bool _nudgeRetries(bool Function(String key, String peerHex) matches) {
+  bool _nudgeRetries(
+    bool Function(String key, String peerHex) matches, {
+    bool afterOutage = false,
+  }) {
     final now = _owner._retryNow();
     var nudged = false;
     for (final id in _liveBackoff.keys.toList()) {
       final backoff = _liveBackoff[id]!;
       if (!matches(id, backoff.peer)) continue;
-      final afterGrace = backoff.lastSentAt.add(_nudgeGraceFor(backoff.count));
+      final grace = afterOutage ? _nudgeGrace : _nudgeGraceFor(backoff.count);
+      final afterGrace = backoff.lastSentAt.add(grace);
       final nextAt = afterGrace.isAfter(now) ? afterGrace : now;
       if (backoff.nextAt.isAfter(nextAt)) {
         _liveBackoff[id] = (
@@ -909,17 +913,20 @@ class _MessagingOutbox {
     schedule(_callSignalLiveResend, _fastCallRetryAttempts);
   }
 
-  /// Wake queued call signals and contact acceptances when the overlay regains
-  /// a usable session. Fast call timers still own their initial retries.
+  /// Wake queued frames when the overlay regains a usable session.
+  /// Fast call timers still own their initial retries.
   void onOverlayRestored({required bool afterOutage}) {
     _wakeWaitingCalls(requireGrace: !afterOutage);
     if (_owner._disposed || !_owner._storage.isOpen) return;
-    // A replacement relay can carry an acceptance without a direct session
-    // to the requester. Keep its ACK grace and use ordinary durable admission.
+    // A replacement relay can carry an acceptance without a direct session.
+    // After losing all sessions, earlier failures also say little about the
+    // restored route for other frames. Keep one ACK grace and the retry count.
     _nudgeRetries(
       (key, peerHex) =>
           _pendingKeys.contains(key) &&
-          key.startsWith('accept:', peerHex.length + 1),
+          (key.startsWith('accept:', peerHex.length + 1) ||
+              (afterOutage && !_callReceiptKeys.contains(key))),
+      afterOutage: afterOutage,
     );
   }
 
