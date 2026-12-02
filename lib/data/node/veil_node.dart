@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:veil_flutter/veil_flutter.dart';
+import 'package:veil_flutter/veil_ffi.dart' show VeilClient;
 
 import '../transport/bootstrap_invite.dart';
 import 'process_launcher.dart';
