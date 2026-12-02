@@ -1,3 +1,4 @@
+import '../core/diagnostic_journal.dart';
 import 'call_audio_playout_reserve.dart';
 import 'call_video_delivery_model.dart';
 import 'call_audio_receive_activity.dart';
@@ -214,11 +215,36 @@ class CallBitrateAdapter {
   bool _audioReserve = false;
   bool _reserveRecoveryTrial = false;
   bool _sourceFloor = false, _sourcePause = false;
+  Set<DiagnosticMetric> _pauseCauses = const {};
+
+  void _pauseForAudio(
+    Set<DiagnosticMetric> Function() describe, {
+    int? receivePressureDelay,
+    int? peerPressureDelay,
+  }) {
+    _audioReserve = true;
+    if (!kDiagnosticReportEnabled) return;
+    _pauseCauses = describe();
+    diagnosticJournal.record(
+      DiagnosticEvent.videoPauseDecision,
+      values: {
+        for (final cause in _pauseCauses) cause: 1,
+        DiagnosticMetric.audioPressureDelayMs: ?receivePressureDelay,
+        DiagnosticMetric.videoPausePeerAudioPressureDelayMs: ?peerPressureDelay,
+      },
+    );
+  }
 
   /// An owning source coordinator may require secondary work to yield before
   /// changing audio. Native ACKs still flow through the usual budget/pause
   /// methods: releasing this constraint cannot restore an unacknowledged rung.
   void constrainSource({required bool floor, required bool paused}) {
+    if (kDiagnosticReportEnabled && paused && !_sourcePause) {
+      diagnosticJournal.record(
+        DiagnosticEvent.videoPauseDecision,
+        values: {DiagnosticMetric.videoPauseSharedSourcePressure: 1},
+      );
+    }
     _sourceFloor = floor || paused;
     _sourcePause = paused;
   }
@@ -516,7 +542,27 @@ class CallBitrateAdapter {
         appliedTarget.maxFps < 1) {
       return null;
     }
-    if (!apply(desired)) return false;
+    final audioCauses = _audioReserve ? _pauseCauses : const <DiagnosticMetric>{};
+    final sourcePause = _sourcePause;
+    var applied = false;
+    try {
+      applied = apply(desired);
+    } finally {
+      if (kDiagnosticReportEnabled) {
+        diagnosticJournal.record(
+          desired
+              ? DiagnosticEvent.videoPauseApply
+              : DiagnosticEvent.videoResumeApply,
+          values: {
+            DiagnosticMetric.videoSendPaused: desired ? 1 : 0,
+            DiagnosticMetric.success: applied ? 1 : 0,
+            for (final cause in audioCauses) cause: 1,
+            if (sourcePause) DiagnosticMetric.videoPauseSharedSourcePressure: 1,
+          },
+        );
+      }
+    }
+    if (!applied) return false;
     _appliedPause = desired;
     _pausedPeerSampleSequence = desired ? _lastPeerSampleSequence : null;
     _resetFloorFrames();
@@ -1613,16 +1659,17 @@ class CallBitrateAdapter {
     // below-ceiling pause, additionally prove that the applied floor itself
     // failed: a peer's measured verdict may still include the previous rung.
     // The window's hard ceiling remains immediate, even before six samples.
-    final floorBufferFailure =
-        (receiveBufferPressure &&
-            (floorReceivePressure ||
-                (receivePressureDelay != null &&
-                    receivePressureDelay >= playoutDegradeMs))) ||
-        (peerBufferPressure &&
-            peerTrialMeasured &&
-            (floorPeerPressure ||
-                (peerPressureDelay != null &&
-                    peerPressureDelay >= playoutDegradeMs)));
+    final receiveBufferCeiling =
+        receivePressureDelay != null && receivePressureDelay >= playoutDegradeMs;
+    final peerBufferCeiling =
+        peerPressureDelay != null && peerPressureDelay >= playoutDegradeMs;
+    final floorReceiveFailure =
+        receiveBufferPressure && (floorReceivePressure || receiveBufferCeiling);
+    final floorPeerFailure =
+        peerBufferPressure &&
+        peerTrialMeasured &&
+        (floorPeerPressure || peerBufferCeiling);
+    final floorBufferFailure = floorReceiveFailure || floorPeerFailure;
     final newDrops = _lastTxDrops != null && txDrops > _lastTxDrops!;
     _lastTxDrops = txDrops;
     final newAudioDrops =
@@ -2117,7 +2164,27 @@ class CallBitrateAdapter {
           }
         }
         _reserveRecoveryTrial = false;
-        _audioReserve = true;
+        _pauseForAudio(
+          () => {
+            DiagnosticMetric.videoPauseRecoveryTrialFailed,
+            if (!sourceRecoveryProbeReady)
+              DiagnosticMetric.videoPauseRecoveryProbeUnavailable,
+            if (!measuredPlayoutReady)
+              DiagnosticMetric.videoPauseRecoveryPlayoutUnverified,
+            if (!belowRecoveryDelay)
+              DiagnosticMetric.videoPauseRecoveryHeadroomInsufficient,
+            if (receiveBufferPressure || _receiveBuffer.growing == true)
+              receiveBufferCeiling
+                  ? DiagnosticMetric.videoPauseLocalBufferCeiling
+                  : DiagnosticMetric.videoPauseLocalBufferGrowth,
+            if (peerBufferPressure || _peerBuffer.growing == true)
+              peerBufferCeiling
+                  ? DiagnosticMetric.videoPausePeerBufferCeiling
+                  : DiagnosticMetric.videoPausePeerBufferGrowth,
+          },
+          receivePressureDelay: receivePressureDelay,
+          peerPressureDelay: peerPressureDelay,
+        );
         _goodStreak = 0;
         _resetAudioRecovery();
         return target;
@@ -2198,18 +2265,17 @@ class CallBitrateAdapter {
       _resetAudioRecovery();
     }
 
+    final sustainedNetworkFailure =
+        !usePlayout &&
+        !measuredPlayoutHealthy &&
+        sendAudioExpected &&
+        (anyAudioFeedbackAvailable ?? feedbackAvailable) &&
+        (txLossPct >= 5 || txJitterMs >= 80 || rttMs >= severeRttMs);
     final measuredAudioFailure =
         significantAudioLoss ||
         (usePlayout
             ? floorBufferFailure
-            : receiveOutage ||
-                  peerPlayoutOutage ||
-                  (!measuredPlayoutHealthy &&
-                      sendAudioExpected &&
-                      (anyAudioFeedbackAvailable ?? feedbackAvailable) &&
-                      (txLossPct >= 5 ||
-                          txJitterMs >= 80 ||
-                          rttMs >= severeRttMs)));
+            : receiveOutage || peerPlayoutOutage || sustainedNetworkFailure);
     if (atFloor && videoFloorApplied && measuredAudioFailure) {
       if (pressureSampleCanAdvance || significantAudioLoss) _severeStreak++;
     } else {
@@ -2221,7 +2287,33 @@ class CallBitrateAdapter {
             requireAudioReceivePlayout) &&
         !_audioReserve &&
         _severeStreak >= degradeAfter) {
-      _audioReserve = true;
+      _pauseForAudio(
+        () => {
+          if (newAudioDrops) DiagnosticMetric.videoPauseAudioTransmitDrop,
+          if (audioInterrupted) DiagnosticMetric.videoPauseAudioInterruption,
+          if (audioNetworkLossObserved && !isolatedNetworkLoss)
+            DiagnosticMetric.videoPauseAudioRtpLoss,
+          if (qualifiedSendLoss) DiagnosticMetric.videoPausePeerAudioDamage,
+          if (qualifiedReceiveLoss) DiagnosticMetric.videoPauseLocalAudioDamage,
+          if (usePlayout && floorReceiveFailure)
+            receiveBufferCeiling
+                ? DiagnosticMetric.videoPauseLocalBufferCeiling
+                : DiagnosticMetric.videoPauseLocalBufferGrowth,
+          if (usePlayout ? floorPeerFailure : peerPlayoutOutage)
+            peerBufferCeiling
+                ? DiagnosticMetric.videoPausePeerBufferCeiling
+                : DiagnosticMetric.videoPausePeerBufferGrowth,
+          if (!usePlayout && receiveOutage)
+            DiagnosticMetric.videoPauseIncomingAudioGap,
+          if (sustainedNetworkFailure) ...{
+            if (txLossPct >= 5) DiagnosticMetric.videoPauseTransmitLoss,
+            if (txJitterMs >= 80) DiagnosticMetric.videoPauseTransmitJitter,
+            if (rttMs >= severeRttMs) DiagnosticMetric.videoPauseRoundTripDelay,
+          },
+        },
+        receivePressureDelay: usePlayout ? receivePressureDelay : null,
+        peerPressureDelay: usePlayout ? peerPressureDelay : null,
+      );
       _goodStreak = 0;
       _resetAudioRecovery();
       return target;

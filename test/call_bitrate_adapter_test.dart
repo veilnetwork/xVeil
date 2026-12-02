@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/diagnostic_journal.dart';
 import 'package:xveil/state/call_audio_source_pressure.dart';
 import 'package:xveil/state/call_bitrate_adapter.dart';
 
@@ -195,6 +196,72 @@ void main() {
     expect(a.applyPendingPause((_) => true), isTrue);
     expect(a.acknowledgedTarget, floor);
   });
+
+  test('diagnostics retain the pause decision and record native refusals', () {
+    diagnosticJournal.clear();
+    addTearDown(diagnosticJournal.clear);
+    final adapter = direct(level: 4);
+    apply(adapter);
+    poor(adapter, 2);
+    expect(adapter.audioReserve, isTrue);
+    expect(adapter.applyPendingPause((_) => false), isFalse);
+    expect(adapter.applyPendingPause((_) => true), isTrue);
+    adapter.prepareVideoSend(const {}, sendAudioExpected: false);
+    expect(adapter.applyPendingPause((_) => true), isTrue);
+    final events = diagnosticJournal.toJson()['events'] as List;
+    expect(
+      events
+          .where((row) => row['event'] == 'videoPauseApply')
+          .map((row) => row['values'] as Map)
+          .where((values) => values['videoSendPaused'] == 1)
+          .map((values) => values['success']),
+      [0, 1],
+    );
+    for (var i = 0; i < diagnosticJournal.capacity; i++) {
+      diagnosticJournal.record(DiagnosticEvent.transportSent);
+    }
+    final retained = diagnosticJournal.toJson()['last_evidence'] as Map;
+    expect((retained['videoPauseDecision'] as Map)['values'], {
+      'videoPauseTransmitLoss': 1,
+    });
+    expect((retained['videoPauseApply'] as Map)['values'], {
+      'videoSendPaused': 1,
+      'success': 1,
+      'videoPauseTransmitLoss': 1,
+    });
+    expect((retained['videoResumeApply'] as Map)['values'], {
+      'videoSendPaused': 0,
+      'success': 1,
+    });
+  }, skip: !kDiagnosticReportEnabled);
+
+  test('diagnostics distinguish buffer growth from a reached ceiling', () {
+    diagnosticJournal.clear();
+    addTearDown(diagnosticJournal.clear);
+    final adapter = direct(level: 4);
+    apply(adapter);
+    for (var i = 0; i < 11; i++) {
+      final delay = 70 + 20 * i;
+      adapter.onSample(
+        sampledAt: nextTime(adapter),
+        rttMs: 80,
+        txJitterMs: 10,
+        txLossPct: 0,
+        txDrops: 0,
+        requirePeerAudioPlayout: true,
+        peerAudioSampleSequence: i + 1,
+        peerAudioDelayMs: delay,
+        peerCurrentAudioDelayMs: delay,
+        peerAudioBufferGrowing: true,
+      );
+    }
+    expect(adapter.audioReserve, isTrue);
+    final retained = diagnosticJournal.toJson()['last_evidence'] as Map;
+    final values = (retained['videoPauseDecision'] as Map)['values'] as Map;
+    expect(values['videoPausePeerBufferGrowth'], 1);
+    expect(values, isNot(contains('videoPausePeerBufferCeiling')));
+    expect(values['videoPausePeerAudioPressureDelayMs'], lessThan(300));
+  }, skip: !kDiagnosticReportEnabled);
 
   test(
     'late pause acknowledgement restores the floor while video is closed',
