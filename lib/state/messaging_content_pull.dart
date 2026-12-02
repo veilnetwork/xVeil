@@ -1025,6 +1025,10 @@ extension _MessagingContentPull on MessagingService {
           offers?[peer] ??
           ((offers?.isNotEmpty != true && peer == preferred) ? manifest : null);
       if (offer == null) continue;
+      // Chunk frames are served and admitted only for accepted contacts.
+      final contact = await _storage.getContact(peer);
+      if (!isCurrent()) return false;
+      if (contact?.status != ContactStatus.accepted) continue;
       final allowed = await _eligiblePullSource(peer, cid);
       if (!isCurrent()) return false;
       if (!allowed) continue;
@@ -1034,6 +1038,7 @@ extension _MessagingContentPull on MessagingService {
         sink: sink,
         idleTimeout: _streamPayloadIdleTimeout,
         verifiedPrefix: verifiedPrefix,
+        stillCurrent: isCurrent,
       );
       return true;
     }

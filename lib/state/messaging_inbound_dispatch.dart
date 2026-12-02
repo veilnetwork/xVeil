@@ -1155,7 +1155,8 @@ extension _MessagingInboundDispatch on MessagingService {
         if (existing?.status != ContactStatus.accepted) return;
         final chunk = parsePieceChunk(env.body);
         if (m.provenance.isAuthenticated &&
-            _contentFetching.acceptProbeChunk(m.src, chunk)) {
+            (_contentFetching.acceptProbeChunk(m.src, chunk) ||
+                _contentFetching.requestUpdatedChunkLayout(m.src, chunk))) {
           return;
         }
         await _onPieceChunk(chunk);

@@ -63,6 +63,7 @@ class _MessagingContentFetching {
   static const _staleTimeout = Duration(minutes: 5);
 
   final Map<String, _ActiveContentFetch> _entries = {};
+  final Map<String, Set<NodeId>> _chunkLayoutReoffers = {};
   final Map<String, _ContentDatagramProbe> _probes = {};
   final Map<String, DateTime> _activity = {};
   final Set<String> _writingRequests = {};
@@ -92,6 +93,53 @@ class _MessagingContentFetching {
 
   bool acceptProbeChunk(NodeId peer, PieceChunkFrame chunk) =>
       _probes[chunk.contentId]?.accept(peer, chunk) ?? false;
+
+  bool requestUpdatedChunkLayout(NodeId peer, PieceChunkFrame chunk) {
+    final cid = chunk.contentId;
+    final fetch = _entries[cid];
+    if (fetch == null || fetch.peer != peer) return false;
+    final index = chunk.pieceIndex;
+    final manifest = fetch.manifest;
+    if (index < 0 ||
+        index >= manifest.pieceCount ||
+        fetch.xfer.isVerified(index) ||
+        chunk.chunkIndex < 0 ||
+        chunk.chunkIndex >= chunk.chunkCount ||
+        chunk.data.isEmpty) {
+      return false;
+    }
+    final expectedCount = manifest.chunkCount(index);
+    final remaining =
+        manifest.pieceLength(index) - chunk.chunkIndex * manifest.chunkBytes;
+    final expectedLength = remaining < manifest.chunkBytes
+        ? remaining
+        : manifest.chunkBytes;
+    if (chunk.chunkCount == expectedCount &&
+        chunk.data.length == expectedLength) {
+      return false;
+    }
+    final requestId = fetch.requestId;
+    if (requestId == null ||
+        !ownsRequest(peer.hex, requestId) ||
+        !_chunkLayoutReoffers.putIfAbsent(cid, () => {}).add(peer)) {
+      return false;
+    }
+    // The content ID authenticates piece hashes, not the sender's chunk size.
+    // Keep the normal requests running until we get a new authenticated offer.
+    unawaited(
+      _owner._contentAvailability
+          .requestContentReoffer(
+            peer,
+            cid,
+            isWanted: () => ownsRequest(peer.hex, requestId),
+          )
+          .then<void>(
+            (_) {},
+            onError: _owner._contentAvailability._reportReofferFailure,
+          ),
+    );
+    return true;
+  }
 
   /// Returns null if the datagram route returned a verified piece first.
   Future<T?> raceStreamStart<T extends Object>(
@@ -268,6 +316,7 @@ class _MessagingContentFetching {
   }
 
   _ActiveContentFetch? take(String contentId) {
+    _chunkLayoutReoffers.remove(contentId);
     _activity.remove(contentId);
     _idleDeadlines.remove(contentId)?.timer.cancel();
     _cancelQuiescent(contentId);
@@ -413,6 +462,7 @@ class _MessagingContentFetching {
     }
     _idleDeadlines.clear();
     _probes.clear();
+    _chunkLayoutReoffers.clear();
     final sinks = Set<_FetchSink>.identity();
     for (final fetch in _entries.values) {
       if (fetch.sink != null) sinks.add(fetch.sink!);

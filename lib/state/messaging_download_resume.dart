@@ -62,6 +62,11 @@ typedef _ScheduledDownloadResume = ({
   bool sourceFailure,
 });
 
+typedef _StoredRepairOfferWait = ({
+  Map<NodeId, Object> contacts,
+  Completer<(NodeId, ContentManifest)?> result,
+});
+
 /// Durable auto-resume state machine for interrupted content downloads.
 ///
 /// The byte-transfer engine owns manifests, ranges and sinks. This collaborator
@@ -101,6 +106,7 @@ class _MessagingDownloadResume {
   final Map<String, _DownloadCancellation> _cancellations = {};
   final Map<String, _DownloadCompletion> _completions = {};
   final Map<String, _StoredDownloadFinalization> _storedFinalizations = {};
+  final Map<String, _StoredRepairOfferWait> _storedRepairOffers = {};
   final Set<String> _parked = {};
   final Set<String> _rejectedStoredCopies = {};
   final Map<String, Object> _persistedManifests = {};
@@ -165,6 +171,7 @@ class _MessagingDownloadResume {
     _inFlight.remove(contentId);
     _preparations.remove(contentId);
     _sourceWakeDuringPull.remove(contentId);
+    _retireStoredRepairOffer(contentId);
     _rejectedStoredCopies.remove(contentId);
     _owner._contentStreams.retirePull(contentId);
     _owner._contentAvailability.cancelReoffers(contentId);
@@ -799,6 +806,7 @@ class _MessagingDownloadResume {
   void _clearRetryState(String contentId) {
     _timers.remove(contentId)?.timer.cancel();
     _storedFinalizations.remove(contentId)?.retry?.cancel();
+    _retireStoredRepairOffer(contentId);
     _attempts.remove(contentId);
     _progressAt.remove(contentId);
     _sourceWakeDuringPull.remove(contentId);
@@ -1189,6 +1197,70 @@ class _MessagingDownloadResume {
   /// again sends nothing and opens nothing. It is only visible here.
   int resumeTicks = 0;
 
+  bool acceptStoredRepairOffer(NodeId peer, ContentManifest manifest) {
+    final cid = manifest.contentId;
+    final wait = _storedRepairOffers[cid];
+    if (!_canResume ||
+        _owner._cancelledDownloads.contains(cid) ||
+        wait == null ||
+        wait.result.isCompleted ||
+        !_owner._realtimeControl._consentCurrent(peer, wait.contacts[peer])) {
+      return false;
+    }
+    wait.result.complete((peer, manifest));
+    return true;
+  }
+
+  void _retireStoredRepairOffer(String contentId) {
+    final wait = _storedRepairOffers.remove(contentId);
+    if (wait != null && !wait.result.isCompleted) wait.result.complete(null);
+  }
+
+  Future<(NodeId, ContentManifest)?> _requestStoredRepairOffer(
+    String contentId,
+    Iterable<NodeId> sources,
+    bool Function() isCurrent,
+  ) async {
+    if (!isCurrent() || sources.isEmpty) return null;
+    final wait = (
+      contacts: {
+        for (final peer in sources)
+          peer: _owner._realtimeControl._consentEpoch(peer),
+      },
+      result: Completer<(NodeId, ContentManifest)?>(),
+    );
+    _storedRepairOffers[contentId] = wait;
+    try {
+      final response = wait.result.future.timeout(
+        _owner._streamRequestTimeout,
+        onTimeout: () => null,
+      );
+      final sent = Future.wait<bool>([
+        for (final peer in sources)
+          _owner._contentAvailability
+              .requestContentReoffer(
+                peer,
+                contentId,
+                isWanted: () => isCurrent() && !wait.result.isCompleted,
+              )
+              .catchError((Object error) {
+                _owner._contentAvailability._reportReofferFailure(error);
+                return false;
+              }),
+      ]);
+      return await Future.any<(NodeId, ContentManifest)?>([
+        response,
+        sent.then<(NodeId, ContentManifest)?>(
+          (results) => results.any((sent) => sent) ? response : null,
+        ),
+      ]);
+    } finally {
+      if (identical(_storedRepairOffers[contentId]?.result, wait.result)) {
+        _retireStoredRepairOffer(contentId);
+      }
+    }
+  }
+
   /// Complete a saved store request from disk. False means a checked repair
   /// has made the damaged pieces missing and a normal pull can resume them.
   Future<bool> _recoverStoredDownload(
@@ -1280,13 +1352,17 @@ class _MessagingDownloadResume {
       checkOwner();
       final sources = await _owner._eligiblePullSources(candidates, cid);
       checkOwner();
-      final discovered = await _owner._raceManifestHeaders(sources, cid);
+      final head = await _owner._raceManifestHeaders(sources, cid);
+      checkOwner();
+      final discovered =
+          head ?? await _requestStoredRepairOffer(cid, sources, isCurrent);
       checkOwner();
       if (discovered == null) {
         _schedule(cid, backoff: true, sourceFailure: true);
         return true;
       }
       manifest = discovered.$2;
+      _owner._rememberOfferedManifest(discovered.$1, manifest);
     }
 
     if (!verifiedByReconstruction) {
@@ -1377,6 +1453,7 @@ class _MessagingDownloadResume {
       final intent = (await _pendingDownloads())[contentId];
       if (intent == null || !isCurrent()) return;
       final path = intent.externalPath;
+      var repairing = false;
       var hasStoredCopy = path == null
           ? await _owner._storage.hasFile(contentId)
           : await _owner._hasLocalDownloadCopy(contentId);
@@ -1394,6 +1471,7 @@ class _MessagingDownloadResume {
           return;
         }
         hasStoredCopy = false;
+        repairing = true;
       }
       // Reopen an outstanding external save to verify its destination.
       final unavailable =
@@ -1505,10 +1583,16 @@ class _MessagingDownloadResume {
       if (path != null) {
         await _resumePlainFile(intent, peers, isCurrent);
       } else {
-        await _owner.downloadContentFromAny(
+        // A stopped repair can reload with an incomplete blob and still
+        // needs the fallback that skips its remaining verified pieces.
+        final hasPartial =
+            repairing || await _owner._storage.fileSize(contentId) != null;
+        if (!isCurrent()) return;
+        await _owner._downloadContentFromAny(
           peers,
           contentId,
           userInitiated: false,
+          allowDatagramsAfterStreamFailure: hasPartial,
         );
       }
     } catch (error, stack) {
@@ -1637,6 +1721,9 @@ class _MessagingDownloadResume {
       finalization.retry?.cancel();
     }
     _storedFinalizations.clear();
+    for (final cid in _storedRepairOffers.keys.toList(growable: false)) {
+      _retireStoredRepairOffer(cid);
+    }
     for (final completion in _completions.values) {
       completion.retry?.cancel();
       completion.retry = null;

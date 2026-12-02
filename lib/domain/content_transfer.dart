@@ -10,14 +10,17 @@ import 'content_manifest.dart';
 /// are missing even before it has seen any chunk of a piece — enabling a precise,
 /// CHUNK-granular re-request (only the gaps, not whole pieces) which is what lets
 /// a transfer converge over a high-loss onion path. Order- and duplicate-tolerant.
-/// [assemble] returns the fully verified whole.
-///
-/// v1 holds verified pieces in memory (fine up to RAM-sized files); streaming
-/// each verified piece straight to the on-disk blob store is a later optimization.
+/// Finished pieces are handed off to the caller for storage.
 class ContentTransfer {
   /// [verifiedPrefix] counts consecutive pieces already verified and saved
   /// by the same download before it switched transports.
-  ContentTransfer(this.manifest, {int verifiedPrefix = 0}) {
+  /// [verifiedPieces] covers saved pieces verified against this manifest,
+  /// including pieces past a gap in the file.
+  ContentTransfer(
+    this.manifest, {
+    int verifiedPrefix = 0,
+    Iterable<int> verifiedPieces = const [],
+  }) {
     RangeError.checkValueInInterval(
       verifiedPrefix,
       0,
@@ -25,6 +28,10 @@ class ContentTransfer {
       'verifiedPrefix',
     );
     for (var index = 0; index < verifiedPrefix; index++) {
+      _verified.add(index);
+    }
+    for (final index in verifiedPieces) {
+      RangeError.checkValidIndex(index, manifest.pieceHashes, 'verifiedPieces');
       _verified.add(index);
     }
   }

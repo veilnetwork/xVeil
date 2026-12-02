@@ -469,6 +469,117 @@ void main() {
     });
   }
 
+  for (final savedLayout in ['missing', 'current', 'stale', 'cancelled']) {
+    test('datagram repair after restart (manifest: $savedLayout)', () async {
+      const name = 'datagram-repair.bin';
+      final bytes = _rnd(270000, 773);
+      final cid = await offerToB(bytes, name);
+      final manifest = ContentManifest.fromBytes(
+        name,
+        bytes,
+        chunkBytes: savedLayout == 'current'
+            ? 4096
+            : ContentManifest.defaultChunkBytes,
+      );
+      cutLink();
+      await mB.downloadContent(a, cid);
+      expect(await mB.pendingAutoResumeContentIds(), [cid]);
+      await mB.dispose();
+
+      for (var index = 0; index < manifest.pieceCount; index++) {
+        final offset = index * manifest.pieceSize;
+        final piece = bytes.sublist(
+          offset,
+          offset + manifest.pieceLength(index),
+        );
+        if (index == 0) piece[0] ^= 0xff;
+        await sB.storeFilePiece(
+          cid,
+          index,
+          manifest.pieceCount,
+          manifest.pieceSize,
+          bytes.length,
+          piece,
+          name: name,
+        );
+      }
+      if (savedLayout == 'current' || savedLayout == 'stale') {
+        await sB.storeFile(
+          'mf:$cid',
+          utf8.encode(jsonEncode(manifest.toJson())),
+        );
+      } else {
+        await sB.deleteStoredFile('mf:$cid');
+      }
+      expect(await sB.hasFile(cid), isTrue);
+      healLink();
+      tB.streamOpensFail = true;
+      final reoffers = <WireEnvelope>[];
+      final requests = <List<int>?>[];
+      final sendingOffer = Completer<void>();
+      final releaseOffer = Completer<void>();
+      final handledOffer = Completer<void>();
+      var lateAcks = 0;
+      if (savedLayout == 'cancelled') {
+        tA.beforeSend = (payload) {
+          if (WireEnvelope.decode(payload).kind != WireKind.contentManifest) {
+            return null;
+          }
+          if (!sendingOffer.isCompleted) sendingOffer.complete();
+          return releaseOffer.future;
+        };
+        addTearDown(() {
+          if (!releaseOffer.isCompleted) releaseOffer.complete();
+        });
+      }
+      tB.beforeSend = (payload) {
+        final e = WireEnvelope.decode(payload);
+        if (e.kind == WireKind.ack &&
+            releaseOffer.isCompleted &&
+            ++lateAcks == 2) {
+          handledOffer.complete();
+        }
+        if (e.kind == WireKind.contentReoffer) reoffers.add(e);
+        if (e.kind == WireKind.pieceRequest) {
+          final request = parsePieceRequest(e.body);
+          requests.add(request.indices ?? request.bitmaps?.keys.toList());
+        }
+        return null;
+      };
+      mB = _makeService(tB, sB)..downloadResumeStartDelay = Duration.zero;
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+      received.ignore();
+      mB.start();
+
+      if (savedLayout == 'cancelled') {
+        await sendingOffer.future.timeout(const Duration(seconds: 5));
+        try {
+          await mB.cancelContentDownload(cid);
+        } finally {
+          releaseOffer.complete();
+        }
+        await handledOffer.future.timeout(const Duration(seconds: 5));
+        expect(requests, isEmpty);
+        expect(await mB.pendingAutoResumeContentIds(), isEmpty);
+        final damaged = Uint8List.fromList(bytes)..[0] ^= 0xff;
+        expect(await sB.loadFile(cid), damaged);
+        expect(await sB.hasFile('mf:$cid'), isFalse);
+        return;
+      }
+      await received.timeout(const Duration(seconds: 5));
+      expect(await sB.loadFile(cid), bytes);
+      expect(reoffers, hasLength(savedLayout == 'current' ? 0 : 1));
+      expect(
+        requests.length,
+        greaterThanOrEqualTo(savedLayout == 'stale' ? 2 : 1),
+      );
+      expect(requests, everyElement(equals([0])));
+      await mB.dispose();
+      mB = _makeService(tB, sB);
+      expect(await mB.pendingAutoResumeContentIds(), isEmpty);
+    });
+  }
+
   for (final (streamAlreadyOpen, damagedCopy) in [
     (false, false),
     (true, false),

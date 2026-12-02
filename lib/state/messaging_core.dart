@@ -3787,6 +3787,13 @@ class MessagingService {
     Iterable<NodeId> peers,
     String contentId, {
     bool userInitiated = true,
+  }) => _downloadContentFromAny(peers, contentId, userInitiated: userInitiated);
+
+  Future<ContentDownloadResult> _downloadContentFromAny(
+    Iterable<NodeId> peers,
+    String contentId, {
+    required bool userInitiated,
+    bool allowDatagramsAfterStreamFailure = false,
   }) async {
     final preparation = _downloadResume.prepare(
       contentId,
@@ -3826,6 +3833,26 @@ class MessagingService {
       }
       final offered = _offered[contentId];
       final offeredRef = _offeredRefs[contentId];
+      Future<bool> tryDatagrams() async {
+        final known = _offered[contentId];
+        for (final peer in sources) {
+          final manifest = known?[peer];
+          if (manifest == null) continue;
+          return preparation.wait(
+            () => _tryDatagramFallback(
+              peer,
+              sources,
+              manifest,
+              preparation.isCurrent,
+            ),
+          );
+        }
+        return false;
+      }
+
+      if (_transport is! StreamTransport && await tryDatagrams()) {
+        return ContentDownloadResult.started;
+      }
       if (offered != null) {
         // A fresh advertisement identifies peers that actually answered with
         // this content. Start the range swarm from those holders only; mixing
@@ -3838,18 +3865,6 @@ class MessagingService {
             if (offered.containsKey(source)) source,
         ];
         final swarmManifest = offered[advertisedSources.firstOrNull];
-        if (_transport is! StreamTransport) {
-          for (final source in advertisedSources) {
-            final contact = await preparation.wait(
-              () => _storage.getContact(source),
-            );
-            if (contact?.status != ContactStatus.accepted) continue;
-            final manifest = offered[source];
-            if (manifest == null) continue;
-            await preparation.wait(() => _beginFetch(source, manifest));
-            return ContentDownloadResult.started;
-          }
-        }
         if (swarmManifest != null &&
             await preparation.wait(
               () => _pullSwarmPiecesToCompletion(
@@ -3926,6 +3941,9 @@ class MessagingService {
               'xVeil[content]: swarm source failed '
               '${contentId.substring(0, 12)} <- ${peer.short}',
         );
+      }
+      if (allowDatagramsAfterStreamFailure && await tryDatagrams()) {
+        return ContentDownloadResult.started;
       }
       devLog(
         () =>

@@ -41,7 +41,9 @@ extension _MessagingContentReceive on MessagingService {
         admission == _FileOfferAdmission.inserted ||
         _contentAvailability.isNewOfferSource(peer, m.contentId, device);
     _contentAvailability.noteHolderDevice(m.contentId, peer, device);
+    final repairingStored = _downloadResume.acceptStoredRepairOffer(peer, m);
     await _ackFileOffer(peer, m.msgId ?? m.contentId, device: device);
+    if (repairingStored) return;
 
     // We ALREADY hold these exact bytes (a re-offer / dedup) → the offer renders
     // as downloaded; ack so the sender flips sent->delivered.
@@ -338,22 +340,43 @@ extension _MessagingContentReceive on MessagingService {
     _FetchSink? sink,
     Duration? idleTimeout,
     int verifiedPrefix = 0,
+    bool Function()? stillCurrent,
   }) async {
     final cid = m.contentId;
     bool canStart() =>
         !_disposed &&
         !_cancelledDownloads.contains(cid) &&
         (sink == null || _ownsFetchSavePath(cid, sink));
+    bool canSetUp() => canStart() && stillCurrent?.call() != false;
 
     // Expire before checking this same content id so a retry cannot park
     // behind an abandoned reassembler.
-    if (canStart()) await _contentFetching.evictStale(restarting: cid);
-    if (!canStart()) {
+    if (canSetUp()) await _contentFetching.evictStale(restarting: cid);
+    if (!canSetUp()) {
       try {
         await sink?.close();
       } catch (_) {}
       return;
     }
+    final storedPieces = <int>[];
+    if (sink == null &&
+        m.size <= kMaxIncomingFileBytes &&
+        !_contentFetching.contains(cid) &&
+        await _storage.fileSize(cid) == m.size) {
+      for (var index = verifiedPrefix; index < m.pieceCount; index++) {
+        if (!canSetUp()) return;
+        final bytes = await _storage.readFileRange(
+          cid,
+          index * m.pieceSize,
+          m.pieceLength(index),
+        );
+        if (!canSetUp()) return;
+        if (bytes != null && m.verifyPiece(index, bytes)) {
+          storedPieces.add(index);
+        }
+      }
+    }
+    if (!canSetUp()) return;
     final existing = _contentFetching.active(cid);
     final previousSink = existing?.sink;
     if (previousSink != null && !_ownsFetchSavePath(cid, previousSink)) {
@@ -373,7 +396,28 @@ extension _MessagingContentReceive on MessagingService {
       }
       return;
     }
-    final transfer = ContentTransfer(m, verifiedPrefix: verifiedPrefix);
+    var transfer = ContentTransfer(
+      m,
+      verifiedPrefix: verifiedPrefix,
+      verifiedPieces: storedPieces,
+    );
+    if (storedPieces.isNotEmpty && transfer.isComplete) {
+      final present = await _storage.hasFile(cid);
+      if (!canSetUp() || _contentFetching.contains(cid)) return;
+      if (present) {
+        await _finishReceived(
+          peer,
+          m,
+          null,
+          stillCurrent: canSetUp,
+          datagrams: true,
+        );
+        return;
+      }
+      // The store reports an incomplete publication. Request pieces so the
+      // normal writer can rebuild it, even if the previous reads succeeded.
+      transfer = ContentTransfer(m);
+    }
     final requestId = _contentFetching.add(
       cid,
       manifest: m,
@@ -385,7 +429,7 @@ extension _MessagingContentReceive on MessagingService {
     _ensureContentTimer();
     // Transport settlement can wait on routing. The registered fetch and its
     // retry timer already own this request, so receive dispatch can continue.
-    final indices = verifiedPrefix == 0
+    final indices = transfer.verifiedCount == 0
         ? null
         : transfer.nextUnverifiedPieces(MessagingService._reRequestPieceWindow);
     _send(
