@@ -31,6 +31,7 @@ void main() {
         type: SpacePostType.voiceMessage,
         updatedAtMs: 42,
         scheduledAtMs: 4200,
+        localId: '697bec4a-0d8c-44d1-ae64-9546283e3639',
         media: [
           MediaObject(
             contentId: 'a' * 64,
@@ -44,6 +45,14 @@ void main() {
 
       expect(draft.isStructurallyValid, isTrue);
       expect(draft.hasContent, isTrue);
+      expect(draft.toJson().containsKey('draftId'), isFalse);
+      expect(
+        SpacePostDraft.fromJson(
+          draft.toJson(includeLocalId: true),
+          spaceId,
+        )?.localId,
+        draft.localId,
+      );
       expect(
         SpacePostDraft.fromJson(draft.toJson(), spaceId)?.scheduledAtMs,
         4200,

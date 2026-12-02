@@ -25060,6 +25060,106 @@ void main() {
   );
 
   test(
+    'a committed Space draft is consumed across restart despite failed cleanup',
+    () async {
+      final storage = FaultedGroupPublicationStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final service = GroupService(storage, _FakeSigner(owner));
+      addTearDown(service.dispose);
+      final spaceId = await service.createSpace(
+        'Publication recovery',
+        visibility: SpaceVisibility.public,
+      );
+      const localId = '697bec4a-0d8c-44d1-ae64-9546283e3639';
+      const body = 'Recover this publication';
+      final submitted = SpacePostDraft(
+        spaceId: spaceId,
+        title: '',
+        body: body,
+        type: SpacePostType.post,
+        updatedAtMs: 42,
+        localId: localId,
+      );
+      Future<bool> saveDraft(GroupService groups, String id) =>
+          groups.saveSpacePostDraft(
+            spaceId,
+            title: '',
+            body: body,
+            type: SpacePostType.post,
+            localId: id,
+          );
+      expect(
+        await service.saveSpacePostDraft(
+          spaceId,
+          title: '',
+          body: 'A newer snapshot of the same editor',
+          type: SpacePostType.post,
+          localId: localId,
+        ),
+        isTrue,
+      );
+      expect(await service.publishSpacePostDraft(submitted), (
+        published: false,
+        draftCleared: false,
+      ));
+      expect(
+        (await service.spacePostDraft(spaceId))?.body,
+        'A newer snapshot of the same editor',
+      );
+      expect(await saveDraft(service, localId), isTrue);
+      expect((await service.spacePostDraft(spaceId))?.localId, localId);
+      storage.refuseDraftRemoval = true;
+      storage.losePublicationReply = true;
+      expect(await service.publishSpacePostDraft(submitted), (
+        published: true,
+        draftCleared: false,
+      ));
+      storage.losePublicationReply = false;
+      final published = (await service.postsOf(spaceId)).single;
+      expect(await service.deleteSpacePost(spaceId, published.postId), isTrue);
+      final bundle = (await service.load(spaceId))!;
+      final snapshot = service.snapshotJson(bundle);
+      expect((jsonDecode(snapshot) as Map).containsKey('draftRx'), isFalse);
+      expect(await service.ingestSnapshot(snapshot), isTrue);
+      expect(
+        await storage.loadFile('space.post-draft.v1:${spaceId.hex}'),
+        isNotNull,
+      );
+      await service.dispose();
+      await storage.close();
+      await storage.open(password: 'pw', createIfMissing: false);
+
+      final reopened = GroupService(storage, _FakeSigner(owner));
+      addTearDown(reopened.dispose);
+      expect(await reopened.spacePostDraft(spaceId), isNull);
+      expect(await reopened.publishSpacePostDraft(submitted), (
+        published: true,
+        draftCleared: false,
+      ));
+      expect(await reopened.postsOf(spaceId), isEmpty);
+      expect((await reopened.load(spaceId))!.posts, hasLength(2));
+
+      const nextId = '93b1a65f-5c47-477d-82b5-366b7915dfc2';
+      expect(await saveDraft(reopened, nextId), isTrue);
+      expect((await reopened.spacePostDraft(spaceId))?.localId, nextId);
+      expect(
+        await reopened.publishSpacePostDraft(submitted),
+        (published: true, draftCleared: true),
+        reason: 'Retrying the old submission must preserve the newer draft',
+      );
+      storage.refuseDraftRemoval = false;
+      final explicitlyRepeated = (await reopened.spacePostDraft(spaceId))!;
+      expect(await reopened.publishSpacePostDraft(explicitlyRepeated), (
+        published: true,
+        draftCleared: true,
+      ));
+      expect((await reopened.postsOf(spaceId)).single.body, body);
+      expect(await reopened.spacePostDraft(spaceId), isNull);
+    },
+  );
+
+  test(
     'Space post drafts persist locally, support large bodies and never enter P2P logs',
     () async {
       final storage = FakeHvContainer().storage();

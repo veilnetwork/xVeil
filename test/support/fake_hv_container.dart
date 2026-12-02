@@ -101,6 +101,15 @@ class FaultedGroupPublicationStorage extends HiddenVolumeStorage {
 
   Future<void> Function()? beforePublication;
   bool losePublicationReply = false;
+  bool refuseDraftRemoval = false;
+
+  @override
+  Future<void> deleteStoredFile(String fileId) async {
+    if (refuseDraftRemoval && fileId.startsWith('space.post-draft.v1:')) {
+      throw StateError('draft removal refused');
+    }
+    await super.deleteStoredFile(fileId);
+  }
 
   @override
   Future<void> storeFile(

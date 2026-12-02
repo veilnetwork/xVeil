@@ -277,6 +277,7 @@ class SpacePostDraft {
     required this.updatedAtMs,
     this.media = const [],
     this.scheduledAtMs,
+    this.localId,
   });
 
   final NodeId spaceId;
@@ -286,6 +287,13 @@ class SpacePostDraft {
   final int updatedAtMs;
   final List<MediaObject> media;
   final int? scheduledAtMs;
+
+  /// Identifies one editor draft inside its local encrypted storage.
+  final String? localId;
+
+  static final _localIdPattern = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+  );
 
   bool get hasContent =>
       title.trim().isNotEmpty || body.trim().isNotEmpty || media.isNotEmpty;
@@ -297,9 +305,10 @@ class SpacePostDraft {
       media.every((item) => item.isStructurallyValid) &&
       media.map((item) => item.contentId).toSet().length == media.length &&
       updatedAtMs >= 0 &&
+      (localId == null || _localIdPattern.hasMatch(localId!)) &&
       (scheduledAtMs == null || scheduledAtMs! >= 0);
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toJson({bool includeLocalId = false}) => {
     'v': 3,
     'sid': spaceId.hex,
     'title': title,
@@ -308,6 +317,7 @@ class SpacePostDraft {
     'updatedAt': updatedAtMs,
     if (media.isNotEmpty) 'media': [for (final item in media) item.toJson()],
     if (scheduledAtMs != null) 'scheduledAt': scheduledAtMs,
+    if (includeLocalId && localId != null) 'draftId': localId,
   };
 
   static SpacePostDraft? fromJson(Object? value, NodeId expectedSpaceId) {
@@ -318,6 +328,7 @@ class SpacePostDraft {
         value['body'] is! String ||
         value['type'] is! String ||
         value['updatedAt'] is! int ||
+        (value['draftId'] != null && value['draftId'] is! String) ||
         (value['scheduledAt'] != null && value['scheduledAt'] is! int) ||
         (value['media'] != null && value['media'] is! List)) {
       return null;
@@ -338,6 +349,7 @@ class SpacePostDraft {
       updatedAtMs: value['updatedAt'] as int,
       media: media,
       scheduledAtMs: value['scheduledAt'] as int?,
+      localId: value['draftId'] as String?,
     );
     return draft.isStructurallyValid ? draft : null;
   }

@@ -1027,6 +1027,62 @@ void main() {
     );
   }
 
+  testWidgets('reopening a publication editor skips a consumed local draft', (
+    tester,
+  ) async {
+    final storage = FaultedGroupPublicationStorage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final service = GroupService(storage, _Signer(_id(2)));
+    final spaceId = await service.createSpace(
+      'Publication recovery',
+      visibility: SpaceVisibility.public,
+    );
+    storage.refuseDraftRemoval = true;
+    try {
+      await tester.pumpWidget(
+        _host(
+          service,
+          SpacePostsScreen(spaceIdHex: spaceId.hex),
+          storage: storage,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final composer = find.byIcon(Icons.edit_outlined);
+      final body = find.byKey(const ValueKey('space-post-body-field'));
+      final publish = find.byKey(const ValueKey('space-post-publish'));
+      const text = 'Deliberately repeated text';
+      await tester.tap(composer);
+      await tester.pumpAndSettle();
+      await tester.enterText(body, text);
+      await tester.pump();
+      await tester.tap(publish);
+      await tester.pumpAndSettle();
+      expect((await service.postsOf(spaceId)).single.body, text);
+      expect(
+        await storage.loadFile('space.post-draft.v1:${spaceId.hex}'),
+        isNotNull,
+      );
+
+      await tester.tap(composer);
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(body).controller?.text, isEmpty);
+      await tester.enterText(body, text);
+      await tester.pump();
+      storage.refuseDraftRemoval = false;
+      await tester.tap(publish);
+      await tester.pumpAndSettle();
+      expect((await service.postsOf(spaceId)).map((post) => post.body), [
+        text,
+        text,
+      ]);
+      expect(await service.spacePostDraft(spaceId), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await service.dispose();
+      await storage.close();
+    }
+  });
+
   testWidgets('Space publications screen composes and publishes through ACL', (
     tester,
   ) async {

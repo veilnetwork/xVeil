@@ -319,6 +319,7 @@ class GroupBundle {
     this.postReceipts = const {},
     this.channelEpochReceipts = const {},
     this.controlReceipts = const {},
+    this.publishedDraftReceipt,
   });
   final SpaceManifest manifest;
   final List<ControlEntry> control;
@@ -432,6 +433,10 @@ class GroupBundle {
   /// arrival moment of its own does not get to pretend it has one.
   final Map<String, int> controlReceipts;
 
+  /// Last local composer submission. Committed with its post and never sent
+  /// in a snapshot. Retention can remove the post while this receipt remains.
+  final String? publishedDraftReceipt;
+
   /// The earliest moment this device is willing to believe [entry] existed:
   /// its own claim, floored by when we first held it.
   ///
@@ -463,6 +468,7 @@ class GroupBundle {
     Map<String, int>? postReceipts,
     Map<String, int>? channelEpochReceipts,
     Map<String, int>? controlReceipts,
+    String? publishedDraftReceipt,
   }) => GroupBundle(
     manifest: manifest ?? this.manifest,
     control: control ?? this.control,
@@ -485,6 +491,7 @@ class GroupBundle {
     postReceipts: postReceipts ?? this.postReceipts,
     channelEpochReceipts: channelEpochReceipts ?? this.channelEpochReceipts,
     controlReceipts: controlReceipts ?? this.controlReceipts,
+    publishedDraftReceipt: publishedDraftReceipt ?? this.publishedDraftReceipt,
   );
 }
 
@@ -6624,6 +6631,9 @@ class GroupService implements ArchiveGroups {
         postReceipts: postReceipts,
         channelEpochReceipts: channelEpochReceipts,
         controlReceipts: controlReceipts,
+        publishedDraftReceipt: d['draftRx'] is String
+            ? d['draftRx'] as String
+            : null,
       );
     } catch (error) {
       // A throw here is indistinguishable from "no such group" to every
@@ -6901,6 +6911,7 @@ class GroupService implements ArchiveGroups {
       if (b.postReceipts.isNotEmpty) 'prx': b.postReceipts,
       if (b.channelEpochReceipts.isNotEmpty) 'cex': b.channelEpochReceipts,
       if (controlReceipts.isNotEmpty) 'crx': controlReceipts,
+      if (b.publishedDraftReceipt != null) 'draftRx': b.publishedDraftReceipt,
     };
     // Published while the writes below are in flight so a concurrent read
     // waits for the new bytes instead of reading the half-replaced blob as a
@@ -12112,8 +12123,7 @@ class GroupService implements ArchiveGroups {
   String _spacePostDraftKey(NodeId spaceId) =>
       'space.post-draft.v1:${spaceId.hex}';
 
-  Future<bool> _canKeepSpacePostDraft(NodeId spaceId) async {
-    final bundle = await load(spaceId);
+  bool _canKeepSpacePostDraft(GroupBundle? bundle) {
     if (bundle == null || !bundle.manifest.isSpace) return false;
     final state = foldControlLog(
       owner: bundle.manifest.owner,
@@ -12125,24 +12135,49 @@ class GroupService implements ArchiveGroups {
     return SpaceAcl(state).allows(_signer.selfId, SpacePermission.view);
   }
 
+  Future<SpacePostDraft?> _readSpacePostDraft(NodeId spaceId) async {
+    final bytes = await _storage.loadFile(_spacePostDraftKey(spaceId));
+    if (bytes == null || bytes.isEmpty) return null;
+    return SpacePostDraft.fromJson(
+      jsonDecode(utf8.decode(bytes, allowMalformed: false)),
+      spaceId,
+    );
+  }
+
+  String? _spacePostDraftReceipt(SpacePostDraft draft) {
+    final id = draft.localId;
+    if (id == null || draft.scheduledAtMs != null) return null;
+    return crypto.sha256
+        .convert(
+          utf8.encode(
+            jsonEncode([
+              id,
+              draft.spaceId.hex,
+              draft.type.name,
+              draft.title.trim(),
+              draft.body.trim(),
+              [for (final item in draft.media) item.toJson()],
+            ]),
+          ),
+        )
+        .toString();
+  }
+
   /// Load this identity's local draft for [spaceId]. The encrypted blob is
   /// deliberately outside the signed/P2P bundle and is invisible after access
   /// is revoked, even if stale local bytes remain until storage maintenance.
   Future<SpacePostDraft?> spacePostDraft(NodeId spaceId) =>
       _serializeSpacePostDrafts(() async {
         try {
-          if (!await _canKeepSpacePostDraft(spaceId)) return null;
-          final bytes = await _storage.loadFile(_spacePostDraftKey(spaceId));
-          if (bytes == null || bytes.isEmpty) {
-            devLog(() => 'xVeil[spaces]: local post draft is not stored');
-            return null;
-          }
-          final draft = SpacePostDraft.fromJson(
-            jsonDecode(utf8.decode(bytes, allowMalformed: false)),
-            spaceId,
-          );
-          if (draft == null) {
-            devLog(() => 'xVeil[spaces]: ignored malformed local post draft');
+          final bundle = await load(spaceId);
+          if (!_canKeepSpacePostDraft(bundle)) return null;
+          final draft = await _readSpacePostDraft(spaceId);
+          if (draft != null) {
+            final receipt = _spacePostDraftReceipt(draft);
+            if (receipt != null && bundle!.publishedDraftReceipt == receipt) {
+              await _removeSpacePostDraft(spaceId);
+              return null;
+            }
           }
           return draft;
         } catch (_) {
@@ -12162,6 +12197,7 @@ class GroupService implements ArchiveGroups {
     required SpacePostType type,
     List<MediaObject> media = const [],
     int? scheduledAtMs,
+    String? localId,
   }) => _serializeSpacePostDrafts(() async {
     try {
       final draft = SpacePostDraft(
@@ -12172,9 +12208,10 @@ class GroupService implements ArchiveGroups {
         updatedAtMs: _now(),
         media: List<MediaObject>.unmodifiable(media),
         scheduledAtMs: scheduledAtMs,
+        localId: localId,
       );
       if (!draft.isStructurallyValid ||
-          !await _canKeepSpacePostDraft(spaceId)) {
+          !_canKeepSpacePostDraft(await load(spaceId))) {
         return false;
       }
       final key = _spacePostDraftKey(spaceId);
@@ -12182,7 +12219,7 @@ class GroupService implements ArchiveGroups {
         await _storage.deleteStoredFile(key);
         return true;
       }
-      final bytes = Uint8List.fromList(utf8.encode(jsonEncode(draft.toJson())));
+      final bytes = utf8.encode(jsonEncode(draft.toJson(includeLocalId: true)));
       await _storage.storeFile(key, bytes, name: 'space-post-draft');
       return true;
     } catch (_) {
@@ -12192,15 +12229,57 @@ class GroupService implements ArchiveGroups {
   });
 
   Future<bool> clearSpacePostDraft(NodeId spaceId) =>
-      _serializeSpacePostDrafts(() async {
-        try {
-          await _storage.deleteStoredFile(_spacePostDraftKey(spaceId));
-          return true;
-        } catch (_) {
-          devLog(() => 'xVeil[spaces]: failed to clear local post draft');
-          return false;
-        }
-      });
+      _serializeSpacePostDrafts(() => _removeSpacePostDraft(spaceId));
+
+  Future<bool> _removeSpacePostDraft(NodeId spaceId) async {
+    try {
+      await _storage.deleteStoredFile(_spacePostDraftKey(spaceId));
+      return true;
+    } catch (_) {
+      devLog(() => 'xVeil[spaces]: failed to clear local post draft');
+      return false;
+    }
+  }
+
+  /// Publishes an exact snapshot already saved by the local composer. Its
+  /// receipt and signed row share a commit, even if cleanup never runs.
+  Future<({bool published, bool draftCleared})> publishSpacePostDraft(
+    SpacePostDraft submitted,
+  ) => _serializeSpacePostDrafts(() async {
+    if (_disposed || !submitted.isStructurallyValid || !submitted.hasContent) {
+      return (published: false, draftCleared: false);
+    }
+    final receipt = _spacePostDraftReceipt(submitted);
+    if (receipt == null) {
+      return (published: false, draftCleared: false);
+    }
+    final spaceId = submitted.spaceId;
+    final stored = await _readSpacePostDraft(spaceId);
+    final matches = stored != null && _spacePostDraftReceipt(stored) == receipt;
+    final published = await _serialized(spaceId, () async {
+      final bundle = await load(spaceId);
+      if (bundle == null || !bundle.manifest.isSpace) return false;
+      if (bundle.publishedDraftReceipt == receipt) return true;
+      if (_disposed || !matches) return false;
+      final draft = stored;
+      return await _publishSpacePost(
+            spaceId,
+            body: draft.body,
+            title: draft.title,
+            type: draft.type,
+            media: draft.media,
+            broadcast: true,
+            loadedBundle: bundle,
+            draftReceipt: receipt,
+          ) !=
+          null;
+    });
+    return (
+      published: published,
+      draftCleared:
+          published && (!matches || await _removeSpacePostDraft(spaceId)),
+    );
+  });
 
   String _scheduledSpacePostKey(String id) => 'space.scheduled-post.v1:$id';
 
@@ -12789,6 +12868,8 @@ class GroupService implements ArchiveGroups {
     required bool broadcast,
     int? createdAtMs,
     int? publishedAtMs,
+    GroupBundle? loadedBundle,
+    String? draftReceipt,
   }) async {
     final cleartext = SpacePostCleartext(
       title: title.trim(),
@@ -12796,7 +12877,7 @@ class GroupService implements ArchiveGroups {
       media: List<MediaObject>.unmodifiable(media),
     );
     if (!cleartext.isStructurallyValid) return null;
-    final bundle = await load(spaceId);
+    final bundle = loadedBundle ?? await load(spaceId);
     if (bundle == null || !bundle.manifest.isSpace) return null;
     final currentFold = foldControlLog(
       owner: bundle.manifest.owner,
@@ -12949,6 +13030,7 @@ class GroupService implements ArchiveGroups {
       signed,
       checkpointResult.created,
       broadcast: broadcast,
+      draftReceipt: draftReceipt,
     );
     _observeSpace(
       SpaceObservationType.postPublished,
@@ -13249,10 +13331,18 @@ class GroupService implements ArchiveGroups {
     SpacePost signed,
     ControlEntry? checkpoint, {
     required bool broadcast,
+    String? draftReceipt,
   }) async {
     await _saveWithPublicationReadback(
-      bundle.copyWith(posts: [...bundle.posts, signed]),
+      bundle.copyWith(
+        posts: [...bundle.posts, signed],
+        publishedDraftReceipt: draftReceipt,
+      ),
       (committed) {
+        if (draftReceipt != null &&
+            committed.publishedDraftReceipt != draftReceipt) {
+          return false;
+        }
         final hash = _spacePostHash(signed);
         return committed.posts.any(
           (row) =>
@@ -19793,6 +19883,7 @@ class GroupService implements ArchiveGroups {
       // on the last sync, and the floor under a backdated row would vanish
       // exactly when it is needed. [_save] then stamps whatever is new.
       controlReceipts: existing?.controlReceipts ?? const <String, int>{},
+      publishedDraftReceipt: existing?.publishedDraftReceipt,
     );
     final feedAccessChanged = hadFeedAccess != hasFeedAccess;
     // Do not construct the device-only hash witness for ordinary histories.
