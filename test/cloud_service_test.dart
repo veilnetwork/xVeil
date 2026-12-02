@@ -129,6 +129,8 @@ class _CloudIndexWriteGate extends HiddenVolumeStorage {
 
   Future<void> Function()? beforePublish;
   Future<void> Function()? beforeClaimPublish;
+  Future<void> Function()? beforeSeenPublish;
+  Future<void> Function()? beforeProfileWrite;
 
   @override
   Future<void> putSetting(String key, String value) async {
@@ -140,6 +142,14 @@ class _CloudIndexWriteGate extends HiddenVolumeStorage {
     if (key == 'cloud.index.v1.active' && before != null) {
       beforePublish = null;
       await before();
+    }
+    if (beforeSeenPublish case final seen? when key == 'cloud.seen.v1.active') {
+      beforeSeenPublish = null;
+      await seen();
+    }
+    if (beforeProfileWrite case final profile? when key == 'cloud.profile.v1') {
+      beforeProfileWrite = null;
+      await profile();
     }
     await super.putSetting(key, value);
   }
@@ -3204,11 +3214,71 @@ void main() {
     },
   );
 
+  test('a refused replication setting keeps the previous profile', () async {
+    final storage = _CloudIndexWriteGate();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final service = CloudService(
+      storage,
+      _FakeSync(_id(1)),
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(service.close);
+    await service.start();
+    final refusal = StateError('replication setting refused');
+    storage.beforeProfileWrite = () async {
+      expect(service.profile.mode, CloudReplicationMode.indexOnly);
+      throw refusal;
+    };
+    const requested = CloudReplicationProfile(mode: CloudReplicationMode.all);
+    await expectLater(service.setProfile(requested), throwsA(same(refusal)));
+    expect(service.profile.mode, CloudReplicationMode.indexOnly);
+    await service.setProfile(requested);
+    expect(service.profile.mode, CloudReplicationMode.all);
+
+    final writing = Completer<void>();
+    final release = Completer<void>();
+    storage.beforeProfileWrite = () async {
+      writing.complete();
+      await release.future;
+    };
+    final changeMode = service.setReplicationMode(
+      CloudReplicationMode.selected,
+    );
+    await writing.future;
+    final select = service.setItemSelectedForReplication(
+      'keep-local',
+      selected: true,
+    );
+    try {
+      await Future<void>.delayed(Duration.zero);
+      expect(service.profile.mode, CloudReplicationMode.all);
+      expect(service.profile.selectedItemIds, isEmpty);
+    } finally {
+      release.complete();
+      await Future.wait([changeMode, select]);
+    }
+    expect(service.profile.mode, CloudReplicationMode.selected);
+    expect(service.profile.selectedItemIds, {'keep-local'});
+    await service.close();
+
+    final reopened = CloudService(
+      storage,
+      _FakeSync(_id(1)),
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(reopened.close);
+    await reopened.start();
+    expect(reopened.profile.mode, CloudReplicationMode.selected);
+    expect(reopened.profile.selectedItemIds, {'keep-local'});
+  });
+
   test(
     'a change made elsewhere stands out; our own and brand-new ones do not',
     () async {
-      final container = FakeHvContainer();
-      final storage = container.storage();
+      final storage = _CloudIndexWriteGate();
       await storage.open(password: 'pw', createIfMissing: true);
       final sync = _FakeSync(_id(1));
       final received = StreamController<String>.broadcast();
@@ -3261,7 +3331,21 @@ void main() {
         reason: 'it moved on after we last acknowledged it',
       );
 
+      final refusal = StateError('view acknowledgement refused');
+      storage.beforeSeenPublish = () async {
+        expect(service.changedElsewhere(remote), isTrue);
+        throw refusal;
+      };
+      await expectLater(service.markSeen(remote), throwsA(same(refusal)));
+      expect(service.changedElsewhere(remote), isTrue);
       await service.markSeen(remote);
+      await service.markSeen(mine);
+      final saved = await readMaterializedView(
+        key: 'cloud.seen.v1',
+        getSetting: storage.getSetting,
+        loadFile: storage.loadFile,
+      );
+      expect(jsonDecode(saved!), {remote.id: remote.revision});
       expect(
         service.changedElsewhere(remote),
         isFalse,

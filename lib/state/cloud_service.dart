@@ -496,23 +496,29 @@ class CloudService implements ArchiveCloud {
     return events;
   }
 
-  Future<void> _saveSeen() =>
-      _saveMaterialized(_seenSetting, jsonEncode(_seen));
-
   /// Record that this device has caught up with [item] as it stands now, so a
   /// later change made somewhere else is what stands out.
   Future<void> markSeen(CloudItem item) async {
-    if (_seen[item.id] == item.revision) return;
+    await start();
+    await _serialized(() async {
+      if (await _commitSeen(item)) _emit();
+    });
+  }
+
+  Future<bool> _commitSeen(CloudItem item) async {
+    final previous = _seen[item.id];
+    if (previous != null && previous >= item.revision) return false;
+    final updated = {..._seen, item.id: item.revision};
+    await _saveMaterialized(_seenSetting, jsonEncode(updated));
     _seen[item.id] = item.revision;
-    await _saveSeen();
-    _emit();
+    return true;
   }
 
   /// Whether [item] moved on after this device last acknowledged it.
   ///
   /// An item never acknowledged is NOT reported: it is new, not changed, and
   /// flagging everything on first sight would say nothing. Our own writes go
-  /// through [_postItemBestEffort], which acknowledges as it posts, so what is
+  /// through [_postLocalItem], which acknowledges as it posts, so what is
   /// left is exactly the changes that arrived from somewhere else.
   bool changedElsewhere(CloudItem item) {
     final seen = _seen[item.id];
@@ -795,7 +801,7 @@ class CloudService implements ArchiveCloud {
     final remoteBodies = {for (final row in remote) row.event.toBody()};
     for (final item in _indexRows()) {
       if (!remoteBodies.contains(item.toEvent().toBody())) {
-        _postItemBestEffort(item, local: false);
+        _postItemBestEffort(item);
       }
     }
     for (final folder in _folders.values) {
@@ -974,7 +980,7 @@ class CloudService implements ArchiveCloud {
       // Only shared GC may release the ingested content if publication fails.
       // A chat or group may already own the same bytes and manifest.
       await _commitItem(item);
-      _postItemBestEffort(item);
+      await _postLocalItem(item);
       await _claimLocalContentBestEffort(item);
       _emit();
       return item;
@@ -1034,7 +1040,7 @@ class CloudService implements ArchiveCloud {
         thumbContentId: ingest.thumbId ?? current.thumbContentId,
       );
       await _commitItem(updated);
-      _postItemBestEffort(updated);
+      await _postLocalItem(updated);
       await _claimLocalContentBestEffort(updated);
       // Withdraw this item's claim for the superseded revision. Its bytes may
       // still be shared with another item or a chat.
@@ -1151,7 +1157,7 @@ class CloudService implements ArchiveCloud {
       }
       await _commitItem(note, heads: _updatedNoteHeads(note, previousHeads));
 
-      _postItemBestEffort(note);
+      await _postLocalItem(note);
       for (final old in previousHeads) {
         if (!_cloudReferencesContent(old.contentId)) {
           await _retireLocalClaimBestEffort(old);
@@ -1246,7 +1252,7 @@ class CloudService implements ArchiveCloud {
       }
       final overflowing = _trimTrash(trash);
       await _commitItem(tombstone, trash: trash);
-      _postItemBestEffort(tombstone);
+      await _postLocalItem(tombstone);
       // The trash holds the displayed revision. Retire claims for the other
       // heads and entries that no longer fit in the trash.
       for (final item in retired) {
@@ -1283,7 +1289,7 @@ class CloudService implements ArchiveCloud {
                 : entry.item.revision);
       final restored = entry.item.restoredAs(floor + 1, _nextTimestamp());
       await _commitItem(restored, trash: Map.of(_trash)..remove(itemId));
-      _postItemBestEffort(restored);
+      await _postLocalItem(restored);
       _emit();
       return true;
     });
@@ -1603,7 +1609,7 @@ class CloudService implements ArchiveCloud {
             ? _updatedNoteHeads(moved, noteHeads(current))
             : null,
       );
-      _postItemBestEffort(moved);
+      await _postLocalItem(moved);
       _emit();
       return moved;
     });
@@ -1646,7 +1652,7 @@ class CloudService implements ArchiveCloud {
         parentContentIds: current.parentContentIds,
       );
       await _commitItem(renamed);
-      _postItemBestEffort(renamed);
+      await _postLocalItem(renamed);
       _emit();
       return renamed;
     });
@@ -1789,12 +1795,49 @@ class CloudService implements ArchiveCloud {
         .any((head) => !head.deleted && head.contentId == contentId);
   }
 
-  Future<void> setProfile(CloudReplicationProfile profile) async {
+  Future<void> setProfile(CloudReplicationProfile profile) {
+    final snapshot = CloudReplicationProfile(
+      mode: profile.mode,
+      selectedItemIds: Set.unmodifiable(profile.selectedItemIds),
+    );
+    return _updateReplicationProfile((_) => snapshot);
+  }
+
+  Future<void> setReplicationMode(CloudReplicationMode mode) =>
+      _updateReplicationProfile(
+        (current) => CloudReplicationProfile(
+          mode: mode,
+          selectedItemIds: current.selectedItemIds,
+        ),
+      );
+
+  Future<void> setItemSelectedForReplication(
+    String itemId, {
+    required bool selected,
+  }) => _updateReplicationProfile((current) {
+    final items = {...current.selectedItemIds};
+    if (selected) {
+      items.add(itemId);
+    } else {
+      items.remove(itemId);
+    }
+    return CloudReplicationProfile(
+      mode: current.mode,
+      selectedItemIds: Set.unmodifiable(items),
+    );
+  });
+
+  Future<void> _updateReplicationProfile(
+    CloudReplicationProfile Function(CloudReplicationProfile) update,
+  ) async {
     await start();
-    _profile = profile;
-    await _storage.putSetting(_profileSetting, profile.encode());
-    _emit();
-    _autoReplicate();
+    await _serialized(() async {
+      final next = update(_profile);
+      await _storage.putSetting(_profileSetting, next.encode());
+      _profile = next;
+      _emit();
+      _autoReplicate();
+    });
   }
 
   Future<List<Contact>> acceptedContacts() async {
@@ -1851,7 +1894,7 @@ class CloudService implements ArchiveCloud {
         deleted: false,
       );
       await _commitItem(item);
-      _postItemBestEffort(item);
+      await _postLocalItem(item);
       await _claimLocalContentBestEffort(item);
       _emit();
       return item;
@@ -2200,18 +2243,24 @@ class CloudService implements ArchiveCloud {
     _postClaimBestEffort(claim);
   }
 
-  /// [local] marks a post this device initiated. The reconcile backfill also
-  /// posts, but it re-publishes rows of the MERGED index — which includes what
-  /// other devices wrote — so acknowledging there would quietly mark their
-  /// changes as ours and the whole distinction would collapse.
-  void _postItemBestEffort(CloudItem item, {bool local = true}) {
-    if (local && _seen[item.id] != item.revision) {
-      _seen[item.id] = item.revision;
-      // Best-effort like the post itself: a shutdown between the write and this
-      // flush costs at most one item's acknowledgement, and the store may
-      // already be locked by then.
-      unawaited(_saveSeen().catchError((_) {}));
+  /// Acknowledge local edits. Backfill calls [_postItemBestEffort] without
+  /// acknowledging because it also posts rows written on another device.
+  Future<void> _postLocalItem(CloudItem item) async {
+    _postItemBestEffort(item);
+    try {
+      await _commitSeen(item);
+    } catch (error, stack) {
+      // The edit itself is already durable.
+      errorJournal.record(
+        kind: 'cloud-seen',
+        error: error,
+        stack: stack,
+        atMs: _now().millisecondsSinceEpoch,
+      );
     }
+  }
+
+  void _postItemBestEffort(CloudItem item) {
     try {
       final attempt = _sync.postItem(item);
       unawaited(attempt.catchError((_) => false));

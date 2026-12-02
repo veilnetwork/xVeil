@@ -4253,12 +4253,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
     if (mode == null) {
       return _json(req, {'ok': false, 'error': 'bad mode'});
     }
-    await service.setProfile(
-      CloudReplicationProfile(
-        mode: mode,
-        selectedItemIds: service.profile.selectedItemIds,
-      ),
-    );
+    await service.setReplicationMode(mode);
     return _json(req, {'ok': true, 'mode': mode.name});
   }
 

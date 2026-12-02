@@ -868,6 +868,13 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
     final service = ref.read(cloudServiceProvider);
     if (service == null) return;
     final l = AppL10n.of(context);
+    try {
+      await service.start();
+    } catch (error) {
+      if (mounted) _notice(_cloudStorageUpdateFailure(l, error));
+      return;
+    }
+    if (!mounted || service.isClosed) return;
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -2850,38 +2857,55 @@ class _ReplicationProfile extends StatefulWidget {
 }
 
 class _ReplicationProfileState extends State<_ReplicationProfile> {
-  late CloudReplicationMode _mode = widget.service.profile.mode;
+  bool _saving = false;
+  String? _error;
 
-  @override
-  void didUpdateWidget(covariant _ReplicationProfile oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _mode = widget.service.profile.mode;
+  Future<void> _changeMode(CloudReplicationMode? mode) async {
+    if (mode == null || _saving) return;
+    final l = AppL10n.of(context);
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await widget.service.setReplicationMode(mode);
+    } catch (error) {
+      if (mounted) {
+        setState(() => _error = _cloudStorageUpdateFailure(l, error));
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
+    final mode = widget.service.profile.mode;
+    final hint = switch (mode) {
+      CloudReplicationMode.all => l.cloudModeAllHint,
+      CloudReplicationMode.selected => l.cloudModeSelectedHint,
+      CloudReplicationMode.indexOnly => l.cloudModeIndexHint,
+    };
     return ListTile(
       leading: const Icon(Icons.sync_outlined),
       title: Text(l.cloudReplication),
-      subtitle: Text(switch (_mode) {
-        CloudReplicationMode.all => l.cloudModeAllHint,
-        CloudReplicationMode.selected => l.cloudModeSelectedHint,
-        CloudReplicationMode.indexOnly => l.cloudModeIndexHint,
-      }),
-      trailing: DropdownButton<CloudReplicationMode>(
-        value: _mode,
-        onChanged: (mode) async {
-          if (mode == null) return;
-          final old = widget.service.profile;
-          setState(() => _mode = mode);
-          await widget.service.setProfile(
-            CloudReplicationProfile(
-              mode: mode,
-              selectedItemIds: old.selectedItemIds,
+      subtitle: _error == null
+          ? Text(hint)
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(hint),
+                Text(
+                  _error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
             ),
-          );
-        },
+      trailing: DropdownButton<CloudReplicationMode>(
+        value: mode,
+        onChanged: _saving ? null : _changeMode,
         items: [
           DropdownMenuItem(
             value: CloudReplicationMode.all,
@@ -3106,25 +3130,43 @@ class _CloudItemTileState extends State<_CloudItemTile> {
 
   Future<void> _openNote() async {
     if (_working || widget.item.kind != CloudItemKind.note) return;
+    final note = _localNoteHead ?? widget.item;
+    final l = AppL10n.of(context);
+    unawaited(
+      widget.service
+          .markSeen(note)
+          .then<void>(
+            (_) {},
+            onError: (Object error, StackTrace _) {
+              if (mounted) _notice(_cloudStorageUpdateFailure(l, error));
+            },
+          ),
+    );
     await Navigator.push<CloudItem>(
       context,
       MaterialPageRoute(
-        builder: (context) => CloudNoteEditorScreen(
-          service: widget.service,
-          item: _localNoteHead ?? widget.item,
-        ),
+        builder: (context) =>
+            CloudNoteEditorScreen(service: widget.service, item: note),
       ),
     );
   }
 
   Future<void> _toggleSelected() async {
-    final profile = widget.service.profile;
-    final selected = {...profile.selectedItemIds};
-    if (!selected.add(widget.item.id)) selected.remove(widget.item.id);
-    await widget.service.setProfile(
-      CloudReplicationProfile(mode: profile.mode, selectedItemIds: selected),
-    );
-    if (mounted) setState(() {});
+    if (_working) return;
+    final l = AppL10n.of(context);
+    final service = widget.service;
+    final id = widget.item.id;
+    setState(() => _working = true);
+    try {
+      await service.setItemSelectedForReplication(
+        id,
+        selected: !service.profile.selectedItemIds.contains(id),
+      );
+    } catch (error) {
+      if (mounted) _notice(_cloudStorageUpdateFailure(l, error));
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
   }
 
   Future<void> _delete() async {
@@ -3425,10 +3467,7 @@ class _CloudItemTileState extends State<_CloudItemTile> {
       onTap: widget.selectionMode
           ? widget.onToggleSelection
           : widget.item.kind == CloudItemKind.note && _local == true
-          ? () {
-              unawaited(widget.service.markSeen(widget.item));
-              unawaited(_openNote());
-            }
+          ? _openNote
           : _local == true
           ? null
           : _fetch,

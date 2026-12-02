@@ -45,10 +45,11 @@ class _CloudIndexWriteFailure extends HiddenVolumeStorage {
     : super(({required password, required create}) => FakeKvLogStore());
 
   bool refuseNext = false;
+  String refusedKey = 'cloud.index.v1.active';
 
   @override
   Future<void> putSetting(String key, String value) {
-    if (refuseNext && key == 'cloud.index.v1.active') {
+    if (refuseNext && key == refusedKey) {
       refuseNext = false;
       return Future.error(
         const FileSystemException(
@@ -1308,7 +1309,7 @@ void main() {
   testWidgets('personal cloud renders imported file and replication controls', (
     tester,
   ) async {
-    final storage = FakeHvContainer().storage();
+    final storage = _CloudIndexWriteFailure();
     await storage.open(password: 'pw', createIfMissing: true);
     final service = CloudService(
       storage,
@@ -1361,6 +1362,23 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('cloud-settings')));
     await tester.pumpAndSettle();
     expect(find.text('Index only'), findsOneWidget);
+    final dropdown = find.byType(DropdownButton<CloudReplicationMode>);
+    Future<void> selectMode() async {
+      await tester.tap(dropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Selected').last);
+      await tester.pumpAndSettle();
+    }
+
+    storage
+      ..refusedKey = 'cloud.profile.v1'
+      ..refuseNext = true;
+    await selectMode();
+    expect(service.profile.mode, CloudReplicationMode.indexOnly);
+    expect(find.textContaining('No space left on device'), findsOneWidget);
+    await selectMode();
+    expect(service.profile.mode, CloudReplicationMode.selected);
+    expect(find.textContaining('No space left on device'), findsNothing);
     await tester.tapAt(const Offset(10, 10));
     await tester.pumpAndSettle();
 
