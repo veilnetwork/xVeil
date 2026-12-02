@@ -1063,6 +1063,7 @@
   "cloudImported": "File added to your cloud",
   "cloudImportFailed": "Could not import the file",
   "cloudLoadFailed": "Could not load the cloud index",
+  "cloudIndexUnreadable": "The saved index is incomplete or contains records this version cannot read.",
   "cloudReplication": "Keep on this device",
   "cloudModeAll": "Everything",
   "cloudModeSelected": "Selected",

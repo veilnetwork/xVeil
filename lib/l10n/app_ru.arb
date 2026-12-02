@@ -1049,6 +1049,7 @@
   "cloudImported": "Файл добавлен в облако",
   "cloudImportFailed": "Не удалось импортировать файл",
   "cloudLoadFailed": "Не удалось загрузить индекс облака",
+  "cloudIndexUnreadable": "Сохранённый индекс неполный или содержит записи, которые эта версия не может прочитать.",
   "cloudReplication": "Хранить на этом устройстве",
   "cloudModeAll": "Всё",
   "cloudModeSelected": "Выбранное",

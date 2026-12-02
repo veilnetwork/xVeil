@@ -274,7 +274,14 @@ class CloudService implements ArchiveCloud {
 
   Future<void> start() {
     if (_closed) return Future.error(CloudServiceClosed());
-    return _started ??= _start();
+    return _started ??= _start().then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stack) {
+        // Share a running attempt, but let the next caller retry a failed one.
+        _started = null;
+        Error.throwWithStackTrace(error, stack);
+      },
+    );
   }
 
   Future<void> _start() async {
@@ -408,26 +415,28 @@ class CloudService implements ArchiveCloud {
   }
 
   Future<void> _loadLocal() async {
-    _profile = CloudReplicationProfile.decode(
+    final profile = CloudReplicationProfile.decode(
       await _storage.getSetting(_profileSetting),
     );
-    final indexRaw = await _loadMaterialized(_indexSetting);
-    if (indexRaw != null) {
-      try {
-        final rows = jsonDecode(indexRaw);
-        if (rows is List) {
-          final events = [
-            for (final row in rows)
-              if (row is String) ?DeviceSyncEvent.fromBody(row),
-          ];
-          _items.addAll(foldCloudItems(events));
-          _noteHeads.addAll(foldCloudNoteHeads(events));
-          _folders.addAll(foldCloudFolders(events));
-          _trash.addAll(foldCloudTrash(events));
-        }
-      } catch (_) {}
-    }
+    final indexRaw = await _loadMaterialized(
+      _indexSetting,
+      requirePublishedContents: true,
+    );
+    final events = indexRaw == null
+        ? const <DeviceSyncEvent>[]
+        : _decodeIndex(indexRaw);
     final claimsRaw = await _loadMaterialized(_claimsSetting);
+    final seenRaw = await _loadMaterialized(_seenSetting, object: true);
+
+    // A previous attempt may have loaded an earlier generation before failing
+    // to reconcile. Start each attempt from the current durable snapshot.
+    _profile = profile;
+    _items = foldCloudItems(events);
+    _noteHeads = foldCloudNoteHeads(events);
+    _folders = foldCloudFolders(events);
+    _trash = foldCloudTrash(events);
+    _claims.clear();
+    _seen.clear();
     if (claimsRaw != null) {
       try {
         final rows = jsonDecode(claimsRaw);
@@ -449,7 +458,6 @@ class CloudService implements ArchiveCloud {
         }
       } catch (_) {}
     }
-    final seenRaw = await _loadMaterialized(_seenSetting, object: true);
     if (seenRaw != null) {
       try {
         final rows = jsonDecode(seenRaw);
@@ -463,6 +471,29 @@ class CloudService implements ArchiveCloud {
         }
       } catch (_) {}
     }
+  }
+
+  List<DeviceSyncEvent> _decodeIndex(String raw) {
+    final rows = jsonDecode(raw) as List;
+    final events = <DeviceSyncEvent>[];
+    for (final row in rows) {
+      final event = row is String
+          ? DeviceSyncEvent.fromBody(row, requireV1: true)
+          : null;
+      if (event == null) throw const MaterializedViewUnreadable();
+      final readable = switch (event.kind) {
+        DeviceSyncKind.cloudEntry =>
+          CloudItem.fromEvent(event) != null ||
+              CloudTrashEntry.fromEvent(event) != null,
+        DeviceSyncKind.cloudFolder => CloudFolder.fromEvent(event) != null,
+        _ => false,
+      };
+      // A newer build may have written these rows. Skipping them and
+      // reconciling would replace the index without their content roots.
+      if (!readable) throw const MaterializedViewUnreadable();
+      events.add(event);
+    }
+    return events;
   }
 
   Future<void> _saveSeen() =>
@@ -498,20 +529,24 @@ class CloudService implements ArchiveCloud {
   /// visibly: the app just forgot, on each restart, everything it had already
   /// caught up with, and `changedElsewhere` answered false for items that had
   /// in fact changed elsewhere.
-  Future<String?> _loadMaterialized(String key, {bool object = false}) =>
-      readMaterializedView(
-        key: key,
-        getSetting: _storage.getSetting,
-        loadFile: _storage.loadFile,
-        accept: (decoded) {
-          try {
-            final parsed = jsonDecode(decoded);
-            return object ? parsed is Map : parsed is List;
-          } catch (_) {
-            return false;
-          }
-        },
-      );
+  Future<String?> _loadMaterialized(
+    String key, {
+    bool object = false,
+    bool requirePublishedContents = false,
+  }) => readMaterializedView(
+    key: key,
+    getSetting: _storage.getSetting,
+    loadFile: _storage.loadFile,
+    requirePublishedContents: requirePublishedContents,
+    accept: (decoded) {
+      try {
+        final parsed = jsonDecode(decoded);
+        return object ? parsed is Map : parsed is List;
+      } catch (_) {
+        return false;
+      }
+    },
+  );
 
   /// Cloud indexes are unbounded materialized views, not preferences. A single
   /// hidden-volume setting has a ~4 KiB record cap; once enough historical
@@ -612,11 +647,14 @@ class CloudService implements ArchiveCloud {
   /// merges. Note heads are in it via [_indexRows], so an edited note travels
   /// with its history rather than only its winner.
   @override
-  Future<List<DeviceSyncEvent>> archivableCloudEvents() async => [
-    for (final item in _indexRows()) item.toEvent(),
-    for (final folder in _folders.values) folder.toEvent(),
-    for (final entry in _trash.values) entry.toEvent(),
-  ];
+  Future<List<DeviceSyncEvent>> archivableCloudEvents() async {
+    await start();
+    return [
+      for (final item in _indexRows()) item.toEvent(),
+      for (final folder in _folders.values) folder.toEvent(),
+      for (final entry in _trash.values) entry.toEvent(),
+    ];
+  }
 
   /// Take cloud rows out of an archive.
   ///

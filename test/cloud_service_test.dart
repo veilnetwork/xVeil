@@ -1022,6 +1022,67 @@ void main() {
     },
   );
 
+  for (final damage in ['missing pages', 'unknown kind', 'future version']) {
+    test('an unreadable published index survives startup ($damage)', () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      CloudService open() => CloudService(
+        storage,
+        _FakeSync(_id(1))..connected = false,
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      final first = open();
+      addTearDown(first.close);
+      final original = await first.createFolder('Known folder');
+      await first.close();
+      final active = (await storage.getSetting('cloud.index.v1.active'))!;
+      final other = active == 'a' ? 'b' : 'a';
+      final page = 'cloud.index.v1.$active.p0';
+      final saved = (await storage.loadFile(page))!;
+      expect(await storage.hasFile('cloud.index.v1.$other.p0'), isTrue);
+
+      Uint8List? corrupt;
+      if (damage == 'missing pages') {
+        await storage.deleteStoredFile(page);
+        await storage.deleteStoredFile('cloud.index.v1.$other.p0');
+      } else {
+        final unknown = jsonDecode(original.toEvent().toBody()) as Map;
+        if (damage == 'unknown kind') {
+          unknown['k'] = 'futureCloudRow';
+        } else {
+          unknown['v'] = 2;
+        }
+        final rows = (jsonDecode(utf8.decode(saved)) as List).toList()
+          ..add(jsonEncode(unknown));
+        corrupt = Uint8List.fromList(utf8.encode(jsonEncode(rows)));
+        await storage.storeFile(page, corrupt);
+      }
+
+      final cloud = open();
+      addTearDown(cloud.close);
+      await expectLater(
+        cloud.start(),
+        throwsA(isA<MaterializedViewUnreadable>()),
+      );
+      await expectLater(
+        cloud.archivableCloudEvents(),
+        throwsA(isA<MaterializedViewUnreadable>()),
+      );
+      expect(await storage.getSetting('cloud.index.v1.active'), active);
+      expect(await storage.loadFile(page), corrupt);
+      expect(
+        (await storage.sharedContentReferenceSnapshot()).complete,
+        isFalse,
+      );
+
+      await storage.storeFile(page, saved);
+      await cloud.start();
+      expect(cloud.listFolders().single.id, original.id);
+    });
+  }
+
   test('transport failure does not undo a durable local import', () async {
     final storage = FakeHvContainer().storage();
     await storage.open(password: 'pw', createIfMissing: true);

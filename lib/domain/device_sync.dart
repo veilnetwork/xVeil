@@ -220,10 +220,10 @@ class DeviceSyncEvent {
 
   /// Parse a body; null for anything malformed or from a newer vocabulary
   /// (unknown kind) — the applier just skips what it cannot understand.
-  static DeviceSyncEvent? fromBody(String body) {
+  static DeviceSyncEvent? fromBody(String body, {bool requireV1 = false}) {
     try {
       final d = jsonDecode(body);
-      if (d is! Map) return null;
+      if (d is! Map || (requireV1 && d['v'] != 1)) return null;
       final k = d['k'];
       final kind = DeviceSyncKind.fromName(k is String ? k : null);
       final key = d['id'], ts = d['ts'], p = d['p'];

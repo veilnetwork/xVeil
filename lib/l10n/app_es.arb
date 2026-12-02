@@ -1049,6 +1049,7 @@
   "cloudImported": "Archivo añadido a tu nube",
   "cloudImportFailed": "No se pudo importar el archivo",
   "cloudLoadFailed": "No se pudo cargar el índice de la nube",
+  "cloudIndexUnreadable": "El índice guardado está incompleto o contiene registros que esta versión no puede leer.",
   "cloudReplication": "Mantener en este dispositivo",
   "cloudModeAll": "Todo",
   "cloudModeSelected": "Lo seleccionado",

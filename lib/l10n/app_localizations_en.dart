@@ -2597,6 +2597,10 @@ class AppL10nEn extends AppL10n {
   String get cloudLoadFailed => 'Could not load the cloud index';
 
   @override
+  String get cloudIndexUnreadable =>
+      'The saved index is incomplete or contains records this version cannot read.';
+
+  @override
   String get cloudReplication => 'Keep on this device';
 
   @override

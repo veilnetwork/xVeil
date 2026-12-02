@@ -4496,6 +4496,12 @@ abstract class AppL10n {
   /// **'Could not load the cloud index'**
   String get cloudLoadFailed;
 
+  /// No description provided for @cloudIndexUnreadable.
+  ///
+  /// In en, this message translates to:
+  /// **'The saved index is incomplete or contains records this version cannot read.'**
+  String get cloudIndexUnreadable;
+
   /// No description provided for @cloudReplication.
   ///
   /// In en, this message translates to:

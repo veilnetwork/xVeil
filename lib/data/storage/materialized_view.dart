@@ -117,15 +117,25 @@ Future<void> writeMaterializedViewWith({
   await putSetting('$key.active', next);
 }
 
+class MaterializedViewUnreadable implements Exception {
+  const MaterializedViewUnreadable();
+
+  @override
+  String toString() => 'The saved index is incomplete or unreadable';
+}
+
 /// Read the view at [key]: the active slot first, then its predecessor.
 ///
 /// [accept] rejects a slot whose contents are the wrong shape, so a
 /// half-written or malformed slot falls through instead of being returned.
+/// With [requirePublishedContents], a saved pointer without readable contents
+/// is an error. Rebuilding an authoritative index from empty would hide data.
 Future<String?> readMaterializedView({
   required String key,
   required ViewSettingReader getSetting,
   required ViewFileReader loadFile,
   bool Function(String decoded)? accept,
+  bool requirePublishedContents = false,
 }) async {
   final active = await getSetting('$key.active');
   final slots = active == 'a' || active == 'b'
@@ -140,6 +150,9 @@ Future<String?> readMaterializedView({
     );
     if (decoded == null) continue;
     if (accept == null || accept(decoded)) return decoded;
+  }
+  if (requirePublishedContents && active != null) {
+    throw const MaterializedViewUnreadable();
   }
   return null;
 }

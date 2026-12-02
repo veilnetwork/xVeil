@@ -71,7 +71,71 @@ class _LocalSync extends _Sync {
 
 class _Network extends Fake implements CloudCapabilityNetworkPort {}
 
+class _StartFailureStorage extends HiddenVolumeStorage {
+  _StartFailureStorage({required this.failOnRead})
+    : super(({required password, required create}) => FakeKvLogStore());
+
+  final bool failOnRead;
+  final refusal = StateError('temporary storage failure');
+  bool unavailable = true;
+  int attempts = 0;
+
+  @override
+  Future<String?> getSetting(String key) async {
+    if (key == 'cloud.profile.v1') {
+      attempts++;
+      if (failOnRead && unavailable) throw refusal;
+    }
+    return super.getSetting(key);
+  }
+
+  @override
+  Future<void> putSetting(String key, String value) async {
+    if (!failOnRead && unavailable && key == 'cloud.index.v1.active') {
+      throw refusal;
+    }
+    await super.putSetting(key, value);
+  }
+}
+
 void main() {
+  for (final failOnRead in [true, false]) {
+    test(
+      'cloud startup retries a failed ${failOnRead ? 'read' : 'write'}',
+      () async {
+        final storage = _StartFailureStorage(failOnRead: failOnRead);
+        await storage.open(password: 'synthetic', createIfMissing: true);
+        addTearDown(storage.close);
+        var listeners = 0;
+        final received = StreamController<String>.broadcast(
+          onListen: () => listeners++,
+        );
+        addTearDown(received.close);
+        final cloud = CloudService(
+          storage,
+          _LocalSync(),
+          contentReceived: received.stream,
+          integrityChecks: false,
+        );
+        addTearDown(cloud.close);
+
+        final initial = cloud.start();
+        expect(cloud.start(), same(initial));
+        await expectLater(initial, throwsA(same(storage.refusal)));
+        expect(listeners, 0);
+
+        storage.unavailable = false;
+        final retry = cloud.start();
+        expect(cloud.start(), same(retry));
+        await retry;
+        expect(cloud.start(), same(retry));
+        expect(storage.attempts, 2);
+        expect(listeners, 1);
+        expect((await cloud.createFolder('Recovered')).name, 'Recovered');
+      },
+    );
+  }
+
   test(
     'cloud close joins initial reconciliation writes after local load',
     () async {

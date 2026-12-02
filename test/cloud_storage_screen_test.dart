@@ -1372,6 +1372,71 @@ void main() {
     expect(find.text('No accepted contacts to share with'), findsOneWidget);
   });
 
+  testWidgets('retry opens the existing cloud after a startup refusal', (
+    tester,
+  ) async {
+    final storage = _CloudIndexWriteFailure();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final service = CloudService(
+      storage,
+      _Sync(),
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(() {
+      unawaited(service.close());
+      unawaited(storage.close());
+    });
+    const folder = CloudFolder(
+      id: 'existing-folder',
+      name: 'Existing folder',
+      createdAtMs: 1,
+      modifiedAtMs: 1,
+      revision: 1,
+      deleted: false,
+    );
+    final note = CloudItem(
+      id: 'existing-note',
+      name: 'Existing note',
+      kind: CloudItemKind.note,
+      contentId: 'a' * 64,
+      size: 8,
+      createdAtMs: 1,
+      modifiedAtMs: 1,
+      revision: 1,
+      deleted: false,
+      folderId: folder.id,
+    );
+    await writeMaterializedView(
+      storage,
+      'cloud.index.v1',
+      jsonEncode([folder.toEvent().toBody(), note.toEvent().toBody()]),
+    );
+    storage.refuseNext = true;
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [cloudServiceProvider.overrideWithValue(service)],
+        retry: (_, _) => null,
+        child: const MaterialApp(
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+          home: CloudStorageScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Could not load the cloud index'), findsOneWidget);
+    expect(find.textContaining('No space left on device'), findsOneWidget);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Try again'));
+    await tester.pumpAndSettle();
+    expect(find.text('Could not load the cloud index'), findsNothing);
+    await tester.tap(find.byKey(ValueKey('cloud-folder-${folder.id}')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('cloud-breadcrumbs')), findsOneWidget);
+    expect(find.text('Existing note'), findsOneWidget);
+  });
+
   testWidgets('delete and restore can be retried after a failed write', (
     tester,
   ) async {

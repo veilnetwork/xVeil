@@ -2622,6 +2622,10 @@ class AppL10nRu extends AppL10n {
   String get cloudLoadFailed => 'Не удалось загрузить индекс облака';
 
   @override
+  String get cloudIndexUnreadable =>
+      'Сохранённый индекс неполный или содержит записи, которые эта версия не может прочитать.';
+
+  @override
   String get cloudReplication => 'Хранить на этом устройстве';
 
   @override

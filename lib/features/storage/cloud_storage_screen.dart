@@ -8,7 +8,10 @@ import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/error_journal.dart';
 import '../../core/ids.dart';
+import '../../data/storage/materialized_view.dart'
+    show MaterializedViewUnreadable;
 import '../../domain/cloud.dart';
 import '../../domain/cloud_capability.dart';
 import '../../domain/public_directory_pointer.dart';
@@ -1036,9 +1039,19 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
   Future<void> _showUsage() async {
     final service = ref.read(cloudServiceProvider);
     if (service == null) return;
-    final usage = await service.usage();
-    if (!mounted) return;
     final l = AppL10n.of(context);
+    final CloudUsage usage;
+    try {
+      usage = await service.usage();
+    } catch (error) {
+      if (mounted) {
+        _notice(
+          '${l.cloudLoadFailed}. ${shownCause(error, kind: 'cloud-usage')}',
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
@@ -1711,7 +1724,38 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
                       },
                       loading: () =>
                           const Center(child: CircularProgressIndicator()),
-                      error: (_, _) => Center(child: Text(l.cloudLoadFailed)),
+                      error: (error, _) => Center(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                l.cloudLoadFailed,
+                                textAlign: TextAlign.center,
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                error is MaterializedViewUnreadable
+                                    ? l.cloudIndexUnreadable
+                                    : ErrorJournal.redact(
+                                        error.toString(),
+                                        maxLength: 160,
+                                      ),
+                                textAlign: TextAlign.center,
+                              ),
+                              const SizedBox(height: 12),
+                              OutlinedButton(
+                                onPressed: () {
+                                  ref.invalidate(cloudItemsProvider);
+                                  ref.invalidate(cloudFoldersProvider);
+                                },
+                                child: Text(l.startupRetry),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ],

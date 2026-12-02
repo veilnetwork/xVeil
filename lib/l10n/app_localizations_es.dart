@@ -2620,6 +2620,10 @@ class AppL10nEs extends AppL10n {
   String get cloudLoadFailed => 'No se pudo cargar el índice de la nube';
 
   @override
+  String get cloudIndexUnreadable =>
+      'El índice guardado está incompleto o contiene registros que esta versión no puede leer.';
+
+  @override
   String get cloudReplication => 'Mantener en este dispositivo';
 
   @override
