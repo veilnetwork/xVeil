@@ -1301,15 +1301,7 @@ extension _MessagingContentPull on MessagingService {
     Future<void> writePiece(int pieceIndex, Uint8List piece) {
       if (!isCurrent()) throw const _DownloadPreparationRetired();
       if (sink == null) {
-        return _storage.storeFilePiece(
-          cid,
-          pieceIndex,
-          manifest.pieceCount,
-          manifest.pieceSize,
-          manifest.size,
-          piece,
-          name: manifest.name,
-        );
+        return _storage.storeVerifiedFilePiece(manifest, pieceIndex, piece);
       }
       final offset = pieceIndex * manifest.pieceSize;
       final next = sinkWriteTail.then((_) {
@@ -1515,7 +1507,9 @@ extension _MessagingContentPull on MessagingService {
       }
       var receivedBytes = completedBytes;
       for (final task in activeTasks) {
-        if (!task.isFinished) receivedBytes += task.receivedBytes;
+        if (!task.isFinished && task.receivedBytes > task.savedBytes) {
+          receivedBytes += task.receivedBytes - task.savedBytes;
+        }
       }
       // Only successful finalization can report full completion.
       final displayBytes = receivedBytes.clamp(0, manifest.size - 1);
@@ -1548,20 +1542,39 @@ extension _MessagingContentPull on MessagingService {
       emitProgress();
     }
 
-    void recordPulled(
-      ({NodeId peer, ContentManifest manifest, List<int> pieces}) pulled,
+    final pieceWrites = <int, Future<void>>{};
+    Future<void> publishRangePiece(
+      _ActiveRangeTask task,
+      NodeId peer,
+      ContentManifest servedManifest,
+      int index,
+      Uint8List piece,
     ) {
-      if (!isCurrent()) return;
-      completionPeer = pulled.peer;
-      completionManifest = pulled.manifest;
-      verifiedSources[pulled.peer.hex] = pulled.peer;
-      final previousBytes = completedBytes;
-      for (final piece in pulled.pieces) {
-        if (!completed.add(piece)) continue;
-        completedBytes += manifest.pieceLength(piece);
+      if (!isCurrent() || task.isFinished) {
+        throw const _DownloadPreparationRetired();
       }
-      if (completedBytes > previousBytes) _downloadResume.noteSavedProgress(cid);
-      emitProgress();
+      if (completed.contains(index)) return Future.value();
+      // The hedge and original may verify the same piece. Join the write
+      // already in progress, and publish its accounting only after it commits.
+      return pieceWrites.putIfAbsent(
+        index,
+        () => Future<void>.sync(() => writePiece(index, piece))
+            .then((_) {
+              if (!isCurrent()) return;
+              completed.add(index);
+              completedBytes += piece.length;
+              task.savedBytes += piece.length;
+              task.lastChunk.reset();
+              completionPeer = peer;
+              completionManifest = servedManifest;
+              verifiedSources[peer.hex] = peer;
+              _downloadResume.noteSavedProgress(cid);
+              emitProgress();
+            })
+            .whenComplete(() {
+              pieceWrites.remove(index);
+            }),
+      );
     }
 
     _ActiveRangeTask? takeHedge() {
@@ -1570,6 +1583,8 @@ extension _MessagingContentPull on MessagingService {
       for (final task in activeTasks) {
         if (task.hedge != null || task.isFinished) continue;
         if (task.lastChunk.elapsed < _streamRangeHedgeAfter) continue;
+        // An in-flight disk write pauses reads on this stream.
+        if (task.pieces.any(pieceWrites.containsKey)) continue;
         if (best == null || task.lastChunk.elapsed > best.lastChunk.elapsed) {
           best = task;
         }
@@ -1582,6 +1597,8 @@ extension _MessagingContentPull on MessagingService {
           .where((piece) => !completed.contains(piece))
           .toList(growable: false);
       if (pieces.isEmpty) return;
+      final skippedBytes =
+          (pieces.first - hedge.pieces.first) * manifest.pieceSize;
       activeHedges++;
       activeRangeWorkers++;
       var hedgeBytes = 0;
@@ -1608,18 +1625,19 @@ extension _MessagingContentPull on MessagingService {
           manifest,
           pieces,
           task: hedge,
-          writePiece: writePiece,
+          onVerifiedPiece: (receivedManifest, index, piece) =>
+              publishRangePiece(hedge, peer, receivedManifest, index, piece),
           beforeStreamOpen: beforeStreamOpen,
           otherRangeTick: () => otherRangeTick(hedge),
-          onPayloadChunk: (received) => notePayloadChunk(hedge, received),
+          onPayloadChunk: (received) =>
+              notePayloadChunk(hedge, skippedBytes + received),
         );
         // A failed hedge is not a transfer failure: the original worker still
         // owns the range's retry/requeue budget, so do not shrink the adaptive
         // fanout for it either.
-        if (pulled == null) return;
+        if (!pulled || hedge.isFinished) return;
         hedge.finish();
         noteRangeSuccess(hedgeBytes);
-        recordPulled(pulled);
       } catch (error) {
         _bulkStreamLog(() => 'xVeil[content]: range hedge failed: $error');
       } finally {
@@ -1657,14 +1675,21 @@ extension _MessagingContentPull on MessagingService {
         final tracked = _ActiveRangeTask(task.pieces, task.peer, retired);
         activeTasks.add(tracked);
         activeRangeWorkers++;
-        ({NodeId peer, ContentManifest manifest, List<int> pieces})? pulled;
+        final bool pulled;
         try {
           pulled = await _pullPieceRangeToStorage(
             task.peer,
             manifest,
             task.pieces,
             task: tracked,
-            writePiece: writePiece,
+            onVerifiedPiece: (receivedManifest, index, piece) =>
+                publishRangePiece(
+                  tracked,
+                  task.peer,
+                  receivedManifest,
+                  index,
+                  piece,
+                ),
             beforeStreamOpen: beforeStreamOpen,
             otherRangeTick: () => otherRangeTick(tracked),
             onPayloadChunk: (received) {
@@ -1680,21 +1705,25 @@ extension _MessagingContentPull on MessagingService {
         try {
           // A hedge still owns this range until it succeeds or fails. Keep
           // the task registered while that stream can still be active.
-          if (pulled == null) await tracked.hedge;
+          if (!pulled) await tracked.hedge;
         } finally {
           tracked.finish();
           activeTasks.remove(tracked);
         }
-        if (pulled == null) {
+        if (!pulled) {
           if (!isCurrent()) return;
-          if (task.pieces.every(completed.contains)) {
+          final missing = [
+            for (final index in task.pieces)
+              if (!completed.contains(index)) index,
+          ];
+          if (missing.isEmpty) {
             // A hedge finished this range while the original attempt was
             // failing — nothing to requeue and no failure to adapt on.
             continue;
           }
-          noteRangeFailure(task.pieces);
-          await requeueAll(task.pieces);
-          final nextDelayAttempt = task.pieces.fold<int>(
+          noteRangeFailure(missing);
+          await requeueAll(missing);
+          final nextDelayAttempt = missing.fold<int>(
             0,
             (maxAttempt, piece) =>
                 attempts[piece] > maxAttempt ? attempts[piece] : maxAttempt,
@@ -1705,7 +1734,6 @@ extension _MessagingContentPull on MessagingService {
           continue;
         }
         noteRangeSuccess(task.bytes);
-        recordPulled(pulled);
       }
     }
 
@@ -1745,40 +1773,43 @@ extension _MessagingContentPull on MessagingService {
     return true;
   }
 
-  Future<({NodeId peer, ContentManifest manifest, List<int> pieces})?>
-  _pullPieceRangeToStorage(
+  Future<bool> _pullPieceRangeToStorage(
     NodeId peer,
     ContentManifest expected,
     List<int> pieceIndices, {
     required _ActiveRangeTask task,
-    required Future<void> Function(int pieceIndex, Uint8List piece) writePiece,
+    required Future<void> Function(
+      ContentManifest manifest,
+      int pieceIndex,
+      Uint8List piece,
+    )
+    onVerifiedPiece,
     Future<void> Function()? beforeStreamOpen,
     required int Function() otherRangeTick,
     required void Function(int received) onPayloadChunk,
   }) async {
     final cid = expected.contentId;
-    if (pieceIndices.isEmpty) return null;
-    final pieces = pieceIndices.toList(growable: false);
-    final firstPiece = pieces.first;
-    final lastPiece = pieces.last;
+    if (pieceIndices.isEmpty) return false;
+    final firstPiece = pieceIndices.first;
+    final lastPiece = pieceIndices.last;
     final offset = firstPiece * expected.pieceSize;
     var rangeLen = 0;
-    for (final piece in pieces) {
+    for (final piece in pieceIndices) {
       rangeLen += expected.pieceLength(piece);
     }
     ReliableStream? current;
     var failed = false;
     try {
       if (beforeStreamOpen != null) await beforeStreamOpen();
-      if (task.isFinished) return null;
+      if (task.isFinished) return false;
       final stream = await _openInitialPullStream(
         peer,
         cid,
         stop: task.finished,
       );
-      if (stream == null || !task.track(stream)) return null;
+      if (stream == null || !task.track(stream)) return false;
       current = stream;
-      final pulled = await _readRangePayloadResumable(
+      await _readRangePayloadResumable(
         peer,
         expected,
         current,
@@ -1790,37 +1821,20 @@ extension _MessagingContentPull on MessagingService {
         beforeStreamOpen: beforeStreamOpen,
         otherRangeTick: otherRangeTick,
         onPayloadChunk: onPayloadChunk,
+        onVerifiedPiece: onVerifiedPiece,
       );
       current = null; // consumed/closed by _readRangePayloadResumable
-      final m = pulled.manifest;
-      final range = pulled.bytes;
-      var cursor = 0;
-      final verifiedPieces = <({int index, Uint8List bytes})>[];
-      for (final pieceIndex in pieces) {
-        final pieceLen = expected.pieceLength(pieceIndex);
-        final piece = Uint8List.sublistView(range, cursor, cursor + pieceLen);
-        if (!expected.verifyPiece(pieceIndex, piece)) {
-          throw StateError('piece $pieceIndex failed verify');
-        }
-        verifiedPieces.add((index: pieceIndex, bytes: piece));
-        cursor += pieceLen;
-      }
-      for (final piece in verifiedPieces) {
-        if (task.isFinished) return null;
-        await writePiece(piece.index, piece.bytes);
-      }
-      if (task.isFinished) return null;
-      return (peer: peer, manifest: m, pieces: pieces);
+      return !task.isFinished;
     } catch (e) {
       failed = true;
-      if (task.isFinished) return null;
+      if (task.isFinished) return false;
       devLog(
         () =>
             'xVeil[content]: swarm-range piece failed '
             '${cid.substring(0, 12)} p$firstPiece..$lastPiece '
             '<- ${peer.short}: $e',
       );
-      return null;
+      return false;
     } finally {
       try {
         if (failed) {
@@ -1832,9 +1846,9 @@ extension _MessagingContentPull on MessagingService {
     }
   }
 
-  /// Resume a partially read range on a fresh stream after a stall or reset.
-  Future<({ContentManifest manifest, Uint8List bytes})>
-  _readRangePayloadResumable(
+  /// Save each complete piece and keep only the unfinished piece in memory
+  /// while resuming a range on a fresh stream after a stall or reset.
+  Future<void> _readRangePayloadResumable(
     NodeId peer,
     ContentManifest expected,
     ReliableStream initialStream, {
@@ -1846,6 +1860,12 @@ extension _MessagingContentPull on MessagingService {
     Future<void> Function()? beforeStreamOpen,
     required int Function() otherRangeTick,
     required void Function(int received) onPayloadChunk,
+    required Future<void> Function(
+      ContentManifest manifest,
+      int pieceIndex,
+      Uint8List piece,
+    )
+    onVerifiedPiece,
   }) async {
     final cid = expected.contentId;
     final idle =
@@ -1853,8 +1873,8 @@ extension _MessagingContentPull on MessagingService {
             MessagingService._streamRangePayloadIdleTimeout
         ? _streamPayloadIdleTimeout
         : MessagingService._streamRangePayloadIdleTimeout;
-    final out = BytesBuilder(copy: false);
-    ContentManifest? manifest;
+    final pieceBytes = BytesBuilder(copy: false);
+    var pieceIndex = firstPiece;
     ReliableStream? current = initialStream;
     var got = 0;
     Object? lastError;
@@ -1874,6 +1894,7 @@ extension _MessagingContentPull on MessagingService {
       retryAnonymously = false;
       var openedDirect = false;
       var manifestValidated = false;
+      var processingPiece = false;
       try {
         if (current == null && beforeStreamOpen != null) {
           await beforeStreamOpen();
@@ -1926,8 +1947,10 @@ extension _MessagingContentPull on MessagingService {
         if (mfLen <= 0 || mfLen > (1 << 20)) {
           throw StateError('bad manifest len');
         }
-        final mfBytes = await MessagingService._readExactly(current, mfLen)
-            .timeout(MessagingService._streamManifestTimeout);
+        final mfBytes = await MessagingService._readExactly(
+          current,
+          mfLen,
+        ).timeout(MessagingService._streamManifestTimeout);
         if (mfBytes == null) throw StateError('manifest truncated');
         final m = ContentManifest.fromJson(
           jsonDecode(utf8.decode(mfBytes)) as Map<String, dynamic>,
@@ -1939,15 +1962,6 @@ extension _MessagingContentPull on MessagingService {
             m.pieceCount != expected.pieceCount) {
           throw StateError('manifest does not bind requested piece range');
         }
-        final previous = manifest;
-        if (previous != null &&
-            (previous.size != m.size ||
-                previous.pieceSize != m.pieceSize ||
-                previous.pieceCount != m.pieceCount ||
-                previous.contentId != m.contentId)) {
-          throw StateError('manifest changed across range resume');
-        }
-        manifest ??= m;
         manifestValidated = true;
         _bulkStreamLog(
           () =>
@@ -1958,9 +1972,10 @@ extension _MessagingContentPull on MessagingService {
         final silence = Stopwatch()..start();
         var tickAtLastChunk = otherRangeTick();
         while (got < rangeLen) {
-          final nextRemaining = rangeLen - got;
-          final maxBytes = nextRemaining < MessagingService._streamReadChunk
-              ? nextRemaining
+          final pieceLength = expected.pieceLength(pieceIndex);
+          final remainingInPiece = pieceLength - pieceBytes.length;
+          final maxBytes = remainingInPiece < MessagingService._streamReadChunk
+              ? remainingInPiece
               : MessagingService._streamReadChunk;
           final chunk = await MessagingService._awaitPayloadChunk(
             current.read(maxBytes: maxBytes),
@@ -1977,9 +1992,22 @@ extension _MessagingContentPull on MessagingService {
               'pieces $firstPiece..$lastPiece EOF after $got/$rangeLen',
             );
           }
-          out.add(chunk);
+          if (chunk.length > maxBytes) {
+            throw StateError('range stream exceeded requested read');
+          }
+          pieceBytes.add(chunk);
           got += chunk.length;
           onPayloadChunk(got);
+          if (pieceBytes.length == pieceLength) {
+            processingPiece = true;
+            final piece = pieceBytes.takeBytes();
+            if (!expected.verifyPiece(pieceIndex, piece)) {
+              throw StateError('piece $pieceIndex failed verify');
+            }
+            await onVerifiedPiece(m, pieceIndex, piece);
+            processingPiece = false;
+            pieceIndex++;
+          }
           silence
             ..reset()
             ..start();
@@ -2013,6 +2041,9 @@ extension _MessagingContentPull on MessagingService {
           await current?.abort();
         } catch (_) {}
         current = null;
+        // A bad or unwritten piece must be retried from its beginning by
+        // the range scheduler. The byte cursor below is only for read errors.
+        if (processingPiece) rethrow;
         if (openedDirect && (manifestValidated || e is TimeoutException)) {
           // Give this holder's other route a chance before counting an
           // exhausted attempt, including when no payload arrived at all.
@@ -2046,9 +2077,6 @@ extension _MessagingContentPull on MessagingService {
             'pieces $firstPiece..$lastPiece incomplete $got/$rangeLen',
           );
     }
-    final m = manifest;
-    if (m == null) throw StateError('range completed without manifest');
-    return (manifest: m, bytes: out.takeBytes());
   }
 
   Future<_TrackedPullStream?> _openInitialPullStream(

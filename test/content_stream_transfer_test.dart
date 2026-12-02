@@ -3859,6 +3859,65 @@ void main() {
     );
   });
 
+  test(
+    'a failed coalesced range saves its verified prefix before requeue',
+    () async {
+      await mB.dispose();
+      mB = MessagingService(
+        tB,
+        sB,
+        contentPacing: Duration.zero,
+        streamPayloadIdleTimeout: const Duration(milliseconds: 120),
+        streamRangeHedgeAfter: const Duration(seconds: 30),
+        streamRangeParallelism: 2,
+        streamRangeTargetBytes: 1024 * 1024,
+        streamPullMaxAttempts: 1,
+        p2pStreamAllowed: (_) async => false,
+      )..start();
+      const pieceSize = ContentManifest.defaultPieceSize;
+      const name = 'range-requeue.bin';
+      final data = _rnd(2 * pieceSize + 12345, 271);
+      final cid = ContentManifest.fromBytes(name, data).contentId;
+      final offsets = <int>[];
+      await mB.setFileDownloadPolicy(
+        mB.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
+      );
+      await mA.sendFileStreaming(b, name, data.length, (offset, length) async {
+        offsets.add(offset);
+        return Uint8List.sublistView(data, offset, offset + length);
+      }, close: () async {});
+      offsets.clear();
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      tA.acceptStreamWrappers.add(
+        (stream) => _BlackholeWriteStream(stream, passBytes: 350 * 1024),
+      );
+      final openingRetry = Completer<void>();
+      final resume = Completer<void>();
+      tB.beforeStreamOpen = (_) async {
+        if (tB.openStreamAttemptCount == 2) {
+          openingRetry.complete();
+          await resume.future;
+        }
+      };
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+      received.ignore();
+      expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+      try {
+        await openingRetry.future.timeout(const Duration(seconds: 5));
+        expect(
+          await sB.readFileRange(cid, 0, pieceSize),
+          data.sublist(0, pieceSize),
+        );
+        expect(await sB.hasFile(cid), isFalse);
+      } finally {
+        resume.complete();
+      }
+      await received.timeout(const Duration(seconds: 8));
+      expect(await sB.loadFile(cid), data);
+      expect(offsets.where((offset) => offset == 0), hasLength(1));
+    },
+  );
+
   test('STREAM range pull abandons a stalled stream early while the swarm '
       'is progressing', () async {
     await mB.dispose();
@@ -4136,8 +4195,16 @@ void main() {
   }
 
   test(
-    'STREAM range pull resumes from already stored verified pieces',
+    'STREAM range pull keeps verified pieces and repairs damaged pieces',
     () async {
+      await mB.dispose();
+      mB = MessagingService(
+        tB,
+        sB,
+        contentPacing: Duration.zero,
+        streamRangeParallelism: 2,
+        p2pStreamAllowed: (_) async => false,
+      )..start();
       final data = _rnd(700000, 41); // 3 pieces at the default 256 KiB.
       final manifest = ContentManifest.fromBytes('partial-range.bin', data);
       final cid = manifest.contentId;
@@ -4150,7 +4217,20 @@ void main() {
         Uint8List.sublistView(data, 0, manifest.pieceLength(0)),
         name: manifest.name,
       );
-      expect(await sB.hasFile(cid), isFalse, reason: 'only piece 0 is present');
+      final damagedPiece = Uint8List.fromList(
+        data.sublist(manifest.pieceSize, 2 * manifest.pieceSize),
+      );
+      damagedPiece[0] ^= 0xff;
+      await sB.storeFilePiece(
+        cid,
+        1,
+        manifest.pieceCount,
+        manifest.pieceSize,
+        manifest.size,
+        damagedPiece,
+        name: manifest.name,
+      );
+      expect(await sB.hasFile(cid), isFalse, reason: 'piece 2 is missing');
 
       await mB.setFileDownloadPolicy(
         mB.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
@@ -4180,7 +4260,7 @@ void main() {
       expect(
         serveOffsets,
         contains(ContentManifest.defaultPieceSize),
-        reason: 'the first missing piece should be fetched by range offset',
+        reason: 'the damaged piece should be fetched again by range offset',
       );
     },
   );

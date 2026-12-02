@@ -15,7 +15,10 @@ import '../core/error_journal.dart';
 import '../crypto/blake3.dart';
 import '../data/node/embedded_node.dart' show BootstrapPeerCfg, EmbeddedNode;
 import '../data/storage/file_store.dart'
-    show StoredContentManifestReads, kMaxStoredFileBytes;
+    show
+        StoredContentManifestReads,
+        VerifiedFilePieceWrites,
+        kMaxStoredFileBytes;
 import '../data/storage/storage.dart';
 import '../data/storage/message_batch_store.dart';
 import '../data/storage/message_rows_reader.dart';
@@ -5393,6 +5396,7 @@ class _ActiveRangeTask {
   final Stopwatch lastChunk;
   int payloadTicks = 0;
   int receivedBytes = 0;
+  int savedBytes = 0;
   Future<void>? hedge;
   final finished = Completer<void>();
   final _streams = <ReliableStream>{};
