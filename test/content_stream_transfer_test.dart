@@ -785,6 +785,85 @@ void main() {
     return cid;
   }
 
+  test(
+    'resending a file keeps the active stream and its restart path',
+    () async {
+      const name = 'resend-during-pull.bin';
+      const originalPath = 'mem://original.bin';
+      final bytes = _rnd(100000, 228);
+      final cid = ContentManifest.fromBytes(name, bytes).contentId;
+      await mB.setFileDownloadPolicy(
+        mB.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
+      );
+      final reading = Completer<void>();
+      final release = Completer<void>();
+      var serving = false;
+      var originalCloses = 0;
+      var temporaryCloses = 0;
+      Future<Uint8List> read(int offset, int length) async =>
+          Uint8List.sublistView(bytes, offset, offset + length);
+      await mA.sendFileStreaming(
+        b,
+        name,
+        bytes.length,
+        (offset, length) async {
+          if (serving) {
+            if (!reading.isCompleted) reading.complete();
+            await release.future;
+          }
+          return read(offset, length);
+        },
+        close: () async {
+          originalCloses++;
+        },
+        sourcePath: originalPath,
+      );
+      serving = true;
+      final stream = (await tB.openStream(a))!;
+      try {
+        await stream.write(
+          Uint8List(48)..setAll(0, [
+            for (var i = 0; i < cid.length; i += 2)
+              int.parse(cid.substring(i, i + 2), radix: 16),
+          ]),
+        );
+        await reading.future.timeout(const Duration(seconds: 4));
+        expect(
+          await mA.sendFileStreaming(
+            b,
+            name,
+            bytes.length,
+            read,
+            close: () async {
+              temporaryCloses++;
+            },
+            sourcePath: 'mem://another.bin',
+          ),
+          cid,
+        );
+        expect(originalCloses, 0);
+        expect(temporaryCloses, 1);
+        expect(
+          (await sA.loadMessages(b.hex)).map((row) => row.id),
+          hasLength(2),
+        );
+        final record = jsonDecode((await sA.getSetting('served:$cid'))!) as Map;
+        expect(record['path'], originalPath);
+        release.complete();
+        final received = BytesBuilder(copy: false);
+        while (true) {
+          final next = await stream.read().timeout(const Duration(seconds: 4));
+          if (next.isEmpty) break;
+          received.add(next);
+        }
+        expect(_containsSlice(received.takeBytes(), bytes), isTrue);
+      } finally {
+        if (!release.isCompleted) release.complete();
+        await stream.close();
+      }
+    },
+  );
+
   for (final scenario in ['header', 'payload', 'range', 'compact offer']) {
     test(
       'a stalled direct $scenario uses the anonymous stream to the same holder',

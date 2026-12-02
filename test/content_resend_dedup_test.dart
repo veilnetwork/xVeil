@@ -84,13 +84,39 @@ SpaceOpener _mem() {
   return ({required password, required bool create}) => s;
 }
 
+class _AttachmentRecords extends FakeKvLogStore {
+  StateError? refusedSource;
+
+  @override
+  int commit(List<KvLogOp> ops) {
+    final error = refusedSource;
+    if (error != null &&
+        ops.whereType<PutOp>().any(
+          (op) =>
+              op.namespace == Ns.settings &&
+              utf8.decode(op.key).startsWith('set:served:'),
+        )) {
+      throw error;
+    }
+    return super.commit(ops);
+  }
+}
+
 class _PieceStore extends HiddenVolumeStorage {
-  _PieceStore() : super(_mem());
+  _PieceStore(_AttachmentRecords records)
+    : super(({required password, required bool create}) => records);
 
   bool rejectPiecesAfterFirst = false;
   bool rejectManifest = false;
   StateError? nextContactReadError;
   StateError? outgoingFileError;
+  Future<void> Function(String)? beforeFilePresence;
+
+  @override
+  Future<bool> hasFile(String fileId) async {
+    await beforeFilePresence?.call(fileId);
+    return super.hasFile(fileId);
+  }
 
   @override
   Future<Contact?> getContact(NodeId nodeId) async {
@@ -153,6 +179,7 @@ void main() {
   late NodeId a, b;
   late _Link tA, tB;
   late _PieceStore sA;
+  late _AttachmentRecords records;
   late HiddenVolumeStorage sB;
   late MessagingService mA, mB;
 
@@ -163,7 +190,8 @@ void main() {
     tB = _Link(b);
     tA.peer = tB;
     tB.peer = tA;
-    sA = _PieceStore();
+    records = _AttachmentRecords();
+    sA = _PieceStore(records);
     sB = HiddenVolumeStorage(_mem());
     await sA.open(password: 'a', createIfMissing: true);
     await sB.open(password: 'b', createIfMissing: true);
@@ -280,6 +308,138 @@ void main() {
     );
   }
 
+  test(
+    'an interrupted journal write leaves a restartable streamed offer',
+    () async {
+      const name = 'restartable.bin';
+      const path = 'mem://restartable.bin';
+      final data = rnd(40000, 32);
+      final cid = ContentManifest.fromBytes(name, data).contentId;
+      final interrupted = StateError('device journal interrupted');
+      final mirrored = <Message>[];
+      var closes = 0;
+      Future<Uint8List> read(int offset, int length) async =>
+          Uint8List.sublistView(data, offset, offset + length);
+      mA.onMessageStored = (_, row) async {
+        final raw = await sA.getSetting('served:$cid');
+        expect(raw, isNotNull);
+        final source = jsonDecode(raw!) as Map;
+        expect(source['path'], path);
+        expect(source['size'], data.length);
+        mirrored.add(row);
+        throw interrupted;
+      };
+
+      await expectLater(
+        mA.sendFileStreaming(
+          b,
+          name,
+          data.length,
+          read,
+          close: () async {
+            closes++;
+          },
+          sourcePath: path,
+        ),
+        throwsA(same(interrupted)),
+      );
+      expect(tA.offers, 0);
+      expect(closes, 1);
+      expect(await sA.loadFile('$kContentManifestFilePrefix$cid'), isNull);
+      await mA.dispose();
+      mA = MessagingService(tA, sA, contentPacing: Duration.zero)
+        ..sourceOpener = (candidate) async {
+          expect(candidate, path);
+          return (read: read, close: () async {});
+        }
+        ..onMessageStored = (_, row) {
+          mirrored.add(row);
+        }
+        ..start();
+      final received = mB.contentReceived
+          .firstWhere((event) => event.contentId == cid)
+          .timeout(const Duration(seconds: 4));
+      final delivered = expectLater(received, completes);
+      await mA.reconcileOnConnect();
+      await delivered;
+      expect(mirrored.map((row) => row.id).toSet(), hasLength(1));
+      expect((await waitFiles(sB, a, 1)).single.id, mirrored.first.id);
+      expect(await sB.loadFile(cid), data);
+    },
+  );
+
+  test(
+    'a refused streamed source commit does not leave a file message',
+    () async {
+      final data = rnd(40000, 33);
+      const name = 'refused-source.bin';
+      final cid = ContentManifest.fromBytes(name, data).contentId;
+      final refusal = StateError('disk refused the source record');
+      var closes = 0;
+      records.refusedSource = refusal;
+      await expectLater(
+        mA.sendFileStreaming(
+          b,
+          name,
+          data.length,
+          (offset, length) async =>
+              Uint8List.sublistView(data, offset, offset + length),
+          close: () async {
+            closes++;
+          },
+          sourcePath: 'mem://refused-source.bin',
+        ),
+        throwsA(same(refusal)),
+      );
+      expect(closes, 1);
+      expect(await sA.getSetting('served:$cid'), isNull);
+      expect(await sA.loadMessages(b.hex), isEmpty);
+      expect(tA.offers, 0);
+    },
+  );
+
+  test(
+    'a sweep keeps the source of a concurrently published message',
+    () async {
+      const name = 'concurrent-sweep.bin';
+      const path = 'mem://concurrent-sweep.bin';
+      final data = rnd(40000, 34);
+      final cid = ContentManifest.fromBytes(name, data).contentId;
+      await sA.putSetting('served:$cid', 'mem://orphan.bin');
+      sA.rejectManifest = true;
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      sA.beforeFilePresence = (fileId) async {
+        if (fileId != cid || entered.isCompleted) return;
+        entered.complete();
+        await release.future;
+      };
+      final sweep = sA.sweepSettingsGarbage();
+      try {
+        await entered.future.timeout(const Duration(seconds: 4));
+        expect(
+          await mA.sendFileStreaming(
+            b,
+            name,
+            data.length,
+            (offset, length) async =>
+                Uint8List.sublistView(data, offset, offset + length),
+            close: () async {},
+            sourcePath: path,
+          ),
+          cid,
+        );
+      } finally {
+        release.complete();
+        await sweep;
+      }
+      final raw = await sA.getSetting('served:$cid');
+      expect(raw, isNotNull);
+      expect((jsonDecode(raw!) as Map)['path'], path);
+      expect((await sA.loadMessages(b.hex)).single.fileId, cid);
+    },
+  );
+
   for (final step in ['contact', 'hash', 'message']) {
     test(
       'a refused streamed send closes its unregistered source ($step)',
@@ -302,7 +462,10 @@ void main() {
               closes++;
               throw StateError('close failed');
             },
-            sourcePath: 'mem://close-after-refusal.bin',
+            // Keep the message refusal case on the pathless append API.
+            sourcePath: step == 'message'
+                ? null
+                : 'mem://close-after-refusal.bin',
           ),
           throwsA(same(error)),
         );

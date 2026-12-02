@@ -615,6 +615,12 @@ class HiddenVolumeStorage
   // Active operations only. Keep read/compare/commit ordered for one key, without
   // putting unrelated settings behind its IO or caching a completed value.
   final _metadataTails = <String, Future<void>>{};
+  static const _servedSourceLane = 'served-source';
+  static const _servedSourceKeyPrefix = 'set:served:';
+  static const _servedSourcePartPrefix = 'set:served-part:';
+  static const _servedSourceChunkPrefix = '{"sourceChunks":';
+  static const _servedSourceMaxBytes = 4 * 1024 * 1024;
+  int _servedSourceRevision = 0;
 
   Future<T> _metadataSerialized<T>(
     String key,
@@ -631,16 +637,22 @@ class HiddenVolumeStorage
   });
 
   @override
-  Future<void> putSetting(String key, String value) => _metadataSerialized(
-    'set:$key',
-    (store) async {
+  Future<void> putSetting(String key, String value) {
+    final storedKey = 'set:$key';
+    if (storedKey.startsWith(_servedSourceKeyPrefix)) {
+      return _writeServedSource((store) async {
+        final ops = await _servedSourceOps(store, storedKey, value);
+        if (ops.isNotEmpty) await store.commit(ops);
+      });
+    }
+    return _metadataSerialized(storedKey, (store) async {
       // Idempotent-write chokepoint: every commit is padded to a full bucket
       // (256 KiB) that the append-only container NEVER reclaims until a manual
       // compaction. Concurrent identical callers must compare AFTER the earlier
       // write, or every caller pays for another permanent bucket.
       // Pin this accepted operation to its space across both awaits; close and
       // erase drain it before replacing or clearing that space.
-      final settingKey = _sk('set:$key');
+      final settingKey = _sk(storedKey);
       final existing = await store.get(Ns.settings, settingKey);
       if (key == kPendingClearRequestsKey) {
         return _putClearRequests(store, settingKey, existing, _sk(value));
@@ -650,8 +662,92 @@ class HiddenVolumeStorage
         return;
       }
       await store.commit([PutOp(Ns.settings, settingKey, _sk(value))]);
-    },
+    });
+  }
+
+  Future<T> _writeServedSource<T>(Future<T> Function(AsyncKvLogStore) write) =>
+      _metadataSerialized(_servedSourceLane, (store) async {
+        try {
+          return await write(store);
+        } finally {
+          // A lost reply can also mean the write committed. Invalidate a sweep
+          // that scanned for references before it had a chance to see the row.
+          _servedSourceRevision++;
+        }
+      });
+
+  static int? _servedSourceChunkLength(String? value) {
+    if (value == null || !value.startsWith(_servedSourceChunkPrefix)) {
+      return null;
+    }
+    final length = value.endsWith('}')
+        ? int.tryParse(
+            value.substring(_servedSourceChunkPrefix.length, value.length - 1),
+          )
+        : null;
+    if (length == null ||
+        length <= _maxSettingValueBytes ||
+        length > _servedSourceMaxBytes) {
+      throw const FormatException('Invalid streamed source record length');
+    }
+    return length;
+  }
+
+  static Uint8List _servedSourcePartKey(String key, int index) => _sk(
+    '$_servedSourcePartPrefix${key.substring(_servedSourceKeyPrefix.length)}:$index',
   );
+
+  Future<List<KvLogOp>> _servedSourceOps(
+    AsyncKvLogStore store,
+    String key,
+    String value,
+  ) async {
+    final bytes = _sk(value);
+    if (bytes.length > _servedSourceMaxBytes) {
+      throw ArgumentError('Streamed source record exceeds its storage limit');
+    }
+    final storedKey = _sk(key);
+    final old = await store.get(Ns.settings, storedKey);
+    final oldLength = _servedSourceChunkLength(
+      old == null ? null : utf8.decode(old, allowMalformed: true),
+    );
+    Uint8List chunkKey(int index) => _servedSourcePartKey(key, index);
+    if (_bytesEqual(old, bytes)) return [];
+    if (oldLength == bytes.length) {
+      try {
+        if (_bytesEqual(
+          await _readSettingChunks(store, bytes.length, chunkKey),
+          bytes,
+        )) {
+          return [];
+        }
+      } on FormatException {
+        // A fresh offer repairs a head with missing parts.
+      }
+    }
+    final count = bytes.length <= _maxSettingValueBytes
+        ? 0
+        : _settingChunkCount(bytes.length);
+    final oldCount = oldLength == null ? 0 : _settingChunkCount(oldLength);
+    return [
+      PutOp(
+        Ns.settings,
+        storedKey,
+        count == 0 ? bytes : _sk('$_servedSourceChunkPrefix${bytes.length}}'),
+      ),
+      for (var i = 0; i < count; i++)
+        PutOp(
+          Ns.settings,
+          chunkKey(i),
+          Uint8List.sublistView(
+            bytes,
+            i * _maxSettingValueBytes,
+            min((i + 1) * _maxSettingValueBytes, bytes.length),
+          ),
+        ),
+      for (var i = count; i < oldCount; i++) DeleteOp(Ns.settings, chunkKey(i)),
+    ];
+  }
 
   @override
   Future<String?> getSetting(String key) async {
@@ -663,11 +759,35 @@ class HiddenVolumeStorage
         final value = utf8.decode(raw);
         final length = _clearRequestsChunkLength(value);
         if (length == null) return value;
-        return utf8.decode(await _readClearRequestsChunks(store, length));
+        return utf8.decode(
+          await _readSettingChunks(store, length, _clearRequestsChunkKey),
+        );
       });
     }
-    final raw = await _as.get(Ns.settings, _sk('set:$key'));
-    return raw == null ? null : utf8.decode(raw);
+    final storedKey = 'set:$key';
+    final session = _as;
+    final raw = await session.get(Ns.settings, _sk(storedKey));
+    final value = raw == null ? null : utf8.decode(raw);
+    if (storedKey.startsWith(_servedSourceKeyPrefix) &&
+        _servedSourceChunkLength(value) != null) {
+      return _metadataSerialized(_servedSourceLane, (store) async {
+        if (!identical(store, session)) {
+          throw StateError('storage session changed during source read');
+        }
+        final head = await store.get(Ns.settings, _sk(storedKey));
+        final current = head == null ? null : utf8.decode(head);
+        final length = _servedSourceChunkLength(current);
+        if (length == null) return current;
+        return utf8.decode(
+          await _readSettingChunks(
+            store,
+            length,
+            (index) => _servedSourcePartKey(storedKey, index),
+          ),
+        );
+      });
+    }
+    return value;
   }
 
   static const _clearRequestsChunkPrefix = 'chunks:v2:';
@@ -688,15 +808,16 @@ class HiddenVolumeStorage
     return length;
   }
 
-  static int _clearRequestsChunkCount(int length) =>
+  static int _settingChunkCount(int length) =>
       (length + _maxSettingValueBytes - 1) ~/ _maxSettingValueBytes;
 
   static Uint8List _clearRequestsChunkKey(int index) =>
       _sk('clear.requests.chunk.v2:$index');
 
-  Future<Uint8List> _readClearRequestsChunks(
+  Future<Uint8List> _readSettingChunks(
     AsyncKvLogStore store,
     int length,
+    Uint8List Function(int) chunkKey,
   ) async {
     final bytes = Uint8List(length);
     for (
@@ -704,10 +825,10 @@ class HiddenVolumeStorage
       offset < length;
       i++, offset += _maxSettingValueBytes
     ) {
-      final part = await store.get(Ns.settings, _clearRequestsChunkKey(i));
+      final part = await store.get(Ns.settings, chunkKey(i));
       final end = min(offset + _maxSettingValueBytes, length);
       if (part == null || part.length != end - offset) {
-        throw const FormatException('Incomplete pending clear requests');
+        throw const FormatException('Incomplete chunked setting');
       }
       bytes.setRange(offset, end, part);
     }
@@ -730,17 +851,19 @@ class HiddenVolumeStorage
         (oldLength != null &&
             oldLength == bytes.length &&
             _bytesEqual(
-              await _readClearRequestsChunks(store, oldLength),
+              await _readSettingChunks(
+                store,
+                oldLength,
+                _clearRequestsChunkKey,
+              ),
               bytes,
             ))) {
       return;
     }
     final count = bytes.length <= _maxSettingValueBytes
         ? 0
-        : _clearRequestsChunkCount(bytes.length);
-    final oldCount = oldLength == null
-        ? 0
-        : _clearRequestsChunkCount(oldLength);
+        : _settingChunkCount(bytes.length);
+    final oldCount = oldLength == null ? 0 : _settingChunkCount(oldLength);
     // Keep large lists in the same settings namespace, outside the file
     // store. Publish the head, parts and any old-part deletions together.
     await store.commit([
@@ -3498,6 +3621,31 @@ class HiddenVolumeStorage
   }
 
   @override
+  Future<Message> appendMessageWithSource(
+    Message message,
+    String servedSource,
+  ) {
+    final cid = message.fileId;
+    if (message.direction != MessageDirection.outgoing ||
+        cid == null ||
+        !_sharedContentIdPattern.hasMatch(cid)) {
+      return Future.error(ArgumentError('Expected an outgoing streamed file'));
+    }
+    return _withConvSequence(
+      message.conversationId,
+      message.author ?? message.conversationId,
+      () => _writeServedSource((store) async {
+        final sourceOps = await _servedSourceOps(
+          store,
+          '$_servedSourceKeyPrefix$cid',
+          servedSource,
+        );
+        return _appendMessage(message, sourceOps: sourceOps);
+      }),
+    );
+  }
+
+  @override
   Future<List<PreparedMessageWrite>?> appendMissingMessageBatch(
     List<Message> messages, {
     required Future<void> Function() beforeCommit,
@@ -3581,7 +3729,10 @@ class HiddenVolumeStorage
     return acquire(0);
   }
 
-  Future<Message> _appendMessage(Message message) async {
+  Future<Message> _appendMessage(
+    Message message, {
+    List<KvLogOp> sourceOps = const [],
+  }) async {
     // Bind (author, seq): the author is the message originator (set by the
     // messaging layer from the authenticated sender — R1; defaults to the
     // conversation peer for a bare incoming row). The seq is the message's own
@@ -3622,6 +3773,7 @@ class HiddenVolumeStorage
     await _commitAtNextMessageLogId(
       (namespace, logId) => [
         AppendLogOp(namespace, logId, _sk(_encodeMessage(stored))),
+        ...sourceOps,
         // Advance the per-(conv,author) seq cursor ONLY when we ALLOCATED it (a
         // wire event with its own seq must not bump our local counter — the two
         // streams are independent and reconciled by the fold/sync, not here).
@@ -5839,6 +5991,8 @@ class HiddenVolumeStorage
 
   @override
   Future<int> sweepSettingsGarbage({bool wholesale = false}) async {
+    final session = _as;
+    final sourceRevision = _servedSourceRevision;
     final keys = await settingsKeys();
     final doomed = <String>[];
     final blobNames = <String>[];
@@ -5897,11 +6051,20 @@ class HiddenVolumeStorage
     // Dropping a served/manifest record for content whose message is gone
     // also WITHDRAWS the offer on this side — deliberate: a deleted message
     // must not keep serving its bytes from a deniable store.
-    const perContent = ['set:saved:', 'set:served:', 'set:gone:', 'file:mf:'];
+    const perContent = [
+      'set:saved:',
+      _servedSourceKeyPrefix,
+      _servedSourcePartPrefix,
+      'set:gone:',
+      'file:mf:',
+    ];
     for (final key in keys) {
       final prefix = perContent.firstWhere(key.startsWith, orElse: () => '');
       if (prefix.isNotEmpty) {
-        final cid = key.substring(prefix.length);
+        final suffix = key.substring(prefix.length);
+        final cid = prefix == _servedSourcePartPrefix
+            ? suffix.split(':').first
+            : suffix;
         final unreferenced =
             wholesale || (liveContent != null && !liveContent.contains(cid));
         if (unreferenced && !await retainForGlobalCollector(cid)) {
@@ -6000,15 +6163,39 @@ class HiddenVolumeStorage
     // Batched deletes: each commit costs one padded bucket, so don't emit one
     // per key — but keep batches bounded so a huge sweep stays well under any
     // single-commit budget.
-    const batch = 128;
-    for (var i = 0; i < doomed.length; i += batch) {
-      final ops = <KvLogOp>[
-        for (final key in doomed.skip(i).take(batch))
-          DeleteOp(Ns.settings, _sk(key)),
+    bool isSourceKey(String key) =>
+        key.startsWith(_servedSourceKeyPrefix) ||
+        key.startsWith(_servedSourcePartPrefix);
+    Future<void> deleteSettings(AsyncKvLogStore store) async {
+      if (!identical(store, session)) {
+        throw StateError('storage session changed during settings sweep');
+      }
+      if (!wholesale && sourceRevision != _servedSourceRevision) {
+        doomed.removeWhere(isSourceKey);
+      }
+      const batch = 128;
+      // Retire heads before their parts so an interrupted sweep leaves no
+      // header referring to a record whose parts it has already removed.
+      final ordered = [
+        for (final key in doomed)
+          if (!key.startsWith(_servedSourcePartPrefix)) key,
+        for (final key in doomed)
+          if (key.startsWith(_servedSourcePartPrefix)) key,
       ];
-      await _as.commit(ops);
+      for (var i = 0; i < ordered.length; i += batch) {
+        await store.commit([
+          for (final key in ordered.skip(i).take(batch))
+            DeleteOp(Ns.settings, _sk(key)),
+        ]);
+      }
+      await _deleteBlobFiles(blobNames);
     }
-    await _deleteBlobFiles(blobNames);
+
+    if (doomed.any(isSourceKey)) {
+      await _metadataSerialized(_servedSourceLane, deleteSettings);
+    } else if (doomed.isNotEmpty) {
+      await _trackLogWrite(deleteSettings);
+    }
     return doomed.length;
   }
 

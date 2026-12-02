@@ -175,6 +175,62 @@ void main() {
         for (var i = start; i < start + 64; i++) row(i),
       ], beforeCommit: () async {});
 
+  for (final uncertain in [false, true]) {
+    test(
+      'native restart recovers both message and source or neither ($uncertain)',
+      () async {
+        final cid = 'a' * 64;
+        const path = '/folder/source.bin';
+        final source = jsonEncode({
+          'path': path,
+          'size': 40000,
+          'pieceSize': 65536,
+          'name': 'source.bin',
+          'roots': ['/folder/${'д' * 1200}', '/folder'],
+        });
+        backing.refuse = !uncertain;
+        backing.uncertain = uncertain;
+        await expectLater(
+          storage.appendMessageWithSource(row(1).copyWith(fileId: cid), source),
+          throwsStateError,
+        );
+        await reopen();
+        expect(await ids(), uncertain ? ['row-1'] : <String>[]);
+        expect(
+          await storage.getSetting('served:$cid'),
+          uncertain ? source : null,
+        );
+        final parts = 'set:served-part:$cid:';
+        expect(
+          (await storage.settingsKeys()).where((key) => key.startsWith(parts)),
+          hasLength(uncertain ? 2 : 0),
+        );
+        if (uncertain) {
+          final orphanCid = 'b' * 64;
+          await storage.putSetting('served:$orphanCid', source);
+          await storage.sweepSettingsGarbage();
+          expect(await storage.getSetting('served:$cid'), source);
+          expect(await storage.getSetting('served:$orphanCid'), isNull);
+          expect(
+            (await storage.settingsKeys()).where(
+              (key) => key.startsWith('set:served-part:$orphanCid:'),
+            ),
+            isEmpty,
+          );
+          await storage.putSetting('served:$cid', path);
+          expect(await storage.getSetting('served:$cid'), path);
+          expect(
+            (await storage.settingsKeys()).where(
+              (key) => key.startsWith(parts),
+            ),
+            isEmpty,
+          );
+        }
+      },
+      skip: skip,
+    );
+  }
+
   test(
     'native full bulk amortizes durable reservations and resets on worker restart',
     () async {

@@ -940,13 +940,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             src.size,
             src.read,
             close: src.close,
-            // Persist this path so a reoffer after a restart can re-open + re-serve
-            // (durable offers). Best-effort — works while the file stays here.
+            // Record the path so the sender can resume after a restart.
             sourcePath: path,
           );
         } catch (e) {
           devLog(() => 'xVeil[attach]: stream send failed ${file.name}: $e');
-          if (mounted) _snack(l.chatFileUnreadable);
+          if (mounted) _snack(l.chatAttachmentSendFailed);
         }
         if (mounted) _scrollToBottom(force: true);
         return;

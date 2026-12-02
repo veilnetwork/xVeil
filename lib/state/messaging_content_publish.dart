@@ -1112,6 +1112,13 @@ extension _MessagingContentPublish on MessagingService {
     // Fresh per-send msgId = a NEW filePost event (identity is (author,seq), not
     // the byte-hash → a re-send surfaces even after a delete). fileId = contentId.
     final msgId = _uuid.v4();
+    // Keep the source path and its grant when this content is already being
+    // streamed. The record must survive even if the device journal or the
+    // optional manifest blob cannot be written after the message commits.
+    final activeBeforeStore = (_activeStreamServes[cid] ?? 0) > 0
+        ? _serving[cid]?.sourceRecord
+        : null;
+    final record = liveRecord == null ? null : activeBeforeStore ?? liveRecord;
     final stored = await prepareSource(
       () => _store(
         dst,
@@ -1121,6 +1128,15 @@ extension _MessagingContentPublish on MessagingService {
         fileId: cid,
         fileName: name,
         fileSize: size,
+        servedSource: record == null
+            ? null
+            : jsonEncode({
+                'path': record.path,
+                'size': record.size,
+                'pieceSize': record.pieceSize,
+                'name': record.name,
+                if (record.roots.isNotEmpty) 'roots': record.roots,
+              }),
         thumb: thumb,
         id: msgId,
         timestamp: _now(),
@@ -1147,81 +1163,21 @@ extension _MessagingContentPublish on MessagingService {
         ? _serving[cid]
         : null;
     final activeSource = activeExisting?.source;
-    // DURABLE offer: persist the manifest + the source PATH so a reoffer after a
-    // restart can re-open the file and re-serve (best-effort; the file must still
-    // be at that path). The manifest exceeds the KV value cap → file store.
-    if (sourcePath != null && activeSource == null) {
-      // The path record and the manifest blob are persisted INDEPENDENTLY: on
-      // a bloated store the file-store write dies with IndexFull while the
-      // small KV setting still lands. The setting now carries the hashing
-      // params too, so a post-restart serve can rebuild the manifest straight
-      // from the source file when the mf: blob never made it (one RAM-bounded
-      // hashing pass — the same work the original send did).
-      try {
-        await _storage.putSetting(
-          'served:$cid',
-          jsonEncode({
-            'path': sourcePath,
-            'size': size,
-            'pieceSize': base.pieceSize,
-            'name': name,
-            // The grant this offer was made under. Recorded so a later reopen
-            // can ask whether it still holds instead of assuming it does.
-            if (liveRecord!.roots.isNotEmpty) 'roots': liveRecord.roots,
-          }),
-        );
-      } catch (e) {
-        devLog(
-          () =>
-              'xVeil[content]: durable-offer path persist failed for $cid: $e',
-        );
-      }
-      try {
-        await _storage.storeFile(
-          'mf:$cid',
-          Uint8List.fromList(utf8.encode(_contentManifestJson(m))),
-          name: 'manifest',
-        );
-      } catch (e) {
-        devLog(
-          () => 'xVeil[content]: durable-offer persist failed for $cid: $e',
-        );
-      }
-    } else if (sourcePath != null) {
-      devLog(
-        () =>
-            'xVeil[content]: keep active source/path for '
-            '${cid.substring(0, 12)} — same-content resend while streaming',
-      );
-    }
-    if (_disposed) {
-      await _contentServing._close(source);
-      return null;
-    }
-    if (activeSource != null) {
-      // We only needed this newly-opened handle to hash/identify the resend. The
-      // bytes are identical (same contentId), and an active stream is already
-      // using the previous source/path; replacing it mid-flight can close or
-      // invalidate the stream's file handle on Android file_picker cache paths.
-      await close();
-      if (_disposed) return null;
-      await _advertiseStored(
+    // Register the selected handle before awaiting I/O. For an active stream
+    // the new handle was only needed to identify the identical bytes.
+    await Future.wait<void>([
+      _advertiseStored(
         dst,
         m,
-        source: activeSource,
-        sourceRecord: activeExisting?.sourceRecord,
+        source: activeSource ?? source,
+        sourceRecord: activeSource == null
+            ? liveRecord
+            : activeExisting?.sourceRecord,
         post: (message: stored, epoch: epoch),
-      );
-    } else {
-      // Register the live source + advertise — NO stored copy.
-      await _advertiseStored(
-        dst,
-        m,
-        source: source,
-        sourceRecord: liveRecord,
-        post: (message: stored, epoch: epoch),
-      );
-    }
+      ),
+      if (activeSource != null && !_sameServeSource(activeSource, source))
+        _contentServing._close(source),
+    ]);
     devLog(
       () =>
           'xVeil[content]: stream-send advertised ${cid.substring(0, 12)} '

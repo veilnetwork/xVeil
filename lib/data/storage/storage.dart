@@ -322,6 +322,10 @@ abstract interface class Storage {
   /// sender reads the returned seq to put it on the wire.
   Future<Message> appendMessage(Message message);
 
+  /// Publish an outgoing streamed file message and its local restart source
+  /// in one commit. The source record stays in this device's settings.
+  Future<Message> appendMessageWithSource(Message message, String servedSource);
+
   /// Persist a pre-consent introduction only while the latest contact remains
   /// pending. The contact write turn also excludes accept/block during append.
   /// [isCurrent] is a pure synchronous owner/consent lease check; no I/O.

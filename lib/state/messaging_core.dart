@@ -2259,6 +2259,7 @@ class MessagingService {
     String? fileName,
     int? fileSize,
     String? fileContentId,
+    String? servedSource,
     String? thumb,
     List<InlineCustomEmoji> customEmoji = const [],
     String? id,
@@ -2313,7 +2314,9 @@ class MessagingService {
             : null,
       );
       final stored = pendingIntroduction == null
-          ? await _storage.appendMessage(message)
+          ? await (servedSource == null
+                ? _storage.appendMessage(message)
+                : _storage.appendMessageWithSource(message, servedSource))
           : await _storage.appendPendingContactIntroduction(
               message,
               isCurrent: pendingIntroduction,
