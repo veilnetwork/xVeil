@@ -170,11 +170,15 @@ class _MessagingMutations {
     NodeId peer,
     String id, {
     MessageDirection direction = MessageDirection.incoming,
+    bool retain = false,
   }) {
-    final candidates = [
-      ?_pending.remove(_key(peer, id, false)),
-      ?_pending.remove(_key(peer, id, true)),
-    ]..sort((a, b) => a.order.compareTo(b.order));
+    ({int order, _PendingOp op})? read(bool incomingOnly) {
+      final key = _key(peer, id, incomingOnly);
+      return retain ? _pending[key] : _pending.remove(key);
+    }
+
+    final candidates = [?read(false), ?read(true)]
+      ..sort((a, b) => a.order.compareTo(b.order));
     _PendingOp? winner;
     for (final candidate in candidates) {
       if (candidate.op.incomingOnly && direction != MessageDirection.incoming) {
@@ -185,6 +189,55 @@ class _MessagingMutations {
       }
     }
     return winner;
+  }
+
+  /// A delayed post proves the target of an earlier unsend. Record its slot
+  /// without saving or mirroring the body, even if publishing the deletion
+  /// later fails. Keep the buffered decision until the storage work succeeds.
+  Future<bool> applyDeleteBeforePost(NodeId peer, String id, int? seq) async {
+    if (_pending.isEmpty ||
+        takePending(peer, id, retain: true)?.isDelete != true) {
+      return false;
+    }
+    return _sequenceDeletion(() async {
+      final pending = takePending(peer, id, retain: true);
+      if (pending?.isDelete != true) return false;
+      final notifyDevices = pending!.incomingOnly;
+      final storage = _owner._storage;
+      final recorded = await storage.recordUnseenMessageDeletion(
+        peer.hex,
+        id,
+        author: peer.hex,
+        seq: seq,
+        notifyDevices: notifyDevices,
+      );
+      if (!recorded && !await storage.isMessageDeleted(peer.hex, id)) {
+        // A mirror can have supplied the target while the post was waiting.
+        // An earlier peer deletion still cannot erase an outgoing row.
+        final target = await storage.loadMessageById(peer.hex, id);
+        if (target == null) {
+          throw StateError('Pending delete target unavailable');
+        }
+        if (!notifyDevices || target.direction == MessageDirection.incoming) {
+          await completeDelete(peer, id, notifyDevices: notifyDevices);
+        }
+      } else if (!isDeleteCompleted(peer, id)) {
+        final publisher = notifyDevices ? _owner.onMessageDeleted : null;
+        if (publisher == null) {
+          rememberDeleteCompleted(peer, id);
+        } else if (!await _finishDeletion((
+              conversationId: peer.hex,
+              messageId: id,
+              mirrorPending: true,
+              peerPending: false,
+              contentId: null,
+            ), publisher: publisher)) {
+          throw StateError('Pending delete publication deferred');
+        }
+      }
+      takePending(peer, id);
+      return true;
+    });
   }
 
   bool _pendingEditWins(_PendingOp candidate, _PendingOp held) {

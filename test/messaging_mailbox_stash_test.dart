@@ -1053,16 +1053,12 @@ void main() {
       expect(erased, isEmpty);
     });
 
-    /// A tombstone can outrun the mirror that carries its message: both ride
-    /// the same log, but an oversized mirror waits for a later fetch window
-    /// while a tiny tombstone does not. `Storage.deleteMessage` writes nothing
-    /// for a message it cannot find, so without parking the erase the message
-    /// would arrive afterwards and stay for good.
-    test('an erase that arrives before its message still lands', () async {
+    test('an erase survives before its message and preserves the late slot', () async {
       await mA.acceptContact(b);
 
       await mA.applyMirroredDelete(peer: b, msgId: 'out-of-order');
       await pumpEventQueue();
+      expect(await sA.isMessageDeleted(b.hex, 'out-of-order'), isTrue);
 
       await mA.applyMirroredMessage(
         peer: b,
@@ -1070,14 +1066,17 @@ void main() {
         direction: MessageDirection.incoming,
         body: 'arrived after its own tombstone',
         tsMs: DateTime.now().millisecondsSinceEpoch,
+        author: b.hex,
+        seq: 1,
+        positionVerified: true,
       );
       await pumpEventQueue();
 
       expect(
         (await sA.loadMessages(b.hex)).map((m) => m.id),
         isNot(contains('out-of-order')),
-        reason: 'a tombstone that outran its message was spent on nothing',
       );
+      expect((await sA.conversationSync(b.hex)).highWater[b.hex], 1);
     });
 
     /// The fold replays every tombstone the group has ever carried on every

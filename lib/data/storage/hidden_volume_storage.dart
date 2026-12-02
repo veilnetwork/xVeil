@@ -2222,6 +2222,20 @@ class HiddenVolumeStorage
     String messageId, {
     String? author,
     int? seq,
+  }) => recordUnseenMessageDeletion(
+    conversationId,
+    messageId,
+    author: author,
+    seq: seq,
+  );
+
+  @override
+  Future<bool> recordUnseenMessageDeletion(
+    String conversationId,
+    String messageId, {
+    String? author,
+    int? seq,
+    bool notifyDevices = false,
   }) => _withConvSequence(
     conversationId,
     author ?? conversationId,
@@ -2243,6 +2257,7 @@ class HiddenVolumeStorage
                 'op': 'del',
                 'c': conversationId,
                 'id': messageId,
+                if (notifyDevices) 'dm': true,
                 if (author != null && seq != null) ...{'au': author, 'sq': seq},
               }),
             ),

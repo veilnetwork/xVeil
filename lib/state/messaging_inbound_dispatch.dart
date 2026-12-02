@@ -685,6 +685,11 @@ extension _MessagingInboundDispatch on MessagingService {
           await settlePost(m, id, fid, direct: true);
           return;
         }
+        if (id != null &&
+            await _mutations.applyDeleteBeforePost(m.src, id, env.seq)) {
+          await settlePost(m, id, fid, direct: true);
+          return;
+        }
         // Dedup re-sent messages (the sender's local outbox re-sends un-acked
         // ones): finish any failed own-device publication before re-ACKing.
         if (id != null && await _mirrorStoredMessageIfPresent(m.src, id)) {
@@ -702,6 +707,11 @@ extension _MessagingInboundDispatch on MessagingService {
           // A previous delivery may have committed the tombstone but failed
           // its scrub or own-device journal write. Finish before re-ACKing.
           await _mutations.applyIncomingDelete(m.src, id);
+          final seq = env.seq;
+          if (seq != null) {
+            // A sibling may have erased this id before its position was known.
+            await _storage.applyRemoteVoid(m.src.hex, m.src.hex, seq);
+          }
           // Both of these answer the sender and keep nothing, which is exactly
           // what "delivered, but the chat stayed empty" looks like from the
           // outside. Reported by the user after clearing history: everything
@@ -727,31 +737,18 @@ extension _MessagingInboundDispatch on MessagingService {
         // The peer's edit/delete of this message may have DRAINED FIRST (mailbox
         // blobs are unordered): when they sent then edited/unsent it while we
         // were offline, both deposits arrive on reconnect in arbitrary order.
-        final pending = id == null ? null : _mutations.takePending(m.src, id);
-        if (pending != null && pending.isDelete) {
-          // Honor the unsend: store then tombstone so the message never shows AND
-          // a later re-delivery is refused (isMessageDeleted above) — deniable
-          // erasure, not a transient hide. No notification for an unsent message.
-          final stored = await _store(
-            m.src,
-            MessageDirection.incoming,
-            env.body,
-            MessageStatus.delivered,
-            id: id,
-            timestamp: _wireSentAt(env),
-            customEmoji: env.customEmoji,
-            seq: env.seq,
-          );
-          if (stored != null) {
-            await _mutations.completeDelete(
-              m.src,
-              id!,
-              notifyDevices: pending.incomingOnly,
-            );
+        final pending = id == null
+            ? null
+            : _mutations.takePending(m.src, id, retain: true);
+        // A device-journal delete can have arrived during the reads above.
+        if (pending?.isDelete == true) {
+          if (!await _mutations.applyDeleteBeforePost(m.src, id!, env.seq)) {
+            throw StateError('Pending delete changed before admission');
           }
           await settlePost(m, id, fid, direct: true);
           return;
         }
+        if (pending != null) _mutations.takePending(m.src, id!);
         // Apply a buffered edit by storing the edited body directly, so the
         // latest text shows on first paint (no flash of the superseded text, and
         // the original body never hits the container — nothing to scrub).

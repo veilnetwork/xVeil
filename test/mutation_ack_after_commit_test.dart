@@ -40,13 +40,19 @@ class _Storage extends HiddenVolumeStorage {
   String? fail;
   String? held;
   final entered = Completer<void>(), release = Completer<void>();
-  int scrubs = 0;
+  int scrubs = 0, posts = 0;
   Future<void> before(String operation) async {
     if (held == operation) {
       if (!entered.isCompleted) entered.complete();
       await release.future;
     }
     if (fail == operation) throw StateError('injected storage refusal');
+  }
+
+  @override
+  Future<Message> appendMessage(Message message) {
+    posts++;
+    return super.appendMessage(message);
   }
 
   @override
@@ -97,6 +103,24 @@ class _Storage extends HiddenVolumeStorage {
   }) async {
     await before('delete');
     await super.deleteMessage(conversationId, id, intent: intent);
+  }
+
+  @override
+  Future<bool> recordUnseenMessageDeletion(
+    String conversationId,
+    String id, {
+    String? author,
+    int? seq,
+    bool notifyDevices = false,
+  }) async {
+    await before('unseen-delete');
+    return super.recordUnseenMessageDeletion(
+      conversationId,
+      id,
+      author: author,
+      seq: seq,
+      notifyDevices: notifyDevices,
+    );
   }
 
   @override
@@ -389,6 +413,48 @@ void main() {
       await receive(frame('delete'), fid: 'fixture-delete');
       expect(storage.scrubs, 1);
       expect(link.acks, contains('fixture-delete'));
+    },
+  );
+
+  test(
+    'a buffered unsend never publishes the post and survives journal refusal',
+    () async {
+      final published = <String>[];
+      service.onMessageStored = (_, row) => published.add(row.body);
+      service.onMessageDeleted = (_, _) =>
+          throw StateError('journal unavailable');
+      await receive(frame('delete'), fid: 'early-unsend');
+      const post = WireEnvelope.message('already unsent', id: 'target', seq: 1);
+      storage.fail = 'unseen-delete';
+      await receive(post);
+      expect(await storage.isMessageDeleted(peer.hex, 'target'), isFalse);
+      expect(await body(), isNull);
+      expect(published, isEmpty);
+      expect(link.acks, isEmpty);
+
+      storage.fail = null;
+      await receive(post);
+      expect(await body(), isNull);
+      expect(published, isEmpty);
+      expect(link.acks, isEmpty);
+      expect((await storage.conversationSync(peer.hex)).highWater[peer.hex], 1);
+      expect(
+        (await storage.pendingMessageDeletions()).single.mirrorPending,
+        isTrue,
+      );
+      expect(storage.posts, 0);
+
+      await restart();
+      final erased = <String>[];
+      service.onMessageDeleted = (_, id) => erased.add(id);
+      await service.retryPendingMessageDeletions();
+      expect(erased, ['target']);
+      expect(await storage.pendingMessageDeletions(), isEmpty);
+      await receive(post);
+      expect(await body(), isNull);
+      expect(link.acks, contains('target'));
+      expect(erased, ['target']);
+      expect(storage.posts, 0);
     },
   );
 

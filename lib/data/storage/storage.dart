@@ -664,6 +664,17 @@ abstract interface class Storage {
     int? seq,
   });
 
+  /// Consume an unseen post after an authorized deletion arrived first.
+  /// Atomically preserve the original sequence slot and, when requested, the
+  /// own-device publication obligation. Never stores or overwrites a body.
+  Future<bool> recordUnseenMessageDeletion(
+    String conversationId,
+    String messageId, {
+    String? author,
+    int? seq,
+    bool notifyDevices = false,
+  });
+
   /// Remove a whole conversation with [peer]: forensically delete its messages,
   /// drop the contact record + its chat-list index entry, and scrub. This is
   /// unconditional, irreversible conversation deletion. Pending-request UI

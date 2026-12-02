@@ -36,6 +36,29 @@ class _Store extends HiddenVolumeStorage {
     }
     return stored;
   }
+
+  @override
+  Future<bool> recordUnseenMessageDeletion(
+    String conversationId,
+    String id, {
+    String? author,
+    int? seq,
+    bool notifyDevices = false,
+  }) async {
+    final recorded = await super.recordUnseenMessageDeletion(
+      conversationId,
+      id,
+      author: author,
+      seq: seq,
+      notifyDevices: notifyDevices,
+    );
+    if (armed && notifyDevices) {
+      armed = false;
+      entered.complete();
+      await release.future;
+    }
+    return recorded;
+  }
 }
 
 class _Capture implements VeilTransport {
@@ -166,10 +189,18 @@ void main() {
         }
         try {
           await storage.entered.future.timeout(const Duration(seconds: 10));
-          expect(
-            await storage.loadMessageById(peer.hex, storage.staged!.id),
-            isNotNull,
-          );
+          if (shape == 'pending-delete') {
+            expect(storage.staged, isNull);
+            expect(
+              await storage.isMessageDeleted(peer.hex, 'native-append-post'),
+              isTrue,
+            );
+          } else {
+            expect(
+              await storage.loadMessageById(peer.hex, storage.staged!.id),
+              isNotNull,
+            );
+          }
           expect(published, isEmpty);
           expect(
             transport.sent.where(
@@ -183,18 +214,20 @@ void main() {
         }
         final result = await accepting;
         if (shape == 'outgoing') expect(result, isFalse);
-        final original = storage.staged!;
+        final original = storage.staged;
+        final pendingDelete = shape == 'pending-delete';
+        final originalId = pendingDelete ? 'native-append-post' : original!.id;
         expect(deletions, 1);
         expect(published, isEmpty);
-        expect(await storage.isMessageDeleted(peer.hex, original.id), isTrue);
-        expect(await storage.loadMessageById(peer.hex, original.id), isNull);
+        expect(await storage.isMessageDeleted(peer.hex, originalId), isTrue);
+        expect(await storage.loadMessageById(peer.hex, originalId), isNull);
         if (shape == 'legacy-file') {
-          expect(await storage.hasFile(original.fileId!), isFalse);
+          expect(await storage.hasFile(original!.fileId!), isFalse);
         }
         if (shape != 'outgoing') {
           expect(
             transport.sent.any(
-              (e) => e.kind == WireKind.ack && e.id == original.id,
+              (e) => e.kind == WireKind.ack && e.id == originalId,
             ),
             isTrue,
           );
@@ -233,7 +266,7 @@ void main() {
         try {
           expect(await reopened.open(password: 'fixture'), isTrue);
           expect(
-            await reopened.isMessageDeleted(peer.hex, original.id),
+            await reopened.isMessageDeleted(peer.hex, originalId),
             isTrue,
           );
           expect(
@@ -242,10 +275,12 @@ void main() {
           );
           final slots = await reopened.loadEventsSince(
             peer.hex,
-            original.author!,
+            pendingDelete ? peer.hex : original!.author!,
             0,
           );
-          final slot = slots.singleWhere((e) => e.seq == original.seq);
+          final slot = slots.singleWhere(
+            (e) => e.seq == (pendingDelete ? 1 : original!.seq),
+          );
           expect(slot.body, isNull);
           expect(slot.target, isNull);
         } finally {

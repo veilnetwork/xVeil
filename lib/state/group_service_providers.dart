@@ -650,10 +650,8 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
 
   /// A sibling erased this message, so erase it here.
   ///
-  /// Idempotent both ways: erasing an id that is already gone does nothing,
-  /// and an id that has not arrived yet is parked until it does — so the fold
-  /// replay this runs on every app start converges whatever order the mirror
-  /// and the tombstone are in.
+  /// A deletion is durable even when its post has never reached this device.
+  /// Replaying an already known tombstone changes nothing.
   Future<void> applyGoneEvent(DeviceSyncEvent event) => tasks.run(() async {
     if (event.kind != DeviceSyncKind.msgGone) return;
     final peerHex = event.payload['peer'];

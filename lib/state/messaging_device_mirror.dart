@@ -406,36 +406,26 @@ class _MessagingDeviceMirror {
   /// fires [onMessageDeleted], and an erase received from the device group
   /// must not loop back into it.
   ///
-  /// A tombstone can outrun the mirror that carries its message — both ride
-  /// the same log, but an oversized mirror is deferred to a later fetch window
-  /// while a tiny tombstone is not — and `Storage.deleteMessage` writes nothing
-  /// for a message it cannot find. So an erase with nothing to erase is PARKED
-  /// in the same pending buffer a peer's unsend uses, and [applyMessage] spends
-  /// it when the message finally lands.
+  /// A sibling's tombstone can arrive before the body, or without a body ever
+  /// having been mirrored. Persist that decision without waiting for a post.
   Future<void> applyDelete({
     required NodeId peer,
     required String msgId,
   }) async {
     if (_owner._disposed) return;
     try {
-      // Already erased here, so there is nothing to park. This is the COMMON
-      // case, not an edge one: the folded device-sync state is replayed into
-      // the appliers on every app start, so every tombstone the group has ever
-      // carried arrives again — and parking each one would churn a buffer of
-      // 512 that real pending operations share.
+      // The folded device-sync state is replayed on startup. Repeated
+      // tombstones need no writes.
       if (await _owner._storage.isMessageDeleted(peer.hex, msgId)) return;
       if (_owner._disposed) return;
-      final found = await _owner._mutations.hasMessage(peer, msgId);
-      if (_owner._disposed) return;
-      if (!found) {
-        _owner._mutations.bufferPending(peer, msgId, _PendingOp.delete());
-        return;
-      }
       // Keep the deletion and its scrub on the same session even when close
       // begins between them. Lookups above have no such write obligation.
       await _erasureWrites.run(() async {
-        await _owner._storage.deleteMessage(peer.hex, msgId);
-        await _owner._storage.scrubDeleted();
+        final storage = _owner._storage;
+        if (!await storage.recordUnseenMessageDeletion(peer.hex, msgId)) {
+          await storage.deleteMessage(peer.hex, msgId);
+          await storage.scrubDeleted();
+        }
         _owner._mutations.rememberDeleteCompleted(peer, msgId);
         _owner._signal();
       });
@@ -763,7 +753,16 @@ class _MessagingDeviceMirror {
       if (changed) _owner._signal();
       return changed || deliveryChanged;
     }
-    if (await _owner._storage.isMessageDeleted(peer.hex, msgId)) return false;
+    if (await _owner._storage.isMessageDeleted(peer.hex, msgId)) {
+      if (positionVerified == true &&
+          author != null &&
+          seq != null &&
+          !_owner._disposed &&
+          identical(binding, _owner.groupBindingsOwner)) {
+        await _owner._storage.applyRemoteVoid(peer.hex, author, seq);
+      }
+      return false;
+    }
     // A BLOCK IS A DECISION, and a sibling does not get to overrule it.
     //
     // The line above already refuses to resurrect a message deleted HERE, for

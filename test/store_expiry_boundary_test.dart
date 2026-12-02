@@ -41,6 +41,28 @@ class _GateStorage extends HiddenVolumeStorage {
     }
     return row;
   }
+
+  @override
+  Future<bool> recordUnseenMessageDeletion(
+    String conversationId,
+    String id, {
+    String? author,
+    int? seq,
+    bool notifyDevices = false,
+  }) async {
+    if (armed && notifyDevices) {
+      armed = false;
+      entered.complete();
+      await release.future;
+    }
+    return super.recordUnseenMessageDeletion(
+      conversationId,
+      id,
+      author: author,
+      seq: seq,
+      notifyDevices: notifyDevices,
+    );
+  }
 }
 
 class _Link implements VeilTransport {
@@ -288,7 +310,7 @@ void main() {
     },
   );
   test(
-    'pending delete plus append expiry publishes the deletion once',
+    'pending delete plus expiry during storage publishes the deletion once',
     () async {
       var deletions = 0;
       service.onMessageDeleted = (_, _) {
@@ -307,10 +329,14 @@ void main() {
           sentAtMs: now.millisecondsSinceEpoch,
         ),
       );
-      await expireAppend();
+      await storage.entered.future;
+      expect(storage.staged, isNull);
+      now = now.add(const Duration(seconds: 30));
+      storage.release.complete();
       await receiving;
       expect(deletions, 1);
       expect(published, isEmpty);
+      expect(rawContains('PRIVATE_DURING_APPEND'), isFalse);
       await receive(
         const WireEnvelope.del(
           'during-append',
