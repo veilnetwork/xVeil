@@ -3964,6 +3964,9 @@ class MessagingService {
       );
       _reportContentDownloadFailure(contentId);
       return ContentDownloadResult.noOffer;
+    } on _DownloadPieceWriteFailure catch (failure) {
+      if (preparation.isCurrent()) _reportPiecePullFailure(contentId, failure);
+      return ContentDownloadResult.noOffer;
     } on _DownloadPreparationRetired {
       return ContentDownloadResult.noOffer;
     } finally {

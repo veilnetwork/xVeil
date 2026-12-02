@@ -221,6 +221,7 @@ MessagingService _makeService(
   _StreamLink t,
   HiddenVolumeStorage s, {
   Duration? streamPayloadIdleTimeout,
+  int? streamRangeParallelism,
 }) => MessagingService(
   t,
   s,
@@ -228,6 +229,7 @@ MessagingService _makeService(
   plainFileStream: true,
   streamPullMaxAttempts: 2,
   streamPayloadIdleTimeout: streamPayloadIdleTimeout,
+  streamRangeParallelism: streamRangeParallelism,
 );
 
 class _HeldFileLookupStorage extends HiddenVolumeStorage {
@@ -2325,8 +2327,12 @@ void main() {
     });
   }
 
-  for (final plaintext in [false, true]) {
-    test('a datagram write failure keeps saved bytes and the download request '
+  for (final (route, plaintext) in [
+    for (final route in ['datagram', 'stream', 'range'])
+      for (final plaintext in [false, true]) (route, plaintext),
+    ('any-source range', false),
+  ]) {
+    test('a $route write failure keeps saved bytes and the download request '
         '(plaintext=$plaintext)', () async {
       await mB.dispose();
       await sB.close();
@@ -2336,11 +2342,16 @@ void main() {
       await sB.upsertContact(
         Contact(nodeId: a, status: ContactStatus.accepted),
       );
-      mB = _makeService(tB, sB)..start();
-      tB.streamOpensFail = true;
+      mB = _makeService(
+        tB,
+        sB,
+        streamRangeParallelism: route.endsWith('range') ? 1 : null,
+      )..start();
+      tB.streamOpensFail = route == 'datagram';
+      tA.dropPieceChunks = route != 'datagram';
       const pieceSize = ContentManifest.defaultPieceSize;
       final bytes = _rnd(pieceSize + 8192, 738);
-      final id = await offerToB(bytes, 'datagram-disk-recovery.bin');
+      final id = await offerToB(bytes, 'disk-recovery.bin');
 
       final dir = await Directory.systemTemp.createTemp('xveil-datagram-write');
       addTearDown(() => dir.delete(recursive: true));
@@ -2386,7 +2397,16 @@ void main() {
             throw const FileSystemException('Storage temporarily full');
           }
         };
-        expect(await mB.downloadContent(a, id), ContentDownloadResult.started);
+        final anySource = route == 'any-source range';
+        final result = anySource
+            ? await mB.downloadContentFromAny([a], id)
+            : await mB.downloadContent(a, id);
+        expect(
+          result,
+          anySource
+              ? ContentDownloadResult.noOffer
+              : ContentDownloadResult.started,
+        );
       }
 
       await failed.timeout(const Duration(seconds: 4));
@@ -2395,6 +2415,7 @@ void main() {
         await closed.future.timeout(const Duration(seconds: 2));
       }
       expect(attempts, [0, 1]);
+      if (route != 'datagram') expect(tB.openStreamAttempts[a.hex], 1);
       expect(await mB.pendingAutoResumeContentIds(), [id]);
       expect(await mB.contentSavedPath(id), isNull);
       expect(await sB.hasFile(id), isFalse);
@@ -2406,6 +2427,8 @@ void main() {
       );
 
       await mB.dispose();
+      tA.dropPieceChunks = false;
+      tB.streamOpensFail = true;
       attempts.clear();
       storage.beforeFilePiece = attempts.add;
       mB = _makeService(tB, sB)..downloadResumeStartDelay = Duration.zero;
@@ -2449,6 +2472,67 @@ void main() {
       expect(requested.first, [1]);
     });
   }
+
+  test('a range write failure stops the other open ranges', () async {
+    await mB.dispose();
+    const pieceSize = ContentManifest.defaultPieceSize;
+    mB = MessagingService(
+      tB,
+      sB,
+      plainFileStream: true,
+      streamRangeParallelism: 2,
+      streamRangeTargetBytes: pieceSize,
+    )..start();
+    tA.dropPieceChunks = true;
+    final id = await offerToB(_rnd(2 * pieceSize + 8192, 739), 'ranges.bin');
+    final directory = await Directory.systemTemp.createTemp(
+      'xveil-range-write-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    final file = File('${directory.path}/download.bin');
+    final sink = (await veilPlainFileSinkOpener(file.path))!;
+    addTearDown(sink.close);
+
+    final requested = <int>{};
+    final bothRequested = Completer<void>();
+    tB.onStreamWrite = (number) {
+      requested.add(number);
+      if (requested.length == 2 && !bothRequested.isCompleted) {
+        bothRequested.complete();
+      }
+    };
+    final aborted = <int>{};
+    tB.onStreamAbort = aborted.add;
+    var writes = 0;
+    final failed = mB.contentDownloadFailed.firstWhere((cid) => cid == id);
+    final denied = mB.contentDownloadDestinationAccessDenied.first;
+    failed.ignore();
+    denied.ignore();
+    expect(
+      await mB.downloadContentToFile(
+        a,
+        id,
+        file.path,
+        write: (_, _) async {
+          writes++;
+          await bothRequested.future.timeout(const Duration(seconds: 3));
+          throw FileSystemException(
+            'Write refused',
+            null,
+            OSError('Access denied', Platform.isWindows ? 5 : 13),
+          );
+        },
+        close: sink.close,
+      ),
+      ContentDownloadResult.started,
+    );
+    await failed.timeout(const Duration(seconds: 5));
+    expect(await denied.timeout(const Duration(seconds: 1)), file.path);
+    expect(writes, 1);
+    expect(requested, {1, 2});
+    expect(aborted, {1, 2});
+    expect(await mB.pendingAutoResumeContentIds(), [id]);
+  });
 
   for (final anySource in [false, true]) {
     test('a failed download preparation releases the destination after '

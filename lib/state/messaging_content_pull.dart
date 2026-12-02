@@ -1079,6 +1079,41 @@ extension _MessagingContentPull on MessagingService {
     return false;
   }
 
+  Future<void> _writeDownloadedPiece(
+    ContentManifest manifest,
+    int index,
+    Uint8List piece,
+    _FetchSink? sink,
+  ) async {
+    try {
+      if (sink == null) {
+        await _storage.storeVerifiedFilePiece(manifest, index, piece);
+      } else {
+        await sink.write(index * manifest.pieceSize, piece);
+      }
+    } catch (error, stack) {
+      Error.throwWithStackTrace(_DownloadPieceWriteFailure(error), stack);
+    }
+  }
+
+  void _reportPiecePullFailure(
+    String contentId,
+    _DownloadPieceWriteFailure? writeFailure, {
+    _FetchSink? sink,
+  }) {
+    if (writeFailure?.cause case FileSystemException error when sink != null) {
+      _downloadResume.reportDestinationWriteDenied(
+        contentId,
+        error,
+        path: _fetchSavePath[contentId]?.path,
+      );
+    }
+    _reportContentDownloadFailure(
+      contentId,
+      sourceFailure: writeFailure == null,
+    );
+  }
+
   Future<void> _runSwarmPullThenFallback(
     NodeId preferred,
     String cid,
@@ -1090,43 +1125,47 @@ extension _MessagingContentPull on MessagingService {
           !retired.isCompleted &&
           !_disposed &&
           !_cancelledDownloads.contains(cid);
-      if (await _pullSwarmPiecesToCompletion(peers, manifest) || !current()) {
-        return;
-      }
-      if (await _storage.hasFile(cid) || !current()) return;
-      devLog(
-        () =>
-            'xVeil[content]: swarm-range failed ${cid.substring(0, 12)}, '
-            'falling back to sequential stream',
-      );
-      final fallbackPeers = _orderedPullPeers(preferred, [
-        ...peers,
-        ...await _contentSourcePeers(preferred: preferred, contentId: cid),
-      ]);
-      if (!current()) return;
-      for (final peer in fallbackPeers) {
-        final contact = await _storage.getContact(peer);
-        if (!current()) return;
-        if (contact == null || contact.status != ContactStatus.accepted) {
-          continue;
+      try {
+        if (await _pullSwarmPiecesToCompletion(peers, manifest) || !current()) {
+          return;
         }
-        final ok = await _pullStreamToCompletion(peer, cid);
+        if (await _storage.hasFile(cid) || !current()) return;
+        devLog(
+          () =>
+              'xVeil[content]: swarm-range failed ${cid.substring(0, 12)}, '
+              'falling back to sequential stream',
+        );
+        final fallbackPeers = _orderedPullPeers(preferred, [
+          ...peers,
+          ...await _contentSourcePeers(preferred: preferred, contentId: cid),
+        ]);
+        if (!current()) return;
+        for (final peer in fallbackPeers) {
+          final contact = await _storage.getContact(peer);
+          if (!current()) return;
+          if (contact == null || contact.status != ContactStatus.accepted) {
+            continue;
+          }
+          final ok = await _pullStreamToCompletion(peer, cid);
+          if (ok == true || !current()) return;
+          if (await _storage.hasFile(cid) || !current()) return;
+        }
+        final ok = await _pullStreamToCompletion(preferred, cid);
         if (ok == true || !current()) return;
         if (await _storage.hasFile(cid) || !current()) return;
+        if (await _tryDatagramFallback(
+              preferred,
+              fallbackPeers,
+              manifest,
+              current,
+            ) ||
+            !current()) {
+          return;
+        }
+        _reportContentDownloadFailure(cid);
+      } on _DownloadPieceWriteFailure catch (failure) {
+        if (current()) _reportPiecePullFailure(cid, failure);
       }
-      final ok = await _pullStreamToCompletion(preferred, cid);
-      if (ok == true || !current()) return;
-      if (await _storage.hasFile(cid) || !current()) return;
-      if (await _tryDatagramFallback(
-            preferred,
-            fallbackPeers,
-            manifest,
-            current,
-          ) ||
-          !current()) {
-        return;
-      }
-      _reportContentDownloadFailure(cid);
     });
   }
 
@@ -1141,6 +1180,8 @@ extension _MessagingContentPull on MessagingService {
     await _contentStreams.withPullOperation<void>(cid, (retired) async {
       bool current() => !retired.isCompleted && _ownsFetchSavePath(cid, sink);
       var ok = false;
+      _DownloadPieceWriteFailure? writeFailure;
+      _pullStarted(cid);
       try {
         ok = await _pullSwarmPiecesToCompletion(peers, manifest, sink: sink);
         if (ok || !current()) return;
@@ -1179,16 +1220,19 @@ extension _MessagingContentPull on MessagingService {
           current,
           sink: sink,
         );
+      } on _DownloadPieceWriteFailure catch (failure) {
+        writeFailure = failure;
       } finally {
         if (!ok) {
           try {
             await sink.close();
           } catch (_) {}
           if (current()) {
-            _reportContentDownloadFailure(cid);
+            _reportPiecePullFailure(cid, writeFailure, sink: sink);
           }
           _forgetFetchSavePath(cid, owner: sink.saveOwner);
         }
+        _pullEnded(cid);
       }
     });
   }
@@ -1332,21 +1376,35 @@ extension _MessagingContentPull on MessagingService {
     }
 
     var failed = false;
+    _DownloadPieceWriteFailure? writeFailure;
     NodeId? completionPeer;
     ContentManifest? completionManifest;
     final verifiedSources = <String, NodeId>{};
+    final activeTasks = <_ActiveRangeTask>{};
     Future<void> sinkWriteTail = Future<void>.value();
 
-    Future<void> writePiece(int pieceIndex, Uint8List piece) {
-      if (!isCurrent()) throw const _DownloadPreparationRetired();
-      if (sink == null) {
-        return _storage.storeVerifiedFilePiece(manifest, pieceIndex, piece);
+    Future<void> commitPiece(int index, Uint8List piece) async {
+      if (!isCurrent() || writeFailure != null) {
+        throw const _DownloadPreparationRetired();
       }
-      final offset = pieceIndex * manifest.pieceSize;
-      final next = sinkWriteTail.then((_) {
-        if (!isCurrent()) throw const _DownloadPreparationRetired();
-        return sink.write(offset, piece);
-      });
+      try {
+        await _writeDownloadedPiece(manifest, index, piece, sink);
+      } on _DownloadPieceWriteFailure catch (failure) {
+        if (isCurrent() && writeFailure == null) {
+          writeFailure = failure;
+          failed = true;
+          // Other ranges share the same destination.
+          for (final task in activeTasks) {
+            task.finish();
+          }
+        }
+        rethrow;
+      }
+    }
+
+    Future<void> writePiece(int index, Uint8List piece) {
+      if (sink == null) return commitPiece(index, piece);
+      final next = sinkWriteTail.then((_) => commitPiece(index, piece));
       // The UI/soak callers use one RandomAccessFile with setPosition+write.
       // Serialize those writes here so parallel network pulls do not race the
       // file cursor.
@@ -1530,7 +1588,6 @@ extension _MessagingContentPull on MessagingService {
     int otherRangeTick(_ActiveRangeTask task) =>
         swarmPayloadTick - task.payloadTicks;
 
-    final activeTasks = <_ActiveRangeTask>{};
     unawaited(retired.future.then((_) {
       for (final task in activeTasks) {
         task.finish();
@@ -1750,7 +1807,7 @@ extension _MessagingContentPull on MessagingService {
           activeTasks.remove(tracked);
         }
         if (!pulled) {
-          if (!isCurrent()) return;
+          if (!isCurrent() || writeFailure != null) return;
           final missing = [
             for (final index in task.pieces)
               if (!completed.contains(index)) index,
@@ -1787,6 +1844,7 @@ extension _MessagingContentPull on MessagingService {
           'attempts_per_piece=${maxAttemptsPerPiece()}',
     );
     await Future.wait<void>([for (var i = 0; i < workerCount; i++) worker(i)]);
+    if (writeFailure case final failure? when isCurrent()) throw failure;
     if (!isCurrent() ||
         failed ||
         completed.length < manifest.pieceCount ||
@@ -2282,6 +2340,7 @@ extension _MessagingContentPull on MessagingService {
     var ok = false;
     var handedOff = false;
     var storedExportFailed = false;
+    _DownloadPieceWriteFailure? writeFailure;
     int? datagramProbeAtPiece;
     Object? lastError;
     ReliableStream? stream = initialStream;
@@ -2599,11 +2658,7 @@ extension _MessagingContentPull on MessagingService {
             if (!m.verifyPiece(pi, piece)) {
               throw StateError('piece $pi failed verify');
             }
-            if (sink != null) {
-              await sink.write(pi * m.pieceSize, piece);
-            } else {
-              await _storage.storeVerifiedFilePiece(m, pi, piece);
-            }
+            await _writeDownloadedPiece(m, pi, piece, sink);
             committedPieces++;
             if (isCurrent() && piece.isNotEmpty) {
               _downloadResume.noteSavedProgress(cid);
@@ -2630,6 +2685,11 @@ extension _MessagingContentPull on MessagingService {
         } catch (e) {
           attemptFailed = true;
           if (!isCurrent()) break;
+          if (e is _DownloadPieceWriteFailure) {
+            writeFailure = e;
+            lastError = e.cause;
+            break;
+          }
           if (e is _LegacyContentStream && legacyPeers.add(attemptPeer)) {
             anonymousRetry = alternate;
             attempt--;
@@ -2701,7 +2761,6 @@ extension _MessagingContentPull on MessagingService {
       if (unusedStream != null) {
         await _MessagingContentStreamLifecycle._abort(unusedStream);
       }
-      _pullEnded(cid);
       if (!ok && !handedOff && lastError != null) {
         devLog(
           () =>
@@ -2715,12 +2774,14 @@ extension _MessagingContentPull on MessagingService {
         } catch (_) {}
       }
       if (!ok && !handedOff && isCurrent() && emitFailure) {
-        _reportContentDownloadFailure(cid);
+        _reportPiecePullFailure(cid, writeFailure, sink: sink);
       }
       if (!ok && !handedOff && sink != null && closeSinkOnFailure) {
         _forgetFetchSavePath(cid, owner: sink.saveOwner);
       }
+      _pullEnded(cid);
     }
+    if (writeFailure case final failure? when !emitFailure) throw failure;
     return ok;
   }
 
@@ -3308,6 +3369,14 @@ extension _MessagingContentPull on MessagingService {
 }
 
 enum _FileOfferAdmission { rejected, existing, inserted }
+
+/// A verified piece reached local storage, where the write failed. The
+/// persisted request can retry without switching the transfer protocol.
+final class _DownloadPieceWriteFailure implements Exception {
+  const _DownloadPieceWriteFailure(this.cause);
+
+  final Object cause;
+}
 
 /// The peer answered the marked request with a legacy manifest-only response.
 class _LegacyContentStream implements Exception {
