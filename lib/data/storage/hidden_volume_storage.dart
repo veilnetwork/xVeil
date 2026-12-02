@@ -2672,19 +2672,61 @@ class HiddenVolumeStorage
 
   @override
   Future<StoredFileRepairResult> prepareFileRepair(
-    String fileId,
-    int offset,
-    int length,
-    bool Function(Uint8List) isValid,
-  ) => _fileSerialized(() async {
-    final bytes = await _readStoredFileRange(fileId, offset, length);
-    if (bytes != null && isValid(bytes)) return StoredFileRepairResult.recheck;
-    if (bytes == null && !await hasFile(fileId)) {
-      return StoredFileRepairResult.resume;
+    ContentManifest manifest,
+    List<int> suspectPieces,
+  ) {
+    final suspects = suspectPieces.toSet();
+    if (!manifest.isSelfConsistent ||
+        suspects.any((index) => index < 0 || index >= manifest.pieceCount)) {
+      throw ArgumentError('invalid stored file repair layout');
     }
-    await _deleteStoredFile(fileId);
-    return StoredFileRepairResult.discarded;
-  });
+    final fileId = manifest.contentId;
+    return _fileSerialized(() async {
+      final disk = await _odMeta(fileId);
+      if (disk != null) {
+        final blobs = _blobs;
+        if (blobs == null) return StoredFileRepairResult.resume;
+        final name = disk['fn'];
+        if (disk['sz'] != manifest.size ||
+            disk['ps'] != manifest.pieceSize ||
+            disk['pc'] != manifest.pieceCount ||
+            name is! String ||
+            !RegExp(r'^[A-Za-z0-9_-]{16}$').hasMatch(name)) {
+          throw StateError('stored blob and repair manifest layouts differ');
+        }
+        final key = base64.decode(disk['k'] as String);
+        var needsDownload = false;
+        for (final index in suspects) {
+          if (await blobs.removeDamagedPiece(name, key, manifest, index)) {
+            needsDownload = true;
+          }
+        }
+        return needsDownload
+            ? StoredFileRepairResult.resume
+            : StoredFileRepairResult.recheck;
+      }
+
+      final damaged = <int>[];
+      for (final index in suspects) {
+        final bytes = await _readStoredFileRange(
+          fileId,
+          index * manifest.pieceSize,
+          manifest.pieceLength(index),
+        );
+        if (bytes == null || !manifest.verifyPiece(index, bytes)) {
+          damaged.add(index);
+        }
+      }
+      if (damaged.isEmpty) return StoredFileRepairResult.recheck;
+      final files = AsyncFileStore(_as);
+      if (await files.unpublishDamagedStreamedPieces(manifest, damaged)) {
+        return StoredFileRepairResult.resume;
+      }
+      if (!await hasFile(fileId)) return StoredFileRepairResult.resume;
+      await _deleteStoredFile(fileId);
+      return StoredFileRepairResult.discarded;
+    });
+  }
 
   @override
   Future<bool> tryRepairStoredFilePiece(

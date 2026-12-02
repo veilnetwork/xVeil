@@ -32,15 +32,13 @@ abstract interface class StoredFilePresenceReader {
 
 enum StoredFileRepairResult { recheck, resume, discarded }
 
-/// Recheck the failed range under the same gate as file and piece writes.
-/// A matching range requires another verification pass. A missing range in an
-/// unfinished download leaves its stored pieces available for resuming.
+/// Recheck the failed pieces under the same gate as file and piece writes.
+/// Unpublish damaged pieces from a streamed file so its intact pieces can
+/// satisfy the next download without being transferred again.
 abstract interface class StoredFileRepair {
   Future<StoredFileRepairResult> prepareFileRepair(
-    String fileId,
-    int offset,
-    int length,
-    bool Function(Uint8List) isValid,
+    ContentManifest manifest,
+    List<int> suspectPieces,
   );
 }
 
@@ -907,6 +905,46 @@ class AsyncFileStore {
       await _store.commit([
         ...publish,
         PutOp(Ns.settings, _k(_kChunkGcKey), complete.encode()),
+      ]);
+    }
+    return true;
+  }
+
+  /// Unpublish the damaged pointers and their presence count in one commit.
+  /// Old runs become eligible for file GC only after the commit is published.
+  Future<bool> unpublishDamagedStreamedPieces(
+    ContentManifest manifest,
+    List<int> damaged,
+  ) async {
+    final fileId = manifest.contentId;
+    final key = _k('file:$fileId');
+    final raw = await _store.get(Ns.settings, key);
+    if (raw == null) return false;
+    final file = jsonDecode(utf8.decode(raw)) as Map<String, dynamic>;
+    if (file['streamed'] != true) return false;
+    if (file['size'] != manifest.size ||
+        file['pieceSize'] != manifest.pieceSize ||
+        file['pieceCount'] != manifest.pieceCount) {
+      throw StateError('stored file and repair manifest layouts differ');
+    }
+
+    final removed = <DeleteOp>[];
+    for (final piece in damaged) {
+      final pieceKey = _k('filepiece:$fileId:$piece');
+      if (await _store.get(Ns.settings, pieceKey) != null) {
+        removed.add(DeleteOp(Ns.settings, pieceKey));
+      }
+    }
+    final previous = file['stored'] as int? ?? 0;
+    final remaining = (previous - removed.length).clamp(
+      0,
+      manifest.pieceCount - damaged.length,
+    );
+    if (removed.isNotEmpty || remaining != previous) {
+      file['stored'] = remaining;
+      await _store.commit([
+        ...removed,
+        PutOp(Ns.settings, key, _k(jsonEncode(file))),
       ]);
     }
     return true;

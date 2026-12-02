@@ -1992,7 +1992,7 @@ class CloudService implements ArchiveCloud {
     final manifest = await _matchingManifest(cid, item.size);
     if (_closed) return false;
     var valid = manifest != null;
-    int? failedPiece;
+    final failedPieces = <int>[];
     if (manifest == null) {
       if (await _storage.hasFile(cid)) throw const CloudManifestUnavailable();
     } else {
@@ -2008,8 +2008,8 @@ class CloudService implements ArchiveCloud {
           );
           if (bytes == null || !manifest.verifyPiece(piece, bytes)) {
             valid = false;
-            failedPiece = piece;
-            break;
+            failedPieces.add(piece);
+            if (!repair) break;
           }
         }
       }
@@ -2017,36 +2017,35 @@ class CloudService implements ArchiveCloud {
     if (_closed) return false;
     // Hashing can run alongside other work. Publish only one claim snapshot
     // at a time, and check the item again once the writer admits this result.
-    final piece = failedPiece;
-    final storedManifest = manifest;
     final storage = _storage;
     final action = await _serialized(() async {
       if (!_isReplicaTarget(item)) return null;
-      StoredFileRepairResult? result;
-      if (!valid && repair) {
-        result = StoredFileRepairResult.resume;
-        if (piece != null &&
-            storedManifest != null &&
-            storage is StoredFileRepair) {
-          result = await (storage as StoredFileRepair).prepareFileRepair(
-            cid,
-            piece * storedManifest.pieceSize,
-            storedManifest.pieceLength(piece),
-            (bytes) => storedManifest.verifyPiece(piece, bytes),
-          );
-          if (result == StoredFileRepairResult.recheck) return result;
-        }
-      }
       await _setLocalClaim(item, present: valid);
       _emit();
-      return result;
+      if (valid || !repair) return null;
+      if (failedPieces.isNotEmpty &&
+          manifest != null &&
+          storage is StoredFileRepair) {
+        return (storage as StoredFileRepair).prepareFileRepair(
+          manifest,
+          failedPieces,
+        );
+      }
+      return StoredFileRepairResult.resume;
     });
     if (action == StoredFileRepairResult.recheck) return verifyItem(item);
     if (action != null && !_closed && _isReplicaTarget(item)) {
       if (action == StoredFileRepairResult.discarded) {
         await _storage.scrubDeleted();
       }
-      if (!_closed && _isReplicaTarget(item)) await ensureLocal(item);
+      if (!_closed &&
+          _isReplicaTarget(item) &&
+          await ensureLocal(item) &&
+          !_closed) {
+        // Download completion can observe the presence count first. Publish
+        // a new replica claim only after reading all repaired bytes.
+        await verifyItem(item);
+      }
     }
     return valid;
   }

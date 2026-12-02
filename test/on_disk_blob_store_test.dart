@@ -5,6 +5,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/filesystem_errors.dart';
 import 'package:xveil/data/storage/on_disk_blob_store.dart';
+import 'package:xveil/domain/content_manifest.dart';
 
 Uint8List _seq(int n) => Uint8List.fromList(List.generate(n, (i) => i % 251));
 
@@ -78,6 +79,28 @@ void main() {
     }
     expect(await store.readPiece('blocked', key, 0), _seq(32));
   }, skip: !canTestAccessRefusal);
+
+  test(
+    'repair leaves files behind a redirected blob directory alone',
+    () async {
+      final clear = _seq(32);
+      final manifest = ContentManifest.fromBytes('test.bin', clear);
+      final outside = await Directory.systemTemp.createTemp('xveil-blob-other');
+      addTearDown(() => outside.delete(recursive: true));
+      final otherPiece = File('${outside.path}/p0');
+      await otherPiece.writeAsString('keep me');
+      final link = await Link('${root.path}/redirected').create(outside.path);
+
+      await expectLater(
+        store.removeDamagedPiece('redirected', key, manifest, 0),
+        throwsA(isA<FileSystemException>()),
+      );
+
+      expect(await otherPiece.readAsString(), 'keep me');
+      expect(await link.exists(), isTrue);
+    },
+    skip: Platform.isWindows,
+  );
 
   test('growth after stat cannot enter the whole-file read path', () async {
     await store.storePiece('growing', key, 0, _seq(32));

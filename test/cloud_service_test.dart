@@ -2624,6 +2624,95 @@ void main() {
     );
   }
 
+  for (final (onDisk, remoteResult) in [
+    (false, 'verified'),
+    (true, 'verified'),
+    (false, 'offline'),
+    (true, 'offline'),
+    (false, 'corrupt'),
+    (true, 'corrupt'),
+  ]) {
+    test(
+      'repair preserves verified pieces and checks its result ($remoteResult, disk: $onDisk)',
+      () async {
+        final storage = FakeHvContainer().storage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        addTearDown(storage.close);
+        if (onDisk) {
+          final blobs = await Directory.systemTemp.createTemp(
+            'xveil-cloud-repair',
+          );
+          addTearDown(() => blobs.delete(recursive: true));
+          storage.useOnDiskTier(blobs, minBytes: 1);
+        }
+        final self = _id(1), sibling = _id(2);
+        final sync = _FakeSync(self)..memberList = [self, sibling];
+        final service = CloudService(
+          storage,
+          sync,
+          contentReceived: const Stream.empty(),
+          integrityChecks: false,
+        );
+        addTearDown(service.close);
+        final bytes = _bytes(2 * ContentManifest.defaultPieceSize + 11);
+        final item = await service.importContent(
+          name: 'repair-pieces.bin',
+          size: bytes.length,
+          readRange: _reader(bytes),
+        );
+        final manifest = ContentManifest.fromBytes(item.name, bytes);
+        final cid = manifest.contentId;
+        await storage.deleteStoredFile(cid);
+        Uint8List piece(int index) => Uint8List.sublistView(
+          bytes,
+          index * manifest.pieceSize,
+          index * manifest.pieceSize + manifest.pieceLength(index),
+        );
+        Future<void> put(int index, {bool corrupt = false}) {
+          final data = Uint8List.fromList(piece(index));
+          if (corrupt) data[0] ^= 0xff;
+          return storage.storeFilePiece(
+            cid,
+            index,
+            manifest.pieceCount,
+            manifest.pieceSize,
+            manifest.size,
+            data,
+          );
+        }
+
+        Future<Uint8List?> read(int index) => storage.readFileRange(
+          cid,
+          index * manifest.pieceSize,
+          manifest.pieceLength(index),
+        );
+        await put(0, corrupt: true);
+        await put(1);
+        await put(2, corrupt: true);
+        expect(await storage.hasFile(cid), isTrue);
+        sync.onFetch = (_) async {
+          expect(await storage.hasFile(cid), isFalse);
+          expect(await read(0), isNull);
+          expect(await read(1), piece(1));
+          expect(await read(2), isNull);
+          expect(service.replicaCount(item), 0);
+          if (remoteResult == 'offline') return false;
+          await put(0);
+          await put(2, corrupt: remoteResult == 'corrupt');
+          return true;
+        };
+
+        expect(await service.verifyItem(item, repair: true), isFalse);
+        expect(sync.fetches, [(cid, sibling)]);
+        expect(await read(1), piece(1));
+        expect(service.replicaCount(item), remoteResult == 'verified' ? 1 : 0);
+        if (remoteResult == 'verified') {
+          expect(await storage.loadFile(cid), bytes);
+        }
+      },
+    );
+  }
+
   test(
     'corruption is claimed absent and only the damaged payload is discarded',
     () async {

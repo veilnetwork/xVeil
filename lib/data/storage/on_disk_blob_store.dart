@@ -5,6 +5,7 @@ import 'package:cryptography/cryptography.dart';
 
 import '../../core/filesystem_errors.dart';
 import '../../domain/content_manifest.dart';
+import '../serve_source.dart' show plainDownloadDestinationIdentity;
 
 /// Encrypted blob store on the NORMAL filesystem — the LARGE-FILE tier (Phase B).
 ///
@@ -99,6 +100,68 @@ class OnDiskBlobStore {
   /// True if piece [pieceIndex] is durably stored.
   Future<bool> hasPiece(String name, int pieceIndex) =>
       _pieceFile(name, pieceIndex).exists();
+
+  /// Unpublish a piece only if it is still damaged and names the same file.
+  /// Returns true for a missing piece, which already needs to be downloaded.
+  Future<bool> removeDamagedPiece(
+    String name,
+    Uint8List key,
+    ContentManifest manifest,
+    int pieceIndex,
+  ) async {
+    final piece = _pieceFile(name, pieceIndex);
+    String? identity() {
+      for (final directory in [_root, piece.parent]) {
+        final type = FileSystemEntity.typeSync(
+          directory.path,
+          followLinks: false,
+        );
+        if (type == FileSystemEntityType.notFound) {
+          try {
+            directory.resolveSymbolicLinksSync();
+          } on FileSystemException catch (error) {
+            if (fileSystemPathMissing(error)) return null;
+            rethrow;
+          }
+        }
+        if (type != FileSystemEntityType.directory) {
+          throw FileSystemException('Invalid blob directory', directory.path);
+        }
+      }
+      final type = FileSystemEntity.typeSync(piece.path, followLinks: false);
+      if (type != FileSystemEntityType.file &&
+          type != FileSystemEntityType.notFound) {
+        throw FileSystemException('Invalid blob piece', piece.path);
+      }
+      final value = plainDownloadDestinationIdentity(
+        piece.path,
+        reportFailure: true,
+      );
+      if (value == null && type == FileSystemEntityType.file) {
+        throw FileSystemException('Could not verify blob piece', piece.path);
+      }
+      return value;
+    }
+
+    final before = identity();
+    if (before == null) return true;
+    final bytes = await readPiece(
+      name,
+      key,
+      pieceIndex,
+      expectedPlaintextBytes: manifest.pieceLength(pieceIndex),
+    );
+    if (bytes != null && manifest.verifyPiece(pieceIndex, bytes)) return false;
+    if (identity() != before) {
+      throw FileSystemException('Blob piece changed during repair', piece.path);
+    }
+    try {
+      piece.deleteSync();
+    } on FileSystemException catch (error) {
+      if (!fileSystemPathMissing(error)) rethrow;
+    }
+    return true;
+  }
 
   /// Decrypt + return the whole plaintext of piece [pieceIndex], or null if it is
   /// not stored / fails authentication (tampered ciphertext, wrong key).
