@@ -449,6 +449,7 @@ class VeilCallMediaController implements CallMediaController {
     Future<bool> Function()? requestCamera,
     CallMicrophonePermission? Function(Future<bool>)? microphonePermissionFactory,
     @visibleForTesting CallAudioRouter? audioRouter,
+    @visibleForTesting MethodChannel? androidAudioDevices,
     @visibleForTesting DateTime Function()? statsNow,
     @visibleForTesting bool? androidCameraCapture,
     @visibleForTesting
@@ -461,6 +462,11 @@ class VeilCallMediaController implements CallMediaController {
        _audioProcessingReady = audioProcessingReady,
        _engineFactory = engineFactory ?? VeilMediaEngine.create,
        _audioRouter = audioRouter ?? callAudioRouter,
+       _androidAudioDevices =
+           androidAudioDevices ??
+           (Platform.isAndroid
+               ? const MethodChannel('xveil/audio_devices')
+               : null),
        _requestCamera = requestCamera == null
            ? MacMediaPermissions.requestCameraAccess
            : (() async => await requestCamera()
@@ -475,6 +481,7 @@ class VeilCallMediaController implements CallMediaController {
 
   final CallMediaEngineFactory _engineFactory;
   final CallAudioRouter _audioRouter;
+  final MethodChannel? _androidAudioDevices;
   final Future<MediaPermissionStatus> Function() _requestCamera;
   final DateTime Function() _statsNow;
   final Future<void>? _audioProcessingReady;
@@ -639,9 +646,6 @@ class VeilCallMediaController implements CallMediaController {
     });
   }
 
-  static const MethodChannel _androidAudioDevices = MethodChannel(
-    'xveil/audio_devices',
-  );
   static String get _cameraPreferenceKey =>
       'call.capture.camera.${Platform.operatingSystem}';
   static String get _microphonePreferenceKey =>
@@ -1881,9 +1885,16 @@ class VeilCallMediaController implements CallMediaController {
       // Select the receive address from the actual route. An admitted session
       // does not change the physical source of a presealed relay envelope.
       try {
-        final admitted =
-            call.transport == CallTransportKind.p2p &&
-            (await _transport.peerPnetStatus(device.bytes)).admitted;
+        var admitted = false;
+        if (call.transport == CallTransportKind.p2p) {
+          final status = await whileOnNetwork(
+            _transport
+                .peerPnetStatus(device.bytes)
+                .timeout(const Duration(seconds: 2)),
+          );
+          if (status == null) return false;
+          admitted = status.admitted;
+        }
         call = call.copyWith(
           mediaRoutePeer: callMediaRoutePeer(call, sessionAdmitted: admitted),
         );
@@ -1899,7 +1910,9 @@ class VeilCallMediaController implements CallMediaController {
     // Never open a route while the call is only ringing: the final route is
     // known only after both peers have applied their consent policy. Reuse is
     // therefore limited to this controller's already-finalized call lifecycle.
-    if (!requested() || !_microphoneState.belongsToCall(call.callId)) {
+    if (!requested() ||
+        !onRebuildNetwork() ||
+        !_microphoneState.belongsToCall(call.callId)) {
       return false;
     }
     if (_engine != null || (_chan != null && _chanPeer != call.mediaPeer.hex)) {
@@ -1909,7 +1922,9 @@ class VeilCallMediaController implements CallMediaController {
         startingRequest: request,
       );
     }
-    if (!requested() || !_microphoneState.belongsToCall(call.callId)) {
+    if (!requested() ||
+        !onRebuildNetwork() ||
+        !_microphoneState.belongsToCall(call.callId)) {
       return false;
     }
     final epoch = ++_mediaEpoch;
@@ -1985,12 +2000,14 @@ class VeilCallMediaController implements CallMediaController {
       permissionRequests.add(cameraPermission.then<void>((_) {}));
     }
     if (permissionRequests.isNotEmpty) {
-      await Future.wait(permissionRequests).timeout(
-        const Duration(seconds: 3),
-        onTimeout: () {
-          devLog(() => 'xVeil[call-media]: permission preflight continuing');
-          return const <void>[];
-        },
+      await whileOnNetwork(
+        Future.wait(permissionRequests).timeout(
+          const Duration(seconds: 3),
+          onTimeout: () {
+            devLog(() => 'xVeil[call-media]: permission preflight continuing');
+            return const <void>[];
+          },
+        ),
       );
     }
     if (!currentStart()) return false;
@@ -2000,8 +2017,8 @@ class VeilCallMediaController implements CallMediaController {
     // all carry that one. Asking the transport for its own node id made the two
     // ends hash different pairs on any device whose identity is not its own
     // key, and every sealed cell then arrived and failed to open.
-    final localId = (await _transport.peerFacingNodeId()).bytes;
-    if (!currentStart()) return false;
+    final localId = (await whileOnNetwork(_transport.peerFacingNodeId()))?.bytes;
+    if (localId == null || !currentStart()) return false;
     final peerId = call.mediaIdentity.bytes;
     // Open only the route finalized by call negotiation.
     final int chan;
@@ -2204,11 +2221,13 @@ class VeilCallMediaController implements CallMediaController {
       return false;
     }
 
-    await _restoreMicrophonePreference(engine, isCurrent: currentStartupEngine);
+    await whileOnNetwork(
+      _restoreMicrophonePreference(engine, isCurrent: currentStartupEngine)
+          .then((_) => true),
+    );
     if (!currentStartupEngine()) return retireStartup();
-    final systemOutput = await _restoreSpeakerPreference(
-      engine,
-      isCurrent: currentStartupEngine,
+    final systemOutput = await whileOnNetwork(
+      _restoreSpeakerPreference(engine, isCurrent: currentStartupEngine),
     );
     if (!currentStartupEngine()) return retireStartup();
     // Liveness signal for the call FSM: poll rx_pkts so it can tell the peer's
@@ -3477,10 +3496,11 @@ class VeilCallMediaController implements CallMediaController {
     if (engine == null) return const [];
     try {
       final List<MediaDevice> devices;
-      if (Platform.isAndroid) {
-        final raw = await _androidAudioDevices.invokeListMethod<Object?>(
-          'listInputs',
-        );
+      final androidAudioDevices = _androidAudioDevices;
+      if (androidAudioDevices != null) {
+        final raw = await androidAudioDevices
+            .invokeListMethod<Object?>('listInputs')
+            .timeout(const Duration(seconds: 2));
         devices = (raw ?? const <Object?>[])
             .whereType<Map<Object?, Object?>>()
             .map(
@@ -3504,7 +3524,7 @@ class VeilCallMediaController implements CallMediaController {
               followsSystem: entry.$2.id == systemAudioInputDeviceId,
               selected:
                   entry.$2.id == _selectedMicrophoneId ||
-                  (Platform.isAndroid &&
+                  (androidAudioDevices != null &&
                       _selectedMicrophoneId == null &&
                       entry.$1 == 0),
             ),

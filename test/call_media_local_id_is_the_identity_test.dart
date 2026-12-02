@@ -24,7 +24,8 @@ void main() {
     );
 
     final localIdAssignment = RegExp(
-      r'final localId = \(await _transport\.([A-Za-z]+)\(\)\)\.bytes;',
+      r'final localId =\s*\(await whileOnNetwork\('
+      r'_transport\.([A-Za-z]+)\(\)\)\)\?\.bytes;',
     ).firstMatch(source);
     expect(
       localIdAssignment,

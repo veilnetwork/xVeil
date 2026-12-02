@@ -296,6 +296,10 @@ class _HandoverTransport extends _RepairingTransport {
   final relayOpening = Completer<void>();
   Completer<bool>? probesGate;
   final configuringProbes = Completer<void>();
+  Completer<NodeId>? localAddressGate;
+  final resolvingLocalAddress = Completer<void>();
+  Completer<({bool admitted, bool hasCert})>? admissionGate;
+  final checkingAdmission = Completer<void>();
   bool? proofAvailable;
 
   @override
@@ -304,6 +308,16 @@ class _HandoverTransport extends _RepairingTransport {
   void dispatchNetworkChange() {
     networkChangeGeneration++;
     networkDispatches.add(null);
+  }
+
+  @override
+  Future<NodeId> peerFacingNodeId({
+    Duration timeout = const Duration(seconds: 2),
+  }) async {
+    final gate = localAddressGate;
+    if (gate == null) return super.peerFacingNodeId(timeout: timeout);
+    resolvingLocalAddress.complete();
+    return gate.future;
   }
 
   @override
@@ -340,6 +354,11 @@ class _HandoverTransport extends _RepairingTransport {
   @override
   Future<({bool admitted, bool hasCert})> peerPnetStatus(Uint8List peer) async {
     peerAdmissionChecks++;
+    final gate = admissionGate;
+    if (gate != null) {
+      checkingAdmission.complete();
+      return gate.future;
+    }
     return (admitted: true, hasCert: true);
   }
 
@@ -3032,6 +3051,151 @@ void main() {
       }
     },
   );
+
+  for (final stage in [
+    'peer admission',
+    'local address',
+    'Android audio inputs',
+    'camera permission',
+  ]) {
+    test(
+      'a network change retires a media rebuild waiting for $stage',
+      () async {
+        const channel = MethodChannel('xveil/test_rebuild_audio_inputs');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        final inputs = Completer<List<Object?>>();
+        final listingInputs = Completer<void>();
+        final cameraPermission = Completer<bool>();
+        final requestingCamera = Completer<void>();
+        var holdInputs = false;
+        var holdPermission = false;
+        messenger.setMockMethodCallHandler(channel, (_) async {
+          if (!holdInputs) return <Object?>[];
+          listingInputs.complete();
+          return inputs.future;
+        });
+        final transport = _HandoverTransport();
+        final admission = Completer<({bool admitted, bool hasCert})>();
+        final localAddress = Completer<NodeId>();
+        final engines = <int, _RestoreStageEngine>{};
+        final controller = VeilCallMediaController(
+          transport,
+          androidAudioDevices: stage == 'Android audio inputs' ? channel : null,
+          requestCamera: () async {
+            if (!holdPermission) return true;
+            requestingCamera.complete();
+            return cameraPermission.future;
+          },
+          engineFactory:
+              ({required veilChan, required localId, required peerId}) =>
+                  engines[veilChan] = _RestoreStageEngine('none', '$veilChan'),
+        );
+        Future<bool>? repairing;
+        try {
+          final call = _call(
+            direct: true,
+            video: stage == 'camera permission',
+          ).copyWith(peerDevice: _id(4));
+          expect(await controller.start(call), isTrue);
+          final Future<void> waiting;
+          switch (stage) {
+            case 'peer admission':
+              transport.admissionGate = admission;
+              waiting = transport.checkingAdmission.future;
+            case 'local address':
+              transport.localAddressGate = localAddress;
+              waiting = transport.resolvingLocalAddress.future;
+            case 'camera permission':
+              holdPermission = true;
+              waiting = requestingCamera.future;
+            default:
+              holdInputs = true;
+              waiting = listingInputs.future;
+          }
+          repairing = controller.repairRoute();
+          await waiting.timeout(const Duration(seconds: 5));
+          transport.dispatchNetworkChange();
+          transport.admissionGate = null;
+          transport.localAddressGate = null;
+          holdInputs = false;
+          holdPermission = false;
+
+          expect(await repairing.timeout(const Duration(seconds: 1)), isFalse);
+          final hadChannel = stage == 'Android audio inputs';
+          expect(transport.closed, hadChannel ? [42, 43] : [42]);
+          if (hadChannel) {
+            expect(engines[43]?.disposed, isTrue);
+            expect(engines[43]?.audioStarts, 0);
+          }
+          expect(await controller.switchRoute(CallTransportKind.relay), isTrue);
+          admission.complete((admitted: true, hasCert: true));
+          localAddress.complete(_id(7));
+          inputs.complete([
+            {'id': 'old', 'label': 'saved input'},
+          ]);
+          cameraPermission.complete(false);
+          await pumpEventQueue();
+          expect(transport.opened, hadChannel ? [42, 43, 44] : [42, 43]);
+          expect(transport.closed, hadChannel ? [42, 43] : [42]);
+          expect(controller.activeTransport, CallTransportKind.relay);
+          expect(engines.values.last.audioStarts, 1);
+        } finally {
+          if (!admission.isCompleted) {
+            admission.complete((admitted: false, hasCert: false));
+          }
+          if (!localAddress.isCompleted) localAddress.complete(_id(1));
+          if (!inputs.isCompleted) inputs.complete([]);
+          if (!cameraPermission.isCompleted) cameraPermission.complete(false);
+          await repairing;
+          await controller.stop();
+          await transport.networkDispatches.close();
+          messenger.setMockMethodCallHandler(channel, null);
+        }
+      },
+    );
+  }
+
+  test('a lost Android audio-input reply leaves the call usable', () async {
+    const channel = MethodChannel('xveil/test_unanswered_audio_inputs');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final reply = Completer<List<Object?>>();
+    final listing = Completer<void>();
+    messenger.setMockMethodCallHandler(channel, (_) async {
+      listing.complete();
+      return reply.future;
+    });
+    final key = 'call.capture.microphone.${Platform.operatingSystem}';
+    SharedPreferences.setMockInitialValues({key: 'saved input'});
+    final transport = _HandoverTransport();
+    final engine = _RestoreStageEngine('none', 'start');
+    final controller = VeilCallMediaController(
+      transport,
+      androidAudioDevices: channel,
+      engineFactory: ({required veilChan, required localId, required peerId}) =>
+          engine,
+    );
+    final starting = controller.start(_call(direct: true));
+    try {
+      await listing.future.timeout(const Duration(seconds: 5));
+      expect(await starting.timeout(const Duration(seconds: 3)), isTrue);
+      expect(engine.audioStarts, 1);
+      expect(engine.selectedInputs, isEmpty);
+      reply.complete([
+        {'id': 'late', 'label': 'saved input'},
+      ]);
+      await pumpEventQueue();
+      expect(engine.selectedInputs, isEmpty);
+      expect(controller.activeTransport, CallTransportKind.p2p);
+    } finally {
+      if (!reply.isCompleted) reply.complete([]);
+      await starting;
+      await controller.stop();
+      await transport.networkDispatches.close();
+      messenger.setMockMethodCallHandler(channel, null);
+    }
+  });
 
   test('stale direct repair does not open a fallback relay', () async {
     final transport = _HandoverTransport();
