@@ -775,10 +775,9 @@ void main() {
   });
 
   test(
-    'adopts verified capability bytes without a second content id',
+    'adopts verified capability bytes only after index publication',
     () async {
-      final container = FakeHvContainer();
-      final storage = container.storage();
+      final storage = _CloudIndexWriteGate();
       await storage.open(password: 'pw', createIfMissing: true);
       final bytes = _bytes(4096);
       final manifest = ContentManifest.fromBytes('public.bin', bytes);
@@ -795,19 +794,34 @@ void main() {
         contentReceived: received.stream,
         newId: () => 'public-item',
       );
-      final item = await service.adoptCapability(
-        CloudCapability(
-          shareId: Uint8List(32),
-          key: Uint8List(32),
-          servicePublicKey: Uint8List(32),
-          appId: Uint8List(32),
-          endpointId: 37,
-          expiresAtMs: DateTime(2035).millisecondsSinceEpoch,
-          manifest: manifest,
-          revision: 4,
-          mime: 'application/octet-stream',
-        ),
+      final capability = CloudCapability(
+        shareId: Uint8List(32),
+        key: Uint8List(32),
+        servicePublicKey: Uint8List(32),
+        appId: Uint8List(32),
+        endpointId: 37,
+        expiresAtMs: DateTime(2035).millisecondsSinceEpoch,
+        manifest: manifest,
+        revision: 4,
+        mime: 'application/octet-stream',
       );
+      await service.start();
+      final refusal = StateError('cloud index write refused');
+      storage.beforePublish = () async => throw refusal;
+      await expectLater(
+        service.adoptCapability(capability),
+        throwsA(same(refusal)),
+      );
+      expect(await service.listItems(), isEmpty);
+
+      var claimAttempts = 0;
+      storage.beforeClaimPublish = () async {
+        claimAttempts++;
+        throw StateError('cloud claim write refused');
+      };
+      final item = await service.adoptCapability(capability);
+      expect(claimAttempts, 1);
+      expect(await service.adoptCapability(capability), same(item));
       expect(item.id, 'public-item');
       expect(item.contentId, manifest.contentId);
       expect(item.revision, 4);
@@ -1683,6 +1697,9 @@ void main() {
 
       storage.beforePublish = () async {
         expect(await storage.loadFile(cid), orderedEquals(bytes));
+        expect((await service.listItems()).map((item) => item.contentId), [
+          if (previous != null) previous.contentId,
+        ]);
         await storage.appendMessage(
           Message(
             id: 'durable-chat-attachment',
@@ -2451,6 +2468,150 @@ void main() {
     await service.close();
     await storage.close();
   });
+
+  test(
+    'a refused sync write stays invisible until the next publication',
+    () async {
+      final storage = _CloudIndexWriteGate();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final sync = _FakeSync(_id(1))..connected = false;
+      final service = CloudService(
+        storage,
+        sync,
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      addTearDown(service.close);
+      final folder = await service.createFolder('Local');
+      final remote = CloudFolder(
+        id: folder.id,
+        name: 'Remote',
+        createdAtMs: folder.createdAtMs,
+        modifiedAtMs: folder.modifiedAtMs + 1,
+        revision: folder.revision + 1,
+        deleted: false,
+      );
+
+      final writing = Completer<void>();
+      final release = Completer<void>();
+      storage.beforePublish = () async {
+        writing.complete();
+        await release.future;
+        throw StateError('cloud index write refused');
+      };
+      sync.rows.add((event: remote.toEvent(), author: _id(2)));
+      sync.controller.add(null);
+      await writing.future;
+      try {
+        expect(service.listFolders().single.name, 'Local');
+      } finally {
+        release.complete();
+      }
+
+      // A separate successful commit cannot pick up the rejected remote edit.
+      final independent = await service.createFolder('Independent');
+      expect(service.listFolders().map((folder) => folder.name), [
+        independent.name,
+        'Local',
+      ]);
+
+      var claimsRefused = 0;
+      storage.beforeClaimPublish = () async {
+        claimsRefused++;
+        throw StateError('cloud claim write refused');
+      };
+      final retried = service.watchFolders().firstWhere(
+        (folders) => folders.any((folder) => folder.name == remote.name),
+      );
+      sync.controller.add(null);
+      expect(await retried.timeout(const Duration(seconds: 5)), hasLength(2));
+      expect(claimsRefused, 1);
+    },
+  );
+
+  for (final operation in [
+    'create folder',
+    'rename folder',
+    'move folder',
+    'delete folder',
+    'move note',
+    'rename file',
+  ]) {
+    test('a refused $operation stays invisible and can be retried', () async {
+      final storage = _CloudIndexWriteGate();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      CloudService open() => CloudService(
+        storage,
+        _FakeSync(_id(1))..connected = false,
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+
+      final service = open();
+      addTearDown(service.close);
+      final folder = await service.createFolder('Original folder');
+      final target = await service.createFolder('Destination');
+      final note = await service.saveTextNote(title: 'Note', body: 'Original');
+      final file = await service.importContent(
+        name: 'before.bin',
+        size: 3,
+        readRange: _reader(_bytes(3)),
+      );
+      Future<void> mutate() async {
+        switch (operation) {
+          case 'create folder':
+            await service.createFolder('New folder');
+          case 'rename folder':
+            await service.renameFolder(folder.id, 'Renamed folder');
+          case 'move folder':
+            await service.moveFolder(folder.id, target.id);
+          case 'delete folder':
+            await service.deleteFolder(folder.id);
+          case 'move note':
+            await service.moveItemToFolder(note.id, target.id);
+          case 'rename file':
+            await service.renameItem(file.id, 'after.bin');
+        }
+      }
+
+      Future<Set<String>> rows(CloudService cloud) async => {
+        for (final row in await cloud.archivableCloudEvents()) row.toBody(),
+      };
+      final before = await rows(service);
+      final writing = Completer<void>();
+      final release = Completer<void>();
+      const noSpace = FileSystemException(
+        'write failed',
+        '/storage/cloud-index',
+        OSError('No space left on device', 28),
+      );
+      storage.beforePublish = () async {
+        writing.complete();
+        await release.future;
+        throw noSpace;
+      };
+      final rejected = expectLater(mutate(), throwsA(same(noSpace)));
+      await writing.future;
+      try {
+        expect(await rows(service), before);
+      } finally {
+        release.complete();
+        await rejected;
+      }
+      expect(await rows(service), before);
+
+      await mutate();
+      final after = await rows(service);
+      expect(after, isNot(before));
+      await service.close();
+      final reopened = open();
+      addTearDown(reopened.close);
+      await reopened.start();
+      expect(await rows(reopened), after);
+    });
+  }
 
   test('folder lifecycle persists, syncs, and survives a restart', () async {
     final container = FakeHvContainer();

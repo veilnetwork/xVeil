@@ -226,8 +226,8 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
     if (name == null || name.isEmpty || !mounted) return;
     try {
       await service.createFolder(name, parentId: _openFolderId);
-    } catch (_) {
-      if (mounted) _notice(AppL10n.of(context).cloudFolderFailed);
+    } catch (error) {
+      if (mounted) _notice(_cloudStorageUpdateFailure(l, error));
     }
   }
 
@@ -302,8 +302,8 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
     try {
       await service.moveFolder(folder.id, target.isEmpty ? null : target);
       if (mounted) _notice(l.cloudFolderMoved);
-    } catch (_) {
-      if (mounted) _notice(AppL10n.of(context).cloudFolderFailed);
+    } catch (error) {
+      if (mounted) _notice(_cloudStorageUpdateFailure(l, error));
     }
   }
 
@@ -321,8 +321,8 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
     }
     try {
       await service.renameFolder(folder.id, name);
-    } catch (_) {
-      if (mounted) _notice(AppL10n.of(context).cloudFolderFailed);
+    } catch (error) {
+      if (mounted) _notice(_cloudStorageUpdateFailure(l, error));
     }
   }
 
@@ -601,8 +601,8 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
       if (mounted && _openFolderId == folder.id) {
         setState(() => _openFolderId = fallback);
       }
-    } catch (_) {
-      if (mounted) _notice(AppL10n.of(context).cloudFolderFailed);
+    } catch (error) {
+      if (mounted) _notice(_cloudStorageUpdateFailure(l, error));
     }
   }
 
@@ -1180,17 +1180,21 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
     final l = AppL10n.of(context);
     final target = await _pickBulkTarget();
     if (target == null || !mounted) return;
-    var failures = 0;
+    Object? failure;
     for (final id in List.of(_selectedIds)) {
       try {
         await service.moveItemToFolder(id, target.isEmpty ? null : target);
-      } catch (_) {
-        failures++;
+      } catch (error) {
+        failure ??= error;
       }
     }
     if (!mounted) return;
     _exitSelection();
-    _notice(failures == 0 ? l.cloudFolderMoved : l.cloudFolderFailed);
+    _notice(
+      failure == null
+          ? l.cloudFolderMoved
+          : _cloudStorageUpdateFailure(l, failure),
+    );
   }
 
   Future<void> _bulkDelete() async {
@@ -3227,8 +3231,8 @@ class _CloudItemTileState extends State<_CloudItemTile> {
     }
     try {
       await widget.service.renameItem(widget.item.id, name);
-    } catch (_) {
-      if (mounted) _notice(l.cloudRenameFailed);
+    } catch (error) {
+      if (mounted) _notice(_cloudStorageUpdateFailure(l, error));
     }
   }
 
@@ -3297,8 +3301,8 @@ class _CloudItemTileState extends State<_CloudItemTile> {
         target.isEmpty ? null : target,
       );
       if (mounted) _notice(l.cloudFolderMoved);
-    } catch (_) {
-      if (mounted) _notice(l.cloudFolderFailed);
+    } catch (error) {
+      if (mounted) _notice(_cloudStorageUpdateFailure(l, error));
     }
   }
 

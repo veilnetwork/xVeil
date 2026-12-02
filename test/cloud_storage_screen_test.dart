@@ -1486,7 +1486,7 @@ void main() {
   ) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final storage = FakeHvContainer().storage();
+    final storage = _CloudIndexWriteFailure();
     await storage.open(password: 'pw', createIfMissing: true);
     var clock = 13000;
     final service = CloudService(
@@ -1522,16 +1522,26 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
-    await tester.tap(find.byType(PopupMenuButton<String>).first);
+    Future<void> rename() async {
+      await tester.tap(find.byType(PopupMenuButton<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Rename'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('cloud-folder-name')),
+        'final.bin',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Rename'));
+      await tester.pumpAndSettle();
+    }
+
+    storage.refuseNext = true;
+    await rename();
+    expect(find.text('draft.bin'), findsOneWidget);
+    expect(find.textContaining('No space left on device'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Rename'));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const ValueKey('cloud-folder-name')),
-      'final.bin',
-    );
-    await tester.tap(find.widgetWithText(FilledButton, 'Rename'));
-    await tester.pumpAndSettle();
+    await rename();
 
     expect(find.text('final.bin'), findsOneWidget);
     expect(find.text('draft.bin'), findsNothing);

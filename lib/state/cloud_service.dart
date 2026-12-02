@@ -241,14 +241,14 @@ class CloudService implements ArchiveCloud {
   final Future<bool> Function(NodeId peer, String contentId)?
   shareStoredContent;
 
-  final Map<String, CloudItem> _items = {};
-  final Map<String, List<CloudItem>> _noteHeads = {};
-  final Map<String, CloudFolder> _folders = {};
+  Map<String, CloudItem> _items = {};
+  Map<String, List<CloudItem>> _noteHeads = {};
+  Map<String, CloudFolder> _folders = {};
 
   /// Deleted rows still holding their bytes, keyed by item id. Local to this
   /// device and bounded: the trash is an undo buffer, not a second index, and
   /// an unbounded one would quietly become the reason the store never shrinks.
-  final Map<String, CloudTrashEntry> _trash = {};
+  Map<String, CloudTrashEntry> _trash = {};
   static const _maxTrashEntries = 256;
   final Map<String, CloudReplicaClaim> _claims = {};
 
@@ -523,24 +523,56 @@ class CloudService implements ArchiveCloud {
   Future<void> _saveMaterialized(String key, String value) =>
       writeMaterializedView(_storage, key, value);
 
-  Future<void> _saveIndex() =>
-      _writeIndex(_indexRows(), _folders.values, _trash.values);
+  /// Publish one generation before changing any of the views that read it.
+  Future<void> _commitIndex({
+    Map<String, CloudItem>? items,
+    Map<String, List<CloudItem>>? noteHeads,
+    Map<String, CloudFolder>? folders,
+    Map<String, CloudTrashEntry>? trash,
+  }) async {
+    final nextItems = items ?? _items;
+    final nextHeads = noteHeads ?? _noteHeads;
+    final nextFolders = folders ?? _folders;
+    final nextTrash = trash ?? _trash;
+    await _saveMaterialized(
+      _indexSetting,
+      jsonEncode([
+        for (final item in _indexRowsFrom(nextItems, nextHeads))
+          item.toEvent().toBody(),
+        for (final folder in nextFolders.values) folder.toEvent().toBody(),
+        // Trash rows are local. Only _indexRows is used to republish items.
+        for (final entry in nextTrash.values) entry.toEvent().toBody(),
+      ]),
+    );
+    _items = nextItems;
+    _noteHeads = nextHeads;
+    _folders = nextFolders;
+    _trash = nextTrash;
+  }
 
-  Future<void> _writeIndex(
-    Iterable<CloudItem> rows,
-    Iterable<CloudFolder> folders,
-    Iterable<CloudTrashEntry> trash,
-  ) => _saveMaterialized(
-    _indexSetting,
-    jsonEncode([
-      for (final item in rows) item.toEvent().toBody(),
-      for (final folder in folders) folder.toEvent().toBody(),
-      // Deliberately NOT from [_indexRows]: everything that iterator yields is
-      // republished to the device group by the reconcile backfill, and posting
-      // a trash row would resurrect the item everywhere.
-      for (final entry in trash) entry.toEvent().toBody(),
-    ]),
-  );
+  Future<void> _commitItem(
+    CloudItem item, {
+    List<CloudItem>? heads,
+    Map<String, CloudTrashEntry>? trash,
+  }) {
+    Map<String, List<CloudItem>>? noteHeads;
+    if (item.deleted) {
+      noteHeads = Map.of(_noteHeads)..remove(item.id);
+    } else if (heads != null) {
+      noteHeads = {..._noteHeads, item.id: heads};
+    }
+    return _commitIndex(
+      items: {..._items, item.id: item},
+      noteHeads: noteHeads,
+      trash: trash,
+    );
+  }
+
+  Future<void> _commitFolder(CloudFolder folder) async {
+    await _commitIndex(folders: {..._folders, folder.id: folder});
+    _postFolderBestEffort(folder);
+    _emit();
+  }
 
   Iterable<CloudItem> _indexRows() => _indexRowsFrom(_items, _noteHeads);
 
@@ -612,25 +644,14 @@ class CloudService implements ArchiveCloud {
       final noteHeads = foldCloudNoteHeads(merged);
       final folders = foldCloudFolders(merged);
       final trash = foldCloudTrash(merged);
-      final rows = _indexRowsFrom(items, noteHeads).toList();
-
-      // Keep readers and later mutations on the last committed index until
-      // the storage pointer has been published.
-      await _writeIndex(rows, folders.values, trash.values);
-      _items
-        ..clear()
-        ..addAll(items);
-      _noteHeads
-        ..clear()
-        ..addAll(noteHeads);
-      _folders
-        ..clear()
-        ..addAll(folders);
-      _trash
-        ..clear()
-        ..addAll(trash);
+      await _commitIndex(
+        items: items,
+        noteHeads: noteHeads,
+        folders: folders,
+        trash: trash,
+      );
       _emit();
-      return rows.length + folders.length + trash.length - before;
+      return _indexRows().length + folders.length + trash.length - before;
     });
   }
 
@@ -667,30 +688,13 @@ class CloudService implements ArchiveCloud {
     final mergedItems = foldCloudItems(mergedEvents);
     final mergedHeads = foldCloudNoteHeads(mergedEvents);
     final mergedFolders = foldCloudFolders(mergedEvents);
-    final mergedClaims = foldCloudReplicaClaims([
-      for (final claim in _claims.values)
-        (event: claim.toEvent(), author: claim.deviceId),
-      ...remote,
-    ]);
-    _items
-      ..clear()
-      ..addAll(mergedItems);
-    _noteHeads
-      ..clear()
-      ..addAll(mergedHeads);
-    _folders
-      ..clear()
-      ..addAll(mergedFolders);
-    _claims
-      ..clear()
-      ..addAll(mergedClaims);
     // A metadata-only rewrite (folder move) can win the LWW row while a
     // concurrent edit advanced the note DAG past the rewritten cid. When no
     // head carries the winner's cid anymore, promote the top head — keeping
     // the winner's folder choice — so displayed content never regresses
     // behind the DAG. One round converges: the promoted row then IS a head.
-    for (final entry in _noteHeads.entries) {
-      final winner = _items[entry.key];
+    for (final entry in mergedHeads.entries) {
+      final winner = mergedItems[entry.key];
       final heads = entry.value;
       if (winner == null ||
           winner.deleted ||
@@ -699,11 +703,26 @@ class CloudService implements ArchiveCloud {
           heads.any((head) => head.contentId == winner.contentId)) {
         continue;
       }
-      _items[entry.key] = heads.first.movedToFolder(
+      mergedItems[entry.key] = heads.first.movedToFolder(
         winner.folderId,
         _nextTimestamp(),
       );
     }
+    await _commitIndex(
+      items: mergedItems,
+      noteHeads: mergedHeads,
+      folders: mergedFolders,
+    );
+    if (_closed) return;
+
+    final mergedClaims = foldCloudReplicaClaims([
+      for (final claim in _claims.values)
+        (event: claim.toEvent(), author: claim.deviceId),
+      ...remote,
+    ]);
+    _claims
+      ..clear()
+      ..addAll(mergedClaims);
     // Retire claims about content no surviving revision references. The cid is
     // part of the claim key, so a new revision mints a new key and the old
     // claim wins its own key forever — the device log grew to thousands of
@@ -716,8 +735,12 @@ class CloudService implements ArchiveCloud {
           _items.containsKey(claim.itemId) &&
           !_cloudReferencesContent(claim.contentId),
     );
-    await _saveIndex();
-    await _saveClaims();
+    try {
+      await _saveClaims();
+    } catch (error, stack) {
+      // The index is already durable. Claims can be repaired separately.
+      _recordSyncFailure(error, stack);
+    }
     if (_closed) return;
 
     // Keep claims for unresolved note heads. Withdraw the claim for a prior
@@ -910,23 +933,11 @@ class CloudService implements ArchiveCloud {
         folderId: _liveFolderOrNull(folderId),
         thumbContentId: ingest.thumbId,
       );
-      _items[item.id] = item;
-      try {
-        await _saveIndex();
-      } catch (_) {
-        _items.remove(item.id);
-        // A chat or group can adopt the content and its manifest before this
-        // index commits. Only the shared collector can prove they are unused.
-        rethrow;
-      }
+      // Only shared GC may release the ingested content if publication fails.
+      // A chat or group may already own the same bytes and manifest.
+      await _commitItem(item);
       _postItemBestEffort(item);
-      try {
-        await _setLocalClaim(item, present: true);
-      } catch (_) {
-        // The logical row and bytes are already durable. Keep the in-memory
-        // claim; reconciliation/verify retries persistence without turning a
-        // successful local import into a false failure.
-      }
+      await _claimLocalContentBestEffort(item);
       _emit();
       return item;
     });
@@ -984,20 +995,9 @@ class CloudService implements ArchiveCloud {
         folderId: current.folderId,
         thumbContentId: ingest.thumbId ?? current.thumbContentId,
       );
-      try {
-        _items[itemId] = updated;
-        await _saveIndex();
-      } catch (_) {
-        _items[itemId] = current;
-        rethrow;
-      }
+      await _commitItem(updated);
       _postItemBestEffort(updated);
-      try {
-        await _setLocalClaim(updated, present: true);
-      } catch (_) {
-        // The row and the bytes are durable already; reconcile retries the
-        // claim rather than turning a successful replace into a false failure.
-      }
+      await _claimLocalContentBestEffort(updated);
       // Withdraw this item's claim for the superseded revision. Its bytes may
       // still be shared with another item or a chat.
       if (current.contentId != manifest.contentId) {
@@ -1097,53 +1097,29 @@ class CloudService implements ArchiveCloud {
             : _liveFolderOrNull(folderId),
         parentContentIds: List.unmodifiable(encodedParents),
       );
-      final oldHeads = List<CloudItem>.from(previousHeads);
-      try {
-        if (!await _storage.hasFile(manifest.contentId)) {
-          await _storage.storeFile(
-            manifest.contentId,
-            bytes,
-            name: normalizedTitle,
-          );
-        }
-        if (!await _storage.hasFile(manifestId)) {
-          await _storage.storeFile(
-            manifestId,
-            Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
-            name: 'cloud-manifest',
-          );
-        }
-        _items[id] = note;
-        _noteHeads[id] =
-            foldCloudNoteHeads([
-              for (final head in oldHeads) head.toEvent(),
-              note.toEvent(),
-            ])[id] ??
-            [note];
-        await _saveIndex();
-      } catch (_) {
-        if (previous == null) {
-          _items.remove(id);
-          _noteHeads.remove(id);
-        } else {
-          _items[id] = previous;
-          _noteHeads[id] = oldHeads;
-        }
-        rethrow;
+      if (!await _storage.hasFile(manifest.contentId)) {
+        await _storage.storeFile(
+          manifest.contentId,
+          bytes,
+          name: normalizedTitle,
+        );
       }
+      if (!await _storage.hasFile(manifestId)) {
+        await _storage.storeFile(
+          manifestId,
+          Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+          name: 'cloud-manifest',
+        );
+      }
+      await _commitItem(note, heads: _updatedNoteHeads(note, previousHeads));
 
       _postItemBestEffort(note);
-      for (final old in oldHeads) {
+      for (final old in previousHeads) {
         if (!_cloudReferencesContent(old.contentId)) {
           await _retireLocalClaimBestEffort(old);
         }
       }
-      try {
-        await _setLocalClaim(note, present: true);
-      } catch (_) {
-        // The note row and bytes are already durable. Reconcile/verify can
-        // repair a claim that could not be persisted under local pressure.
-      }
+      await _claimLocalContentBestEffort(note);
       _emit();
       return note;
     });
@@ -1155,6 +1131,13 @@ class CloudService implements ArchiveCloud {
     if (heads == null || heads.isEmpty) return [item];
     return List.unmodifiable(heads);
   }
+
+  List<CloudItem> _updatedNoteHeads(CloudItem note, List<CloudItem> previous) =>
+      foldCloudNoteHeads([
+        for (final head in previous) head.toEvent(),
+        note.toEvent(),
+      ])[note.id] ??
+      [note];
 
   Future<CloudItem?> localNoteHead(CloudItem item) async {
     if (item.kind != CloudItemKind.note || item.deleted) return null;
@@ -1224,7 +1207,7 @@ class CloudService implements ArchiveCloud {
         );
       }
       final overflowing = _trimTrash(trash);
-      await _commitTrash(trash, item: tombstone);
+      await _commitItem(tombstone, trash: trash);
       _postItemBestEffort(tombstone);
       // The trash holds the displayed revision. Retire claims for the other
       // heads and entries that no longer fit in the trash.
@@ -1261,7 +1244,7 @@ class CloudService implements ArchiveCloud {
                 ? tombstone.revision
                 : entry.item.revision);
       final restored = entry.item.restoredAs(floor + 1, _nextTimestamp());
-      await _commitTrash(Map.of(_trash)..remove(itemId), item: restored);
+      await _commitItem(restored, trash: Map.of(_trash)..remove(itemId));
       _postItemBestEffort(restored);
       _emit();
       return true;
@@ -1277,7 +1260,7 @@ class CloudService implements ArchiveCloud {
       if (entry == null) return false;
       // The persisted index must release the trash entry before shared GC can
       // collect its bytes.
-      await _commitTrash(Map.of(_trash)..remove(itemId));
+      await _commitIndex(trash: Map.of(_trash)..remove(itemId));
       await _retireLocalClaimBestEffort(entry.item);
       _emit();
       return true;
@@ -1290,35 +1273,13 @@ class CloudService implements ArchiveCloud {
     return _serialized(() async {
       if (_trash.isEmpty) return 0;
       final released = _trash.values.toList();
-      await _commitTrash({});
+      await _commitIndex(trash: {});
       for (final entry in released) {
         await _retireLocalClaimBestEffort(entry.item);
       }
       _emit();
       return released.length;
     });
-  }
-
-  /// Publish the live row and its trash entry in the same index generation.
-  /// Keep both views on the last committed generation while storage writes.
-  Future<void> _commitTrash(
-    Map<String, CloudTrashEntry> trash, {
-    CloudItem? item,
-  }) async {
-    final rows = item == null
-        ? _indexRows()
-        : _indexRowsFrom({
-            ..._items,
-            item.id: item,
-          }, item.deleted ? (Map.of(_noteHeads)..remove(item.id)) : _noteHeads);
-    await _writeIndex(rows, _folders.values, trash.values);
-    if (item != null) {
-      _items[item.id] = item;
-      if (item.deleted) _noteHeads.remove(item.id);
-    }
-    _trash
-      ..clear()
-      ..addAll(trash);
   }
 
   /// Oldest entries beyond [_maxTrashEntries], removed from the map and
@@ -1493,10 +1454,7 @@ class CloudService implements ArchiveCloud {
         // creation must not fail on a remote race.
         parentId: _liveFolderOrNull(parentId),
       );
-      _folders[folder.id] = folder;
-      await _saveIndex();
-      _postFolderBestEffort(folder);
-      _emit();
+      await _commitFolder(folder);
       return folder;
     });
   }
@@ -1522,10 +1480,7 @@ class CloudService implements ArchiveCloud {
         // A rename must keep the folder where it lives.
         parentId: current.parentId,
       );
-      _folders[folderId] = renamed;
-      await _saveIndex();
-      _postFolderBestEffort(renamed);
-      _emit();
+      await _commitFolder(renamed);
       return renamed;
     });
   }
@@ -1569,10 +1524,7 @@ class CloudService implements ArchiveCloud {
         deleted: false,
         parentId: parentId,
       );
-      _folders[folderId] = moved;
-      await _saveIndex();
-      _postFolderBestEffort(moved);
-      _emit();
+      await _commitFolder(moved);
       return moved;
     });
   }
@@ -1586,10 +1538,7 @@ class CloudService implements ArchiveCloud {
       final current = _folders[folderId];
       if (current == null || current.deleted) return;
       final tombstone = current.tombstone(_nextTimestamp());
-      _folders[folderId] = tombstone;
-      await _saveIndex();
-      _postFolderBestEffort(tombstone);
-      _emit();
+      await _commitFolder(tombstone);
     });
   }
 
@@ -1610,17 +1559,12 @@ class CloudService implements ArchiveCloud {
       }
       if (current.folderId == folderId) return current;
       final moved = current.movedToFolder(folderId, _nextTimestamp());
-      _items[itemId] = moved;
-      if (moved.kind == CloudItemKind.note) {
-        final oldHeads = noteHeads(current);
-        _noteHeads[itemId] =
-            foldCloudNoteHeads([
-              for (final head in oldHeads) head.toEvent(),
-              moved.toEvent(),
-            ])[itemId] ??
-            [moved];
-      }
-      await _saveIndex();
+      await _commitItem(
+        moved,
+        heads: moved.kind == CloudItemKind.note
+            ? _updatedNoteHeads(moved, noteHeads(current))
+            : null,
+      );
       _postItemBestEffort(moved);
       _emit();
       return moved;
@@ -1663,8 +1607,7 @@ class CloudService implements ArchiveCloud {
         thumbContentId: current.thumbContentId,
         parentContentIds: current.parentContentIds,
       );
-      _items[itemId] = renamed;
-      await _saveIndex();
+      await _commitItem(renamed);
       _postItemBestEffort(renamed);
       _emit();
       return renamed;
@@ -1757,6 +1700,20 @@ class CloudService implements ArchiveCloud {
     } catch (_) {
       // Folder rows are durable in the materialized index before publish;
       // reconciliation backfills them like item rows.
+    }
+  }
+
+  Future<void> _claimLocalContentBestEffort(CloudItem item) async {
+    try {
+      await _setLocalClaim(item, present: true);
+    } catch (error, stack) {
+      // Reconcile can repair the claim. The item's row and bytes are durable.
+      errorJournal.record(
+        kind: 'cloud-claim-write',
+        error: error,
+        stack: stack,
+        atMs: _now().millisecondsSinceEpoch,
+      );
     }
   }
 
@@ -1855,10 +1812,9 @@ class CloudService implements ArchiveCloud {
         revision: capability.revision,
         deleted: false,
       );
-      _items[item.id] = item;
-      await _saveIndex();
+      await _commitItem(item);
       _postItemBestEffort(item);
-      await _setLocalClaim(item, present: true);
+      await _claimLocalContentBestEffort(item);
       _emit();
       return item;
     });
