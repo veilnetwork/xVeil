@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/filesystem_errors.dart';
 import 'package:xveil/data/storage/on_disk_blob_store.dart';
@@ -87,7 +88,7 @@ void main() {
         isNull,
       );
     }, createFile: (_) => piece);
-    expect(piece.requestedBytes, 64 + 16 + 1);
+    expect(piece.requestedBytes, 32 + 24 + 16 + 1);
   });
 
   test('a stray high-index piece cannot stand in for a missing one', () async {
@@ -120,6 +121,79 @@ void main() {
     expect(await store.readPiece('blobD', key, 0, maxPlaintextBytes: 16), isNull,
         reason: 'a piece larger than the layout allows must not be loaded');
   });
+
+  test('rewriting the same plaintext uses a fresh nonce', () async {
+    final clear = _seq(64);
+    final piece = File('${root.path}/rewrite/p0');
+    await store.storePiece('rewrite', key, 0, clear);
+    final original = await piece.readAsBytes();
+
+    await store.storePiece('rewrite', key, 0, clear);
+
+    final replacement = await piece.readAsBytes();
+    expect(replacement.take(24), isNot(equals(original.take(24))));
+    expect(await store.readPiece('rewrite', key, 0), clear);
+    await piece.copy('${piece.parent.path}/p1');
+    expect(await store.readPiece('rewrite', key, 1), isNull);
+  });
+
+  test('publishing a piece leaves an existing staging sibling alone', () async {
+    final leftover = File('${root.path}/staging/p0.tmp');
+    await leftover.parent.create();
+    await leftover.writeAsString('keep me');
+
+    await store.storePiece('staging', key, 0, _seq(64));
+
+    expect(await leftover.exists(), isTrue);
+    expect(await leftover.readAsString(), 'keep me');
+    expect(await leftover.parent.list().toList(), hasLength(2));
+  });
+
+  test('a failed publication cleans up the staged piece', () async {
+    final target = Directory('${root.path}/blocked-target/p0');
+    await target.create(recursive: true);
+    final existing = File('${target.path}/existing');
+    await existing.writeAsString('keep me');
+
+    await expectLater(
+      store.storePiece('blocked-target', key, 0, _seq(64)),
+      throwsA(isA<FileSystemException>()),
+    );
+
+    expect(await existing.readAsString(), 'keep me');
+    expect(await target.parent.list().map((entry) => entry.path).toList(), [
+      target.path,
+    ]);
+  });
+
+  test('legacy and newly sealed pieces can share one blob', () async {
+    final whole = _seq(90);
+    final first = Uint8List.sublistView(whole, 0, 64);
+    final legacy = await Chacha20.poly1305Aead().encrypt(
+      first,
+      secretKey: SecretKey(key),
+      nonce: Uint8List(12),
+    );
+    final path = File('${root.path}/mixed/p0');
+    await path.parent.create();
+    await path.writeAsBytes([...legacy.cipherText, ...legacy.mac.bytes]);
+    await store.storePiece('mixed', key, 1, Uint8List.sublistView(whole, 64));
+
+    expect(await store.readPiece('mixed', key, 0), first);
+    expect(await store.readRange('mixed', key, 0, 90, 64, 90), whole);
+    await store.storePiece('mixed', key, 0, first);
+    expect(await store.readRange('mixed', key, 0, 90, 64, 90), whole);
+  });
+
+  test(
+    'an authenticated piece with the wrong length cannot satisfy a range',
+    () async {
+      await store.storePiece('short', key, 1, _seq(25));
+
+      expect(await store.readRange('short', key, 64, 26, 64, 90), isNull);
+      expect(await store.readRange('short', key, 64, 10, 64, 90), isNull);
+    },
+  );
 
   test('pieces seal/store out of order; ranged + whole reads decrypt correctly',
       () async {
@@ -161,14 +235,14 @@ void main() {
     // On-disk bytes are sealed, not the plaintext.
     final raw = await File('${root.path}/b/p0').readAsBytes();
     expect(raw, isNot(equals(p)), reason: 'stored ciphertext != plaintext');
-    expect(raw.length, p.length + 16, reason: 'ciphertext + Poly1305 tag');
+    expect(raw.length, p.length + 24 + 16, reason: 'nonce, ciphertext and tag');
 
     // Wrong key → auth failure → null (not garbage).
     final wrong = Uint8List.fromList(List.filled(32, 9));
     expect(await store.readPiece('b', wrong, 0), isNull);
 
     // Flip a ciphertext byte → auth failure → null.
-    raw[0] ^= 0xff;
+    raw[24] ^= 0xff;
     await File('${root.path}/b/p0').writeAsBytes(raw, flush: true);
     expect(await store.readPiece('b', key, 0), isNull);
   });

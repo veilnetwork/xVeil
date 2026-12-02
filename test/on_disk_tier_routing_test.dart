@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
+import 'package:xveil/data/storage/file_store.dart'
+    show VerifiedFilePieceWrites;
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/domain/chat.dart';
@@ -189,6 +191,37 @@ void main() {
       );
     },
   );
+
+  test('verified repair replaces only the damaged on-disk piece', () async {
+    final storage = HiddenVolumeStorage(_mem());
+    await storage.open(password: 'p', createIfMissing: true);
+    addTearDown(storage.close);
+    storage.useOnDiskTier(blobDir, minBytes: 1);
+    final bytes = Uint8List.fromList(List.generate(500, (i) => i % 251));
+    final manifest = ContentManifest.fromBytes(
+      'shared.bin',
+      bytes,
+      pieceSize: 256,
+    );
+    final first = Uint8List.sublistView(bytes, 0, 256);
+    final last = Uint8List.sublistView(bytes, 256);
+    await storage.storeVerifiedFilePiece(manifest, 0, first);
+    await storage.storeVerifiedFilePiece(manifest, 1, last);
+    final blob = await blobDir.list().single;
+    final damaged = File('${blob.path}/p0');
+    final neighbor = File('${blob.path}/p1');
+    final beforeRepair = await damaged.readAsBytes();
+    final neighborBefore = await neighbor.readAsBytes();
+    final corrupt = Uint8List.fromList(beforeRepair)..[0] ^= 0xff;
+    await damaged.writeAsBytes(corrupt);
+    expect(await storage.readFileRange(manifest.contentId, 0, 20), isNull);
+
+    await storage.storeVerifiedFilePiece(manifest, 0, first);
+
+    expect(await storage.loadFile(manifest.contentId), bytes);
+    expect(await damaged.readAsBytes(), isNot(equals(beforeRepair)));
+    expect(await neighbor.readAsBytes(), neighborBefore);
+  });
 
   NodeId id(int seed) => NodeId(Uint8List.fromList(List.filled(32, seed)));
 

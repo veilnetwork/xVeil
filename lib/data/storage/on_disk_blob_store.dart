@@ -11,20 +11,18 @@ import '../../domain/content_manifest.dart';
 /// A file too big for the hidden-volume index (its per-namespace B+ tree caps at
 /// a few thousand small records, so multi-hundred-MB media can't live there) is
 /// stored here instead. Each blob is a directory of PER-PIECE sealed files
-/// (`<blob>/p<idx>`), one independent ChaCha20-Poly1305 box per piece:
+/// (`<blob>/p<idx>`), one independent authenticated box per piece:
 ///
 ///  * pieces arrive in ANY order over the lossy path → each is its own file, so
 ///    there is no random-offset seeking and a half-written piece (temp+rename) is
 ///    never seen as complete;
 ///  * piece presence is the filesystem directory itself, so adaptive manifests
 ///    may grow to thousands of pieces without a volume-row/index ceiling;
-///  * the nonce is derived from the piece index (unique per piece under the
-///    blob's one-time random key → no nonce reuse), so nothing but the ciphertext
-///    is stored, and a ranged/streamed read decrypts only the covering pieces —
-///    the whole file never sits in RAM.
+///  * every write generates a fresh XChaCha20-Poly1305 nonce and authenticates
+///    the piece index. Ranged reads decrypt only the covering pieces.
 ///
 /// The per-blob key + the opaque blob name live in the hidden VOLUME (deniable);
-/// only ciphertext is on disk. So an adversary imaging the disk sees encrypted
+/// sealed pieces are on disk. So an adversary imaging the disk sees encrypted
 /// blobs of some size (existence revealable — the §16.5 deniability trade-off)
 /// but cannot read them, and a delete that scrubs the key in the volume makes the
 /// ciphertext unrecoverable (forward secrecy on delete) even if the file lingers.
@@ -44,40 +42,58 @@ class OnDiskBlobStore {
   /// Root directory holding every blob's sub-directory (created on first write).
   final Directory _root;
 
-  static final Chacha20 _aead = Chacha20.poly1305Aead();
+  static final Xchacha20 _aead = Xchacha20.poly1305Aead();
+  static final Chacha20 _legacyAead = Chacha20.poly1305Aead();
   static const int _macLen = 16; // Poly1305 tag length
+  static const int _nonceLen = 24;
+  static const int _sealedOverhead = _nonceLen + _macLen;
 
   Directory _blobDir(String name) => Directory('${_root.path}/$name');
   File _pieceFile(String name, int i) => File('${_root.path}/$name/p$i');
 
-  /// 12-byte ChaCha20 nonce derived from the piece index (LE). Unique per piece
-  /// under the blob's one-time random key, so there is no nonce reuse.
-  List<int> _nonce(int pieceIndex) {
-    final n = Uint8List(12);
-    var x = pieceIndex;
-    for (var i = 0; i < 8 && x != 0; i++) {
-      n[i] = x & 0xff;
-      x >>= 8;
-    }
-    return n;
+  /// New boxes authenticate the address as associated data. Legacy boxes
+  /// used this same 12-byte little-endian address as their nonce.
+  Uint8List _pieceAddress(int pieceIndex) {
+    final address = ByteData(12)..setUint64(0, pieceIndex, Endian.little);
+    return address.buffer.asUint8List();
   }
 
   /// Seal [bytes] (the plaintext of piece [pieceIndex]) under [key] and write it
   /// to its own file (temp + atomic rename, so an interrupted write never looks
-  /// complete). Idempotent: re-storing a piece overwrites it with identical
-  /// ciphertext (same key + index ⇒ same nonce ⇒ deterministic box).
+  /// complete). Publish the nonce, ciphertext and tag together.
   Future<void> storePiece(
-      String name, Uint8List key, int pieceIndex, Uint8List bytes) async {
-    final box = await _aead.encrypt(bytes,
-        secretKey: SecretKey(key), nonce: _nonce(pieceIndex));
-    final sealed = Uint8List(box.cipherText.length + _macLen)
-      ..setRange(0, box.cipherText.length, box.cipherText)
-      ..setAll(box.cipherText.length, box.mac.bytes);
+    String name,
+    Uint8List key,
+    int pieceIndex,
+    Uint8List bytes,
+  ) async {
+    final box = await _aead.encrypt(
+      bytes,
+      secretKey: SecretKey(key),
+      aad: _pieceAddress(pieceIndex),
+    );
+    final macOffset = _nonceLen + box.cipherText.length;
+    final sealed = Uint8List(macOffset + _macLen)
+      ..setAll(0, box.nonce)
+      ..setAll(_nonceLen, box.cipherText)
+      ..setAll(macOffset, box.mac.bytes);
     final f = _pieceFile(name, pieceIndex);
     await f.parent.create(recursive: true);
-    final tmp = File('${f.path}.tmp');
-    await tmp.writeAsBytes(sealed, flush: true);
-    await tmp.rename(f.path);
+    final staging = await f.parent.createTemp('.piece-');
+    final staged = File('${staging.path}/data');
+    var published = false;
+    try {
+      await staged.writeAsBytes(sealed, flush: true);
+      await staged.rename(f.path);
+      published = true;
+    } finally {
+      try {
+        if (!published && await staged.exists()) await staged.delete();
+        await staging.delete();
+      } on FileSystemException {
+        // Preserve the original result if best-effort cleanup fails.
+      }
+    }
   }
 
   /// True if piece [pieceIndex] is durably stored.
@@ -94,15 +110,17 @@ class OnDiskBlobStore {
   /// look enormous), and `readAsBytes` on a file that claims gigabytes commits
   /// the allocation before any MAC has been checked. The ceiling defaults to
   /// the largest piece this project will ever produce, and callers that know
-  /// the real layout pass it.
+  /// the exact length pass [expectedPlaintextBytes].
   Future<Uint8List?> readPiece(
     String name,
     Uint8List key,
     int pieceIndex, {
     int maxPlaintextBytes = ContentManifest.maxPieceBytes,
+    int? expectedPlaintextBytes,
   }) async {
+    final limit = expectedPlaintextBytes ?? maxPlaintextBytes;
+    if (limit < 0 || limit > maxPlaintextBytes) return null;
     final f = _pieceFile(name, pieceIndex);
-    final cap = maxPlaintextBytes + _macLen;
     final RandomAccessFile input;
     try {
       input = await f.open();
@@ -111,30 +129,61 @@ class OnDiskBlobStore {
       rethrow;
     }
     final chunks = BytesBuilder(copy: false);
+    final bool canReadCurrent;
+    final bool canReadLegacy;
     try {
       final sealedLen = await input.length();
-      if (sealedLen < _macLen || sealedLen > cap) return null;
-      // The opened file can still grow. Read at most cap + 1 in total.
-      while (chunks.length <= cap) {
-        final chunk = await input.read(cap + 1 - chunks.length);
+      final minimum = expectedPlaintextBytes ?? 0;
+      final currentLength = sealedLen - _sealedOverhead;
+      final legacyLength = sealedLen - _macLen;
+      canReadCurrent = currentLength >= minimum && currentLength <= limit;
+      canReadLegacy = legacyLength >= minimum && legacyLength <= limit;
+      if (!canReadCurrent && !canReadLegacy) return null;
+      // The opened file can still grow. Read one extra byte to detect this.
+      while (chunks.length <= sealedLen) {
+        final chunk = await input.read(sealedLen + 1 - chunks.length);
         if (chunk.isEmpty) break;
         chunks.add(chunk);
       }
+      if (chunks.length != sealedLen) return null;
     } finally {
       await input.close();
     }
-    if (chunks.length > cap) return null;
     final sealed = chunks.takeBytes();
-    if (sealed.length < _macLen) return null;
+    final secretKey = SecretKey(key);
+    final address = _pieceAddress(pieceIndex);
+    if (canReadCurrent) {
+      final clear = await _decryptPiece(
+        _aead,
+        sealed,
+        _nonceLen,
+        Uint8List.sublistView(sealed, 0, _nonceLen),
+        secretKey,
+        aad: address,
+      );
+      if (clear != null) return clear;
+    }
+    if (!canReadLegacy) return null;
+    return _decryptPiece(_legacyAead, sealed, 0, address, secretKey);
+  }
+
+  Future<Uint8List?> _decryptPiece(
+    Cipher cipher,
+    Uint8List sealed,
+    int cipherTextStart,
+    Uint8List nonce,
+    SecretKey key, {
+    List<int> aad = const [],
+  }) async {
     final cut = sealed.length - _macLen;
     final box = SecretBox(
-      Uint8List.sublistView(sealed, 0, cut),
-      nonce: _nonce(pieceIndex),
+      Uint8List.sublistView(sealed, cipherTextStart, cut),
+      nonce: nonce,
       mac: Mac(Uint8List.sublistView(sealed, cut)),
     );
     try {
-      final clear = await _aead.decrypt(box, secretKey: SecretKey(key));
-      return Uint8List.fromList(clear);
+      final clear = await cipher.decrypt(box, secretKey: key, aad: aad);
+      return clear is Uint8List ? clear : Uint8List.fromList(clear);
     } on SecretBoxAuthenticationError {
       return null; // integrity failure → treat as missing (re-request / refuse)
     }
@@ -143,29 +192,34 @@ class OnDiskBlobStore {
   /// Read [length] plaintext bytes at [offset], decrypting ONLY the pieces the
   /// range covers. [pieceSize]/[totalSize] describe the plaintext layout. Returns
   /// null if a covering piece is missing (the caller re-requests / retries).
-  Future<Uint8List?> readRange(String name, Uint8List key, int offset,
-      int length, int pieceSize, int totalSize) async {
+  Future<Uint8List?> readRange(
+    String name,
+    Uint8List key,
+    int offset,
+    int length,
+    int pieceSize,
+    int totalSize,
+  ) async {
     if (length <= 0) return Uint8List(0);
     final out = BytesBuilder(copy: false);
     var pos = offset;
     var remaining = length;
-    Uint8List? cached; // 1-piece cache: consecutive chunks share a piece
-    var cachedIndex = -1;
     while (remaining > 0 && pos < totalSize) {
       final pieceIndex = pos ~/ pieceSize;
-      if (pieceIndex != cachedIndex) {
-        // The layout is known here, so bound the read by it rather than by the
-        // project-wide ceiling.
-        cached = await readPiece(name, key, pieceIndex,
-            maxPlaintextBytes: pieceSize);
-        if (cached == null) return null;
-        cachedIndex = pieceIndex;
-      }
-      final within = pos - pieceIndex * pieceSize;
-      final avail = cached!.length - within;
+      final pieceStart = pieceIndex * pieceSize;
+      final bytesToEnd = totalSize - pieceStart;
+      final piece = await readPiece(
+        name,
+        key,
+        pieceIndex,
+        maxPlaintextBytes: pieceSize,
+        expectedPlaintextBytes: bytesToEnd < pieceSize ? bytesToEnd : pieceSize,
+      );
+      if (piece == null) return null;
+      final within = pos - pieceStart;
+      final avail = piece.length - within;
       final take = avail < remaining ? avail : remaining;
-      if (take <= 0) break; // declared range runs past the stored bytes
-      out.add(Uint8List.sublistView(cached, within, within + take));
+      out.add(Uint8List.sublistView(piece, within, within + take));
       pos += take;
       remaining -= take;
     }
@@ -177,7 +231,7 @@ class OnDiskBlobStore {
   Future<bool> exists(String name) => _blobDir(name).exists();
 
   /// Number of durably stored pieces of the blob's own layout (atomic-renamed
-  /// `p<idx>` files; a half-written `.tmp` never counts). The FILESYSTEM is the
+  /// `p<idx>` files; uncommitted staging files never count). The FILESYSTEM is the
   /// piece-presence source of truth — tracking indices in a volume row meant one
   /// padded commit per piece AND an ever-growing value that hit the ~4 KB chunk
   /// cap around ~700 pieces (the real ceiling behind "TB needs chunked
