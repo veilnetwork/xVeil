@@ -89,6 +89,27 @@ class _PieceStore extends HiddenVolumeStorage {
 
   bool rejectPiecesAfterFirst = false;
   bool rejectManifest = false;
+  StateError? nextContactReadError;
+  StateError? outgoingFileError;
+
+  @override
+  Future<Contact?> getContact(NodeId nodeId) async {
+    final error = nextContactReadError;
+    nextContactReadError = null;
+    if (error != null) throw error;
+    return super.getContact(nodeId);
+  }
+
+  @override
+  Future<Message> appendMessage(Message message) async {
+    final error = outgoingFileError;
+    if (error != null &&
+        message.isFile &&
+        message.direction == MessageDirection.outgoing) {
+      throw error;
+    }
+    return super.appendMessage(message);
+  }
 
   @override
   Future<void> storeFile(
@@ -255,6 +276,38 @@ void main() {
         if (!bare) {
           expect((await waitFiles(sB, a, 1)).single.fileContentId, cid);
         }
+      },
+    );
+  }
+
+  for (final step in ['contact', 'hash', 'message']) {
+    test(
+      'a refused streamed send closes its unregistered source ($step)',
+      () async {
+        final error = StateError('refused $step');
+        if (step == 'contact') sA.nextContactReadError = error;
+        if (step == 'message') sA.outgoingFileError = error;
+        final data = rnd(40000, 27);
+        var closes = 0;
+        await expectLater(
+          mA.sendFileStreaming(
+            b,
+            'close-after-refusal.bin',
+            data.length,
+            (offset, length) async {
+              if (step == 'hash') throw error;
+              return Uint8List.sublistView(data, offset, offset + length);
+            },
+            close: () async {
+              closes++;
+              throw StateError('close failed');
+            },
+            sourcePath: 'mem://close-after-refusal.bin',
+          ),
+          throwsA(same(error)),
+        );
+        expect(closes, 1);
+        expect(tA.offers, 0);
       },
     );
   }

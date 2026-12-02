@@ -942,8 +942,20 @@ extension _MessagingContentPublish on MessagingService {
     String? sourcePath,
     List<String> sourceRoots = const [],
   }) async {
+    final source = (read: read, close: close);
+    Future<T> prepareSource<T>(Future<T> Function() work) async {
+      try {
+        return await work();
+      } catch (_) {
+        await _contentServing._close(source);
+        rethrow;
+      }
+    }
+
     final sourceRootSnapshot = List<String>.unmodifiable(sourceRoots);
-    final epoch = await _realtimeControl._acceptedContactEpoch(dst);
+    final epoch = await prepareSource(
+      () => _realtimeControl._acceptedContactEpoch(dst),
+    );
     if (epoch == null || !_realtimeControl._consentCurrent(dst, epoch)) {
       await close(); // not serving this peer → release the handle now
       return null;
@@ -993,7 +1005,7 @@ extension _MessagingContentPublish on MessagingService {
             'in ${sw.elapsedMilliseconds}ms',
       );
     } catch (e) {
-      await close();
+      await _contentServing._close(source);
       devLog(() => 'xVeil[content]: stream hash failed for $name: $e');
       rethrow;
     }
@@ -1045,20 +1057,22 @@ extension _MessagingContentPublish on MessagingService {
     // Fresh per-send msgId = a NEW filePost event (identity is (author,seq), not
     // the byte-hash → a re-send surfaces even after a delete). fileId = contentId.
     final msgId = _uuid.v4();
-    final stored = await _store(
-      dst,
-      MessageDirection.outgoing,
-      '📎 $name',
-      MessageStatus.sent,
-      fileId: cid,
-      fileName: name,
-      fileSize: size,
-      thumb: thumb,
-      id: msgId,
-      timestamp: _now(),
+    final stored = await prepareSource(
+      () => _store(
+        dst,
+        MessageDirection.outgoing,
+        '📎 $name',
+        MessageStatus.sent,
+        fileId: cid,
+        fileName: name,
+        fileSize: size,
+        thumb: thumb,
+        id: msgId,
+        timestamp: _now(),
+      ),
     );
-    if (stored == null) {
-      await close();
+    if (stored == null || _disposed) {
+      await _contentServing._close(source);
       return null;
     }
     devLog(
@@ -1125,12 +1139,17 @@ extension _MessagingContentPublish on MessagingService {
             '${cid.substring(0, 12)} — same-content resend while streaming',
       );
     }
+    if (_disposed) {
+      await _contentServing._close(source);
+      return null;
+    }
     if (activeSource != null) {
       // We only needed this newly-opened handle to hash/identify the resend. The
       // bytes are identical (same contentId), and an active stream is already
       // using the previous source/path; replacing it mid-flight can close or
       // invalidate the stream's file handle on Android file_picker cache paths.
       await close();
+      if (_disposed) return null;
       await _advertiseStored(
         dst,
         m,
@@ -1143,7 +1162,7 @@ extension _MessagingContentPublish on MessagingService {
       await _advertiseStored(
         dst,
         m,
-        source: (read: read, close: close),
+        source: source,
         sourceRecord: liveRecord,
         post: (message: stored, epoch: epoch),
       );
