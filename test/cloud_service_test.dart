@@ -166,11 +166,18 @@ class _CloudVerificationStorage extends HiddenVolumeStorage {
   );
 
   String? unreadableContent;
+  Future<void> Function(String fileId)? afterRead;
 
   @override
-  Future<Uint8List?> readFileRange(String fileId, int offset, int length) async {
+  Future<Uint8List?> readFileRange(
+    String fileId,
+    int offset,
+    int length,
+  ) async {
     if (fileId == unreadableContent) throw refusal;
-    return super.readFileRange(fileId, offset, length);
+    final bytes = await super.readFileRange(fileId, offset, length);
+    await afterRead?.call(fileId);
+    return bytes;
   }
 }
 
@@ -2059,6 +2066,157 @@ void main() {
       }
     });
   }
+
+  test('parallel replica checks publish separate index generations', () async {
+    final storage = _CloudIndexWriteGate();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    CloudService open() => CloudService(
+      storage,
+      _FakeSync(_id(1))..connected = false,
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    final service = open();
+    addTearDown(service.close);
+    final first = await service.saveTextNote(title: 'First', body: 'one');
+    final second = await service.saveTextNote(title: 'Second', body: 'two');
+    await storage.deleteStoredFile(first.contentId!);
+    await storage.deleteStoredFile(second.contentId!);
+    expect(service.replicaCount(first), 1);
+    expect(service.replicaCount(second), 1);
+
+    final writing = Completer<void>();
+    final release = Completer<void>();
+    var commits = 0;
+    storage.beforeClaimPublish = () async {
+      if (++commits != 1) return;
+      writing.complete();
+      await release.future;
+    };
+    final firstCheck = service.verifyItem(first);
+    await writing.future;
+    final secondCheck = service.verifyItem(second);
+    try {
+      await Future<void>.delayed(Duration.zero);
+      expect(commits, 1, reason: 'the inactive slot is still in use');
+      expect(service.replicaCount(second), 1);
+    } finally {
+      release.complete();
+      expect(await Future.wait([firstCheck, secondCheck]), [false, false]);
+    }
+
+    expect(commits, 2);
+    await service.close();
+    final reopened = open();
+    addTearDown(reopened.close);
+    await reopened.start();
+    expect(reopened.replicaCount(first), 0);
+    expect(reopened.replicaCount(second), 0);
+  });
+
+  test(
+    'a late successful check cannot re-advertise a replaced revision',
+    () async {
+      final storage = _CloudVerificationStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final sync = _FakeSync(_id(1));
+      final service = CloudService(
+        storage,
+        sync,
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      addTearDown(service.close);
+      final old = await service.importContent(
+        name: 'replaced.bin',
+        size: 3,
+        readRange: _reader(_bytes(3)),
+      );
+      final read = Completer<void>();
+      final release = Completer<void>();
+      storage.afterRead = (cid) async {
+        if (cid == old.contentId) {
+          read.complete();
+          await release.future;
+        }
+      };
+      final checking = service.verifyItem(old);
+      await read.future;
+      try {
+        final updated = await service.replaceContent(
+          itemId: old.id,
+          size: 4,
+          readRange: _reader(_bytes(4)),
+        );
+        expect(service.replicaCount(updated), 1);
+        expect(service.replicaCount(old), 0);
+      } finally {
+        release.complete();
+        expect(await checking, isTrue);
+      }
+      final oldClaims = sync.rows
+          .map(
+            (row) => CloudReplicaClaim.fromEvent(row.event, author: row.author),
+          )
+          .whereType<CloudReplicaClaim>()
+          .where((claim) => claim.contentId == old.contentId);
+      expect(oldClaims.last.present, isFalse);
+      expect(service.replicaCount(old), 0);
+    },
+  );
+
+  test(
+    'reconciliation posts a local claim only after it can commit it',
+    () async {
+      final storage = _CloudIndexWriteGate();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final sync = _FakeSync(_id(1));
+      final service = CloudService(
+        storage,
+        sync,
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      addTearDown(service.close);
+      final note = await service.saveTextNote(
+        title: 'Indexed',
+        body: 'content',
+      );
+      final refusal = StateError('replica write refused');
+      storage.beforeClaimPublish = () async => throw refusal;
+      await storage.deleteStoredFile(note.contentId!);
+      await expectLater(service.verifyItem(note), throwsA(same(refusal)));
+      expect(service.replicaCount(note), 0);
+      bool lastPosted() => sync.rows
+          .map(
+            (row) => CloudReplicaClaim.fromEvent(row.event, author: row.author),
+          )
+          .whereType<CloudReplicaClaim>()
+          .last
+          .present;
+
+      final changes = StreamIterator(service.watchItems());
+      addTearDown(changes.cancel);
+      await changes.moveNext();
+      sync.controller.add(null);
+      expect(
+        await changes.moveNext().timeout(const Duration(seconds: 5)),
+        isTrue,
+      );
+      expect(lastPosted(), isTrue);
+
+      storage.beforeClaimPublish = null;
+      sync.controller.add(null);
+      expect(
+        await changes.moveNext().timeout(const Duration(seconds: 5)),
+        isTrue,
+      );
+      expect(lastPosted(), isFalse);
+    },
+  );
 
   test(
     'corruption is claimed absent and repair scrubs before refetch',

@@ -251,6 +251,9 @@ class CloudService implements ArchiveCloud {
   Map<String, CloudTrashEntry> _trash = {};
   static const _maxTrashEntries = 256;
   final Map<String, CloudReplicaClaim> _claims = {};
+  // Local verification still informs this device when the write fails.
+  // Other devices get the claim after the saved view catches up.
+  final Set<String> _uncommittedClaims = {};
 
   /// Item id -> the revision this device last acknowledged, either by writing
   /// it or by the user opening it. Purely local: what someone has looked at is
@@ -436,6 +439,7 @@ class CloudService implements ArchiveCloud {
     _folders = foldCloudFolders(events);
     _trash = foldCloudTrash(events);
     _claims.clear();
+    _uncommittedClaims.clear();
     _seen.clear();
     if (claimsRaw != null) {
       try {
@@ -630,13 +634,16 @@ class CloudService implements ArchiveCloud {
     }
   }
 
-  Future<void> _saveClaims() => _saveMaterialized(
-    _claimsSetting,
-    jsonEncode([
-      for (final claim in _claims.values)
-        {'body': claim.toEvent().toBody(), 'author': claim.deviceId.hex},
-    ]),
-  );
+  Future<void> _saveClaims() async {
+    await _saveMaterialized(
+      _claimsSetting,
+      jsonEncode([
+        for (final claim in _claims.values)
+          {'body': claim.toEvent().toBody(), 'author': claim.deviceId.hex},
+      ]),
+    );
+    _uncommittedClaims.clear();
+  }
 
   // ── The archive's half (report27 X08) ──────────────────────────────────
 
@@ -779,6 +786,7 @@ class CloudService implements ArchiveCloud {
           _items.containsKey(claim.itemId) &&
           !_cloudReferencesContent(claim.contentId),
     );
+    _uncommittedClaims.removeWhere((key) => !_claims.containsKey(key));
     try {
       await _saveClaims();
     } catch (error, stack) {
@@ -811,6 +819,7 @@ class CloudService implements ArchiveCloud {
     }
     for (final claim in _claims.values) {
       if (claim.deviceId == _sync.selfId &&
+          !_uncommittedClaims.contains(claim.key) &&
           !remoteBodies.contains(claim.toEvent().toBody())) {
         _postClaimBestEffort(claim);
       }
@@ -1210,7 +1219,9 @@ class CloudService implements ArchiveCloud {
     }
     final manifest = ContentManifest.fromBytes(item.name, bytes);
     if (manifest.contentId != item.contentId) {
-      await _setLocalClaim(item, present: false);
+      await _serialized(() async {
+        if (_isReplicaTarget(item)) await _setLocalClaim(item, present: false);
+      });
       throw StateError('note content failed integrity verification');
     }
     return utf8.decode(bytes, allowMalformed: false);
@@ -1928,6 +1939,8 @@ class CloudService implements ArchiveCloud {
   Future<bool> verifyItem(CloudItem item, {bool repair = false}) async {
     final cid = item.contentId;
     if (_closed || item.deleted || cid == null) return false;
+    await start();
+    if (_closed) return false;
     final manifestId = '$_manifestPrefix$cid';
     final raw = await _storage.loadFile(manifestId);
     ContentManifest? manifest;
@@ -1953,6 +1966,7 @@ class CloudService implements ArchiveCloud {
         valid = await _storage.hasFile(cid);
       } else {
         for (var piece = 0; piece < manifest.pieceCount; piece++) {
+          if (_closed) return false;
           final bytes = await _storage.readFileRange(
             cid,
             piece * manifest.pieceSize,
@@ -1966,9 +1980,15 @@ class CloudService implements ArchiveCloud {
       }
     }
     if (_closed) return false;
-    await _setLocalClaim(item, present: valid);
-    _emit();
-    if (!valid && repair && !_closed) {
+    // Hashing can run alongside other work. Publish only one claim snapshot
+    // at a time, and check the item again once the writer admits this result.
+    final relevant = await _serialized(() async {
+      if (!_isReplicaTarget(item)) return false;
+      await _setLocalClaim(item, present: valid);
+      _emit();
+      return true;
+    });
+    if (!valid && repair && relevant && !_closed && _isReplicaTarget(item)) {
       if (hasManifest) {
         // A read exception would have exited before this point. Only a
         // completed integrity check can authorize removing local bytes.
@@ -2229,6 +2249,17 @@ class CloudService implements ArchiveCloud {
     _emit();
   }
 
+  bool _isReplicaTarget(CloudItem item) {
+    bool matches(CloudItem? row) =>
+        row != null &&
+        !row.deleted &&
+        row.contentId == item.contentId &&
+        row.size == item.size;
+    return matches(_items[item.id]) ||
+        matches(_trash[item.id]?.item) ||
+        (_noteHeads[item.id]?.any(matches) ?? false);
+  }
+
   Future<void> _setLocalClaim(CloudItem item, {required bool present}) async {
     final claim = CloudReplicaClaim(
       itemId: item.id,
@@ -2239,6 +2270,7 @@ class CloudService implements ArchiveCloud {
       size: item.size,
     );
     _claims[claim.key] = claim;
+    _uncommittedClaims.add(claim.key);
     await _saveClaims();
     _postClaimBestEffort(claim);
   }
