@@ -6,9 +6,9 @@ class CallAudioSoftLoss {
   static num? _validDuration(Object? ms) =>
       ms is num && ms.isFinite && ms >= 0 ? ms : null;
 
-  // The native six-second window starts reporting sustained damage at
-  // 120 ms. Use the full window here, including previously reported damage.
-  static const _windowThresholdMs = 120;
+  // Match the native 10% thresholds, including previously reported damage.
+  static const _windowThresholdMs = 600;
+  static const _probeThresholdMs = 300;
 
   static bool receiveWindowBelowThreshold(Map<String, dynamic> stats) {
     final duration = _validDuration(stats['audio_local_soft_loss_window_ms']);
@@ -32,7 +32,10 @@ class CallAudioSoftLoss {
   static bool bothProbeWindowsBelowThreshold(Map<String, dynamic>? stats) {
     final peer = _validDuration(stats?['audio_peer_soft_loss_probe_ms']);
     final local = _validDuration(stats?['audio_local_soft_loss_probe_ms']);
-    return peer != null && local != null && peer < 60 && local < 60;
+    return peer != null &&
+        local != null &&
+        peer < _probeThresholdMs &&
+        local < _probeThresholdMs;
   }
 
   // Native short windows cover three seconds. Their older endpoint is at

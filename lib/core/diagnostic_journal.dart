@@ -179,6 +179,8 @@ enum DiagnosticMetric {
   audioInputDurationMs,
   audioRecoveryCount,
   audioDiscardedMs,
+  audioLocalDamageWindowMs,
+  audioPeerDamageWindowMs,
   audioRecoveryFallbackFrames,
   audioInsertedSamples,
   audioAcceleratedSamples,
@@ -800,6 +802,9 @@ class DiagnosticJournal {
     'audio_delay_ms': DiagnosticMetric.audioDelayMs,
     'audio_latency_recovery_count': DiagnosticMetric.audioRecoveryCount,
     'audio_latency_discarded_ms': DiagnosticMetric.audioDiscardedMs,
+    'audio_local_soft_loss_window_ms':
+        DiagnosticMetric.audioLocalDamageWindowMs,
+    'audio_peer_soft_loss_window_ms': DiagnosticMetric.audioPeerDamageWindowMs,
     'audio_latency_fallback_frames':
         DiagnosticMetric.audioRecoveryFallbackFrames,
     'audio_inserted_samples_for_deceleration':

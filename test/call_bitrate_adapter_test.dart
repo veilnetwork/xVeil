@@ -270,14 +270,21 @@ void main() {
       diagnosticJournal.clear();
       addTearDown(diagnosticJournal.clear);
       final adapter = direct(level: 4);
-      native(adapter, interrupted: local, peerInterrupted: peer);
-      native(adapter, interrupted: local, peerInterrupted: peer);
+      final stats = {
+        ...healthy(),
+        'audio_local_soft_loss_window_ms': 100,
+        'audio_peer_soft_loss_window_ms': 200,
+      };
+      native(adapter, stats: stats, interrupted: local, peerInterrupted: peer);
+      native(adapter, stats: stats, interrupted: local, peerInterrupted: peer);
       expect(adapter.audioReserve, isTrue);
       final retained = diagnosticJournal.toJson()['last_evidence'] as Map;
       final values = (retained['videoPauseDecision'] as Map)['values'] as Map;
       expect(values['videoPauseAudioInterruption'], 1);
       expect(values['videoPauseLocalAudioInterruption'], local ? 1 : null);
       expect(values['videoPausePeerAudioInterruption'], peer ? 1 : null);
+      expect(values['audioLocalDamageWindowMs'], 100);
+      expect(values['audioPeerDamageWindowMs'], 200);
     }, skip: !kDiagnosticReportEnabled);
   }
 
@@ -1175,7 +1182,7 @@ void main() {
       (2600000, 0, 1, 422, false, 0),
       (2601000, 0, 1, 422, false, 2),
       (5400000, 0, 1, 422, false, 2),
-      (1000000, 60, 1, 422, false, 2),
+      (1000000, 300, 1, 422, false, 2),
       (1000000, null, 1, 422, false, 2),
       (1000000, 0, 3, 422, false, 2),
       (1000000, 0, 1, null, false, 2),
@@ -3402,7 +3409,7 @@ void main() {
     }
     expect(a.audioReserve, isTrue);
     for (var n = 4; n <= 6; n++) {
-      observe(n, lossMs: 120);
+      observe(n, lossMs: 600);
     }
     expect(a.audioReserve, isTrue);
     for (var n = 0; n < 3; n++) {
@@ -3487,7 +3494,7 @@ void main() {
   });
 
   test('a confirmed high reserve can retry the floor through small trims', () {
-    for (final duration in [80, 120, null]) {
+    for (final duration in [80, 600, null]) {
       final a = direct(level: 4);
       native(a, peerDelay: 300);
       native(a, peerDelay: 300);
@@ -3619,15 +3626,15 @@ void main() {
     observe(interrupted: true);
     expect(a.acknowledgedPause, isTrue);
     for (var i = 0; i < CallBitrateAdapter.probeResumeAfter; i++) {
-      observe(recentPeerDamage: 60);
+      observe(recentPeerDamage: 300);
       expect(a.acknowledgedPause, isTrue);
     }
     for (var i = 1; i <= CallBitrateAdapter.probeResumeAfter; i++) {
-      observe(recentPeerDamage: 59);
+      observe(recentPeerDamage: 299);
       expect(a.acknowledgedPause, i < CallBitrateAdapter.probeResumeAfter);
     }
     expect(a.acknowledgedTarget, (maxBitrateKbps: 15, maxFps: 1.0));
-    observe(recentPeerDamage: 60);
+    observe(recentPeerDamage: 300);
     expect(a.acknowledgedPause, isTrue);
   });
 
@@ -3848,16 +3855,16 @@ void main() {
     'a quiet measured interval supersedes an older RTP loss for the floor probe',
     () {
       for (final (age, windowAge, recentDamage, transportPermit, clears) in [
-        (3500, 3500, 59, true, true),
-        (3499, 3500, 59, true, false),
-        (3500, 2999, 59, true, false),
-        (3500, 5001, 59, true, false),
-        (5000, null, 59, true, true),
-        (4999, null, 59, true, false),
-        (null, 3500, 59, true, false),
-        (3500, 3500, 60, true, false),
+        (3500, 3500, 299, true, true),
+        (3499, 3500, 299, true, false),
+        (3500, 2999, 299, true, false),
+        (3500, 5001, 299, true, false),
+        (5000, null, 299, true, true),
+        (4999, null, 299, true, false),
+        (null, 3500, 299, true, false),
+        (3500, 3500, 300, true, false),
         (3500, 3500, null, true, false),
-        (3500, 3500, 59, false, false),
+        (3500, 3500, 299, false, false),
       ]) {
         final a = direct(level: 4);
         native(a, peerDelay: 300);
@@ -4080,7 +4087,7 @@ void main() {
       receive(150, damageMs: 0);
       receive(153);
       receive(135, damageMs: 0);
-      receive(148, damageMs: 120);
+      receive(148, damageMs: 600);
       expect(a.acknowledgedPause, isTrue);
 
       for (final delay in [148, 156]) {

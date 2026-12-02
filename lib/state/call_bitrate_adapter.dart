@@ -221,6 +221,7 @@ class CallBitrateAdapter {
     Set<DiagnosticMetric> Function() describe, {
     int? receivePressureDelay,
     int? peerPressureDelay,
+    ({num? localMs, num? peerMs})? audioDamageWindow,
   }) {
     _audioReserve = true;
     if (!kDiagnosticReportEnabled) return;
@@ -231,6 +232,8 @@ class CallBitrateAdapter {
         for (final cause in _pauseCauses) cause: 1,
         DiagnosticMetric.audioPressureDelayMs: ?receivePressureDelay,
         DiagnosticMetric.videoPausePeerAudioPressureDelayMs: ?peerPressureDelay,
+        DiagnosticMetric.audioLocalDamageWindowMs: ?audioDamageWindow?.localMs,
+        DiagnosticMetric.audioPeerDamageWindowMs: ?audioDamageWindow?.peerMs,
       },
     );
   }
@@ -1237,6 +1240,12 @@ class CallBitrateAdapter {
             CallAudioSoftLoss.lossPrecedesProbe(stats, previous: true)
         ? false
         : networkLoss.repeatedAudio;
+    final localDamage = kDiagnosticReportEnabled
+        ? stats['audio_local_soft_loss_window_ms']
+        : null;
+    final peerDamage = kDiagnosticReportEnabled
+        ? stats['audio_peer_soft_loss_window_ms']
+        : null;
     final outcome = onSample(
       sampledAt: sampledAt,
       sourceBudgetPressured: sourceBudgetPressured,
@@ -1255,6 +1264,12 @@ class CallBitrateAdapter {
           softLoss.receive == false &&
           CallAudioSoftLoss.allowsRecoveryProbe(stats),
       cachedAudioLossPrecedesProbe: cachedAudioLossPrecedesProbe,
+      audioDamageWindow: kDiagnosticReportEnabled
+          ? (
+              localMs: localDamage is num ? localDamage : null,
+              peerMs: peerDamage is num ? peerDamage : null,
+            )
+          : null,
       videoSendExpected: videoProgress,
       measuredVideoProgress:
           videoProgress && videoFrames is num && videoFrames > 0,
@@ -1441,6 +1456,7 @@ class CallBitrateAdapter {
     bool audioSoftLossBelowThreshold = false,
     bool audioSoftLossAllowsProbe = false,
     bool cachedAudioLossPrecedesProbe = false,
+    ({num? localMs, num? peerMs})? audioDamageWindow,
     bool measuredVideoProgress = false,
     bool videoSendExpected = true,
     bool sendAudioExpected = true,
@@ -2195,6 +2211,7 @@ class CallBitrateAdapter {
           },
           receivePressureDelay: receivePressureDelay,
           peerPressureDelay: peerPressureDelay,
+          audioDamageWindow: audioDamageWindow,
         );
         _goodStreak = 0;
         _resetAudioRecovery();
@@ -2328,6 +2345,7 @@ class CallBitrateAdapter {
         },
         receivePressureDelay: usePlayout ? receivePressureDelay : null,
         peerPressureDelay: usePlayout ? peerPressureDelay : null,
+        audioDamageWindow: audioDamageWindow,
       );
       _goodStreak = 0;
       _resetAudioRecovery();

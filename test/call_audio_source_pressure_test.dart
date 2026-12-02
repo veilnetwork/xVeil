@@ -370,10 +370,10 @@ void main() {
         (null, 80),
         (-1, 80),
         (double.nan, 80),
-        (120, 80),
-        (80, 120),
+        (600, 80),
+        (80, 600),
         (80, null),
-        (119.5, 80),
+        (599.5, 80),
       ]) {
         final policy = CallAudioSourcePressure(singlePeerPlayout: true);
         bool? observe(int n, {int report = 0, num? laterDamage}) => sample(
@@ -399,11 +399,11 @@ void main() {
 
         expect(observe(0), isTrue);
         final verdicts = [for (var n = 1; n <= 23; n++) observe(n)];
-        if (localDamage == 119.5) {
+        if (localDamage == 599.5) {
           expect(verdicts.take(15), everyElement(isNot(isFalse)));
           expect(verdicts.skip(15), everyElement(isFalse));
           expect(policy.filledJitterReserveConfirmed, isTrue);
-          expect(observe(24, laterDamage: 120), isNull);
+          expect(observe(24, laterDamage: 600), isNull);
           expect(policy.filledJitterReserveConfirmed, isFalse);
           expect(observe(25, report: 4000), isTrue);
           expect(policy.filledJitterReserveConfirmed, isFalse);
@@ -423,11 +423,11 @@ void main() {
   test('a measured steady reserve stops extending the pressure lease', () {
     for (final (peerDamage, peerProbe, localProbe, permitsProbe) in [
       (8, null, null, true),
-      (120, null, null, false),
+      (600, null, null, false),
       (null, null, null, false),
-      (900, 59, 6, true),
-      (900, 60, 6, false),
-      (900, 59, null, false),
+      (900, 299, 6, true),
+      (900, 300, 6, false),
+      (900, 299, null, false),
     ]) {
       final policy = CallAudioSourcePressure(singlePeerPlayout: true);
       bool? observe({
