@@ -2925,7 +2925,9 @@ extension _MessagingContentPull on MessagingService {
     bool datagrams = false,
   }) async {
     if (!stillCurrent()) return false;
-    final ackId = m.msgId ?? m.contentId;
+    // Stream headers usually describe only the blob. Keep the event ID
+    // from this holder's offer when confirming it, if one is available.
+    final ackId = m.msgId ?? _offered[m.contentId]?[peer]?.msgId ?? m.contentId;
     final actualSources = verifiedSources ?? <NodeId>[peer];
     final groupScoped = actualSources.any(
       (source) => _groupPullSourceAllowed(source, m.contentId),
@@ -2941,36 +2943,35 @@ extension _MessagingContentPull on MessagingService {
         stillCurrent: stillCurrent,
       );
     }
-    // Pulled from MY OTHER DEVICE: the message already has its row in the
-    // conversation it belongs to. Surfaced under the source, it opened a
-    // conversation with the sibling itself — on the stand every file one
-    // device pulled from the other became an unread "incoming" row in a chat
-    // with that device, mirrored back to the device it came from.
-    final fromSibling = await _isSiblingDevice(peer);
-    if (!stillCurrent()) return false;
-    await _persistReceivedContent(
-      peer,
-      m,
-      surfaceOffer: !groupScoped && !fromSibling,
-    );
-    if (!stillCurrent()) return false;
-    if (!groupScoped) {
-      _queueContentReceipt(peer, ackId);
-    }
-    // The verified blob is already durable. Group folding and receipt
-    // delivery can proceed independently of the local completion.
-    unawaited(_groupContent.reportVerifiedSources(m.contentId, actualSources));
-    _clearGroupPullSources(m.contentId);
-    if (await _consumeParkedPlainFileSave(m.contentId)) {
-      return true;
-    }
-    if (!stillCurrent()) return false;
-    _publishContentReceived(m.contentId, m.name, progressTotal: progressTotal);
-    devLog(
-      () =>
-          'xVeil[content]: COMPLETE ${m.contentId.substring(0, 12)} '
-          '(${m.size}B) stored',
-    );
+    final consentEpoch = _realtimeControl._consentEpoch(peer);
+    bool sameConsent() => _realtimeControl._consentCurrent(peer, consentEpoch);
+    await _downloadResume.finalizeStored(m.contentId, (isCurrent) async {
+      // A file from another of our devices belongs in its original
+      // conversation. Surface the offer only for a direct, incoming file.
+      final surfaceOffer =
+          !groupScoped && sameConsent() && !await _isSiblingDevice(peer);
+      if (!isCurrent()) return;
+      await _persistReceivedContent(
+        peer,
+        m,
+        surfaceOffer: surfaceOffer && sameConsent(),
+      );
+      if (!isCurrent()) return;
+      if (!groupScoped && sameConsent()) {
+        _queueContentReceipt(peer, ackId);
+      }
+      unawaited(_groupContent.reportVerifiedSources(m.contentId, actualSources));
+      _clearGroupPullSources(m.contentId);
+      if (await _consumeParkedPlainFileSave(m.contentId) || !isCurrent()) return;
+      _publishContentReceived(m.contentId, m.name, progressTotal: progressTotal);
+      devLog(
+        () =>
+            'xVeil[content]: COMPLETE ${m.contentId.substring(0, 12)} '
+            '(${m.size}B) stored',
+      );
+    });
+    // The local finalizer owns the committed bytes, including any retry after
+    // a storage error. Only it can publish success or send the receipt.
     return true;
   }
 
@@ -3076,7 +3077,9 @@ extension _MessagingContentPull on MessagingService {
             '${m.contentId.substring(0, 12)} <- ${peer.short}',
       );
     }
-    await _persistServeManifest(m);
+    // Keep the offer and the pending download until the manifest is durable.
+    // Its piece hashes are needed to verify the local copy after a restart.
+    await _writeServeManifest(m);
     _contentAvailability.forgetOffer(m.contentId);
     _serving[m.contentId] = (
       manifest: m,

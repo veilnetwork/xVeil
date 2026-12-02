@@ -748,6 +748,23 @@ class _ServeRecordReadFailure extends HiddenVolumeStorage {
   }
 }
 
+class _DownloadManifestWriteStorage extends HiddenVolumeStorage {
+  _DownloadManifestWriteStorage() : super(_mem());
+
+  Future<void> Function(String id)? beforeWrite;
+
+  @override
+  Future<void> storeFile(
+    String id,
+    Uint8List bytes, {
+    String? name,
+    List<String> retireHints = const [],
+  }) async {
+    await beforeWrite?.call(id);
+    await super.storeFile(id, bytes, name: name, retireHints: retireHints);
+  }
+}
+
 void main() {
   late NodeId a, b;
   late _StreamLink tA, tB;
@@ -1168,6 +1185,96 @@ void main() {
         await received.timeout(const Duration(seconds: 10));
         expect(tB.openedStreamCount, datagrams ? 0 : 1);
         expect(await sB.loadFile(cid), data);
+      },
+    );
+  }
+
+  for (final (route, cancel) in [
+    ('sequential', false),
+    ('ranges', false),
+    ('datagrams', false),
+    ('datagrams', true),
+  ]) {
+    test(
+      'a stored download retries local finalization ($route, cancel=$cancel)',
+      () async {
+        await mB.dispose();
+        await sB.close();
+        final storage = _DownloadManifestWriteStorage();
+        sB = storage;
+        await storage.open(password: 'b', createIfMissing: true);
+        await storage.upsertContact(
+          Contact(nodeId: a, status: ContactStatus.accepted),
+        );
+        mB =
+            MessagingService(
+                tB,
+                sB,
+                contentPacing: Duration.zero,
+                streamRangeEnabled: route == 'ranges',
+                streamRangeParallelism: 2,
+                streamPullMaxAttempts: 1,
+                streamRequestTimeout: const Duration(milliseconds: 150),
+              )
+              ..downloadResumeBackoffBase = Duration(
+                milliseconds: cancel ? 300 : 50,
+              );
+        mB.start();
+        final data = _rnd(ContentManifest.defaultPieceSize + 4096, 692);
+        final cid = await advertiseFromA(data, name: 'finish-stored.bin');
+        if (route == 'datagrams') tB.openStreamFailures = 100;
+        final firstFailure = Completer<void>();
+        var failures = 0;
+        storage.beforeWrite = (id) async {
+          if (id == 'mf:$cid' && failures < 2 && await storage.hasFile(cid)) {
+            if (failures++ == 0) firstFailure.complete();
+            throw const FileSystemException('Cannot save the manifest');
+          }
+        };
+        final row = (await sB.loadMessages(
+          a.hex,
+        )).singleWhere((message) => message.fileContentId == cid);
+        bool isReceipt(WireEnvelope e) =>
+            e.kind == WireKind.ack && e.id == row.id;
+        final receipt = tA
+            .messages()
+            .map((m) => WireEnvelope.decode(m.payload))
+            .firstWhere(isReceipt);
+        receipt.ignore();
+        var completed = false;
+        final completion = mB.contentReceived
+            .firstWhere((e) => e.contentId == cid)
+            .then((_) => completed = true);
+        completion.ignore();
+        final sentBeforeDownload = tB.sentPayloads.length;
+        expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+        await firstFailure.future.timeout(const Duration(seconds: 5));
+        final streamAttempts = tB.openStreamAttemptCount;
+        expect(await sB.loadFile(cid), data);
+        expect(await mB.pendingAutoResumeContentIds(), contains(cid));
+        if (cancel) {
+          await mB.cancelContentDownload(cid);
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+          expect(failures, 1);
+          expect(completed, isFalse);
+          expect(
+            tB.sentPayloads
+                .skip(sentBeforeDownload)
+                .map(WireEnvelope.decode)
+                .any(isReceipt),
+            isFalse,
+          );
+          expect(await mB.pendingAutoResumeContentIds(), isEmpty);
+          expect(await sB.loadFile(cid), data);
+          return;
+        }
+        await completion.timeout(const Duration(seconds: 3));
+        await receipt.timeout(const Duration(seconds: 3));
+        expect(failures, 2);
+        expect(tB.openStreamAttemptCount, streamAttempts);
+        expect((await sB.loadMessages(a.hex)).map((message) => message.id), [
+          row.id,
+        ]);
       },
     );
   }

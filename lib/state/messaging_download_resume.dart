@@ -29,6 +29,14 @@ class _DownloadCompletion {
   int attempts = 0;
 }
 
+class _StoredDownloadFinalization {
+  _StoredDownloadFinalization(this.finish);
+
+  final Future<void> Function(bool Function()) finish;
+  Timer? retry;
+  int attempts = 0;
+}
+
 class _DownloadPreparation {
   _DownloadPreparation(this.token, this.isCurrent, this.finish);
   final Object token;
@@ -92,6 +100,7 @@ class _MessagingDownloadResume {
   final Map<String, Object> _preparations = {};
   final Map<String, _DownloadCancellation> _cancellations = {};
   final Map<String, _DownloadCompletion> _completions = {};
+  final Map<String, _StoredDownloadFinalization> _storedFinalizations = {};
   final Set<String> _parked = {};
   final Set<String> _rejectedStoredCopies = {};
   final Map<String, Object> _persistedManifests = {};
@@ -739,8 +748,49 @@ class _MessagingDownloadResume {
     }
   }
 
+  /// Own the local completion once the transport has saved all verified
+  /// pieces. A retry needs the original offer and receipt, but no stream.
+  Future<void> finalizeStored(
+    String contentId,
+    Future<void> Function(bool Function()) finish,
+  ) async {
+    if (_storedFinalizations.containsKey(contentId)) return;
+    final finalization = _StoredDownloadFinalization(finish);
+    _storedFinalizations[contentId] = finalization;
+    await _runStoredFinalization(contentId, finalization);
+  }
+
+  Future<void> _runStoredFinalization(
+    String contentId,
+    _StoredDownloadFinalization finalization,
+  ) async {
+    bool isCurrent() =>
+        _canResume &&
+        !_owner._cancelledDownloads.contains(contentId) &&
+        identical(_storedFinalizations[contentId], finalization);
+
+    finalization.retry = null;
+    try {
+      if (isCurrent()) await finalization.finish(isCurrent);
+    } catch (error, stack) {
+      if (!isCurrent()) return;
+      _report('download-stored-finalization', cause: error, stack: stack);
+      finalization.retry = Timer(_retryDelay(++finalization.attempts), () {
+        _owner._contentStreams.runPull(
+          () => _runStoredFinalization(contentId, finalization),
+        );
+      });
+    } finally {
+      if (finalization.retry == null &&
+          identical(_storedFinalizations[contentId], finalization)) {
+        _storedFinalizations.remove(contentId);
+      }
+    }
+  }
+
   void _clearRetryState(String contentId) {
     _timers.remove(contentId)?.timer.cancel();
+    _storedFinalizations.remove(contentId)?.retry?.cancel();
     _attempts.remove(contentId);
     _progressAt.remove(contentId);
     _sourceWakeDuringPull.remove(contentId);
@@ -1127,6 +1177,7 @@ class _MessagingDownloadResume {
 
   Future<void> _resume(String contentId) async {
     if (!_canResume ||
+        _storedFinalizations.containsKey(contentId) ||
         _inFlight.containsKey(contentId) ||
         _isComplete(contentId)) {
       return;
@@ -1155,7 +1206,19 @@ class _MessagingDownloadResume {
       final unavailable =
           !hasStoredCopy && await _owner.isContentUnavailable(contentId);
       if (!isCurrent()) return;
-      if (path == null && (hasStoredCopy || unavailable)) {
+      if (path == null && hasStoredCopy) {
+        // A live pull can publish the final piece before publishing the offer
+        // and receipt. Presence alone must not retire its local completion.
+        if (_storedFinalizations.containsKey(contentId)) return;
+        if ((_activePullCount[contentId] ?? 0) > 0 ||
+            _owner._contentFetching.contains(contentId)) {
+          _schedule(contentId, after: liveGrace * 2);
+          return;
+        }
+        complete(contentId);
+        return;
+      }
+      if (path == null && unavailable) {
         complete(contentId);
         return;
       }
@@ -1389,6 +1452,10 @@ class _MessagingDownloadResume {
       cancellation.retry?.cancel();
     }
     _cancellations.clear();
+    for (final finalization in _storedFinalizations.values) {
+      finalization.retry?.cancel();
+    }
+    _storedFinalizations.clear();
     for (final completion in _completions.values) {
       completion.retry?.cancel();
       completion.retry = null;
