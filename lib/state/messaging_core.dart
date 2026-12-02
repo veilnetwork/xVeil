@@ -4096,18 +4096,21 @@ class MessagingService {
     bool userInitiated = true,
     String? destinationIdentity,
     void Function()? discardOnIntentWriteFailure,
-  }) => _downloadContentToFileFromAny(
-    peers,
-    contentId,
-    savedPath,
-    (write: write, close: close, read: read),
-    userInitiated: userInitiated,
-    destinationIdentity:
-        destinationIdentity ?? plainDownloadDestinationIdentity(savedPath),
-    discardOnIntentWriteFailure: discardOnIntentWriteFailure,
-  );
+  }) async =>
+      await _downloadContentToFileFromAny(
+        peers,
+        contentId,
+        savedPath,
+        (write: write, close: close, read: read),
+        userInitiated: userInitiated,
+        destinationIdentity:
+            destinationIdentity ?? plainDownloadDestinationIdentity(savedPath),
+        discardOnIntentWriteFailure: discardOnIntentWriteFailure,
+      ) ??
+      ContentDownloadResult.noOffer;
 
-  Future<ContentDownloadResult> _downloadContentToFileFromAny(
+  /// In verification-only mode, null means the destination lacks valid bytes.
+  Future<ContentDownloadResult?> _downloadContentToFileFromAny(
     Iterable<NodeId> peers,
     String contentId,
     String savedPath,
@@ -4116,6 +4119,7 @@ class MessagingService {
     bool localCopyOnly = false,
     String? destinationIdentity,
     FileSystemException? writeFailure,
+    ContentManifest? verifyOnly,
     void Function()? discardOnIntentWriteFailure,
   }) async {
     Future<void>? closing;
@@ -4139,6 +4143,17 @@ class MessagingService {
         read: destination.read,
       );
       _fetchSavePath[contentId] = (path: savedPath, sink: sink);
+      bool ownsDestination() =>
+          preparation.isCurrent() && _ownsFetchSavePath(contentId, sink);
+      if (verifyOnly != null) {
+        return await preparation.wait(
+          () => _tryCompletePlainFileFromDisk(
+            verifyOnly,
+            sink,
+            isCurrent: ownsDestination,
+          ),
+        );
+      }
       devLog(
         () =>
             'xVeil[content]: user download-to-file-any (unencrypted) '
@@ -4157,9 +4172,7 @@ class MessagingService {
             () => _tryCompletePlainFileFromDisk(
               manifest,
               sink,
-              isCurrent: () =>
-                  preparation.isCurrent() &&
-                  _ownsFetchSavePath(contentId, sink),
+              isCurrent: ownsDestination,
             ),
           );
           if (verified != null) return verified;
@@ -4266,7 +4279,7 @@ class MessagingService {
       _forgetFetchSavePath(contentId, owner: preparation.token);
       rethrow;
     } finally {
-      if (!preparation.isCurrent()) {
+      if (verifyOnly != null || !preparation.isCurrent()) {
         try {
           await closeSink();
         } catch (_) {}

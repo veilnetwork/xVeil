@@ -625,6 +625,18 @@ class _MessagingDownloadResume {
     unawaited(_persistCompletion(contentId, completion));
   }
 
+  /// Defer retirement of an external save until its original handle closes.
+  /// The callback owns only the intent that existed when the last source left.
+  void Function()? verifyAfterSourceLoss(String contentId) {
+    final intent = _pendingCache?[contentId];
+    if (intent?.externalPath == null) return null;
+    return () {
+      if (!identical(_pendingCache?[contentId], intent)) return;
+      _unpark(contentId);
+      _schedule(contentId, earlierOnly: true);
+    };
+  }
+
   Future<void> _persistCompletion(
     String contentId,
     _DownloadCompletion completion,
@@ -1068,11 +1080,10 @@ class _MessagingDownloadResume {
       if (!isCurrent()) return;
       // A saved path can refer to an earlier copy that was overwritten.
       // Reopen an outstanding external save so the destination is verified.
-      final completed = hasStoredCopy
-          ? path == null
-          : await _owner.isContentUnavailable(contentId);
+      final unavailable =
+          !hasStoredCopy && await _owner.isContentUnavailable(contentId);
       if (!isCurrent()) return;
-      if (completed) {
+      if (path == null && (hasStoredCopy || unavailable)) {
         complete(contentId);
         return;
       }
@@ -1103,6 +1114,21 @@ class _MessagingDownloadResume {
         return;
       }
       if (!isCurrent()) return;
+      if (unavailable) {
+        if (await _verifyCompletedDestination(intent, isCurrent) ||
+            !isCurrent()) {
+          return;
+        }
+        final stillUnavailable = await _owner.isContentUnavailable(contentId);
+        if (!isCurrent()) return;
+        if (stillUnavailable) {
+          complete(contentId);
+          if (!_owner._contentFailed.isClosed) {
+            _owner._contentFailed.add(contentId);
+          }
+          return;
+        }
+      }
       var peers = await _owner._downloadSourceCandidates(
         contentId,
         intent.peers,
@@ -1120,7 +1146,10 @@ class _MessagingDownloadResume {
         if (!isCurrent()) return;
       }
       if (!eligible) {
-        pauseWithoutSources(contentId, peers.length);
+        if (!await _verifyCompletedDestination(intent, isCurrent) &&
+            isCurrent()) {
+          pauseWithoutSources(contentId, peers.length);
+        }
         return;
       }
       if (_owner._offered[contentId] == null && peers.isNotEmpty) {
@@ -1216,14 +1245,31 @@ class _MessagingDownloadResume {
     return false;
   }
 
-  Future<void> _resumePlainFile(
+  Future<bool> _verifyCompletedDestination(
+    _PendingDownload intent,
+    bool Function() isCurrent,
+  ) async {
+    if (intent.externalPath == null) return false;
+    final manifest = await loadPersistedManifest(intent.contentId);
+    if (manifest == null || !isCurrent()) return false;
+    return await _resumePlainFile(
+          intent,
+          const [],
+          isCurrent,
+          verifyOnly: manifest,
+        ) !=
+        null;
+  }
+
+  Future<ContentDownloadResult?> _resumePlainFile(
     _PendingDownload intent,
     List<NodeId> peers,
     bool Function() isCurrent, {
     bool localCopyOnly = false,
+    ContentManifest? verifyOnly,
   }) async {
     if (!await _checkPlainDestination(intent, isCurrent) || !isCurrent()) {
-      return;
+      return ContentDownloadResult.noOffer;
     }
     final contentId = intent.contentId;
     final path = intent.savedPath!;
@@ -1239,11 +1285,11 @@ class _MessagingDownloadResume {
       // Openers cannot be cancelled. Retain ownership of their late handle,
       // but never give an obsolete destination back to the download engine.
       await sink?.close();
-      return;
+      return ContentDownloadResult.noOffer;
     }
     if (sink == null) {
       if (!await _checkPlainDestination(intent, isCurrent) || !isCurrent()) {
-        return;
+        return ContentDownloadResult.noOffer;
       }
       // A vanished mount or temporarily unavailable save-panel grant is not
       // completion or cancellation. Keep the durable destination and verified
@@ -1252,7 +1298,7 @@ class _MessagingDownloadResume {
       throw StateError('Download destination unavailable');
     }
     if (opened?.writeFailure == null) _reportedAccessDenied.remove(contentId);
-    await _owner._downloadContentToFileFromAny(
+    return _owner._downloadContentToFileFromAny(
       peers,
       contentId,
       path,
@@ -1261,6 +1307,7 @@ class _MessagingDownloadResume {
       localCopyOnly: localCopyOnly,
       destinationIdentity: expected,
       writeFailure: opened?.writeFailure,
+      verifyOnly: verifyOnly,
     );
   }
 

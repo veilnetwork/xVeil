@@ -11,6 +11,9 @@ import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/transport/loopback_transport.dart';
+import 'package:xveil/data/transport/veil_transport.dart';
+import 'package:xveil/data/transport/wire_envelope.dart'
+    show contentGoneEnvelope;
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/state/messaging.dart';
@@ -250,6 +253,144 @@ void main() {
       expect(await file.readAsBytes(), existing);
     });
   }
+
+  for (final (gone, complete) in [
+    (false, true),
+    (true, true),
+    (false, false),
+    (true, false),
+  ]) {
+    test('cold resume verifies local bytes without an eligible holder '
+        '(gone=$gone, complete=$complete)', () async {
+      final dir = await Directory.systemTemp.createTemp('xveil-no-holder');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/completed.bin');
+      final bytes = Uint8List.fromList(List.generate(2048, (i) => i % 251));
+      final manifest = ContentManifest.fromBytes(
+        'completed.bin',
+        bytes,
+        pieceSize: 1024,
+      );
+      final id = manifest.contentId;
+      final existing = complete ? bytes : Uint8List.sublistView(bytes, 0, 1024);
+      await file.writeAsBytes(existing);
+      expect(
+        await service.downloadContentToFile(
+          peer,
+          id,
+          file.path,
+          write: (_, _) async => fail('the source is offline'),
+          close: () async {},
+        ),
+        ContentDownloadResult.requestedReoffer,
+      );
+      await s.storeFile(
+        'mf:$id',
+        Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+      );
+      if (gone) {
+        await s.putSetting('gone:$id', DateTime.now().toIso8601String());
+      } else {
+        await s.upsertContact(
+          Contact(nodeId: peer, status: ContactStatus.blocked),
+        );
+      }
+      await restart();
+
+      final sentBeforeStart = transport.sends;
+      service.downloadResumeStartDelay = Duration.zero;
+      if (complete) {
+        final recovered = service.contentReceived.firstWhere(
+          (e) => e.contentId == id,
+        );
+        service.start();
+        expect(
+          (await recovered.timeout(const Duration(seconds: 5))).savedToPath,
+          file.path,
+        );
+        expect(await service.contentSavedPath(id), file.path);
+        await restart();
+        expect(await service.pendingAutoResumeContentIds(), isEmpty);
+      } else if (gone) {
+        final failed = service.contentDownloadFailed.firstWhere(
+          (cid) => cid == id,
+        );
+        service.start();
+        await failed.timeout(const Duration(seconds: 5));
+        expect(await service.contentSavedPath(id), isNull);
+        await restart();
+        expect(await service.pendingAutoResumeContentIds(), isEmpty);
+      } else {
+        final paused = service.contentResumeState.firstWhere(
+          (states) => states[id] == ContentResumeState.paused,
+        );
+        service.start();
+        await paused.timeout(const Duration(seconds: 5));
+        expect(await service.contentSavedPath(id), isNull);
+        expect(await service.pendingAutoResumeContentIds(), [id]);
+      }
+      expect(await file.readAsBytes(), existing);
+      expect(transport.sends, sentBeforeStart);
+    });
+  }
+
+  test('a live content-gone reply preserves a complete destination', () async {
+    final dir = await Directory.systemTemp.createTemp('xveil-live-gone');
+    addTearDown(() => dir.delete(recursive: true));
+    final bytes = Uint8List.fromList(List.generate(2048, (i) => i % 251));
+    final manifest = ContentManifest.fromBytes('already-complete.bin', bytes);
+    final id = manifest.contentId;
+    final file = await File('${dir.path}/completed.bin').writeAsBytes(bytes);
+    await s.appendMessage(
+      Message(
+        id: 'existing-offer',
+        conversationId: peer.hex,
+        direction: MessageDirection.incoming,
+        body: manifest.name,
+        timestamp: DateTime.now(),
+        fileContentId: id,
+        fileName: manifest.name,
+        fileSize: bytes.length,
+      ),
+    );
+    await s.storeFile(
+      'mf:$id',
+      Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+    );
+    expect(
+      await service.downloadContentToFile(
+        peer,
+        id,
+        file.path,
+        write: (_, _) async => fail('the original file is already complete'),
+        close: () async {},
+      ),
+      ContentDownloadResult.requestedReoffer,
+    );
+
+    final saved = service.contentReceived.firstWhere((e) => e.contentId == id);
+    saved.ignore();
+    final failures = <String>[];
+    final failed = service.contentDownloadFailed.listen(failures.add);
+    addTearDown(failed.cancel);
+    await service.deliverInbound(
+      InboundMessage(
+        src: peer,
+        payload: contentGoneEnvelope(id).encode(),
+        provenance: SenderProvenance.sessionPeer,
+      ),
+    );
+
+    expect(
+      (await saved.timeout(const Duration(seconds: 5))).savedToPath,
+      file.path,
+    );
+    expect(failures, isNot(contains(id)));
+    await restart();
+    expect(await service.pendingAutoResumeContentIds(), isEmpty);
+    expect(await service.contentSavedPath(id), file.path);
+    expect(await file.readAsBytes(), bytes);
+  });
 
   test('a completed download no longer points at a replaced file', () async {
     final dir = await Directory.systemTemp.createTemp('xveil-saved-file');

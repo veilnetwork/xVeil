@@ -798,16 +798,26 @@ class _MessagingContentAvailability {
     );
     if (!canFinish()) return;
     forgetOffer(contentId);
-    _owner._completePendingDownload(contentId);
+    final verifyDestination = _owner._downloadResume.verifyAfterSourceLoss(
+      contentId,
+    );
+    if (verifyDestination == null) {
+      _owner._completePendingDownload(contentId);
+    }
     final closingPending = discardPending(contentId);
     final closingActive = fetching.discard(contentId);
     _owner._forgetFetchSavePath(contentId);
-    if (!_owner._contentFailed.isClosed) {
+    final closingPulls = verifyDestination == null
+        ? null
+        : _owner._contentStreams.abortPulls(contentId);
+    if (verifyDestination == null && !_owner._contentFailed.isClosed) {
       _owner._contentFailed.add(contentId);
     }
     _owner._signal();
     await closingPending;
     await closingActive;
+    await closingPulls;
+    if (stillGone()) verifyDestination?.call();
   }
 
   Future<void> clearContentGone(String contentId, {NodeId? peer}) async {
