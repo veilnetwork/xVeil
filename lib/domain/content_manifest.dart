@@ -146,6 +146,12 @@ class ContentManifest {
     return plen == 0 ? 0 : (plen + chunkBytes - 1) ~/ chunkBytes;
   }
 
+  /// Bytes in a wire chunk at valid piece and chunk indices.
+  int chunkLength(int pieceIndex, int chunkIndex) {
+    final remaining = pieceLength(pieceIndex) - chunkIndex * chunkBytes;
+    return remaining < chunkBytes ? remaining : chunkBytes;
+  }
+
   /// Build a manifest from a file's full bytes.
   factory ContentManifest.fromBytes(
     String name,

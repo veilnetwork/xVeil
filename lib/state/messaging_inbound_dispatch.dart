@@ -1159,7 +1159,7 @@ extension _MessagingInboundDispatch on MessagingService {
                 _contentFetching.requestUpdatedChunkLayout(m.src, chunk))) {
           return;
         }
-        await _onPieceChunk(chunk);
+        await _onPieceChunk(m.src, chunk);
         return;
       case WireKind.signRequest:
         // A peer asks us to attest authorship of one of OUR messages. Consent-

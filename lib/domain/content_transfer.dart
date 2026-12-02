@@ -74,18 +74,23 @@ class ContentTransfer {
   /// MANIFEST (the chunk-count authority): a garbled / hostile count, an
   /// out-of-range index, or a chunk for an already-verified piece is ignored.
   /// [onNewChunk] runs when a chunk fills an empty slot in the piece buffer.
+  /// [onHashMismatch] runs when an assembled piece fails verification.
   Uint8List? addChunk(
     int pieceIndex,
     int chunkIndex,
     int chunkCount,
     Uint8List data, {
     void Function()? onNewChunk,
+    void Function()? onHashMismatch,
   }) {
     if (pieceIndex < 0 || pieceIndex >= manifest.pieceCount) return null;
     final expected = manifest.chunkCount(pieceIndex);
     if (chunkCount != expected) return null; // disagrees with the manifest
     if (chunkIndex < 0 || chunkIndex >= expected) return null;
     if (_verified.contains(pieceIndex)) return null; // already done
+    if (data.length != manifest.chunkLength(pieceIndex, chunkIndex)) {
+      return null;
+    }
 
     final buf = _chunks.putIfAbsent(pieceIndex, () => {});
     final isNew = !buf.containsKey(chunkIndex);
@@ -100,6 +105,7 @@ class ContentTransfer {
       return piece; // hand off to the caller to persist; not held here
     }
     // Hash mismatch (corruption / a lying chunk) → drop; the chunks re-request.
+    onHashMismatch?.call();
     return null;
   }
 

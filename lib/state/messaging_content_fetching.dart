@@ -30,13 +30,9 @@ class _ContentDatagramProbe {
         chunk.chunkIndex >= manifest.chunkCount(pieceIndex)) {
       return false;
     }
-    final remaining =
-        manifest.pieceLength(pieceIndex) -
-        chunk.chunkIndex * manifest.chunkBytes;
-    final expected = remaining < manifest.chunkBytes
-        ? remaining
-        : manifest.chunkBytes;
-    if (chunk.data.length != expected) return false;
+    if (chunk.data.length != manifest.chunkLength(pieceIndex, chunk.chunkIndex)) {
+      return false;
+    }
     if (transfer.addChunk(
           pieceIndex,
           chunk.chunkIndex,
@@ -61,11 +57,13 @@ class _MessagingContentFetching {
   final MessagingService _owner;
 
   static const _staleTimeout = Duration(minutes: 5);
+  static const _maxConsecutiveHashFailures = 3;
 
   final Map<String, _ActiveContentFetch> _entries = {};
   final Map<String, Set<NodeId>> _chunkLayoutReoffers = {};
   final Map<String, _ContentDatagramProbe> _probes = {};
   final Map<String, DateTime> _activity = {};
+  final Map<String, int> _hashFailures = {};
   final Set<String> _writingRequests = {};
   final Set<Future<void>> _pendingCloses = {};
   Timer? _timer;
@@ -109,13 +107,8 @@ class _MessagingContentFetching {
       return false;
     }
     final expectedCount = manifest.chunkCount(index);
-    final remaining =
-        manifest.pieceLength(index) - chunk.chunkIndex * manifest.chunkBytes;
-    final expectedLength = remaining < manifest.chunkBytes
-        ? remaining
-        : manifest.chunkBytes;
     if (chunk.chunkCount == expectedCount &&
-        chunk.data.length == expectedLength) {
+        chunk.data.length == manifest.chunkLength(index, chunk.chunkIndex)) {
       return false;
     }
     final requestId = fetch.requestId;
@@ -222,6 +215,7 @@ class _MessagingContentFetching {
       requestId: keepRequest ? oldRequest : _newRequestId(cid),
     );
     _entries[cid] = refreshed;
+    if (peer != current.peer) _hashFailures.remove(cid);
     if (!keepRequest) {
       if (oldRequest != null) {
         _owner._retireOutboxFrame(current.peer.hex, oldRequest);
@@ -277,6 +271,23 @@ class _MessagingContentFetching {
     _armQuiescent(contentId);
   }
 
+  void noteSavedPiece(String contentId) => _hashFailures.remove(contentId);
+
+  void noteHashMismatch(String contentId) {
+    final failures = (_hashFailures[contentId] ?? 0) + 1;
+    if (failures < _maxConsecutiveHashFailures) {
+      _hashFailures[contentId] = failures;
+      return;
+    }
+    // Fragments reset the idle deadline. Repeated verification failures need
+    // their own bound so a holder cannot keep an unusable fetch active.
+    devLog(
+      () => 'xVeil[content]: stopped datagram fetch after $failures '
+          'consecutive invalid pieces',
+    );
+    unawaited(_expire(contentId));
+  }
+
   void _armIdleDeadline(String contentId, Duration duration) {
     _idleDeadlines.remove(contentId)?.timer.cancel();
     _idleDeadlines[contentId] = (
@@ -325,6 +336,7 @@ class _MessagingContentFetching {
   _ActiveContentFetch? take(String contentId) {
     _chunkLayoutReoffers.remove(contentId);
     _activity.remove(contentId);
+    _hashFailures.remove(contentId);
     _idleDeadlines.remove(contentId)?.timer.cancel();
     _cancelQuiescent(contentId);
     final fetch = _entries.remove(contentId);
@@ -371,7 +383,7 @@ class _MessagingContentFetching {
         !_owner._disposed &&
         !_owner._cancelledDownloads.contains(contentId) &&
         !_owner._contentFailed.isClosed) {
-      _owner._downloadResume.noteDatagramTimeout(contentId, fetch.peer);
+      _owner._downloadResume.noteDatagramFailure(contentId, fetch.peer);
       _owner._contentFailed.add(contentId);
     }
     if (sink != null) {
@@ -477,6 +489,7 @@ class _MessagingContentFetching {
     }
     _entries.clear();
     _activity.clear();
+    _hashFailures.clear();
     await Future.wait([
       ..._pendingCloses,
       for (final sink in sinks) _close(sink),

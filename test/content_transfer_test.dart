@@ -123,7 +123,7 @@ void main() {
     expect(_whole(m, pieces), data);
   });
 
-  test('a chunk whose count disagrees with the manifest is ignored', () {
+  test('chunks with a count or size outside the manifest are ignored', () {
     final data = _rnd(9000, 4);
     final m = ContentManifest.fromBytes('f', data,
         pieceSize: 8192, chunkBytes: 4000); // 2 pieces; piece 0 = 3 chunks
@@ -131,8 +131,10 @@ void main() {
     final ct = ContentTransfer(m);
     // A correct-count chunk for piece 0 is accepted.
     ct.addChunk(0, 0, 3, _rnd(4000, 5));
-    // A peer lies with a different count → ignored, original buffer intact.
+    // Keep only fragments matching the advertised coordinates and lengths.
     ct.addChunk(0, 1, 99, _rnd(10, 6));
+    ct.addChunk(0, 1, 3, _rnd(3999, 7));
+    ct.addChunk(0, 2, 3, _rnd(193, 8));
     expect(ct.missingChunks(0), [1, 2]);
   });
 }

@@ -1548,6 +1548,98 @@ void main() {
     ], sources.map((node) => node.hex).toList());
   });
 
+  for (final corruptPieces in [1, 3]) {
+    final retry = corruptPieces > 1;
+    test(
+      retry
+          ? 'a datagram fetch retries after consecutive hash mismatches'
+          : 'a datagram fetch survives an isolated hash mismatch',
+      () async {
+        await mB.dispose();
+        mB =
+            MessagingService(
+                tB,
+                sB,
+                streamPayloadIdleTimeout: const Duration(seconds: 10),
+                streamPullMaxAttempts: 1,
+              )
+              ..downloadResumeLiveGrace = Duration.zero
+              ..downloadResumeBackoffBase = const Duration(milliseconds: 20)
+              ..downloadResumeBackoffCap = const Duration(milliseconds: 20)
+              ..start();
+        final bytes = _rnd(96, 698);
+        final damaged = Uint8List.fromList(bytes)..[0] ^= 0xff;
+        final cid = await advertiseFromA(bytes, name: 'corrupt-datagram.bin');
+        tA.dropPieceChunks = true;
+        tB.openStreamFailures = 100;
+        tB.holdReoffers = true;
+        final started = Completer<void>();
+        tB.beforeSend = (payload) async {
+          if (WireEnvelope.decode(payload).kind == WireKind.pieceRequest &&
+              !started.isCompleted) {
+            started.complete();
+          }
+        };
+        final received = mB.contentReceived.firstWhere(
+          (e) => e.contentId == cid,
+        );
+        received.ignore();
+        final failure = retry
+            ? mB.contentDownloadFailed.where((id) => id == cid).skip(1).first
+            : null;
+        failure?.ignore();
+        expect(
+          await mB.downloadContentFromAny([a], cid),
+          ContentDownloadResult.noOffer,
+        );
+        await started.future.timeout(const Duration(seconds: 2));
+        mB
+          ..downloadResumeBackoffBase = const Duration(minutes: 1)
+          ..downloadResumeBackoffCap = const Duration(minutes: 1);
+
+        Future<void> deliver(NodeId peer, Uint8List data) => mB.deliverInbound(
+          InboundMessage(
+            src: peer,
+            provenance: SenderProvenance.sessionPeer,
+            payload: pieceChunkEnvelope(
+              contentId: cid,
+              pieceIndex: 0,
+              chunkIndex: 0,
+              chunkCount: 1,
+              data: data,
+            ).encode(),
+          ),
+        );
+        if (!retry) {
+          // A late packet from another accepted contact cannot spend this
+          // holder's retries or replace the data in its piece buffer.
+          final other = _id(3);
+          await sB.upsertContact(
+            Contact(nodeId: other, status: ContactStatus.accepted),
+          );
+          for (var i = 0; i < 3; i++) {
+            await deliver(other, damaged);
+          }
+        }
+        for (var i = 0; i < corruptPieces; i++) {
+          await deliver(a, damaged);
+        }
+        expect(await sB.fileSize(cid), isNull);
+        if (failure != null) {
+          // The corruption limit should retire the request before its idle timer.
+          await failure.timeout(const Duration(seconds: 2));
+          expect(await mB.pendingAutoResumeContentIds(), contains(cid));
+          tA.dropPieceChunks = false;
+          await mB.reconcileOnConnect();
+        } else {
+          await deliver(a, bytes);
+        }
+        await received.timeout(const Duration(seconds: 5));
+        expect(await sB.loadFile(cid), bytes);
+      },
+    );
+  }
+
   for (final firstSource in ['opening', 'connecting', 'healthy']) {
     test(
       'a sequential download selects a ready holder (first=$firstSource)',

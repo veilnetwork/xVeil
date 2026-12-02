@@ -2982,7 +2982,7 @@ extension _MessagingContentPull on MessagingService {
 
   /// Read EXACTLY [n] bytes (looping); null on EOF before [n] arrives.
 
-  Future<void> _onPieceChunk(PieceChunkFrame f) async {
+  Future<void> _onPieceChunk(NodeId peer, PieceChunkFrame f) async {
     final fetch = _contentFetching.active(f.contentId);
     if (fetch == null) {
       // The manifest never arrived (or this content was already completed/
@@ -2996,6 +2996,7 @@ extension _MessagingContentPull on MessagingService {
       );
       return; // not fetching this content
     }
+    if (fetch.peer != peer) return;
     final sink = fetch.sink;
     if (sink != null && !_ownsFetchSavePath(f.contentId, sink)) return;
     final piece = fetch.xfer.addChunk(
@@ -3004,6 +3005,7 @@ extension _MessagingContentPull on MessagingService {
       f.chunkCount,
       f.data,
       onNewChunk: () => _contentFetching.touch(f.contentId),
+      onHashMismatch: () => _contentFetching.noteHashMismatch(f.contentId),
     );
     if (piece != null) {
       // Stream the verified piece STRAIGHT to its destination; the reassembler
@@ -3031,6 +3033,7 @@ extension _MessagingContentPull on MessagingService {
           (sink != null && !_ownsFetchSavePath(f.contentId, sink))) {
         return;
       }
+      _contentFetching.noteSavedPiece(f.contentId);
       if (piece.isNotEmpty) _downloadResume.noteSavedProgress(f.contentId);
       devLog(
         () =>
