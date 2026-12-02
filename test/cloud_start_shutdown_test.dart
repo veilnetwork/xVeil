@@ -42,12 +42,13 @@ class _Sync extends Fake implements CloudSyncPort {
 }
 
 class _WriteGate extends HiddenVolumeStorage {
-  _WriteGate()
+  _WriteGate({this.armed = true})
     : super(({required password, required create}) => FakeKvLogStore());
   final entered = Completer<void>(), release = Completer<void>();
+  bool armed;
   @override
   Future<void> putSetting(String key, String value) async {
-    if (!entered.isCompleted) {
+    if (armed && !entered.isCompleted) {
       entered.complete();
       await release.future;
     }
@@ -104,6 +105,102 @@ void main() {
       }
     },
   );
+
+  test(
+    'cloud close joins an in-flight write and rejects queued work',
+    () async {
+      final storage = _WriteGate(armed: false);
+      await storage.open(password: 'synthetic', createIfMissing: true);
+      final sync = _LocalSync();
+      final cloud = CloudService(
+        storage,
+        sync,
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      addTearDown(() async {
+        if (!storage.release.isCompleted) storage.release.complete();
+        await cloud.close();
+        await storage.close();
+      });
+      await cloud.start();
+
+      storage.armed = true;
+      final saving = cloud.createFolder('Already writing');
+      await storage.entered.future;
+      final queued = expectLater(
+        cloud.createFolder('Still queued'),
+        throwsA(isA<CloudServiceClosed>()),
+      );
+      await Future<void>.delayed(Duration.zero);
+      final closing = cloud.close();
+      var closed = false;
+      unawaited(closing.then((_) => closed = true));
+
+      try {
+        await Future<void>.delayed(Duration.zero);
+        expect(closed, isFalse);
+        expect(sync.closes, 0);
+      } finally {
+        storage.release.complete();
+        await saving;
+        await queued;
+        await closing;
+      }
+
+      expect(sync.closes, 1);
+      expect(cloud.listFolders().map((folder) => folder.name), [
+        'Already writing',
+      ]);
+    },
+  );
+
+  test('cloud close interrupts a stalled import source', () async {
+    final storage = _WriteGate(armed: false);
+    await storage.open(password: 'synthetic', createIfMissing: true);
+    final cloud = CloudService(
+      storage,
+      _LocalSync(),
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    final entered = Completer<void>();
+    final source = Completer<Uint8List>();
+    addTearDown(() async {
+      if (!source.isCompleted) source.complete(Uint8List(4));
+      await cloud.close();
+      await storage.close();
+    });
+    Object? result;
+    final importing = cloud
+        .importContent(
+          name: 'stalled.bin',
+          size: 4,
+          readRange: (offset, length) {
+            entered.complete();
+            return source.future;
+          },
+        )
+        .then<void>(
+          (item) {
+            result = item;
+          },
+          onError: (Object error, StackTrace _) {
+            result = error;
+          },
+        );
+    await entered.future;
+    var closed = false;
+    final closing = cloud.close().then((_) => closed = true);
+    await Future<void>.delayed(Duration.zero);
+    expect(closed, isTrue);
+    expect(result, isA<CloudServiceClosed>());
+    await closing;
+    await storage.close();
+    source.completeError(StateError('late source failure'));
+    await importing;
+    await Future<void>.delayed(Duration.zero);
+  });
 
   for (final capability in [false, true]) {
     test(

@@ -267,6 +267,7 @@ class CloudService implements ArchiveCloud {
   Timer? _integrityTimer;
   Future<void>? _started, _closing;
   Future<void> _mutationChain = Future.value();
+  Completer<Uint8List>? _importRead;
   bool _closed = false;
 
   CloudReplicationProfile get profile => _profile;
@@ -636,8 +637,20 @@ class CloudService implements ArchiveCloud {
   void _scheduleReconcile() {
     _reconcileTimer?.cancel();
     _reconcileTimer = Timer(const Duration(milliseconds: 250), () {
-      unawaited(_serialized(_reconcile));
+      unawaited(
+        _serialized(_reconcile).then<void>((_) {}, onError: _recordSyncFailure),
+      );
     });
+  }
+
+  void _recordSyncFailure(Object error, StackTrace stack) {
+    if (error is CloudServiceClosed) return;
+    errorJournal.record(
+      kind: 'cloud-reconcile',
+      error: error,
+      stack: stack,
+      atMs: _now().millisecondsSinceEpoch,
+    );
   }
 
   Future<void> _reconcile() async {
@@ -761,13 +774,39 @@ class CloudService implements ArchiveCloud {
     required Future<Uint8List> Function(int offset, int length) readRange,
     Uint8List? thumbnail,
   }) async {
+    // The source is owned by the caller and may stall independently of the
+    // vault. A late result must never resume a write after close.
+    Future<Uint8List> readSource(int offset, int length) async {
+      if (_closed) throw const CloudServiceClosed();
+      final pending = Completer<Uint8List>();
+      _importRead = pending;
+      unawaited(
+        Future.sync(() => readRange(offset, length)).then<void>(
+          (bytes) {
+            if (!pending.isCompleted) pending.complete(bytes);
+          },
+          onError: (Object error, StackTrace stack) {
+            if (!pending.isCompleted) pending.completeError(error, stack);
+          },
+        ),
+      );
+      try {
+        final bytes = await pending.future;
+        if (_closed) throw const CloudServiceClosed();
+        return bytes;
+      } finally {
+        if (identical(_importRead, pending)) _importRead = null;
+      }
+    }
+
     final manifest = await ContentManifest.fromReader(
       name: name,
       size: size,
-      readRange: readRange,
+      readRange: readSource,
       pieceSize: ContentManifest.adaptivePieceSize(size),
       chunkBytes: _wireChunkBytes,
     );
+    if (_closed) throw const CloudServiceClosed();
     final manifestId = '$_manifestPrefix${manifest.contentId}';
     if (!await _storage.hasFile(manifest.contentId)) {
       // The in-volume streamed layout spends one settings-index key per
@@ -777,7 +816,7 @@ class CloudService implements ArchiveCloud {
       // Larger objects stay piecewise and route to the encrypted on-disk
       // tier, preserving the TB-scale RAM bound.
       if (size <= kMaxStoredFileBytes) {
-        final bytes = await readRange(0, size);
+        final bytes = await readSource(0, size);
         if (!manifest.verifyWhole(bytes)) {
           throw StateError('source changed while importing');
         }
@@ -785,7 +824,7 @@ class CloudService implements ArchiveCloud {
       } else {
         for (var piece = 0; piece < manifest.pieceCount; piece++) {
           final offset = piece * manifest.pieceSize;
-          final bytes = await readRange(offset, manifest.pieceLength(piece));
+          final bytes = await readSource(offset, manifest.pieceLength(piece));
           if (!manifest.verifyPiece(piece, bytes)) {
             throw StateError('source changed while importing piece $piece');
           }
@@ -2225,6 +2264,9 @@ class CloudService implements ArchiveCloud {
 
   Future<void> close() {
     _closed = true;
+    if (_importRead case final pending? when !pending.isCompleted) {
+      pending.completeError(const CloudServiceClosed());
+    }
     for (final download in _fileDownloads.values) {
       download.finish(false);
     }
@@ -2245,6 +2287,9 @@ class CloudService implements ArchiveCloud {
     for (final subscription in _downloadSubscriptions) {
       await subscription.cancel();
     }
+    // Queued mutations decline on entry. Work already writing owns the vault
+    // until it settles. Import source reads are interrupted by close().
+    await _mutationChain;
     await _sync.close();
     // A Riverpod StreamProvider may briefly keep its broadcast subscription
     // paused while its own container is being disposed. Awaiting close here
@@ -2272,7 +2317,9 @@ final cloudServiceProvider = Provider<CloudService?>((ref) {
     shareStoredContent: messaging.shareStoredContent,
   );
   final close = messaging.registerShutdownTask(service.close);
-  unawaited(service.start());
+  unawaited(
+    service.start().then<void>((_) {}, onError: service._recordSyncFailure),
+  );
   ref.onDispose(() => unawaited(close()));
   return service;
 });
