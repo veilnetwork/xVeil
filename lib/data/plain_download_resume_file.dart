@@ -81,13 +81,15 @@ VeilPlainFileResume? _openPlainDownloadForResume(
       io = open(path, expected, readOnly: true);
     }
     if (io == null) return null;
+    final destination = _plainDownloadSink(
+      path,
+      io,
+      resume: true,
+      writeFailure: writeFailure,
+    );
     return (
-      sink: _plainDownloadSink(
-        path,
-        io,
-        resume: true,
-        writeFailure: writeFailure,
-      ),
+      sink: destination.sink,
+      flush: writeFailure == null ? destination.flush : null,
       writeFailure: writeFailure,
     );
   } on ArgumentError {
@@ -95,19 +97,41 @@ VeilPlainFileResume? _openPlainDownloadForResume(
   }
 }
 
-VeilPlainFileSink _plainDownloadSink(
+typedef _PlainDownloadDestination = ({
+  VeilPlainFileSink sink,
+  Future<void> Function() flush,
+});
+
+_PlainDownloadDestination _plainDownloadSink(
   String path,
   _DownloadFileIo io, {
   required bool resume,
   FileSystemException? writeFailure,
 }) {
   var closed = false;
+  Future<void>? flushing;
   bool matches() =>
       plainDownloadDestinationIdentity(path, reportFailure: true) ==
       io.identity;
-  return (
+
+  Future<void> flush() async {
+    if (closed || !matches()) {
+      throw FileSystemException('Download destination changed', path);
+    }
+    // Keep the bound handle alive while the OS flushes it without blocking the
+    // UI isolate. Closing (including cancellation) joins an accepted flush.
+    await (flushing ??= _flushDownloadInWorker(
+      io.handle,
+      path,
+    ).whenComplete(() => flushing = null));
+  }
+
+  final VeilPlainFileSink sink = (
     write: (offset, bytes) async {
-      if (closed || bytes.isEmpty) return;
+      if (bytes.isEmpty) return;
+      if (closed || flushing != null) {
+        throw FileSystemException('Download destination is closing', path);
+      }
       if (!matches()) {
         throw FileSystemException('Download destination changed', path);
       }
@@ -141,6 +165,7 @@ VeilPlainFileSink _plainDownloadSink(
       if (closed) return;
       closed = true;
       try {
+        if (flushing case final pending?) await pending;
         if (!resume && !matches()) {
           throw FileSystemException('Download destination changed', path);
         }
@@ -149,7 +174,16 @@ VeilPlainFileSink _plainDownloadSink(
       }
     },
   );
+  return (sink: sink, flush: flush);
 }
+
+Future<void> _flushDownloadInWorker(int handle, String path) => Isolate.run(() {
+  if (Platform.isWindows) {
+    _flushWindowsDownload(handle, path);
+  } else {
+    posixFlushFile(handle, path);
+  }
+}, debugName: 'Download flush');
 
 void _writeToBoundFile(
   String path,
@@ -178,13 +212,23 @@ void _writeToBoundFile(
 
 typedef _DownloadFileIo = ({
   String identity,
-  int? posixDescriptor,
+  int handle,
   _DownloadPositionedIo read,
   _DownloadPositionedIo write,
   OSError Function() error,
   void Function() flush,
   void Function() close,
 });
+
+void _flushWindowsDownload(int handle, String path) {
+  if (win.FlushFileBuffers(handle) == 0) {
+    throw FileSystemException(
+      'Could not flush the file',
+      path,
+      OSError('FlushFileBuffers failed', win.GetLastError()),
+    );
+  }
+}
 
 _DownloadFileIo? _openWindowsDownloadIo(
   String path,
@@ -241,19 +285,11 @@ _DownloadFileIo? _openWindowsDownloadIo(
 
   return (
     identity: identity,
-    posixDescriptor: null,
+    handle: handle,
     read: (buffer, length, offset) => at(buffer, length, offset, write: false),
     write: (buffer, length, offset) => at(buffer, length, offset, write: true),
     error: () => OSError('Windows file I/O failed', error),
-    flush: () {
-      if (win.FlushFileBuffers(handle) == 0) {
-        throw FileSystemException(
-          'Could not flush the file',
-          path,
-          OSError('FlushFileBuffers failed', win.GetLastError()),
-        );
-      }
-    },
+    flush: () => _flushWindowsDownload(handle, path),
     close: () {
       if (win.CloseHandle(handle) == 0) {
         throw FileSystemException(
@@ -335,7 +371,7 @@ _DownloadFileIo? _openPosixDownloadIo(
   }
   return (
     identity: identity,
-    posixDescriptor: fd,
+    handle: fd,
     read: (buffer, length, offset) => pread(fd, buffer, length, offset),
     write: (buffer, length, offset) => pwrite(fd, buffer, length, offset),
     error: () => OSError('POSIX file I/O failed', posixErrnoSlot()?.value ?? 0),

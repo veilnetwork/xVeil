@@ -2967,6 +2967,9 @@ extension _MessagingContentPull on MessagingService {
           requireVerifiedEnd: verifiedOnDisk,
         );
       }
+      if (isCurrent()) {
+        if (sink.flush case final flush?) await flush();
+      }
       await sink.close();
     } catch (error) {
       try {

@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/serve_source.dart'
     show
+        NewPlainDownload,
         VeilPlainFileSink,
         plainDownloadDestinationIdentity,
         veilPlainFileSinkOpener;
@@ -2650,6 +2651,113 @@ void main() {
       expect(await file.readAsBytes(), bytes);
       expect(await mB.pendingAutoResumeContentIds(), [id]);
     });
+  }
+
+  for (final source in ['stream', 'range', 'datagrams', 'container']) {
+    test(
+      'a refused disk flush keeps the download recoverable ($source)',
+      () async {
+        if (source == 'range') {
+          await mB.dispose();
+          mB = MessagingService(
+            tB,
+            sB,
+            contentPacing: Duration.zero,
+            plainFileStream: true,
+            streamRangeEnabled: true,
+            streamRangeParallelism: 2,
+          )..start();
+        }
+        final bytes = _rnd(
+          source == 'range' ? 2 * ContentManifest.defaultPieceSize + 1 : 32000,
+          204,
+        );
+        final id = await offerToB(bytes, 'flush-refused.bin');
+        if (source == 'container') {
+          final stored = mB.contentReceived.firstWhere(
+            (e) => e.contentId == id,
+          );
+          stored.ignore();
+          await mB.downloadContent(a, id);
+          await stored.timeout(const Duration(seconds: 5));
+          cutLink();
+        } else {
+          tB.streamOpensFail = source == 'datagrams';
+          tA.dropPieceChunks = source != 'datagrams';
+        }
+
+        final dir = await Directory.systemTemp.createTemp(
+          'xveil-flush-refused-',
+        );
+        addTearDown(() => dir.delete(recursive: true));
+        final path = '${dir.path}/completed.bin';
+        final download = NewPlainDownload.open(path);
+        addTearDown(download.close);
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        final received = <String>[];
+        final premature = Completer<void>();
+        final sub = mB.contentReceived.listen((e) {
+          if (e.contentId != id) return;
+          received.add(e.contentId);
+          if (!premature.isCompleted) premature.complete();
+        });
+        addTearDown(sub.cancel);
+        final failed = mB.contentDownloadFailed.firstWhere((cid) => cid == id);
+        failed.ignore();
+        final attempt = mB.downloadContentToFile(
+          a,
+          id,
+          path,
+          destinationIdentity: download.identity,
+          write: download.write,
+          flush: () async {
+            entered.complete();
+            await release.future;
+            throw FileSystemException('Writeback failed', path);
+          },
+          close: download.close,
+        );
+        attempt.ignore();
+        try {
+          expect(
+            await Future.any([
+              entered.future.then((_) => true),
+              premature.future.then((_) => false),
+            ]).timeout(const Duration(seconds: 5)),
+            isTrue,
+            reason: 'confirmation of writeback must precede completion',
+          );
+          expect(await mB.contentSavedPath(id), isNull);
+          expect(received, isEmpty);
+        } finally {
+          release.complete();
+          await attempt;
+        }
+        await failed.timeout(const Duration(seconds: 5));
+        expect(await File(path).readAsBytes(), bytes);
+        expect(await mB.contentSavedPath(id), isNull);
+        expect(await mB.pendingAutoResumeContentIds(), [id]);
+        expect(received, isEmpty);
+
+        cutLink();
+        await mB.dispose();
+        tB.openStreamAttempts.clear();
+        mB = _makeService(tB, sB)..downloadResumeStartDelay = Duration.zero;
+        final recovered = mB.contentReceived.firstWhere(
+          (e) => e.contentId == id,
+        );
+        recovered.ignore();
+        mB.start();
+        expect(
+          (await recovered.timeout(const Duration(seconds: 5))).savedToPath,
+          path,
+        );
+        expect(await mB.contentSavedPath(id), path);
+        expect(tB.openStreamAttempts, isEmpty);
+        expect(await File(path).readAsBytes(), bytes);
+      },
+    );
   }
 
   for (final fromContainer in [false, true]) {

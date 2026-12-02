@@ -293,11 +293,11 @@ Future<VeilPinnedOpen> veilOpenPinnedSource(
 /// A fresh download owns just the file it created. Keep the selected name
 /// for resume and verify the object before cleaning up a failed download.
 final class NewPlainDownload {
-  NewPlainDownload._(this.path, this.identity, this._sink);
+  NewPlainDownload._(this.path, this.identity, this._destination);
 
   final String path;
   final String identity;
-  final VeilPlainFileSink _sink;
+  final _PlainDownloadDestination _destination;
 
   static NewPlainDownload open(String path) {
     if (path.contains('\u0000')) {
@@ -316,8 +316,10 @@ final class NewPlainDownload {
     );
   }
 
-  Future<void> write(int offset, Uint8List bytes) => _sink.write(offset, bytes);
-  Future<void> close() => _sink.close();
+  Future<void> write(int offset, Uint8List bytes) =>
+      _destination.sink.write(offset, bytes);
+  Future<void> flush() => _destination.flush();
+  Future<void> close() => _destination.sink.close();
   void discard() => discardPlainDownloadDestination(path, identity);
 }
 
@@ -368,6 +370,7 @@ typedef VeilPlainFileSink = ({
 
 typedef VeilPlainFileResume = ({
   VeilPlainFileSink sink,
+  Future<void> Function()? flush,
   FileSystemException? writeFailure,
 });
 
@@ -394,7 +397,7 @@ Future<VeilPlainFileSink?> veilPlainFileSinkOpener(
   }
   try {
     await File(path).parent.create(recursive: true);
-    return NewPlainDownload.open(path)._sink;
+    return NewPlainDownload.open(path)._destination.sink;
   } on FileSystemException {
     return null;
   }

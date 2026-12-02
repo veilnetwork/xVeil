@@ -124,7 +124,7 @@ Future<void> _servePrivateExport((Isolate, String, SendPort) config) async {
     try {
       _requirePrivateExportIdentity(path, identity);
       if (Platform.isMacOS) {
-        final fd = io.posixDescriptor!;
+        final fd = io.handle;
         final facts = posixDescriptorFacts(fd);
         if (facts != null &&
             readDarwinStorageAcl(path, facts)?.isNotEmpty == true) {

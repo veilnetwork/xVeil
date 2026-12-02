@@ -106,12 +106,36 @@ void main() {
         throwsA(isA<FileSystemException>().having((e) => e.path, 'path', path)),
       );
       await expectLater(
+        download.flush(),
+        throwsA(isA<FileSystemException>().having((e) => e.path, 'path', path)),
+      );
+      await expectLater(
         download.close(),
         throwsA(isA<FileSystemException>().having((e) => e.path, 'path', path)),
       );
       download.discard();
       expect(moved.readAsBytesSync(), [97, 0, 99]);
       expect(replacement.readAsStringSync(), 'replacement');
+    },
+  );
+
+  test(
+    'closing a download joins its in-flight flush on the bound handle',
+    () async {
+      final dir = Directory.systemTemp.createTempSync('xveil-download-flush-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final path = '${dir.path}/target';
+      final download = NewPlainDownload.open(path);
+      addTearDown(download.close);
+      await download.write(0, Uint8List.fromList([1, 2, 3]));
+      final flushed = download.flush();
+      await Future.wait([flushed, download.close()]);
+      expect(await File(path).readAsBytes(), [1, 2, 3]);
+      await expectLater(download.flush(), throwsA(isA<FileSystemException>()));
+      await expectLater(
+        download.write(0, Uint8List(1)),
+        throwsA(isA<FileSystemException>()),
+      );
     },
   );
 

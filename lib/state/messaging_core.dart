@@ -3980,6 +3980,7 @@ class MessagingService {
   /// the app. On completion the file is closed and a [contentReceived] event
   /// fires carrying [savedPath]. If the manifest handle is gone, the sender is
   /// asked to re-advertise (the sink is held until it arrives or times out).
+  /// [flush] confirms buffered writes before publishing a completed save.
   /// [discardOnIntentWriteFailure] is for a newly reserved file. The callback
   /// runs after closing its sink if saving the resume intent fails.
   Future<ContentDownloadResult> downloadContentToFile(
@@ -3988,6 +3989,7 @@ class MessagingService {
     String savedPath, {
     required Future<void> Function(int offset, Uint8List bytes) write,
     required Future<void> Function() close,
+    Future<void> Function()? flush,
     String? destinationIdentity,
     void Function()? discardOnIntentWriteFailure,
   }) async {
@@ -4005,6 +4007,7 @@ class MessagingService {
         saveOwner: preparation.token,
         destinationIdentity: destinationIdentity,
         write: write,
+        flush: flush,
         close: closeSink,
         read: null,
       );
@@ -4141,6 +4144,7 @@ class MessagingService {
     String savedPath, {
     required Future<void> Function(int offset, Uint8List bytes) write,
     required Future<void> Function() close,
+    Future<void> Function()? flush,
     // Non-null on a RESUME: reads pieces back off disk so the swarm skips the
     // ones already written (see [_FetchSink.read]).
     Future<Uint8List?> Function(int offset, int length)? read,
@@ -4154,6 +4158,7 @@ class MessagingService {
         savedPath,
         (write: write, close: close, read: read),
         userInitiated: userInitiated,
+        flush: flush,
         destinationIdentity:
             destinationIdentity ?? plainDownloadDestinationIdentity(savedPath),
         discardOnIntentWriteFailure: discardOnIntentWriteFailure,
@@ -4168,6 +4173,7 @@ class MessagingService {
     VeilPlainFileSink destination, {
     required bool userInitiated,
     bool preferStoredCopy = false,
+    Future<void> Function()? flush,
     String? destinationIdentity,
     FileSystemException? writeFailure,
     _PendingFileVerification? verifyOnly,
@@ -4190,6 +4196,7 @@ class MessagingService {
         saveOwner: preparation.token,
         destinationIdentity: destinationIdentity,
         write: destination.write,
+        flush: flush,
         close: closeSink,
         read: destination.read,
       );
@@ -4809,6 +4816,10 @@ class MessagingService {
         checkOwner();
       }
 
+      if (sink.flush case final flush?) {
+        await flush();
+        checkOwner();
+      }
       await sink.close();
       checkOwner();
       await _recordSavedContentPath(contentId, savedPath, sink);

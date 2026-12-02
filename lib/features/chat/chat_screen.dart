@@ -1338,6 +1338,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         destinationIdentity: download.identity,
         discardOnIntentWriteFailure: download.discard,
         write: download.write,
+        flush: download.flush,
         close: download.close,
       );
       if (ownsNotice() &&

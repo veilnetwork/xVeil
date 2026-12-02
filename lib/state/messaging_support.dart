@@ -486,13 +486,15 @@ typedef ServeSource = ({
 /// Where a RECEIVE writes each verified piece when the user chose to download a
 /// large file UNENCRYPTED, straight to a plaintext file they picked — instead of
 /// the encrypted on-disk tier. [write] places [bytes] at byte [offset];
-/// [close] finalises the file. The dart:io sink lives in the UI layer so the
+/// [flush] confirms buffered writes before completion, and [close] releases
+/// the sink. The dart:io sink lives in the data layer so the
 /// messaging service stays io-free. Null fetch sink ⇒ store via the Storage port
 /// (encrypted tier / in-volume) as usual.
 typedef _FetchSink = ({
   Object saveOwner,
   String? destinationIdentity,
   Future<void> Function(int offset, Uint8List bytes) write,
+  Future<void> Function()? flush,
   Future<void> Function() close,
   // Non-null only on a RESUME reopen of a plain file: reads a piece back so the
   // swarm can hash-verify it off disk and skip the ones a previous run already

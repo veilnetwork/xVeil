@@ -1813,6 +1813,7 @@ class _MessagingDownloadResume {
       sink,
       userInitiated: false,
       preferStoredCopy: preferStoredCopy,
+      flush: opened?.flush,
       destinationIdentity: expected,
       writeFailure: opened?.writeFailure,
       verifyOnly: verifyOnly,
