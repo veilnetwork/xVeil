@@ -2233,11 +2233,13 @@ class MessagingService {
     String? replyToId,
     String? forwardedFrom,
     List<InlineCustomEmoji> customEmoji = const [],
+    void Function()? onStored,
   }) => _localChat.saveNote(
     text,
     replyToId: replyToId,
     forwardedFrom: forwardedFrom,
     customEmoji: customEmoji,
+    onStored: onStored,
   );
 
   Future<void> saveFileNote(
@@ -2283,6 +2285,7 @@ class MessagingService {
     bool selfAuthored = false,
     // Only inbound intros: a pure owner/consent lease for guarded persistence.
     bool Function()? pendingIntroduction,
+    void Function()? onStored,
   }) async {
     final outgoing = dir == MessageDirection.outgoing;
     if (outgoing && _disposed) return null;
@@ -2325,15 +2328,36 @@ class MessagingService {
             ? true
             : null,
       );
-      final stored = pendingIntroduction == null
-          ? await (servedSource == null
-                ? _storage.appendMessage(message)
-                : _storage.appendMessageWithSource(message, servedSource))
-          : await _storage.appendPendingContactIntroduction(
-              message,
-              isCurrent: pendingIntroduction,
-            );
+      Message? stored;
+      try {
+        stored = pendingIntroduction == null
+            ? await (servedSource == null
+                  ? _storage.appendMessage(message)
+                  : _storage.appendMessageWithSource(message, servedSource))
+            : await _storage.appendPendingContactIntroduction(
+                message,
+                isCurrent: pendingIntroduction,
+              );
+      } catch (_) {
+        if (onStored == null) rethrow;
+        // A commit may have landed even if its reply was lost. Confirm this
+        // exact submission before leaving its body in the editor for retry.
+        try {
+          stored = await _storage.loadMessageById(peer.hex, msgId);
+        } catch (_) {}
+        if (stored == null) rethrow;
+      }
       if (stored == null) return null;
+      if (onStored != null) {
+        _signal();
+        try {
+          onStored();
+        } catch (error) {
+          devLog(
+            () => 'xVeil[chat]: stored observer failed (${error.runtimeType})',
+          );
+        }
+      }
       if (await _inboundExpiry.refuseStored(peer, stored)) return null;
       // Multi-device mirror tap: after the single write path persists a 1:1 row,
       // let the device-sync bridge mirror it to my other devices. [_store] is the
@@ -2991,8 +3015,9 @@ class MessagingService {
   /// Existing sendRequest callers retain their relay-deposit boolean contract.
   Future<ContactRequestSubmission> submitContactRequest(
     NodeId dst,
-    String greeting,
-  ) => _contacts.submitRequest(dst, greeting);
+    String greeting, {
+    void Function()? onStored,
+  }) => _contacts.submitRequest(dst, greeting, onStored: onStored);
 
   Future<bool> resendRequest(NodeId dst) => _contacts.resendRequest(dst);
 
@@ -3137,12 +3162,14 @@ class MessagingService {
   /// under a later accepted decision. Expired/deleted rows cannot be sent.
   /// Empty/malformed text and a peer without consent are refused before append.
   /// The API/debug hook must not report success for a message sent nowhere.
+  /// [onStored] confirms the local row before journal and network work.
   Future<bool> sendText(
     NodeId dst,
     String text, {
     String? replyToId,
     String? forwardedFrom,
     List<InlineCustomEmoji> customEmoji = const [],
+    void Function()? onStored,
   }) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return false;
@@ -3166,6 +3193,7 @@ class MessagingService {
       replyToId: replyToId,
       forwardedFrom: forwardedFrom,
       customEmoji: customEmoji,
+      onStored: onStored,
     );
     if (stored == null) return false;
     _signal();

@@ -2535,6 +2535,13 @@ class AppL10nEn extends AppL10n {
       'Could not send the attachment. Try again.';
 
   @override
+  String get chatDraftSaveFailed => 'Could not save your message. Try again.';
+
+  @override
+  String get chatRequestQueueFailed =>
+      'Your greeting was saved in the chat. The request could not be queued.';
+
+  @override
   String get chatMsgEdit => 'Edit';
 
   @override

@@ -275,6 +275,7 @@ class _MessagingLocalChat {
     String? replyToId,
     String? forwardedFrom,
     List<InlineCustomEmoji> customEmoji = const [],
+    void Function()? onStored,
   }) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
@@ -291,6 +292,7 @@ class _MessagingLocalChat {
       forwardedFrom: forwardedFrom,
       customEmoji: customEmoji,
       timestamp: _owner._now(),
+      onStored: onStored,
     );
     _owner._signal();
   }

@@ -8,6 +8,7 @@ import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -21,6 +22,7 @@ import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/domain/file_download_policy.dart';
 import 'package:xveil/features/chat/cancelable_download_progress.dart';
 import 'package:xveil/features/chat/chat_screen.dart';
+import 'package:xveil/features/chat/custom_emoji_controller.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/media_ffi.dart';
 import 'package:xveil/state/messaging.dart';
@@ -143,6 +145,20 @@ class _CountingStorage extends HiddenVolumeStorage {
   Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) {
     fileLoads.update(fileId, (count) => count + 1, ifAbsent: () => 1);
     return super.loadFile(fileId, maxBytes: maxBytes);
+  }
+}
+
+class _ComposerStorage extends _CountingStorage {
+  _ComposerStorage() : super(FakeKvLogStore());
+  Future<void> Function()? beforeAppend;
+  bool loseAppendReply = false;
+
+  @override
+  Future<Message> appendMessage(Message message) async {
+    await beforeAppend?.call();
+    final stored = await super.appendMessage(message);
+    if (loseAppendReply) throw StateError('Write reply lost');
+    return stored;
   }
 }
 
@@ -281,6 +297,152 @@ void main() {
       expect(find.byIcon(Icons.call), findsOneWidget);
     },
   );
+
+  for (final saved in [false, true]) {
+    testWidgets(
+      'a refused local post preserves the draft and its reply saved=$saved',
+      (tester) async {
+        final peer = _c(ContactStatus.accepted);
+        final storage = _ComposerStorage();
+        final transport = LoopbackTransport(
+          localNodeId: saved ? peer.nodeId : null,
+        );
+        final messaging = MessagingService(transport, storage);
+        await storage.open(password: 'test', createIfMissing: true);
+        await storage.upsertContact(peer);
+        final quote = Message(
+          id: 'quoted-post',
+          conversationId: peer.nodeId.hex,
+          direction: MessageDirection.incoming,
+          body: 'Message to quote',
+          timestamp: DateTime(2026, 1, 1),
+        );
+        final held = Completer<void>();
+        var refuse = false;
+        var writes = 0;
+        storage.beforeAppend = () async {
+          writes++;
+          await held.future;
+          if (refuse) throw const FileSystemException('Write refused');
+        };
+        try {
+          await tester.pumpWidget(
+            _host(
+              peer,
+              storage: storage,
+              messaging: messaging,
+              messages: [quote],
+            ),
+          );
+          await tester.pumpAndSettle();
+          await tester.longPress(find.text(quote.body));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byIcon(Icons.reply_outlined));
+          await tester.pumpAndSettle();
+          final field = find.byType(TextField);
+          await tester.enterText(field, 'keep this ');
+          final composer =
+              tester.widget<TextField>(field).controller!
+                  as CustomEmojiEditingController;
+          final png = base64Decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+          );
+          expect(composer.insertCustomEmoji(png), isTrue);
+          await tester.pump();
+          final draft = composer.toWireValue();
+          await tester.tap(find.byIcon(Icons.send));
+          await tester.pump();
+          expect(composer.toWireValue().body, draft.body);
+          expect(composer.customEmojiCount, 1);
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pump();
+          expect(writes, 1, reason: 'one submission while the store is busy');
+
+          refuse = true;
+          held.complete();
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(composer.toWireValue().body, draft.body);
+          expect(composer.customEmojiCount, 1);
+          expect(
+            find.text('Could not save your message. Try again.'),
+            findsOneWidget,
+          );
+          expect(await storage.loadMessages(peer.nodeId.hex), isEmpty);
+
+          storage.beforeAppend = null;
+          await tester.tap(find.byIcon(Icons.send));
+          await tester.pumpAndSettle();
+          final posted = (await storage.loadMessages(peer.nodeId.hex)).single;
+          expect(posted.body, draft.body);
+          expect(posted.replyToId, quote.id);
+          expect(posted.customEmoji.single.dataB64, base64Encode(png));
+          expect(composer.text, isEmpty);
+        } finally {
+          if (!held.isCompleted) held.complete();
+          await tester.pumpWidget(const SizedBox.shrink());
+          await messaging.dispose();
+          await transport.dispose();
+          await storage.close();
+        }
+      },
+    );
+  }
+
+  for (final lostAppendReply in [false, true]) {
+    testWidgets(
+      'a committed draft is consumed once lostReply=$lostAppendReply',
+      (tester) async {
+        final peer = _c(ContactStatus.accepted);
+        final storage = _ComposerStorage()..loseAppendReply = lostAppendReply;
+        final transport = LoopbackTransport();
+        final messaging = MessagingService(transport, storage);
+        await storage.open(password: 'test', createIfMissing: true);
+        await storage.upsertContact(peer);
+        final journal = Completer<void>();
+        if (!lostAppendReply) {
+          messaging.onMessageStored = (_, _) async {
+            await journal.future;
+            throw const FileSystemException('Journal write refused');
+          };
+        }
+        try {
+          await tester.pumpWidget(
+            _host(peer, storage: storage, messaging: messaging),
+          );
+          await tester.pumpAndSettle();
+          final field = find.byType(TextField);
+          await tester.enterText(field, 'locally committed');
+          await tester.pump();
+          await tester.tap(find.byIcon(Icons.send));
+          await tester.pumpAndSettle();
+          final editor = tester.widget<TextField>(field);
+          expect(editor.controller?.text, isEmpty);
+          expect(editor.readOnly, isFalse);
+          expect(
+            (await storage.loadMessages(peer.nodeId.hex)).single.body,
+            'locally committed',
+          );
+          await tester.enterText(field, 'next draft');
+          journal.complete();
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(editor.controller?.text, 'next draft');
+          expect(
+            find.text('Could not save your message. Try again.'),
+            findsNothing,
+          );
+          expect(await storage.loadMessages(peer.nodeId.hex), hasLength(1));
+        } finally {
+          if (!journal.isCompleted) journal.complete();
+          await tester.pumpWidget(const SizedBox.shrink());
+          await messaging.dispose();
+          await transport.dispose();
+          await storage.close();
+        }
+      },
+    );
+  }
 
   // The build the desktop plugin CMake now allows on purpose: assembled with
   // no libveil_media. Recording and dialling are not offered, rather than

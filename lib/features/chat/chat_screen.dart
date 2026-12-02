@@ -165,6 +165,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   StreamSubscription<String>? _plainDownloadCancelled;
 
   final _input = CustomEmojiEditingController();
+  Object? _draftSubmission;
+  bool _keepRequestDraft = false;
+  bool _draftSaveFailed = false;
   // Keep the composer focused across sends — TextInputAction.send drops focus by
   // default (most visible on desktop: the caret leaves the field and the user has
   // to click back in before typing the next message).
@@ -635,46 +638,82 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _submit(ContactStatus? status) async {
-    if (!_stillOurs()) return;
+    final peerHex = widget.peerHex;
+    bool currentChat() => _stillOurs() && widget.peerHex == peerHex;
+    if (!currentChat() || _draftSubmission != null) return;
     final wireValue = _input.toWireValue();
     final text = wireValue.body;
     if (text.trim().isEmpty) return;
-    _input.clearWithCustomEmoji();
-    // Consume the reply target (if any) for THIS send only.
-    final replyToId = _replyingTo?.id;
-    if (_replyingTo != null) setState(() => _replyingTo = null);
-    // Re-grab focus immediately (before the async send) so typing the next
-    // message never requires clicking back into the field.
-    _inputFocus.requestFocus();
-    final svc = _messaging;
-    if (_saved) {
-      // Saved Messages: a purely local note to self, never the wire.
-      await svc.saveNote(
-        text,
-        replyToId: replyToId,
-        customEmoji: wireValue.customEmoji,
-      );
-    } else if (status == ContactStatus.accepted) {
-      await svc.sendText(
-        _peer,
-        text,
-        replyToId: replyToId,
-        customEmoji: wireValue.customEmoji,
-      );
-    } else {
-      // No contact yet / not accepted — the first message is the request.
-      //
-      // Only a positively admitted local copy can justify the saved-request
-      // warning. Refusal and an already accepted conversation are different
-      // outcomes from a queued request whose relay deposit is unconfirmed.
-      final submitted = await svc.submitContactRequest(_peer, text);
-      if (submitted == ContactRequestSubmission.queued) {
-        _reportRequestUndelivered();
+    final draft = _input.text;
+    final reply = _replyingTo;
+    final request = !_saved && status != ContactStatus.accepted;
+    final attempt = Object();
+    setState(() {
+      _draftSubmission = attempt;
+      _keepRequestDraft = request;
+      _draftSaveFailed = false;
+    });
+    bool ownsDraft() => currentChat() && identical(_draftSubmission, attempt);
+    var stored = false;
+    void confirmStorage() {
+      if (stored) return;
+      stored = true;
+      if (!ownsDraft()) return;
+      final unchanged = _input.text == draft;
+      if (unchanged) _input.clearWithCustomEmoji();
+      setState(() {
+        _draftSubmission = null;
+        _keepRequestDraft = request && !unchanged;
+        if (identical(_replyingTo, reply)) _replyingTo = null;
+      });
+      _scrollToBottom(force: true);
+      _inputFocus.requestFocus();
+    }
+
+    void reportRequestQueueFailure() {
+      if (stored && request) _reportRequestUndelivered(queued: false);
+    }
+
+    try {
+      if (_saved) {
+        await _messaging.saveNote(
+          text,
+          replyToId: reply?.id,
+          customEmoji: wireValue.customEmoji,
+          onStored: confirmStorage,
+        );
+      } else if (!request) {
+        await _messaging.sendText(
+          _peer,
+          text,
+          replyToId: reply?.id,
+          customEmoji: wireValue.customEmoji,
+          onStored: confirmStorage,
+        );
+      } else {
+        final submitted = await _messaging.submitContactRequest(
+          _peer,
+          text,
+          onStored: confirmStorage,
+        );
+        if (submitted.admitted) confirmStorage();
+        if (submitted == ContactRequestSubmission.queued) {
+          _reportRequestUndelivered();
+        } else if (!submitted.admitted) {
+          reportRequestQueueFailure();
+        }
+      }
+    } catch (error) {
+      devLog(() => 'xVeil[chat]: submission failed (${error.runtimeType})');
+      reportRequestQueueFailure();
+    } finally {
+      if (!stored && ownsDraft()) {
+        setState(() {
+          _draftSubmission = null;
+          _draftSaveFailed = true;
+        });
       }
     }
-    if (!_stillOurs()) return;
-    _scrollToBottom(force: true);
-    _inputFocus.requestFocus(); // and again after the await settles
   }
 
   void _startReply(Message m) {
@@ -778,15 +817,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
   }
 
-  /// Relay deposit was not confirmed; the durable local request stays pending.
-  /// Retrying uses the same greeting/id, so the peer can deduplicate it.
-  void _reportRequestUndelivered() {
+  /// The greeting is stored locally. Report whether queueing failed or relay
+  /// deposit is still unconfirmed. Retrying reuses the greeting and its ID.
+  void _reportRequestUndelivered({bool queued = true}) {
     if (!_requestFeedbackCurrent()) return;
     final l = AppL10n.of(context);
     final ownerScope = ProviderScope.containerOf(context, listen: false);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(l.chatRequestNotDelivered),
+        content: Text(
+          queued ? l.chatRequestNotDelivered : l.chatRequestQueueFailed,
+        ),
         action: SnackBarAction(
           label: l.chatRequestResend,
           onPressed: () => _resendOwned(ownerScope),
@@ -2734,6 +2775,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             controller: _input,
             focusNode: _inputFocus,
             hint: l.savedNoteHint,
+            readOnly: _draftSubmission != null,
+            errorText: _draftSaveFailed ? l.chatDraftSaveFailed : null,
             onSend: () => _submit(status),
             mentionTargets: [_peer],
             // File notes: the paperclip stores the pick LOCALLY (saveFileNote
@@ -2745,6 +2788,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     switch (status) {
       case ContactStatus.pendingOutgoing:
+        if (_keepRequestDraft) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_draftSubmission == null)
+                TextButton(
+                  onPressed: _cancel,
+                  child: Text(l.chatRequestCancel),
+                ),
+              _requestComposer(status, l),
+            ],
+          );
+        }
         return _PendingOutgoingActions(
           text: _justResent ? l.chatRequestResent : l.chatRequestSent,
           resendLabel: l.chatRequestResend,
@@ -2770,6 +2826,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               controller: _input,
               focusNode: _inputFocus,
               hint: l.chatNewMessageHint,
+              readOnly: _draftSubmission != null,
+              errorText: _draftSaveFailed ? l.chatDraftSaveFailed : null,
               onSend: () => _submit(status),
               mentionTargets: [_peer],
               onAttachmentAction: _pickAttachment,
@@ -2785,15 +2843,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           ],
         );
       case null:
-        return MessageComposer(
-          controller: _input,
-          focusNode: _inputFocus,
-          hint: l.chatRequestHint,
-          onSend: () => _submit(status),
-          mentionTargets: [_peer],
-        );
+        return _requestComposer(status, l);
     }
   }
+
+  Widget _requestComposer(ContactStatus? status, AppL10n l) => MessageComposer(
+    controller: _input,
+    focusNode: _inputFocus,
+    hint: l.chatRequestHint,
+    readOnly: _draftSubmission != null,
+    errorText: _draftSaveFailed ? l.chatDraftSaveFailed : null,
+    onSend: () => _submit(status),
+    mentionTargets: [_peer],
+  );
 }
 
 class _Banner extends StatelessWidget {

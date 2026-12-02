@@ -2560,6 +2560,14 @@ class AppL10nRu extends AppL10n {
       'Не удалось отправить вложение. Попробуйте ещё раз.';
 
   @override
+  String get chatDraftSaveFailed =>
+      'Не удалось сохранить сообщение. Попробуйте ещё раз.';
+
+  @override
+  String get chatRequestQueueFailed =>
+      'Приветствие сохранено в чате. Не удалось поставить запрос в очередь.';
+
+  @override
   String get chatMsgEdit => 'Изменить';
 
   @override

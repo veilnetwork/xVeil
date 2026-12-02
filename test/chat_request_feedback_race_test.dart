@@ -33,6 +33,7 @@ class _HeldRequest extends MessagingService {
   int calls = 0;
   void Function()? onInitial;
   ContactRequestSubmission? typedOutcome;
+  bool storeGreeting = false;
   @override
   Future<bool> sendRequest(NodeId peer, String text) {
     calls++;
@@ -43,9 +44,12 @@ class _HeldRequest extends MessagingService {
   @override
   Future<ContactRequestSubmission> submitContactRequest(
     NodeId peer,
-    String text,
-  ) async {
-    final deposited = await sendRequest(peer, text);
+    String text, {
+    void Function()? onStored,
+  }) async {
+    final pending = sendRequest(peer, text);
+    if (storeGreeting) onStored?.call();
+    final deposited = await pending;
     return typedOutcome ??
         (deposited
             ? ContactRequestSubmission.deposited
@@ -202,9 +206,43 @@ void main() {
       // is not evidence that this operation durably admitted a request.
       f.messaging.answer.complete(false);
       await tester.pumpAndSettle();
-      expect(find.textContaining('Waiting for a response'), findsOneWidget);
+      expect(find.text('fixture greeting'), findsOneWidget);
       expect(find.text(_warning), findsNothing);
-      expect(find.byType(SnackBar), findsNothing);
+      expect(
+        find.text('Could not save your message. Try again.'),
+        findsOneWidget,
+      );
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await f.close();
+    }
+  });
+
+  testWidgets('a stored greeting can retry a request that failed to queue', (
+    tester,
+  ) async {
+    final f = _Fixture(true);
+    f.messaging.storeGreeting = true;
+    f.messaging.typedOutcome = ContactRequestSubmission.refused;
+    try {
+      await _begin(tester, f, true);
+      f.messaging.answer.complete(false);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text(_warning), findsNothing);
+      expect(
+        find.text(
+          'Your greeting was saved in the chat. The request could not be queued.',
+        ),
+        findsOneWidget,
+      );
+      final retry = find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.text('Send again'),
+      );
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(f.messaging.calls, 2);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       await f.close();

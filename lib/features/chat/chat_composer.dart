@@ -22,6 +22,8 @@ class MessageComposer extends ConsumerStatefulWidget {
     required this.focusNode,
     required this.hint,
     required this.onSend,
+    this.readOnly = false,
+    this.errorText,
     this.onAttachmentAction,
     this.onVoice,
     this.onVideoNote,
@@ -33,6 +35,8 @@ class MessageComposer extends ConsumerStatefulWidget {
   final FocusNode focusNode;
   final String hint;
   final VoidCallback onSend;
+  final bool readOnly;
+  final String? errorText;
 
   /// When set, shows the unified attachment menu. Voice/video-note recording
   /// stays inside this widget; file/camera choices are delegated to the chat.
@@ -87,6 +91,7 @@ class _MessageComposerState extends ConsumerState<MessageComposer> {
   /// marker, keeping focus + the wrapped selection so the user can keep typing
   /// or stack another format.
   void _wrap(String marker) {
+    if (widget.readOnly) return;
     final v = controller.value;
     final r = applyMarker(v.text, v.selection, marker);
     controller.value = v.copyWith(
@@ -101,6 +106,7 @@ class _MessageComposerState extends ConsumerState<MessageComposer> {
   /// placing the caret after the insertion. Drives the emoji picker and the
   /// Shift+Enter newline.
   void _insertText(String s) {
+    if (widget.readOnly) return;
     final v = controller.value;
     final sel = v.selection;
     final start = sel.isValid ? sel.start : v.text.length;
@@ -119,7 +125,7 @@ class _MessageComposerState extends ConsumerState<MessageComposer> {
   void _insertNewline() => _insertText('\n');
 
   Future<void> _openExpressions(BuildContext context) async {
-    if (_expressionOpen || !mounted) return;
+    if (_expressionOpen || !mounted || widget.readOnly) return;
     _expressionOpen = true;
     _expressionHoverArmed = false;
     _expressionHoverTimer?.cancel();
@@ -130,7 +136,7 @@ class _MessageComposerState extends ConsumerState<MessageComposer> {
         enableGif: widget.onAttachmentAction != null,
         allowStickerPackShare: widget.allowStickerPackShare,
       );
-      if (!mounted || picked == null) return;
+      if (!mounted || widget.readOnly || picked == null) return;
       switch (picked.kind) {
         case ComposerExpressionKind.emoji:
           if (picked.value != null) _insertText(picked.value!);
@@ -142,7 +148,7 @@ class _MessageComposerState extends ConsumerState<MessageComposer> {
               .bytesFor(itemId);
           if (bytes == null) return;
           final emoji = await normalizeCustomEmojiBytes(bytes);
-          if (emoji == null || !mounted) return;
+          if (emoji == null || !mounted || widget.readOnly) return;
           controller.insertCustomEmoji(emoji);
           focusNode.requestFocus();
         case ComposerExpressionKind.sticker:
@@ -168,6 +174,7 @@ class _MessageComposerState extends ConsumerState<MessageComposer> {
   /// `> `, turning it into a block quote. Line-level, so it can't reuse the
   /// marker-wrap path — the region is expanded to whole lines first.
   void _prefixQuote() {
+    if (widget.readOnly) return;
     final v = controller.value;
     final text = v.text;
     final sel = v.selection;
@@ -315,12 +322,14 @@ class _MessageComposerState extends ConsumerState<MessageComposer> {
           builder: (context, _) => TextField(
             controller: controller,
             focusNode: focusNode,
+            readOnly: widget.readOnly,
             minLines: 1,
             maxLines: 5,
             textInputAction: TextInputAction.newline,
             keyboardType: TextInputType.multiline,
             decoration: InputDecoration(
               hintText: widget.hint,
+              errorText: widget.errorText,
               suffixIconConstraints: const BoxConstraints(
                 minWidth: 88,
                 maxWidth: 96,
@@ -356,7 +365,7 @@ class _MessageComposerState extends ConsumerState<MessageComposer> {
         ),
       ),
     );
-    return MentionComposerRegion(
+    final composer = MentionComposerRegion(
       controller: controller,
       focusNode: focusNode,
       targets: widget.mentionTargets,
@@ -393,14 +402,14 @@ class _MessageComposerState extends ConsumerState<MessageComposer> {
                         )
                       : IconButton.filled(
                           tooltip: l.chatSend,
-                          onPressed: onSend,
+                          onPressed: widget.readOnly ? null : onSend,
                           icon: const Icon(Icons.send),
                         ),
                 )
               else
                 IconButton.filled(
                   tooltip: l.chatSend,
-                  onPressed: onSend,
+                  onPressed: widget.readOnly ? null : onSend,
                   icon: const Icon(Icons.send),
                 ),
             ],
@@ -408,6 +417,7 @@ class _MessageComposerState extends ConsumerState<MessageComposer> {
         ),
       ),
     );
+    return IgnorePointer(ignoring: widget.readOnly, child: composer);
   }
 
   Widget _formatButton(AppL10n l) => PopupMenuButton<String>(

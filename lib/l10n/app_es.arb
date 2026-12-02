@@ -1029,6 +1029,8 @@
   "chatFileTooLarge": "El archivo es demasiado grande",
   "chatFileUnreadable": "No se pudo leer el archivo",
   "chatAttachmentSendFailed": "No se pudo enviar el archivo adjunto. Inténtalo de nuevo.",
+  "chatDraftSaveFailed": "No se pudo guardar tu mensaje. Inténtalo de nuevo.",
+  "chatRequestQueueFailed": "Tu saludo se guardó en el chat. No se pudo poner la solicitud en cola.",
   "chatMsgEdit": "Editar",
   "chatMsgDeleteForEveryone": "Eliminar para todos",
   "chatMsgDeleteForMe": "Eliminar para mí",

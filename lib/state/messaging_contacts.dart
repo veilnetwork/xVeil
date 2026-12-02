@@ -498,8 +498,9 @@ class _MessagingContacts {
   /// so an unsuccessful first attempt can retry after reconnect or restart.
   Future<ContactRequestSubmission> submitRequest(
     NodeId dst,
-    String greeting,
-  ) async {
+    String greeting, {
+    void Function()? onStored,
+  }) async {
     final text = greeting.trim();
     if (_owner._disposed) throw StateError('messaging service is closed');
     // Keep the originating relationship lifetime across preparation, greeting
@@ -520,7 +521,16 @@ class _MessagingContacts {
       // must not demote an established conversation or discard this text as
       // an ignored re-introduction at the other end.
       if (text.isEmpty) return ContactRequestSubmission.alreadyAccepted;
-      return await _owner.sendText(dst, text)
+      var saved = false;
+      final sent = await _owner.sendText(
+        dst,
+        text,
+        onStored: () {
+          saved = true;
+          onStored?.call();
+        },
+      );
+      return saved || sent
           ? ContactRequestSubmission.messageSubmitted
           : ContactRequestSubmission.refused;
     }
@@ -547,6 +557,7 @@ class _MessagingContacts {
         MessageStatus.sending,
         id: id,
         timestamp: sentAt,
+        onStored: onStored,
       );
       // Erasure/expiry is not permission to emit an empty replacement request.
       if (stored == null) return ContactRequestSubmission.refused;

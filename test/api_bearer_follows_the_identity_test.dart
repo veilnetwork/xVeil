@@ -73,8 +73,9 @@ class _CountingMessaging implements MessagingService {
   @override
   Future<ContactRequestSubmission> submitContactRequest(
     NodeId peer,
-    String greeting,
-  ) async {
+    String greeting, {
+    void Function()? onStored,
+  }) async {
     greeted.add(peer);
     // Deposited, so the caller does not report a failure this fake never had.
     return ContactRequestSubmission.deposited;

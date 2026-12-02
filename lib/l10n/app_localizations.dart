@@ -4376,6 +4376,18 @@ abstract class AppL10n {
   /// **'Could not send the attachment. Try again.'**
   String get chatAttachmentSendFailed;
 
+  /// No description provided for @chatDraftSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save your message. Try again.'**
+  String get chatDraftSaveFailed;
+
+  /// No description provided for @chatRequestQueueFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Your greeting was saved in the chat. The request could not be queued.'**
+  String get chatRequestQueueFailed;
+
   /// No description provided for @chatMsgEdit.
   ///
   /// In en, this message translates to:

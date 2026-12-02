@@ -2558,6 +2558,14 @@ class AppL10nEs extends AppL10n {
       'No se pudo enviar el archivo adjunto. Inténtalo de nuevo.';
 
   @override
+  String get chatDraftSaveFailed =>
+      'No se pudo guardar tu mensaje. Inténtalo de nuevo.';
+
+  @override
+  String get chatRequestQueueFailed =>
+      'Tu saludo se guardó en el chat. No se pudo poner la solicitud en cola.';
+
+  @override
   String get chatMsgEdit => 'Editar';
 
   @override
