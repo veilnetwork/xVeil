@@ -58,17 +58,38 @@ String? _windowsDownloadPathIdentity(
 typedef _DownloadPositionedIo =
     int Function(Pointer<Uint8> buffer, int remaining, int offset);
 
-VeilPlainFileSink? _openPlainDownloadForResume(String path, String expected) {
+VeilPlainFileResume? _openPlainDownloadForResume(
+  String path,
+  String expected, {
+  bool allowReadOnly = false,
+}) {
   try {
     if (plainDownloadDestinationIdentity(path, reportFailure: true) !=
         expected) {
       return null;
     }
-    final io = Platform.isWindows
-        ? _openWindowsDownloadIo(path, expected)
-        : _openPosixDownloadIo(path, expected);
+    final open = Platform.isWindows
+        ? _openWindowsDownloadIo
+        : _openPosixDownloadIo;
+    _DownloadFileIo? io;
+    FileSystemException? writeFailure;
+    try {
+      io = open(path, expected);
+    } on FileSystemException catch (error) {
+      if (!allowReadOnly || !fileSystemWriteDenied(error)) rethrow;
+      writeFailure = error;
+      io = open(path, expected, readOnly: true);
+    }
     if (io == null) return null;
-    return _plainDownloadSink(path, io, resume: true);
+    return (
+      sink: _plainDownloadSink(
+        path,
+        io,
+        resume: true,
+        writeFailure: writeFailure,
+      ),
+      writeFailure: writeFailure,
+    );
   } on ArgumentError {
     return null;
   }
@@ -78,6 +99,7 @@ VeilPlainFileSink _plainDownloadSink(
   String path,
   _DownloadFileIo io, {
   required bool resume,
+  FileSystemException? writeFailure,
 }) {
   var closed = false;
   bool matches() =>
@@ -89,6 +111,7 @@ VeilPlainFileSink _plainDownloadSink(
       if (!matches()) {
         throw FileSystemException('Download destination changed', path);
       }
+      if (writeFailure != null) throw writeFailure;
       _writeToBoundFile(path, io, offset, bytes);
     },
     read: !resume
@@ -167,6 +190,7 @@ _DownloadFileIo? _openWindowsDownloadIo(
   String path,
   String? expected, {
   bool privateFile = false,
+  bool readOnly = false,
 }) {
   final create = expected == null;
   win.GetLastError();
@@ -174,7 +198,7 @@ _DownloadFileIo? _openWindowsDownloadIo(
       ? windows.openNewPrivateFileForWriting(path)
       : _openWindowsDownload(
           path,
-          win.GENERIC_READ | win.GENERIC_WRITE,
+          win.GENERIC_READ | (readOnly ? 0 : win.GENERIC_WRITE),
           create: create,
         );
   if (handle == win.INVALID_HANDLE_VALUE) {
@@ -183,9 +207,11 @@ _DownloadFileIo? _openWindowsDownloadIo(
         (error == win.ERROR_FILE_EXISTS || error == win.ERROR_ALREADY_EXISTS)) {
       throw PathExistsException(path, OSError('CreateFile failed', error));
     }
-    if (create || error == win.ERROR_ACCESS_DENIED) {
+    if (create ||
+        error == win.ERROR_ACCESS_DENIED ||
+        error == win.ERROR_WRITE_PROTECT) {
       throw FileSystemException(
-        'Could not open the download destination for writing',
+        'Could not open the download destination for ${readOnly ? 'reading' : 'writing'}',
         path,
         OSError('CreateFile failed', error),
       );
@@ -244,6 +270,7 @@ _DownloadFileIo? _openPosixDownloadIo(
   String path,
   String? expected, {
   bool privateFile = false,
+  bool readOnly = false,
 }) {
   if (!posixFactsAvailable) return null;
   final libc = DynamicLibrary.process();
@@ -268,8 +295,8 @@ _DownloadFileIo? _openPosixDownloadIo(
         int Function(int, Pointer<Uint8>, int, int)
       >(largeOffsets ? 'pwrite64' : 'pwrite');
   final apple = Platform.isMacOS || Platform.isIOS;
-  // O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK.
-  final flags = apple ? 0x1000106 : 0xa0802;
+  // O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, plus O_RDWR when writable.
+  final flags = (apple ? 0x1000104 : 0xa0800) | (readOnly ? 0 : 2);
   final create = expected == null;
   final errno = posixErrnoSlot();
   final fd = using((arena) {
@@ -290,9 +317,9 @@ _DownloadFileIo? _openPosixDownloadIo(
       if (create && error == 17) {
         throw PathExistsException(path, OSError('open failed', error!));
       }
-      if (create || error == 1 || error == 13) {
+      if (create || error == 1 || error == 13 || error == 30) {
         throw FileSystemException(
-          'Could not open the download destination for writing',
+          'Could not open the download destination for ${readOnly ? 'reading' : 'writing'}',
           path,
           OSError('open failed', error ?? OSError.noErrorCode),
         );

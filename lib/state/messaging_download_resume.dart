@@ -108,6 +108,20 @@ class _MessagingDownloadResume {
 
   Stream<String> get destinationNeedsSelection =>
       _destinationNeedsSelection.stream;
+
+  bool reportDestinationWriteDenied(
+    String contentId,
+    FileSystemException error,
+  ) {
+    if (!fileSystemWriteDenied(error)) return false;
+    if (error.path != null &&
+        !_destinationAccessDenied.isClosed &&
+        _reportedAccessDenied.add(contentId)) {
+      _destinationAccessDenied.add(error.path!);
+    }
+    return true;
+  }
+
   Map<String, ContentResumeState> _lastResumeState = const {};
 
   Duration startDelay = const Duration(seconds: 8);
@@ -1155,10 +1169,8 @@ class _MessagingDownloadResume {
     } catch (error, stack) {
       // A late failure belongs to the retired attempt, not the replacement.
       if (!isCurrent()) return;
-      if (error is FileSystemException && fileSystemAccessDenied(error)) {
-        if (_reportedAccessDenied.add(contentId) && error.path != null) {
-          _destinationAccessDenied.add(error.path!);
-        }
+      if (error is FileSystemException &&
+          reportDestinationWriteDenied(contentId, error)) {
         _schedule(contentId, backoff: true);
         return;
       }
@@ -1217,12 +1229,11 @@ class _MessagingDownloadResume {
     final path = intent.savedPath!;
     final testOpener = _testPlainFileSinkOpener;
     final expected = intent.destinationIdentity;
+    final opened = testOpener == null
+        ? await veilPlainFileResumeOpener(path, expectedIdentity: expected)
+        : null;
     final sink = testOpener == null
-        ? await veilPlainFileSinkOpener(
-            path,
-            resume: true,
-            expectedIdentity: expected,
-          )
+        ? opened?.sink
         : await testOpener(path, resume: true);
     if (!isCurrent()) {
       // Openers cannot be cancelled. Retain ownership of their late handle,
@@ -1240,7 +1251,7 @@ class _MessagingDownloadResume {
       // an opener that throws. A new user-selected path can replace this intent.
       throw StateError('Download destination unavailable');
     }
-    _reportedAccessDenied.remove(contentId);
+    if (opened?.writeFailure == null) _reportedAccessDenied.remove(contentId);
     await _owner._downloadContentToFileFromAny(
       peers,
       contentId,
@@ -1249,6 +1260,7 @@ class _MessagingDownloadResume {
       userInitiated: false,
       localCopyOnly: localCopyOnly,
       destinationIdentity: expected,
+      writeFailure: opened?.writeFailure,
     );
   }
 

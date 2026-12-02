@@ -4115,6 +4115,7 @@ class MessagingService {
     required bool userInitiated,
     bool localCopyOnly = false,
     String? destinationIdentity,
+    FileSystemException? writeFailure,
     void Function()? discardOnIntentWriteFailure,
   }) async {
     Future<void>? closing;
@@ -4147,6 +4148,26 @@ class MessagingService {
       final hasStoredCopy =
           localCopyOnly ||
           await preparation.wait(() => _hasLocalDownloadCopy(contentId));
+      if (writeFailure != null && !hasStoredCopy) {
+        final manifest = await preparation.wait(
+          () => _downloadResume.loadPersistedManifest(contentId),
+        );
+        if (manifest != null) {
+          final verified = await preparation.wait(
+            () => _tryCompletePlainFileFromDisk(
+              manifest,
+              sink,
+              isCurrent: () =>
+                  preparation.isCurrent() &&
+                  _ownsFetchSavePath(contentId, sink),
+            ),
+          );
+          if (verified != null) return verified;
+        }
+        // The destination still needs bytes. Keep the saved request and let
+        // the resumer surface the original OS error without opening a stream.
+        throw writeFailure;
+      }
       final candidates = hasStoredCopy
           ? peers
           : await preparation.wait(
@@ -4707,6 +4728,9 @@ class MessagingService {
     } catch (e) {
       devLog(() => 'xVeil[content]: export stored $short failed: $e');
       if (_ownsFetchSavePath(contentId, sink) && !_contentFailed.isClosed) {
+        if (e is FileSystemException) {
+          _downloadResume.reportDestinationWriteDenied(contentId, e);
+        }
         _contentFailed.add(contentId);
       }
       return false;

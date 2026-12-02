@@ -175,6 +175,82 @@ void main() {
     });
   }
 
+  for (final (storedCopy, complete) in [
+    (false, true),
+    (true, true),
+    (false, false),
+    (true, false),
+  ]) {
+    test('read-only destinations recover only complete files '
+        '(stored=$storedCopy, complete=$complete)', () async {
+      final dir = await Directory.systemTemp.createTemp('xveil-read-only');
+      final file = File('${dir.path}/completed.bin');
+      addTearDown(() async {
+        if (Platform.isWindows && await file.exists()) {
+          await Process.run('attrib.exe', ['-R', file.path]);
+        }
+        await dir.delete(recursive: true);
+      });
+      final bytes = Uint8List.fromList(List.generate(2048, (i) => i % 251));
+      final manifest = ContentManifest.fromBytes(
+        'completed.bin',
+        bytes,
+        pieceSize: 1024,
+      );
+      final id = manifest.contentId;
+      final existing = complete ? bytes : Uint8List.sublistView(bytes, 0, 1024);
+      await file.writeAsBytes(existing);
+      expect(
+        await service.downloadContentToFile(
+          peer,
+          id,
+          file.path,
+          write: (_, _) async => fail('the source is offline'),
+          close: () async {},
+        ),
+        ContentDownloadResult.requestedReoffer,
+      );
+      await s.storeFile(
+        'mf:$id',
+        Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+      );
+      if (storedCopy) await s.storeFile(id, bytes);
+      await restart();
+      final protect = Platform.isWindows
+          ? await Process.run('attrib.exe', ['+R', file.path])
+          : await Process.run('chmod', ['400', file.path]);
+      expect(protect.exitCode, 0);
+      try {
+        final writable = await file.open(mode: FileMode.append);
+        await writable.close();
+        markTestSkipped('This account can still open the fixture for writing');
+        return;
+      } on FileSystemException {
+        // Exercise the real OS refusal rather than simulate a blocked write.
+      }
+
+      service.downloadResumeStartDelay = Duration.zero;
+      if (complete) {
+        final recovered = service.contentReceived.firstWhere(
+          (e) => e.contentId == id,
+        );
+        service.start();
+        expect(
+          (await recovered.timeout(const Duration(seconds: 5))).savedToPath,
+          file.path,
+        );
+        expect(await service.contentSavedPath(id), file.path);
+      } else {
+        final denied = service.contentDownloadDestinationAccessDenied.first;
+        service.start();
+        expect(await denied.timeout(const Duration(seconds: 5)), file.path);
+        expect(await service.contentSavedPath(id), isNull);
+        expect(await service.pendingAutoResumeContentIds(), [id]);
+      }
+      expect(await file.readAsBytes(), existing);
+    });
+  }
+
   test('a completed download no longer points at a replaced file', () async {
     final dir = await Directory.systemTemp.createTemp('xveil-saved-file');
     addTearDown(() => dir.delete(recursive: true));

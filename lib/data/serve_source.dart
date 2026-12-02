@@ -366,6 +366,20 @@ typedef VeilPlainFileSink = ({
   Future<Uint8List?> Function(int offset, int length)? read,
 });
 
+typedef VeilPlainFileResume = ({
+  VeilPlainFileSink sink,
+  FileSystemException? writeFailure,
+});
+
+/// Reopen the original object for recovery. A read-only handle can verify a
+/// completed download even if the operating system now denies writing.
+Future<VeilPlainFileResume?> veilPlainFileResumeOpener(
+  String path, {
+  required String? expectedIdentity,
+}) async => expectedIdentity == null
+    ? null
+    : _openPlainDownloadForResume(path, expectedIdentity, allowReadOnly: true);
+
 /// Open a new sink, or reopen only the saved destination object for resume.
 /// The resume path uses an existing-file handle and checks its identity
 /// before returning a writer or reader to the transfer engine.
@@ -376,7 +390,7 @@ Future<VeilPlainFileSink?> veilPlainFileSinkOpener(
 }) async {
   if (resume) {
     if (expectedIdentity == null) return null;
-    return _openPlainDownloadForResume(path, expectedIdentity);
+    return _openPlainDownloadForResume(path, expectedIdentity)?.sink;
   }
   try {
     await File(path).parent.create(recursive: true);
