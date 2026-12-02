@@ -2384,6 +2384,18 @@ void main() {
       expect(await retrying.isSharedFileLocal(manifest.contentId), isTrue);
       expect(net.endpoints.length, endpointCount);
 
+      // The completed payload also needs repair if caught while recovering its manifest.
+      retryFiles.files.remove(manifestId);
+      retryFiles.files[manifest.contentId]![0] ^= 0xff;
+      expect(
+        await retrying.downloadSharedFolderFile(documentId, regrantedEntry.id),
+        isNotNull,
+      );
+      expect(retryFiles.files[manifest.contentId], bytes);
+      expect(retryFiles.files, contains(manifestId));
+      expect(net.endpoints.last.sentCount, 4);
+      final endpointsAfterRepair = net.endpoints.length;
+
       final emptyDocument = (await retrying.createDocument(
         kind: CloudDocumentKind.fileCollection,
         codec: cloudFileCollectionCodecV1,
@@ -2408,7 +2420,7 @@ void main() {
       );
       expect(retryFiles.files[empty.contentId], isEmpty);
       expect(retryFiles.files, contains('mf:${empty.contentId}'));
-      expect(net.endpoints.length, endpointCount);
+      expect(net.endpoints.length, endpointsAfterRepair);
 
       final writing = Completer<void>();
       final finishWrite = Completer<void>();
@@ -2623,26 +2635,31 @@ class _MemberStorage implements CloudMemberFolderStoragePort {
   final _partial = <String, ({int pieceSize, Map<int, Uint8List> pieces})>{};
 
   @override
-  Future<void> storeFilePiece(
-    String contentId,
+  Future<void> storeVerifiedFilePiece(
+    ContentManifest manifest,
     int pieceIndex,
-    int pieceCount,
-    int pieceSize,
-    int totalSize,
     Uint8List bytes, {
     String? name,
   }) async {
+    final contentId = manifest.contentId;
     if (beforeStorePiece case final write?) await write(pieceIndex);
     (piecesSeen[contentId] ??= <int>[]).add(pieceIndex);
+    final downloaded = files[contentId];
+    if (downloaded != null) {
+      final offset = pieceIndex * manifest.pieceSize;
+      files[contentId] = Uint8List.fromList(downloaded)
+        ..setRange(offset, offset + bytes.length, bytes);
+      return;
+    }
     final partial = _partial[contentId] ??= (
-      pieceSize: pieceSize,
+      pieceSize: manifest.pieceSize,
       pieces: <int, Uint8List>{},
     );
     final parts = partial.pieces;
     parts[pieceIndex] = Uint8List.fromList(bytes);
-    if (parts.length != pieceCount) return; // still incomplete: not a file yet
+    if (parts.length != manifest.pieceCount) return;
     final whole = BytesBuilder(copy: false);
-    for (var i = 0; i < pieceCount; i++) {
+    for (var i = 0; i < manifest.pieceCount; i++) {
       whole.add(parts[i]!);
     }
     files[contentId] = whole.toBytes();

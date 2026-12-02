@@ -11,6 +11,7 @@ import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/hv_kv_log_store.dart';
 import 'package:xveil/data/storage/hv_native.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
+import 'package:xveil/domain/content_manifest.dart';
 
 import '../support/timed_native_store.dart';
 
@@ -37,6 +38,66 @@ class _HeldNativeStore extends TimedNativeStore {
 
 void main() {
   final nativePath = Platform.environment['XVEIL_HV_DYLIB'];
+  test(
+    'a repaired piece survives reopening the encrypted file store',
+    () async {
+      expect(ensureHiddenVolumeLoaded(dylibPath: nativePath), isTrue);
+      final dir = await Directory.systemTemp.createTemp('xveil-native-piece-');
+      addTearDown(() async => dir.delete(recursive: true));
+      const password = 'inline-piece-test-fixture';
+      final path = '${dir.path}/data.hv';
+      hv.HvSpace.create(
+        path: path,
+        password: Uint8List.fromList(utf8.encode(password)),
+        argon: hv.ArgonPreset.light,
+      ).close();
+      final storage = HiddenVolumeStorage.async(workerSpaceOpener(path));
+      addTearDown(storage.close);
+      expect(await storage.open(password: password), isTrue);
+
+      const pieceSize = 4000;
+      final bytes = Uint8List.fromList(List.generate(8100, (i) => i % 251));
+      final manifest = ContentManifest.fromBytes(
+        'shared.bin',
+        bytes,
+        pieceSize: pieceSize,
+      );
+      final cid = manifest.contentId;
+      final correct = bytes.sublist(0, pieceSize);
+      await storage.storeFilePiece(
+        cid,
+        0,
+        3,
+        pieceSize,
+        bytes.length,
+        correct.sublist(0)..[0] ^= 0xff,
+      );
+      await storage.storeVerifiedFilePiece(
+        manifest,
+        1,
+        bytes.sublist(pieceSize, 2 * pieceSize),
+      );
+      await storage.storeVerifiedFilePiece(manifest, 0, correct);
+      await storage.close();
+
+      expect(await storage.open(password: password), isTrue);
+      expect(await storage.hasFile(cid), isFalse);
+      expect(
+        await storage.readFileRange(cid, 0, 2 * pieceSize),
+        bytes.sublist(0, 2 * pieceSize),
+      );
+      await storage.storeVerifiedFilePiece(
+        manifest,
+        2,
+        bytes.sublist(2 * pieceSize),
+      );
+      expect(await storage.loadFile(cid), bytes);
+    },
+    skip: nativePath == null || nativePath.isEmpty
+        ? 'set XVEIL_HV_DYLIB to a verified libhidden_volume_ffi'
+        : false,
+  );
+
   for (final erase in [false, true]) {
     test(
       'native accepted files settle before ${erase ? 'erase' : 'close/reopen'}',

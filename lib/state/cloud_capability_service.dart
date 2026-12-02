@@ -9,6 +9,7 @@ import '../core/ids.dart';
 import '../core/async_tasks.dart';
 import '../core/log.dart';
 import '../core/serve_admission.dart';
+import '../data/storage/file_store.dart' show VerifiedFilePieceWrites;
 import '../data/storage/storage.dart';
 import '../data/transport/veil_flutter_transport.dart';
 import '../domain/cloud.dart';
@@ -1016,15 +1017,7 @@ class CloudCapabilityService implements ArchiveCloud {
     Uint8List bytes,
   ) async {
     _requireOpen();
-    await _storage.storeFilePiece(
-      manifest.contentId,
-      piece,
-      manifest.pieceCount,
-      manifest.pieceSize,
-      manifest.size,
-      bytes,
-      name: manifest.name,
-    );
+    await _storage.storeVerifiedFilePiece(manifest, piece, bytes);
     if (!await _hasVerifiedPiece(manifest, piece)) {
       throw StateError('stored capability piece failed verification');
     }

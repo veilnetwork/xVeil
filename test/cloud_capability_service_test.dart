@@ -423,6 +423,38 @@ _publicDownloadFixture(bool folder, {_Network? recipientNetwork}) async {
 void main() {
   for (final folder in [false, true]) {
     final linkType = folder ? 'folder' : 'file';
+    test('$linkType link repairs one damaged inline piece', () async {
+      final fixture = await _publicDownloadFixture(folder);
+      final storage = fixture.recipientStorage;
+      final manifest = fixture.manifest;
+      final cid = manifest.contentId;
+      final split = manifest.pieceSize;
+      final damaged = fixture.bytes.sublist(0, split)..[0] ^= 0xff;
+      final intact = fixture.bytes.sublist(split);
+      await storage.storeFilePiece(
+        cid,
+        0,
+        manifest.pieceCount,
+        split,
+        manifest.size,
+        damaged,
+      );
+      await storage.storeFilePiece(
+        cid,
+        1,
+        manifest.pieceCount,
+        split,
+        manifest.size,
+        intact,
+      );
+      storage.writtenPieces.clear();
+
+      expect((await fixture.download()).manifest.contentId, cid);
+      expect(await storage.loadFile(cid), fixture.bytes);
+      expect(fixture.network.endpoints.last.sentCount, 1);
+      expect(storage.writtenPieces, isNot(contains(1)));
+    });
+
     test(
       '$linkType link resumes verified bytes and saves a missing manifest offline',
       () async {

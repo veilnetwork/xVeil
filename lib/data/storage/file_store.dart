@@ -5,9 +5,11 @@ import 'dart:typed_data';
 
 import '../../core/error_journal.dart';
 import '../../core/log.dart';
+import '../../domain/content_manifest.dart';
 import '../../domain/file_transfer.dart';
 import 'async_kv_log_store.dart';
 import 'kv_log_store.dart';
+import 'storage.dart';
 
 /// A bounded whole-file read for journal segments. Null on the first missing,
 /// incomplete or over-ceiling file, without reading later payloads. Metadata
@@ -40,6 +42,40 @@ abstract interface class StoredFileRepair {
     int length,
     bool Function(Uint8List) isValid,
   );
+}
+
+/// A checked replacement for an existing streamed piece. False delegates to
+/// the ordinary write path for a new piece or a file stored in another layout.
+abstract interface class StoredFilePieceRepair {
+  Future<bool> tryRepairStoredFilePiece(
+    ContentManifest manifest,
+    int index,
+    Uint8List bytes,
+  );
+}
+
+extension VerifiedFilePieceWrites on Storage {
+  /// Save a received piece whose bytes have already passed manifest validation.
+  Future<void> storeVerifiedFilePiece(
+    ContentManifest manifest,
+    int index,
+    Uint8List bytes, {
+    String? name,
+  }) async {
+    if (this case final StoredFilePieceRepair repair
+        when await repair.tryRepairStoredFilePiece(manifest, index, bytes)) {
+      return;
+    }
+    await storeFilePiece(
+      manifest.contentId,
+      index,
+      manifest.pieceCount,
+      manifest.pieceSize,
+      manifest.size,
+      bytes,
+      name: name ?? manifest.name,
+    );
+  }
 }
 
 /// A small prerequisite file and the file which publishes its reference.
@@ -1125,7 +1161,7 @@ class AsyncFileStore {
     int totalSize,
     Uint8List bytes, {
     String? name,
-    required bool preserveComplete,
+    bool preserveComplete = false,
   }) async {
     if (await _store.get(Ns.settings, _k('filepiece:$fileId:$pieceIndex')) !=
         null) {
@@ -1140,6 +1176,66 @@ class AsyncFileStore {
       // bytes as a whole file. A late piece must not hide that complete run.
       return;
     }
+    await _writeFilePiece(
+      fileId,
+      pieceIndex,
+      bytes,
+      fileMetadata: {
+        'name': name ?? meta['name'],
+        'size': totalSize,
+        'pieceCount': pieceCount,
+        'pieceSize': pieceSize,
+        'streamed': true,
+        'stored': (meta['stored'] as int? ?? 0) + 1,
+      },
+    );
+  }
+
+  /// Recheck and replace a damaged in-volume piece under the file writer gate.
+  /// Publish only the piece pointer; the layout and other pieces stay live.
+  Future<bool> tryRepairStoredFilePiece(
+    ContentManifest manifest,
+    int index,
+    Uint8List bytes,
+  ) async {
+    final fileId = manifest.contentId;
+    final pieceRaw = await _store.get(
+      Ns.settings,
+      _k('filepiece:$fileId:$index'),
+    );
+    if (pieceRaw == null) return false;
+    final fileRaw = await _store.get(Ns.settings, _k('file:$fileId'));
+    if (fileRaw == null) return false;
+    final file = jsonDecode(utf8.decode(fileRaw)) as Map<String, dynamic>;
+    if (file['streamed'] != true) return false;
+    if (file['pieceCount'] != manifest.pieceCount ||
+        file['pieceSize'] != manifest.pieceSize ||
+        file['size'] != manifest.size ||
+        !manifest.isSelfConsistent ||
+        !manifest.verifyPiece(index, bytes)) {
+      throw StateError('verified piece does not match the stored file layout');
+    }
+    final piece = jsonDecode(utf8.decode(pieceRaw)) as Map<String, dynamic>;
+    if (piece['len'] == bytes.length) {
+      final existing = await _readRecordRange(
+        piece['base'] as int,
+        piece['count'] as int,
+        bytes.length,
+        0,
+        bytes.length,
+      );
+      if (existing != null && _sameBytes(existing, bytes)) return true;
+    }
+    await _writeFilePiece(fileId, index, bytes);
+    return true;
+  }
+
+  Future<void> _writeFilePiece(
+    String fileId,
+    int pieceIndex,
+    Uint8List bytes, {
+    Map<String, Object?>? fileMetadata,
+  }) async {
     final chunks = chunkBytes(
       bytes,
       transferId: '$fileId:$pieceIndex',
@@ -1161,7 +1257,8 @@ class AsyncFileStore {
         PutOp(Ns.settings, _k(_kChunkGcKey), gc.encode()),
       ]);
     }
-    final stored = (meta['stored'] as int? ?? 0) + 1;
+    // The superseded run stays referenced until this commit. Its records
+    // become orphans only after the new run is fully published.
     await _store.commit([
       PutOp(
         Ns.settings,
@@ -1174,20 +1271,8 @@ class AsyncFileStore {
           }),
         ),
       ),
-      PutOp(
-        Ns.settings,
-        _k('file:$fileId'),
-        _k(
-          jsonEncode({
-            'name': name ?? meta['name'],
-            'size': totalSize,
-            'pieceCount': pieceCount,
-            'pieceSize': pieceSize,
-            'streamed': true,
-            'stored': stored,
-          }),
-        ),
-      ),
+      if (fileMetadata != null)
+        PutOp(Ns.settings, _k('file:$fileId'), _k(jsonEncode(fileMetadata))),
       PutOp(Ns.settings, _k('file_next_log'), _k('${base + chunks.length}')),
       PutOp(Ns.settings, _k(_kChunkGcKey), gc.encode()),
     ]);

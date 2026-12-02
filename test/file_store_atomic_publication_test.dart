@@ -7,6 +7,7 @@ import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/file_store.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
+import 'package:xveil/domain/content_manifest.dart';
 
 Uint8List _key(String value) => Uint8List.fromList(utf8.encode(value));
 Uint8List _bytes(int length) {
@@ -20,6 +21,7 @@ class _RecordingStore extends FakeKvLogStore {
   String? failRead;
   int recordReads = 0;
   bool rejectPublication = false;
+  bool rejectPiecePublication = false;
 
   @override
   Uint8List? readLog(int namespace, int logId) {
@@ -39,6 +41,12 @@ class _RecordingStore extends FakeKvLogStore {
   @override
   int commit(List<KvLogOp> ops) {
     commits.add(List.of(ops));
+    if (rejectPiecePublication &&
+        ops.whereType<PutOp>().any(
+          (op) => utf8.decode(op.key).startsWith('filepiece:'),
+        )) {
+      throw StateError('injected piece publication failure');
+    }
     if (rejectPublication &&
         ops.whereType<PutOp>().any(
           (op) => utf8.decode(op.key).startsWith('file:'),
@@ -62,6 +70,67 @@ Map _gc(_RecordingStore raw) =>
         as Map;
 
 void main() {
+  test(
+    'failed piece repair leaves both piece pointers live until retry',
+    () async {
+      final raw = _RecordingStore();
+      final files = AsyncFileStore(SyncWrappedAsyncKvLogStore(raw));
+      final bytes = _bytes(8100);
+      final manifest = ContentManifest.fromBytes(
+        'shared.bin',
+        bytes,
+        pieceSize: 4000,
+      );
+      final cid = manifest.contentId;
+      final correct = bytes.sublist(0, 4000);
+      final damaged = correct.sublist(0)..[3100] ^= 0xff;
+      final intact = bytes.sublist(4000, 8000);
+      await files.storeFilePiece(cid, 0, 3, 4000, bytes.length, damaged);
+      await files.storeFilePiece(cid, 1, 3, 4000, bytes.length, intact);
+      final fileKey = _key('file:$cid');
+      final repairedKey = _key('filepiece:$cid:0');
+      final intactKey = _key('filepiece:$cid:1');
+      final oldFile = raw.get(Ns.settings, fileKey);
+      final oldRepaired = raw.get(Ns.settings, repairedKey);
+      final oldIntact = raw.get(Ns.settings, intactKey);
+
+      raw.rejectPiecePublication = true;
+      await expectLater(
+        files.tryRepairStoredFilePiece(manifest, 0, correct),
+        throwsStateError,
+      );
+      expect(await files.readFileRange(cid, 0, 4000), damaged);
+      expect(await files.readFileRange(cid, 4000, 4000), intact);
+      expect(raw.get(Ns.settings, repairedKey), oldRepaired);
+
+      raw.rejectPiecePublication = false;
+      expect(
+        await files.tryRepairStoredFilePiece(manifest, 0, correct),
+        isTrue,
+      );
+      expect(raw.get(Ns.settings, fileKey), oldFile);
+      expect(raw.get(Ns.settings, intactKey), oldIntact);
+      expect(await files.hasFile(cid), isFalse);
+      raw.commits.clear();
+      expect(
+        await files.tryRepairStoredFilePiece(manifest, 0, correct),
+        isTrue,
+      );
+      expect(raw.commits, isEmpty);
+      await files.storeFilePiece(
+        cid,
+        2,
+        3,
+        4000,
+        bytes.length,
+        bytes.sublist(8000),
+      );
+      expect(await files.loadFile(cid), bytes);
+      expect(await files.reclaimOrphanedFileChunkIds(), 2);
+      expect(await files.loadFile(cid), bytes);
+    },
+  );
+
   test(
     'streamed whole reads and identical stores reuse one manifest',
     () async {

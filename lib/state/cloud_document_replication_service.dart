@@ -42,16 +42,10 @@ abstract interface class CloudMemberFolderStoragePort
   Future<bool> hasFile(String contentId);
   Future<void> storeFile(String contentId, Uint8List bytes, {String? name});
 
-  /// Persist ONE verified piece of a streamed download, so adopting a shared
-  /// file never holds it whole in RAM. [hasFile] turns true only once every
-  /// piece has landed, which is what keeps a half-fetched file from looking
-  /// adopted. Idempotent per (contentId, pieceIndex).
-  Future<void> storeFilePiece(
-    String contentId,
+  /// Persist a verified piece. [hasFile] turns true once every piece has landed.
+  Future<void> storeVerifiedFilePiece(
+    ContentManifest manifest,
     int pieceIndex,
-    int pieceCount,
-    int pieceSize,
-    int totalSize,
     Uint8List bytes, {
     String? name,
   });
@@ -1382,7 +1376,23 @@ class CloudDocumentReplicationService {
     final key = epochKey;
     try {
       _requireMemberDownloadOpen();
-      final payloadWasLocal = await storage.hasFile(content.contentId);
+      final manifestId = '$kContentManifestFilePrefix${content.contentId}';
+      var payloadWasLocal = await storage.hasFile(content.contentId);
+      if (payloadWasLocal) {
+        _requireMemberDownloadOpen();
+        if (await storage.hasFile(manifestId)) {
+          _requireMemberDownloadOpen();
+          return file;
+        }
+        // A previous attempt can leave a complete file without its manifest.
+        // Verify the saved bytes and fetch any piece that now fails the check.
+        for (var index = 0; index < content.pieceCount; index++) {
+          if (!await _hasVerifiedMemberPiece(storage, content, index)) {
+            payloadWasLocal = false;
+            break;
+          }
+        }
+      }
       _requireMemberDownloadOpen();
       if (!payloadWasLocal) {
         if (content.pieceCount == 0) {
@@ -1408,19 +1418,9 @@ class CloudDocumentReplicationService {
           throw StateError('stored member file is incomplete');
         }
       }
-      final manifestId = '$kContentManifestFilePrefix${content.contentId}';
       _requireMemberDownloadOpen();
       final manifestWasLocal = await storage.hasFile(manifestId);
       if (!manifestWasLocal) {
-        if (payloadWasLocal) {
-          // A previous attempt may have completed the payload but lost its
-          // manifest write. Verify the shared bytes before repairing metadata.
-          for (var index = 0; index < content.pieceCount; index++) {
-            if (!await _hasVerifiedMemberPiece(storage, content, index)) {
-              throw StateError('stored member file failed verification');
-            }
-          }
-        }
         _requireMemberDownloadOpen();
         await storage.storeFile(
           manifestId,
@@ -1521,12 +1521,9 @@ class CloudDocumentReplicationService {
           manifest,
           (index, bytes) async {
             _requireMemberDownloadOpen();
-            await storage.storeFilePiece(
-              manifest.contentId,
+            await storage.storeVerifiedFilePiece(
+              manifest,
               index,
-              manifest.pieceCount,
-              manifest.pieceSize,
-              manifest.size,
               bytes,
               name: fileName,
             );

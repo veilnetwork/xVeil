@@ -3,10 +3,12 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/ids.dart';
+import '../data/storage/file_store.dart' show VerifiedFilePieceWrites;
 import '../data/storage/storage.dart';
 import '../data/transport/veil_flutter_transport.dart';
 import '../data/transport/veil_mailbox.dart';
 import '../domain/chat.dart';
+import '../domain/content_manifest.dart';
 import 'dart:typed_data';
 
 import 'app_controller.dart';
@@ -39,23 +41,12 @@ class _StorageMemberFolderAdapter implements CloudMemberFolderStoragePort {
       _storage.storeFile(contentId, bytes, name: name);
 
   @override
-  Future<void> storeFilePiece(
-    String contentId,
-    int pieceIndex,
-    int pieceCount,
-    int pieceSize,
-    int totalSize,
+  Future<void> storeVerifiedFilePiece(
+    ContentManifest manifest,
+    int index,
     Uint8List bytes, {
     String? name,
-  }) => _storage.storeFilePiece(
-    contentId,
-    pieceIndex,
-    pieceCount,
-    pieceSize,
-    totalSize,
-    bytes,
-    name: name,
-  );
+  }) => _storage.storeVerifiedFilePiece(manifest, index, bytes, name: name);
 }
 
 /// Mutation signer for the identity currently visible in the UI. In all-online

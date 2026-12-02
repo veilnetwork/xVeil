@@ -11,6 +11,7 @@ import '../../domain/chat.dart';
 import '../../domain/contact_preferences.dart';
 import '../../domain/clear_policy.dart';
 import '../../domain/clear_request.dart' show kPendingClearRequestsKey;
+import '../../domain/content_manifest.dart';
 import '../../domain/event.dart';
 import '../../domain/identity.dart';
 import '../../domain/inline_custom_emoji.dart';
@@ -161,6 +162,7 @@ class HiddenVolumeStorage
         StoredFileBatchReader,
         StoredFilePresenceReader,
         StoredFileRepair,
+        StoredFilePieceRepair,
         StoredFilePairWriter,
         StoredFileSettingWriter,
         PreparedMessageBatchStore,
@@ -2682,6 +2684,16 @@ class HiddenVolumeStorage
     }
     await _deleteStoredFile(fileId);
     return StoredFileRepairResult.discarded;
+  });
+
+  @override
+  Future<bool> tryRepairStoredFilePiece(
+    ContentManifest manifest,
+    int index,
+    Uint8List bytes,
+  ) => _fileSerialized(() async {
+    if (await _odMeta(manifest.contentId) != null) return false;
+    return AsyncFileStore(_as).tryRepairStoredFilePiece(manifest, index, bytes);
   });
 
   Future<void> _deleteStoredFile(String fileId) async {
