@@ -34,26 +34,29 @@ void main() {
     expect(result, ProbeResult.unreachable);
   });
 
-  test('veil readiness requires a listener as well as TCP sidecars', () async {
-    final dir = await Directory.systemTemp.createTemp('xveil-probe-');
-    addTearDown(() => dir.delete(recursive: true));
-    final anchor = '${dir.path}/ipc.anchor';
-    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-    final connections = server.listen((socket) => socket.destroy());
-    addTearDown(connections.cancel);
+  test(
+    'veil readiness rejects unrelated listeners with stale sidecars',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('xveil-probe-');
+      addTearDown(() => dir.delete(recursive: true));
+      final anchor = '${dir.path}/ipc.anchor';
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final connections = server.listen((socket) => socket.destroy());
+      addTearDown(connections.cancel);
 
-    expect(await veilSocketProbe(anchor)(), isFalse);
-    final port = File('${dir.path}/ipc.port');
-    await port.writeAsString('${server.port}');
-    expect(await veilSocketProbe(anchor)(), isFalse);
-    await File(
-      '${dir.path}/ipc.token',
-    ).writeAsString(List.filled(32, '00').join());
-    expect(await veilSocketProbe(anchor)(), isTrue);
-    await port.writeAsString('broken port');
-    expect(await veilSocketProbe(anchor)(), isFalse);
-    await port.writeAsString('${server.port}');
-    await server.close();
-    expect(await veilSocketProbe(anchor)(), isFalse);
-  });
+      expect(await veilSocketProbe(anchor)(), isFalse);
+      final port = File('${dir.path}/ipc.port');
+      await port.writeAsString('${server.port}');
+      expect(await veilSocketProbe(anchor)(), isFalse);
+      await File(
+        '${dir.path}/ipc.token',
+      ).writeAsString(List.filled(32, '00').join());
+      expect(await veilSocketProbe(anchor)(), isFalse);
+      await port.writeAsString('broken port');
+      expect(await veilSocketProbe(anchor)(), isFalse);
+      await port.writeAsString('${server.port}');
+      await server.close();
+      expect(await veilSocketProbe(anchor)(), isFalse);
+    },
+  );
 }

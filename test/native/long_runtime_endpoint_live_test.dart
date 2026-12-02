@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:veil_flutter/veil_flutter.dart' as veil;
 import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/node_controller.dart';
+import 'package:xveil/data/node/veil_node.dart';
 import 'package:xveil/data/veil_stack.dart';
 
 void main() {
@@ -31,15 +32,17 @@ void main() {
       ).readAsString();
       EmbeddedNodeController? controller;
       veil.VeilClient? client;
+      ServerSocket? unrelatedListener;
+      const sidecars = ['admin.port', 'admin.token', 'ipc.port', 'ipc.token'];
       try {
-        // A previous boot can leave discovery files without a listening node.
-        final oldListener = await ServerSocket.bind(
+        // After a crash, the OS can give the port in the stale discovery
+        // files to an unrelated process before xVeil restarts.
+        final oldListener = unrelatedListener = await ServerSocket.bind(
           InternetAddress.loopbackIPv4,
           0,
         );
-        final oldPort = oldListener.port;
-        await oldListener.close();
-        await File('${dir.path}/ipc.port').writeAsString('$oldPort');
+        oldListener.listen((socket) => socket.destroy());
+        await File('${dir.path}/ipc.port').writeAsString('${oldListener.port}');
         await File('${dir.path}/ipc.token').writeAsString('00' * 32);
         final config = EmbeddedNode.composeConfig(
           identityToml: identity,
@@ -64,30 +67,34 @@ void main() {
         );
         await controller.start();
         expect(controller.current.phase, NodePhase.connected);
-        for (final name in [
-          'admin.port',
-          'admin.token',
-          'ipc.port',
-          'ipc.token',
-        ]) {
+        for (final name in sidecars) {
           expect(await File('${dir.path}/$name').exists(), isTrue);
         }
+        expect(
+          (await File('${dir.path}/ipc.port').readAsString()).trim(),
+          isNot('${oldListener.port}'),
+        );
+        final token = File('${dir.path}/ipc.token');
+        final publishedToken = await token.readAsString();
+        await token.writeAsString('00' * 32);
+        final probe = veilSocketProbe(plan.ipcSocket(dir.path));
+        expect(await probe(), isFalse);
+        await token.writeAsString(publishedToken);
+        expect(await probe(), isTrue);
         client = await veil.VeilClient.connect(plan.ipcSocket(dir.path));
         expect(await client.nodeId(), hasLength(32));
         expect(await File('${dir.path}/admin.sock').exists(), isFalse);
         expect(await File('${dir.path}/app.sock').exists(), isFalse);
       } finally {
+        await unrelatedListener?.close();
         await client?.close();
         await controller?.stop();
-        for (final name in [
-          'admin.port',
-          'admin.token',
-          'ipc.port',
-          'ipc.token',
-        ]) {
-          expect(await File('${dir.path}/$name').exists(), isFalse);
-        }
+        final remainingSidecars = [
+          for (final name in sidecars)
+            if (await File('${dir.path}/$name').exists()) name,
+        ];
         await base.delete(recursive: true);
+        if (client != null) expect(remainingSidecars, isEmpty);
       }
     },
     skip: library == null ? 'set VEIL_FFI_DYLIB (node-embedded)' : false,

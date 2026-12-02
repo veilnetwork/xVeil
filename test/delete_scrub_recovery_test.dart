@@ -76,8 +76,8 @@ class _HeldDeleteLookupStorage extends HiddenVolumeStorage {
   bool hold = true;
 
   @override
-  Future<Message?> loadMessageById(String conversationId, String id) async {
-    final result = await super.loadMessageById(conversationId, id);
+  Future<bool> isMessageDeleted(String conversationId, String id) async {
+    final result = await super.isMessageDeleted(conversationId, id);
     if (hold) {
       hold = false;
       entered.complete();
@@ -125,7 +125,16 @@ void main() {
         msgId: 'target',
       );
       try {
-        await storage.entered.future;
+        await Future.any([
+          storage.entered.future,
+          deleting.then((_) {
+            expect(
+              storage.entered.isCompleted,
+              isTrue,
+              reason: 'the deletion must reach the held lookup',
+            );
+          }),
+        ]);
         await messaging.dispose();
         await storage.close();
         await storage.open(password: 'replacement');

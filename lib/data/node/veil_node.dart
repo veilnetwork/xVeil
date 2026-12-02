@@ -1,7 +1,8 @@
 import 'dart:io';
 
+import 'package:veil_flutter/veil_flutter.dart';
+
 import '../transport/bootstrap_invite.dart';
-import 'node_probe.dart';
 import 'process_launcher.dart';
 import 'subprocess_node_controller.dart';
 
@@ -14,32 +15,19 @@ List<String> veilNodeRunArgs(String configPath) => [
   '--foreground',
 ];
 
-/// Checks that the app IPC endpoint accepts a connection. The app client
-/// performs its authenticated handshake when it connects.
+/// Checks that the app IPC endpoint completes the same handshake as a client.
 Future<bool> Function() veilSocketProbe(String appSocketPath) {
   return () async {
-    const timeout = Duration(seconds: 1);
     try {
-      final parent = File(appSocketPath).parent;
-      final portFile = File('${parent.path}/ipc.port');
-      if (await portFile.exists() &&
-          await File('${parent.path}/ipc.token').exists()) {
-        // A crash can leave both sidecars behind after the listener has gone.
-        final port = int.tryParse(
-          (await portFile.readAsString()).trim(),
-          radix: 10,
-        );
-        if (port == null || port < 1 || port > 65535) return false;
-        return await probeTcp('127.0.0.1', port, timeout: timeout) ==
-            ProbeResult.reachable;
-      }
-      if (!await File(appSocketPath).exists()) return false;
-      final s = await Socket.connect(
-        InternetAddress(appSocketPath, type: InternetAddressType.unix),
-        0,
-        timeout: timeout,
-      );
-      s.destroy();
+      final socket = File(appSocketPath);
+      final parent = socket.parent.path;
+      final hasTcpDiscovery =
+          await File('$parent/ipc.port').exists() &&
+          await File('$parent/ipc.token').exists();
+      if (!hasTcpDiscovery && !await socket.exists()) return false;
+      // The port can be reused after a crash, or published before the new token.
+      final client = await VeilClient.connect(appSocketPath);
+      await client.close();
       return true;
     } catch (_) {
       return false;
@@ -49,7 +37,7 @@ Future<bool> Function() veilSocketProbe(String appSocketPath) {
 
 /// SubprocessNodeController that runs `veil-cli node run` against an existing
 /// (already initialised, ipc-enabled) config, reporting connected once the app
-/// socket answers.
+/// socket completes its handshake.
 SubprocessNodeController veilSubprocessController({
   required String veilCliPath,
   required String configPath,
