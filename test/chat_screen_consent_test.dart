@@ -8,6 +8,7 @@ import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
@@ -113,6 +114,19 @@ class _AttachmentSendRefused extends MessagingService {
     String name, {
     String? sourcePath,
   }) async => throw const FileSystemException('Attachment write refused');
+}
+
+class _AttachmentStatusFixture extends MessagingService {
+  _AttachmentStatusFixture(super.transport, super.storage);
+
+  @override
+  Future<void> markRead(String conversationId) async {}
+
+  @override
+  Future<void> pruneConversation(NodeId peer) async {}
+
+  @override
+  Future<int> sweepDisappearing(NodeId peer) async => 0;
 }
 
 class _CountingStorage extends HiddenVolumeStorage {
@@ -289,6 +303,64 @@ void main() {
     await tester.pumpWidget(_host(_c(ContactStatus.accepted)));
     await tester.pump();
     expect(find.byIcon(Icons.attach_file), findsOneWidget);
+  });
+
+  testWidgets('an unusable attachment reports source loss and offers retry', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final cid = 'ab' * 32;
+    final (storage, transport, messaging) = (await tester.runAsync(() async {
+      final storage = _CountingStorage(FakeKvLogStore());
+      await storage.open(password: 'fixture', createIfMissing: true);
+      await storage.storeFile(cid, Uint8List.fromList([1, 2, 3]));
+      await storage.putSetting(
+        'gone:$cid',
+        'stored-copy-unusable:2026-12-02T00:00:00Z',
+      );
+      final transport = LoopbackTransport();
+      return (storage, transport, _AttachmentStatusFixture(transport, storage));
+    }))!;
+    final contact = _c(ContactStatus.accepted);
+    try {
+      await tester.pumpWidget(
+        _host(
+          contact,
+          storage: storage,
+          messaging: messaging,
+          resumeState: const Stream.empty(),
+          messages: [
+            Message(
+              id: 'damaged',
+              conversationId: _hex,
+              direction: MessageDirection.incoming,
+              body: 'document.bin',
+              timestamp: DateTime.utc(2026, 12, 2),
+              fileId: cid,
+              fileContentId: cid,
+              fileName: 'document.bin',
+              fileSize: 3,
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final gone = find.text(
+        'The sender no longer has this file — ask them to send it again.',
+      );
+      expect(gone, findsOneWidget);
+
+      await tester.tap(gone);
+      await tester.pumpAndSettle();
+      expect(find.text('Save unencrypted'), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() async {
+        await messaging.dispose();
+        await transport.dispose();
+        await storage.close();
+      });
+    }
   });
 
   testWidgets('a refused attachment send shows an error in the chat', (

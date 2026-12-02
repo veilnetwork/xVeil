@@ -397,6 +397,97 @@ void main() {
     );
   }
 
+  for (final (cold, complete, twoSources) in [
+    (false, false, false),
+    (false, true, false),
+    (true, false, false),
+    (false, false, true),
+  ]) {
+    test(
+      'source loss settles an external save with a damaged local copy '
+      '(cold: $cold, complete: $complete, two sources: $twoSources)',
+      () async {
+        final bytes = Uint8List.fromList(List.generate(2048, (i) => i % 251));
+        final manifest = ContentManifest.fromBytes(
+          'gone.bin',
+          bytes,
+          pieceSize: 1024,
+        );
+        final id = manifest.contentId;
+        final dir = await Directory.systemTemp.createTemp('xveil-damaged-gone');
+        addTearDown(() => dir.delete(recursive: true));
+        final existing = complete
+            ? bytes
+            : Uint8List.sublistView(bytes, 0, 1024);
+        final file = await File(
+          '${dir.path}/selected.bin',
+        ).writeAsBytes(existing);
+        await s.storeFile(id, Uint8List.fromList(bytes)..[0] ^= 0xff);
+        await s.storeFile('mf:$id', utf8.encode(jsonEncode(manifest.toJson())));
+        final other = NodeId(Uint8List(32)..fillRange(0, 32, 0xbc));
+        if (twoSources) {
+          await s.upsertContact(
+            Contact(nodeId: other, status: ContactStatus.accepted),
+          );
+        }
+        expect(
+          await service.downloadContentToFileFromAny(
+            [peer, if (twoSources) other],
+            id,
+            file.path,
+            write: (_, _) async =>
+                fail('the stored copy has a bad first piece'),
+            close: () async {},
+          ),
+          ContentDownloadResult.requestedReoffer,
+        );
+        if (cold) {
+          // Crash after persisting GONE but before removing the save request.
+          await s.putSetting('gone:$id', DateTime.now().toIso8601String());
+          await restart();
+          service.downloadResumeStartDelay = Duration.zero;
+        } else {
+          service.downloadResumeStartDelay = const Duration(hours: 1);
+        }
+        final settled = complete
+            ? service.contentReceived.firstWhere((e) => e.contentId == id)
+            : service.contentDownloadFailed.firstWhere((cid) => cid == id);
+        settled.ignore();
+        await pumpEventQueue();
+        final sentBefore = transport.sends;
+        service.start();
+        Future<void> replyGone(NodeId sender) => service.deliverInbound(
+          InboundMessage(
+            src: sender,
+            payload: contentGoneEnvelope(id).encode(),
+            provenance: SenderProvenance.sessionPeer,
+          ),
+        );
+        if (!cold) {
+          await replyGone(peer);
+          if (twoSources) {
+            expect(await service.isContentUnavailable(id), isFalse);
+            expect(await service.pendingAutoResumeContentIds(), [id]);
+            await replyGone(other);
+          }
+          expect(
+            await service.isContentUnavailable(
+              id,
+              afterStoredCopyFailure: true,
+            ),
+            isTrue,
+          );
+        }
+        await settled.timeout(const Duration(seconds: 5));
+        expect(await file.readAsBytes(), existing);
+        expect(await service.contentSavedPath(id), complete ? file.path : null);
+        expect(transport.sends, sentBefore);
+        await restart();
+        expect(await service.pendingAutoResumeContentIds(), isEmpty);
+      },
+    );
+  }
+
   test('a live content-gone reply preserves a complete destination', () async {
     final dir = await Directory.systemTemp.createTemp('xveil-live-gone');
     addTearDown(() => dir.delete(recursive: true));

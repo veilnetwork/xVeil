@@ -93,6 +93,7 @@ class _MessagingDownloadResume {
   final Map<String, _DownloadCancellation> _cancellations = {};
   final Map<String, _DownloadCompletion> _completions = {};
   final Set<String> _parked = {};
+  final Set<String> _rejectedStoredCopies = {};
   final Map<String, Object> _persistedManifests = {};
   final Map<String, int> _activePullCount = {};
 
@@ -155,6 +156,7 @@ class _MessagingDownloadResume {
     _inFlight.remove(contentId);
     _preparations.remove(contentId);
     _sourceWakeDuringPull.remove(contentId);
+    _rejectedStoredCopies.remove(contentId);
     _owner._contentStreams.retirePull(contentId);
     _owner._contentAvailability.cancelReoffers(contentId);
     _owner._contentAvailability.retireReofferWait(contentId);
@@ -352,6 +354,7 @@ class _MessagingDownloadResume {
     _progressAt.clear();
     _sourceWakeDuringPull.clear();
     _parked.clear();
+    _rejectedStoredCopies.clear();
     _persistedManifests.clear();
     await _mutatePending((map) => map.clear());
     _stopPendingReadRetry();
@@ -683,6 +686,26 @@ class _MessagingDownloadResume {
     };
   }
 
+  bool hasExternalSave(String contentId) =>
+      _pendingCache?[contentId]?.externalPath != null &&
+      !_owner._cancelledDownloads.contains(contentId) &&
+      !_isComplete(contentId);
+
+  Iterable<NodeId> externalSaveSources(String contentId) =>
+      hasExternalSave(contentId) ? _pendingCache![contentId]!.peers : const [];
+
+  bool rejectedStoredCopy(String contentId) =>
+      _rejectedStoredCopies.contains(contentId);
+
+  void noteRejectedStoredCopy(String contentId) {
+    if (hasExternalSave(contentId)) _rejectedStoredCopies.add(contentId);
+  }
+
+  void finishUnavailable(String contentId) {
+    complete(contentId);
+    if (!_owner._contentFailed.isClosed) _owner._contentFailed.add(contentId);
+  }
+
   Future<void> _persistCompletion(
     String contentId,
     _DownloadCompletion completion,
@@ -722,6 +745,7 @@ class _MessagingDownloadResume {
     _progressAt.remove(contentId);
     _sourceWakeDuringPull.remove(contentId);
     _parked.remove(contentId);
+    _rejectedStoredCopies.remove(contentId);
     _reportedAccessDenied.remove(contentId);
     _persistedManifests.remove(contentId);
   }
@@ -1170,10 +1194,7 @@ class _MessagingDownloadResume {
         final stillUnavailable = await _owner.isContentUnavailable(contentId);
         if (!isCurrent()) return;
         if (stillUnavailable) {
-          complete(contentId);
-          if (!_owner._contentFailed.isClosed) {
-            _owner._contentFailed.add(contentId);
-          }
+          finishUnavailable(contentId);
           return;
         }
       }
@@ -1374,6 +1395,7 @@ class _MessagingDownloadResume {
     }
     _inFlight.clear();
     _preparations.clear();
+    _rejectedStoredCopies.clear();
     for (final scheduled in _timers.values) {
       scheduled.timer.cancel();
     }

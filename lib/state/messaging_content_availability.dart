@@ -28,6 +28,7 @@ class _MessagingContentAvailability {
 
   /// Per-content peers that explicitly answered GONE in this process session.
   final Map<String, Set<String>> _goneSources = {};
+  static const _goneWithRejectedCopy = 'stored-copy-unusable:';
 
   /// Live manifest handles are deliberately RAM-only; the durable chat event
   /// remains the source of truth across restart. Full manifests and compact
@@ -688,8 +689,15 @@ class _MessagingContentAvailability {
     );
   }
 
-  Future<bool> isContentUnavailable(String contentId) async =>
-      ((await _owner._storage.getSetting('gone:$contentId')) ?? '').isNotEmpty;
+  Future<bool> isContentUnavailable(
+    String contentId, {
+    bool afterStoredCopyFailure = false,
+  }) async {
+    final mark = await _owner._storage.getSetting('gone:$contentId') ?? '';
+    return afterStoredCopyFailure
+        ? mark.startsWith(_goneWithRejectedCopy)
+        : mark.isNotEmpty;
+  }
 
   List<NodeId> filterGoneSources(String contentId, Iterable<NodeId> peers) {
     final gone = _goneSources[contentId];
@@ -705,15 +713,29 @@ class _MessagingContentAvailability {
 
   Future<void> onContentGone(NodeId peer, String contentId) async {
     if (contentId.length != 64 || _owner._disposed) return;
-    if (await _owner._storage.hasFile(contentId)) return;
+    final resume = _owner._downloadResume;
+    var rejectedCopy = resume.rejectedStoredCopy(contentId);
+    if (!rejectedCopy) {
+      try {
+        final hasCopy = await _owner._storage.hasFile(contentId);
+        rejectedCopy = resume.rejectedStoredCopy(contentId);
+        if (hasCopy && !rejectedCopy) return;
+      } on FileSystemException {
+        if (!resume.hasExternalSave(contentId)) rethrow;
+        resume.noteRejectedStoredCopy(contentId);
+        rejectedCopy = true;
+      }
+    }
     final fetching = _owner._contentFetching;
     final stored = await _owner._storedContentSourcePeers(contentId);
     if (_owner._disposed) return;
     final holders = offered[contentId];
     final refs = offeredRefs[contentId]?.peers;
+    final requested = resume.externalSaveSources(contentId);
     if (fetching.active(contentId)?.peer != peer &&
         holders?.containsKey(peer) != true &&
         refs?.containsKey(peer.hex) != true &&
+        !requested.contains(peer) &&
         !stored.contains(peer) &&
         !_reofferRequests.values.any(
           (request) => request.contentId == contentId && request.peer == peer,
@@ -747,6 +769,7 @@ class _MessagingContentAvailability {
         ...?liveManifests?.keys,
         ...?liveRefs?.values,
         if (current != null) current.peer,
+        ...requested,
         ...stored,
       ]),
       contentId,
@@ -787,6 +810,7 @@ class _MessagingContentAvailability {
     }
     bool canFinish() =>
         stillGone() &&
+        (!rejectedCopy || resume.rejectedStoredCopy(contentId)) &&
         fetching.active(contentId) == current &&
         identical(offered[contentId], liveManifests) &&
         identical(offeredRefs[contentId]?.peers, liveRefs) &&
@@ -794,7 +818,8 @@ class _MessagingContentAvailability {
     if (!canFinish()) return;
     await _owner._storage.putSetting(
       'gone:$contentId',
-      _owner._now().toIso8601String(),
+      '${rejectedCopy ? _goneWithRejectedCopy : ''}'
+          '${_owner._now().toIso8601String()}',
     );
     if (!canFinish()) return;
     forgetOffer(contentId);

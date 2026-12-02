@@ -1132,16 +1132,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   Future<void> _onTapFile(Message m) async {
     final key = m.fileId ?? m.fileContentId;
     if (key == null) return;
-    if (await _storage.hasFile(key)) {
-      await _saveFile(m);
-      return;
-    }
     // The content hash used to REQUEST the bytes. For an OFFERED incoming file
     // it's fileContentId; for our OWN sent file (served from a source that is
     // now gone) it's fileId — falling back lets us pull our own file back from
     // the recipient (content-addressed: they still hold the identical bytes).
-    final cid = m.fileContentId ?? m.fileId;
-    if (cid == null) return;
+    final cid = m.fileContentId ?? key;
+    var storedCopyRejected = false;
+    try {
+      storedCopyRejected = await _messaging.isContentUnavailable(
+        cid,
+        afterStoredCopyFailure: true,
+      );
+    } catch (_) {
+      // An unavailable status lookup should not suppress the usual file tap.
+    }
+    if (!_stillOurs()) return;
+    if (!storedCopyRejected && await _storage.hasFile(key)) {
+      if (_stillOurs()) await _saveFile(m);
+      return;
+    }
     // Already downloaded UNENCRYPTED to a plain file → OPEN it (it isn't in the
     // app store, so hasFile is false — don't re-offer).
     final saved = await _messaging.verifiedContentSavedFile(
@@ -1164,6 +1173,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
     if (!_stillOurs()) return;
+    if (storedCopyRejected) {
+      await _downloadUnencrypted(m, cid);
+      return;
+    }
     if ((m.fileSize ?? 0) > kMaxIncomingFileBytes) {
       // A LARGE file: honour this identity's preference — ask, always encrypted,
       // or always unencrypted-to-disk (set in Settings → Files).

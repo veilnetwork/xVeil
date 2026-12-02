@@ -4225,6 +4225,13 @@ class MessagingService {
         }
         final recovered = await verifySavedDestination();
         if (recovered != null) return recovered;
+        if (!userInitiated &&
+            await preparation.wait(() => isContentUnavailable(contentId))) {
+          if (ownsDestination()) _downloadResume.finishUnavailable(contentId);
+          _forgetFetchSavePath(contentId, owner: preparation.token);
+          await closeSink();
+          return ContentDownloadResult.noOffer;
+        }
       }
       final candidates =
           knownCandidates ??
@@ -4774,6 +4781,7 @@ class MessagingService {
         () => 'xVeil[content]: stored export source $short: ${error.reason}',
       );
       if (_ownsFetchSavePath(contentId, sink)) {
+        _downloadResume.noteRejectedStoredCopy(contentId);
         if (allowSourceFallback) {
           keepDestination = true;
           return _StoredDownloadExport.sourceUnavailable;
@@ -4856,8 +4864,15 @@ class MessagingService {
 
   /// True when every known holder of [contentId] said GONE — persisted, so the
   /// chat bubble can render "ask the sender to re-send" across restarts.
-  Future<bool> isContentUnavailable(String contentId) =>
-      _contentAvailability.isContentUnavailable(contentId);
+  /// [afterStoredCopyFailure] selects terminal marks that also record a failed
+  /// attempt to read or verify a copy in local storage.
+  Future<bool> isContentUnavailable(
+    String contentId, {
+    bool afterStoredCopyFailure = false,
+  }) => _contentAvailability.isContentUnavailable(
+    contentId,
+    afterStoredCopyFailure: afterStoredCopyFailure,
+  );
 
   List<NodeId> _filterGoneSources(String contentId, Iterable<NodeId> peers) =>
       _contentAvailability.filterGoneSources(contentId, peers);

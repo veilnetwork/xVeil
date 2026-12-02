@@ -1772,36 +1772,35 @@ class _Bubble extends ConsumerWidget {
           ? _FileAffordance.save
           : _FileAffordance.download;
     }
+    final cid = message.fileContentId ?? key;
+    final messaging = ref.read(messagingServiceProvider);
+    var held = false;
     try {
-      if (await ref.read(storageProvider).hasFile(key)) {
-        return _FileAffordance.save;
-      }
+      held = await ref.read(storageProvider).hasFile(key);
     } catch (_) {
-      if (message.fileId != null) return _FileAffordance.save;
+      held = message.fileId != null;
     }
-    final cid = message.fileContentId ?? message.fileId;
-    if (cid != null) {
-      final saved = await ref
-          .read(messagingServiceProvider)
-          .contentSavedPath(cid);
-      if (saved != null &&
-          await _savedFileLooksComplete(
-            saved,
-            expectedSize: message.fileSize,
-          )) {
-        return _FileAffordance.open;
-      }
-      // Every known holder said the bytes are gone — render the terminal
-      // "ask the sender to re-send" state. A tap still retries (the download
-      // entry point clears the mark; a live holder then re-offers).
+    var needsResend = false;
+    if (held) {
       try {
-        if (await ref
-            .read(messagingServiceProvider)
-            .isContentUnavailable(cid)) {
-          return _FileAffordance.gone;
-        }
+        needsResend = await messaging.isContentUnavailable(
+          cid,
+          afterStoredCopyFailure: true,
+        );
       } catch (_) {}
+      if (!needsResend) return _FileAffordance.save;
     }
+    final saved = await messaging.contentSavedPath(cid);
+    if (saved != null &&
+        await _savedFileLooksComplete(saved, expectedSize: message.fileSize)) {
+      return _FileAffordance.open;
+    }
+    // A tap on the terminal state retries and lets a live holder re-offer.
+    try {
+      if (needsResend || await messaging.isContentUnavailable(cid)) {
+        return _FileAffordance.gone;
+      }
+    } catch (_) {}
     return _FileAffordance.download;
   }
 
