@@ -28,6 +28,26 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 
+/// Capture the libc description of an already saved errno for local UI.
+OSError posixFileSystemError(int code) {
+  try {
+    final strerror = DynamicLibrary.process()
+        .lookupFunction<
+          Pointer<Utf8> Function(Int32),
+          Pointer<Utf8> Function(int)
+        >('strerror');
+    final description = strerror(code);
+    if (description != nullptr) {
+      return OSError(description.toDartString(), code);
+    }
+  } on ArgumentError {
+    // Keep the numeric reason on a libc without a readable description.
+  } on FormatException {
+    // The active locale can use an encoding other than UTF-8.
+  }
+  return OSError('', code);
+}
+
 /// What `lstat(2)` said about one path.
 class PosixFileFacts {
   const PosixFileFacts({

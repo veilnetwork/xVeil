@@ -22,6 +22,7 @@ ManagedFsFailure managedFilesystemFailure(FileSystemException error) {
     ManagedFsFailureKind.io,
     path: error.path,
     posixError: Platform.isWindows ? null : code,
+    osError: error.osError,
     unsafeReason: Platform.isWindows && code == 5
         ? ManagedFsUnsafeReason.windowsPathAccessDenied
         : null,
@@ -116,12 +117,14 @@ class ManagedFsPlatform {
         facts = posixLstat(path, onError: recordError);
       }
       if (current == null || facts == null) {
+        final error = posixError;
         throw ManagedFsFailure(
-          posixError == 1 || posixError == 13
+          error == 1 || error == 13
               ? ManagedFsFailureKind.io
               : ManagedFsFailureKind.unavailable,
           path: path,
-          posixError: posixError,
+          posixError: error,
+          osError: error == null ? null : posixFileSystemError(error),
         );
       }
       if (!facts.isDirectory && !facts.isRegularFile) {
@@ -409,18 +412,22 @@ class ManagedFsPlatform {
       }
       if (rc == 0) return true;
       final error = errno?.value;
+      if (error == 17) return false; // EEXIST
       if (error == 1 || error == 13) {
         throw FileSystemException(
           'Cannot publish the private entry',
           destination,
-          OSError('Access denied', error!),
+          posixFileSystemError(error!),
         );
       }
-      if (FileSystemEntity.typeSync(destination, followLinks: false) !=
-          FileSystemEntityType.notFound) {
-        return false;
-      }
-      throw const ManagedFsFailure(ManagedFsFailureKind.io);
+      throw ManagedFsFailure(
+        ManagedFsFailureKind.io,
+        path: destination,
+        posixError: error,
+        osError: error == null || error == 0
+            ? null
+            : posixFileSystemError(error),
+      );
     } on ManagedFsFailure {
       rethrow;
     } on FileSystemException {

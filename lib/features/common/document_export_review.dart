@@ -44,15 +44,17 @@ Future<bool> showDocumentExportAccessFailure(
     return false;
   }
   final l = AppL10n.of(context);
+  final failure = error.filesystemFailure!;
+  final title = failure.aclWarnings.isEmpty
+      ? l.chatFileSaveFailed
+      : l.startupAclWarningTitle;
+  final explanation = documentExportFailureText(l, error, l.chatFileSaveFailed);
   await showDialog<void>(
     context: context,
     builder: (dialog) => AlertDialog(
-      title: Text(l.startupAclWarningTitle),
+      title: Text(title),
       scrollable: true,
-      content: _details(
-        error.filesystemFailure!,
-        documentExportFailureText(l, error, l.chatFileSaveFailed),
-      ),
+      content: _details(failure, explanation == title ? null : explanation),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(dialog),
@@ -100,13 +102,19 @@ Future<bool> _review(
       false;
 }
 
-Widget _details(ManagedFsFailure failure, String explanation) => Column(
+Widget _details(ManagedFsFailure failure, String? explanation) => Column(
   mainAxisSize: MainAxisSize.min,
   crossAxisAlignment: CrossAxisAlignment.start,
   children: [
-    Text(explanation),
+    if (explanation != null) Text(explanation),
     if (failure.aclWarnings.isEmpty && failure.path != null)
       SelectableText(failure.path!),
+    if (failure.osError case final error?)
+      Text(
+        error.message.trim().isEmpty
+            ? '(${error.errorCode})'
+            : error.message.trim(),
+      ),
     for (final warning in failure.aclWarnings) StorageAclDetails(warning),
   ],
 );

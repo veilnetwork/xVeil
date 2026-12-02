@@ -291,6 +291,7 @@ void _verifyPrivateTemporary(File file) {
       unsafeReason: ManagedFsUnsafeReason.preferencesStagingAccess,
       path: file.path,
       posixError: error.posixError,
+      osError: error.osError,
       aclWarnings: error.aclWarnings,
     );
   }

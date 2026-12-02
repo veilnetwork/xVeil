@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../l10n/app_localizations.dart';
 import '../../core/document_export.dart';
 import '../../core/filesystem_errors.dart';
+import '../../data/storage/managed_fs_contract.dart';
 import '../../domain/chat_file_export.dart';
 import '../../domain/cloud.dart';
 import '../../domain/file_export.dart';
@@ -120,25 +121,32 @@ Future<CloudExportResult> exportCloudItem(
     Future<Uint8List?> read(int offset, int want) =>
         service.readContentRange(item, offset, want);
     if (Platform.isAndroid || Platform.isIOS) {
-      final directory = (await getApplicationDocumentsDirectory()).path;
-      File chooseDestination() => File(uncontestedPath(directory, name));
-      final destination = chooseDestination();
-      if (!current()) return CloudExportResult.cancelled;
-      final complete = await writeStreamedFile(
-        file: destination,
-        size: manifest.size,
-        chunk: manifest.pieceSize,
-        read: (offset, want) async => requireVerifiedExportPiece(
-          manifest,
-          offset,
-          await read(offset, want),
-        ),
-        replaceExisting: false,
-        onDestinationOccupied: chooseDestination,
-        stillOurs: current,
-      );
-      if (!current()) return CloudExportResult.cancelled;
-      return complete ? CloudExportResult.done : CloudExportResult.failed;
+      try {
+        final directory = (await getApplicationDocumentsDirectory()).path;
+        File chooseDestination() => File(uncontestedPath(directory, name));
+        final destination = chooseDestination();
+        if (!current()) return CloudExportResult.cancelled;
+        final complete = await writeStreamedFile(
+          file: destination,
+          size: manifest.size,
+          chunk: manifest.pieceSize,
+          read: (offset, want) async => requireVerifiedExportPiece(
+            manifest,
+            offset,
+            await read(offset, want),
+          ),
+          replaceExisting: false,
+          onDestinationOccupied: chooseDestination,
+          stillOurs: current,
+        );
+        if (!current()) return CloudExportResult.cancelled;
+        return complete ? CloudExportResult.done : CloudExportResult.failed;
+      } catch (error) {
+        if (error is FileSystemException || error is ManagedFsFailure) {
+          throw DocumentExportException.filesystem('finish', error);
+        }
+        rethrow;
+      }
     }
     final saved = await exportChatFile(
       name: name,

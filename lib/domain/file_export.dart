@@ -2,7 +2,6 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import '../core/filesystem_errors.dart';
 import '../data/serve_source.dart' show PrivateExportFile;
 import '../data/storage/managed_fs_platform.dart';
 
@@ -73,7 +72,9 @@ Future<bool> writeStreamedFile({
       await writes.flush();
       await writes.close();
     } on FileSystemException catch (error) {
-      if (fileSystemAccessDenied(error)) rethrow;
+      if (error.osError != null) {
+        throw FileSystemException(error.message, file.path, error.osError);
+      }
       return false;
     }
     // Test wrappers can refuse I/O, but only the creation owner releases it.
@@ -98,7 +99,7 @@ Future<bool> writeStreamedFile({
         destination = onDestinationOccupied();
       }
     } on FileSystemException catch (error) {
-      if (fileSystemAccessDenied(error)) rethrow;
+      if (error.osError != null) rethrow;
     }
     return false;
   } on ManagedFsFailure catch (error) {

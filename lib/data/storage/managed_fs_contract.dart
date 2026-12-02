@@ -1,3 +1,5 @@
+import 'dart:io';
+
 enum ManagedFsFailureKind {
   unavailable,
   unsafe,
@@ -125,6 +127,7 @@ final class ManagedFsFailure implements Exception {
     this.ancestorRefusal,
     this.path,
     this.posixError,
+    this.osError,
     this.erasureReview,
     this.aclWarnings = const [],
   });
@@ -133,6 +136,7 @@ final class ManagedFsFailure implements Exception {
   final ManagedAncestorRefusal? ancestorRefusal;
   final String? path;
   final int? posixError;
+  final OSError? osError;
   final ManagedErasureContentsReview? erasureReview;
   bool get accessDenied =>
       posixError == 1 ||

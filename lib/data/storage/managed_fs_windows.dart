@@ -1074,20 +1074,28 @@ bool publishNoReplace(String source, String destination) {
   try {
     if (win.MoveFileEx(from, to, win.MOVEFILE_WRITE_THROUGH) != 0) return true;
     final error = win.GetLastError();
-    if (error == win.ERROR_ALREADY_EXISTS ||
-        error == win.ERROR_FILE_EXISTS ||
-        FileSystemEntity.typeSync(destination, followLinks: false) !=
-            FileSystemEntityType.notFound) {
+    if (error == win.ERROR_ALREADY_EXISTS || error == win.ERROR_FILE_EXISTS) {
       return false;
     }
-    if (error == win.ERROR_ACCESS_DENIED) {
-      throw FileSystemException(
-        'Cannot publish file',
-        destination,
-        OSError('Access denied', error),
-      );
+    // Moving a file over an existing directory can report access denied.
+    // An ordinary file at the path cannot explain other OS failures.
+    if (error == win.ERROR_ACCESS_DENIED &&
+        FileSystemEntity.typeSync(destination, followLinks: false) ==
+            FileSystemEntityType.directory) {
+      return false;
     }
-    throw const ManagedFsFailure(ManagedFsFailureKind.io);
+    final reason = OSError(
+      win.WindowsException(error).convertWindowsErrorToString(error),
+      error,
+    );
+    if (error == win.ERROR_ACCESS_DENIED) {
+      throw FileSystemException('Cannot publish file', destination, reason);
+    }
+    throw ManagedFsFailure(
+      ManagedFsFailureKind.io,
+      path: destination,
+      osError: reason,
+    );
   } finally {
     calloc.free(from);
     calloc.free(to);

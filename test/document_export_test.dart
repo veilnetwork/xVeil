@@ -496,6 +496,51 @@ void main() {
   );
 
   test(
+    'a desktop publication refusal reaches the caller with the OS reason',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      final dir = Directory.systemTemp.createTempSync(
+        'xveil-export-long-name-',
+      );
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final name = 'x' * 1024;
+      final target = '${dir.path}/$name';
+      final canonicalTarget = '${dir.resolveSymbolicLinksSync()}/$name';
+      FilePickerPlatform.instance = _LocalPicker(target);
+      final doc = (await openExportDocument(filename))!;
+      try {
+        await doc.write([1, 2, 3]);
+        await expectLater(
+          doc.finish(),
+          throwsA(
+            isA<DocumentExportException>()
+                .having((error) => error.stage, 'stage', 'finish')
+                .having(
+                  (error) => error.filesystemFailure?.path,
+                  'destination',
+                  canonicalTarget,
+                )
+                .having(
+                  (error) => error.filesystemFailure?.osError?.message,
+                  'OS reason',
+                  isNotEmpty,
+                )
+                .having(
+                  (error) => error.toString(),
+                  'redacted exception',
+                  'Document export failed (finish)',
+                ),
+          ),
+        );
+      } finally {
+        await doc.abort();
+      }
+      expect(dir.listSync(), isEmpty);
+    },
+    skip: !Platform.isMacOS && !Platform.isLinux,
+  );
+
+  test(
     'desktop abort preserves old target; finished stream replaces it completely',
     () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.macOS;

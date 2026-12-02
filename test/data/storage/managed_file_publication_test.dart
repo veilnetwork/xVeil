@@ -56,6 +56,30 @@ void main() {
   }
 
   test(
+    'a rejected destination retains the OS reason and the path',
+    () {
+      final f = source();
+      final to = '${fixture.path}/${'x' * 1024}';
+      expect(
+        () => fs.publishFileNoReplace(f.path, to),
+        throwsA(
+          isA<ManagedFsFailure>()
+              .having((error) => error.kind, 'kind', ManagedFsFailureKind.io)
+              .having((error) => error.path, 'destination', to)
+              .having((error) => error.posixError, 'errno', greaterThan(0))
+              .having(
+                (error) => error.osError?.message,
+                'OS reason',
+                isNotEmpty,
+              ),
+        ),
+      );
+      expect(f.readAsBytesSync(), [1, 2, 3]);
+    },
+    skip: Platform.isWindows,
+  );
+
+  test(
     'source link, source directory and different parent refuse publication',
     () {
       final f = source();

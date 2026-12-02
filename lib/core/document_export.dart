@@ -38,6 +38,10 @@ class DocumentExportException implements Exception {
     this.partialMayRemain = false,
     this.filesystemFailure,
   });
+
+  factory DocumentExportException.filesystem(String stage, Object error) =>
+      _failure(stage, error);
+
   final String stage;
   final bool permissionDenied;
   final bool partialMayRemain;
@@ -62,8 +66,7 @@ String documentExportFailureText(AppL10n l, Object error, String fallback) {
       : message;
 }
 
-/// Preserve the original failure. Add the provider cleanup outcome without
-/// retaining paths or raw exception text.
+/// Preserve the original failure and add the provider cleanup outcome.
 Future<Object> abortFailedDocument(
   ExportDocument? document,
   Object error,
@@ -102,13 +105,14 @@ DocumentExportException _failure(
         unsafeReason: error.unsafeReason,
         path: destinationPath,
         posixError: error.posixError,
+        osError: error.osError,
         aclWarnings: error.aclWarnings,
       ),
     ManagedFsFailure() => error,
     FileSystemException()
-        when destinationPath != null && fileSystemAccessDenied(error) =>
+        when (destinationPath ?? error.path) != null && error.osError != null =>
       managedFilesystemFailure(
-        FileSystemException('', destinationPath, error.osError),
+        FileSystemException('', destinationPath ?? error.path, error.osError),
       ),
     _ => null,
   };
@@ -325,7 +329,7 @@ class _FileExportDocument extends _SequentialDocument {
     try {
       access = replaceExisting ? FileReplacementAccess.capture(target) : null;
     } on ManagedFsFailure catch (error) {
-      if (error.accessDenied) rethrow;
+      if (error.accessDenied || error.osError != null) rethrow;
       throw DocumentExportException(
         'access-policy',
         filesystemFailure: _destinationAccessFailure(target, error),
@@ -396,6 +400,7 @@ class _FileExportDocument extends _SequentialDocument {
     unsafeReason: error.unsafeReason,
     path: target.path,
     posixError: error.posixError,
+    osError: error.osError,
     aclWarnings: [
       for (final warning in error.aclWarnings)
         ManagedStorageAclWarning(
@@ -458,6 +463,7 @@ class _FileExportDocument extends _SequentialDocument {
           access!.checkDestination(target);
         } on ManagedFsFailure catch (error) {
           if (error.accessDenied ||
+              error.osError != null ||
               error.kind == ManagedFsFailureKind.changed) {
             rethrow;
           }
