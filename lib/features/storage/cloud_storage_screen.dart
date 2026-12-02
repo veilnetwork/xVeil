@@ -2127,9 +2127,11 @@ class _SharedFolderScreenState extends State<_SharedFolderScreen> {
   }
 
   Future<void> _reload() async {
+    if (!mounted) return;
     final state = await widget.service.loadCollection(widget.documentId);
+    if (!mounted) return;
     if (state == null || state.kind != CloudDocumentKind.fileCollection) {
-      if (mounted) setState(() => _loaded = true);
+      setState(() => _loaded = true);
       return;
     }
     final files = state.files;
@@ -2171,8 +2173,8 @@ class _SharedFolderScreenState extends State<_SharedFolderScreen> {
           _busy.remove(entry.id);
           _progress.remove(entry.id);
         });
+        unawaited(_reload());
       }
-      unawaited(_reload());
     }
   }
 

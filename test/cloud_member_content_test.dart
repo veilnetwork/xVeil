@@ -169,6 +169,44 @@ void main() {
     await hostToClient.close();
   });
 
+  test(
+    'closing replies during a member send settles the pending matcher',
+    () async {
+      final f = fixture();
+      final incoming = StreamController<Uint8List>.broadcast();
+      final sending = Completer<void>();
+      final release = Completer<void>();
+      final member = CloudMemberContentClient(
+        documentId: documentId,
+        epochKey: epoch1,
+        servicePublicKey: servicePublicKey,
+        appId: appId,
+        endpointId: endpointId,
+        expiresAtMs: expiresAtMs,
+        returnServicePublicKey: Uint8List(32),
+        returnAppId: Uint8List(32),
+        returnEndpointId: 48,
+        incoming: incoming.stream,
+        send: (_) async {
+          if (!sending.isCompleted) sending.complete();
+          await release.future;
+        },
+        randomBytes: _counterBytes(),
+      );
+      final result = expectLater(
+        member.fetchFile(f.manifest),
+        throwsStateError,
+      );
+      try {
+        await sending.future.timeout(const Duration(seconds: 2));
+        await incoming.close();
+      } finally {
+        release.complete();
+      }
+      await result;
+    },
+  );
+
   /// The manifest is the only integrity anchor: bytes come from a host the
   /// member does not trust, and nothing re-checks the assembled file — there is
   /// no whole-file hash after the pieces. A host serving the right LENGTH of

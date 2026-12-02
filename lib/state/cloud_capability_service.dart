@@ -167,6 +167,83 @@ abstract interface class CloudCapabilityNetworkPort {
   });
 }
 
+/// Temporary return endpoints used by one identity's anonymous downloads.
+/// Stopping responses interrupts waiting clients. Each transfer keeps the
+/// endpoint alive until its send and subscription have settled.
+class CloudCapabilityReturnEndpoints {
+  final _responses = <StreamController<Uint8List>>{};
+  bool _stopped = false;
+
+  void stopReceiving() {
+    _stopped = true;
+    for (final responses in _responses) {
+      unawaited(responses.close());
+    }
+  }
+
+  void _requireReceiving() {
+    if (_stopped) {
+      throw StateError('the cloud service for this identity has been closed');
+    }
+  }
+
+  Future<T> run<T>({
+    required CloudCapabilityNetworkPort network,
+    required int endpointId,
+    required Uint8List Function(int) randomBytes,
+    required Future<T> Function(
+      CloudCapabilityEndpointPort endpoint,
+      Stream<Uint8List> incoming,
+    )
+    read,
+  }) async {
+    _requireReceiving();
+    final seed = randomBytes(32);
+    final alias = _base64(randomBytes(32));
+    CloudCapabilityEndpointPort? endpoint;
+    StreamSubscription<Uint8List>? subscription;
+    final incoming = StreamController<Uint8List>.broadcast();
+    _responses.add(incoming);
+    try {
+      endpoint = await network.host(
+        identitySeed: seed,
+        alias: alias,
+        endpointId: endpointId,
+        providerSlot: 0,
+        transient: true,
+      );
+      if (!seed.every((byte) => byte == 0)) {
+        throw StateError('native return-service seed was not scrubbed');
+      }
+      _requireReceiving();
+      subscription = endpoint.messages.listen(
+        (wire) {
+          if (!incoming.isClosed) incoming.add(wire);
+        },
+        onError: (Object error, StackTrace stack) {
+          if (!incoming.isClosed) incoming.addError(error, stack);
+        },
+        onDone: () => unawaited(incoming.close()),
+      );
+      return await read(endpoint, incoming.stream);
+    } finally {
+      seed.fillRange(0, seed.length, 0);
+      try {
+        await subscription?.cancel();
+      } finally {
+        // A send can still be using the native endpoint when close signals
+        // the response stream. Close the handle only after the send settles.
+        try {
+          await endpoint?.close();
+        } finally {
+          _responses.remove(incoming);
+          await incoming.close();
+        }
+      }
+    }
+  }
+}
+
 class VeilCloudCapabilityNetwork implements CloudCapabilityNetworkPort {
   VeilCloudCapabilityNetwork(this._transport);
   final VeilFlutterTransport _transport;
@@ -306,7 +383,7 @@ class CloudCapabilityService implements ArchiveCloud {
   // Track the whole read, including the final storage commit. Closing the
   // response streams wakes pending matchers before joining these operations.
   final _publicLinkTasks = AsyncTasks();
-  final _returnResponses = <StreamController<Uint8List>>{};
+  final _returnEndpoints = CloudCapabilityReturnEndpoints();
   int _lastTimestamp = 0;
 
   Future<void> start() {
@@ -1005,53 +1082,13 @@ class CloudCapabilityService implements ArchiveCloud {
       CloudCapabilityEndpointPort endpoint,
       Stream<Uint8List> incoming,
     )
-    body,
-  ) async {
-    _requireOpen();
-    final seed = _randomBytes(32);
-    final alias = _base64(_randomBytes(32));
-    CloudCapabilityEndpointPort? endpoint;
-    StreamSubscription<Uint8List>? subscription;
-    final incoming = StreamController<Uint8List>.broadcast();
-    _returnResponses.add(incoming);
-    try {
-      endpoint = await _network.host(
-        identitySeed: seed,
-        alias: alias,
-        endpointId: _returnEndpointId,
-        providerSlot: 0,
-        transient: true,
-      );
-      if (!seed.every((byte) => byte == 0)) {
-        throw StateError('native return-service seed was not scrubbed');
-      }
-      _requireOpen();
-      subscription = endpoint.messages.listen(
-        (wire) {
-          if (!incoming.isClosed) incoming.add(wire);
-        },
-        onError: (Object error, StackTrace stack) {
-          if (!incoming.isClosed) incoming.addError(error, stack);
-        },
-        onDone: () => unawaited(incoming.close()),
-      );
-      return await body(endpoint, incoming.stream);
-    } finally {
-      seed.fillRange(0, seed.length, 0);
-      try {
-        await subscription?.cancel();
-      } finally {
-        // A send can still be using the native endpoint when close signals
-        // the response stream. Close the handle only after the send settles.
-        try {
-          await endpoint?.close();
-        } finally {
-          _returnResponses.remove(incoming);
-          await incoming.close();
-        }
-      }
-    }
-  }
+    read,
+  ) => _returnEndpoints.run(
+    network: _network,
+    endpointId: _returnEndpointId,
+    randomBytes: _randomBytes,
+    read: read,
+  );
 
   Future<void> _saveFolderRows() => _saveMetadata(
     _folderRegistryFile,
@@ -1573,9 +1610,7 @@ class CloudCapabilityService implements ArchiveCloud {
   Future<void> close() {
     if (_closing case final closing?) return closing;
     _closed = true;
-    for (final responses in _returnResponses) {
-      unawaited(responses.close());
-    }
+    _returnEndpoints.stopReceiving();
     final reads = _publicLinkTasks.close().then<void>(
       (_) {},
       onError: (Object _, StackTrace _) {},

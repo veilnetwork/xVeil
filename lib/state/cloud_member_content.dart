@@ -494,7 +494,7 @@ class CloudMemberContentClient {
         nonce: nonce,
         mac: mac,
       );
-      final pending = incoming
+      final matching = incoming
           .map(_MemberChunkResponse.parse)
           .where(
             (response) =>
@@ -505,34 +505,26 @@ class CloudMemberContentClient {
                 response.chunkIndex == chunk &&
                 _equal(response.nonce, nonce),
           )
-          .cast<_MemberChunkResponse>()
-          .first;
-      // Armed before the send so a fast reply cannot arrive unlistened, but
-      // the deadline is started only once the request is actually on the
-      // wire. Sends leave one at a time, so a clock started at arming time
-      // charges every chunk for the queueing of the ones ahead of it — with
-      // several in flight the last of them can burn its whole budget before
-      // it is even sent.
-      Object? sendError;
+          .cast<_MemberChunkResponse>();
+      final replies = StreamIterator(matching);
+      // Arm the matcher first; the reply budget starts after the send so
+      // queued sends still get a full timeout.
+      final pending = replies.moveNext();
+      pending.ignore();
       try {
         await _send(request.encode());
-      } catch (error) {
-        sendError = error;
+        if (!await pending.timeout(_timeout)) {
+          throw StateError('member content reply stream closed');
+        }
+        return await CloudCapabilityCodec.openChunk(
+          capability: capability,
+          pieceIndex: piece,
+          chunkIndex: chunk,
+          sealed: replies.current.sealed,
+        );
+      } finally {
+        await replies.cancel();
       }
-      if (sendError != null) {
-        // The matcher is already listening; give it the same deadline so it
-        // completes and releases its subscription instead of lingering as an
-        // unhandled async error once a reply (or nothing) turns up.
-        unawaited(pending.timeout(_timeout).then((_) {}, onError: (_) {}));
-        throw sendError;
-      }
-      final response = await pending.timeout(_timeout);
-      return CloudCapabilityCodec.openChunk(
-        capability: capability,
-        pieceIndex: piece,
-        chunkIndex: chunk,
-        sealed: response.sealed,
-      );
     }
 
     /// One chunk, retried — the retry the anonymous send path is built to

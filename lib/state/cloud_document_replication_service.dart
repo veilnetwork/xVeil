@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:characters/characters.dart';
 import 'package:crypto/crypto.dart' as crypto;
 
+import '../core/async_tasks.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
 import '../crypto/blake3.dart';
@@ -19,7 +20,10 @@ import '../domain/cloud_document_payload.dart';
 import '../domain/cloud_rich_text_crdt.dart';
 import '../domain/content_manifest.dart';
 import 'cloud_capability_service.dart'
-    show CloudCapabilityEndpointPort, CloudCapabilityNetworkPort;
+    show
+        CloudCapabilityEndpointPort,
+        CloudCapabilityNetworkPort,
+        CloudCapabilityReturnEndpoints;
 import 'cloud_document_crypto.dart';
 import 'cloud_document_envelope_service.dart';
 import 'cloud_document_store.dart';
@@ -354,6 +358,8 @@ class CloudDocumentReplicationService {
   final Duration _memberFetchTimeout;
   final Map<String, _MemberFolderHostState> _memberHosts = {};
   final Map<String, Future<void>> _retiringMemberHosts = {};
+  final _memberDownloads = AsyncTasks();
+  final _memberReturnEndpoints = CloudCapabilityReturnEndpoints();
 
   /// How many times each document's host has been torn down for a rotation.
   ///
@@ -400,6 +406,7 @@ class CloudDocumentReplicationService {
   Future<void> close() {
     if (_closing case final closing?) return closing;
     _memberHostsClosed = true;
+    _memberReturnEndpoints.stopReceiving();
     _memberHostTimer?.cancel();
     for (final id in _memberHosts.keys.toList()) {
       unawaited(_retireMemberHost(id));
@@ -414,9 +421,13 @@ class CloudDocumentReplicationService {
     // being torn down. No producer runs after provider disposal, so initiate
     // completion without waiting for those listeners to cancel.
     unawaited(_changes.close());
-    return _closing = Future.wait(
-      _retiringMemberHosts.values.toList(),
-    ).then<void>((_) {});
+    return _closing = Future.wait([
+      ..._retiringMemberHosts.values,
+      _memberDownloads.close().then<void>(
+        (_) {},
+        onError: (Object _, StackTrace _) {},
+      ),
+    ]).then<void>((_) {});
   }
 
   CloudDocumentFoldResult _fold(CloudDocumentFrame frame) =>
@@ -536,11 +547,13 @@ class CloudDocumentReplicationService {
   Future<CloudCollectionDocumentState?> loadCollection(
     String documentId,
   ) async {
+    if (_memberHostsClosed) return null;
     final stored = await _store.load(documentId);
     final expectedCodec = stored == null
         ? null
         : cloudCollectionCodec(stored.root.kind);
-    if (stored == null ||
+    if (_memberHostsClosed ||
+        stored == null ||
         expectedCodec == null ||
         stored.root.codec != expectedCodec) {
       stored?.wipeLocalEpochKeys();
@@ -979,9 +992,15 @@ class CloudDocumentReplicationService {
     }
   }
 
-  /// Whether the bytes of a shared-folder file are locally present.
-  Future<bool> isSharedFileLocal(String contentId) async =>
-      await _memberStorage?.hasFile(contentId) ?? false;
+  /// Whether a shared-folder file and its manifest are ready locally.
+  Future<bool> isSharedFileLocal(String contentId) async {
+    final storage = _memberStorage;
+    return storage != null &&
+        !_memberHostsClosed &&
+        await storage.hasFile(contentId) &&
+        !_memberHostsClosed &&
+        await storage.hasFile('$kContentManifestFilePrefix$contentId');
+  }
 
   void _scheduleMemberHostReconcile() {
     if (_memberNetwork == null ||
@@ -1292,6 +1311,37 @@ class CloudDocumentReplicationService {
     final network = _memberNetwork;
     final storage = _memberStorage;
     if (network == null || storage == null || _memberHostsClosed) return null;
+    try {
+      return await _memberDownloads.runRequired(
+        () => _downloadSharedFolderFile(
+          network,
+          storage,
+          documentId,
+          entryId,
+          onProgress,
+        ),
+      );
+    } catch (error) {
+      if (!_memberHostsClosed) {
+        devLog(() => 'xVeil[cloud-member]: shared folder fetch failed: $error');
+      }
+      return null;
+    }
+  }
+
+  void _requireMemberDownloadOpen() {
+    if (_memberHostsClosed) {
+      throw StateError('member download service is closed');
+    }
+  }
+
+  Future<CloudFileEntry?> _downloadSharedFolderFile(
+    CloudCapabilityNetworkPort network,
+    CloudMemberFolderStoragePort storage,
+    String documentId,
+    String entryId,
+    void Function(int received, int total)? onProgress,
+  ) async {
     final stored = await _store.load(documentId);
     if (stored == null) return null;
     Uint8List? epochKey;
@@ -1327,53 +1377,124 @@ class CloudDocumentReplicationService {
     } finally {
       stored.wipeLocalEpochKeys();
     }
+    final content = manifest;
+    final file = entry!;
+    final key = epochKey;
     try {
-      if (await storage.hasFile(manifest.contentId)) return entry;
-      final docBytes = NodeId.fromHex(documentId).bytes;
-      final vkSeed = CloudCapabilityCodec.memberHostSeed(
-        documentId: docBytes,
-        epochKey: epochKey,
-      );
-      final Uint8List hostVk;
-      try {
-        hostVk = await CloudCapabilityCodec.onionServicePublicKeyFromSeed(
-          vkSeed,
-        );
-      } finally {
-        vkSeed.fillRange(0, vkSeed.length, 0);
+      _requireMemberDownloadOpen();
+      final payloadWasLocal = await storage.hasFile(content.contentId);
+      _requireMemberDownloadOpen();
+      if (!payloadWasLocal) {
+        if (content.pieceCount == 0) {
+          await storage.storeFile(
+            content.contentId,
+            Uint8List(0),
+            name: file.name,
+          );
+        } else {
+          await _fetchMemberFile(
+            network,
+            documentId: documentId,
+            currentEpoch: currentEpoch,
+            epochKey: key,
+            manifest: content,
+            onPiece: (index, bytes) {
+              _requireMemberDownloadOpen();
+              return storage.storeFilePiece(
+                content.contentId,
+                index,
+                content.pieceCount,
+                content.pieceSize,
+                content.size,
+                bytes,
+                name: file.name,
+              );
+            },
+            onProgress: onProgress,
+          );
+        }
+        _requireMemberDownloadOpen();
+        if (!await storage.hasFile(content.contentId)) {
+          throw StateError('stored member file is incomplete');
+        }
       }
-      // Reuse our OWN host's appId when we are already serving this document
-      // at this epoch. Deriving it instead goes through capabilityAppId, which
-      // despite its name binds the capability to read the id back — on the
-      // very endpoint our host already holds, so it fails with "endpoint N is
-      // already bound". Adopting bytes deliberately turns a member into a
-      // servable replica, which meant a member could never fetch a SECOND file
-      // once it had fetched a first. Every member derives the same alias from
-      // documentId + epochKey, so our own host's id IS the one being addressed.
-      final ownHost = _memberHosts[documentId];
-      final hostAppId = ownHost != null && ownHost.epoch == currentEpoch
-          ? ownHost.endpoint.appId
-          : await network.capabilityAppId(
-              alias: CloudCapabilityCodec.memberHostAlias(
-                documentId: docBytes,
-                epochKey: epochKey,
-              ),
-              endpointId: CloudCapabilityCodec.memberHostEndpointId,
+      final manifestId = '$kContentManifestFilePrefix${content.contentId}';
+      _requireMemberDownloadOpen();
+      final manifestWasLocal = await storage.hasFile(manifestId);
+      if (!manifestWasLocal) {
+        if (payloadWasLocal) {
+          // A previous attempt may have completed the payload but lost its
+          // manifest write. Verify the shared bytes before repairing metadata.
+          for (var index = 0; index < content.pieceCount; index++) {
+            _requireMemberDownloadOpen();
+            final bytes = await storage.readFileRange(
+              content.contentId,
+              index * content.pieceSize,
+              content.pieceLength(index),
             );
-      final endpoint = await network.host(
-        identitySeed: _randomBytes(32),
-        alias: base64Url.encode(_randomBytes(32)),
-        endpointId: CloudCapabilityCodec.memberReturnEndpointId,
-        providerSlot: 0,
-        transient: true,
-        // File chunks come back HERE, and a chunk big enough to fragment can
-        // only survive one relay by paying redundancy for every fragment. A
-        // second introduction point lets the host round-robin them instead.
-        // One extra, not more: each is a circuit build charged to the start of
-        // every download, and the second already removes the single-relay
-        // funnel.
-      );
-      try {
+            if (bytes == null || !content.verifyPiece(index, bytes)) {
+              throw StateError('stored member file failed verification');
+            }
+          }
+        }
+        _requireMemberDownloadOpen();
+        await storage.storeFile(
+          manifestId,
+          Uint8List.fromList(utf8.encode(jsonEncode(content.toJson()))),
+        );
+      }
+      _requireMemberDownloadOpen();
+      if (!payloadWasLocal || !manifestWasLocal) _scheduleMemberHostReconcile();
+      return file;
+    } finally {
+      key.fillRange(0, key.length, 0);
+    }
+  }
+
+  Future<void> _fetchMemberFile(
+    CloudCapabilityNetworkPort network, {
+    required String documentId,
+    required int currentEpoch,
+    required Uint8List epochKey,
+    required ContentManifest manifest,
+    required Future<void> Function(int index, Uint8List bytes) onPiece,
+    required void Function(int received, int total)? onProgress,
+  }) async {
+    final docBytes = NodeId.fromHex(documentId).bytes;
+    final vkSeed = CloudCapabilityCodec.memberHostSeed(
+      documentId: docBytes,
+      epochKey: epochKey,
+    );
+    final Uint8List hostVk;
+    try {
+      hostVk = await CloudCapabilityCodec.onionServicePublicKeyFromSeed(vkSeed);
+    } finally {
+      vkSeed.fillRange(0, vkSeed.length, 0);
+    }
+    // Reuse our OWN host's appId when we are already serving this document
+    // at this epoch. Deriving it instead goes through capabilityAppId, which
+    // despite its name binds the capability to read the id back — on the
+    // very endpoint our host already holds, so it fails with "endpoint N is
+    // already bound". Adopting bytes deliberately turns a member into a
+    // servable replica, which meant a member could never fetch a SECOND file
+    // once it had fetched a first. Every member derives the same alias from
+    // documentId + epochKey, so our own host's id IS the one being addressed.
+    _requireMemberDownloadOpen();
+    final ownHost = _memberHosts[documentId];
+    final hostAppId = ownHost != null && ownHost.epoch == currentEpoch
+        ? ownHost.endpoint.appId
+        : await network.capabilityAppId(
+            alias: CloudCapabilityCodec.memberHostAlias(
+              documentId: docBytes,
+              epochKey: epochKey,
+            ),
+            endpointId: CloudCapabilityCodec.memberHostEndpointId,
+          );
+    await _memberReturnEndpoints.run(
+      network: network,
+      endpointId: CloudCapabilityCodec.memberReturnEndpointId,
+      randomBytes: _randomBytes,
+      read: (endpoint, incoming) async {
         final client = CloudMemberContentClient(
           documentId: docBytes,
           epochKey: epochKey,
@@ -1384,53 +1505,29 @@ class CloudDocumentReplicationService {
           returnServicePublicKey: endpoint.servicePublicKey,
           returnAppId: endpoint.appId,
           returnEndpointId: CloudCapabilityCodec.memberReturnEndpointId,
-          incoming: endpoint.messages,
-          send: (data) => endpoint.sendAnonymous(
-            servicePublicKey: hostVk,
-            targetAppId: hostAppId,
-            targetEndpointId: CloudCapabilityCodec.memberHostEndpointId,
-            data: data,
-          ),
+          incoming: incoming,
+          send: (data) {
+            _requireMemberDownloadOpen();
+            return endpoint.sendAnonymous(
+              servicePublicKey: hostVk,
+              targetAppId: hostAppId,
+              targetEndpointId: CloudCapabilityCodec.memberHostEndpointId,
+              data: data,
+            );
+          },
           timeout: _memberFetchTimeout,
           randomBytes: _randomBytes,
         );
-        // Stream straight to disk: a shared folder may hold a multi-GB file,
-        // and assembling it first made peak memory the file size. Each piece
-        // is already hash-verified before it arrives here, and hasFile() only
-        // flips once the last one lands, so an interrupted fetch cannot pass
-        // for an adopted file.
-        await client.fetchFileStreaming(manifest, (index, bytes) async {
-          await storage.storeFilePiece(
-            manifest!.contentId,
-            index,
-            manifest.pieceCount,
-            manifest.pieceSize,
-            manifest.size,
-            bytes,
-            name: entry!.name,
-          );
-        }, onProgress: onProgress);
-        await storage.storeFile(
-          'mf:${manifest.contentId}',
-          Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+        await client.fetchFileStreaming(
+          manifest,
+          onPiece,
+          onProgress: (received, total) {
+            _requireMemberDownloadOpen();
+            onProgress?.call(received, total);
+          },
         );
-        // The adopted bytes make this device a servable replica: let the
-        // reconcile pick it up (multi-provider redundancy for the circle).
-        _scheduleMemberHostReconcile();
-        return entry;
-      } finally {
-        await endpoint.close();
-      }
-    } catch (error) {
-      // Returning null alone makes an unreachable host, an expired epoch and a
-      // storage failure indistinguishable — the caller only sees "no file", so
-      // a real defect reads as a flaky network. Keep swallowing (a failed
-      // adopt is not fatal) but say why.
-      devLog(() => 'xVeil[cloud-member]: shared folder fetch failed: $error');
-      return null;
-    } finally {
-      epochKey.fillRange(0, epochKey.length, 0);
-    }
+      },
+    );
   }
 
   Future<CloudDocumentMutationResult?> saveRichText(

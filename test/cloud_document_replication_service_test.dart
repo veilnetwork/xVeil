@@ -2301,6 +2301,110 @@ void main() {
       expect(restarted.memberHostDiagnostics()[documentId]!.servable, [
         manifest.contentId,
       ]);
+
+      final retryFiles = _MemberStorage();
+      final retrying = build(
+        self: editor,
+        store: editorStore,
+        files: retryFiles,
+        slot: 1,
+        signer: _Signer(editor, 2),
+        seed: 514,
+      );
+      addTearDown(retrying.close);
+      final manifestId = 'mf:${manifest.contentId}';
+      retryFiles.beforeStore = (id) async {
+        if (id == manifestId) throw StateError('manifest write failed');
+      };
+      expect(
+        await retrying.downloadSharedFolderFile(documentId, regrantedEntry.id),
+        isNull,
+      );
+      expect(retryFiles.files[manifest.contentId], bytes);
+      expect(retryFiles.files, isNot(contains(manifestId)));
+      expect(await retrying.isSharedFileLocal(manifest.contentId), isFalse);
+      final endpointCount = net.endpoints.length;
+      retryFiles.beforeStore = null;
+      expect(
+        await retrying.downloadSharedFolderFile(documentId, regrantedEntry.id),
+        isNotNull,
+      );
+      expect(retryFiles.files, contains(manifestId));
+      expect(await retrying.isSharedFileLocal(manifest.contentId), isTrue);
+      expect(net.endpoints.length, endpointCount);
+
+      final emptyDocument = (await retrying.createDocument(
+        kind: CloudDocumentKind.fileCollection,
+        codec: cloudFileCollectionCodecV1,
+      ))!.documentId;
+      final empty = ContentManifest.fromBytes('empty.bin', Uint8List(0));
+      expect(
+        await retrying.addSharedFolderFile(
+          emptyDocument,
+          name: empty.name,
+          contentId: empty.contentId,
+          size: 0,
+          manifest: jsonEncode(empty.toJson()),
+        ),
+        isNotNull,
+      );
+      final emptyEntry = (await retrying.loadSharedFolder(
+        emptyDocument,
+      ))!.single;
+      expect(
+        await retrying.downloadSharedFolderFile(emptyDocument, emptyEntry.id),
+        isNotNull,
+      );
+      expect(retryFiles.files[empty.contentId], isEmpty);
+      expect(retryFiles.files, contains('mf:${empty.contentId}'));
+      expect(net.endpoints.length, endpointCount);
+
+      final writing = Completer<void>();
+      final finishWrite = Completer<void>();
+      retryFiles.files.clear();
+      retryFiles.beforeStore = (id) async {
+        if (id != manifestId) return;
+        writing.complete();
+        await finishWrite.future;
+      };
+      final interrupted = retrying.downloadSharedFolderFile(
+        documentId,
+        regrantedEntry.id,
+      );
+      interrupted.ignore();
+      Future<void>? receiverClose;
+      try {
+        await writing.future.timeout(const Duration(seconds: 2));
+        var closedReceiver = false;
+        receiverClose = retrying.close().then((_) {
+          closedReceiver = true;
+        });
+        await Future<void>.delayed(Duration.zero);
+        expect(closedReceiver, isFalse);
+      } finally {
+        finishWrite.complete();
+        await (receiverClose ?? retrying.close());
+      }
+      expect(await interrupted, isNull);
+      expect(retryFiles.files, contains(manifestId));
+      expect(await retrying.loadCollection(documentId), isNull);
+
+      final waiting = await holdMemberRead(regrantedEntry.id);
+      final returnEndpoint = net.endpoints.lastWhere(
+        (e) =>
+            !e.closed &&
+            e.endpointId == CloudCapabilityCodec.memberReturnEndpointId,
+      );
+      try {
+        await editorService.close().timeout(const Duration(milliseconds: 350));
+        expect(returnEndpoint.closed, isTrue);
+        expect(
+          await waiting.fetch.timeout(const Duration(milliseconds: 350)),
+          isNull,
+        );
+      } finally {
+        waiting.release.complete();
+      }
       await restarted.close();
       await editorService.close();
     },
@@ -2423,6 +2527,7 @@ void main() {
 class _MemberStorage implements CloudMemberFolderStoragePort {
   final files = <String, Uint8List>{};
   Future<void> Function()? beforeRead;
+  Future<void> Function(String id)? beforeStore;
 
   @override
   Future<Uint8List?> readFileRange(
@@ -2447,6 +2552,7 @@ class _MemberStorage implements CloudMemberFolderStoragePort {
     Uint8List bytes, {
     String? name,
   }) async {
+    if (beforeStore case final wait?) await wait(contentId);
     files[contentId] = Uint8List.fromList(bytes);
   }
 
