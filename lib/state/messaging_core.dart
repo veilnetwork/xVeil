@@ -4104,7 +4104,11 @@ class MessagingService {
     } on _DownloadPreparationRetired {
       return ContentDownloadResult.noOffer;
     } catch (_) {
-      await closeSink();
+      try {
+        await closeSink();
+      } catch (_) {
+        // Keep the original preparation error and still release this owner.
+      }
       _forgetFetchSavePath(contentId, owner: preparation.token);
       rethrow;
     } finally {
@@ -4343,7 +4347,11 @@ class MessagingService {
     } on _DownloadPreparationRetired {
       return ContentDownloadResult.noOffer;
     } catch (_) {
-      await closeSink();
+      try {
+        await closeSink();
+      } catch (_) {
+        // Keep the original preparation error and still release this owner.
+      }
       _forgetFetchSavePath(contentId, owner: preparation.token);
       rethrow;
     } finally {

@@ -2877,15 +2877,23 @@ extension _MessagingContentPull on MessagingService {
     bool isCurrent() =>
         stillCurrent?.call() != false && _ownsFetchSavePath(cid, sink);
 
-    bool fail(Object error) {
+    bool fail(Object error, {bool destinationOperation = false}) {
       if (isCurrent()) {
         devLog(
           () =>
               'xVeil[content]: plaintext finalization failed '
               '${cid.substring(0, 12)} -> $savedPath: $error',
         );
+        if (error is FileSystemException &&
+            (destinationOperation || error.path == savedPath)) {
+          _downloadResume.reportDestinationWriteDenied(
+            cid,
+            error,
+            path: savedPath,
+          );
+        }
         _forgetFetchSavePath(cid, owner: sink.saveOwner);
-        _reportContentDownloadFailure(cid);
+        _reportContentDownloadFailure(cid, sourceFailure: false);
       }
       return false;
     }
@@ -2903,7 +2911,7 @@ extension _MessagingContentPull on MessagingService {
       try {
         await sink.close();
       } catch (_) {}
-      return fail(error);
+      return fail(error, destinationOperation: true);
     }
     if (!isCurrent() || savedPath == null) return false;
     try {

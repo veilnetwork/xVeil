@@ -2450,6 +2450,124 @@ void main() {
     });
   }
 
+  for (final anySource in [false, true]) {
+    test('a failed download preparation releases the destination after '
+        'a close error (any source=$anySource)', () async {
+      await mB.dispose();
+      await sB.close();
+      final storage = _ObservedResumeStorage(_mem());
+      sB = storage;
+      await sB.open(password: 'fixture', createIfMissing: true);
+      await sB.upsertContact(
+        Contact(nodeId: a, status: ContactStatus.accepted),
+      );
+      mB = _makeService(tB, sB)..start();
+
+      final bytes = _rnd(400000, 206);
+      final id = await offerToB(bytes, 'resume-after-close-error.bin');
+      final directory = await Directory.systemTemp.createTemp(
+        'xveil-download-preparation-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final file = File('${directory.path}/download.bin');
+      final sink = (await veilPlainFileSinkOpener(file.path))!;
+      addTearDown(sink.close);
+      final originalFailure = StateError('Cannot read the contact');
+      storage.afterContactLookup = (_) async => throw originalFailure;
+      var closes = 0;
+      Future<void> close() async {
+        closes++;
+        await sink.close();
+        throw const FileSystemException('Cannot close the destination');
+      }
+
+      final preparing = anySource
+          ? mB.downloadContentToFileFromAny(
+              [a],
+              id,
+              file.path,
+              write: sink.write,
+              close: close,
+            )
+          : mB.downloadContentToFile(
+              a,
+              id,
+              file.path,
+              write: sink.write,
+              close: close,
+            );
+      await expectLater(preparing, throwsA(same(originalFailure)));
+      expect(closes, 1);
+      expect(await mB.pendingAutoResumeContentIds(), [id]);
+
+      // Another path has already stored the bytes. A reconnect should export
+      // them through a new handle while this service is still running.
+      storage.afterContactLookup = null;
+      cutLink();
+      await sB.storeFile(id, bytes);
+      final saved = mB.contentReceived.firstWhere(
+        (event) => event.contentId == id,
+      );
+      saved.ignore();
+      await mB.reconcileOnConnect();
+      expect(
+        (await saved.timeout(const Duration(seconds: 4))).savedToPath,
+        file.path,
+      );
+      expect(await file.readAsBytes(), bytes);
+    });
+  }
+
+  for (final stream in [false, true]) {
+    test('a refused download close reports the destination and retains bytes '
+        '(stream=$stream)', () async {
+      tB.streamOpensFail = !stream;
+      final bytes = _rnd(32000, 202);
+      final id = await offerToB(bytes, 'close-refused.bin');
+      tA.dropPieceChunks = stream;
+      final directory = await Directory.systemTemp.createTemp(
+        'xveil-download-close-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final file = File('${directory.path}/download.bin');
+      final sink = (await veilPlainFileSinkOpener(file.path))!;
+      addTearDown(sink.close);
+      final failures = mB.contentDownloadFailed.firstWhere((cid) => cid == id);
+      final denied = mB.contentDownloadDestinationAccessDenied.first;
+      failures.ignore();
+      denied.ignore();
+      final received = <String>[];
+      final receivedSub = mB.contentReceived.listen(
+        (event) => received.add(event.contentId),
+      );
+      addTearDown(receivedSub.cancel);
+
+      expect(
+        await mB.downloadContentToFile(
+          a,
+          id,
+          file.path,
+          write: sink.write,
+          close: () async {
+            await sink.close();
+            throw FileSystemException(
+              'Closing the destination was denied',
+              null,
+              OSError('Access denied', Platform.isWindows ? 5 : 13),
+            );
+          },
+        ),
+        ContentDownloadResult.started,
+      );
+      await failures.timeout(const Duration(seconds: 5));
+      expect(await denied.timeout(const Duration(seconds: 1)), file.path);
+      expect(received, isNot(contains(id)));
+      expect(await mB.contentSavedPath(id), isNull);
+      expect(await file.readAsBytes(), bytes);
+      expect(await mB.pendingAutoResumeContentIds(), [id]);
+    });
+  }
+
   for (final fromContainer in [false, true]) {
     test('a refused saved path never reports full progress '
         '(from container=$fromContainer)', () async {
