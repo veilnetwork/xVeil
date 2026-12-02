@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:isolate';
 
 import 'package:camera/camera.dart';
+import 'package:camera_platform_interface/camera_platform_interface.dart'
+    show CameraErrorEvent;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -114,6 +116,10 @@ class AndroidCameraCapture implements CaptureResource {
 
   CameraController? _ctrl;
   String? get cameraId => _ctrl?.description.name;
+  bool _captureFailed = false;
+  bool get captureFailed => _captureFailed;
+  Timer? _cameraErrorDeadline;
+  StreamSubscription<CameraErrorEvent>? _cameraErrors;
   int _rotCw = 0; // clockwise rotation to make the frame upright (0/90/180/270)
   Isolate? _worker;
   ReceivePort? _workerResults;
@@ -179,6 +185,7 @@ class AndroidCameraCapture implements CaptureResource {
     Android420FrameSink? rawSink,
   }) async {
     final gen = ++_generation;
+    _captureFailed = false;
     try {
       _rawSink = rawSink;
       if (gen != _generation) return false;
@@ -225,8 +232,12 @@ class AndroidCameraCapture implements CaptureResource {
         return false;
       }
       _ctrl = ctrl;
+      _watchCaptureErrors(ctrl, gen);
       androidCallCameraPreviewController.value = ctrl;
-      await ctrl.startImageStream(_onImage);
+      if (gen != _generation) return false;
+      await ctrl.startImageStream((image) {
+        if (gen == _generation && identical(_ctrl, ctrl)) _onImage(image);
+      });
       // A stop that landed after the publish took the controller with it and
       // has closed it. Nothing to release here — but the caller must not be
       // told it has video.
@@ -398,10 +409,63 @@ class AndroidCameraCapture implements CaptureResource {
     throw StateError('Unable to initialize camera: $lastError');
   }
 
+  void _watchCaptureErrors(CameraController controller, int generation) {
+    controller.addListener(_observeCaptureError);
+    // CameraController observes only the first error. On CameraX the driver's
+    // broadcast stream can also tell us about errors after a recovery.
+    final events = _controllers[controller]?.platform.onCameraError(
+      controller.cameraId,
+    );
+    if (events != null && events.isBroadcast) {
+      _cameraErrors = events.listen((_) {
+        if (generation == _generation && identical(_ctrl, controller)) {
+          _startCaptureErrorDeadline(controller);
+        }
+      }, onError: (Object _) {});
+    }
+    _observeCaptureError();
+  }
+
+  void _observeCaptureError() {
+    final controller = _ctrl;
+    if (controller == null || !controller.value.hasError) return;
+    controller.removeListener(_observeCaptureError);
+    _startCaptureErrorDeadline(controller);
+  }
+
+  void _startCaptureErrorDeadline(CameraController controller) {
+    // CameraX can report a recoverable device error. Give the same owned
+    // stream a chance to resume before treating the error as terminal.
+    _cameraErrorDeadline ??= Timer(const Duration(seconds: 2), () {
+      _cameraErrorDeadline = null;
+      if (!identical(_ctrl, controller)) return;
+      _captureFailed = true;
+      unawaited(
+        stop().catchError((Object _) {
+          // The lifetime retains any controller whose close was unconfirmed.
+        }),
+      );
+    });
+  }
+
+  void _cancelCaptureErrorDeadline() {
+    _cameraErrorDeadline?.cancel();
+    _cameraErrorDeadline = null;
+  }
+
+  void _stopWatchingCaptureErrors(CameraController? controller) {
+    controller?.removeListener(_observeCaptureError);
+    _cancelCaptureErrorDeadline();
+    final errors = _cameraErrors;
+    _cameraErrors = null;
+    if (errors != null) unawaited(errors.cancel().catchError((Object _) {}));
+  }
+
   void _onImage(CameraImage img) {
     if (img.format.group != ImageFormatGroup.yuv420 || img.planes.length < 3) {
       return;
     }
+    _cancelCaptureErrorDeadline();
     // Direct calls use every frame at the highest exact cadence reported by
     // the camera (up to 60 fps; see [_openController]). Padded onion calls stay
     // near 12 fps to protect CPU and cell bandwidth.
@@ -500,6 +564,7 @@ class AndroidCameraCapture implements CaptureResource {
 
   void _fence() {
     _generation++;
+    _stopWatchingCaptureErrors(_ctrl);
     _sink = null;
     _rawSink = null;
   }
@@ -580,11 +645,12 @@ class AndroidCameraCapture implements CaptureResource {
     _rawSink = null;
     final c = _ctrl;
     _ctrl = null;
+    _stopWatchingCaptureErrors(c);
+    final result = Completer<void>();
+    _tearingDown = result.future;
     if (identical(androidCallCameraPreviewController.value, c)) {
       androidCallCameraPreviewController.value = null;
     }
-    final result = Completer<void>();
-    _tearingDown = result.future;
     unawaited(() async {
       Object? failure;
       try {

@@ -1629,25 +1629,28 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     GroupAudioEngine engine,
     Map<String, dynamic> stats,
   ) {
-    // Only the owned desktop capturer can establish terminal capture here.
-    // Android feeds its camera outside the native group engine; absent stats,
-    // paused encoding and sparse frames do not prove a source failure.
     final owner = _cameraOwner;
-    final capturing = stats['camera_capturing'];
-    if (_androidCapture ||
-        _engine != engine ||
+    if (_engine != engine ||
         _engineRequest != _sessionRequestEpoch ||
         !_videoRunning ||
         !_cameraEnabled ||
         _startedWithoutCamera ||
         _screenSharing ||
         _screenStarting != null ||
-        owner == null ||
-        capturing is! int ||
-        capturing != 0) {
+        owner == null) {
       return;
     }
-    diagnosticJournal.recordCameraStopped(stats);
+    if (_androidCapture) {
+      final camera = _androidCamera;
+      if (camera == null || !camera.captureFailed) return;
+      _androidCamera = null;
+      unawaited(_retireCamera(engine, camera).catchError((Object _) {}));
+      diagnosticJournal.recordCameraStopped(const {});
+    } else {
+      final capturing = stats['camera_capturing'];
+      if (capturing is! int || capturing != 0) return;
+      diagnosticJournal.recordCameraStopped(stats);
+    }
     _startedWithoutCamera = true;
     _cameraFailures.add(owner);
   }

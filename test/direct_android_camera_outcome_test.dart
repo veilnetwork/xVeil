@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:camera_platform_interface/camera_platform_interface.dart'
-    show CameraPlatform;
+    show CameraErrorEvent, CameraPlatform;
 import 'support/camera_retirement_platform.dart';
 import 'package:veil_media/veil_media.dart';
 import 'package:veil_flutter/veil_ffi.dart' show MediaPacketSource;
@@ -682,6 +682,58 @@ void main() {
       }
     });
   }
+
+  test(
+    'Android fallback camera loss keeps direct audio and permits retry',
+    () async {
+      final previous = CameraPlatform.instance;
+      final platform = RetirementCameraPlatform();
+      CameraPlatform.instance = platform;
+      final wire = _Wire(), engine = _Engine(), slot = CallSlot();
+      final camera = _ObservedPluginCamera(),
+          replacement = _ObservedPluginCamera();
+      var creation = 0;
+      final controller = VeilCallMediaController(
+        _Transport(),
+        engineFactory:
+            ({required veilChan, required localId, required peerId}) => engine,
+        androidCameraCapture: true,
+        nativeCameraFactory: () => _NativeCamera(false),
+        cameraCaptureFactory: (_, _) => creation++ == 0 ? camera : replacement,
+      );
+      final service = CallService(wire, media: controller, callSlot: slot)
+        ..start();
+      try {
+        await _connect(service, wire);
+        expect(await camera.opened.future, isTrue);
+        final preview = androidCallCameraPreviewController.value;
+        expect(preview?.value.isStreamingImages, isTrue);
+        final off = service.changes.firstWhere(
+          (call) =>
+              call?.status == CallStatus.active && call?.cameraOn == false,
+        );
+        final id = platform.errors.keys.single;
+        platform.errors[id]!.add(CameraErrorEvent(id, 'synthetic camera loss'));
+        await off.timeout(const Duration(seconds: 5));
+        expect(androidCallCameraPreviewController.value, isNull);
+        expect(service.current?.micOn, isTrue);
+        expect(engine.audioStops, 0);
+        expect(platform.disposals, 1);
+        await service.setCameraEnabled(true);
+        expect(await replacement.opened.future, isTrue);
+        expect(androidCallCameraPreviewController.value, isNot(same(preview)));
+        expect(service.current?.cameraOn, isTrue);
+        expect(engine.audioStops, 0);
+      } finally {
+        service.dispose();
+        await controller.stop();
+        await camera.stop();
+        await replacement.stop();
+        await pumpEventQueue();
+        CameraPlatform.instance = previous;
+      }
+    },
+  );
 
   for (final fail in [false, true]) {
     test(

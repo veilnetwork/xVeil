@@ -3887,10 +3887,16 @@ class VeilCallMediaController implements CallMediaController {
       return;
     }
     if (_androidCameraCapture) {
-      // The Camera2 bridge clears its own preview on an explicit native stop.
-      // Its source-owned status, not the C++ engine's absent Android capturer,
-      // decides whether the camera failed. Missing/malformed stats prove none.
-      if (_androidNativeCam?.diagnostics['camera_running'] != false) return;
+      final plugin = _androidCam;
+      if (plugin != null && plugin.captureFailed) {
+        _androidCam = null;
+        unawaited(
+          _retireNativeSource(engine, plugin.stop).catchError((Object _) {}),
+        );
+      } else if (_androidNativeCam?.diagnostics['camera_running'] != false) {
+        // Only the Android source can confirm that its capture stopped.
+        return;
+      }
       diagnosticJournal.recordCameraStopped(const {});
     } else {
       final capture = stats['camera_capturing'];

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:camera_platform_interface/camera_platform_interface.dart';
 import 'package:camera/camera.dart' as camera;
@@ -49,6 +50,53 @@ void main() {
       await capture.stop();
       expect(platform.disposals, 2);
       expect(platform.errors, isEmpty);
+    },
+  );
+
+  test(
+    'a recovered camera can still report a later terminal failure',
+    () async {
+      final frames = StreamController<CameraImageData>.broadcast();
+      addTearDown(frames.close);
+      platform.broadcastCameraErrors = true;
+      platform.streamedFrames = frames;
+      int pushed = 0;
+      expect(
+        await capture.startAndroid420((_, _, _, _, _, _, _, _, _, _) {
+          pushed++;
+          return true;
+        }),
+        isTrue,
+      );
+      final preview = androidCallCameraPreviewController.value;
+      final id = platform.errors.keys.single;
+      platform.errors[id]!.add(
+        CameraErrorEvent(id, 'synthetic recoverable error'),
+      );
+      await pumpEventQueue();
+      frames.add(
+        CameraImageData(
+          format: const CameraImageFormat(ImageFormatGroup.yuv420, raw: 35),
+          width: 2,
+          height: 2,
+          planes: [
+            CameraImagePlane(bytes: Uint8List(4), bytesPerRow: 2),
+            CameraImagePlane(bytes: Uint8List(1), bytesPerRow: 1),
+            CameraImagePlane(bytes: Uint8List(1), bytesPerRow: 1),
+          ],
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 2200));
+      expect(pushed, 1);
+      expect(capture.captureFailed, isFalse);
+      expect(androidCallCameraPreviewController.value, same(preview));
+      expect(platform.disposals, 0);
+      platform.errors[id]!.add(
+        CameraErrorEvent(id, 'synthetic terminal error'),
+      );
+      await platform.disposeEntered.future.timeout(const Duration(seconds: 3));
+      expect(capture.captureFailed, isTrue);
+      expect(androidCallCameraPreviewController.value, isNull);
     },
   );
 

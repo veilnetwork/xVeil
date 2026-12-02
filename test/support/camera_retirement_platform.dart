@@ -6,6 +6,8 @@ class RetirementCameraPlatform extends CameraPlatform {
   final attempted = <String>[];
   final errors = <int, StreamController<CameraErrorEvent>>{};
   bool rejectBack = false;
+  bool broadcastCameraErrors = false;
+  StreamController<CameraImageData>? streamedFrames;
   var nextId = 0;
   bool refuseDispose = false;
   int disposals = 0;
@@ -37,7 +39,9 @@ class RetirementCameraPlatform extends CameraPlatform {
       throw PlatformException(code: 'fixture_camera_unavailable');
     }
     final id = ++nextId;
-    errors[id] = StreamController<CameraErrorEvent>();
+    errors[id] = broadcastCameraErrors
+        ? StreamController<CameraErrorEvent>.broadcast()
+        : StreamController<CameraErrorEvent>();
     return id;
   }
 
@@ -75,7 +79,7 @@ class RetirementCameraPlatform extends CameraPlatform {
   Stream<CameraImageData> onStreamedFrameAvailable(
     int id, {
     CameraImageStreamOptions? options,
-  }) => const Stream.empty();
+  }) => streamedFrames?.stream ?? const Stream.empty();
   @override
   Future<void> dispose(int id) async {
     disposals++;

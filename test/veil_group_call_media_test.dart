@@ -6,7 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 import 'package:camera_platform_interface/camera_platform_interface.dart'
-    show CameraPlatform;
+    show CameraErrorEvent, CameraPlatform;
 import 'package:xveil/state/call_slot.dart';
 import 'package:xveil/state/call_service.dart'
     show CallMediaDevice, CallMediaDeviceKind;
@@ -5098,6 +5098,69 @@ void main() {
       }
     });
   }
+
+  test('Android camera loss keeps group audio and permits retry', () async {
+    final previous = CameraPlatform.instance;
+    final platform = RetirementCameraPlatform();
+    CameraPlatform.instance = platform;
+    final groups = _CameraOutcomeGroups(_id(1)), slot = CallSlot();
+    final camera = _ObservedGroupPlugin(Completer<void>());
+    final replacement = _ObservedGroupPlugin(Completer<void>());
+    var creation = 0;
+    final controller = VeilGroupCallMediaController(
+      _FakeTransport(_id(1)),
+      roomMediaSecret: _room(),
+      engineFactory: (_) => _HeldGroupEngine(),
+      androidCapture: true,
+      cameraCaptureFactory: () => creation++ == 0 ? camera : replacement,
+      requestMicrophone: () async => true,
+      requestCamera: () async => true,
+      networkActivity: CallNetworkActivity(setActive: (_) async => false),
+      statsInterval: const Duration(milliseconds: 25),
+    );
+    final service = GroupCallService(groups, media: controller, callSlot: slot)
+      ..start();
+    try {
+      final active = service.changes.firstWhere(
+        (call) => call?.status == GroupCallStatus.active,
+      );
+      expect(
+        await service.startCall(
+          _id(9),
+          const CallMedia(audio: true, video: true),
+        ),
+        isTrue,
+      );
+      await active;
+      expect(await camera.opened.future, isTrue);
+      final preview = androidCallCameraPreviewController.value;
+      expect(preview?.value.isStreamingImages, isTrue);
+      final off = service.changes.firstWhere(
+        (call) =>
+            call?.status == GroupCallStatus.active && call?.cameraOn == false,
+      );
+      final id = platform.errors.keys.single;
+      platform.errors[id]!.add(CameraErrorEvent(id, 'synthetic camera loss'));
+      await off.timeout(const Duration(seconds: 5));
+      expect(androidCallCameraPreviewController.value, isNull);
+      expect(controller.audioRunning, isTrue);
+      expect(controller.videoRunning, isTrue);
+      expect(platform.disposals, 1);
+      await pumpEventQueue();
+      expect(groups.sent.last.media?.video, isFalse);
+      await service.setCameraEnabled(true);
+      expect(await replacement.opened.future, isTrue);
+      expect(androidCallCameraPreviewController.value, isNot(same(preview)));
+      expect(service.current?.cameraOn, isTrue);
+      expect(controller.audioRunning, isTrue);
+    } finally {
+      await service.dispose();
+      await camera.stop();
+      await replacement.stop();
+      await groups.close();
+      CameraPlatform.instance = previous;
+    }
+  });
 
   for (final evidence in [
     'current',
