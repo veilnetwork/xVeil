@@ -1991,11 +1991,18 @@ class CloudService implements ArchiveCloud {
     if (_closed) return false;
     final manifest = await _matchingManifest(cid, item.size);
     if (_closed) return false;
-    var valid = manifest != null;
+    final storedSize = manifest == null ? null : await _storage.fileSize(cid);
+    var valid = false;
+    var incompatibleSize = false;
     final failedPieces = <int>[];
     if (manifest == null) {
       if (await _storage.hasFile(cid)) throw const CloudManifestUnavailable();
+    } else if (storedSize == null) {
+      incompatibleSize = await _storage.hasFile(cid);
+    } else if (storedSize != manifest.size) {
+      incompatibleSize = true;
     } else {
+      valid = true;
       if (manifest.pieceCount == 0) {
         valid = await _storage.hasFile(cid);
       } else {
@@ -2013,6 +2020,10 @@ class CloudService implements ArchiveCloud {
           }
         }
       }
+      if (valid && await _storage.fileSize(cid) != manifest.size) {
+        valid = false;
+        incompatibleSize = true;
+      }
     }
     if (_closed) return false;
     // Hashing can run alongside other work. Publish only one claim snapshot
@@ -2023,7 +2034,7 @@ class CloudService implements ArchiveCloud {
       await _setLocalClaim(item, present: valid);
       _emit();
       if (valid || !repair) return null;
-      if (failedPieces.isNotEmpty &&
+      if ((incompatibleSize || failedPieces.isNotEmpty) &&
           manifest != null &&
           storage is StoredFileRepair) {
         return (storage as StoredFileRepair).prepareFileRepair(
@@ -2031,9 +2042,14 @@ class CloudService implements ArchiveCloud {
           failedPieces,
         );
       }
-      return StoredFileRepairResult.resume;
+      return incompatibleSize
+          ? StoredFileRepairResult.incompatibleLayout
+          : StoredFileRepairResult.resume;
     });
     if (action == StoredFileRepairResult.recheck) return verifyItem(item);
+    if (action == StoredFileRepairResult.incompatibleLayout) {
+      throw const CloudFileIntegrityFailure();
+    }
     if (action != null && !_closed && _isReplicaTarget(item)) {
       if (action == StoredFileRepairResult.discarded) {
         await _storage.scrubDeleted();
@@ -2050,7 +2066,13 @@ class CloudService implements ArchiveCloud {
     return valid;
   }
 
-  Future<Map<String, bool>> verifyAll({bool repair = false}) async {
+  Future<Map<String, bool>> verifyAll({bool repair = false}) =>
+      _verifyAll(repair: repair);
+
+  Future<Map<String, bool>> _verifyAll({
+    required bool repair,
+    bool scheduled = false,
+  }) async {
     await start();
     final result = <String, bool>{};
     (Object, StackTrace)? firstFailure;
@@ -2062,13 +2084,31 @@ class CloudService implements ArchiveCloud {
         if (_closed) return result;
         final cid = candidate.contentId;
         if (cid == null) continue;
+        final key = candidate.contentId == item.contentId
+            ? item.id
+            : '${item.id}:${candidate.contentId}';
         try {
-          if (!await _storage.hasFile(cid)) continue;
-          final key = candidate.contentId == item.contentId
-              ? item.id
-              : '${item.id}:${candidate.contentId}';
+          final localClaimKey = CloudReplicaClaim.keyFor(
+            candidate.id,
+            _sync.selfId,
+            cid,
+          );
+          // A previous local claim survives a failed repair, even if the
+          // damaged payload had to be removed before its replacement arrived.
+          if (!_claims.containsKey(localClaimKey) &&
+              !await _storage.hasFile(cid) &&
+              (!repair || await _storage.fileSize(cid) == null)) {
+            continue;
+          }
           result[key] = await verifyItem(candidate, repair: repair);
         } catch (error, stack) {
+          if (scheduled && error is CloudFileIntegrityFailure) {
+            // A stable layout mismatch will not resolve on the fast retry
+            // used for I/O errors. Keep the ordinary daily cadence.
+            _recordVerificationFailure(error, stack);
+            result[key] = false;
+            continue;
+          }
           firstFailure ??= (error, stack);
         }
       }
@@ -2104,7 +2144,7 @@ class CloudService implements ArchiveCloud {
   Future<void> _runIntegrityCheck() async {
     if (_closed) return;
     try {
-      await verifyAll(repair: true);
+      await _verifyAll(repair: true, scheduled: true);
       if (_closed) return;
       await _storage.putSetting(
         _lastVerifySetting,

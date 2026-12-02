@@ -30,11 +30,12 @@ abstract interface class StoredFilePresenceReader {
   Future<List<bool>> hasFiles(List<String> fileIds);
 }
 
-enum StoredFileRepairResult { recheck, resume, discarded }
+enum StoredFileRepairResult { recheck, resume, discarded, incompatibleLayout }
 
 /// Recheck the failed pieces under the same gate as file and piece writes.
 /// Unpublish damaged pieces from a streamed file so its intact pieces can
 /// satisfy the next download without being transferred again.
+/// An empty suspect list requests a recheck of the stored file length.
 abstract interface class StoredFileRepair {
   Future<StoredFileRepairResult> prepareFileRepair(
     ContentManifest manifest,
@@ -948,6 +949,42 @@ class AsyncFileStore {
       ]);
     }
     return true;
+  }
+
+  Future<StoredFileRepairResult> repairWholeFileLength(
+    ContentManifest manifest,
+  ) async {
+    final fileId = manifest.contentId;
+    final raw = await _store.get(Ns.settings, _k('file:$fileId'));
+    if (raw == null) return StoredFileRepairResult.resume;
+    final metadata = jsonDecode(utf8.decode(raw)) as Map<String, dynamic>;
+    if (metadata['size'] == manifest.size) {
+      return StoredFileRepairResult.recheck;
+    }
+    if (metadata['streamed'] == true ||
+        manifest.size <= 0 ||
+        manifest.size > kMaxStoredFileBytes) {
+      return StoredFileRepairResult.incompatibleLayout;
+    }
+
+    // The authenticated manifest sets the read limit. Use the record runs
+    // directly because the recorded length may truncate a sound payload.
+    final runs = _fileSegments(metadata);
+    if (runs.any((run) => run.count > _kMaxStoredChunks)) {
+      return StoredFileRepairResult.incompatibleLayout;
+    }
+    final length = manifest.size;
+    final bytes = await _readRecordIdsRange(
+      _recordIds(runs),
+      length,
+      0,
+      length,
+    );
+    if (bytes == null || !manifest.verifyWhole(bytes)) {
+      return StoredFileRepairResult.incompatibleLayout;
+    }
+    await storeFile(fileId, bytes, name: manifest.name);
+    return StoredFileRepairResult.recheck;
   }
 
   /// Persist [bytes] under [fileId]; returns [fileId]. The chunks are appended

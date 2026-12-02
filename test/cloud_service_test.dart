@@ -2558,6 +2558,157 @@ void main() {
     },
   );
 
+  test(
+    'verification rejects a valid prefix with the wrong stored length',
+    () async {
+      final storage = _CloudVerificationStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final sync = _FakeSync(_id(1));
+      final service = CloudService(
+        storage,
+        sync,
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      addTearDown(service.close);
+      final bytes = _bytes(1024);
+      final item = await service.importContent(
+        name: 'wrong-length.bin',
+        size: bytes.length,
+        readRange: _reader(bytes),
+      );
+      final cid = item.contentId!;
+      final oversized = Uint8List.fromList([...bytes, 7]);
+      await storage.storeFile(cid, oversized);
+      expect(await storage.readFileRange(cid, 0, bytes.length), bytes);
+
+      expect(await service.verifyItem(item), isFalse);
+      expect(service.replicaCount(item), 0);
+      expect(await storage.loadFile(cid), oversized);
+
+      expect(await service.verifyItem(item, repair: true), isTrue);
+      expect(await storage.loadFile(cid), bytes);
+      expect(service.replicaCount(item), 1);
+      expect(sync.fetches, isEmpty);
+
+      storage.afterRead = (id) async {
+        if (id == cid) {
+          storage.afterRead = null;
+          await storage.storeFile(cid, oversized);
+        }
+      };
+      expect(await service.verifyItem(item), isFalse);
+      expect(service.replicaCount(item), 0);
+    },
+  );
+
+  test('verify all retries a locally lost replica after restart', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final self = _id(1), sibling = _id(2);
+    final remote = CloudItem(
+      id: 'remote-file',
+      kind: CloudItemKind.file,
+      name: 'remote.bin',
+      contentId: 'a' * 64,
+      size: 24,
+      createdAtMs: 1,
+      modifiedAtMs: 1,
+      revision: 1,
+      deleted: false,
+    );
+    final sync =
+        _FakeSync(self, seed: [(event: remote.toEvent(), author: sibling)])
+          ..memberList = [self, sibling]
+          ..onFetch = (_) async => false;
+    CloudService open(_FakeSync port) => CloudService(
+      storage,
+      port,
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    final service = open(sync);
+    addTearDown(service.close);
+    final bytes = _bytes(1024);
+    final item = await service.importContent(
+      name: 'lost.bin',
+      size: bytes.length,
+      readRange: _reader(bytes),
+    );
+    final cid = item.contentId!;
+    await storage.storeFile(cid, Uint8List(bytes.length));
+    expect(await service.verifyAll(repair: true), {item.id: false});
+    expect(await storage.hasFile(cid), isFalse);
+    expect(service.replicaCount(item), 0);
+    expect(sync.fetches, [(cid, sibling)]);
+    await service.close();
+
+    final returned = _FakeSync(self, seed: sync.rows)
+      ..memberList = [self, sibling]
+      ..onFetch = (requested) async {
+        expect(requested, cid);
+        await storage.storeFile(cid, bytes);
+        return true;
+      };
+    final reopened = open(returned);
+    addTearDown(reopened.close);
+    expect(await reopened.verifyAll(repair: true), {item.id: false});
+    expect(returned.fetches, [(cid, sibling)]);
+    expect(reopened.replicaCount(item), 1);
+    expect(await storage.loadFile(cid), bytes);
+  });
+
+  for (final onDisk in [false, true]) {
+    test(
+      'incompatible streamed size preserves the stored pieces (disk: $onDisk)',
+      () async {
+        final storage = FakeHvContainer().storage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        if (onDisk) {
+          final directory = await Directory.systemTemp.createTemp('xveil-size');
+          addTearDown(() => directory.delete(recursive: true));
+          storage.useOnDiskTier(directory, minBytes: 1);
+        }
+        addTearDown(storage.close);
+        final sync = _FakeSync(_id(1));
+        final service = CloudService(
+          storage,
+          sync,
+          contentReceived: const Stream.empty(),
+          integrityChecks: false,
+        );
+        addTearDown(service.close);
+        final bytes = _bytes(1024);
+        final item = await service.importContent(
+          name: 'wrong-streamed-size.bin',
+          size: bytes.length,
+          readRange: _reader(bytes),
+        );
+        final cid = item.contentId!;
+        final oversized = Uint8List.fromList([...bytes, 7]);
+        await storage.deleteStoredFile(cid);
+        await storage.storeFilePiece(
+          cid,
+          0,
+          1,
+          ContentManifest.defaultPieceSize,
+          oversized.length,
+          oversized,
+        );
+
+        await expectLater(
+          service.verifyItem(item, repair: true),
+          throwsA(isA<CloudFileIntegrityFailure>()),
+        );
+        expect(service.replicaCount(item), 0);
+        expect(await storage.loadFile(cid), oversized);
+        expect(sync.fetches, isEmpty);
+      },
+    );
+  }
+
   for (final onDisk in [false, true]) {
     test(
       'repair resumes an incomplete blob without dropping stored pieces (on disk: $onDisk)',
@@ -2757,7 +2908,7 @@ void main() {
     },
   );
 
-  test('scheduled repair preserves unreadable bytes and retries', () async {
+  test('scheduled repair retries I/O but preserves bad layouts', () async {
     const retryDelay = Duration(minutes: 1);
     const dailyDelay = Duration(hours: 24);
     var armed = Completer<({Duration delay, void Function() run})>();
@@ -2788,6 +2939,22 @@ void main() {
           final cid = item.contentId!;
           storage.unreadableContent = cid;
           const checkpoint = 'cloud.last_verify.v1';
+          final incompatible = await service.importContent(
+            name: 'incompatible.bin',
+            size: bytes.length,
+            readRange: _reader(bytes),
+          );
+          final incompatibleId = incompatible.contentId!;
+          final oversized = Uint8List.fromList([...bytes, 7]);
+          await storage.deleteStoredFile(incompatibleId);
+          await storage.storeFilePiece(
+            incompatibleId,
+            0,
+            1,
+            ContentManifest.defaultPieceSize,
+            oversized.length,
+            oversized,
+          );
 
           final initial = await nextCheck();
           expect(initial.delay, retryDelay);
@@ -2808,6 +2975,8 @@ void main() {
           expect((await nextCheck()).delay, dailyDelay);
           expect(await storage.getSetting(checkpoint), isNotNull);
           expect(await service.verifyItem(item), isTrue);
+          expect(service.replicaCount(incompatible), 0);
+          expect(await storage.loadFile(incompatibleId), oversized);
           expect(sync.fetches, isEmpty);
         } finally {
           await service.close();

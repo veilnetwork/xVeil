@@ -2683,6 +2683,14 @@ class HiddenVolumeStorage
     final fileId = manifest.contentId;
     return _fileSerialized(() async {
       final disk = await _odMeta(fileId);
+      if (suspects.isEmpty) {
+        if (disk == null) {
+          return AsyncFileStore(_as).repairWholeFileLength(manifest);
+        }
+        return disk['sz'] == manifest.size
+            ? StoredFileRepairResult.recheck
+            : StoredFileRepairResult.incompatibleLayout;
+      }
       if (disk != null) {
         final blobs = _blobs;
         if (blobs == null) return StoredFileRepairResult.resume;

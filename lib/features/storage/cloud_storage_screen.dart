@@ -35,11 +35,11 @@ import 'cloud_note_editor.dart';
 import 'cloud_shared_document_editor.dart';
 
 String _cloudVerificationFailure(AppL10n l, Object error) =>
-    l.cloudVerifyFailed(
-      error is CloudManifestUnavailable
-          ? l.cloudManifestUnavailable
-          : shownCause(error, kind: 'cloud-verification'),
-    );
+    l.cloudVerifyFailed(switch (error) {
+      CloudManifestUnavailable() => l.cloudManifestUnavailable,
+      CloudFileIntegrityFailure() => l.chatFileIntegrityFailed,
+      _ => shownCause(error, kind: 'cloud-verification'),
+    });
 
 String _cloudStorageUpdateFailure(AppL10n l, Object error) =>
     l.cloudStorageUpdateFailed(shownCause(error, kind: 'cloud-storage-update'));
