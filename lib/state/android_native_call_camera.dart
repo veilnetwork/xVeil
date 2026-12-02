@@ -121,15 +121,21 @@ class _CameraRequest {
   _CameraRequest(this.owner);
 
   final AndroidNativeCallCamera owner;
+  int pendingStats = 0;
+  int lastIssuedStats = 0;
+  int lastAppliedStats = 0;
 }
 
 class AndroidNativeCallCamera {
+  static const _startReplyTimeout = Duration(seconds: 5);
+  static const _platformReplyTimeout = Duration(seconds: 2);
+
   AndroidNativeCallCamera({MethodChannel? channel})
     : _channel = channel ?? const MethodChannel('xveil/native_call_camera');
 
   final MethodChannel _channel;
-  // MainActivity owns one Camera2 capture for all Dart bridge instances. Claim
-  // it before the first await: FIFO commands do not imply FIFO async replies.
+  // The Android plugin owns one Camera2 capture per Flutter engine. Claim it
+  // before the first await: FIFO commands do not imply FIFO async replies.
   static _CameraRequest? _activeRequest;
   _CameraRequest? _request;
   final Set<Future<void>> _drainingStops = {};
@@ -158,13 +164,15 @@ class AndroidNativeCallCamera {
     await stopped;
     if (!_owns(request)) return _finishSupersededStart();
     try {
-      final result = await _channel.invokeMapMethod<Object?, Object?>('start', {
-        'engine': engineAddress,
-        'width': width,
-        'height': height,
-        'fps': fps,
-        if (cameraId != null && cameraId.isNotEmpty) 'cameraId': cameraId,
-      });
+      final result = await _channel
+          .invokeMapMethod<Object?, Object?>('start', {
+            'engine': engineAddress,
+            'width': width,
+            'height': height,
+            'fps': fps,
+            if (cameraId != null && cameraId.isNotEmpty) 'cameraId': cameraId,
+          })
+          .timeout(_startReplyTimeout);
       // A later start/stop already owns the platform. In particular, never
       // clean up this stale reply with a global stop of its replacement.
       if (!_owns(request)) return _finishSupersededStart();
@@ -181,10 +189,10 @@ class AndroidNativeCallCamera {
         'camera_requested_fps': preview.fps,
         'camera_running': true,
       };
-      _statsTimer = Timer.periodic(
-        const Duration(seconds: 1),
-        (_) => unawaited(refreshStats()),
-      );
+      _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (request.pendingStats != 0) return;
+        unawaited(refreshStats());
+      });
       androidNativeCallCameraPreview.value = preview;
       // ValueNotifier listeners run synchronously and may stop or replace us.
       if (!_owns(request)) return _finishSupersededStart();
@@ -218,7 +226,9 @@ class AndroidNativeCallCamera {
 
   Future<List<AndroidNativeCameraDevice>> listDevices() async {
     try {
-      final values = await _channel.invokeListMethod<Object?>('list');
+      final values = await _channel
+          .invokeListMethod<Object?>('list')
+          .timeout(_platformReplyTimeout);
       return (values ?? const <Object?>[])
           .whereType<Map<Object?, Object?>>()
           .map(AndroidNativeCameraDevice.fromMap)
@@ -230,17 +240,23 @@ class AndroidNativeCallCamera {
   }
 
   Future<void> refreshStats() async {
+    final request = _request;
     final preview = _preview;
-    if (preview == null) return;
+    if (request == null || !_owns(request) || preview == null) return;
+    final poll = ++request.lastIssuedStats;
+    request.pendingStats++;
     try {
-      final value = await _channel.invokeMapMethod<Object?, Object?>('stats');
-      // A camera switch can complete while this platform reply is in flight.
-      // Retired capture stats must not clear the new texture or its mirroring.
+      final value = await _channel
+          .invokeMapMethod<Object?, Object?>('stats')
+          .timeout(_platformReplyTimeout);
       if (value == null ||
+          !_owns(request) ||
+          poll <= request.lastAppliedStats ||
           !identical(_preview, preview) ||
           !identical(androidNativeCallCameraPreview.value, preview)) {
         return;
       }
+      request.lastAppliedStats = poll;
       _diagnostics = {
         'camera_native': true,
         'camera_id': preview.cameraId,
@@ -250,12 +266,14 @@ class AndroidNativeCallCamera {
       };
       if (_diagnostics['camera_running'] == false) {
         _preview = null;
-        androidNativeCallCameraPreview.value = null;
         _statsTimer?.cancel();
         _statsTimer = null;
+        androidNativeCallCameraPreview.value = null;
       }
     } catch (_) {
       // Diagnostics must never affect capture or a running call.
+    } finally {
+      request.pendingStats--;
     }
   }
 
@@ -292,7 +310,7 @@ class AndroidNativeCallCamera {
       try {
         await _channel.invokeMethod<void>('stop');
       } catch (_) {
-        // Idempotent teardown; the Android activity owns a final cleanup too.
+        // The native plugin also stops capture when the window detaches.
       }
     }();
     _trackStop(stopped);

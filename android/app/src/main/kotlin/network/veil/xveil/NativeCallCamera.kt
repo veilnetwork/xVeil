@@ -143,26 +143,29 @@ class NativeCallCamera(
             val cameraThread = HandlerThread(
                 "xveil-call-camera",
                 Process.THREAD_PRIORITY_DISPLAY,
-            ).also { it.start() }
+            )
+            thread = cameraThread
+            cameraThread.start()
             val cameraHandler = Handler(cameraThread.looper)
-            val frameThread = HandlerThread("xveil-call-frame-copy").also { it.start() }
+            handler = cameraHandler
+            val frameThread = HandlerThread("xveil-call-frame-copy")
+            processingThread = frameThread
+            frameThread.start()
             val frameHandler = Handler(frameThread.looper)
+            processingHandler = frameHandler
             // Some OEM HandlerThread implementations publish the Looper
             // before applying the constructor priority. Set it again from the
             // owning threads so the policy is effective before camera open.
-            cameraHandler.post {
-                // THREAD_PRIORITY_DISPLAY is silently reset by this Xiaomi
-                // Camera2 stack; -1 is retained (verified through /proc/top)
-                // and still keeps availability callbacks ahead of normal work.
+            check(cameraHandler.post {
+                // This Xiaomi Camera2 stack resets THREAD_PRIORITY_DISPLAY.
+                // It retains -1, which keeps availability callbacks ahead of normal work.
                 Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE)
-            }
-            frameHandler.post {
+            }) { "Camera2 callback thread is unavailable" }
+            check(frameHandler.post {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE)
+            }) {
+                "Camera2 frame copy thread is unavailable"
             }
-            thread = cameraThread
-            handler = cameraHandler
-            processingThread = frameThread
-            processingHandler = frameHandler
             this.engineAddress = engineAddress
             resetStats()
             synchronized(statsLock) {

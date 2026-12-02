@@ -21,10 +21,14 @@ class _CameraPlatform {
   final starts = <String>[];
   _ReplyGate? nextStart;
   _ReplyGate? nextStop;
+  _ReplyGate? nextStats;
+  _ReplyGate? nextList;
   Object? startFailure;
   bool malformedStart = false;
+  bool stoppedStats = false;
   String? hardware;
   int texture = 0;
+  int statsCalls = 0;
 
   _CameraPlatform() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -87,7 +91,27 @@ class _CameraPlatform {
         }
         return null;
       case 'stats':
-        return <String, Object?>{'camera_running': hardware != null};
+        final gate = nextStats;
+        nextStats = null;
+        final reply = <String, Object?>{
+          'camera_running': hardware != null && !stoppedStats,
+          'frames': ++statsCalls,
+        };
+        if (gate != null) {
+          gate.entered.complete();
+          await gate.release.future;
+        }
+        return reply;
+      case 'list':
+        final gate = nextList;
+        nextList = null;
+        if (gate != null) {
+          gate.entered.complete();
+          await gate.release.future;
+        }
+        return [
+          {'id': 'back', 'label': 'Back camera', 'facing': 'back'},
+        ];
     }
     return null;
   }
@@ -282,6 +306,80 @@ void main() {
     expect(platform.hardware, isNull);
     expect(camera.diagnostics, isEmpty);
     expect(androidNativeCallCameraPreview.value, isNull);
+  });
+
+  test(
+    'unanswered camera start waits for native stop before fallback',
+    () async {
+      final camera = platform.owner();
+      final gate = platform.holdStart();
+      var settled = false;
+      final starting = platform.start(camera, 'front').then((value) {
+        settled = true;
+        return value;
+      });
+      await gate.entered.future;
+      final detach = platform.holdStop();
+      await detach.entered.future.timeout(const Duration(seconds: 6));
+      expect(platform.hardware, isNull);
+      expect(settled, isFalse);
+      detach.release.complete();
+      expect(await starting, isFalse);
+      expect(await platform.start(camera, 'back'), isTrue);
+      gate.release.complete();
+      await pumpEventQueue();
+      expect(platform.hardware, 'back');
+      expect(androidNativeCallCameraPreview.value?.cameraId, 'back');
+    },
+  );
+
+  test('unanswered device discovery leaves the camera picker usable', () async {
+    final camera = platform.owner();
+    final gate = _ReplyGate();
+    platform.gates.add(gate);
+    platform.nextList = gate;
+    final listing = camera.listDevices();
+    await gate.entered.future;
+    expect(await listing.timeout(const Duration(seconds: 3)), isEmpty);
+    expect((await camera.listDevices()).single.id, 'back');
+    gate.release.complete();
+  });
+
+  test('camera statistics resume without stacking timer requests', () async {
+    final camera = platform.owner();
+    final gate = _ReplyGate();
+    platform.gates.add(gate);
+    platform.nextStats = gate;
+    expect(await platform.start(camera, 'back'), isTrue);
+    await gate.entered.future;
+    final initial = platform.statsCalls;
+    await Future<void>.delayed(const Duration(milliseconds: 1250));
+    expect(platform.statsCalls, initial);
+    await Future<void>.delayed(const Duration(milliseconds: 2150));
+    expect(platform.statsCalls, greaterThan(initial));
+    expect(camera.diagnostics['frames'], greaterThan(initial));
+    gate.release.complete();
+    await pumpEventQueue();
+    expect(camera.diagnostics['frames'], greaterThan(initial));
+  });
+
+  test('older stopped stats cannot clear the current camera preview', () async {
+    final camera = platform.owner();
+    expect(await platform.start(camera, 'back'), isTrue);
+    await pumpEventQueue();
+    final gate = _ReplyGate();
+    platform.gates.add(gate);
+    platform.nextStats = gate;
+    platform.stoppedStats = true;
+    final older = camera.refreshStats();
+    await gate.entered.future;
+    platform.stoppedStats = false;
+    await camera.refreshStats();
+    gate.release.complete();
+    await older;
+    expect(camera.isRunning, isTrue);
+    expect(camera.diagnostics['camera_running'], isTrue);
+    expect(androidNativeCallCameraPreview.value?.cameraId, 'back');
   });
 
   test(
