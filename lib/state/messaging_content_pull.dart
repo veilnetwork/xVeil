@@ -2214,6 +2214,7 @@ extension _MessagingContentPull on MessagingService {
     }
     var ok = false;
     var handedOff = false;
+    var storedExportFailed = false;
     int? datagramProbeAtPiece;
     Object? lastError;
     ReliableStream? stream = initialStream;
@@ -2235,18 +2236,21 @@ extension _MessagingContentPull on MessagingService {
         // Another receive path may have completed the verified local blob
         // while this stream was waiting for its manifest. Save that copy
         // before reopening a route that may still be unavailable.
-        if (sink != null && savedPath != null) {
+        if (sink != null && savedPath != null && !storedExportFailed) {
           final hasLocalCopy = await _hasLocalDownloadCopy(cid);
           if (!isCurrent()) break;
           if (hasLocalCopy) {
-            final unusedStream = stream;
-            stream = null;
-            if (unusedStream != null) {
-              await _MessagingContentStreamLifecycle._abort(unusedStream);
+            final exported = await _exportStoredContentToSink(
+              cid,
+              sink,
+              savedPath,
+            );
+            if (exported != _StoredDownloadExport.sourceUnavailable) {
+              ok = exported == _StoredDownloadExport.saved;
+              break;
             }
             if (!isCurrent()) break;
-            ok = await _exportStoredContentToSink(cid, sink, savedPath);
-            break;
+            storedExportFailed = true;
           }
         }
         var payloadStarted = false;

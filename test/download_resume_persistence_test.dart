@@ -45,6 +45,7 @@ class _HeldStorage extends HiddenVolumeStorage {
   Object? readFailure;
   StackTrace? readFailureStack;
   String? refuseNextFile;
+  String? refuseFileLookup;
   @override
   Future<Uint8List?> loadFile(String id, {int? maxBytes}) async {
     await beforePayloadRead?.call(id);
@@ -73,6 +74,9 @@ class _HeldStorage extends HiddenVolumeStorage {
 
   @override
   Future<bool> hasFile(String id) async {
+    if (id == refuseFileLookup) {
+      throw const FileSystemException('Cannot inspect the stored copy');
+    }
     final gate = lookupRelease;
     if (gate != null) {
       lookupRelease = null;
@@ -337,6 +341,60 @@ void main() {
       expect(await file.readAsBytes(), existing);
       expect(transport.sends, sentBeforeStart);
     });
+  }
+
+  for (final refuseLookup in [false, true]) {
+    test(
+      'cold resume recovers a complete destination with an unusable store copy '
+      '(lookup refused: $refuseLookup)',
+      () async {
+        final bytes = Uint8List.fromList(List.generate(2048, (i) => i % 251));
+        final manifest = ContentManifest.fromBytes('complete.bin', bytes);
+        final id = manifest.contentId;
+        final dir = await Directory.systemTemp.createTemp(
+          'xveil-complete-save',
+        );
+        addTearDown(() => dir.delete(recursive: true));
+        final file = await File(
+          '${dir.path}/completed.bin',
+        ).writeAsBytes(bytes);
+        await s.storeFile('mf:$id', utf8.encode(jsonEncode(manifest.toJson())));
+        expect(
+          await service.downloadContentToFile(
+            peer,
+            id,
+            file.path,
+            write: (_, _) async => fail('the source is offline'),
+            close: () async {},
+          ),
+          ContentDownloadResult.requestedReoffer,
+        );
+        final wrong = Uint8List.fromList(bytes)..[0] ^= 0xff;
+        await s.storeFile(id, wrong);
+        await s.upsertContact(
+          Contact(nodeId: peer, status: ContactStatus.blocked),
+        );
+        if (refuseLookup) s.refuseFileLookup = id;
+        await restart();
+
+        service.downloadResumeStartDelay = Duration.zero;
+        final recovered = service.contentReceived.firstWhere(
+          (e) => e.contentId == id,
+        );
+        recovered.ignore();
+        final sentBeforeStart = transport.sends;
+        service.start();
+
+        expect(
+          (await recovered.timeout(const Duration(seconds: 5))).savedToPath,
+          file.path,
+        );
+        expect(await file.readAsBytes(), bytes);
+        expect(transport.sends, sentBeforeStart);
+        await restart();
+        expect(await service.pendingAutoResumeContentIds(), isEmpty);
+      },
+    );
   }
 
   test('a live content-gone reply preserves a complete destination', () async {

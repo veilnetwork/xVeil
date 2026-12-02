@@ -1122,7 +1122,9 @@ class _MessagingDownloadResume {
       final intent = (await _pendingDownloads())[contentId];
       if (intent == null || !isCurrent()) return;
       final path = intent.externalPath;
-      final hasStoredCopy = await _owner._storage.hasFile(contentId);
+      final hasStoredCopy = path == null
+          ? await _owner._storage.hasFile(contentId)
+          : await _owner._hasLocalDownloadCopy(contentId);
       if (!isCurrent()) return;
       // A saved path can refer to an earlier copy that was overwritten.
       // Reopen an outstanding external save so the destination is verified.
@@ -1139,9 +1141,9 @@ class _MessagingDownloadResume {
         } else {
           await _resumePlainFile(
             intent,
-            const [],
+            intent.peers,
             isCurrent,
-            localCopyOnly: true,
+            preferStoredCopy: true,
           );
         }
         return;
@@ -1312,9 +1314,9 @@ class _MessagingDownloadResume {
 
   Future<ContentDownloadResult?> _resumePlainFile(
     _PendingDownload intent,
-    List<NodeId> peers,
+    Iterable<NodeId> peers,
     bool Function() isCurrent, {
-    bool localCopyOnly = false,
+    bool preferStoredCopy = false,
     _PendingFileVerification? verifyOnly,
   }) async {
     if (!await _checkPlainDestination(intent, isCurrent) || !isCurrent()) {
@@ -1353,7 +1355,7 @@ class _MessagingDownloadResume {
       path,
       sink,
       userInitiated: false,
-      localCopyOnly: localCopyOnly,
+      preferStoredCopy: preferStoredCopy,
       destinationIdentity: expected,
       writeFailure: opened?.writeFailure,
       verifyOnly: verifyOnly,

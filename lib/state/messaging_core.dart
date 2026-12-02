@@ -3993,11 +3993,15 @@ class MessagingService {
         return ContentDownloadResult.noOffer;
       }
       if (hasStoredCopy) {
-        return await preparation.wait(
-              () => _exportStoredContentToSink(contentId, sink, savedPath),
-            )
-            ? ContentDownloadResult.started
-            : ContentDownloadResult.noOffer;
+        final exported = await preparation.wait(
+          () => _exportStoredContentToSink(contentId, sink, savedPath),
+        );
+        if (exported == _StoredDownloadExport.saved) {
+          return ContentDownloadResult.started;
+        }
+        if (exported == _StoredDownloadExport.failed) {
+          return ContentDownloadResult.noOffer;
+        }
       }
       _warmStreamPeer(peer, contentId: contentId);
       final retryPeers = await preparation.wait(
@@ -4116,7 +4120,7 @@ class MessagingService {
     String savedPath,
     VeilPlainFileSink destination, {
     required bool userInitiated,
-    bool localCopyOnly = false,
+    bool preferStoredCopy = false,
     String? destinationIdentity,
     FileSystemException? writeFailure,
     _PendingFileVerification? verifyOnly,
@@ -4145,6 +4149,22 @@ class MessagingService {
       _fetchSavePath[contentId] = (path: savedPath, sink: sink);
       bool ownsDestination() =>
           preparation.isCurrent() && _ownsFetchSavePath(contentId, sink);
+      Future<ContentDownloadResult?> verifySavedDestination() async {
+        if (sink.read == null) return null;
+        final verification = await preparation.wait(
+          () => _downloadResume.verificationFor(contentId, ownsDestination),
+        );
+        if (verification == null) return null;
+        return preparation.wait(
+          () => _verifyPendingFileOnDisk(
+            contentId,
+            verification,
+            sink,
+            isCurrent: ownsDestination,
+          ),
+        );
+      }
+
       if (verifyOnly != null) {
         return await preparation.wait(
           () => _verifyPendingFileOnDisk(
@@ -4161,30 +4181,18 @@ class MessagingService {
             '${contentId.substring(0, 12)} -> $savedPath',
       );
       _markContentDownloadStarted(contentId);
-      final hasStoredCopy =
-          localCopyOnly ||
-          await preparation.wait(() => _hasLocalDownloadCopy(contentId));
-      if (writeFailure != null && !hasStoredCopy) {
-        final verification = await preparation.wait(
-          () => _downloadResume.verificationFor(contentId, ownsDestination),
-        );
-        if (verification != null) {
-          final verified = await preparation.wait(
-            () => _verifyPendingFileOnDisk(
-              contentId,
-              verification,
-              sink,
-              isCurrent: ownsDestination,
-            ),
-          );
-          if (verified != null) return verified;
-        }
+      if (writeFailure != null) {
+        final verified = await verifySavedDestination();
+        if (verified != null) return verified;
         // The destination still needs bytes. Keep the saved request and let
         // the resumer surface the original OS error without opening a stream.
         throw writeFailure;
       }
-      final candidates = hasStoredCopy
-          ? peers
+      final hasStoredCopy =
+          preferStoredCopy ||
+          await preparation.wait(() => _hasLocalDownloadCopy(contentId));
+      final knownCandidates = hasStoredCopy
+          ? null
           : await preparation.wait(
               () => _downloadSourceCandidates(contentId, peers),
             );
@@ -4198,7 +4206,7 @@ class MessagingService {
               mode: _PendingDownload.modeFile,
               savedPath: savedPath,
               destinationIdentity: destinationIdentity,
-              peers: candidates,
+              peers: knownCandidates ?? peers,
               failedClose: closeSink,
               discardOnIntentWriteFailure: discardOnIntentWriteFailure,
             ),
@@ -4206,12 +4214,23 @@ class MessagingService {
         return ContentDownloadResult.noOffer;
       }
       if (hasStoredCopy) {
-        return await preparation.wait(
-              () => _exportStoredContentToSink(contentId, sink, savedPath),
-            )
-            ? ContentDownloadResult.started
-            : ContentDownloadResult.noOffer;
+        final exported = await preparation.wait(
+          () => _exportStoredContentToSink(contentId, sink, savedPath),
+        );
+        if (exported == _StoredDownloadExport.saved) {
+          return ContentDownloadResult.started;
+        }
+        if (exported == _StoredDownloadExport.failed) {
+          return ContentDownloadResult.noOffer;
+        }
+        final recovered = await verifySavedDestination();
+        if (recovered != null) return recovered;
       }
+      final candidates =
+          knownCandidates ??
+          await preparation.wait<List<NodeId>>(
+            () => _downloadSourceCandidates(contentId, peers),
+          );
       final activeFetch = _contentFetching.active(contentId);
       if (activeFetch != null && activeFetch.sink == null) {
         await preparation.wait(
@@ -4618,11 +4637,14 @@ class MessagingService {
     );
   }
 
-  Future<bool> _exportStoredContentToSink(
+  /// A source failure can leave the destination open for a network pull to
+  /// reuse the verified bytes already written to it.
+  Future<_StoredDownloadExport> _exportStoredContentToSink(
     String contentId,
     _FetchSink sink,
-    String savedPath,
-  ) async {
+    String savedPath, {
+    bool allowSourceFallback = true,
+  }) async {
     final short = contentId.substring(0, 12);
     void checkOwner() {
       if (!_ownsFetchSavePath(contentId, sink)) {
@@ -4630,37 +4652,42 @@ class MessagingService {
       }
     }
 
-    try {
+    Future<T> readSource<T>(Future<T> Function() read) async {
       checkOwner();
-      if (!await _storage.hasFile(contentId)) {
-        throw StateError('Stored download is no longer available');
+      final T value;
+      try {
+        value = await read();
+      } catch (error) {
+        throw _StoredDownloadSourceUnavailable(error);
       }
       checkOwner();
-      final mfBytes = await _storage.loadFile('mf:$contentId');
-      checkOwner();
-      final String name;
-      final int total;
-      final Uint8List? legacyBytes;
-      if (mfBytes != null) {
-        final manifest = ContentManifest.fromJson(
-          jsonDecode(utf8.decode(mfBytes)) as Map<String, dynamic>,
-        );
+      return value;
+    }
+
+    var keepDestination = false;
+    try {
+      if (!await readSource(() => _storage.hasFile(contentId))) {
+        throw const _StoredDownloadSourceUnavailable('Stored file is missing');
+      }
+      final manifest = await readSource(() async {
+        final mfBytes = await _storage.loadFile('mf:$contentId');
+        if (mfBytes == null) return _offered[contentId]?.values.firstOrNull;
+        final json = jsonDecode(utf8.decode(mfBytes));
+        final manifest = json is Map<String, dynamic>
+            ? ContentManifest.fromJson(json)
+            : null;
         if (manifest == null || manifest.contentId != contentId) {
-          throw StateError('stored manifest does not bind content id');
+          throw const FormatException('Stored manifest does not match');
         }
-        name = manifest.name;
-        total = manifest.size;
-        legacyBytes = null;
-      } else {
-        // Old stores may have a local blob without a stream manifest.
-        final bytes = await _storage.loadFile(contentId);
-        checkOwner();
-        if (bytes == null) {
-          throw StateError('Stored download is no longer available');
-        }
-        name = contentId;
-        total = bytes.length;
-        legacyBytes = bytes;
+        return manifest;
+      });
+      final name = manifest?.name ?? contentId;
+      // Older local blobs can have a recorded size without a stream manifest.
+      final total = await readSource(() => _storage.fileSize(contentId));
+      if (total == null ||
+          total < 0 ||
+          (manifest != null && total != manifest.size)) {
+        throw const _StoredDownloadSourceUnavailable('Stored size mismatch');
       }
 
       final read = sink.read;
@@ -4673,17 +4700,19 @@ class MessagingService {
             'xVeil[content]: exporting stored $short '
             '(${total}B) -> $savedPath',
       );
-      const chunkSize = 1024 * 1024;
+      final chunkSize = manifest?.pieceSize ?? 1024 * 1024;
       var offset = 0;
       while (offset < total) {
         final end = (offset + chunkSize).clamp(offset, total);
         final length = end - offset;
-        final bytes = legacyBytes == null
-            ? await _storage.readFileRange(contentId, offset, length)
-            : Uint8List.sublistView(legacyBytes, offset, end);
-        checkOwner();
-        if (bytes == null || bytes.length != length) {
-          throw StateError('stored range missing at $offset+$length');
+        final bytes = await readSource(
+          () => _storage.readFileRange(contentId, offset, length),
+        );
+        if (bytes == null ||
+            bytes.length != length ||
+            (manifest != null &&
+                !manifest.verifyPiece(offset ~/ chunkSize, bytes))) {
+          throw const _StoredDownloadSourceUnavailable('Stored piece invalid');
         }
         var matching = 0;
         if (read != null) {
@@ -4732,14 +4761,26 @@ class MessagingService {
         progressTotal: total,
         savedToPath: savedPath,
       );
-      if (mfBytes == null) _clearGroupPullSources(contentId);
+      if (manifest == null) _clearGroupPullSources(contentId);
       devLog(
         () =>
             'xVeil[content]: COMPLETE $short (${total}B) exported to $savedPath',
       );
-      return true;
+      return _StoredDownloadExport.saved;
     } on _DownloadPreparationRetired {
-      return false;
+      return _StoredDownloadExport.failed;
+    } on _StoredDownloadSourceUnavailable catch (error) {
+      devLog(
+        () => 'xVeil[content]: stored export source $short: ${error.reason}',
+      );
+      if (_ownsFetchSavePath(contentId, sink)) {
+        if (allowSourceFallback) {
+          keepDestination = true;
+          return _StoredDownloadExport.sourceUnavailable;
+        }
+        if (!_contentFailed.isClosed) _contentFailed.add(contentId);
+      }
+      return _StoredDownloadExport.failed;
     } catch (e) {
       devLog(() => 'xVeil[content]: export stored $short failed: $e');
       if (_ownsFetchSavePath(contentId, sink) && !_contentFailed.isClosed) {
@@ -4748,12 +4789,14 @@ class MessagingService {
         }
         _contentFailed.add(contentId);
       }
-      return false;
+      return _StoredDownloadExport.failed;
     } finally {
-      _forgetFetchSavePath(contentId, owner: sink.saveOwner);
-      try {
-        await sink.close();
-      } catch (_) {}
+      if (!keepDestination) {
+        _forgetFetchSavePath(contentId, owner: sink.saveOwner);
+        try {
+          await sink.close();
+        } catch (_) {}
+      }
     }
   }
 
@@ -4768,7 +4811,12 @@ class MessagingService {
       } catch (_) {}
       return true;
     }
-    await _exportStoredContentToSink(contentId, sink, savedPath);
+    await _exportStoredContentToSink(
+      contentId,
+      sink,
+      savedPath,
+      allowSourceFallback: false,
+    );
     return true;
   }
 

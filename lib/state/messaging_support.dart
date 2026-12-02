@@ -462,6 +462,14 @@ enum ContentDownloadResult {
 /// Retry state for a saved download request.
 enum ContentResumeState { retrying, paused }
 
+enum _StoredDownloadExport { saved, sourceUnavailable, failed }
+
+class _StoredDownloadSourceUnavailable implements Exception {
+  const _StoredDownloadSourceUnavailable(this.reason);
+
+  final Object reason;
+}
+
 /// A live byte source the SENDER serves a large file from directly — the user's
 /// ORIGINAL file on disk — instead of a stored/duplicated copy. [read] returns
 /// exactly [length] bytes at [offset]; [close] releases the underlying handle

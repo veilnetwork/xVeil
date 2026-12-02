@@ -373,10 +373,14 @@ void main() {
     tB.peer = tA;
   }
 
-  for (final streamAlreadyOpen in [false, true]) {
+  for (final (streamAlreadyOpen, damagedCopy) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
     test(
-      'plaintext download survives a local copy lookup error '
-      '(stream already open: $streamAlreadyOpen)',
+      'plaintext download survives an unusable local copy '
+      '(stream already open: $streamAlreadyOpen, damaged copy: $damagedCopy)',
       () async {
         await mB.dispose();
         await sB.close();
@@ -389,7 +393,8 @@ void main() {
         mB = _makeService(tB, sB)..start();
 
         final bytes = _rnd(100000, 263);
-        final cid = await offerToB(bytes, 'local-copy-unavailable.bin');
+        const name = 'local-copy-unavailable.bin';
+        final cid = await offerToB(bytes, name);
         if (streamAlreadyOpen) {
           tB.onStreamOpen = () => storage.heldContentId = cid;
         } else {
@@ -419,9 +424,19 @@ void main() {
         );
         await storage.entered.future.timeout(const Duration(seconds: 5));
         expect(tB.openStreamAttempts[a.hex] ?? 0, streamAlreadyOpen ? 1 : 0);
-        storage.release.completeError(
-          const FileSystemException('Cannot look up the local copy'),
-        );
+        if (damagedCopy) {
+          final manifest = ContentManifest.fromBytes(name, bytes);
+          await storage.storeFile(cid, Uint8List.fromList(bytes)..[0] ^= 0xff);
+          await storage.storeFile(
+            'mf:$cid',
+            utf8.encode(jsonEncode(manifest.toJson())),
+          );
+          storage.release.complete();
+        } else {
+          storage.release.completeError(
+            const FileSystemException('Cannot look up the local copy'),
+          );
+        }
 
         await lookup;
         expect(
@@ -2127,6 +2142,81 @@ void main() {
     },
   );
 
+  for (final restart in [false, true]) {
+    test(
+      'a damaged stored copy falls back to the holder (restart: $restart)',
+      () async {
+        final bytes = _rnd(400000, 219);
+        const name = 'repair-export.bin';
+        final id = await offerToB(bytes, name);
+        final manifest = ContentManifest.fromBytes(name, bytes);
+        expect(manifest.contentId, id);
+        final dir = await Directory.systemTemp.createTemp(
+          'xveil-export-repair',
+        );
+        addTearDown(() => dir.delete(recursive: true));
+        final file = File('${dir.path}/selected.bin')
+          ..createSync(exclusive: true);
+
+        if (restart) {
+          cutLink();
+          await mB.downloadContentToFile(
+            a,
+            id,
+            file.path,
+            write: (_, _) async => fail('the network is offline'),
+            close: () async {},
+          );
+          expect(await mB.pendingAutoResumeContentIds(), [id]);
+          await mB.dispose();
+          healLink();
+          mB = _makeService(tB, sB)..downloadResumeStartDelay = Duration.zero;
+        }
+
+        final damaged = Uint8List.fromList(bytes)..[manifest.pieceSize] ^= 0xff;
+        await sB.storeFile(id, damaged);
+        await sB.storeFile(
+          'mf:$id',
+          utf8.encode(jsonEncode(manifest.toJson())),
+        );
+        expect(await sB.hasFile(id), isTrue);
+        tB.openStreamAttempts.clear();
+        final saved = mB.contentReceived.firstWhere((e) => e.contentId == id);
+        saved.ignore();
+        if (restart) {
+          mB.start();
+        } else {
+          final sink = (await veilPlainFileSinkOpener(
+            file.path,
+            resume: true,
+            expectedIdentity: plainDownloadDestinationIdentity(file.path),
+          ))!;
+          await mB.downloadContentToFile(
+            a,
+            id,
+            file.path,
+            write: (offset, piece) {
+              expect(
+                piece,
+                Uint8List.sublistView(bytes, offset, offset + piece.length),
+              );
+              return sink.write(offset, piece);
+            },
+            close: sink.close,
+          );
+        }
+
+        expect(
+          (await saved.timeout(const Duration(seconds: 5))).savedToPath,
+          file.path,
+        );
+        expect(manifest.verifyWhole(await file.readAsBytes()), isTrue);
+        expect(await mB.contentSavedPath(id), file.path);
+        expect(tB.openStreamAttempts[a.hex], greaterThan(0));
+      },
+    );
+  }
+
   for (final (previousFile, lostAtOpen, extraByte) in [
     (null, false, false),
     ('another path', false, false),
@@ -2207,7 +2297,7 @@ void main() {
             );
           };
         }
-        if (lostAtOpen || extraByte) {
+        if (extraByte) {
           final failed = mB.contentDownloadFailed.firstWhere((id) => id == cid);
           mB.start();
           await failed.timeout(const Duration(seconds: 5));
@@ -2215,7 +2305,7 @@ void main() {
           expect(await mB.contentSavedPath(cid), isNull);
           expect(tB.openStreamAttempts, isEmpty);
           expect(tB.sendsTo, isEmpty);
-          if (extraByte) expect(await destination.readAsBytes(), oversized);
+          expect(await destination.readAsBytes(), oversized);
           return;
         }
         mB.start();
@@ -2223,11 +2313,13 @@ void main() {
         expect(await mB.contentSavedPath(cid), destination.path);
         expect(await destination.readAsBytes(), data);
         expect(await mB.pendingAutoResumeContentIds(), isEmpty);
-        if (localCopy) {
+        if (localCopy && !lostAtOpen) {
           expect(tB.openStreamAttempts, isEmpty);
           expect(tB.sendsTo, isEmpty);
         } else {
-          if (!samePath) expect(await previous.readAsBytes(), data);
+          if (!localCopy && !samePath) {
+            expect(await previous.readAsBytes(), data);
+          }
           expect(tB.openStreamAttempts, isNotEmpty);
         }
       },
