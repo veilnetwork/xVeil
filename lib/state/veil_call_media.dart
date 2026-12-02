@@ -812,6 +812,7 @@ class VeilCallMediaController implements CallMediaController {
   // Unlike mediaEpoch, this is claimed BEFORE start's first await, including
   // the teardown of a previous engine. A later same-call start must win too.
   int _startOperationEpoch = 0;
+  final _startupRetirements = <Future<void>>{};
   Future<void>? _devicePreferencesReady;
   String? _devicePreferencesFailedForCall;
   String? _selectedCameraId;
@@ -1889,22 +1890,47 @@ class VeilCallMediaController implements CallMediaController {
     bool retryInactiveDirect = true,
     int? rebuildNetworkGeneration,
   }) async {
+    final previousMediaEpoch = _mediaEpoch;
     final retired = rebuildNetworkGeneration == null ? null : Completer<void>();
     final networkChanges = retired == null
         ? null
         : _transport.networkChangeStarts.listen((_) {
             if (!retired.isCompleted) retired.complete();
           });
+    var started = false;
     try {
-      return await _startOnNetwork(
+      started = await _startOnNetwork(
         call,
         request,
         retryInactiveDirect: retryInactiveDirect,
         rebuildNetworkGeneration: rebuildNetworkGeneration,
         retired: retired,
       );
+      return started;
     } finally {
       unawaited(networkChanges?.cancel());
+      if (!started &&
+          request == _startOperationEpoch &&
+          _mediaEpoch != previousMediaEpoch &&
+          _activeCall?.callId == call.callId &&
+          (_engine != null || _chan != null)) {
+        await _retireFailedStartup(request);
+      }
+    }
+  }
+
+  Future<void> _retireFailedStartup(int request) async {
+    // Keep the call available to relay fallback. Stop the incomplete session
+    // and let a concurrent hangup join the teardown of its detached engine.
+    final completion = Completer<void>();
+    _startupRetirements.add(completion.future);
+    try {
+      await _stopSession(clearActiveCall: false, startingRequest: request);
+    } catch (_) {
+      devLog(() => 'xVeil[call-media]: failed startup cleanup did not finish');
+    } finally {
+      _startupRetirements.remove(completion.future);
+      completion.complete();
     }
   }
 
@@ -2180,21 +2206,16 @@ class VeilCallMediaController implements CallMediaController {
     );
     if (engine == null) {
       devLog(() => 'xVeil[call-media]: engine create failed');
-      _transport.closeMediaChannel(chan);
-      _chan = null;
-      _chanPeer = null;
       return false;
     }
+    // Publish ownership before the native configuration calls can fail.
+    _engine = engine;
     final feedback = useIndependentCallTransportFeedback(
       call.peerProtocolVersion,
       nativeSupportsFeedback:
           VeilMediaEngine.supportsIndependentTransportFeedback,
     );
     if (!engine.setIndependentTransportFeedback(feedback)) {
-      engine.dispose();
-      _transport.closeMediaChannel(chan);
-      _chan = null;
-      _chanPeer = null;
       return false;
     }
     _videoFramingEligible = feedback && highQuality;
@@ -2238,11 +2259,6 @@ class VeilCallMediaController implements CallMediaController {
         devLog(
           () => 'xVeil[call-media]: compact relay mode rejected rc=$batchingRc',
         );
-        engine.dispose();
-        _transport.closeMediaChannel(chan);
-        _chan = null;
-        _chanPeer = null;
-        _chanTransport = null;
         return false;
       }
       _mediaBatching = true;
@@ -2257,13 +2273,8 @@ class VeilCallMediaController implements CallMediaController {
     // still receive, but a live UI change must report refusal, not success.
     if (engine.supportsNoiseSuppression &&
         !engine.setNoiseSuppression(_noiseSuppressionEnabled)) {
-      engine.dispose();
-      _transport.closeMediaChannel(chan);
-      _chan = null;
-      _chanPeer = null;
       return false;
     }
-    _engine = engine;
     _startControlPolling();
     _diagnosticMediaController = this;
     // Device discovery and routing yield to stop/rebuild. Neither an old call
@@ -2274,24 +2285,16 @@ class VeilCallMediaController implements CallMediaController {
         _engine == engine &&
         _activeCall?.callId == call.callId;
     bool currentStartupEngine() => currentStart() && currentEngine();
-    Future<bool> retireStartup() async {
-      if (requested() && currentEngine() && _chan == chan) {
-        // Release only this incomplete session. The live call and its
-        // capture preferences still belong to the next route attempt.
-        await _stopSession(clearActiveCall: false, startingRequest: request);
-      }
-      return false;
-    }
 
     await whileOnNetwork(
       _restoreMicrophonePreference(engine, isCurrent: currentStartupEngine)
           .then((_) => true),
     );
-    if (!currentStartupEngine()) return retireStartup();
+    if (!currentStartupEngine()) return false;
     final systemOutput = await whileOnNetwork(
       _restoreSpeakerPreference(engine, isCurrent: currentStartupEngine),
     );
-    if (!currentStartupEngine()) return retireStartup();
+    if (!currentStartupEngine()) return false;
     // Liveness signal for the call FSM: poll rx_pkts so it can tell the peer's
     // media is still arriving even when the durable signaling heartbeat lags.
     _statsTimer?.cancel();
@@ -2663,7 +2666,7 @@ class VeilCallMediaController implements CallMediaController {
     engine.setMicMuted(initialMute);
     // Select communication/headset routing before opening the physical streams.
     await whileOnNetwork(_audioRouter.useDefaultFor(call.media));
-    if (!currentStartupEngine()) return retireStartup();
+    if (!currentStartupEngine()) return false;
     final microphonePermission = _microphonePermission;
     final mute = captureMuted(microphonePermission);
     if (mute != initialMute) engine.setMicMuted(mute);
@@ -2777,7 +2780,7 @@ class VeilCallMediaController implements CallMediaController {
       devLog(() => 'xVeil[call-media]: startVideo=$videoOk');
       if (videoOk) {
         if (Platform.isAndroid) await _startAndroidVideoRenderer(engine);
-        if (!currentStartupEngine()) return retireStartup();
+        if (!currentStartupEngine()) return false;
       }
       // Drive the send stream from the real camera for a video call (screen
       // capture is a separate path). Apple platforms capture natively inside
@@ -2844,7 +2847,7 @@ class VeilCallMediaController implements CallMediaController {
         }
       }
     }
-    if (!currentStartupEngine()) return retireStartup();
+    if (!currentStartupEngine()) return false;
     final ok = audioOk || videoOk;
     devLog(() => 'xVeil[call-media]: controller start result=$ok');
     return ok;
@@ -3086,7 +3089,10 @@ class VeilCallMediaController implements CallMediaController {
   }
 
   @override
-  Future<void> stop() => _stopSession(clearActiveCall: true);
+  Future<void> stop() => Future.wait([
+    ..._startupRetirements,
+    _stopSession(clearActiveCall: true),
+  ]);
 
   Future<void> _retireNativeSource(
     VeilMediaEngine? engine,

@@ -216,6 +216,29 @@ class _LivenessEngine extends _Engine {
   };
 }
 
+class _ThrowingStartupEngine extends _HandoverEngine {
+  _ThrowingStartupEngine({required this.duringConfiguration});
+
+  final bool duringConfiguration;
+  final failure = StateError('audio engine unavailable');
+  int disposals = 0;
+
+  @override
+  bool setNoiseSuppression(bool enabled) {
+    if (duringConfiguration) throw failure;
+    return super.setNoiseSuppression(enabled);
+  }
+
+  @override
+  bool startAudio({bool send = true, bool recv = true}) => throw failure;
+
+  @override
+  void dispose() {
+    disposals++;
+    super.dispose();
+  }
+}
+
 class _PlayoutEvidenceEngine extends _LivenessEngine {
   _PlayoutEvidenceEngine() : super(5);
 
@@ -2100,7 +2123,11 @@ void main() {
             expect(engine.mutes, isNotEmpty);
             expect(engine.mutes, everyElement(isTrue));
           }
-          expect(engine.audioStops, failure == 'selection' ? 0 : 1);
+          expect(engine.audioStops, switch (failure) {
+            'selection' => 0,
+            'stop' => 2, // The aborted startup also retires the engine.
+            _ => 1,
+          });
           expect(
             engine.selected,
             failure == 'stop' ? ['2'] : ['2', 'system-default'],
@@ -4262,16 +4289,53 @@ void main() {
     }
   });
 
+  for (final duringConfiguration in [true, false]) {
+    test('failed media startup leaves the same call free to open relay '
+        '(configuration=$duringConfiguration)', () async {
+      final transport = _HandoverTransport();
+      final failed = _ThrowingStartupEngine(
+        duringConfiguration: duringConfiguration,
+      );
+      final replacement = _HandoverEngine();
+      final controller = VeilCallMediaController(
+        transport,
+        engineFactory:
+            ({required veilChan, required localId, required peerId}) =>
+                veilChan == 42 ? failed : replacement,
+      );
+      try {
+        await expectLater(
+          controller.start(_call(direct: true)),
+          throwsA(same(failed.failure)),
+        );
+        expect(failed.disposals, 1);
+        expect(transport.closed, [42]);
+        expect(controller.activeTransport, isNull);
+
+        expect(await controller.switchRoute(CallTransportKind.relay), isTrue);
+        expect(controller.activeTransport, CallTransportKind.relay);
+        expect(replacement.disposed, isFalse);
+        expect(failed.disposals, 1);
+        expect(transport.closed, [42]);
+      } finally {
+        await controller.stop();
+        await transport.networkDispatches.close();
+      }
+      expect(transport.closed, [42, 43]);
+    });
+  }
+
   test(
-    'real controller rejects output failure and refused receive-only mute',
+    'real controller retires media after output failure or refused mute',
     () async {
       for (final engine in [
         _Engine(playout: 0),
         _Engine(capture: -1),
         _Engine(muteAccepted: false),
       ]) {
+        final transport = _Transport();
         final controller = VeilCallMediaController(
-          _Transport(),
+          transport,
           engineFactory:
               ({required veilChan, required localId, required peerId}) =>
                   engine,
@@ -4279,10 +4343,13 @@ void main() {
         try {
           expect(await controller.start(_call()), isFalse);
           expect(controller.startedWithoutMicrophone, isFalse);
+          expect(controller.activeTransport, isNull);
+          expect(transport.closed, [42]);
+          expect(engine.disposed, isTrue);
         } finally {
           await controller.stop();
         }
-        expect(engine.disposed, isTrue);
+        expect(transport.closed, [42]);
       }
     },
   );
