@@ -490,3 +490,9 @@ typedef _FetchSink = ({
   // tier (nothing prior to trust).
   Future<Uint8List?> Function(int offset, int length)? read,
 });
+
+typedef _PendingFileVerification = ({
+  ContentManifest? manifest,
+  String name,
+  int size,
+});

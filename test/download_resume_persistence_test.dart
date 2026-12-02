@@ -13,7 +13,7 @@ import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/transport/loopback_transport.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart'
-    show contentGoneEnvelope;
+    show contentGoneEnvelope, contentManifestEnvelope;
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/state/messaging.dart';
@@ -44,6 +44,7 @@ class _HeldStorage extends HiddenVolumeStorage {
   int registryReads = 0;
   Object? readFailure;
   StackTrace? readFailureStack;
+  String? refuseNextFile;
   @override
   Future<Uint8List?> loadFile(String id, {int? maxBytes}) async {
     await beforePayloadRead?.call(id);
@@ -88,6 +89,10 @@ class _HeldStorage extends HiddenVolumeStorage {
     String? name,
     List<String> retireHints = const [],
   }) async {
+    if (id == refuseNextFile) {
+      refuseNextFile = null;
+      throw const FileSystemException('Injected manifest write failure');
+    }
     if (id == registry && release != null) {
       final gate = release!;
       release = null;
@@ -390,6 +395,114 @@ void main() {
     expect(await service.pendingAutoResumeContentIds(), isEmpty);
     expect(await service.contentSavedPath(id), file.path);
     expect(await file.readAsBytes(), bytes);
+  });
+
+  for (final (blocked, changed, extraByte) in [
+    (false, false, false),
+    (true, false, false),
+    (true, true, false),
+    (true, false, true),
+  ]) {
+    test(
+      'cold resume reconstructs a missing manifest '
+      '(blocked=$blocked, changed=$changed, extra byte=$extraByte)',
+      () async {
+        final dir = await Directory.systemTemp.createTemp(
+          'xveil-missing-manifest',
+        );
+        addTearDown(() => dir.delete(recursive: true));
+        final bytes = Uint8List.fromList(List.generate(32000, (i) => i % 251));
+        final manifest = ContentManifest.fromBytes('original-name.bin', bytes);
+        final id = manifest.contentId;
+        final onDisk = Uint8List(bytes.length + (extraByte ? 1 : 0))
+          ..setRange(0, bytes.length, bytes);
+        if (changed) onDisk[1024] ^= 0xff;
+        final file = await File(
+          '${dir.path}/user-selected-name.bin',
+        ).writeAsBytes(onDisk);
+        await s.appendMessage(
+          Message(
+            id: 'existing-offer',
+            conversationId: peer.hex,
+            direction: MessageDirection.incoming,
+            body: manifest.name,
+            timestamp: DateTime.now(),
+            fileContentId: id,
+            fileName: manifest.name,
+            fileSize: bytes.length,
+          ),
+        );
+        expect(
+          await service.downloadContentToFile(
+            peer,
+            id,
+            file.path,
+            write: (_, _) async => fail('the source is offline'),
+            close: () async {},
+          ),
+          ContentDownloadResult.requestedReoffer,
+        );
+        expect(await s.loadFile('mf:$id'), isNull);
+        if (blocked) {
+          await s.upsertContact(
+            Contact(nodeId: peer, status: ContactStatus.blocked),
+          );
+        }
+        await restart();
+
+        final sentBeforeStart = transport.sends;
+        service.downloadResumeStartDelay = Duration.zero;
+        if (changed || extraByte) {
+          final paused = service.contentResumeState.firstWhere(
+            (states) => states[id] == ContentResumeState.paused,
+          );
+          service.start();
+          await paused.timeout(const Duration(seconds: 5));
+          expect(await service.contentSavedPath(id), isNull);
+          expect(await service.pendingAutoResumeContentIds(), [id]);
+        } else {
+          final saved = service.contentReceived.firstWhere(
+            (e) => e.contentId == id,
+          );
+          service.start();
+          expect(
+            (await saved.timeout(const Duration(seconds: 5))).savedToPath,
+            file.path,
+          );
+          await restart();
+          expect(await service.pendingAutoResumeContentIds(), isEmpty);
+          expect(await service.contentSavedPath(id), file.path);
+        }
+        expect(transport.sends, sentBeforeStart);
+        expect(await file.readAsBytes(), onDisk);
+      },
+    );
+  }
+
+  test('a repeated offer retries a refused manifest write', () async {
+    final manifest = ContentManifest.fromBytes(
+      'retry-manifest.bin',
+      Uint8List(32000),
+    );
+    final id = manifest.contentId;
+    expect(
+      await service.downloadContent(peer, id),
+      ContentDownloadResult.requestedReoffer,
+    );
+    final frame = InboundMessage(
+      src: peer,
+      payload: contentManifestEnvelope(jsonEncode(manifest.toJson())).encode(),
+      provenance: SenderProvenance.sessionPeer,
+    );
+    s.refuseNextFile = 'mf:$id';
+    await service.deliverInbound(frame);
+    await pumpEventQueue();
+    expect(s.refuseNextFile, isNull);
+    expect(await s.loadFile('mf:$id'), isNull);
+
+    await service.deliverInbound(frame);
+    await pumpEventQueue();
+    expect(await s.loadFile('mf:$id'), isNotNull);
   });
 
   test('a completed download no longer points at a replaced file', () async {

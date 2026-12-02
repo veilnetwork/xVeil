@@ -93,7 +93,7 @@ class _MessagingDownloadResume {
   final Map<String, _DownloadCancellation> _cancellations = {};
   final Map<String, _DownloadCompletion> _completions = {};
   final Set<String> _parked = {};
-  final Set<String> _persistedManifests = {};
+  final Map<String, Object> _persistedManifests = {};
   final Map<String, int> _activePullCount = {};
 
   StreamSubscription<String>? _failedSub;
@@ -550,7 +550,7 @@ class _MessagingDownloadResume {
     if (!isCurrent()) return;
     final manifest = _owner._offered[contentId]?.values.firstOrNull;
     if (manifest != null) {
-      unawaited(_owner._persistServeManifest(manifest));
+      unawaited(persistManifestIfPending(manifest));
     }
   }
 
@@ -572,12 +572,26 @@ class _MessagingDownloadResume {
       _owner._contentAvailability.hasPending(contentId);
 
   Future<void> persistManifestIfPending(ContentManifest manifest) async {
-    if (!_persistedManifests.add(manifest.contentId)) return;
-    if (!(await _pendingDownloads()).containsKey(manifest.contentId)) {
-      _persistedManifests.remove(manifest.contentId);
-      return;
+    final cid = manifest.contentId;
+    if (_owner._disposed || _persistedManifests.containsKey(cid)) return;
+    final attempt = Object();
+    _persistedManifests[cid] = attempt;
+    var persisted = false;
+    try {
+      if (!(await _pendingDownloads()).containsKey(cid) ||
+          _owner._disposed ||
+          !identical(_persistedManifests[cid], attempt)) {
+        return;
+      }
+      await _owner._writeServeManifest(manifest);
+      persisted = true;
+    } catch (error, stack) {
+      _report('download-resume-manifest-write', cause: error, stack: stack);
+    } finally {
+      if (!persisted && identical(_persistedManifests[cid], attempt)) {
+        _persistedManifests.remove(cid);
+      }
     }
-    await _owner._persistServeManifest(manifest);
   }
 
   Future<ContentManifest?> loadPersistedManifest(String contentId) async {
@@ -592,6 +606,38 @@ class _MessagingDownloadResume {
     } catch (_) {
       return null;
     }
+  }
+
+  Future<_PendingFileVerification?> verificationFor(
+    String contentId,
+    bool Function() isCurrent,
+  ) async {
+    final manifest = await loadPersistedManifest(contentId);
+    if (!isCurrent()) return null;
+    if (manifest != null) {
+      return (manifest: manifest, name: manifest.name, size: manifest.size);
+    }
+
+    // The full manifest is optional during receipt. A durable offer can
+    // supply the original name and length even after a failed manifest write.
+    // These are only hints: the reconstructed content ID must still match.
+    final intent = (await _pendingDownloads())[contentId];
+    if (intent == null || !isCurrent()) return null;
+    for (final peer in intent.peers) {
+      final messages = await _owner._storage.loadMessages(peer.hex);
+      if (!isCurrent()) return null;
+      for (final message in messages) {
+        if (message.fileContentId != contentId && message.fileId != contentId) {
+          continue;
+        }
+        final name = message.fileName;
+        final size = message.fileSize;
+        if (name != null && name.isNotEmpty && size != null && size >= 0) {
+          return (manifest: null, name: name, size: size);
+        }
+      }
+    }
+    return null;
   }
 
   bool _isComplete(String contentId) {
@@ -848,7 +894,7 @@ class _MessagingDownloadResume {
     if (!(await _pendingDownloads()).containsKey(contentId)) return;
     if (_isComplete(contentId)) return;
     if (manifest != null) {
-      unawaited(_owner._persistServeManifest(manifest));
+      unawaited(persistManifestIfPending(manifest));
     }
     // A reply to our own reoffer has the same metadata and does not establish
     // a new file route. Keep the pause even if that reply arrived very late.
@@ -1159,6 +1205,9 @@ class _MessagingDownloadResume {
           for (final peer in peers) {
             _owner._contentAvailability.rememberManifest(peer, manifest);
           }
+        } else if (await _verifyCompletedDestination(intent, isCurrent) ||
+            !isCurrent()) {
+          return;
         }
       }
       devLog(
@@ -1250,13 +1299,13 @@ class _MessagingDownloadResume {
     bool Function() isCurrent,
   ) async {
     if (intent.externalPath == null) return false;
-    final manifest = await loadPersistedManifest(intent.contentId);
-    if (manifest == null || !isCurrent()) return false;
+    final verification = await verificationFor(intent.contentId, isCurrent);
+    if (verification == null || !isCurrent()) return false;
     return await _resumePlainFile(
           intent,
           const [],
           isCurrent,
-          verifyOnly: manifest,
+          verifyOnly: verification,
         ) !=
         null;
   }
@@ -1266,7 +1315,7 @@ class _MessagingDownloadResume {
     List<NodeId> peers,
     bool Function() isCurrent, {
     bool localCopyOnly = false,
-    ContentManifest? verifyOnly,
+    _PendingFileVerification? verifyOnly,
   }) async {
     if (!await _checkPlainDestination(intent, isCurrent) || !isCurrent()) {
       return ContentDownloadResult.noOffer;

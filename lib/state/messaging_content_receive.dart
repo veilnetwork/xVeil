@@ -69,6 +69,7 @@ extension _MessagingContentReceive on MessagingService {
     _contentAvailability.rememberManifest(peer, m);
     unawaited(_contentAvailability.clearContentGone(m.contentId, peer: peer));
     if (_contentFetching.refreshManifest(peer, m)) {
+      unawaited(_persistManifestIfPending(m));
       devLog(
         () =>
             'xVeil[content]: ${m.contentId.substring(0, 12)} re-advertised '

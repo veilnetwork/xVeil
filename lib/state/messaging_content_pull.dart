@@ -509,6 +509,51 @@ extension _MessagingContentPull on MessagingService {
         : ContentDownloadResult.noOffer;
   }
 
+  Future<ContentDownloadResult?> _verifyPendingFileOnDisk(
+    String contentId,
+    _PendingFileVerification verification,
+    _FetchSink sink, {
+    required bool Function() isCurrent,
+  }) async {
+    final manifest = verification.manifest;
+    if (manifest != null) {
+      return _tryCompletePlainFileFromDisk(
+        manifest,
+        sink,
+        isCurrent: isCurrent,
+      );
+    }
+
+    final read = sink.read;
+    if (read == null || !isCurrent()) return null;
+    final tail = await read(verification.size, 1);
+    if (!isCurrent() || tail == null || tail.isNotEmpty) return null;
+    final ContentManifest rebuilt;
+    try {
+      rebuilt = await ContentManifest.fromReader(
+        name: verification.name,
+        size: verification.size,
+        pieceSize: ContentManifest.adaptivePieceSize(verification.size),
+        readRange: (offset, length) async {
+          if (!isCurrent()) throw const _DownloadPreparationRetired();
+          return await read(offset, length) ?? Uint8List(0);
+        },
+      );
+    } on StateError {
+      return null; // An incomplete file cannot supply all requested bytes.
+    }
+    if (!isCurrent() || rebuilt.contentId != contentId) return null;
+    return await _finishPlainFile(
+          rebuilt,
+          sink,
+          reseed: true,
+          verifiedOnDisk: true,
+          stillCurrent: isCurrent,
+        )
+        ? ContentDownloadResult.started
+        : ContentDownloadResult.noOffer;
+  }
+
   Future<ContentDownloadResult?> _pullSwarmStreamToFile(
     NodeId preferred,
     String cid,

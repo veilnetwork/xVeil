@@ -4119,7 +4119,7 @@ class MessagingService {
     bool localCopyOnly = false,
     String? destinationIdentity,
     FileSystemException? writeFailure,
-    ContentManifest? verifyOnly,
+    _PendingFileVerification? verifyOnly,
     void Function()? discardOnIntentWriteFailure,
   }) async {
     Future<void>? closing;
@@ -4147,7 +4147,8 @@ class MessagingService {
           preparation.isCurrent() && _ownsFetchSavePath(contentId, sink);
       if (verifyOnly != null) {
         return await preparation.wait(
-          () => _tryCompletePlainFileFromDisk(
+          () => _verifyPendingFileOnDisk(
+            contentId,
             verifyOnly,
             sink,
             isCurrent: ownsDestination,
@@ -4164,13 +4165,14 @@ class MessagingService {
           localCopyOnly ||
           await preparation.wait(() => _hasLocalDownloadCopy(contentId));
       if (writeFailure != null && !hasStoredCopy) {
-        final manifest = await preparation.wait(
-          () => _downloadResume.loadPersistedManifest(contentId),
+        final verification = await preparation.wait(
+          () => _downloadResume.verificationFor(contentId, ownsDestination),
         );
-        if (manifest != null) {
+        if (verification != null) {
           final verified = await preparation.wait(
-            () => _tryCompletePlainFileFromDisk(
-              manifest,
+            () => _verifyPendingFileOnDisk(
+              contentId,
+              verification,
               sink,
               isCurrent: ownsDestination,
             ),
