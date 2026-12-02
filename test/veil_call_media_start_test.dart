@@ -74,7 +74,15 @@ class _OpeningTransport extends _Transport {
 
 class _SourceFeedbackTransport extends _Transport {
   final replies = <Completer<bool>>[];
+  final recoveryProbes = <bool>[];
   bool throwOnNextReport = false;
+
+  @override
+  Future<bool> configureMediaRouteProbes(
+    int channel, {
+    required NodeId directPeer,
+    required NodeId relayPeer,
+  }) async => true;
 
   @override
   Future<bool> reportLocalSourcePressure({
@@ -89,6 +97,7 @@ class _SourceFeedbackTransport extends _Transport {
     }
     final reply = Completer<bool>();
     replies.add(reply);
+    recoveryProbes.add(recoveryProbe);
     return reply.future;
   }
 }
@@ -511,6 +520,39 @@ class _CameraChoiceEngine extends _UpgradeEngine {
     activeCamera = null;
     super.dispose();
   }
+}
+
+class _VideoRecoveryProbeEngine extends _CameraChoiceEngine {
+  int packets = 0;
+
+  @override
+  bool setMaxRtpPacketSize(int bytes) => true;
+
+  @override
+  Map<String, dynamic> getStats() => {
+    ...super.getStats(),
+    'rx_pkts': packets,
+    'audio_rx_pkts': packets,
+    'audio_rx_native_age_ms': 40,
+    'audio_delay_ms': 705,
+    'audio_jb_target_ms': 500,
+    'audio_rtt_route_epoch': 1,
+    'rtt_ms': 620,
+    'worker_stalled': 0,
+    'audio_soft_loss_duration_supported': 1,
+    'audio_peer_soft_loss_duration_supported': 1,
+    'audio_local_soft_loss_report_us': 0,
+    'audio_peer_soft_loss_report_us': 0,
+    'audio_local_soft_loss_window_ms': 0,
+    'audio_peer_soft_loss_window_ms': 0,
+  };
+
+  @override
+  bool setAudioSourcePressure(
+    bool? pressured, {
+    DateTime? sampledAt,
+    DateTime? growthHoldStartedAt,
+  }) => true;
 }
 
 class _CaptureStateEngine extends _CameraChoiceEngine {
@@ -2520,6 +2562,88 @@ void main() {
       ),
     );
   });
+
+  test(
+    'a direct audio call can request a recovery probe after enabling video',
+    () async {
+      final statsPolls = <void Function()>[];
+      final transport = _SourceFeedbackTransport();
+      final engine = _VideoRecoveryProbeEngine();
+      await runZoned(
+        () async {
+          var now = DateTime.now();
+          final controller = VeilCallMediaController(
+            transport,
+            statsNow: () => now,
+            requestCamera: () async => true,
+            androidCameraCapture: false,
+            engineFactory:
+                ({required veilChan, required localId, required peerId}) =>
+                    engine,
+          );
+          var sequence = 0;
+          Future<void> sample() async {
+            now = now.add(const Duration(seconds: 1));
+            engine.packets += 25;
+            controller.observePeerAudioPlayout(
+              CallAudioPlayoutFeedback(
+                sequence: ++sequence,
+                delayMs: 705,
+                currentDelayMs: 705,
+                bufferedDelayMs: 705,
+                targetDelayMs: 500,
+                bufferGrowing: false,
+              ),
+            );
+            statsPolls.single();
+            for (final reply in transport.replies) {
+              if (!reply.isCompleted) reply.complete(true);
+            }
+            await pumpEventQueue();
+          }
+
+          try {
+            final call = _call(
+              direct: true,
+            ).copyWith(peerProtocolVersion: kCallSignalProtocolVersion);
+            expect(await controller.start(call), isTrue);
+            // Both decoders are stable at a high but filled audio reserve.
+            for (var i = 0; i < 6; i++) {
+              await sample();
+            }
+            expect(transport.recoveryProbes, isNotEmpty);
+            expect(transport.recoveryProbes, isNot(contains(true)));
+
+            expect(await controller.setVideoEnabled(true), isTrue);
+            await controller.setCameraEnabled(true);
+            expect(engine.cameraStarts, hasLength(1));
+            final beforeVideo = transport.recoveryProbes.length;
+            await sample();
+            expect(transport.recoveryProbes.skip(beforeVideo), [true]);
+
+            await controller.setCameraEnabled(false);
+            final beforeCameraOff = transport.recoveryProbes.length;
+            await sample();
+            expect(
+              transport.recoveryProbes.skip(beforeCameraOff),
+              isNot(contains(true)),
+            );
+          } finally {
+            await controller.stop();
+          }
+        },
+        zoneSpecification: ZoneSpecification(
+          createPeriodicTimer: (self, parent, zone, interval, callback) {
+            final timer = parent.createPeriodicTimer(zone, interval, (_) {});
+            if (interval == const Duration(seconds: 1)) {
+              statsPolls.add(() => zone.runUnary(callback, timer));
+            }
+            return timer;
+          },
+        ),
+      );
+    },
+  );
 
   test('playout counters follow the call across engine replacements', () async {
     final statsPolls = <void Function()>[];

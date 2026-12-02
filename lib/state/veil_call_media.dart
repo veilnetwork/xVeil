@@ -2406,11 +2406,15 @@ class VeilCallMediaController implements CallMediaController {
           sampledAt: now,
           growthHoldStartedAt: _sourcePressure.growthHoldStartedAt,
         );
+        // The camera can be enabled after this stats timer starts. Use the
+        // current media to request a probe and to evaluate its recovery.
+        final currentMedia = _activeCall?.media;
+        final videoSendExpected =
+            _screenSharing ||
+            ((currentMedia?.video == true || currentMedia?.screen == true) &&
+                _cameraState.enabledForCall(call.callId));
         final sourceRecoveryProbe =
-            _sourcePressure.reserveSupportsRecoveryProbe &&
-            (_screenSharing ||
-                ((call.media.video || call.media.screen) &&
-                    _cameraState.enabledForCall(call.callId)));
+            _sourcePressure.reserveSupportsRecoveryProbe && videoSendExpected;
         final sourceProbeRoute = stats['audio_rtt_route_epoch'];
         final sourceRecoveryProbeRequested =
             sourceRecoveryProbe && !_sourceFeedbackPending;
@@ -2554,11 +2558,7 @@ class VeilCallMediaController implements CallMediaController {
                   receipt.sampledAt,
                   now,
                 ),
-            videoSendExpected:
-                _screenSharing ||
-                ((_activeCall?.media.video == true ||
-                        _activeCall?.media.screen == true) &&
-                    _cameraState.enabledForCall(call.callId)),
+            videoSendExpected: videoSendExpected,
             sendAudioExpected: call.media.audio && !_microphoneState.muted,
             requireAudioReceivePlayout:
                 call.media.audio && _peerAudioCaptureEnabled,
