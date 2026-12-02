@@ -1144,16 +1144,26 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (cid == null) return;
     // Already downloaded UNENCRYPTED to a plain file → OPEN it (it isn't in the
     // app store, so hasFile is false — don't re-offer).
-    final saved = await _messaging.contentSavedPath(cid);
+    final saved = await _messaging.verifiedContentSavedFile(
+      cid,
+      originalName: m.fileName,
+    );
+    if (!_stillOurs()) return;
     if (saved != null &&
-        await _savedFileLooksComplete(saved, expectedSize: m.fileSize)) {
+        await _savedFileLooksComplete(saved.path, expectedSize: m.fileSize)) {
+      if (!mounted || !_stillOurs()) return;
+      if (plainDownloadDestinationIdentity(saved.path) != saved.identity) {
+        _snack(AppL10n.of(context).plainDownloadChooseDestinationAgain);
+        return;
+      }
       if (Platform.isAndroid || Platform.isIOS) {
         await _exportSavedFile(saved, _safeDownloadName(m.fileName));
       } else {
-        await _openSavedFile(saved);
+        await _openSavedFile(saved.path);
       }
       return;
     }
+    if (!_stillOurs()) return;
     if ((m.fileSize ?? 0) > kMaxIncomingFileBytes) {
       // A LARGE file: honour this identity's preference — ask, always encrypted,
       // or always unencrypted-to-disk (set in Settings → Files).
@@ -1344,9 +1354,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           content: Text(l.chatFileDownloadedInApp),
           action: SnackBarAction(
             label: l.chatFileSaveAs,
-            onPressed: () {
-              if (_stillOurs()) {
-                unawaited(_exportSavedFile(pending.path, pending.name));
+            onPressed: () async {
+              if (!_stillOurs()) return;
+              try {
+                final saved = await _messaging.verifiedContentSavedFile(
+                  event.contentId,
+                );
+                if (!_stillOurs()) return;
+                if (saved == null || saved.path != pending.path) {
+                  _snack(l.plainDownloadChooseDestinationAgain);
+                  return;
+                }
+                await _exportSavedFile(saved, pending.name);
+              } catch (error) {
+                if (_stillOurs()) _snack(_fileSaveError(l, error));
               }
             },
           ),
@@ -1403,11 +1424,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   String _fileSaveError(AppL10n l, Object error) =>
       documentExportFailureText(l, error, l.chatFileSaveFailed);
 
-  Future<void> _exportSavedFile(String path, String name) async {
+  Future<void> _exportSavedFile(
+    ({String path, String identity}) savedFile,
+    String name,
+  ) async {
     final l = AppL10n.of(context);
     RandomAccessFile? source;
     try {
-      source = await File(path).open();
+      source = await File(savedFile.path).open();
+      if (!_stillOurs()) return;
+      if (plainDownloadDestinationIdentity(savedFile.path) !=
+          savedFile.identity) {
+        _snack(l.plainDownloadChooseDestinationAgain);
+        return;
+      }
       final handle = source;
       final saved = await exportChatFile(
         name: name,

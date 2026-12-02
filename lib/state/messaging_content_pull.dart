@@ -2794,7 +2794,7 @@ extension _MessagingContentPull on MessagingService {
     }
     if (!isCurrent() || savedPath == null) return false;
     try {
-      await _storage.putSetting('saved:$cid', savedPath);
+      await _recordSavedContentPath(cid, savedPath, sink);
     } catch (error) {
       // Keep the durable request so the verified bytes can recover their link
       // in the chat after a refused settings write.

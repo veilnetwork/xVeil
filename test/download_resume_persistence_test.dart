@@ -175,6 +175,87 @@ void main() {
     });
   }
 
+  test('a completed download no longer points at a replaced file', () async {
+    final dir = await Directory.systemTemp.createTemp('xveil-saved-file');
+    addTearDown(() => dir.delete(recursive: true));
+    final path = '${dir.path}/completed.bin';
+    final bytes = Uint8List.fromList([1, 3, 5, 7]);
+    final id = ContentManifest.fromBytes('completed.bin', bytes).contentId;
+    await s.storeFile(id, bytes);
+    final download = NewPlainDownload.open(path);
+    addTearDown(download.close);
+    expect(
+      await service.downloadContentToFile(
+        peer,
+        id,
+        path,
+        write: download.write,
+        close: download.close,
+        destinationIdentity: download.identity,
+      ),
+      ContentDownloadResult.started,
+    );
+    await restart();
+    expect(await service.contentSavedPath(id), path);
+    expect((await service.verifiedContentSavedFile(id))?.path, path);
+
+    final file = File(path);
+    await file.rename('${dir.path}/original.bin');
+    final replacement = Uint8List.fromList([7, 5, 3, 1]);
+    await file.writeAsBytes(replacement);
+    expect(await service.contentSavedPath(id), isNull);
+    expect(await service.verifiedContentSavedFile(id), isNull);
+    expect(await file.readAsBytes(), replacement);
+  });
+
+  test(
+    'opening a legacy saved path checks the original content manifest',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('xveil-legacy-saved');
+      addTearDown(() => dir.delete(recursive: true));
+      final bytes = Uint8List.fromList(List.generate(2048, (i) => i % 251));
+      final manifest = ContentManifest.fromBytes(
+        'legacy.bin',
+        bytes,
+        pieceSize: 1024,
+      );
+      final id = manifest.contentId;
+      final file = await File('${dir.path}/legacy.bin').writeAsBytes(bytes);
+      await s.putSetting('saved:$id', file.path);
+      await restart();
+      expect(await service.contentSavedPath(id), file.path);
+      expect(await service.verifiedContentSavedFile(id), isNull);
+
+      await s.storeFile(
+        'mf:$id',
+        Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+      );
+      expect((await service.verifiedContentSavedFile(id))?.path, file.path);
+
+      final oldId = ContentManifest.fromBytes('legacy.bin', bytes).contentId;
+      await s.putSetting('saved:$oldId', file.path);
+      expect(
+        (await service.verifiedContentSavedFile(
+          oldId,
+          originalName: 'legacy.bin',
+        ))?.path,
+        file.path,
+      );
+
+      final changed = Uint8List.fromList(bytes)..[1024] = 17;
+      await file.writeAsBytes(changed);
+      expect(await service.verifiedContentSavedFile(id), isNull);
+      expect(
+        await service.verifiedContentSavedFile(
+          oldId,
+          originalName: 'legacy.bin',
+        ),
+        isNull,
+      );
+      expect(await file.readAsBytes(), changed);
+    },
+  );
+
   for (final (multiple, replaced, cached) in [
     (false, false, false),
     (true, false, false),

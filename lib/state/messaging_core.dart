@@ -4459,11 +4459,128 @@ class MessagingService {
     return _fetchSavePath.remove(contentId)?.path;
   }
 
-  /// The plaintext path an UNENCRYPTED download of [contentId] was saved to —
-  /// the UI OPENS it on tap instead of re-offering (it isn't in the app store).
-  /// Null if it was never downloaded unencrypted.
-  Future<String?> contentSavedPath(String contentId) =>
-      _storage.getSetting('saved:$contentId');
+  // The leading NUL distinguishes a versioned record from any legacy path.
+  static const _savedPathPrefix = '\u0000xveil:1:';
+
+  Future<({String path, String? identity})?> _savedContentRecord(
+    String contentId,
+  ) async {
+    final raw = await _storage.getSetting('saved:$contentId');
+    if (raw == null || raw.isEmpty) return null;
+    if (!raw.startsWith('\u0000')) return (path: raw, identity: null);
+    if (!raw.startsWith(_savedPathPrefix)) return null;
+    final separator = raw.indexOf('\n', _savedPathPrefix.length);
+    if (separator <= _savedPathPrefix.length || separator == raw.length - 1) {
+      return null;
+    }
+    return (
+      path: raw.substring(separator + 1),
+      identity: raw.substring(_savedPathPrefix.length, separator),
+    );
+  }
+
+  /// A fast availability check for the chat row. Opening an old path requires
+  /// content verification through [verifiedContentSavedFile].
+  Future<String?> contentSavedPath(String contentId) async {
+    final saved = await _savedContentRecord(contentId);
+    if (saved == null) return null;
+    final identity = saved.identity;
+    return identity == null ||
+            plainDownloadDestinationIdentity(saved.path) == identity
+        ? saved.path
+        : null;
+  }
+
+  Future<({String path, String identity})?> verifiedContentSavedFile(
+    String contentId, {
+    String? originalName,
+  }) async {
+    final saved = await _savedContentRecord(contentId);
+    if (_disposed || saved == null) return null;
+    final path = saved.path;
+    final identity = plainDownloadDestinationIdentity(path);
+    if (identity == null) return null;
+    if (saved.identity != null) {
+      return identity == saved.identity
+          ? (path: path, identity: identity)
+          : null;
+    }
+
+    // Older versions remembered only the path. Establish what it points at
+    // from the original manifest before letting an open or export use it.
+    final manifest = await _downloadResume.loadPersistedManifest(contentId);
+    if (_disposed || (manifest == null && (originalName?.isEmpty ?? true))) {
+      return null;
+    }
+    final stamp = await veilSourceStamp(path);
+    if (stamp == null || plainDownloadDestinationIdentity(path) != identity) {
+      return null;
+    }
+    final source = await veilOpenSourceForSend(path);
+    if (source == null) return null;
+    try {
+      if (plainDownloadDestinationIdentity(path) != identity) {
+        return null;
+      }
+      if (manifest == null) {
+        final reconstructed = await ContentManifest.fromReader(
+          name: originalName!,
+          size: source.size,
+          pieceSize: ContentManifest.adaptivePieceSize(source.size),
+          readRange: (offset, length) {
+            if (_disposed) throw StateError('Messaging is closed');
+            return source.read(offset, length);
+          },
+        );
+        if (reconstructed.contentId != contentId) return null;
+      } else {
+        if (source.size != manifest.size) return null;
+        for (var index = 0; index < manifest.pieceCount; index++) {
+          if (_disposed) return null;
+          final bytes = await source.read(
+            index * manifest.pieceSize,
+            manifest.pieceLength(index),
+          );
+          if (!manifest.verifyPiece(index, bytes)) return null;
+        }
+      }
+    } on FileSystemException {
+      return null;
+    } on StateError {
+      return null;
+    } finally {
+      try {
+        await source.close();
+      } on FileSystemException {
+        // A read-only handle does not need to be flushed.
+      }
+    }
+    if (_disposed || await veilSourceStamp(path) != stamp) return null;
+    final latest = await _savedContentRecord(contentId);
+    if (_disposed ||
+        latest != saved ||
+        plainDownloadDestinationIdentity(path) != identity) {
+      return null;
+    }
+    return (path: path, identity: identity);
+  }
+
+  Future<void> _recordSavedContentPath(
+    String contentId,
+    String path,
+    _FetchSink sink,
+  ) async {
+    final identity = sink.destinationIdentity;
+    if (identity != null &&
+        plainDownloadDestinationIdentity(path, reportFailure: true) !=
+            identity) {
+      throw FileSystemException('Download destination changed', path);
+    }
+    await _storage.putSetting(
+      'saved:$contentId',
+      identity == null ? path : '$_savedPathPrefix$identity\n$path',
+    );
+  }
 
   Future<bool> _exportStoredContentToSink(
     String contentId,
@@ -4571,14 +4688,7 @@ class MessagingService {
 
       await sink.close();
       checkOwner();
-      final identity = sink.destinationIdentity;
-      if (read != null &&
-          identity != null &&
-          plainDownloadDestinationIdentity(savedPath, reportFailure: true) !=
-              identity) {
-        throw FileSystemException('Download destination changed', savedPath);
-      }
-      await _storage.putSetting('saved:$contentId', savedPath);
+      await _recordSavedContentPath(contentId, savedPath, sink);
       checkOwner();
       _publishContentReceived(
         contentId,
