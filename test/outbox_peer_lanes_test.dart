@@ -5,12 +5,29 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
+import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/state/messaging.dart';
 
 NodeId _id(int seed) => NodeId(Uint8List.fromList(List.filled(32, seed)));
+
+class _Storage extends HiddenVolumeStorage {
+  _Storage()
+    : super(({required password, required create}) => FakeKvLogStore());
+
+  Future<void> Function()? afterOutboxRead;
+
+  @override
+  Future<List<OutboxFrame>> pendingOutboxFrames() async {
+    final rows = await super.pendingOutboxFrames();
+    final afterRead = afterOutboxRead;
+    afterOutboxRead = null;
+    await afterRead?.call();
+    return rows;
+  }
+}
 
 class _Transport implements VeilTransport, OverlaySessionAdmissionTransport {
   final inbound = StreamController<InboundMessage>.broadcast();
@@ -76,15 +93,12 @@ Future<void> _until(bool Function() check) async {
 }
 
 void main() {
-  late HiddenVolumeStorage storage;
+  late _Storage storage;
   late _Transport transport;
   late MessagingService service;
   late List<Future<void>> runs;
   setUp(() async {
-    final memory = FakeKvLogStore();
-    storage = HiddenVolumeStorage(
-      ({required password, required create}) => memory,
-    );
+    storage = _Storage();
     await storage.open(password: 'test', createIfMissing: true);
     transport = _Transport();
     service = MessagingService(transport, storage);
@@ -115,6 +129,74 @@ void main() {
   }
 
   void flush() => runs.add(service.debugFlushOutboxFrames());
+
+  Future<String> approve(NodeId peer) async {
+    await storage.upsertContact(
+      Contact(nodeId: peer, status: ContactStatus.pendingIncoming),
+    );
+    await service.acceptContact(peer);
+    return transport.sent.lastWhere((frame) => frame.peer == peer).id;
+  }
+
+  test(
+    'route recovery keeps a new acceptance outside its first snapshot',
+    () async {
+      final first = _id(2), second = _id(3);
+      var clock = DateTime.now();
+      service = MessagingService(transport, storage, now: () => clock);
+      final firstId = await approve(first);
+      final captured = Completer<void>();
+      final resume = Completer<void>();
+      storage.afterOutboxRead = () async {
+        captured.complete();
+        await resume.future;
+      };
+      clock = clock.add(const Duration(seconds: 8));
+      service.onDirectSessionUp(first);
+      await captured.future;
+
+      String secondId;
+      try {
+        secondId = await approve(second);
+        clock = clock.add(const Duration(seconds: 8));
+        service.onDirectSessionUp(second);
+      } finally {
+        resume.complete();
+      }
+      await _until(() => transport.sent.length == 4);
+      expect(
+        transport.sent.where((frame) => frame.id == firstId),
+        hasLength(2),
+      );
+      expect(
+        transport.sent.where((frame) => frame.id == secondId),
+        hasLength(2),
+      );
+    },
+  );
+
+  test(
+    'one failed recovery read retains the earlier acceptance deadline',
+    () async {
+      final peer = _id(2);
+      var clock = DateTime.now();
+      service = MessagingService(transport, storage, now: () => clock);
+      final id = await approve(peer);
+      final refused = Completer<void>();
+      storage.afterOutboxRead = () async {
+        refused.complete();
+        throw StateError('outbox read refused');
+      };
+      clock = clock.add(const Duration(seconds: 8));
+      service.onDirectSessionUp(peer);
+      await refused.future;
+      await pumpEventQueue();
+      expect(transport.sent.map((frame) => frame.id), [id]);
+
+      await service.debugFlushOutboxFrames();
+      expect(transport.sent.map((frame) => frame.id), [id, id]);
+    },
+  );
 
   test('an in-progress first acceptance owns its outbox retry', () async {
     final peer = _id(2);

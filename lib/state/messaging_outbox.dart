@@ -965,21 +965,20 @@ class _MessagingOutbox {
       final inFlight =
           _owner._contactResponseQueue.isActive(frameId) ||
           _activeLiveLanes[_laneFor(peerHex, frameId)]?.frameId == frameId;
-      if (graceEnds.isAfter(now) || inFlight) {
-        // Retain a wake that arrives too early for a new job. The next
-        // periodic pass can retry once the prior attempt releases ownership.
-        final nextAt = graceEnds.isAfter(now) ? graceEnds : now;
-        if (backoff.nextAt.isAfter(nextAt)) {
-          _liveBackoff[entry.key] = (
-            count: backoff.count,
-            nextAt: nextAt,
-            peer: peerHex,
-            lastSentAt: backoff.lastSentAt,
-          );
-        }
-        continue;
+      // The periodic pass owns the fallback deadline even if the fast path
+      // cannot read the queue or another attempt still owns this frame.
+      final nextAt = graceEnds.isAfter(now) ? graceEnds : now;
+      if (backoff.nextAt.isAfter(nextAt)) {
+        _liveBackoff[entry.key] = (
+          count: backoff.count,
+          nextAt: nextAt,
+          peer: peerHex,
+          lastSentAt: backoff.lastSentAt,
+        );
       }
-      _acceptanceRoutesToRetry[entry.key] = route;
+      if (!graceEnds.isAfter(now) && !inFlight) {
+        _acceptanceRoutesToRetry[entry.key] = route;
+      }
     }
     if (!_readingAcceptanceRoutes && _acceptanceRoutesToRetry.isNotEmpty) {
       unawaited(_retryWaitingAcceptances());
@@ -989,36 +988,42 @@ class _MessagingOutbox {
   Future<void> _retryWaitingAcceptances() async {
     _readingAcceptanceRoutes = true;
     try {
-      final pending = await _owner._storage.pendingOutboxFrames();
-      if (_owner._disposed) return;
-      for (final frame in pending) {
-        final route = _acceptanceRoutesToRetry.remove(
-          _key(frame.peerHex, frame.frameId),
-        );
-        if (route == null) continue;
+      while (!_owner._disposed && _acceptanceRoutesToRetry.isNotEmpty) {
+        // A later wake may belong to a frame committed after this read began.
+        // Give it a new snapshot even when the current snapshot was refused.
+        final routes = Map.of(_acceptanceRoutesToRetry);
+        _acceptanceRoutesToRetry.clear();
         try {
-          final wire = WireEnvelope.decode(frame.wire);
-          if (wire.kind != WireKind.accept || wire.frameId != frame.frameId) {
-            continue;
+          final pending = await _owner._storage.pendingOutboxFrames();
+          if (_owner._disposed) return;
+          for (final frame in pending) {
+            final route = routes[_key(frame.peerHex, frame.frameId)];
+            if (route == null) continue;
+            try {
+              final wire = WireEnvelope.decode(frame.wire);
+              if (wire.kind != WireKind.accept ||
+                  wire.frameId != frame.frameId) {
+                continue;
+              }
+            } catch (_) {
+              continue;
+            }
+            final peer = NodeId.fromHex(frame.peerHex);
+            if (_canRetryAcceptanceOnRoute(peer, frame.frameId, route)) {
+              unawaited(
+                _owner._contacts._sendStoredAcceptance(
+                  peer,
+                  frame,
+                  recoveredRoute: route,
+                ),
+              );
+            }
           }
         } catch (_) {
-          continue;
-        }
-        final peer = NodeId.fromHex(frame.peerHex);
-        if (_canRetryAcceptanceOnRoute(peer, frame.frameId, route)) {
-          unawaited(
-            _owner._contacts._sendStoredAcceptance(
-              peer,
-              frame,
-              recoveredRoute: route,
-            ),
-          );
+          // The periodic pass still owns the shortened deadlines.
         }
       }
-    } catch (_) {
-      // The durable rows remain available to the periodic pass.
     } finally {
-      _acceptanceRoutesToRetry.clear();
       _readingAcceptanceRoutes = false;
     }
   }
@@ -2278,6 +2283,7 @@ class _MessagingOutbox {
   /// Keep the synchronous invalidation and early-live ACK race bookkeeping.
   void _forgetRetiredFrame(String peerHex, String frameId) {
     final key = _key(peerHex, frameId);
+    _acceptanceRoutesToRetry.remove(key);
     _owner._contacts.retireAcceptance(peerHex, frameId);
     _callReceiptKeys.remove(key);
     _invalidateCandidate(peerHex, frameId);
