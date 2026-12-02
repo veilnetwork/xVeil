@@ -2284,10 +2284,16 @@ class MessagingService {
     // Only inbound intros: a pure owner/consent lease for guarded persistence.
     bool Function()? pendingIntroduction,
   }) async {
+    final outgoing = dir == MessageDirection.outgoing;
+    if (outgoing && _disposed) return null;
     final msgId = id ?? _uuid.v4();
     // Keep an already-installed owner across the async write: its shutdown
     // must refuse required work, rather than a detached null tap implying success.
     final publisher = onMessageStored;
+    // Resolve the author before admitting the durable write. A pending
+    // transport lookup must not keep shutdown waiting or append afterwards.
+    final author = selfAuthored || outgoing ? await _selfHex() : peer.hex;
+    if (outgoing && _disposed) return null;
     return _deviceMirror.withStoredWrite(peer, msgId, () async {
       final message = Message(
         id: msgId,
@@ -2310,9 +2316,7 @@ class MessagingService {
         // AUTHENTICATED side — our own for an outgoing message, the peer (the
         // server-authenticated conversation id) for an incoming one. Never
         // inferred from an in-band wire field.
-        author: selfAuthored || dir == MessageDirection.outgoing
-            ? await _selfHex()
-            : peer.hex,
+        author: author,
         // The SENDER's seq when this is a wire-delivered incoming event (keeps
         // the log convergent, R4); null for our own outgoing message → storage
         // allocates the next gap-free value, which the caller puts on the wire.
@@ -5329,6 +5333,9 @@ class MessagingService {
     await _realtimeSub?.cancel();
     _realtimeSub = null;
     await _quiesceInboundLanes();
+    // Finish admitted appends and their required journal publication before
+    // shutdown tasks detach the journal provider or the host closes storage.
+    await _deviceMirror.closeStoredWrites();
     final clearRequests = _conversationAdmin.pendingClearRequestWrites;
     if (clearRequests != null) await clearRequests;
     final folderWrites = _conversationAdmin.pendingFolderWrites;

@@ -20,6 +20,17 @@ NodeId _id(int n) => NodeId(Uint8List.fromList(List.filled(32, n)));
 class _Link extends LoopbackTransport {
   _Link() : super(localNodeId: _id(1));
   final acks = <String>[];
+  final posts = <String>[];
+  final identityRequested = Completer<void>();
+  Completer<NodeId>? identityReply;
+  @override
+  Future<NodeId> nodeId() {
+    final pending = identityReply;
+    if (pending == null) return super.nodeId();
+    if (!identityRequested.isCompleted) identityRequested.complete();
+    return pending.future;
+  }
+
   @override
   Future<void> send(
     NodeId dst,
@@ -28,6 +39,7 @@ class _Link extends LoopbackTransport {
   }) async {
     final frame = WireEnvelope.decode(payload);
     if (frame.kind == WireKind.ack) acks.add(frame.id!);
+    if (frame.kind == WireKind.message) posts.add(frame.id!);
   }
 }
 
@@ -119,6 +131,66 @@ void main() {
       },
     );
   }
+
+  test(
+    'shutdown joins an admitted outgoing write before closing its mirror',
+    () async {
+      final publisher = AsyncTasks();
+      final entered = Completer<void>(), release = Completer<void>();
+      var stopped = false;
+      const journalKey = 'fixture:outgoing-mirror';
+      service.onMessageStored = (_, message) => publisher.runRequired(() async {
+        entered.complete();
+        await release.future;
+        await storage.putSetting(journalKey, message.id);
+      });
+      service.registerShutdownTask(publisher.close);
+      storage.hold = true;
+      final sending = service.sendText(peer, 'resume after close');
+      sending.ignore();
+      await storage.entered.future;
+      final closing = service.dispose().whenComplete(() => stopped = true);
+      try {
+        await pumpEventQueue();
+        expect(stopped, isFalse);
+        expect(publisher.isClosed, isFalse);
+        storage.release.complete();
+        await entered.future.timeout(const Duration(seconds: 2));
+        expect(stopped, isFalse);
+        expect(link.posts, isEmpty);
+      } finally {
+        if (!storage.release.isCompleted) storage.release.complete();
+        release.complete();
+        await closing;
+      }
+
+      expect(await sending, isFalse);
+      final id = (await storage.loadMessages(peer.hex)).single.id;
+      expect(await storage.getSetting(journalKey), id);
+      expect(publisher.isClosed, isTrue);
+      expect(link.posts, isEmpty);
+      await storage.close();
+      await open();
+      await service.flushOutbox();
+      expect(link.posts, [id]);
+      expect(await storage.getSetting(journalKey), id);
+    },
+  );
+
+  test('an unresolved send cannot append after shutdown', () async {
+    final reply = link.identityReply = Completer<NodeId>();
+    final sending = service.sendText(peer, 'late identity');
+    sending.ignore();
+    try {
+      await link.identityRequested.future.timeout(const Duration(seconds: 2));
+      await service.dispose().timeout(const Duration(seconds: 2));
+    } finally {
+      reply.complete(_id(1));
+    }
+    expect(await sending, isFalse);
+    expect(await storage.loadMessages(peer.hex), isEmpty);
+    expect(link.posts, isEmpty);
+  });
 
   test(
     'a repaired publication refreshes the already-open conversation',

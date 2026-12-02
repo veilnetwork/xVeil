@@ -225,24 +225,32 @@ class _MessagingDeviceMirror {
   // Storage can expose an appended row before its append Future, and then its
   // required own-device publication, have completed. Background readers must
   // not mistake that visibility for permission to transmit the row.
-  final Map<(String, String), int> _storedWrites = {};
+  final _storedWrites = <(String, String), Set<Future<void>>>{};
+  bool _storedWritesClosed = false;
+
+  Future<void> closeStoredWrites() async {
+    _storedWritesClosed = true;
+    await Future.wait([for (final writes in _storedWrites.values) ...writes]);
+  }
 
   Future<T> withStoredWrite<T>(
     NodeId peer,
     String id,
     Future<T> Function() write,
   ) async {
+    if (_storedWritesClosed) throw StateError('Message store is closing');
     final key = (peer.hex, id);
-    _storedWrites[key] = (_storedWrites[key] ?? 0) + 1;
+    final writes = _storedWrites.putIfAbsent(key, () => <Future<void>>{});
+    // Reserve ownership before invoking storage or the journal callback. They
+    // can start shutdown synchronously. The send caller still owns any error.
+    final settled = Completer<void>();
+    writes.add(settled.future);
     try {
       return await write();
     } finally {
-      final left = _storedWrites[key]! - 1;
-      if (left == 0) {
-        _storedWrites.remove(key);
-      } else {
-        _storedWrites[key] = left;
-      }
+      writes.remove(settled.future);
+      if (writes.isEmpty) _storedWrites.remove(key);
+      settled.complete();
     }
   }
 
@@ -301,7 +309,10 @@ class _MessagingDeviceMirror {
     return true;
   }
 
-  Future<bool> mirrorStoredIfPresent(NodeId peer, String id) async {
+  Future<bool> mirrorStoredIfPresent(
+    NodeId peer,
+    String id,
+  ) => withStoredWrite(peer, id, () async {
     final publisher = onMessageStored;
     final stored = await _owner._storage.loadMessageById(peer.hex, id);
     if (stored == null) return false;
@@ -314,7 +325,7 @@ class _MessagingDeviceMirror {
     // the row is durable. Refresh it after recovery without a duplicate notice.
     if (repaired) _owner._signal();
     return true;
-  }
+  });
 
   /// Fires when one of OUR OWN outgoing messages moves on — the peer's
   /// acknowledgement landed, or the send failed. Only this device hears that,
