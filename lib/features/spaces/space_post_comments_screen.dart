@@ -7,6 +7,8 @@ import 'package:flutter_riverpod/legacy.dart' show StateController;
 import 'package:go_router/go_router.dart';
 
 import '../../core/ids.dart';
+import '../../core/log.dart';
+import '../../data/storage/storage.dart';
 import '../../domain/group.dart';
 import '../../domain/group_message.dart';
 import '../../domain/group_policy.dart';
@@ -15,6 +17,7 @@ import '../../l10n/app_localizations.dart';
 import '../../state/group_service_providers.dart';
 import '../../state/messaging.dart' show messagingServiceProvider;
 import '../../state/notifications.dart' show activeConversationProvider;
+import '../../state/providers.dart' show storageProvider;
 import '../chat/custom_emoji_controller.dart';
 import '../chat/mention_composer.dart';
 import '../chat/message_markdown.dart';
@@ -55,8 +58,10 @@ class _SpacePostCommentsScreenState
   bool _initialJumpScheduled = false;
   String? _highlightCommentRef;
 
+  late final Storage _storage;
   GroupService? _boundService;
   NodeId? _boundSpaceId;
+  String? _boundPostId;
   Future<_CommentsProjection>? _projection;
   SpacePostCommentView? _replyTo;
   SpacePostCommentView? _editing;
@@ -64,7 +69,9 @@ class _SpacePostCommentsScreenState
   String? _composerBeforeEdit;
   SpacePostCommentView? _replyBeforeEdit;
   MediaObject? _mediaBeforeEdit;
-  bool _sending = false;
+  Object? _submission;
+  bool get _sending => _submission != null;
+  bool _sendFailed = false;
   bool _publiclyVisible = false;
   bool _followAfterLoad = true;
   int _renderedCommentCount = -1;
@@ -77,6 +84,7 @@ class _SpacePostCommentsScreenState
   @override
   void initState() {
     super.initState();
+    _storage = ref.read(storageProvider);
     _followAfterLoad = widget.initialCommentRef == null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -84,6 +92,22 @@ class _SpacePostCommentsScreenState
       _previousActiveConversation = _activeConversation!.state;
       _activeConversation!.state = _conversationKey;
     });
+  }
+
+  @override
+  void didUpdateWidget(SpacePostCommentsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.spaceIdHex == oldWidget.spaceIdHex &&
+        widget.postId == oldWidget.postId) {
+      return;
+    }
+    _restoreComposerAfterEdit();
+    _composer.clearWithCustomEmoji();
+    _replyTo = null;
+    _media = null;
+    _publiclyVisible = false;
+    _submission = null;
+    _sendFailed = false;
   }
 
   @override
@@ -114,12 +138,16 @@ class _SpacePostCommentsScreenState
 
   void _bind(GroupService service, NodeId spaceId) {
     if (identical(service, _boundService) &&
-        spaceId.hex == _boundSpaceId?.hex) {
+        spaceId == _boundSpaceId &&
+        widget.postId == _boundPostId) {
       return;
     }
     _boundService?.changes.removeListener(_onServiceChanged);
     _boundService = service;
     _boundSpaceId = spaceId;
+    _boundPostId = widget.postId;
+    _submission = null;
+    _sendFailed = false;
     service.changes.addListener(_onServiceChanged);
     _projection = _load(service, spaceId);
     _renderedCommentCount = -1;
@@ -221,7 +249,9 @@ class _SpacePostCommentsScreenState
       !_tooLong;
 
   Future<void> _pickMedia() async {
-    if (_sending || _media != null) return;
+    if (_sending || _editing != null || _media != null) return;
+    final service = _boundService;
+    final conversation = _conversationKey;
     final SpacePostMediaPickResult result;
     try {
       result =
@@ -234,7 +264,15 @@ class _SpacePostCommentsScreenState
       );
       return;
     }
-    if (!mounted) return;
+    if (!mounted ||
+        !identical(ref.read(storageProvider), _storage) ||
+        _sending ||
+        _editing != null ||
+        _media != null ||
+        !identical(service, _boundService) ||
+        _conversationKey != conversation) {
+      return;
+    }
     final picked = result.media.firstOrNull;
     setState(() {
       if (picked != null) _media = picked;
@@ -250,26 +288,55 @@ class _SpacePostCommentsScreenState
     final service = _boundService;
     final spaceId = _boundSpaceId;
     final body = _composerWireBody;
-    if (service == null || spaceId == null || !_canSend) return;
-    setState(() => _sending = true);
+    if (service == null ||
+        spaceId == null ||
+        !_canSend ||
+        !identical(ref.read(storageProvider), _storage) ||
+        !identical(ref.read(groupServiceProvider), service)) {
+      return;
+    }
+    final postId = widget.postId;
+    final submission = Object();
+    setState(() {
+      _submission = submission;
+      _sendFailed = false;
+    });
     final editing = _editing;
-    final sent = editing == null
-        ? await service.commentOnSpacePost(
-            spaceId,
-            widget.postId,
-            body,
-            replyTo: _replyTo?.ref,
-            media: _media,
-            publiclyVisible: _publiclyVisible,
-          )
-        : await service.editSpacePostComment(
-            spaceId,
-            widget.postId,
-            editing.ref,
-            body,
-          );
-    if (!mounted) return;
-    if (sent) {
+    var sent = false;
+    try {
+      sent = editing == null
+          ? await service.commentOnSpacePost(
+              spaceId,
+              postId,
+              body,
+              replyTo: _replyTo?.ref,
+              media: _media,
+              publiclyVisible: _publiclyVisible,
+            )
+          : await service.editSpacePostComment(
+              spaceId,
+              postId,
+              editing.ref,
+              body,
+            );
+    } catch (error) {
+      devLog(
+        () => 'xVeil[spaces]: comment write failed (${error.runtimeType})',
+      );
+    }
+    if (!mounted ||
+        !identical(_submission, submission) ||
+        postId != widget.postId) {
+      return;
+    }
+    final ownsDraft =
+        identical(ref.read(storageProvider), _storage) &&
+        identical(ref.read(groupServiceProvider), service);
+    setState(() {
+      _submission = null;
+      _sendFailed = ownsDraft && !sent;
+    });
+    if (ownsDraft && sent) {
       if (editing == null) {
         _composer.clearWithCustomEmoji();
         _replyTo = null;
@@ -281,23 +348,13 @@ class _SpacePostCommentsScreenState
       _followAfterLoad = true;
       _projection = _load(service, spaceId);
     }
-    setState(() => _sending = false);
-    if (!sent) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            editing == null
-                ? AppL10n.of(context).spacePostCommentFailed
-                : AppL10n.of(context).spacePostCommentEditFailed,
-          ),
-        ),
-      );
-    }
   }
 
   void _reply(SpacePostCommentView comment, Set<String> publicCommentRefs) {
+    if (_sending) return;
     setState(() {
       if (_editing != null) _restoreComposerAfterEdit();
+      _sendFailed = false;
       _replyTo = comment;
       if (!publicCommentRefs.contains(comment.ref)) {
         _publiclyVisible = false;
@@ -307,7 +364,9 @@ class _SpacePostCommentsScreenState
   }
 
   void _edit(SpacePostCommentView comment) {
+    if (_sending) return;
     setState(() {
+      _sendFailed = false;
       if (_editing == null) {
         _composerBeforeEdit = _composerWireBody;
         _replyBeforeEdit = _replyTo;
@@ -322,7 +381,11 @@ class _SpacePostCommentsScreenState
   }
 
   void _cancelEdit() {
-    setState(_restoreComposerAfterEdit);
+    if (_sending) return;
+    setState(() {
+      _sendFailed = false;
+      _restoreComposerAfterEdit();
+    });
   }
 
   Future<void> _deleteComment(SpacePostCommentView comment) async {
@@ -430,6 +493,14 @@ class _SpacePostCommentsScreenState
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
+    if (!identical(ref.watch(storageProvider), _storage)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !identical(ref.read(storageProvider), _storage)) {
+          GoRouter.maybeOf(this.context)?.go('/home');
+        }
+      });
+      return const Scaffold();
+    }
     final service = ref.watch(groupServiceProvider);
     final NodeId spaceId;
     try {
@@ -589,6 +660,7 @@ class _SpacePostCommentsScreenState
                       editing: _editing,
                       media: _media,
                       sending: _sending,
+                      sendFailed: _sendFailed,
                       canSend: _canSend,
                       tooLong: _tooLong,
                       mentionTargets: state.members.values
@@ -942,6 +1014,7 @@ class _Composer extends StatelessWidget {
     required this.editing,
     required this.media,
     required this.sending,
+    required this.sendFailed,
     required this.canSend,
     required this.tooLong,
     required this.mentionTargets,
@@ -962,6 +1035,7 @@ class _Composer extends StatelessWidget {
   final SpacePostCommentView? editing;
   final MediaObject? media;
   final bool sending;
+  final bool sendFailed;
   final bool canSend;
   final bool tooLong;
   final Iterable<NodeId> mentionTargets;
@@ -1015,7 +1089,7 @@ class _Composer extends StatelessWidget {
                       key: const ValueKey('space-post-comment-cancel-reply'),
                       tooltip: l.spacePostCommentCancelReply,
                       visualDensity: VisualDensity.compact,
-                      onPressed: onCancelReply,
+                      onPressed: sending ? null : onCancelReply,
                       icon: const Icon(Icons.close),
                     ),
                   ],
@@ -1065,25 +1139,35 @@ class _Composer extends StatelessWidget {
                   ),
                   const SizedBox(width: 4),
                   Expanded(
-                    child: MentionComposerRegion(
-                      controller: controller,
-                      focusNode: focusNode,
-                      targets: mentionTargets,
-                      onChanged: onChanged,
-                      child: TextField(
-                        key: const ValueKey('space-post-comment-composer'),
+                    child: IgnorePointer(
+                      ignoring: sending,
+                      child: MentionComposerRegion(
                         controller: controller,
                         focusNode: focusNode,
-                        minLines: 1,
-                        maxLines: 6,
-                        maxLength: kSpacePostCommentMaxBytes,
-                        onChanged: (_) => onChanged(),
-                        textCapitalization: TextCapitalization.sentences,
-                        decoration: InputDecoration(
-                          hintText: l.spacePostCommentHint,
-                          errorText: tooLong ? l.spacePostCommentTooLong : null,
-                          counterText: '',
-                          border: const OutlineInputBorder(),
+                        targets: mentionTargets,
+                        onChanged: onChanged,
+                        child: TextField(
+                          key: const ValueKey('space-post-comment-composer'),
+                          controller: controller,
+                          focusNode: focusNode,
+                          readOnly: sending,
+                          minLines: 1,
+                          maxLines: 6,
+                          maxLength: kSpacePostCommentMaxBytes,
+                          onChanged: (_) => onChanged(),
+                          textCapitalization: TextCapitalization.sentences,
+                          decoration: InputDecoration(
+                            hintText: l.spacePostCommentHint,
+                            errorText: tooLong
+                                ? l.spacePostCommentTooLong
+                                : sendFailed
+                                ? (editing == null
+                                      ? l.spacePostCommentFailed
+                                      : l.spacePostCommentEditFailed)
+                                : null,
+                            counterText: '',
+                            border: const OutlineInputBorder(),
+                          ),
                         ),
                       ),
                     ),

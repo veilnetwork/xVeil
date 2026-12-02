@@ -12008,7 +12008,30 @@ class GroupService implements ArchiveGroups {
       publicComments: [...b.publicComments, ?publicComment],
     );
     if (deviceBatch == null) {
-      await _save(updated);
+      try {
+        await _save(updated);
+      } catch (_) {
+        // The new header may be durable even if the storage reply was lost.
+        // Verify the exact signed row before inviting a second publication.
+        var stored = false;
+        try {
+          final committed = await load(groupId);
+          final hash = groupMessageHash(signed);
+          stored =
+              committed?.messages.any(
+                (row) =>
+                    row.seq == signed.seq &&
+                    row.author == signed.author &&
+                    _listEquals(row.authorPubKey, signed.authorPubKey) &&
+                    groupMessageHash(row) == hash,
+              ) ??
+              false;
+        } catch (_) {
+          // Propagate the original write failure if readback is unavailable.
+        }
+        if (!stored) rethrow;
+        changes.value++;
+      }
     } else {
       deviceBatch.bundle = updated;
     }
@@ -12020,6 +12043,14 @@ class GroupService implements ArchiveGroups {
           groupId,
           messages: [signed],
           publicComments: [?publicComment],
+        ).then<void>(
+          (_) {},
+          onError: (Object error, StackTrace _) {
+            // The local log is durable and still available for group sync.
+            devLog(
+              () => 'xVeil[group]: post fanout failed (${error.runtimeType})',
+            );
+          },
         ),
       );
     }

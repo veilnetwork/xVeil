@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
@@ -144,6 +146,89 @@ void main() {
   tearDown(() {
     VeilMediaNative.debugForceAvailable = null;
     VeilMediaNative.forgetProbe();
+  });
+
+  testWidgets('a rejected group write can retry without duplicating a post', (
+    tester,
+  ) async {
+    final storage = FaultedGroupPublicationStorage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    var failFanout = false;
+    var failedFanoutAttempts = 0;
+    final service = GroupService(
+      storage,
+      _Signer(NodeId(Uint8List(32))),
+      send: (_, _, _) async {
+        if (!failFanout) return;
+        failedFanoutAttempts++;
+        throw StateError('group fanout failed');
+      },
+    );
+    final groupId = await service.createGroup('Composer fault test');
+    expect(
+      await service.addControlOp(
+        groupId,
+        ControlOp.addMember,
+        target: NodeId.fromHex('8' * 64),
+        role: GroupRole.member,
+      ),
+      isTrue,
+    );
+    final held = Completer<void>();
+    var attempts = 0;
+    storage.beforePublication = () async {
+      attempts++;
+      await held.future;
+      throw StateError('group header write refused');
+    };
+    try {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageProvider.overrideWithValue(storage),
+            groupServiceProvider.overrideWithValue(service),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: GroupChatScreen(groupIdHex: groupId.hex),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final field = find.byType(TextField);
+      final send = find.byIcon(Icons.send);
+      await tester.enterText(field, 'keep this group draft');
+      await tester.pump();
+      await tester.tap(send);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      held.complete();
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(attempts, 1);
+      expect(await service.messagesOf(groupId), isEmpty);
+      expect(find.text('keep this group draft'), findsOneWidget);
+
+      storage.beforePublication = null;
+      storage.losePublicationReply = true;
+      failFanout = true;
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(failedFanoutAttempts, 1);
+      expect(tester.widget<TextField>(field).controller?.text, isEmpty);
+      expect((await service.messagesOf(groupId)).map((row) => row.body), [
+        'keep this group draft',
+      ]);
+    } finally {
+      if (!held.isCompleted) held.complete();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await service.dispose();
+      await storage.close();
+    }
   });
 
   /// The owner's disappearing window, from the app bar down to the signed

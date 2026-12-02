@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
+import 'package:xveil/data/storage/file_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
 
@@ -91,5 +92,32 @@ class FakeHvContainer {
   FakeKvLogStore? rawStoreFor(String password) {
     final hex = _pwToKeyHex[password];
     return hex == null ? null : _byKeys[hex];
+  }
+}
+
+/// Stops a group post at the header that publishes its message segment.
+class FaultedGroupPublicationStorage extends HiddenVolumeStorage {
+  FaultedGroupPublicationStorage() : super(FakeHvContainer().passwordOpener);
+
+  Future<void> Function()? beforePublication;
+  bool losePublicationReply = false;
+
+  @override
+  Future<bool> tryStoreFilePair(
+    StoredFileWrite prerequisite,
+    StoredFileWrite publication, {
+    List<String> retireHints = const [],
+  }) async {
+    final isGroupHeader = publication.name == 'group';
+    if (isGroupHeader) await beforePublication?.call();
+    final stored = await super.tryStoreFilePair(
+      prerequisite,
+      publication,
+      retireHints: retireHints,
+    );
+    if (stored && isGroupHeader && losePublicationReply) {
+      throw StateError('group header committed but the reply was lost');
+    }
+    return stored;
   }
 }

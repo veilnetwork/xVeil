@@ -1,3 +1,4 @@
+import 'dart:async' show Completer;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -1031,6 +1032,101 @@ void main() {
     expect(await service.postsOf(spaceId), isEmpty);
     expect((await service.load(spaceId))!.posts, hasLength(3));
   });
+
+  testWidgets(
+    'a refused discussion write keeps the comment and permits retry',
+    (tester) async {
+      final storage = FaultedGroupPublicationStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final self = _id(8);
+      final service = GroupService(
+        storage,
+        _Signer(self),
+        epochService: GroupEpochService(
+          LoopbackMailboxCrypto(senderForOpen: self),
+        ),
+      );
+      final spaceId = await service.createSpace('Discussion fault test');
+      final post = (await service.publishSpacePost(
+        spaceId,
+        title: 'Review',
+        body: 'Test the discussion composer.',
+        broadcast: false,
+      ))!;
+      final media = MediaObject(
+        contentId: 'f' * 64,
+        kind: 'image',
+        name: 'draft.png',
+        mimeType: 'image/png',
+        size: 64,
+      );
+      const fieldKey = ValueKey('space-post-comment-composer');
+      const sendKey = ValueKey('space-post-comment-send');
+      final held = Completer<void>();
+      var attempts = 0;
+      try {
+        await tester.pumpWidget(
+          _host(
+            service,
+            SpacePostCommentsScreen(
+              spaceIdHex: spaceId.hex,
+              postId: post.postId,
+              mediaPicker: (_) async => (media: [media], rejected: 0),
+            ),
+            storage: storage,
+          ),
+        );
+        await tester.pumpAndSettle();
+        final field = find.byKey(fieldKey);
+        final send = find.byKey(sendKey);
+        await tester.enterText(field, 'keep this comment');
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const ValueKey('space-post-comment-attach')),
+        );
+        await tester.pumpAndSettle();
+        storage.beforePublication = () async {
+          attempts++;
+          await held.future;
+          throw StateError('discussion write refused');
+        };
+        await tester.tap(send);
+        await tester.pump();
+        expect(tester.widget<TextField>(field).readOnly, isTrue);
+        held.complete();
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        await tester.pumpAndSettle();
+
+        expect(attempts, 1);
+        expect(
+          await service.spacePostCommentsOf(spaceId, post.postId),
+          isEmpty,
+        );
+        expect(
+          tester.widget<TextField>(field).controller?.text,
+          'keep this comment',
+        );
+        expect(find.text('draft.png'), findsOneWidget);
+        expect(tester.widget<IconButton>(send).onPressed, isNotNull);
+        storage.beforePublication = null;
+        await tester.tap(send);
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(field).controller?.text, isEmpty);
+        final committed = (await service.spacePostCommentsOf(
+          spaceId,
+          post.postId,
+        )).single;
+        expect(committed.body, 'keep this comment');
+        expect(committed.attachment?.cid, media.cid);
+      } finally {
+        if (!held.isCompleted) held.complete();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await service.dispose();
+        await storage.close();
+      }
+    },
+  );
 
   testWidgets(
     'Space publication discussion sends replies without becoming channel history',

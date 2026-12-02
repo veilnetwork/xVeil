@@ -15,6 +15,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/ids.dart';
 import '../../core/bounded_file.dart';
+import '../../core/log.dart';
 import '../../data/serve_source.dart';
 import '../../domain/chat.dart';
 import '../../domain/call_signal.dart';
@@ -201,6 +202,8 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
   late final MessagingService _messaging;
 
   final _input = CustomEmojiEditingController();
+  bool _postingDraft = false;
+  bool _draftSaveFailed = false;
   final _inputFocus = FocusNode();
   final _scroll = ScrollController();
   final _initialTargetKey = GlobalKey();
@@ -322,23 +325,54 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
     bool clearInput = false,
     bool consumeReply = true,
   }) async {
-    final reply = consumeReply ? _replyTarget?.ref : null;
-    final posted = await svc.postMessage(
-      _gid,
-      body,
-      channelId: _channelId,
-      attachment: attachment,
-      replyTo: reply,
-      customEmoji: customEmoji,
-    );
-    if (!mounted) return posted;
+    if (!_ownsGroupService(svc)) return false;
+    final reply = consumeReply ? _replyTarget : null;
+    var posted = false;
+    try {
+      posted = await svc.postMessage(
+        _gid,
+        body,
+        channelId: _channelId,
+        attachment: attachment,
+        replyTo: reply?.ref,
+        customEmoji: customEmoji,
+      );
+    } catch (error) {
+      devLog(() => 'xVeil[group]: post failed (${error.runtimeType})');
+    }
+    if (!mounted || !_ownsGroupService(svc)) return posted;
     if (!posted) {
-      _snack(AppL10n.of(context).groupOperationFailed);
+      if (attachment != null) {
+        _snack(AppL10n.of(context).chatDraftSaveFailed);
+      }
       return false;
     }
-    if (clearInput) _input.clearWithCustomEmoji();
-    if (consumeReply && _replyTarget != null) {
+    if (clearInput && _matchesDraft(body, customEmoji)) {
+      _input.clearWithCustomEmoji();
+    }
+    if (reply != null && identical(_replyTarget, reply)) {
       setState(() => _replyTarget = null);
+    }
+    return true;
+  }
+
+  bool _ownsGroupService(GroupService service) =>
+      mounted &&
+      identical(ref.read(storageProvider), _storage) &&
+      identical(ref.read(groupServiceProvider), service);
+
+  bool _matchesDraft(String body, List<InlineCustomEmoji> emoji) {
+    final draft = _input.toWireValue();
+    if (draft.body != body || draft.customEmoji.length != emoji.length) {
+      return false;
+    }
+    for (var index = 0; index < emoji.length; index++) {
+      final current = draft.customEmoji[index];
+      final submitted = emoji[index];
+      if (current.offset != submitted.offset ||
+          current.dataB64 != submitted.dataB64) {
+        return false;
+      }
     }
     return true;
   }
@@ -492,14 +526,30 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
   }
 
   Future<void> _send(GroupService svc) async {
+    if (_postingDraft || !_ownsGroupService(svc)) return;
     final wire = _input.toWireValue();
     if (wire.body.isEmpty) return;
-    await _postGroupMessage(
-      svc,
-      wire.body,
-      customEmoji: wire.customEmoji,
-      clearInput: true,
-    );
+    setState(() {
+      _postingDraft = true;
+      _draftSaveFailed = false;
+    });
+    var posted = false;
+    try {
+      posted = await _postGroupMessage(
+        svc,
+        wire.body,
+        customEmoji: wire.customEmoji,
+        clearInput: true,
+      );
+    } finally {
+      if (mounted) {
+        final stillOurs = _ownsGroupService(svc);
+        setState(() {
+          _postingDraft = false;
+          _draftSaveFailed = stillOurs && !posted;
+        });
+      }
+    }
   }
 
   /// A one-line preview of [m] for the reply bar / quote block (shared helper
@@ -1895,6 +1945,10 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
                           controller: _input,
                           focusNode: _inputFocus,
                           hint: l.chatNewMessageHint,
+                          readOnly: _postingDraft,
+                          errorText: _draftSaveFailed
+                              ? l.chatDraftSaveFailed
+                              : null,
                           onSend: () => _send(svc),
                           mentionTargets:
                               stateSnapshot.data?.members.values
