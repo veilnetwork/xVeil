@@ -3173,7 +3173,7 @@ extension _MessagingContentPull on MessagingService {
     }
     // A rejected/deleted event must not become permission to auto-download.
     // Keep this decision per message, never as a global content-ID ban.
-    if (await _storage.isMessageDeleted(peer.hex, msgIdOrContent)) {
+    if (await _mutations.discardDeletedFilePost(peer, msgIdOrContent, seq)) {
       return _FileOfferAdmission.rejected;
     }
     // No msgId means this row would be keyed by the CONTENT HASH, and four

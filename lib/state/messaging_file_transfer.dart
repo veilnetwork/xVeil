@@ -17,17 +17,16 @@ class _MessagingFileTransfer {
 
   void resetSession() => _lastNackAt.clear();
 
-  /// Admit metadata on a stable receipt clock, then recheck it before taking
-  /// any later chunk. A failed expiry commit retains the bounded partial state
-  /// and leaves the sender's message unACKed for its next query/retry.
-  Future<bool> _expired(
+  /// Check expiry and early unsends before accepting metadata or further data.
+  /// A failed commit leaves the bounded assembly available for the next retry.
+  Future<bool> _discard(
     InboundMessage message,
     String id,
     DateTime timestamp,
     int? seq,
   ) async {
     if (await _owner._inboundExpiry.post(message.src, id, timestamp, seq) ||
-        await _owner._storage.isMessageDeleted(message.src.hex, id)) {
+        await _owner._mutations.discardDeletedFilePost(message.src, id, seq)) {
       _inFlight.remove(id);
       await _owner._ackTo(message, id, direct: true, repeat: true);
       return true;
@@ -115,7 +114,7 @@ class _MessagingFileTransfer {
         existing?.timestamp ??
         _owner._wireSentAtMs(meta.sentAtMs) ??
         _owner._now();
-    if (await _expired(
+    if (await _discard(
       message,
       meta.transferId,
       timestamp,
@@ -152,7 +151,7 @@ class _MessagingFileTransfer {
       );
       return;
     }
-    if (await _expired(
+    if (await _discard(
       message,
       frame.transferId,
       incoming.timestamp,
@@ -256,7 +255,7 @@ class _MessagingFileTransfer {
         prior?.timestamp ??
         _owner._wireSentAtMs(meta.sentAtMs) ??
         _owner._now();
-    if (await _expired(
+    if (await _discard(
       message,
       transferId,
       timestamp,

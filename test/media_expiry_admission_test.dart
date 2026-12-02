@@ -19,6 +19,25 @@ class _Storage extends HiddenVolumeStorage {
   _Storage(super.opener);
   int blobWrites = 0;
   bool refuseExpiry = false;
+  bool refuseDeletion = false;
+
+  @override
+  Future<bool> recordUnseenMessageDeletion(
+    String conversation,
+    String id, {
+    String? author,
+    int? seq,
+    bool notifyDevices = false,
+  }) {
+    if (refuseDeletion) throw StateError('fixture deletion unavailable');
+    return super.recordUnseenMessageDeletion(
+      conversation,
+      id,
+      author: author,
+      seq: seq,
+      notifyDevices: notifyDevices,
+    );
+  }
   @override
   Future<bool> recordExpiredMessage(
     String conversation,
@@ -167,6 +186,86 @@ void main() {
         utf8.decode(row.payload),
   ].any((s) => s.contains(needle));
 
+  for (final arrival in ['manifest', 'ref', 'meta', 'query', 'chunk']) {
+    test(
+      'an early unsend is durable before accepting a file $arrival',
+      () async {
+        const id = 'withdrawn-file';
+        final m = manifest(now, id: id);
+        final deletions = <String>[];
+        service.onMessageDeleted = (_, messageId) => deletions.add(messageId);
+        if (arrival == 'chunk') {
+          await meta(now, id: id);
+          await chunk(0, id: id);
+        }
+        await receive(const WireEnvelope.del(id).withFrameId('withdraw-file'));
+        expect(ack('withdraw-file'), isFalse);
+
+        Future<void> sendArrival() => switch (arrival) {
+          'manifest' => receive(offer(m, false)),
+          'ref' => receive(offer(m, true)),
+          'meta' => meta(now, id: id),
+          'query' => receive(
+            fileQueryEnvelope(
+              transferId: id,
+              name: m.name,
+              seq: 1,
+              sentAtMs: now.millisecondsSinceEpoch,
+            ),
+          ),
+          _ => chunk(1, id: id),
+        };
+
+        storage.refuseDeletion = true;
+        await sendArrival();
+        await pumpEventQueue();
+        expect(ack(id), isFalse);
+        expect(await storage.isMessageDeleted(peer.hex, id), isFalse);
+        storage.refuseDeletion = false;
+        await sendArrival();
+        await pumpEventQueue();
+
+        expect(ack(id), isTrue);
+        expect(await storage.isMessageDeleted(peer.hex, id), isTrue);
+        expect(
+          (await storage.conversationSync(peer.hex)).highWater[peer.hex],
+          1,
+        );
+        expect(await storage.loadMessages(peer.hex), isEmpty);
+        expect(service.offeredContentCount, 0);
+        expect(storage.blobWrites, 0);
+        expect(published, isEmpty);
+        expect(deletions, [id]);
+        expect(rawContains('PRIVATE_OLD_FILE'), isFalse);
+        expect(
+          link.sent.where(
+            (frame) =>
+                frame.kind == WireKind.pieceRequest ||
+                frame.kind == WireKind.contentReoffer ||
+                frame.kind == WireKind.fileNack,
+          ),
+          isEmpty,
+        );
+
+        if (arrival == 'manifest' || arrival == 'ref') {
+          await service.setFileDownloadPolicy(
+            const FileDownloadPolicy(autoMaxBytes: 0, blockedExts: {}),
+          );
+          final resent = m.withEvent(
+            msgId: 'resent-same-file',
+            author: peer.hex,
+            seq: 2,
+            ts: now.millisecondsSinceEpoch,
+          );
+          await receive(offer(resent, arrival == 'ref'));
+          final post = (await storage.loadMessages(peer.hex)).single;
+          expect(post.id, 'resent-same-file');
+          expect(post.fileContentId, m.contentId);
+        }
+      },
+    );
+  }
+
   test(
     'expired legacy meta/chunks cannot write blob, message or own-device publication',
     () async {
@@ -253,14 +352,10 @@ void main() {
           );
         }
         final m = manifest(now);
-        await storage.recordExpiredMessage(
-          peer.hex,
-          m.msgId!,
-          author: peer.hex,
-          seq: 1,
-        );
+        await service.applyMirroredDelete(peer: peer, msgId: m.msgId!);
         await receive(offer(m, ref));
         await pumpEventQueue();
+        expect((await storage.conversationSync(peer.hex)).highWater[peer.hex], 1);
         expect(service.offeredContentCount, 0);
         expect(await storage.loadMessages(peer.hex), isEmpty);
         expect(

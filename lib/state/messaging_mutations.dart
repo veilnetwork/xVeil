@@ -240,6 +240,16 @@ class _MessagingMutations {
     });
   }
 
+  /// Resolve an incoming attachment's deletion before admitting its data.
+  Future<bool> discardDeletedFilePost(NodeId peer, String id, int? seq) async {
+    if (await applyDeleteBeforePost(peer, id, seq)) return true;
+    final storage = _owner._storage;
+    if (!await storage.isMessageDeleted(peer.hex, id)) return false;
+    // A linked device can erase the id before its original slot is known.
+    if (seq != null) await storage.applyRemoteVoid(peer.hex, peer.hex, seq);
+    return true;
+  }
+
   bool _pendingEditWins(_PendingOp candidate, _PendingOp held) {
     if (held.isDelete) return false;
     if (candidate.isDelete) return true;
