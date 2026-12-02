@@ -1704,9 +1704,16 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     if (_androidCapture) {
       if (!enabled) {
         final screen = _androidScreen;
+        if (screen != null) {
+          try {
+            await _retireScreen(engine, screen);
+          } catch (_) {
+            // Keep the source available for another stop after a lost reply.
+            return false;
+          }
+        }
+        if (_engine != engine || _androidScreen != screen) return false;
         _androidScreen = null;
-        if (screen != null) await _retireScreen(engine, screen);
-        if (_engine != engine) return false;
         _selectScreenSource(false);
         _screenSharing = false;
         return true;

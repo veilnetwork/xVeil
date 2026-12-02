@@ -8857,6 +8857,10 @@ class AppL10nEs extends AppL10n {
       'No se pudo iniciar el uso compartido de pantalla. Cierra otras capturas de pantalla y vuelve a intentarlo.';
 
   @override
+  String get mediaScreenStopUnconfirmed =>
+      'No se pudo confirmar que se dejó de compartir la pantalla. Vuelve a intentarlo.';
+
+  @override
   String get notificationPermissionDenied =>
       'Las notificaciones del sistema están desactivadas para xVeil. Puedes activarlas en los ajustes del sistema.';
 

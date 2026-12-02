@@ -45,6 +45,7 @@ class AndroidScreenCapture
   }
 
   static const _channelName = 'xveil/screen_capture';
+  static const _stopReplyTimeout = Duration(seconds: 3);
 
   final VoidCallback _onUnexpectedStop;
   final MethodChannel _channel;
@@ -97,12 +98,13 @@ class AndroidScreenCapture
     consentDeclined = false;
     final previous = _channels[_channel.name];
     if (previous != null && !identical(previous, this)) {
-      final closing = previous._stopping;
+      final closing =
+          previous._stopping ?? (previous._retired ? previous.stop() : null);
       if (closing == null) return false;
       try {
         await closing;
       } catch (_) {
-        return false;
+        if (previous._ownsChannel) return false;
       }
     }
     if (_retired || _channels[_channel.name] != null) return false;
@@ -140,8 +142,7 @@ class AndroidScreenCapture
       if (!_retired && _ownsChannel) {
         _retired = true;
         try {
-          await _channel.invokeMethod<void>('stop', {'session': _session});
-          _releaseChannel();
+          await _stop(null).timeout(_stopReplyTimeout);
         } catch (_) {}
       }
       return false;
@@ -234,16 +235,13 @@ class AndroidScreenCapture
     final starting = _starting;
     final result = Completer<void>();
     _stopping = result.future;
-    _stop(starting).then(
-      (_) {
+    // Bound the caller's wait. The original operation stays live so a late
+    // acknowledgement can still release the channel and profile ownership.
+    result.complete(
+      _stop(starting).timeout(_stopReplyTimeout).whenComplete(() {
         _stopping = null;
         _forgetIfReleased();
-        result.complete();
-      },
-      onError: (Object error, StackTrace stack) {
-        _stopping = null;
-        result.completeError(error, stack);
-      },
+      }),
     );
     return result.future;
   }

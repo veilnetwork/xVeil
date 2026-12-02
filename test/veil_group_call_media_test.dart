@@ -3559,7 +3559,7 @@ void main() {
         await command;
         await disposing;
         await pumpEventQueue();
-        expect(error, ending == 'failure' ? isA<StateError>() : isNull);
+        expect(error, isNull);
         expect(stand.slot.owner, isNull);
         expect(stand.engine.disposals, 1);
       } finally {
@@ -3630,6 +3630,62 @@ void main() {
       }
     },
   );
+
+  for (final leave in [false, true]) {
+    test('a lost screen stop reply can be recovered (leave=$leave)', () async {
+      const channel = MethodChannel('xveil/group_screen_stop_lost');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final entered = Completer<void>(), release = Completer<void>();
+      var stops = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'start') return true;
+        if (call.method == 'stop' && ++stops == 1) {
+          entered.complete();
+          await release.future;
+        }
+        return null;
+      });
+      AndroidScreenCapture? screen;
+      final stand = _GroupProjectionStand(
+        (stopped) => screen = AndroidScreenCapture(
+          stopped,
+          channel: channel,
+          isAndroid: true,
+        ),
+      );
+      try {
+        await stand.start();
+        await stand.service.setScreenShareEnabled(true);
+        expect(stand.service.current?.screenOn, isTrue);
+        if (leave) {
+          await stand.service.leave();
+          await entered.future;
+          expect(stand.slot.owner, isNotNull);
+          await Future<void>.delayed(const Duration(milliseconds: 3500));
+          expect(stand.slot.owner, isNull);
+          expect(stand.engine.disposals, 1);
+        } else {
+          await stand.service
+              .setScreenShareEnabled(false)
+              .timeout(const Duration(seconds: 4));
+          expect(stand.service.current?.screenOn, isTrue);
+          expect(stops, 1);
+          await stand.service.setScreenShareEnabled(false);
+          expect(stand.service.current?.screenOn, isFalse);
+          expect(stops, 2, reason: 'retry stops the same owned projection');
+        }
+      } finally {
+        release.complete();
+        try {
+          await stand.close();
+          await screen?.stop();
+        } finally {
+          messenger.setMockMethodCallHandler(channel, null);
+        }
+      }
+    });
+  }
 
   for (final outcome in ['refused', 'throws']) {
     test(

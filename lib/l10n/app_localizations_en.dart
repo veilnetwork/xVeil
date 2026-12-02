@@ -8747,6 +8747,10 @@ class AppL10nEn extends AppL10n {
       'Screen sharing could not start. Try again after closing any other screen capture.';
 
   @override
+  String get mediaScreenStopUnconfirmed =>
+      'Could not confirm that screen sharing stopped. Try again.';
+
+  @override
   String get notificationPermissionDenied =>
       'System notifications are disabled for xVeil. You can enable them in system settings.';
 

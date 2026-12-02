@@ -4061,15 +4061,23 @@ class VeilCallMediaController implements CallMediaController {
   Future<bool> setScreenShareEnabled(bool enabled) async {
     final engine = _engine;
     final chan = _chan;
-    if (!enabled) _rememberScreenSharing(false);
     if (Platform.isAndroid) {
       if (!enabled) {
         final screen = _androidScreen;
+        if (screen != null) {
+          try {
+            await screen.stop();
+          } catch (_) {
+            // Keep the source available for another stop after a lost reply.
+            return false;
+          }
+        }
+        if (_chan != chan || _engine != engine || _androidScreen != screen) {
+          return false;
+        }
         _androidScreen = null;
         _screenSharing = false;
-        if (screen != null) await screen.stop();
-        // The old channel may have closed while capture was stopping.
-        if (_chan != chan || _engine != engine) return false;
+        _rememberScreenSharing(false);
         if (chan != null) _transport.setMediaScreenSharing(chan, false);
         if (engine != null) _startFramePump(engine);
         return true;
@@ -4143,6 +4151,7 @@ class VeilCallMediaController implements CallMediaController {
         if (identical(_screenStarting, starting)) _screenStarting = null;
       }
     }
+    if (!enabled) _rememberScreenSharing(false);
     if (engine == null || chan == null) return false;
     if (!Platform.isMacOS) return false;
     try {

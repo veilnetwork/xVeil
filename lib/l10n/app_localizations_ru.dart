@@ -8818,6 +8818,10 @@ class AppL10nRu extends AppL10n {
       'Не удалось начать показ экрана. Завершите другие сеансы захвата экрана и повторите попытку.';
 
   @override
+  String get mediaScreenStopUnconfirmed =>
+      'Не удалось подтвердить остановку показа экрана. Повторите попытку.';
+
+  @override
   String get notificationPermissionDenied =>
       'Системные уведомления для xVeil отключены. Их можно включить в настройках системы.';
 

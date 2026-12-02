@@ -3436,6 +3436,7 @@
   "mediaPermissionCheckUnavailable": "No se pudo comprobar el acceso al dispositivo. Abre los ajustes de privacidad del sistema o vuelve a intentarlo.",
   "mediaScreenPermissionDeclined": "Se rechazó el permiso para compartir la pantalla o se cerró la solicitud. Inicia la función de nuevo y confirma la solicitud del sistema.",
   "mediaScreenStartFailed": "No se pudo iniciar el uso compartido de pantalla. Cierra otras capturas de pantalla y vuelve a intentarlo.",
+  "mediaScreenStopUnconfirmed": "No se pudo confirmar que se dejó de compartir la pantalla. Vuelve a intentarlo.",
   "notificationPermissionDenied": "Las notificaciones del sistema están desactivadas para xVeil. Puedes activarlas en los ajustes del sistema.",
   "devicesPairLanDenied": "El sistema denegó el acceso a la red local. Revisa los permisos de red local o el cortafuegos para xVeil, o usa el otro método de vinculación.",
   "quickUnlockAuthCancelled": "Se canceló la autenticación del sistema. Inténtalo de nuevo o usa tu contraseña.",

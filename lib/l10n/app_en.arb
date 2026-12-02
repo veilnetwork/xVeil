@@ -3947,6 +3947,7 @@
   "mediaPermissionCheckUnavailable": "Could not check device access. Open your system privacy settings or try again.",
   "mediaScreenPermissionDeclined": "Screen-sharing permission was declined or the request was closed. Start sharing again and confirm the system prompt.",
   "mediaScreenStartFailed": "Screen sharing could not start. Try again after closing any other screen capture.",
+  "mediaScreenStopUnconfirmed": "Could not confirm that screen sharing stopped. Try again.",
   "notificationPermissionDenied": "System notifications are disabled for xVeil. You can enable them in system settings.",
   "devicesPairLanDenied": "The system denied access to the local network. Check the local-network or firewall settings for xVeil, or use the other linking method below.",
   "quickUnlockAuthCancelled": "System authentication was cancelled. Try again or use your password.",

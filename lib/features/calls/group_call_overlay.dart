@@ -204,6 +204,15 @@ class _GroupCallOverlayState extends ConsumerState<GroupCallOverlay> {
     final calls = owner.calls;
     if (call.screenOn) {
       await calls.setScreenShareEnabled(false);
+      if (mounted &&
+          _ownsScreenAction(owner) &&
+          calls.current?.screenOn == true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(AppL10n.of(context).mediaScreenStopUnconfirmed),
+          ),
+        );
+      }
       return;
     }
     if (!Platform.isMacOS) {

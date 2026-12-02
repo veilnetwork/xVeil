@@ -15084,6 +15084,12 @@ abstract class AppL10n {
   /// **'Screen sharing could not start. Try again after closing any other screen capture.'**
   String get mediaScreenStartFailed;
 
+  /// No description provided for @mediaScreenStopUnconfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not confirm that screen sharing stopped. Try again.'**
+  String get mediaScreenStopUnconfirmed;
+
   /// No description provided for @notificationPermissionDenied.
   ///
   /// In en, this message translates to:

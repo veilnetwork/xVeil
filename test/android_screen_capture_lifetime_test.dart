@@ -140,6 +140,70 @@ void main() {
     },
   );
 
+  test('a lost stop reply times out and late proof releases capture', () async {
+    final old = capture();
+    var oldFrames = 0;
+    expect(await old.start((_, _, _, _, _) => oldFrames++), isTrue);
+    final oldSession = sessions.single;
+    stopGate = Completer<void>();
+    Object? failure;
+    final stopping = old.stop().then<void>(
+      (_) {},
+      onError: (Object error) {
+        failure = error;
+      },
+    );
+    final fresh = capture();
+    bool? next;
+    final waiting = fresh
+        .start((_, _, _, _, _) {})
+        .then((value) => next = value);
+    try {
+      await Future<void>.delayed(const Duration(milliseconds: 3500));
+      expect(failure, isA<TimeoutException>());
+      expect(next, isFalse);
+      expect(sessions, [oldSession]);
+      await deliver('frame', oldSession);
+      expect(oldFrames, 0);
+    } finally {
+      stopGate!.complete();
+      await stopping;
+      await waiting;
+      await pumpEventQueue();
+    }
+
+    expect(await fresh.start((_, _, _, _, _) {}), isTrue);
+    expect(stops, 1, reason: 'the original late reply released its session');
+    expect(sessions, hasLength(2));
+  });
+
+  test('a lost consent reply cannot certify profile retirement', () async {
+    startGate = Completer<bool>();
+    final old = capture();
+    final starting = old.start((_, _, _, _, _) {});
+    final scope = CaptureResourceLifetime.current();
+    Object? failure;
+    final retiring = scope.retire().then<void>(
+      (_) {},
+      onError: (Object error) {
+        failure = error;
+      },
+    );
+    try {
+      await Future<void>.delayed(const Duration(milliseconds: 3500));
+      expect(stops, 1);
+      expect(failure, isA<CaptureResourceRetirementFailure>());
+    } finally {
+      startGate!.complete(true);
+      expect(await starting, isFalse);
+      await retiring;
+      await pumpEventQueue();
+    }
+    final receipt = await scope.retire();
+    await receipt.verifyReleasedResources();
+    expect(stops, 1, reason: 'successful stop and the late start both settled');
+  });
+
   test(
     'old stop cannot stop or detach a replacement after grant expiry',
     () async {
@@ -188,7 +252,6 @@ void main() {
       final fresh = capture();
       expect(await fresh.start((_, _, _, _, _) {}), isFalse);
       refuseStop = false;
-      await old.stop();
       expect(await fresh.start((_, _, _, _, _) {}), isTrue);
     },
   );

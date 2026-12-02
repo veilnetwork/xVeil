@@ -219,6 +219,15 @@ class _CallOverlayState extends ConsumerState<CallOverlay>
     if (!_ownsDeviceAction(svc, call.callId)) return;
     if (call.screenOn) {
       await svc.setScreenShareEnabled(false);
+      if (mounted &&
+          _ownsDeviceAction(svc, call.callId) &&
+          svc.current?.screenOn == true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(AppL10n.of(context).mediaScreenStopUnconfirmed),
+          ),
+        );
+      }
       return;
     }
     if (!Platform.isMacOS) {
