@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -24,17 +25,21 @@ Future<Process> startDartProbe(
   final runtime = '$sdk/bin/dartaotruntime';
   final compiler = '$sdk/bin/snapshots/gen_kernel_aot.dart.snapshot';
   final List<String> command;
-  if (assets.existsSync() && File(runtime).existsSync()) {
+  if (File(runtime).existsSync() &&
+      (assets.existsSync() || Platform.isMacOS && assets.parent.existsSync())) {
     final temporary = await Directory.systemTemp.createTemp(
       'xveil-dart-probe-',
     );
     addTearDown(() => temporary.delete(recursive: true));
     final kernel = '${temporary.path}/probe.dill';
+    final probeAssets = Platform.isMacOS
+        ? await _snapshotMacAssets(assets, temporary)
+        : assets.absolute.path;
     final compile = await Process.run(runtime, [
       compiler,
       '--platform=$sdk/lib/_internal/vm_platform_strong.dill',
       '--packages=${File('.dart_tool/package_config.json').absolute.path}',
-      '--native-assets=${assets.absolute.path}',
+      '--native-assets=$probeAssets',
       '--output=$kernel',
       script,
     ], environment: environment);
@@ -59,4 +64,50 @@ Future<Process> startDartProbe(
     command.sublist(1),
     environment: environment,
   );
+}
+
+Future<String> _snapshotMacAssets(File assets, Directory temporary) async {
+  final localManifest = File('${temporary.path}/native_assets.json');
+  final elapsed = Stopwatch()..start();
+  while (true) {
+    try {
+      final manifest =
+          jsonDecode(await assets.readAsString()) as Map<String, dynamic>;
+      final targets = manifest['native-assets'] as Map<String, dynamic>;
+      final copies = <String, String>{};
+      for (final target in targets.values.cast<Map<String, dynamic>>()) {
+        for (final mapping in target.values.cast<List<dynamic>>()) {
+          if (mapping case ['absolute', final String original]) {
+            final source = File(original);
+            mapping[1] = copies[original] ??= (await source.copy(
+              '${temporary.path}/${copies.length}-${source.uri.pathSegments.last}',
+            )).path;
+          }
+        }
+      }
+      if (copies.isNotEmpty) {
+        // Flutter replaces and signs its shared test libraries in place.
+        // Verify the copies so a probe also survives a rebuild during copying.
+        final verified = await Process.run('/usr/bin/codesign', [
+          '--verify',
+          '--strict',
+          ...copies.values,
+        ]);
+        if (verified.exitCode != 0) {
+          throw FileSystemException(
+            'Could not verify the probe libraries: ${verified.stderr}',
+            assets.path,
+          );
+        }
+      }
+      await localManifest.writeAsString(jsonEncode(manifest));
+      return localManifest.path;
+    } catch (error) {
+      if ((error is! FileSystemException && error is! FormatException) ||
+          elapsed.elapsed >= const Duration(seconds: 10)) {
+        rethrow;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
 }
