@@ -957,6 +957,58 @@ void main() {
   );
 
   for (final plain in [false, true]) {
+    test('a stalled single-holder handshake switches to verified datagrams '
+        '(plain=$plain)', () async {
+      final bytes = _rnd(ContentManifest.defaultPieceSize + 8192, 274);
+      final cid = await advertiseFromA(bytes, name: 'stalled-handshake.bin');
+      late _ConnectionGateStream gate;
+      tB.openStreamWrappers.add(
+        (stream) => gate = _ConnectionGateStream(stream, null),
+      );
+      final output = Uint8List(bytes.length);
+      const path = 'mem://stalled-handshake.bin';
+      var closes = 0;
+      final errors = <String>[];
+      final failed = mB.contentDownloadFailed.listen(errors.add);
+      addTearDown(failed.cancel);
+      final received = mB.contentReceived
+          .firstWhere((event) => event.contentId == cid)
+          .timeout(const Duration(seconds: 9));
+      received.ignore();
+
+      final result = plain
+          ? await mB.downloadContentToFile(
+              a,
+              cid,
+              path,
+              write: (offset, piece) async {
+                output.setRange(offset, offset + piece.length, piece);
+              },
+              close: () async {
+                closes++;
+              },
+            )
+          : await mB.downloadContent(a, cid);
+      expect(result, ContentDownloadResult.started);
+      await received;
+
+      expect(gate.ended, isTrue);
+      expect(tB.openStreamAttemptCount, 1);
+      expect(errors, isEmpty);
+      final requests = tB.sentPayloads
+          .map(WireEnvelope.decode)
+          .where((envelope) => envelope.kind == WireKind.pieceRequest)
+          .map((envelope) => parsePieceRequest(envelope.body));
+      expect(requests.first.indices, [1]);
+      if (plain) {
+        expect(output, bytes);
+        expect(closes, 1);
+        expect(await sB.getSetting('saved:$cid'), path);
+      } else {
+        expect(await sB.loadFile(cid), bytes);
+      }
+    });
+
     test(
       'a file falls back to datagrams when every reliable stream is unavailable (plain=$plain)',
       () async {
@@ -1008,6 +1060,75 @@ void main() {
       },
     );
   }
+
+  test('an unanswered datagram probe leaves a slow stream available', () async {
+    final bytes = _rnd(ContentManifest.defaultPieceSize + 8192, 275);
+    final cid = await advertiseFromA(bytes, name: 'slow-handshake.bin');
+    tA.dropPieceChunks = true;
+    tB.openStreamWrappers.add(
+      (stream) => _ConnectionGateStream(stream, const Duration(seconds: 3)),
+    );
+    final received = mB.contentReceived
+        .firstWhere((event) => event.contentId == cid)
+        .timeout(const Duration(seconds: 9));
+    received.ignore();
+
+    expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+    await received;
+
+    expect(tB.openStreamAttemptCount, 1);
+    final requests = tB.sentPayloads
+        .map(WireEnvelope.decode)
+        .where((envelope) => envelope.kind == WireKind.pieceRequest);
+    expect(requests, hasLength(1));
+    expect(await sB.loadFile(cid), bytes);
+  });
+
+  test('late probe chunks cannot restart a cancelled download', () async {
+    final bytes = _rnd(ContentManifest.defaultPieceSize + 8192, 276);
+    final cid = await advertiseFromA(bytes, name: 'cancelled-probe.bin');
+    final probeArrived = Completer<void>();
+    final releaseChunks = Completer<void>();
+    addTearDown(() {
+      if (!releaseChunks.isCompleted) releaseChunks.complete();
+    });
+    final lastProbeChunk = tB
+        .messages()
+        .firstWhere((message) {
+          final envelope = WireEnvelope.decode(message.payload);
+          if (envelope.kind != WireKind.pieceChunk) return false;
+          final chunk = parsePieceChunk(envelope.body);
+          return chunk.chunkIndex == chunk.chunkCount - 1;
+        })
+        .timeout(const Duration(seconds: 9));
+    lastProbeChunk.ignore();
+    tA.beforeSend = (payload) async {
+      if (WireEnvelope.decode(payload).kind != WireKind.pieceChunk) return;
+      if (!probeArrived.isCompleted) probeArrived.complete();
+      await releaseChunks.future;
+    };
+    late _ConnectionGateStream gate;
+    tB.openStreamWrappers.add(
+      (stream) => gate = _ConnectionGateStream(stream, null),
+    );
+
+    expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+    await probeArrived.future.timeout(const Duration(seconds: 6));
+    await mB.cancelContentDownload(cid);
+    releaseChunks.complete();
+    await lastProbeChunk;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+
+    expect(gate.ended, isTrue);
+    expect(mB.fetchingCount, 0);
+    expect(await sB.hasFile(cid), isFalse);
+    expect(
+      tB.sentPayloads
+          .map(WireEnvelope.decode)
+          .where((envelope) => envelope.kind == WireKind.pieceRequest),
+      hasLength(1),
+    );
+  });
 
   for (final scenario in ['header', 'payload', 'range', 'compact offer']) {
     test(

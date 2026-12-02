@@ -316,6 +316,7 @@ extension _MessagingContentPull on MessagingService {
             savedPath,
             retired: retired,
             retryPeers: sources,
+            probeDatagrams: sources.length == 1,
           ),
         );
       });
@@ -2162,6 +2163,7 @@ extension _MessagingContentPull on MessagingService {
     bool emitFailure = true,
     Iterable<NodeId> retryPeers = const [],
     bool closeSinkOnFailure = true,
+    bool probeDatagrams = false,
   }) async {
     bool isCurrent() =>
         !_disposed &&
@@ -2178,6 +2180,7 @@ extension _MessagingContentPull on MessagingService {
       return false;
     }
     var ok = false;
+    var handedOff = false;
     Object? lastError;
     ReliableStream? stream = initialStream;
     final peers = _orderedPullPeers(peer, retryPeers);
@@ -2281,45 +2284,87 @@ extension _MessagingContentPull on MessagingService {
             offset: resumeOffset,
             legacy: legacyPeers.contains(attemptPeer),
           );
-          await _writeContentStreamRequest(current, req, cid);
-          devLog(
-            () =>
-                'xVeil[content]: stream-pull request sent '
-                '${cid.substring(0, 12)} -> ${attemptPeer.short} '
-                '(${req.length}B'
-                '${resumeOffset > 0 ? ', resume=$resumeOffset' : ''}, '
-                'attempt $attempt)',
-          );
-          manifestWait = Timer(const Duration(seconds: 5), () {
+          var negotiating = true;
+          bool canNegotiate() => negotiating && isCurrent();
+          Future<Uint8List> readPrefix() async {
+            await _writeContentStreamRequest(
+              opened,
+              req,
+              cid,
+              canRequest: canNegotiate,
+            );
+            if (!canNegotiate()) throw const _DownloadPreparationRetired();
             devLog(
               () =>
-                  'xVeil[content]: stream-pull waiting manifest '
-                  '${cid.substring(0, 12)} <- ${attemptPeer.short} '
-                  '(attempt $attempt)',
+                  'xVeil[content]: stream-pull request sent '
+                  '${cid.substring(0, 12)} -> ${attemptPeer.short} '
+                  '(${req.length}B'
+                  '${resumeOffset > 0 ? ', resume=$resumeOffset' : ''}, '
+                  'attempt $attempt)',
             );
-          });
-          // The request's transport handshake is complete. The existing short
-          // first-byte bound now measures server/response silence, and the
-          // manifest body retains its existing full timeout.
-          final firstByteTimeout =
-              streamManifestFirstByteTimeout <
-                  MessagingService._streamManifestTimeout
-              ? streamManifestFirstByteTimeout
-              : MessagingService._streamManifestTimeout;
-          final lenB = await _readContentManifestPrefix(
-            current,
-            firstByteTimeout,
-          );
-          manifestWait.cancel();
-          manifestWait = null;
-          final header = _contentStreamHeader(attemptPeer, current, req, lenB);
+            manifestWait = Timer(const Duration(seconds: 5), () {
+              devLog(
+                () =>
+                    'xVeil[content]: stream-pull waiting manifest '
+                    '${cid.substring(0, 12)} <- ${attemptPeer.short} '
+                    '(attempt $attempt)',
+              );
+            });
+            final firstByteTimeout =
+                streamManifestFirstByteTimeout <
+                    MessagingService._streamManifestTimeout
+                ? streamManifestFirstByteTimeout
+                : MessagingService._streamManifestTimeout;
+            return _readContentManifestPrefix(opened, firstByteTimeout);
+          }
+
+          final offer = probeDatagrams && attempt == 1 && alternate == null
+              ? (_offered[cid]?[attemptPeer])
+              : null;
+          final Uint8List? lenB;
+          try {
+            lenB = offer == null
+                ? await readPrefix()
+                : await _contentFetching.raceStreamStart(
+                    attemptPeer,
+                    offer,
+                    canNegotiate,
+                    readPrefix(),
+                  );
+          } finally {
+            negotiating = false;
+            manifestWait?.cancel();
+            manifestWait = null;
+          }
+          if (!isCurrent()) throw const _DownloadPreparationRetired();
+          if (lenB == null) {
+            await _MessagingContentStreamLifecycle._abort(opened);
+            current = null;
+            handedOff = await _tryDatagramFallback(
+              attemptPeer,
+              [attemptPeer],
+              offer!,
+              isCurrent,
+              sink: sink,
+            );
+            if (!handedOff) throw StateError('datagram holder unavailable');
+            devLog(
+              () =>
+                  'xVeil[content]: switched stalled stream to datagrams '
+                  '${cid.substring(0, 12)} <- ${attemptPeer.short}',
+            );
+            break;
+          }
+          final header = _contentStreamHeader(attemptPeer, opened, req, lenB);
           current = header.stream;
           final mfLen = header.length;
           if (mfLen <= 0 || mfLen > (1 << 20)) {
             throw StateError('bad manifest len');
           }
-          final mfBytes = await MessagingService._readExactly(current, mfLen)
-              .timeout(MessagingService._streamManifestTimeout);
+          final mfBytes = await MessagingService._readExactly(
+            current,
+            mfLen,
+          ).timeout(MessagingService._streamManifestTimeout);
           if (mfBytes == null) throw StateError('manifest truncated');
           final m = ContentManifest.fromJson(
             jsonDecode(utf8.decode(mfBytes)) as Map<String, dynamic>,
@@ -2519,25 +2564,26 @@ extension _MessagingContentPull on MessagingService {
         await _MessagingContentStreamLifecycle._abort(unusedStream);
       }
       _pullEnded(cid);
-      if (!ok && lastError != null) {
+      if (!ok && !handedOff && lastError != null) {
         devLog(
           () =>
               'xVeil[content]: stream-pull failed '
               '${cid.substring(0, 12)}: $lastError',
         );
       }
-      if (!ok && sink != null && closeSinkOnFailure) {
+      if (!ok && !handedOff && sink != null && closeSinkOnFailure) {
         try {
           await sink.close();
         } catch (_) {}
       }
       if (!ok &&
+          !handedOff &&
           isCurrent() &&
           emitFailure &&
           !_contentFailed.isClosed) {
         _contentFailed.add(cid);
       }
-      if (!ok && sink != null && closeSinkOnFailure) {
+      if (!ok && !handedOff && sink != null && closeSinkOnFailure) {
         _forgetFetchSavePath(cid, owner: sink.saveOwner);
       }
     }

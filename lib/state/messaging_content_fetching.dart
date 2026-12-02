@@ -9,6 +9,49 @@ typedef _ActiveContentFetch = ({
   String? requestId,
 });
 
+class _ContentDatagramProbe {
+  _ContentDatagramProbe(this.peer, this.transfer, this.isCurrent);
+
+  final NodeId peer;
+  final ContentTransfer transfer;
+  final bool Function() isCurrent;
+  final verified = Completer<Uint8List?>();
+
+  int get pieceIndex => transfer.pieceCount - 1;
+
+  bool accept(NodeId source, PieceChunkFrame chunk) {
+    if (source != peer ||
+        chunk.pieceIndex != pieceIndex ||
+        verified.isCompleted ||
+        !isCurrent()) {
+      return false;
+    }
+    final manifest = transfer.manifest;
+    if (chunk.chunkIndex < 0 ||
+        chunk.chunkIndex >= manifest.chunkCount(pieceIndex)) {
+      return false;
+    }
+    final remaining =
+        manifest.pieceLength(pieceIndex) -
+        chunk.chunkIndex * manifest.chunkBytes;
+    final expected = remaining < manifest.chunkBytes
+        ? remaining
+        : manifest.chunkBytes;
+    if (chunk.data.length != expected) return false;
+    if (transfer.addChunk(
+          pieceIndex,
+          chunk.chunkIndex,
+          chunk.chunkCount,
+          chunk.data,
+        ) !=
+        null) {
+      // The race uses null to signal a verified piece from the datagram route.
+      verified.complete(null);
+    }
+    return true;
+  }
+}
+
 /// Owns receive-side datagram reassembly and plaintext sink handles.
 ///
 /// Stream/range pulls remain in [MessagingService]. This registry centralizes
@@ -22,6 +65,7 @@ class _MessagingContentFetching {
   static const _staleTimeout = Duration(minutes: 5);
 
   final Map<String, _ActiveContentFetch> _entries = {};
+  final Map<String, _ContentDatagramProbe> _probes = {};
   final Map<String, DateTime> _activity = {};
   final Set<String> _writingRequests = {};
   final Set<Future<void>> _pendingCloses = {};
@@ -34,10 +78,9 @@ class _MessagingContentFetching {
   /// [MessagingService._contentReRequestInterval]. Asking as soon as the flow
   /// goes quiet turns that wait into this delay.
   ///
-  /// It is a QUIESCENCE trigger, not a second timer: it is only ever armed by an
-  /// arriving chunk, so a burst still in flight keeps pushing it back, and a
-  /// peer that sends nothing at all never arms it — for a dead peer the periodic
-  /// tick remains the sole driver, exactly as before.
+  /// Each arriving chunk postpones this one-shot trigger. Stream fallbacks
+  /// also arm it once before receiving any chunks, since the first request can
+  /// overlap the holder's previous serve.
   static const _quiescentDelay = Duration(seconds: 2);
 
   final Map<String, Timer> _quiescent = {};
@@ -48,6 +91,55 @@ class _MessagingContentFetching {
   bool contains(String contentId) => _entries.containsKey(contentId);
 
   _ActiveContentFetch? active(String contentId) => _entries[contentId];
+
+  bool acceptProbeChunk(NodeId peer, PieceChunkFrame chunk) =>
+      _probes[chunk.contentId]?.accept(peer, chunk) ?? false;
+
+  Future<Uint8List?> raceStreamStart(
+    NodeId peer,
+    ContentManifest manifest,
+    bool Function() isCurrent,
+    Future<Uint8List> streamStart,
+  ) async {
+    final cid = manifest.contentId;
+    if (manifest.size <= 0 ||
+        manifest.size > kMaxIncomingFileBytes ||
+        _probes.containsKey(cid) ||
+        contains(cid)) {
+      return streamStart;
+    }
+    late final _ContentDatagramProbe probe;
+    bool canProbe() =>
+        identical(_probes[cid], probe) &&
+        !contains(cid) &&
+        isCurrent() &&
+        !_owner._contentAvailability.isGoneSource(cid, peer.hex);
+    probe = _ContentDatagramProbe(peer, ContentTransfer(manifest), canProbe);
+    _probes[cid] = probe;
+
+    Future<void> request() async {
+      if (!canProbe() || !await _owner._eligiblePullSource(peer, cid)) return;
+      await _owner._send(
+        peer,
+        pieceRequestEnvelope(
+          contentId: cid,
+          indices: [probe.pieceIndex],
+        ).encode(),
+        admitTransport: canProbe,
+        warmDirectRoute: false,
+      );
+    }
+
+    // Let a healthy stream answer first. On a stalled handshake, the last
+    // piece is the smallest positive proof we can request from this holder.
+    final timer = Timer(const Duration(seconds: 2), () => request().ignore());
+    try {
+      return await Future.any<Uint8List?>([streamStart, probe.verified.future]);
+    } finally {
+      timer.cancel();
+      if (identical(_probes[cid], probe)) _probes.remove(cid);
+    }
+  }
 
   bool refreshManifest(NodeId peer, ContentManifest manifest) {
     final cid = manifest.contentId;
@@ -112,7 +204,10 @@ class _MessagingContentFetching {
       requestId: requestId,
     );
     _activity[contentId] = _owner._now();
-    if (idleTimeout != null) _armIdleDeadline(contentId, idleTimeout);
+    if (idleTimeout != null) {
+      _armIdleDeadline(contentId, idleTimeout);
+      _armQuiescent(contentId);
+    }
     return requestId;
   }
 
@@ -313,6 +408,7 @@ class _MessagingContentFetching {
       deadline.timer.cancel();
     }
     _idleDeadlines.clear();
+    _probes.clear();
     final sinks = Set<_FetchSink>.identity();
     for (final fetch in _entries.values) {
       if (fetch.sink != null) sinks.add(fetch.sink!);

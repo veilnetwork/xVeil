@@ -1145,7 +1145,12 @@ extension _MessagingInboundDispatch on MessagingService {
         // One chunk of one piece: buffer + verify-on-complete; finish the
         // transfer when every piece is verified.
         if (existing?.status != ContactStatus.accepted) return;
-        await _onPieceChunk(parsePieceChunk(env.body));
+        final chunk = parsePieceChunk(env.body);
+        if (m.provenance.isAuthenticated &&
+            _contentFetching.acceptProbeChunk(m.src, chunk)) {
+          return;
+        }
+        await _onPieceChunk(chunk);
         return;
       case WireKind.signRequest:
         // A peer asks us to attest authorship of one of OUR messages. Consent-
