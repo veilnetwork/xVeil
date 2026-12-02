@@ -2517,6 +2517,10 @@ class AppL10nEn extends AppL10n {
   String get chatFileSaveFailed => 'Couldn\'t save the file';
 
   @override
+  String get chatFileIntegrityFailed =>
+      'Couldn\'t verify this attachment. Get a fresh copy.';
+
+  @override
   String get chatFileTooLarge => 'File is too large';
 
   @override

@@ -5,15 +5,19 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xveil/core/document_export.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/loopback_transport.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/domain/file_download_policy.dart';
 import 'package:xveil/features/chat/cancelable_download_progress.dart';
 import 'package:xveil/features/chat/chat_screen.dart';
@@ -355,6 +359,86 @@ void main() {
       expect(find.text('Save unencrypted'), findsOneWidget);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() async {
+        await messaging.dispose();
+        await transport.dispose();
+        await storage.close();
+      });
+    }
+  });
+
+  testWidgets('save from the chat aborts a corrupt attachment export', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <String>[];
+    final exported = BytesBuilder();
+    messenger.setMockMethodCallHandler(documentExportChannel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'write') {
+        exported.add((call.arguments as Map)['bytes'] as Uint8List);
+      }
+      return call.method == 'open' ? {'id': 'opaque'} : null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(documentExportChannel, null);
+    });
+    final bytes = Uint8List(2501)..fillRange(0, 2501, 42);
+    final manifest = ContentManifest.fromBytes(
+      'document.bin',
+      bytes,
+      pieceSize: 1024,
+    );
+    final cid = manifest.contentId;
+    final (storage, transport, messaging) = (await tester.runAsync(() async {
+      final storage = _CountingStorage(FakeKvLogStore());
+      await storage.open(password: 'fixture', createIfMissing: true);
+      await storage.storeFile(cid, Uint8List.fromList(bytes)..[1024] = 43);
+      await storage.storeFile(
+        'mf:$cid',
+        utf8.encode(jsonEncode(manifest.toJson())),
+      );
+      final transport = LoopbackTransport();
+      return (storage, transport, _AttachmentStatusFixture(transport, storage));
+    }))!;
+    final previousPlatform = debugDefaultTargetPlatformOverride;
+    try {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      await tester.pumpWidget(
+        _host(
+          _c(ContactStatus.accepted),
+          storage: storage,
+          messaging: messaging,
+          resumeState: const Stream.empty(),
+          messages: [
+            Message(
+              id: 'damaged',
+              conversationId: _hex,
+              direction: MessageDirection.incoming,
+              body: manifest.name,
+              timestamp: DateTime.utc(2026, 12, 2),
+              fileId: cid,
+              fileContentId: cid,
+              fileName: manifest.name,
+              fileSize: bytes.length,
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(manifest.name));
+      await tester.pumpAndSettle();
+      expect(calls, ['open', 'write', 'abort']);
+      expect(exported.takeBytes(), Uint8List.sublistView(bytes, 0, 1024));
+      expect(
+        find.text("Couldn't verify this attachment. Get a fresh copy."),
+        findsOneWidget,
+      );
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = previousPlatform;
       await tester.runAsync(() async {
         await messaging.dispose();
         await transport.dispose();

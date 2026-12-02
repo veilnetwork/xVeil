@@ -78,6 +78,38 @@ extension VerifiedFilePieceWrites on Storage {
   }
 }
 
+extension StoredContentManifestReads on Storage {
+  /// Older attachments may have no manifest. A recorded manifest which cannot
+  /// be read or which names different content cannot authorize an export.
+  Future<ContentManifest?> loadStoredContentManifest(
+    String contentId, {
+    void Function()? checkOwner,
+  }) async {
+    final id = '$kContentManifestFilePrefix$contentId';
+    checkOwner?.call();
+    final bytes = await loadFile(id, maxBytes: kMaxStoredFileBytes);
+    checkOwner?.call();
+    if (bytes == null) {
+      final recordedSize = await fileSize(id);
+      checkOwner?.call();
+      if (recordedSize == null) {
+        final recorded = await hasFile(id);
+        checkOwner?.call();
+        if (!recorded) return null;
+      }
+      throw const FormatException('Stored content manifest is unreadable');
+    }
+    final value = jsonDecode(utf8.decode(bytes));
+    final manifest = value is Map<String, dynamic>
+        ? ContentManifest.fromJson(value)
+        : null;
+    if (manifest == null || manifest.contentId != contentId) {
+      throw const FormatException('Stored content manifest does not match');
+    }
+    return manifest;
+  }
+}
+
 /// A small prerequisite file and the file which publishes its reference.
 /// False means unsupported, without writes; callers retain their ordinary
 /// prerequisite-first path. A failed commit may leave unreferenced staged

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -14,7 +13,6 @@ import '../../state/app_controller.dart';
 import '../../core/filesystem_errors.dart';
 import '../../data/serve_source.dart';
 import '../../domain/chat_file_export.dart';
-import '../../domain/content_manifest.dart';
 import '../../domain/media_file_name.dart';
 import '../../domain/media_object.dart' show kInlineImageMaxBytes;
 import '../../domain/space_post.dart';
@@ -375,19 +373,6 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
     if (mounted && bytes != null) setState(() => _image = bytes);
   }
 
-  Future<ContentManifest?> _manifest() async {
-    try {
-      final bytes = await ref.read(storageProvider).loadFile('mf:$_cid');
-      if (bytes == null) return null;
-      final value = jsonDecode(utf8.decode(bytes, allowMalformed: false));
-      return value is Map<String, dynamic>
-          ? ContentManifest.fromJson(value)
-          : null;
-    } catch (_) {
-      return null;
-    }
-  }
-
   Future<void> _saveHeld() async {
     final app = ref.read(appControllerProvider.notifier);
     final lease = app.leaseIdentity();
@@ -395,16 +380,12 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
     final cid = _cid;
     final l = AppL10n.of(context);
     bool current() => mounted && app.holdsIdentity(lease);
-    final manifest = await _manifest();
-    final size = widget.media.size ?? manifest?.size;
-    if (size == null || size <= 0 || !current()) return;
-    final name = _safeFileName(widget.media.name ?? manifest?.name ?? 'file');
     String message;
     try {
-      final saved = await exportChatFile(
-        name: name,
-        size: size,
-        read: (offset, count) => storage.readFileRange(cid, offset, count),
+      final saved = await exportStoredChatFile(
+        storage: storage,
+        fileId: cid,
+        name: widget.media.name,
         stillOurs: current,
         pick: (name) =>
             openReviewedExportDocument(context, name, stillCurrent: current),
@@ -712,14 +693,4 @@ String _formatBytes(int? bytes) {
   final mb = kb / 1024;
   if (mb < 1024) return '${mb.toStringAsFixed(mb < 10 ? 1 : 0)} MB';
   return '${(mb / 1024).toStringAsFixed(1)} GB';
-}
-
-String _safeFileName(String value) {
-  final sanitized = value
-      .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f]'), '_')
-      .trim();
-  if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
-    return 'file';
-  }
-  return sanitized.length <= 180 ? sanitized : sanitized.substring(0, 180);
 }

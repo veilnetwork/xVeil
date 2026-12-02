@@ -2542,6 +2542,10 @@ class AppL10nRu extends AppL10n {
   String get chatFileSaveFailed => 'Не удалось сохранить файл';
 
   @override
+  String get chatFileIntegrityFailed =>
+      'Не удалось проверить целостность вложения. Получите файл заново.';
+
+  @override
   String get chatFileTooLarge => 'Файл слишком большой';
 
   @override

@@ -54,6 +54,7 @@ String documentExportFailureText(AppL10n l, Object error, String fallback) {
           'access-policy' => l.exportAccessPolicyCannotBePreserved,
           'destination-changed' => l.exportDestinationChanged,
           'destination-type' => l.exportDestinationNotFile,
+          'source-integrity' => l.chatFileIntegrityFailed,
           _ => fallback,
         };
   return error.partialMayRemain
@@ -131,6 +132,7 @@ DocumentExportException _failure(
 Future<ExportDocument?> openExportDocument(
   String name, {
   Future<bool> Function(ManagedFsFailure)? reviewAccess,
+  bool Function()? stillCurrent,
 }) async {
   if (defaultTargetPlatform == TargetPlatform.android ||
       defaultTargetPlatform == TargetPlatform.iOS) {
@@ -157,6 +159,7 @@ Future<ExportDocument?> openExportDocument(
       return await _FileExportDocument.open(
         File(path),
         reviewAccess: reviewAccess,
+        stillCurrent: stillCurrent,
       );
     } on Object catch (error) {
       if (!Platform.isMacOS || !_failure('open', error).permissionDenied) {
@@ -172,6 +175,7 @@ Future<ExportDocument?> openExportDocument(
         File(uncontestedPath(directory, p.basename(path))),
         replaceExisting: false,
         reviewAccess: reviewAccess,
+        stillCurrent: stillCurrent,
       );
     }
   } catch (error) {
@@ -276,17 +280,20 @@ class _FileExportDocument extends _SequentialDocument {
     this.access,
     this.parentAccess,
     this.originalTarget,
+    this.stillCurrent,
   );
   final File target;
   final PrivateExportFile staging;
   final FileReplacementAccess? access;
   final ManagedDirectoryAccess parentAccess;
   final FileStat? originalTarget;
+  final bool Function()? stillCurrent;
 
   static Future<_FileExportDocument?> open(
     File target, {
     bool replaceExisting = true,
     Future<bool> Function(ManagedFsFailure)? reviewAccess,
+    bool Function()? stillCurrent,
   }) async {
     final parentAccess = ManagedDirectoryAccess.capture(target.parent.path);
     final parentWarnings = parentAccess.warnings.toList();
@@ -351,6 +358,7 @@ class _FileExportDocument extends _SequentialDocument {
         access,
         parentAccess,
         originalTarget,
+        stillCurrent,
       );
     } catch (error) {
       final failure = error is ManagedFsFailure && error.aclWarnings.isNotEmpty
@@ -373,6 +381,7 @@ class _FileExportDocument extends _SequentialDocument {
                 access,
                 parentAccess,
                 originalTarget,
+                stillCurrent,
               ),
         failure,
       );
@@ -426,6 +435,9 @@ class _FileExportDocument extends _SequentialDocument {
       await staging.close();
       if (state != _DocumentState.finishing) {
         throw const DocumentExportException('finish-state');
+      }
+      if (stillCurrent?.call() == false) {
+        throw const DocumentExportException('owner');
       }
       final writingFile = File(staging.path);
       parentAccess.verify();

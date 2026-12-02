@@ -4346,6 +4346,12 @@ abstract class AppL10n {
   /// **'Couldn\'t save the file'**
   String get chatFileSaveFailed;
 
+  /// No description provided for @chatFileIntegrityFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t verify this attachment. Get a fresh copy.'**
+  String get chatFileIntegrityFailed;
+
   /// No description provided for @chatFileTooLarge.
   ///
   /// In en, this message translates to:

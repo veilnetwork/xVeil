@@ -14,7 +14,8 @@ import '../core/diagnostic_journal.dart';
 import '../core/error_journal.dart';
 import '../crypto/blake3.dart';
 import '../data/node/embedded_node.dart' show BootstrapPeerCfg, EmbeddedNode;
-import '../data/storage/file_store.dart' show kMaxStoredFileBytes;
+import '../data/storage/file_store.dart'
+    show StoredContentManifestReads, kMaxStoredFileBytes;
 import '../data/storage/storage.dart';
 import '../data/storage/message_batch_store.dart';
 import '../data/storage/message_rows_reader.dart';
@@ -4676,18 +4677,14 @@ class MessagingService {
       if (!await readSource(() => _storage.hasFile(contentId))) {
         throw const _StoredDownloadSourceUnavailable('Stored file is missing');
       }
-      final manifest = await readSource(() async {
-        final mfBytes = await _storage.loadFile('mf:$contentId');
-        if (mfBytes == null) return _offered[contentId]?.values.firstOrNull;
-        final json = jsonDecode(utf8.decode(mfBytes));
-        final manifest = json is Map<String, dynamic>
-            ? ContentManifest.fromJson(json)
-            : null;
-        if (manifest == null || manifest.contentId != contentId) {
-          throw const FormatException('Stored manifest does not match');
-        }
-        return manifest;
-      });
+      final manifest =
+          await readSource(
+            () => _storage.loadStoredContentManifest(
+              contentId,
+              checkOwner: checkOwner,
+            ),
+          ) ??
+          _offered[contentId]?.values.firstOrNull;
       final name = manifest?.name ?? contentId;
       // Older local blobs can have a recorded size without a stream manifest.
       final total = await readSource(() => _storage.fileSize(contentId));

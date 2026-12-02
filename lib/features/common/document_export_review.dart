@@ -15,6 +15,7 @@ Future<ExportDocument?> openReviewedExportDocument(
     try {
       return await openExportDocument(
         name,
+        stillCurrent: () => context.mounted && stillCurrent(),
         reviewAccess: (failure) async =>
             context.mounted &&
             stillCurrent() &&

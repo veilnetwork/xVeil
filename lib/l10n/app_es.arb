@@ -1024,6 +1024,7 @@
   "chatFileSave": "Guardar",
   "chatFileSaved": "Archivo guardado",
   "chatFileSaveFailed": "No se pudo guardar el archivo",
+  "chatFileIntegrityFailed": "No se pudo verificar la integridad del archivo adjunto. Vuelve a obtenerlo.",
   "chatFileTooLarge": "El archivo es demasiado grande",
   "chatFileUnreadable": "No se pudo leer el archivo",
   "chatAttachmentSendFailed": "No se pudo enviar el archivo adjunto. Inténtalo de nuevo.",

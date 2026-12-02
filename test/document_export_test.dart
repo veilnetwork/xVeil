@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data' show BytesBuilder;
 
@@ -14,6 +15,8 @@ import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/chat_file_export.dart';
+import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/domain/data_transfer.dart';
 import 'package:xveil/state/data_export.dart';
 import 'package:xveil/state/data_export_destination.dart';
@@ -551,6 +554,92 @@ void main() {
     expect(target.readAsStringSync(), 'other');
     expect(dir.listSync().map((entry) => entry.path), [target.path]);
   });
+
+  test(
+    'a corrupt attachment preserves an existing export destination',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      final dir = Directory.systemTemp.createTempSync(
+        'xveil-export-integrity-',
+      );
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final target = File('${dir.path}/attachment.bin')
+        ..writeAsStringSync('previous document');
+      FilePickerPlatform.instance = _LocalPicker(target.path);
+      final storage = HiddenVolumeStorage.fromStore(FakeKvLogStore());
+      addTearDown(storage.close);
+      final bytes = Uint8List.fromList(List.generate(2501, (i) => i % 251));
+      final manifest = ContentManifest.fromBytes(
+        'attachment.bin',
+        bytes,
+        pieceSize: 1024,
+      );
+      final id = manifest.contentId;
+      await storage.storeFile(
+        'mf:$id',
+        utf8.encode(jsonEncode(manifest.toJson())),
+      );
+      await storage.storeFile(id, Uint8List.fromList(bytes)..[1024] ^= 0xff);
+
+      Future<bool> save() => exportStoredChatFile(
+        storage: storage,
+        fileId: id,
+        stillOurs: () => true,
+      );
+      await expectLater(
+        save(),
+        throwsA(
+          isA<DocumentExportException>().having(
+            (e) => e.stage,
+            'stage',
+            'source-integrity',
+          ),
+        ),
+      );
+      expect(await target.readAsString(), 'previous document');
+      expect(dir.listSync().map((entry) => entry.path), [target.path]);
+
+      await storage.storeFile(id, bytes);
+      expect(await save(), isTrue);
+      expect(await target.readAsBytes(), bytes);
+      expect(dir.listSync().map((entry) => entry.path), [target.path]);
+    },
+  );
+
+  test(
+    'desktop publication preserves the destination after the owner leaves',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      final dir = Directory.systemTemp.createTempSync('xveil-export-owner-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final target = File('${dir.path}/$filename')..writeAsStringSync('prior');
+      FilePickerPlatform.instance = _LocalPicker(target.path);
+      var current = true;
+      final doc = (await openExportDocument(
+        filename,
+        stillCurrent: () => current,
+      ))!;
+      try {
+        await doc.write([1, 2, 3]);
+        current = false;
+        await expectLater(
+          doc.finish(),
+          throwsA(
+            isA<DocumentExportException>().having(
+              (e) => e.stage,
+              'stage',
+              'owner',
+            ),
+          ),
+        );
+      } finally {
+        await doc.abort();
+      }
+      expect(target.readAsStringSync(), 'prior');
+      expect(dir.listSync().map((entry) => entry.path), [target.path]);
+    },
+  );
+
   test(
     'replacing a private export preserves its permission mode',
     () async {

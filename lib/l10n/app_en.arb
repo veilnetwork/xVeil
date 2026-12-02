@@ -1038,6 +1038,7 @@
   "chatFileSave": "Save",
   "chatFileSaved": "File saved",
   "chatFileSaveFailed": "Couldn't save the file",
+  "chatFileIntegrityFailed": "Couldn't verify this attachment. Get a fresh copy.",
   "chatFileTooLarge": "File is too large",
   "chatFileUnreadable": "Couldn't read the file",
   "chatAttachmentSendFailed": "Could not send the attachment. Try again.",

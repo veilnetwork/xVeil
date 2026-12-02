@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -8,6 +9,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/document_export.dart';
 import 'package:xveil/domain/chat_file_export.dart';
 import 'package:xveil/data/serve_source.dart';
+import 'package:xveil/data/storage/fake_kv_log_store.dart';
+import 'package:xveil/data/storage/hidden_volume_storage.dart';
+import 'package:xveil/domain/content_manifest.dart';
+
+class _UnreadableManifest extends HiddenVolumeStorage {
+  _UnreadableManifest(this.id) : super.fromStore(FakeKvLogStore());
+  final String id;
+
+  @override
+  Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async =>
+      fileId == 'mf:$id' ? null : super.loadFile(fileId, maxBytes: maxBytes);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -261,4 +274,84 @@ void main() {
       );
     },
   );
+
+  test('a late finish cannot report success to another identity', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    var stillOurs = true;
+    messenger.setMockMethodCallHandler(documentExportChannel, (call) async {
+      if (call.method == 'open') return {'id': 'opaque'};
+      if (call.method == 'finish') stillOurs = false;
+      return null;
+    });
+    await expectLater(
+      save(owner: () => stillOurs),
+      throwsA(
+        isA<DocumentExportException>().having((e) => e.stage, 'stage', 'owner'),
+      ),
+    );
+  });
+
+  for (final (mode, succeeds) in [
+    ('legacy', true),
+    ('unreadable manifest', false),
+    ('mismatched manifest', false),
+    ('mismatched size', false),
+  ]) {
+    test(
+      'held attachment source layout is checked before the picker ($mode)',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        final bytes = Uint8List.fromList([1, 2, 3]);
+        final manifest = ContentManifest.fromBytes('attachment.bin', bytes);
+        final id = manifest.contentId;
+        final storage = mode == 'unreadable manifest'
+            ? _UnreadableManifest(id)
+            : HiddenVolumeStorage.fromStore(FakeKvLogStore());
+        addTearDown(storage.close);
+        await storage.storeFile(
+          id,
+          mode == 'mismatched size' ? Uint8List(4) : bytes,
+        );
+        if (mode != 'legacy') {
+          final stored = mode == 'mismatched manifest'
+              ? ContentManifest.fromBytes('other.bin', bytes)
+              : manifest;
+          await storage.storeFile(
+            'mf:$id',
+            utf8.encode(jsonEncode(stored.toJson())),
+          );
+        }
+        final calls = <String>[];
+        messenger.setMockMethodCallHandler(documentExportChannel, (call) async {
+          calls.add(call.method);
+          if (call.method == 'write') {
+            expect((call.arguments as Map)['bytes'], bytes);
+          }
+          return call.method == 'open' ? {'id': 'opaque'} : null;
+        });
+
+        final saving = exportStoredChatFile(
+          storage: storage,
+          fileId: id,
+          stillOurs: () => true,
+        );
+        if (succeeds) {
+          expect(await saving, isTrue);
+          expect(calls, ['open', 'write', 'finish']);
+        } else {
+          await expectLater(
+            saving,
+            throwsA(
+              isA<DocumentExportException>().having(
+                (e) => e.stage,
+                'stage',
+                'source-integrity',
+              ),
+            ),
+          );
+          expect(calls, isEmpty);
+        }
+      },
+    );
+  }
 }

@@ -1406,26 +1406,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final key = m.fileId ?? m.fileContentId;
     if (key == null) return;
 
-    final storage = _storage;
+    final app = ref.read(appControllerProvider.notifier);
+    final lease = app.leaseIdentity();
+    bool current() => _stillOurs() && app.holdsIdentity(lease);
     try {
-      // The offer's size is display metadata; use the actual stored object
-      // length so stale/missing metadata cannot silently truncate an export.
-      final knownSize = await storage.fileSize(key);
-      if (knownSize == null) throw const DocumentExportException('read');
-      final saved = await exportChatFile(
-        name: _safeDownloadName(m.fileName),
-        size: knownSize,
-        read: (offset, want) => storage.readFileRange(key, offset, want),
-        stillOurs: _stillOurs,
+      final saved = await exportStoredChatFile(
+        storage: _storage,
+        fileId: key,
+        contentId: m.fileContentId,
+        name: m.fileName,
+        stillOurs: current,
         pick: (name) =>
-            openReviewedExportDocument(context, name, stillCurrent: _stillOurs),
+            openReviewedExportDocument(context, name, stillCurrent: current),
       );
-      if (saved && _stillOurs()) _snack(l.chatFileSavedToChosenFolder);
+      if (saved && current()) _snack(l.chatFileSavedToChosenFolder);
     } catch (error) {
       if (mounted &&
-          _stillOurs() &&
+          current() &&
           !await showDocumentExportAccessFailure(context, error) &&
-          _stillOurs()) {
+          current()) {
         _snack(_fileSaveError(l, error));
       }
     }

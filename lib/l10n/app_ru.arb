@@ -1024,6 +1024,7 @@
   "chatFileSave": "Сохранить",
   "chatFileSaved": "Файл сохранён",
   "chatFileSaveFailed": "Не удалось сохранить файл",
+  "chatFileIntegrityFailed": "Не удалось проверить целостность вложения. Получите файл заново.",
   "chatFileTooLarge": "Файл слишком большой",
   "chatFileUnreadable": "Не удалось прочитать файл",
   "chatAttachmentSendFailed": "Не удалось отправить вложение. Попробуйте ещё раз.",

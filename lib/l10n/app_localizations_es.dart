@@ -2540,6 +2540,10 @@ class AppL10nEs extends AppL10n {
   String get chatFileSaveFailed => 'No se pudo guardar el archivo';
 
   @override
+  String get chatFileIntegrityFailed =>
+      'No se pudo verificar la integridad del archivo adjunto. Vuelve a obtenerlo.';
+
+  @override
   String get chatFileTooLarge => 'El archivo es demasiado grande';
 
   @override
