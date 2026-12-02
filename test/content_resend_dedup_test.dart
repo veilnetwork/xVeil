@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/serve_source.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
@@ -253,6 +255,101 @@ void main() {
         if (!bare) {
           expect((await waitFiles(sB, a, 1)).single.fileContentId, cid);
         }
+      },
+    );
+  }
+
+  for (final scenario in ['intact', 'changed', 'changed-on-disk', 'revoked']) {
+    test(
+      'a cold file offer retries from its recorded source ($scenario)',
+      () async {
+        final bytes = rnd(40000, 25);
+        var sourceBytes = bytes;
+        Future<Uint8List> read(int offset, int length) async =>
+            Uint8List.sublistView(sourceBytes, offset, offset + length);
+        final File? file;
+        if (scenario == 'changed-on-disk') {
+          final dir = await Directory.systemTemp.createTemp(
+            'xveil-source-retry',
+          );
+          addTearDown(() => dir.delete(recursive: true));
+          file = await File('${dir.path}/cold-file.bin').writeAsBytes(bytes);
+        } else {
+          file = null;
+        }
+        final path = file?.path ?? 'mem://cold-file.bin';
+        final delegated = scenario == 'revoked';
+        var granted = true;
+        mA.servedSourceAuthorizer = (_, _) async => granted;
+        tA.peer = null; // the original offer never reaches B
+        final cid = (await mA.sendFileStreaming(
+          b,
+          'cold-file.bin',
+          bytes.length,
+          read,
+          close: () async {},
+          sourcePath: path,
+          sourceRoots: delegated ? ['mem://'] : [],
+        ))!;
+        final outgoing = (await sA.loadMessages(b.hex)).single;
+        expect(tA.offers, 1);
+        await sA.deleteStoredFile('$kContentManifestFilePrefix$cid');
+        await mA.dispose();
+
+        tA.peer = tB;
+        var clock = DateTime.utc(2026, 12, 2);
+        var reopens = 0;
+        if (scenario == 'changed' || file != null) {
+          sourceBytes = rnd(bytes.length, 26);
+          await file?.writeAsBytes(sourceBytes);
+          await file?.setLastModified(DateTime.utc(2020, 1, 1));
+        }
+        mA =
+            MessagingService(
+                tA,
+                sA,
+                contentPacing: Duration.zero,
+                retryNow: () => clock,
+              )
+              ..servedSourceAuthorizer = (_, _) async {
+                return granted;
+              }
+              ..sourceOpener = (candidate) async {
+                expect(candidate, path);
+                reopens++;
+                if (file != null) return veilSourceOpener(candidate);
+                if (delegated) granted = false;
+                return (read: read, close: () async {});
+              }
+              ..start();
+
+        if (scenario != 'intact') {
+          await mA.reconcileOnConnect();
+          await mA.flushOutbox();
+          expect(reopens, 1, reason: 'failed verification is rate limited');
+          expect(tA.offers, 1);
+          expect(await sB.loadMessages(a.hex), isEmpty);
+          expect(await sA.loadFile('$kContentManifestFilePrefix$cid'), isNull);
+          if (delegated) return;
+          sourceBytes = bytes;
+          if (file == null) {
+            clock = clock.add(const Duration(seconds: 31));
+          } else {
+            await file.writeAsBytes(bytes);
+            await file.setLastModified(DateTime.utc(2020, 1, 2));
+          }
+        }
+
+        // The retry must work even when the descriptor still cannot be saved.
+        sA.rejectManifest = true;
+        final received = mB.contentReceived
+            .firstWhere((event) => event.contentId == cid)
+            .timeout(const Duration(seconds: 4));
+        final delivered = expectLater(received, completes);
+        await mA.reconcileOnConnect();
+        await delivered;
+        expect((await waitFiles(sB, a, 1)).single.id, outgoing.id);
+        expect(await sB.loadFile(cid), bytes);
       },
     );
   }

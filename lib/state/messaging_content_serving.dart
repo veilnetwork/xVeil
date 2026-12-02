@@ -7,6 +7,8 @@ typedef _ServedContent = ({
   DateTime servedAt,
 });
 
+typedef _OfferRecoverySource = ({String setting, VeilSourceStamp? stamp});
+
 /// A parsed `served:$cid` durable-offer record.
 ///
 /// [roots] are the folders that authorized the send. Non-empty means the offer
@@ -74,7 +76,56 @@ class _MessagingContentServing {
   final Map<String, ({String path, VeilSourceStamp stamp, Future<bool> result})>
   servedVerifications = {};
 
+  // Several chats may retry the same content. Share the recovery and keep a
+  // short retry window for a failed read or hash of the same source.
+  static const _offerRecoveryDelay = Duration(seconds: 30);
+  final _offerRecoveries =
+      <
+        String,
+        ({_OfferRecoverySource source, Future<ContentManifest?> result})
+      >{};
+  final _failedOfferRecoveries =
+      <String, ({_OfferRecoverySource source, DateTime retryAt})>{};
+
+  Future<ContentManifest?> recoverOfferManifest(
+    String contentId,
+    _OfferRecoverySource source,
+    Future<ContentManifest?> Function() recover,
+  ) async {
+    final pending = _offerRecoveries[contentId];
+    if (pending != null) {
+      return pending.source == source ? await pending.result : null;
+    }
+    final failed = _failedOfferRecoveries[contentId];
+    if (failed != null &&
+        failed.source == source &&
+        _owner._retryNow().isBefore(failed.retryAt)) {
+      return null;
+    }
+    final work = recover();
+    _offerRecoveries[contentId] = (source: source, result: work);
+    try {
+      final manifest = await work;
+      _failedOfferRecoveries.remove(contentId);
+      if (manifest == null && !_owner._disposed) {
+        _failedOfferRecoveries[contentId] = (
+          source: source,
+          retryAt: _owner._retryNow().add(_offerRecoveryDelay),
+        );
+        if (_failedOfferRecoveries.length > _verdictCap) {
+          _failedOfferRecoveries.remove(_failedOfferRecoveries.keys.first);
+        }
+      }
+      return manifest;
+    } finally {
+      _offerRecoveries.remove(contentId);
+    }
+  }
+
   void noteServedVerdict(String contentId, VeilSourceStamp stamp, bool ok) {
+    if (DateTime.now().millisecondsSinceEpoch - stamp.mtimeMs < stampSettleMs) {
+      return;
+    }
     // Re-insert so the freshest verdict is also the youngest entry.
     servedVerdicts.remove(contentId);
     // The identity fields ride along with the content fields. A verdict keyed
@@ -175,6 +226,8 @@ class _MessagingContentServing {
     entries.clear();
     retiredAfterStream.clear();
     activeStreams.clear();
+    _offerRecoveries.clear();
+    _failedOfferRecoveries.clear();
     await Future.wait([for (final source in sources) _close(source)]);
   }
 

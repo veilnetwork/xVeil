@@ -215,12 +215,12 @@ extension _MessagingContentPublish on MessagingService {
     // Sender-side a large send records fileId = contentId; fileContentId is the
     // receiver's "offered, not downloaded" spelling.
     final cid = message.fileContentId ?? message.fileId;
-    if (cid == null) return null;
-    // Live serve entry first, then the durable `mf:$cid` blob so an offer still
-    // re-drives after a restart. Both bind the id they were stored under, so a
-    // small file's UUID can never resolve to somebody else's manifest.
+    if (cid == null || cid.length != 64) return null;
+    // A cold send can recover a missing descriptor from a verified source.
     final manifest =
-        _serving[cid]?.manifest ?? await _loadPersistedManifest(cid);
+        _serving[cid]?.manifest ??
+        await _loadPersistedManifest(cid) ??
+        await _recoverRetryManifest(cid);
     if (manifest == null) return null;
     // Re-bind THIS message's event identity rather than whichever send last
     // occupied `_serving[cid]`: one blob may be offered to several contacts,
@@ -234,6 +234,71 @@ extension _MessagingContentPublish on MessagingService {
         thumbB64: message.thumb,
       ),
     ).frame;
+  }
+
+  Future<ContentManifest?> _recoverRetryManifest(String cid) async {
+    if (_disposed || sourceOpener == null) return null;
+    final key = 'served:$cid';
+    try {
+      final setting = await _storage.getSetting(key);
+      final record = _parseServedRecord(setting);
+      if (setting == null || record == null || record.size == null) return null;
+      final stamp = await veilSourceStamp(record.path);
+      if (_disposed || (stamp != null && stamp.size != record.size)) {
+        return null;
+      }
+      return await _contentServing.recoverOfferManifest(
+        cid,
+        (setting: setting, stamp: stamp),
+        () async {
+          try {
+            if (!await _servedSourceStillAuthorized(cid, record) || _disposed) {
+              return null;
+            }
+            final manifest = await _rebuildManifestFromServedRecord(
+              cid,
+              record,
+              persist: false,
+            );
+            if (manifest == null ||
+                _disposed ||
+                await _storage.getSetting(key) != setting ||
+                await veilSourceStamp(record.path) != stamp ||
+                !await _servedSourceStillAuthorized(cid, record) ||
+                _disposed) {
+              return null;
+            }
+            final current = _serving[cid];
+            if (current != null) return current.manifest;
+            if (stamp != null) {
+              _contentServing.noteServedVerdict(cid, stamp, true);
+            }
+            _serving[cid] = (
+              manifest: manifest,
+              source: null,
+              sourceRecord: record,
+              servedAt: _now(),
+            );
+            _evictServing();
+            _ensureContentTimer();
+            unawaited(_persistServeManifest(manifest));
+            return manifest;
+          } catch (error) {
+            devLog(
+              () =>
+                  'xVeil[content]: offer recovery deferred (${error.runtimeType})',
+            );
+            return null;
+          }
+        },
+      );
+    } catch (error) {
+      devLog(
+        () =>
+            'xVeil[content]: offer source lookup failed (${error.runtimeType})',
+      );
+      return null;
+    }
   }
 
   /// Parsed `served:$cid` record. Legacy records are a bare path string; new
@@ -285,6 +350,7 @@ extension _MessagingContentPublish on MessagingService {
     String cid,
     _ServedRecord rec, {
     ServeSource? openedSource,
+    bool persist = true,
   }) async {
     final size = rec.size;
     final pieceSize = rec.pieceSize;
@@ -297,7 +363,10 @@ extension _MessagingContentPublish on MessagingService {
         size: size,
         pieceSize: pieceSize,
         chunkBytes: MessagingService._contentChunkBytes,
-        readRange: src.read,
+        readRange: (offset, length) {
+          if (_disposed) throw StateError('messaging service disposed');
+          return src.read(offset, length);
+        },
       );
       if (m.contentId != cid) {
         devLog(
@@ -312,7 +381,7 @@ extension _MessagingContentPublish on MessagingService {
             'xVeil[content]: manifest rebuilt from source for '
             '${cid.substring(0, 12)} (${m.pieceCount} pieces)',
       );
-      unawaited(_persistServeManifest(m)); // best-effort re-persist
+      if (persist) unawaited(_persistServeManifest(m));
       return m;
     } catch (e) {
       devLog(
@@ -445,8 +514,6 @@ extension _MessagingContentPublish on MessagingService {
     final after = await veilSourceStamp(rec.path);
     if (before != after) return false;
     if (before == null || after == null) return ok;
-    final settledFor = DateTime.now().millisecondsSinceEpoch - after.mtimeMs;
-    if (settledFor < _MessagingContentServing.stampSettleMs) return ok;
     _contentServing.noteServedVerdict(cid, after, ok);
     return ok;
   }
