@@ -373,6 +373,102 @@ void main() {
     tB.peer = tA;
   }
 
+  for (final (manifestStored, damaged, onDiskWithoutOffer) in [
+    (true, false, false),
+    (false, false, false),
+    (true, true, false),
+    (false, true, false),
+    (false, false, true),
+  ]) {
+    test('restart recovers a complete pending container download '
+        '(manifest: $manifestStored, damaged: $damaged, '
+        'on disk without offer: $onDiskWithoutOffer)', () async {
+      const name = 'container-recovery.bin';
+      final bytes = _rnd(400000, 567);
+      final manifest = ContentManifest.fromBytes(
+        name,
+        bytes,
+        pieceSize: onDiskWithoutOffer
+            ? 192 * 1024
+            : ContentManifest.defaultPieceSize,
+      );
+      final cid = onDiskWithoutOffer
+          ? manifest.contentId
+          : await offerToB(bytes, name);
+      expect(manifest.contentId, cid);
+      cutLink();
+      await mB.downloadContent(a, cid);
+      expect(await mB.pendingAutoResumeContentIds(), [cid]);
+      await mB.dispose();
+
+      if (onDiskWithoutOffer) {
+        final dir = await Directory.systemTemp.createTemp('xveil-recover-blob');
+        addTearDown(() => dir.delete(recursive: true));
+        sB.useOnDiskTier(dir, minBytes: 0);
+      }
+      if (damaged || onDiskWithoutOffer) {
+        for (var index = 0; index < manifest.pieceCount; index++) {
+          final offset = index * manifest.pieceSize;
+          final piece = bytes.sublist(
+            offset,
+            offset + manifest.pieceLength(index),
+          );
+          if (damaged && index == 1) piece[0] ^= 0xff;
+          await sB.storeFilePiece(
+            cid,
+            index,
+            manifest.pieceCount,
+            manifest.pieceSize,
+            bytes.length,
+            piece,
+            name: name,
+          );
+        }
+      } else {
+        await sB.storeFile(cid, bytes, name: name);
+      }
+      if (damaged) healLink();
+      if (manifestStored) {
+        await sB.storeFile(
+          'mf:$cid',
+          utf8.encode(jsonEncode(manifest.toJson())),
+        );
+      } else {
+        await sB.deleteStoredFile('mf:$cid');
+      }
+      expect(await sB.hasFile(cid), isTrue);
+      tB.openStreamAttempts.clear();
+      tB.sendsTo.clear();
+      mB = _makeService(tB, sB)
+        ..downloadResumeStartDelay = onDiskWithoutOffer
+            ? const Duration(hours: 1)
+            : Duration.zero;
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+      received.ignore();
+      mB.start();
+      if (onDiskWithoutOffer) {
+        expect(await mB.pendingAutoResumeContentIds(), [cid]);
+        expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+      }
+
+      expect((await received.timeout(const Duration(seconds: 5))).name, name);
+      expect(await sB.loadFile(cid), bytes);
+      expect(await sB.hasFile('mf:$cid'), isTrue);
+      if (damaged) {
+        expect(tB.openStreamAttempts, isNotEmpty);
+      } else {
+        expect(tB.openStreamAttempts, isEmpty);
+        expect(tB.sendsTo, isEmpty);
+      }
+      if (onDiskWithoutOffer) {
+        expect(await sB.loadMessages(a.hex), isEmpty);
+      }
+      await mB.dispose();
+      mB = _makeService(tB, sB);
+      expect(await mB.pendingAutoResumeContentIds(), isEmpty);
+    });
+  }
+
   for (final (streamAlreadyOpen, damagedCopy) in [
     (false, false),
     (true, false),

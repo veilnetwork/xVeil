@@ -635,6 +635,14 @@ class _MessagingDownloadResume {
     // These are only hints: the reconstructed content ID must still match.
     final intent = (await _pendingDownloads())[contentId];
     if (intent == null || !isCurrent()) return null;
+    return _storedOfferVerification(intent, isCurrent);
+  }
+
+  Future<_PendingFileVerification?> _storedOfferVerification(
+    _PendingDownload intent,
+    bool Function() isCurrent,
+  ) async {
+    final contentId = intent.contentId;
     for (final peer in intent.peers) {
       final messages = await _owner._storage.loadMessages(peer.hex);
       if (!isCurrent()) return null;
@@ -808,6 +816,12 @@ class _MessagingDownloadResume {
     _sourceWakeDuringPull.remove(contentId);
     _attempts.remove(contentId);
     _unpark(contentId);
+  }
+
+  void retryStoredRequest(String contentId) {
+    if (_pendingCache?[contentId]?.mode == _PendingDownload.modeStore) {
+      _schedule(contentId, earlierOnly: true);
+    }
   }
 
   Future<void> _removePending(
@@ -1175,6 +1189,172 @@ class _MessagingDownloadResume {
   /// again sends nothing and opens nothing. It is only visible here.
   int resumeTicks = 0;
 
+  /// Complete a saved store request from disk. False means a checked repair
+  /// has made the damaged pieces missing and a normal pull can resume them.
+  Future<bool> _recoverStoredDownload(
+    _PendingDownload intent,
+    bool Function() isCurrent,
+  ) async {
+    final cid = intent.contentId;
+    final storage = _owner._storage;
+    void checkOwner() {
+      if (!isCurrent()) throw const _DownloadPreparationRetired();
+    }
+
+    ContentManifest? manifest;
+    FormatException? invalidManifest;
+    try {
+      manifest = await storage.loadStoredContentManifest(
+        cid,
+        checkOwner: checkOwner,
+      );
+    } on FormatException catch (error) {
+      invalidManifest = error;
+    }
+    checkOwner();
+    final writeManifest = manifest == null;
+    var verifiedByReconstruction = false;
+    manifest ??= _owner._offered[cid]?.values.firstOrNull;
+    if (manifest == null) {
+      final geometry = storage is StoredFileGeometryReader
+          ? await (storage as StoredFileGeometryReader).storedFileGeometry(cid)
+          : null;
+      checkOwner();
+      final offer = geometry == null
+          ? await _storedOfferVerification(intent, isCurrent)
+          : null;
+      checkOwner();
+      final name = geometry?.name ?? offer?.name;
+      final size = geometry?.size ?? offer?.size;
+      if (name == null || size == null) {
+        if (invalidManifest != null) throw invalidManifest;
+        // Older local blobs could have no manifest or stored name. Preserve
+        // the cached bytes and retire their legacy request without an event.
+        complete(cid);
+        return true;
+      }
+      final pieceSize =
+          geometry?.pieceSize ?? ContentManifest.adaptivePieceSize(size);
+      if (!isSafeFileLabel(name) ||
+          size < 0 ||
+          pieceSize <= 0 ||
+          pieceSize > ContentManifest.maxPieceBytes ||
+          (size + pieceSize - 1) ~/ pieceSize > kMaxStoredFileBytes ~/ 64) {
+        throw const FormatException('Stored download layout is invalid');
+      }
+      try {
+        final reconstructed = await ContentManifest.fromReader(
+          name: name,
+          size: size,
+          pieceSize: pieceSize,
+          chunkBytes: pieceSize < ContentManifest.defaultChunkBytes
+              ? pieceSize
+              : ContentManifest.defaultChunkBytes,
+          readRange: (offset, length) async {
+            checkOwner();
+            final bytes = await storage.readFileRange(cid, offset, length);
+            checkOwner();
+            if (bytes == null || bytes.length != length) {
+              throw const _StoredDownloadSourceUnavailable(
+                'Stored piece unreadable',
+              );
+            }
+            return bytes;
+          },
+        );
+        checkOwner();
+        if (reconstructed.contentId == cid) {
+          manifest = reconstructed;
+          verifiedByReconstruction = true;
+        }
+      } on _StoredDownloadSourceUnavailable {
+        // Without matching hashes, ask a holder before changing any bytes.
+      }
+    }
+
+    if (manifest == null) {
+      final candidates = await _owner._downloadSourceCandidates(
+        cid,
+        intent.peers,
+      );
+      checkOwner();
+      final sources = await _owner._eligiblePullSources(candidates, cid);
+      checkOwner();
+      final discovered = await _owner._raceManifestHeaders(sources, cid);
+      checkOwner();
+      if (discovered == null) {
+        _schedule(cid, backoff: true, sourceFailure: true);
+        return true;
+      }
+      manifest = discovered.$2;
+    }
+
+    if (!verifiedByReconstruction) {
+      final size = await storage.fileSize(cid);
+      checkOwner();
+      final damaged = <int>[];
+      if (size == manifest.size) {
+        for (var index = 0; index < manifest.pieceCount; index++) {
+          final bytes = await storage.readFileRange(
+            cid,
+            index * manifest.pieceSize,
+            manifest.pieceLength(index),
+          );
+          checkOwner();
+          if (bytes == null || !manifest.verifyPiece(index, bytes)) {
+            damaged.add(index);
+          }
+        }
+      }
+      if (size != manifest.size || damaged.isNotEmpty) {
+        if (storage is! StoredFileRepair) {
+          throw StateError('Stored download is damaged');
+        }
+        if (writeManifest) {
+          // Keep the new hashes across retries before unpublishing any pieces.
+          await _owner._writeServeManifest(manifest);
+          checkOwner();
+        }
+        final repair = await (storage as StoredFileRepair).prepareFileRepair(
+          manifest,
+          damaged,
+        );
+        checkOwner();
+        if (repair == StoredFileRepairResult.incompatibleLayout) {
+          throw StateError(
+            'Stored download layout does not match its manifest',
+          );
+        }
+        final present = await storage.hasFile(cid);
+        checkOwner();
+        if (!present) return false;
+        _schedule(cid, backoff: true);
+        return true;
+      }
+    }
+
+    final size = await storage.fileSize(cid);
+    checkOwner();
+    final present = await storage.hasFile(cid);
+    checkOwner();
+    if (size != manifest.size || !present) {
+      throw StateError('Stored download changed during verification');
+    }
+    if (writeManifest) {
+      await _owner._writeServeManifest(manifest);
+      checkOwner();
+    }
+    // The existing message already identifies the attachment. Recovery of
+    // local bytes does not create an offer or infer a receipt destination.
+    _owner._publishContentReceived(
+      cid,
+      manifest.name,
+      progressTotal: manifest.size,
+    );
+    _owner._signal();
+    return true;
+  }
+
   Future<void> _resume(String contentId) async {
     if (!_canResume ||
         _storedFinalizations.containsKey(contentId) ||
@@ -1197,14 +1377,9 @@ class _MessagingDownloadResume {
       final intent = (await _pendingDownloads())[contentId];
       if (intent == null || !isCurrent()) return;
       final path = intent.externalPath;
-      final hasStoredCopy = path == null
+      var hasStoredCopy = path == null
           ? await _owner._storage.hasFile(contentId)
           : await _owner._hasLocalDownloadCopy(contentId);
-      if (!isCurrent()) return;
-      // A saved path can refer to an earlier copy that was overwritten.
-      // Reopen an outstanding external save so the destination is verified.
-      final unavailable =
-          !hasStoredCopy && await _owner.isContentUnavailable(contentId);
       if (!isCurrent()) return;
       if (path == null && hasStoredCopy) {
         // A live pull can publish the final piece before publishing the offer
@@ -1215,9 +1390,15 @@ class _MessagingDownloadResume {
           _schedule(contentId, after: liveGrace * 2);
           return;
         }
-        complete(contentId);
-        return;
+        if (await _recoverStoredDownload(intent, isCurrent) || !isCurrent()) {
+          return;
+        }
+        hasStoredCopy = false;
       }
+      // Reopen an outstanding external save to verify its destination.
+      final unavailable =
+          !hasStoredCopy && await _owner.isContentUnavailable(contentId);
+      if (!isCurrent()) return;
       if (path == null && unavailable) {
         complete(contentId);
         return;

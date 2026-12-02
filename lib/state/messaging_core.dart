@@ -17,6 +17,9 @@ import '../data/node/embedded_node.dart' show BootstrapPeerCfg, EmbeddedNode;
 import '../data/storage/file_store.dart'
     show
         StoredContentManifestReads,
+        StoredFileGeometryReader,
+        StoredFileRepair,
+        StoredFileRepairResult,
         VerifiedFilePieceWrites,
         kMaxStoredFileBytes;
 import '../data/storage/storage.dart';
@@ -44,6 +47,7 @@ import '../domain/disappearing_messages.dart';
 import '../domain/inline_custom_emoji.dart';
 import '../domain/message_edit.dart';
 import '../domain/content_manifest.dart';
+import '../domain/file_names.dart' show isSafeFileLabel;
 import '../domain/content_transfer.dart';
 import '../data/serve_source.dart';
 import '../domain/event.dart';
@@ -3654,6 +3658,7 @@ class MessagingService {
     }
     try {
       if (await preparation.wait(() => _storage.hasFile(contentId))) {
+        _downloadResume.retryStoredRequest(contentId);
         _signal();
         return ContentDownloadResult.started;
       }
@@ -3792,6 +3797,7 @@ class MessagingService {
     }
     try {
       if (await preparation.wait(() => _storage.hasFile(contentId))) {
+        if (userInitiated) _downloadResume.retryStoredRequest(contentId);
         _signal();
         return ContentDownloadResult.started;
       }

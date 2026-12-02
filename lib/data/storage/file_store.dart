@@ -30,6 +30,14 @@ abstract interface class StoredFilePresenceReader {
   Future<List<bool>> hasFiles(List<String> fileIds);
 }
 
+typedef StoredFileGeometry = ({String name, int size, int? pieceSize});
+
+/// Read layout hints from the file record without loading the file. The
+/// caller must verify a reconstructed manifest against the requested ID.
+abstract interface class StoredFileGeometryReader {
+  Future<StoredFileGeometry?> storedFileGeometry(String fileId);
+}
+
 enum StoredFileRepairResult { recheck, resume, discarded, incompatibleLayout }
 
 /// Recheck the failed pieces under the same gate as file and piece writes.
@@ -1506,6 +1514,21 @@ class AsyncFileStore {
     final m = jsonDecode(utf8.decode(raw)) as Map<String, dynamic>;
     final size = m['size'];
     return size is int ? size : null;
+  }
+
+  Future<StoredFileGeometry?> storedFileGeometry(String fileId) async {
+    final raw = await _store.get(Ns.settings, _k('file:$fileId'));
+    if (raw == null) return null;
+    final meta = jsonDecode(utf8.decode(raw));
+    if (meta case {'name': final String name, 'size': final int size}) {
+      final pieceSize = meta['pieceSize'];
+      return (
+        name: name,
+        size: size,
+        pieceSize: pieceSize is int ? pieceSize : null,
+      );
+    }
+    return null;
   }
 
   /// Reassemble the whole stored file, or null if unknown / incomplete. For a

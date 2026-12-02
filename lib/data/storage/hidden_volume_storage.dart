@@ -161,6 +161,7 @@ class HiddenVolumeStorage
         AtomicRatchetSnapshotReservations,
         StoredFileBatchReader,
         StoredFilePresenceReader,
+        StoredFileGeometryReader,
         StoredFileRepair,
         StoredFilePieceRepair,
         StoredFilePairWriter,
@@ -2952,6 +2953,24 @@ class HiddenVolumeStorage
     }
     return AsyncFileStore(session.store).fileSize(fileId);
   });
+
+  @override
+  Future<StoredFileGeometry?> storedFileGeometry(String fileId) =>
+      _readFileSession((session) async {
+        final meta = await _odMeta(fileId, store: session.store);
+        _checkFileReadSession(session);
+        if (meta == null) {
+          return AsyncFileStore(session.store).storedFileGeometry(fileId);
+        }
+        if (meta case {
+          'name': final String name,
+          'sz': final int size,
+          'ps': final int pieceSize,
+        }) {
+          return (name: name, size: size, pieceSize: pieceSize);
+        }
+        return null;
+      });
 
   @override
   Future<Uint8List?> readFileRange(String fileId, int offset, int length) =>
