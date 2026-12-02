@@ -6432,6 +6432,9 @@ class HiddenVolumeStorage
     String messageId,
     MessageStatus status,
   ) async {
+    final store = _store;
+    if (store == null) return false;
+    final epoch = _storageReadEpoch;
     // Idempotent vs the STORED fold: peers re-ack once per launch for as long
     // as their relay blob lives, and the caller's once-per-id guard is in-RAM
     // only — without this check every launch appended a duplicate status row
@@ -6446,6 +6449,9 @@ class HiddenVolumeStorage
       // orphan status op for an arbitrary ACK id.
       return false;
     }
+    // The target read can finish after this facade closes and reopens.
+    // An observation from the old space cannot authorize a new log append.
+    if (_invalidStorageReadSession(store, epoch)) return false;
     // A late retry failure or an old own-device journal row cannot undo an
     // authenticated delivery ACK, including one recovered from history.
     if (target == null ||

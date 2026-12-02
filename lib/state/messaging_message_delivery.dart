@@ -347,7 +347,6 @@ class _MessagingMessageDelivery {
   }
 
   Future<void> quiesce() async {
-    _pendingAckStatus.clear(); // dispose already stopped admission
     try {
       // A retry may be committing a failure status or repairing the durable
       // device log. Keep its storage alive until that admitted work settles.
@@ -357,16 +356,33 @@ class _MessagingMessageDelivery {
         () => 'xVeil[retry]: conversation pass failed (${error.runtimeType})',
       );
     }
+    const ackDrainBudget = Duration(seconds: 3);
+    final drain = Stopwatch()..start();
     try {
       await Future.wait<void>([
         ?_ackRetryPass,
         for (final write in _ackStatusWrites.values) write.then<void>((_) {}),
-      ]).timeout(const Duration(seconds: 3));
+      ]).timeout(ackDrainBudget);
     } catch (error) {
       devLog(
         () => 'xVeil[ack]: persistence did not quiesce (${error.runtimeType})',
       );
     }
+    // Ingress has stopped and the container is still open. One local pass can
+    // save receipts that failed earlier, even when the recipient is offline.
+    // Share the existing shutdown budget with any writes already in flight.
+    for (final (peer, id) in _pendingAckStatus.keys.toList()) {
+      final remaining = ackDrainBudget - drain.elapsed;
+      if (remaining <= Duration.zero || !_owner._storage.isOpen) break;
+      try {
+        await _owner._storage
+            .markMessageStatus(peer, id, MessageStatus.delivered)
+            .timeout(remaining);
+      } catch (_) {
+        // A failed row must not stop other receipts within the budget.
+      }
+    }
+    _pendingAckStatus.clear();
   }
 
   /// Any authenticated inbound proves the peer's path is healthy now. Rewind

@@ -93,6 +93,21 @@ class _ReadFault extends HiddenVolumeStorage {
   }
 }
 
+class _HeldTargetRead extends HiddenVolumeStorage {
+  _HeldTargetRead(super.opener);
+  final entered = Completer<void>(), release = Completer<void>();
+
+  @override
+  Future<Message?> loadMessageById(String peer, String id) async {
+    final row = await super.loadMessageById(peer, id);
+    if (!entered.isCompleted) {
+      entered.complete();
+      await release.future;
+    }
+    return row;
+  }
+}
+
 void main() {
   final peer = _id(2);
   Future<void> ack(MessagingService service, String id, [NodeId? sender]) =>
@@ -667,6 +682,105 @@ void main() {
       },
     );
   }
+
+  test('close saves received ACKs after the store recovers', () async {
+    final backing = _CommitFault();
+    final storage = HiddenVolumeStorage(
+      ({required password, required bool create}) => backing,
+    );
+    await storage.open(password: 'fixture', createIfMissing: true);
+    final link = _Link();
+    final service = MessagingService(link, storage);
+    addTearDown(() async {
+      await service.dispose();
+      await link.dispose();
+      await storage.close();
+    });
+    await storage.upsertContact(
+      Contact(nodeId: peer, status: ContactStatus.accepted),
+    );
+    const refused = 'still-refused', recovered = 'close-receipt';
+    backing.refuseStatus = true;
+    for (final id in [refused, recovered]) {
+      await storage.appendMessage(
+        Message(
+          id: id,
+          conversationId: peer.hex,
+          direction: MessageDirection.outgoing,
+          body: 'received before lock',
+          timestamp: DateTime.now().subtract(const Duration(minutes: 91)),
+          status: MessageStatus.sent,
+        ),
+      );
+      await ack(service, id);
+      expect(
+        (await storage.loadMessageById(peer.hex, id))!.status,
+        MessageStatus.sent,
+      );
+    }
+    expect(backing.refusals, 2);
+    backing.refuseStatus = false;
+    backing.refusedIds.add(refused);
+
+    await service.dispose();
+    await storage.close();
+    expect(await storage.open(password: 'fixture'), isTrue);
+    expect(
+      (await storage.loadMessageById(peer.hex, recovered))!.status,
+      MessageStatus.delivered,
+    );
+    expect(
+      (await storage.loadMessageById(peer.hex, refused))!.status,
+      MessageStatus.sent,
+    );
+    expect(backing.refusals, 3);
+    expect(link.posts, isEmpty);
+  });
+
+  test('a held ACK target cannot write to a newly opened identity', () async {
+    final first = FakeKvLogStore(), second = FakeKvLogStore();
+    final storage = _HeldTargetRead(
+      ({required password, required create}) =>
+          utf8.decode(password) == 'first' ? first : second,
+    );
+    addTearDown(storage.close);
+    const id = 'same-message-id';
+    Future<void> put(String password) async {
+      expect(
+        await storage.open(password: password, createIfMissing: true),
+        isTrue,
+      );
+      await storage.appendMessage(
+        Message(
+          id: id,
+          conversationId: peer.hex,
+          direction: MessageDirection.outgoing,
+          body: password,
+          timestamp: DateTime.now(),
+          status: MessageStatus.sent,
+        ),
+      );
+    }
+
+    await put('first');
+    final status = storage.markMessageStatus(
+      peer.hex,
+      id,
+      MessageStatus.delivered,
+    );
+    await storage.entered.future;
+    try {
+      await storage.close();
+      await put('second');
+    } finally {
+      storage.release.complete();
+    }
+    expect(await status, isFalse);
+    final row = (await storage.loadMessageById(peer.hex, id))!;
+    expect(row.body, 'second');
+    expect(row.status, MessageStatus.sent);
+  });
+
   test('pending ACK persistence still cancels a racing resend', () async {
     final backing = FakeKvLogStore();
     final storage = _HeldStatus(
