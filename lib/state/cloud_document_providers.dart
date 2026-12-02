@@ -92,14 +92,7 @@ final cloudDocumentReplicationServiceProvider =
           ? null
           : signerState.value;
       final signer = candidate?.selfId == self ? candidate : null;
-      final attached =
-          <
-            ({
-              MessagingService messaging,
-              Future<bool> Function(NodeId, String) handler,
-              CloudDocumentReplicationService service,
-            })
-          >[];
+      final shutdownTasks = <Future<void> Function()>[];
 
       CloudDocumentReplicationService attach({
         required NodeId nodeId,
@@ -160,7 +153,6 @@ final cloudDocumentReplicationServiceProvider =
             return cloudProviderSlotFor(nodeId, devices);
           },
         );
-        unawaited(service.reconcileMemberHosting());
         Future<bool> handler(NodeId peer, String frameJson) async {
           try {
             // Invalid/unauthorized input is a terminal silent drop (ACK it so
@@ -173,12 +165,17 @@ final cloudDocumentReplicationServiceProvider =
           }
         }
 
+        shutdownTasks.add(
+          messaging.registerShutdownTask(() {
+            // Use closure equality to clear only the handler this service set.
+            if (messaging.onCloudDocumentFrame == handler) {
+              messaging.onCloudDocumentFrame = null;
+            }
+            return service.close();
+          }),
+        );
         messaging.onCloudDocumentFrame = handler;
-        attached.add((
-          messaging: messaging,
-          handler: handler,
-          service: service,
-        ));
+        unawaited(service.reconcileMemberHosting());
         return service;
       }
 
@@ -220,16 +217,8 @@ final cloudDocumentReplicationServiceProvider =
         );
       }
       ref.onDispose(() {
-        for (final entry in attached) {
-          // `==`, not `identical`: Dart leaves it unspecified whether two
-          // closures of the same function are the same object, and the same
-          // check written with `identical` in the model-exchange service was
-          // false every time — leaving a handler installed on a pipeline that
-          // had moved on. Equality is what "still ours" means here.
-          if (entry.messaging.onCloudDocumentFrame == entry.handler) {
-            entry.messaging.onCloudDocumentFrame = null;
-          }
-          unawaited(entry.service.close());
+        for (final close in shutdownTasks) {
+          unawaited(close());
         }
       });
       return selected;

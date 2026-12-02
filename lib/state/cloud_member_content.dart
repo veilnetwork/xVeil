@@ -237,20 +237,22 @@ class CloudMemberContentHost {
   /// request MAC'd under the old epoch key fails silently. The previous key
   /// buffer is zeroized before being dropped.
   void rekey(Uint8List epochKey, Iterable<ContentManifest> servable) {
-    final old = _epochKey;
-    _epochKey = Uint8List.fromList(epochKey);
-    old.fillRange(0, old.length, 0);
+    if (_admission.isClosed) return;
+    if (!_equal(_epochKey, epochKey)) {
+      final old = _epochKey;
+      _epochKey = Uint8List.fromList(epochKey);
+      old.fillRange(0, old.length, 0);
+    }
     _setServable(servable);
   }
 
-  /// Zeroize the held epoch key. Call on teardown; the host must not be used
-  /// afterwards (every subsequent request fails the MAC gate silently).
-  void wipe() {
+  /// Stop serving, erase the held epoch key, and join accepted answers before
+  /// the owner releases the endpoint.
+  Future<void> close() {
+    final closing = _admission.close();
     _epochKey.fillRange(0, _epochKey.length, 0);
-    // Whoever is queued for a slot is woken and refused: after the key is
-    // gone there is nothing left to answer with, and a waiter left pending
-    // holds its request — and this host — alive for as long as it waits.
-    _admission.close();
+    _servable.clear();
+    return closing;
   }
 
   /// Bounds how many answers this host has in flight.
@@ -276,12 +278,15 @@ class CloudMemberContentHost {
   Future<void> serve(Uint8List wire) async {
     _requestsSeen++;
     try {
-      if (_now().millisecondsSinceEpoch >= expiresAtMs) return;
+      if (_admission.isClosed || _now().millisecondsSinceEpoch >= expiresAtMs) {
+        return;
+      }
       final request = _MemberFileRequest.parse(wire);
       if (request == null || !_equal(request.documentId, documentId)) return;
       final contentId = _contentIdHex(request.contentId);
       final manifest = _servable[contentId];
       if (manifest == null) return;
+      final epochKey = _epochKey;
       final capability = _capabilityFor(manifest);
       final expected = CloudCapabilityCodec.requestMac(
         capability: capability,
@@ -294,35 +299,47 @@ class CloudMemberContentHost {
       );
       if (!_equal(expected, request.mac)) return;
       await _admission.run(
-        () => _answer(request, capability, manifest, contentId),
+        () => _answer(request, capability, contentId, epochKey),
       );
     } catch (_) {}
   }
+
+  bool _canAnswer(String contentId, Uint8List epochKey) =>
+      !_admission.isClosed &&
+      identical(_epochKey, epochKey) &&
+      _servable.containsKey(contentId) &&
+      _now().millisecondsSinceEpoch < expiresAtMs;
 
   /// Read the asked-for chunk, seal it and send it back. Split out of [serve]
   /// so the bounded part is exactly the part that costs a circuit.
   Future<void> _answer(
     _MemberFileRequest request,
     CloudCapability capability,
-    ContentManifest manifest,
     String contentId,
+    Uint8List epochKey,
   ) async {
+    if (!_canAnswer(contentId, epochKey)) return;
     final length = CloudCapabilityCodec.chunkLength(
       capability,
       request.pieceIndex,
       request.chunkIndex,
     );
     final offset =
-        request.pieceIndex * manifest.pieceSize +
+        request.pieceIndex * capability.manifest.pieceSize +
         request.chunkIndex * CloudCapabilityCodec.publicChunkBytes;
     final clear = await storage.readFileRange(contentId, offset, length);
-    if (clear == null || clear.length != length) return;
+    if (!_canAnswer(contentId, epochKey) ||
+        clear == null ||
+        clear.length != length) {
+      return;
+    }
     final sealed = await CloudCapabilityCodec.sealChunk(
       capability: capability,
       pieceIndex: request.pieceIndex,
       chunkIndex: request.chunkIndex,
       clear: clear,
     );
+    if (!_canAnswer(contentId, epochKey)) return;
     _requestsAnswered++;
     await _send(
       servicePublicKey: request.returnServicePublicKey,

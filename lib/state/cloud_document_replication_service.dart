@@ -353,6 +353,7 @@ class CloudDocumentReplicationService {
   final int _memberHostLimit;
   final Duration _memberFetchTimeout;
   final Map<String, _MemberFolderHostState> _memberHosts = {};
+  final Map<String, Future<void>> _retiringMemberHosts = {};
 
   /// How many times each document's host has been torn down for a rotation.
   ///
@@ -371,6 +372,7 @@ class CloudDocumentReplicationService {
   Timer? _memberHostTimer;
   Future<void> _memberHostTail = Future.value();
   bool _memberHostsClosed = false;
+  Future<void>? _closing;
 
   Stream<void> get changes => _changes.stream;
 
@@ -395,13 +397,13 @@ class CloudDocumentReplicationService {
     _scheduleMemberHostReconcile();
   }
 
-  Future<void> close() async {
+  Future<void> close() {
+    if (_closing case final closing?) return closing;
     _memberHostsClosed = true;
     _memberHostTimer?.cancel();
-    for (final state in _memberHosts.values) {
-      unawaited(state.close());
+    for (final id in _memberHosts.keys.toList()) {
+      unawaited(_retireMemberHost(id));
     }
-    _memberHosts.clear();
     for (final timer in _automaticQuiescenceTimers.values) {
       timer.cancel();
     }
@@ -412,6 +414,9 @@ class CloudDocumentReplicationService {
     // being torn down. No producer runs after provider disposal, so initiate
     // completion without waiting for those listeners to cancel.
     unawaited(_changes.close());
+    return _closing = Future.wait(
+      _retiringMemberHosts.values.toList(),
+    ).then<void>((_) {});
   }
 
   CloudDocumentFoldResult _fold(CloudDocumentFrame frame) =>
@@ -996,14 +1001,36 @@ class CloudDocumentReplicationService {
   /// during the debounced-reconcile window — revocation must not wait 300ms
   /// (or longer: ongoing edits keep resetting the debounce). The new-epoch
   /// host comes back on the next reconcile.
-  Future<void> _closeMemberHostFor(String documentId) async {
+  void _closeMemberHostFor(String documentId) {
     // Bumped BEFORE the removal, and unconditionally: a reconcile already
     // inside `network.host` has nothing here to remove, and the fence is the
     // only thing that stops it installing the key this call is revoking.
     _memberHostRevocations[documentId] =
         (_memberHostRevocations[documentId] ?? 0) + 1;
+    unawaited(_retireMemberHost(documentId));
+  }
+
+  Future<void> _retireMemberHost(String documentId) {
     final state = _memberHosts.remove(documentId);
-    if (state != null) await state.close();
+    final previous = _retiringMemberHosts[documentId];
+    if (state == null) return previous ?? Future<void>.value();
+    // Admission stops synchronously. Finish any accepted I/O in the
+    // background so endpoint cleanup cannot turn a durable ACL edit into a
+    // failure or delay distributing the new epoch.
+    final draining = state.close().then<void>(
+      (_) {},
+      onError: (Object error, StackTrace _) {
+        devLog(() => 'xVeil[cloud-member]: host retirement failed: $error');
+      },
+    );
+    late final Future<void> retired;
+    retired = Future.wait<void>([?previous, draining]).then<void>((_) {
+      if (identical(_retiringMemberHosts[documentId], retired)) {
+        _retiringMemberHosts.remove(documentId);
+      }
+    });
+    _retiringMemberHosts[documentId] = retired;
+    return retired;
   }
 
   /// Bring member content hosting in line with the stored documents: host
@@ -1044,6 +1071,7 @@ class CloudDocumentReplicationService {
     final plans = <String, _MemberFolderHostPlan>{};
     try {
       for (final id in await _store.listDocumentIds()) {
+        if (_memberHostsClosed) return;
         // Read BEFORE the store, so any rotation from here on is visible as a
         // change rather than being read as if it had already been applied.
         final revocation = _memberHostRevocations[id] ?? 0;
@@ -1071,6 +1099,7 @@ class CloudDocumentReplicationService {
           final servable = <ContentManifest>[];
           var missing = 0;
           for (final row in snapshot.rows) {
+            if (_memberHostsClosed) return;
             final manifest = _sharedFolderManifest(CloudFileEntry.fromRow(row));
             if (manifest == null) continue;
             if (!await storage.hasFile(manifest.contentId)) {
@@ -1110,14 +1139,13 @@ class CloudDocumentReplicationService {
           return byTime != 0 ? byTime : a.compareTo(b);
         });
       for (final id in keep.skip(_memberHostLimit)) {
-        plans.remove(id);
+        plans.remove(id)?.wipe();
       }
 
       for (final id in _memberHosts.keys.toList()) {
         if (_memberHostsClosed) return;
         if (!plans.containsKey(id)) {
-          final state = _memberHosts.remove(id);
-          if (state != null) await state.close();
+          await _retireMemberHost(id);
         }
       }
 
@@ -1141,10 +1169,19 @@ class CloudDocumentReplicationService {
           existing.host.rekey(plan.epochKey, plan.servable);
           continue;
         }
-        if (existing != null) {
-          _memberHosts.remove(id);
-          await existing.close();
-        }
+        await _retireMemberHost(id);
+        if (_memberHostsClosed) return;
+        // ASKED BEFORE anything is registered. A resolver that cannot answer —
+        // an identity whose container is not readable from here, a build with
+        // no native signer — leaves this device out of hosting rather than
+        // taking slot 0 and colliding with a sibling that legitimately holds
+        // it.
+        final int? providerSlot = memberProviderSlot == null
+            ? 0
+            : await memberProviderSlot!.call();
+        if (_memberHostsClosed) return;
+        if ((_memberHostRevocations[id] ?? 0) != plan.revocation) continue;
+        if (providerSlot == null) continue;
         final docBytes = NodeId.fromHex(id).bytes;
         final vkSeed = CloudCapabilityCodec.memberHostSeed(
           documentId: docBytes,
@@ -1152,14 +1189,6 @@ class CloudDocumentReplicationService {
         );
         final hostSeed = Uint8List.fromList(vkSeed);
         CloudCapabilityEndpointPort? endpoint;
-        // ASKED BEFORE anything is registered. A resolver that cannot answer —
-        // an identity whose container is not readable from here, a build with
-        // no native signer — leaves this device out of hosting rather than
-        // taking slot 0 and colliding with a sibling that legitimately holds
-        // it.
-        final int? providerSlot =
-            memberProviderSlot == null ? 0 : await memberProviderSlot!.call();
-        if (providerSlot == null) continue;
         try {
           final expectedVk =
               await CloudCapabilityCodec.onionServicePublicKeyFromSeed(vkSeed);
@@ -2529,7 +2558,7 @@ class CloudDocumentReplicationService {
           await _store.save(bundle);
           // The epoch just rotated: kill the old-key host NOW, before any
           // fanout or debounce — this is what makes revocation instant.
-          await _closeMemberHostFor(documentId);
+          _closeMemberHostFor(documentId);
           _emit();
           final failed = await _fanoutAclMutation(
             bundle: bundle,
@@ -2676,7 +2705,7 @@ class CloudDocumentReplicationService {
         );
         if (merged.root.kind == CloudDocumentKind.fileCollection &&
             mergedEpoch != latestEpoch) {
-          await _closeMemberHostFor(merged.root.documentId.hex);
+          _closeMemberHostFor(merged.root.documentId.hex);
         }
         if (merged.root.recordHash != existing.root.recordHash) {
           _memberFreezes.remove(merged.root.documentId.hex);
@@ -3086,8 +3115,8 @@ class CloudDocumentReplicationService {
 }
 
 /// One live member content host: the bound endpoint, the serving logic and
-/// the epoch it was keyed for. Closing tears down the subscription first so
-/// no request races the endpoint shutdown.
+/// the epoch it was keyed for. Closing stops admission and drains accepted
+/// answers before releasing the endpoint.
 class _MemberFolderHostState {
   _MemberFolderHostState({
     required this.epoch,
@@ -3100,11 +3129,18 @@ class _MemberFolderHostState {
   final CloudCapabilityEndpointPort endpoint;
   final CloudMemberContentHost host;
   final StreamSubscription<Uint8List> subscription;
+  Future<void>? _closing;
 
-  Future<void> close() async {
-    await subscription.cancel();
-    await endpoint.close();
-    host.wipe();
+  Future<void> close() => _closing ??= _close();
+
+  Future<void> _close() async {
+    final draining = host.close();
+    try {
+      await subscription.cancel();
+    } finally {
+      await draining;
+      await endpoint.close();
+    }
   }
 }
 

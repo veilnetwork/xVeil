@@ -1959,6 +1959,8 @@ void main() {
         signer: _Signer(editor, 2),
         seed: 512,
       );
+      addTearDown(ownerService.close);
+      addTearDown(editorService.close);
 
       // Owner shares a real file: bytes + inline manifest.
       final documentId = (await ownerService.createDocument(
@@ -2166,20 +2168,60 @@ void main() {
         manifest.contentId,
       ]);
 
-      // INSTANT REVOKE: the epoch rotates, the owner re-keys, and the
-      // revoked editor — still holding only the old epoch key — can neither
-      // derive the new address nor a valid subkey. Its fetch fails.
-      editorFiles.files.clear();
-      expect(await ownerService.revoke(documentId, editor), isNotNull);
-      // The old-key host dies synchronously WITH the revoke mutation itself —
-      // no debounce window in which the revoked member can still pull bytes.
-      expect(ownerService.memberHostDiagnostics(), isEmpty);
+      Future<
+        ({
+          _MemberNetEndpoint endpoint,
+          Future<CloudFileEntry?> fetch,
+          Completer<void> release,
+        })
+      >
+      holdMemberRead(String entryId) async {
+        editorFiles.files.clear();
+        await editorService.reconcileMemberHosting();
+        final endpoint = net.endpoints.lastWhere(
+          (e) =>
+              !e.closed &&
+              e.endpointId == CloudCapabilityCodec.memberHostEndpointId,
+        );
+        final reading = Completer<void>();
+        final release = Completer<void>();
+        ownerFiles.beforeRead = () async {
+          if (!reading.isCompleted) reading.complete();
+          await release.future;
+        };
+        final fetch = editorService.downloadSharedFolderFile(
+          documentId,
+          entryId,
+        );
+        fetch.ignore();
+        try {
+          await reading.future.timeout(const Duration(seconds: 2));
+        } catch (_) {
+          release.complete();
+          rethrow;
+        }
+        return (endpoint: endpoint, fetch: fetch, release: release);
+      }
+
+      // Revoke while an old-key request is already reading a chunk.
+      final revoking = await holdMemberRead(entry.id);
+      final beforeRevoke = revoking.endpoint.sentCount;
+      try {
+        expect(
+          await ownerService
+              .revoke(documentId, editor)
+              .timeout(const Duration(seconds: 2)),
+          isNotNull,
+        );
+        expect(ownerService.memberHostDiagnostics(), isEmpty);
+        expect(revoking.endpoint.closed, isFalse);
+      } finally {
+        revoking.release.complete();
+      }
       await ownerService.reconcileMemberHosting();
-      final refetch = await editorService.downloadSharedFolderFile(
-        documentId,
-        entry.id,
-      );
-      expect(refetch, isNull);
+      expect(revoking.endpoint.closed, isTrue);
+      expect(revoking.endpoint.sentCount, beforeRevoke);
+      expect(await revoking.fetch, isNull);
       expect(editorFiles.files, isEmpty);
 
       // RE-GRANT after revoke. The revoked editor still holds the stale
@@ -2229,8 +2271,24 @@ void main() {
       expect(await editorService.ingest(owner, reInvite.encode()), isFalse);
       expect(await editorService.adopt(documentId), isFalse);
 
+      // A shutdown stops admission and joins a read before releasing its endpoint.
+      final stopping = await holdMemberRead(regrantedEntry.id);
+      final beforeClose = stopping.endpoint.sentCount;
+      var closed = false;
+      final closing = ownerService.close().then((_) => closed = true);
+      try {
+        await Future<void>.delayed(Duration.zero);
+        expect(closed, isFalse);
+        expect(stopping.endpoint.closed, isFalse);
+      } finally {
+        stopping.release.complete();
+        await closing;
+      }
+      expect(stopping.endpoint.closed, isTrue);
+      expect(stopping.endpoint.sentCount, beforeClose);
+      expect(await stopping.fetch, isNull);
+
       // Restart: a fresh service over the same store re-hosts on reconcile.
-      await ownerService.close();
       final restarted = build(
         self: owner,
         store: ownerStore,
@@ -2364,6 +2422,7 @@ void main() {
 /// In-memory member folder file store.
 class _MemberStorage implements CloudMemberFolderStoragePort {
   final files = <String, Uint8List>{};
+  Future<void> Function()? beforeRead;
 
   @override
   Future<Uint8List?> readFileRange(
@@ -2371,6 +2430,7 @@ class _MemberStorage implements CloudMemberFolderStoragePort {
     int offset,
     int length,
   ) async {
+    if (beforeRead case final wait?) await wait();
     final bytes = files[contentId];
     if (bytes == null || offset < 0 || offset + length > bytes.length) {
       return null;
@@ -2613,6 +2673,7 @@ class _MemberNetEndpoint implements CloudCapabilityEndpointPort {
   final _MemberNet _net;
   final controller = StreamController<Uint8List>.broadcast();
   bool closed = false;
+  int sentCount = 0;
 
   @override
   Stream<Uint8List> get messages => controller.stream;
@@ -2623,12 +2684,15 @@ class _MemberNetEndpoint implements CloudCapabilityEndpointPort {
     required Uint8List targetAppId,
     required int targetEndpointId,
     required Uint8List data,
-  }) => _net.route(
-    servicePublicKey: servicePublicKey,
-    targetAppId: targetAppId,
-    targetEndpointId: targetEndpointId,
-    data: data,
-  );
+  }) {
+    sentCount++;
+    return _net.route(
+      servicePublicKey: servicePublicKey,
+      targetAppId: targetAppId,
+      targetEndpointId: targetEndpointId,
+      data: data,
+    );
+  }
 
   @override
   Future<void> close() async {

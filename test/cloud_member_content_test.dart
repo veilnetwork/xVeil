@@ -9,12 +9,14 @@ import 'package:xveil/state/cloud_member_content.dart';
 
 class _Storage implements CloudFolderShareStorage {
   final Map<String, Uint8List> files = {};
+  Future<void> Function()? beforeRead;
   @override
   Future<Uint8List?> readFileRange(
     String contentId,
     int offset,
     int length,
   ) async {
+    if (beforeRead case final wait?) await wait();
     final bytes = files[contentId];
     if (bytes == null || offset < 0 || offset + length > bytes.length) {
       return null;
@@ -58,6 +60,7 @@ void main() {
     required Uint8List epochKey,
     required Stream<Uint8List> incoming,
     required CloudMemberContentHost host,
+    void Function(Future<void>)? onServe,
   }) => CloudMemberContentClient(
     documentId: documentId,
     epochKey: epochKey,
@@ -69,10 +72,73 @@ void main() {
     returnAppId: Uint8List.fromList(List.filled(32, 4)),
     returnEndpointId: 48,
     incoming: incoming,
-    send: (data) async => unawaited(host.serve(data)),
+    send: (data) async {
+      final serving = host.serve(data);
+      onServe?.call(serving);
+    },
     timeout: const Duration(milliseconds: 400),
     randomBytes: _counterBytes(),
   );
+
+  for (final (label, rotate, retained) in [
+    ('epoch rotation', true, true),
+    ('file removal', false, false),
+    ('unchanged access', false, true),
+  ]) {
+    test('$label is checked after a member chunk read has started', () async {
+      final f = fixture();
+      final replies = StreamController<Uint8List>.broadcast();
+      addTearDown(replies.close);
+      final reading = Completer<void>();
+      final release = Completer<void>();
+      f.storage.beforeRead = () async {
+        if (!reading.isCompleted) reading.complete();
+        await release.future;
+      };
+      final host = CloudMemberContentHost(
+        documentId: documentId,
+        servicePublicKey: servicePublicKey,
+        appId: appId,
+        endpointId: endpointId,
+        expiresAtMs: expiresAtMs,
+        storage: f.storage,
+        epochKey: epoch1,
+        servable: [f.manifest],
+        send:
+            ({
+              required servicePublicKey,
+              required targetAppId,
+              required targetEndpointId,
+              required data,
+            }) async => replies.add(data),
+      );
+      final first = Completer<void>();
+      final member = client(
+        epochKey: epoch1,
+        incoming: replies.stream,
+        host: host,
+        onServe: (serving) {
+          if (!first.isCompleted) first.complete(serving);
+        },
+      );
+      final fetching = member.fetchFile(f.manifest);
+      fetching.ignore();
+      try {
+        await reading.future.timeout(const Duration(seconds: 2));
+        host.rekey(rotate ? epoch2 : epoch1, retained ? [f.manifest] : []);
+      } finally {
+        release.complete();
+      }
+      await first.future;
+      if (retained && !rotate) {
+        expect(await fetching, f.bytes);
+      } else {
+        final answers = host.requestsAnswered;
+        await expectLater(fetching, throwsA(isA<TimeoutException>()));
+        expect(answers, 0);
+      }
+    });
+  }
 
   test('a member fetches a file under the current epoch key', () async {
     final f = fixture();
