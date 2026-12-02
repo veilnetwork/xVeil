@@ -38,6 +38,9 @@ abstract class CloudSyncPort {
   Future<bool> postClaim(CloudReplicaClaim claim);
   Future<List<NodeId>> members();
 
+  /// Whether [fetch] already tries the authorized roster in one request.
+  bool get fetchesFromRoster;
+
   /// Whether the requested pull was accepted. The bytes may still be arriving.
   Future<bool> fetch(String contentId, NodeId holder);
   Future<void> close();
@@ -96,6 +99,9 @@ class GroupCloudSyncPort implements CloudSyncPort {
 
   @override
   Future<List<NodeId>> members() => _group.deviceMembers();
+
+  @override
+  bool get fetchesFromRoster => _group.startContentPullFromAny != null;
 
   @override
   Future<bool> fetch(String contentId, NodeId holder) async {
@@ -168,35 +174,49 @@ class CloudManifestUnavailable implements Exception {
 
 class _CloudFileDownload {
   final result = Completer<bool>();
-  bool failed = false;
+  bool _failed = false;
+  Completer<void>? _attempt;
   Timer? _idle;
 
-  void waitForBytes() {
-    if (failed) {
-      finish(false);
-    } else if (!result.isCompleted) {
-      _idle?.cancel();
-      _idle = Timer(const Duration(seconds: 30), () => finish(false));
-    }
+  void beginAttempt() => _failed = false;
+
+  Future<void> waitForBytes() {
+    if (_failed || result.isCompleted) return Future.value();
+    final attempt = _attempt = Completer<void>();
+    _resetTimeout();
+    return attempt.future;
+  }
+
+  void _resetTimeout() {
+    _idle?.cancel();
+    _idle = Timer(const Duration(seconds: 30), _finishAttempt);
+  }
+
+  void _finishAttempt() {
+    _idle?.cancel();
+    _idle = null;
+    final attempt = _attempt;
+    _attempt = null;
+    attempt?.complete();
   }
 
   void onProgress() {
-    failed = false;
-    if (_idle != null) waitForBytes();
+    _failed = false;
+    if (_attempt != null) _resetTimeout();
   }
 
   void onFailure() {
-    failed = true;
-    if (_idle != null) finish(false);
+    _failed = true;
+    _finishAttempt();
   }
 
   void finish(bool stored) {
-    _idle?.cancel();
+    _finishAttempt();
     if (!result.isCompleted) result.complete(stored);
   }
 
   void finishWithError(Object error, StackTrace stack) {
-    _idle?.cancel();
+    _finishAttempt();
     if (!result.isCompleted) result.completeError(error, stack);
   }
 }
@@ -2114,7 +2134,7 @@ class CloudService implements ArchiveCloud {
       final candidates = await _holdersFor(item);
       for (final holder in candidates) {
         if (download.result.isCompleted) return;
-        download.failed = false;
+        download.beginAttempt();
         final requested = await _sync.fetch(cid, holder);
         if (download.result.isCompleted) return;
         if (await _storage.hasFile(cid)) {
@@ -2122,8 +2142,13 @@ class CloudService implements ArchiveCloud {
           return;
         }
         if (requested) {
-          download.waitForBytes();
-          return;
+          await download.waitForBytes();
+          if (download.result.isCompleted) return;
+          // A verified copy may have arrived just as the attempt expired.
+          if (await _storage.hasFile(cid)) {
+            download.finish(true);
+            return;
+          }
         }
       }
       download.finish(false);
@@ -2174,7 +2199,7 @@ class CloudService implements ArchiveCloud {
   /// Devices worth asking for [item]'s bytes: the ones that claim to hold them
   /// first, then the rest of the group. A claim is a hint, not a guarantee, so
   /// the others stay in the list behind it.
-  Future<List<NodeId>> _holdersFor(CloudItem item) async {
+  Future<Iterable<NodeId>> _holdersFor(CloudItem item) async {
     final members = await _sync.members();
     final claimed = _claims.values
         .where(
@@ -2186,11 +2211,14 @@ class CloudService implements ArchiveCloud {
         )
         .map((claim) => claim.deviceId)
         .toList();
-    return <NodeId>[
+    final candidates = <NodeId>[
       ...claimed,
       for (final member in members)
         if (member != _sync.selfId && !claimed.contains(member)) member,
     ];
+    // The device-group adapter needs only the preference. It will authorize
+    // and try its full roster inside this one request.
+    return _sync.fetchesFromRoster ? candidates.take(1) : candidates;
   }
 
   /// Pull an item's preview if this device does not have it.

@@ -41,6 +41,9 @@ class _NullSync implements CloudSyncPort {
   @override
   void vouchForContent(Future<Set<String>> Function() ids) {}
   @override
+  bool get fetchesFromRoster => false;
+
+  @override
   Future<bool> fetch(String contentId, NodeId holder) async => false;
   @override
   Future<void> close() => _changes.close();

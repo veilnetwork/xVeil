@@ -836,13 +836,13 @@ class GroupService implements ArchiveGroups {
   /// with a shorter public-request TTL chosen by the messaging host.
   final void Function(NodeId peer, String cid)? grantPublicContentServe;
 
-  /// Starts the standard content pull of [cid] from a holder (wire layer).
-  final Future<void> Function(NodeId holder, String cid)? startContentPull;
+  /// Whether the wire layer started or completed the standard content pull.
+  final Future<bool> Function(NodeId holder, String cid)? startContentPull;
 
   /// Starts a membership-scoped pull from every current candidate member.
-  /// The messaging layer tries holders until one actually has the verified
-  /// blob; no persistent/read-receipt holder advertisement is created.
-  final Future<void> Function(List<NodeId> holders, String cid)?
+  /// The messaging layer tries the candidates and reports whether a transfer
+  /// started or the verified blob was stored.
+  final Future<bool> Function(List<NodeId> holders, String cid)?
   startContentPullFromAny;
 
   /// Starts a public-projection-scoped pull with the shorter public grant TTL.
@@ -17950,11 +17950,9 @@ class GroupService implements ArchiveGroups {
       await Future<void>.delayed(contentGrantDelay);
     }
     if (pullAny != null) {
-      await pullAny(candidates, cid);
-    } else {
-      await pullOne!(candidates.first, cid);
+      return pullAny(candidates, cid);
     }
-    return true;
+    return pullOne!(candidates.first, cid);
   }
 
   /// Find whether [cid] is referenced in the ordinary Space/group namespace

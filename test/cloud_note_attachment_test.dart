@@ -53,6 +53,9 @@ class _Sync implements CloudSyncPort {
   void vouchForContent(Future<Set<String>> Function() ids) {}
 
   @override
+  bool get fetchesFromRoster => false;
+
+  @override
   Future<bool> fetch(String contentId, NodeId holder) async => false;
 
   @override

@@ -5480,6 +5480,7 @@ void main() {
       await storage.open(password: 'pw', createIfMissing: true);
       final sentTo = <NodeId>[];
       final pulls = <(List<NodeId>, String)>[];
+      var admitted = true;
       final svc = GroupService(
         storage,
         _FakeSigner(bob),
@@ -5489,8 +5490,10 @@ void main() {
             await Future<void>.delayed(const Duration(milliseconds: 50));
           }
         },
-        startContentPullFromAny: (holders, cid) async =>
-            pulls.add((holders, cid)),
+        startContentPullFromAny: (holders, cid) async {
+          pulls.add((holders, cid));
+          return admitted;
+        },
         contentRequestFanoutTimeout: const Duration(milliseconds: 5),
         contentGrantDelay: Duration.zero,
       );
@@ -5538,6 +5541,12 @@ void main() {
         contentGrantDelay: Duration.zero,
       );
       expect(await noPull.fetchGroupContent(gid, 'c0ffee', owner), isFalse);
+
+      admitted = false;
+      expect(await svc.fetchGroupContent(gid, 'c0ffee', owner), isFalse);
+      expect(pulls, hasLength(2));
+      expect(pulls.last.$1, [owner, carol]);
+      expect(pulls.last.$2, 'c0ffee');
     },
   );
 
@@ -5574,7 +5583,7 @@ void main() {
             ownerToBobDecision = await bobSvc.handleContentRequest(requestJson);
           }
         },
-        startContentPullFromAny: (_, _) async {},
+        startContentPullFromAny: (_, _) async => true,
         contentGrantDelay: Duration.zero,
       );
       bobSvc = GroupService(
@@ -5607,6 +5616,7 @@ void main() {
           final source = await bobStorage.loadFile(contentId);
           expect(source, bytes, reason: 'the non-owner holder has exact bytes');
           await carolStorage.storeFile(contentId, source!, name: 'from-bob');
+          return true;
         },
         contentGrantDelay: Duration.zero,
       );
@@ -15471,8 +15481,10 @@ void main() {
       _FakeSigner(bob),
       send: (peer, group, json) async => linkedSent.add(peer),
       sendContentRequest: (peer, json) async => requests.add((peer, json)),
-      startContentPullFromAny: (peers, contentId) async =>
-          pulls.add((peers, contentId)),
+      startContentPullFromAny: (peers, contentId) async {
+        pulls.add((peers, contentId));
+        return true;
+      },
       contentGrantDelay: Duration.zero,
     )
       ..myDevice = bob
@@ -28651,8 +28663,10 @@ void main() {
             GroupContentRequest.fromJson(jsonDecode(requestJson))!,
           ));
         },
-        startContentPullFromAny: (holders, cid) async =>
-            scopedPulls.add((holders, cid)),
+        startContentPullFromAny: (holders, cid) async {
+          scopedPulls.add((holders, cid));
+          return true;
+        },
         contentGrantDelay: Duration.zero,
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),

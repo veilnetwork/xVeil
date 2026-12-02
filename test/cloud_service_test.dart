@@ -38,6 +38,8 @@ class _FakeSync implements CloudSyncPort {
   List<NodeId> memberList = [];
   bool connected = true;
   bool throwPosts = false;
+  @override
+  bool fetchesFromRoster = false;
 
   /// Off by default so tests about WHOM we ask stay about that. Turn it on to
   /// assert the holder would actually answer.
@@ -2009,7 +2011,92 @@ void main() {
     }
   });
 
-  for (final outcome in ['failed', 'cancelled', 'closed']) {
+  for (final timeout in [false, true]) {
+    test(
+      'a stalled cloud download tries the next holder (timeout: $timeout)',
+      () async {
+        final idle = Completer<void Function()>();
+        await runZoned(
+          () async {
+            final storage = FakeHvContainer().storage();
+            await storage.open(password: 'pw', createIfMissing: true);
+            addTearDown(storage.close);
+            final received = StreamController<String>.broadcast();
+            final failed = StreamController<String>.broadcast();
+            addTearDown(received.close);
+            addTearDown(failed.close);
+            final bytes = _bytes(24);
+            final manifest = ContentManifest.fromBytes('backup.bin', bytes);
+            final item = CloudItem(
+              id: 'replicated',
+              kind: CloudItemKind.file,
+              name: manifest.name,
+              contentId: manifest.contentId,
+              size: bytes.length,
+              createdAtMs: 1,
+              modifiedAtMs: 1,
+              revision: 1,
+              deleted: false,
+            );
+            final self = _id(1), slow = _id(2), backup = _id(3);
+            final primaryAsked = Completer<void>();
+            final backupAsked = Completer<void>();
+            final sync = _FakeSync(self)..memberList = [self, slow, backup];
+            sync.onFetch = (_) async {
+              if (sync.fetches.last.$2 == slow) {
+                primaryAsked.complete();
+              } else {
+                backupAsked.complete();
+                await storage.storeFile(manifest.contentId, bytes);
+                received.add(manifest.contentId);
+              }
+              return true;
+            };
+            final service = CloudService(
+              storage,
+              sync,
+              contentReceived: received.stream,
+              contentFailed: failed.stream,
+              integrityChecks: false,
+            );
+            addTearDown(service.close);
+            final download = service.ensureLocal(item);
+            await primaryAsked.future;
+            final joined = service.ensureLocal(item);
+            if (timeout) {
+              (await idle.future)();
+            } else {
+              failed.add(manifest.contentId);
+            }
+            await Future.any([backupAsked.future, download]);
+            expect(backupAsked.isCompleted, isTrue);
+            expect(await Future.wait([download, joined]), [true, true]);
+            expect(sync.fetches, [
+              (manifest.contentId, slow),
+              (manifest.contentId, backup),
+            ]);
+            expect(await storage.loadFile(manifest.contentId), bytes);
+          },
+          zoneSpecification: ZoneSpecification(
+            createTimer: (_, parent, zone, delay, callback) {
+              final timer = parent.createTimer(zone, delay, callback);
+              if (timeout &&
+                  delay == const Duration(seconds: 30) &&
+                  !idle.isCompleted) {
+                idle.complete(() {
+                  timer.cancel();
+                  callback();
+                });
+              }
+              return timer;
+            },
+          ),
+        );
+      },
+    );
+  }
+
+  for (final outcome in ['failed', 'cancelled', 'closed', 'roster refused']) {
     test('a cloud download completes without bytes when $outcome', () async {
       final storage = FakeHvContainer().storage();
       await storage.open(password: 'pw', createIfMissing: true);
@@ -2032,10 +2119,11 @@ void main() {
         deleted: false,
       );
       final sync = _FakeSync(self)
-        ..memberList = [self, sibling]
+        ..memberList = [self, sibling, if (outcome != 'failed') _id(3)]
+        ..fetchesFromRoster = outcome == 'roster refused'
         ..onFetch = (_) async {
           requested.complete();
-          return true;
+          return outcome != 'roster refused';
         };
       final service = CloudService(
         storage,
@@ -2063,6 +2151,8 @@ void main() {
         sync.onFetch = (_) async => false;
         expect(await service.ensureLocal(remote), isFalse);
         expect(sync.fetches, hasLength(2));
+      } else {
+        expect(sync.fetches, [(remote.contentId!, sibling)]);
       }
     });
   }
