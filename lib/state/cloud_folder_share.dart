@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'dart:typed_data';
 
+import '../core/serve_admission.dart';
 import '../domain/cloud_capability.dart';
 import '../domain/content_manifest.dart';
 
@@ -256,8 +257,10 @@ class CloudFolderShareHost {
        _egressBudgetBytes = egressBudgetBytes,
        // ignore: prefer_initializing_formals
        _egressWindow = egressWindow,
-       // ignore: prefer_initializing_formals
-       _maxConcurrentServes = maxConcurrentServes {
+       _admission = ServeAdmission(
+         maxConcurrent: maxConcurrentServes,
+         maxWaiting: 0,
+       ) {
     _ready = setListing(listing);
   }
 
@@ -346,6 +349,7 @@ class CloudFolderShareHost {
 
   final int _egressBudgetBytes;
   final Duration _egressWindow;
+  final ServeAdmission _admission;
   final Set<String> _seenNonces = <String>{};
   DateTime? _windowStart;
   int _spentBytes = 0;
@@ -440,19 +444,13 @@ class CloudFolderShareHost {
 
   /// Handle one inbound datagram. Every malformed, unauthorized or unavailable
   /// request follows the same silent path — never an existence oracle.
-  Future<void> serve(Uint8List wire) async {
-    // Admission first: the work below is what has to be bounded, and the
-    // caller starts every MAC-valid datagram unawaited.
-    if (_servesInFlight >= _maxConcurrentServes) return;
-    _servesInFlight++;
+  Future<void> serve(Uint8List wire) => _admission.run(() async {
     try {
-      // An expired link is served the same silent denial as a bad MAC — the
-      // holder has the folder key but the capability is no longer valid.
-      if (_now().millisecondsSinceEpoch >= capability.expiresAtMs) return;
       // Answer against the latest published listing, never a half-sealed one.
       // [_settled] and not [ready]: a listing this host REFUSED must not take
       // the one it already publishes down with it.
       await _settled;
+      if (!_canServe) return;
       final listing = _ListingRequest.parse(wire);
       if (listing != null) {
         await _serveListing(listing);
@@ -460,16 +458,17 @@ class CloudFolderShareHost {
       }
       final file = _FolderFileRequest.parse(wire);
       if (file != null) await _serveFile(file);
-    } catch (_) {
-    } finally {
-      _servesInFlight--;
-    }
-  }
+    } catch (_) {}
+  });
+
+  bool get _canServe =>
+      !_admission.isClosed &&
+      _now().millisecondsSinceEpoch < capability.expiresAtMs;
+
+  Future<void> stopServing() => _admission.close();
 
   /// Requests being worked on right now — see [defaultMaxConcurrentServes].
-  int get servesInFlight => _servesInFlight;
-  int _servesInFlight = 0;
-  final int _maxConcurrentServes;
+  int get servesInFlight => _admission.running;
 
   Future<void> _serveListing(_ListingRequest request) async {
     if (!_equal(request.shareId, capability.shareId)) return;
@@ -532,13 +531,19 @@ class CloudFolderShareHost {
         request.pieceIndex * manifest.pieceSize +
         request.chunkIndex * CloudCapabilityCodec.publicChunkBytes;
     final clear = await storage.readFileRange(contentId, offset, length);
-    if (clear == null || clear.length != length) return;
+    if (!_canServe ||
+        !_served.containsKey(contentId) ||
+        clear == null ||
+        clear.length != length) {
+      return;
+    }
     final sealed = await CloudCapabilityCodec.sealChunk(
       capability: fileCapability,
       pieceIndex: request.pieceIndex,
       chunkIndex: request.chunkIndex,
       clear: clear,
     );
+    if (!_canServe || !_served.containsKey(contentId)) return;
     // Reuse the file wire response frame (XCP1) keyed by the file's shareId ==
     // the folder shareId; the client disambiguates by (contentId-derived key,
     // piece, chunk, nonce).

@@ -131,4 +131,24 @@ void main() {
     release.complete();
     await admitted;
   });
+
+  test('closing recovers a slot that has been handed to a waiter', () async {
+    final gate = ServeAdmission(maxConcurrent: 1);
+    final backing = Completer<void>();
+    final admitted = gate.run(() => backing.future);
+    final queued = gate.run(() async => 'ran');
+    final closing = Completer<void>();
+
+    backing.complete();
+    scheduleMicrotask(() {
+      expect(gate.waiting, 0); // The prior answer handed over the slot.
+      expect(gate.running, 1);
+      closing.complete(gate.close());
+    });
+
+    expect(await queued, isNull);
+    await admitted;
+    await closing.future.timeout(const Duration(seconds: 2));
+    expect(gate.running, 0);
+  });
 }

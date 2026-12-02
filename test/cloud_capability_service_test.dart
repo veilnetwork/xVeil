@@ -48,6 +48,17 @@ class _DownloadWriteFails extends HiddenVolumeStorage {
   int? rejectedPiece;
   String? rejectedFile;
   Future<void> Function(String fileId)? beforeWrite;
+  Future<void> Function(String fileId)? beforeRead;
+
+  @override
+  Future<Uint8List?> readFileRange(
+    String fileId,
+    int offset,
+    int length,
+  ) async {
+    await beforeRead?.call(fileId);
+    return super.readFileRange(fileId, offset, length);
+  }
 
   @override
   Future<void> storeFilePiece(
@@ -125,6 +136,7 @@ class _Endpoint implements CloudCapabilityEndpointPort {
   final controller = StreamController<Uint8List>.broadcast();
   bool closed = false;
   int sentCount = 0;
+  Future<void> Function()? beforeSend;
   @override
   Stream<Uint8List> get messages => controller.stream;
   @override
@@ -133,9 +145,10 @@ class _Endpoint implements CloudCapabilityEndpointPort {
     required Uint8List targetAppId,
     required int targetEndpointId,
     required Uint8List data,
-  }) {
+  }) async {
     sentCount++;
-    return send(
+    if (beforeSend case final wait?) await wait();
+    await send(
       servicePublicKey: servicePublicKey,
       targetAppId: targetAppId,
       targetEndpointId: targetEndpointId,
@@ -313,16 +326,18 @@ Future<
     _DownloadWriteFails recipientStorage,
     CloudCapabilityService recipient,
     CloudCapabilityService owner,
+    _DownloadWriteFails ownerStorage,
     _Network network,
     Uint8List bytes,
     ContentManifest manifest,
     String link,
+    String shareId,
     Future<CloudCapability> Function() download,
   })
 >
 _publicDownloadFixture(bool folder, {_Network? recipientNetwork}) async {
   final network = _Network();
-  final ownerStorage = FakeHvContainer().storage();
+  final ownerStorage = _DownloadWriteFails(FakeHvContainer().passwordOpener);
   await ownerStorage.open(password: 'owner', createIfMissing: true);
   addTearDown(ownerStorage.close);
   final owner = CloudCapabilityService(
@@ -349,25 +364,32 @@ _publicDownloadFixture(bool folder, {_Network? recipientNetwork}) async {
     name: manifest.name,
     manifest: manifest,
   );
-  final link = folder
-      ? (await owner.createFolderShare(
-          folderId: 'folder-1',
-          folderName: 'Shared',
-          entries: [entry],
-        )).link
-      : (await owner.createShare(
-          CloudItem(
-            id: 'item-1',
-            kind: CloudItemKind.file,
-            name: manifest.name,
-            contentId: cid,
-            size: bytes.length,
-            createdAtMs: 1,
-            modifiedAtMs: 1,
-            revision: 1,
-            deleted: false,
-          ),
-        )).link;
+  final String link, shareId;
+  if (folder) {
+    final share = await owner.createFolderShare(
+      folderId: 'folder-1',
+      folderName: 'Shared',
+      entries: [entry],
+    );
+    link = share.link;
+    shareId = share.shareId;
+  } else {
+    final share = await owner.createShare(
+      CloudItem(
+        id: 'item-1',
+        kind: CloudItemKind.file,
+        name: manifest.name,
+        contentId: cid,
+        size: bytes.length,
+        createdAtMs: 1,
+        modifiedAtMs: 1,
+        revision: 1,
+        deleted: false,
+      ),
+    );
+    link = share.link;
+    shareId = share.shareId;
+  }
 
   final recipientBox = FakeHvContainer();
   final recipientStorage = _DownloadWriteFails(recipientBox.passwordOpener);
@@ -388,10 +410,12 @@ _publicDownloadFixture(bool folder, {_Network? recipientNetwork}) async {
     recipientStorage: recipientStorage,
     recipient: recipient,
     owner: owner,
+    ownerStorage: ownerStorage,
     network: network,
     bytes: bytes,
     manifest: manifest,
     link: link,
+    shareId: shareId,
     download: download,
   );
 }
@@ -405,10 +429,12 @@ void main() {
         final (
           :recipientStorage,
           :owner,
+          ownerStorage: _,
           :network,
           :bytes,
           :manifest,
           link: _,
+          shareId: _,
           :download,
           recipient: _,
         ) = await _publicDownloadFixture(
@@ -460,6 +486,85 @@ void main() {
 
   for (final folder in [false, true]) {
     final linkType = folder ? 'folder' : 'file';
+    for (final revoke in [false, true]) {
+      final action = revoke ? 'revoking' : 'closing';
+      test(
+        '$action a hosted $linkType link retires a reply during its read',
+        () async {
+          final fixture = await _publicDownloadFixture(folder);
+          final endpoint = fixture.network.endpoints.single;
+          final reading = Completer<void>();
+          final release = Completer<void>();
+          fixture.ownerStorage.beforeRead = (id) async {
+            if (id != fixture.manifest.contentId) return;
+            if (!reading.isCompleted) reading.complete();
+            await release.future;
+          };
+          final downloading = fixture.download();
+          downloading.ignore();
+          Future<void>? closing;
+          try {
+            await reading.future.timeout(const Duration(seconds: 2));
+            if (revoke) {
+              final withdrawn = folder
+                  ? fixture.owner.revokeFolderShare(fixture.shareId)
+                  : fixture.owner.revoke(fixture.shareId);
+              expect(
+                await withdrawn.timeout(const Duration(seconds: 2)),
+                isTrue,
+              );
+            }
+            var closed = false;
+            closing = fixture.owner.close().then((_) {
+              closed = true;
+            });
+            await _settle();
+            expect(closed, isFalse);
+            expect(endpoint.closed, isFalse);
+          } finally {
+            release.complete();
+            await (closing ?? fixture.owner.close());
+            await fixture.recipient.close();
+          }
+          expect(endpoint.closed, isTrue);
+          expect(endpoint.sentCount, 0);
+          expect(
+            await fixture.recipientStorage.hasFile(fixture.manifest.contentId),
+            isFalse,
+          );
+        },
+      );
+    }
+
+    test(
+      'closing a hosted $linkType link joins a reply already sending',
+      () async {
+        final fixture = await _publicDownloadFixture(folder);
+        final endpoint = fixture.network.endpoints.single;
+        final sending = Completer<void>();
+        final release = Completer<void>();
+        endpoint.beforeSend = () async {
+          if (!sending.isCompleted) sending.complete();
+          await release.future;
+        };
+        final downloading = fixture.download();
+        downloading.ignore();
+        Future<void>? closing;
+        try {
+          await sending.future.timeout(const Duration(seconds: 2));
+          closing = fixture.owner.close();
+          await _settle();
+          expect(endpoint.closed, isFalse);
+        } finally {
+          release.complete();
+          await (closing ?? fixture.owner.close());
+          await fixture.recipient.close();
+        }
+        expect(endpoint.closed, isTrue);
+        expect(endpoint.sentCount, 1);
+      },
+    );
+
     test('closing $linkType link interrupts a pending reply', () async {
       final recipientNetwork = _Network()..enteredSend = Completer<void>();
       final fixture = await _publicDownloadFixture(

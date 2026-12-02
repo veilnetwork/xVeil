@@ -594,7 +594,7 @@ class CloudCapabilityService implements ArchiveCloud {
           _shares.remove(shareKey);
           _rows.remove(shareKey);
           _capabilities.remove(shareKey);
-          await hosted.close();
+          await _retireEndpoint(hosted.endpoint.endpointId, hosted.close);
           rethrow;
         }
         return hosted.public;
@@ -630,13 +630,9 @@ class CloudCapabilityService implements ArchiveCloud {
       final hosted = _shares.remove(shareId);
       _rows.remove(shareId);
       _capabilities.remove(shareId);
-      // Drop the request handler before any awaited write so revoke takes
-      // effect immediately and invalid probes remain silent. Descriptor
-      // withdrawal can wait on the native rendezvous mutex for tens of
-      // seconds, so retire that endpoint in the background and do not make
-      // the user wait for network housekeeping.
-      await hosted?.stopAccepting();
-      if (hosted != null) _retire(hosted);
+      if (hosted != null) {
+        unawaited(_retireEndpoint(hosted.endpoint.endpointId, hosted.close));
+      }
       await _saveCurrentRows();
       await _storage.scrubDeleted();
       return true;
@@ -745,7 +741,7 @@ class CloudCapabilityService implements ArchiveCloud {
           _folderShares.remove(shareKey);
           _folderRows.remove(shareKey);
           _folderCaps.remove(shareKey);
-          await hosted.close();
+          await _retireEndpoint(hosted.endpoint.endpointId, hosted.close);
           rethrow;
         }
         return hosted.public;
@@ -844,8 +840,9 @@ class CloudCapabilityService implements ArchiveCloud {
       final hosted = _folderShares.remove(shareId);
       _folderRows.remove(shareId);
       _folderCaps.remove(shareId);
-      await hosted?.stopAccepting();
-      if (hosted != null) _retireFolder(hosted);
+      if (hosted != null) {
+        unawaited(_retireEndpoint(hosted.endpoint.endpointId, hosted.close));
+      }
       await _saveFolderRows();
       return true;
     });
@@ -1056,18 +1053,6 @@ class CloudCapabilityService implements ArchiveCloud {
     }
   }
 
-  void _retireFolder(_HostedFolderShare hosted) {
-    final endpointId = hosted.endpoint.endpointId;
-    late final Future<void> withdrawal;
-    withdrawal = hosted.withdraw().catchError((_) {}).whenComplete(() {
-      if (identical(_retiringEndpoints[endpointId], withdrawal)) {
-        _retiringEndpoints.remove(endpointId);
-      }
-    });
-    _retiringEndpoints[endpointId] = withdrawal;
-    unawaited(withdrawal);
-  }
-
   Future<void> _saveFolderRows() => _saveMetadata(
     _folderRegistryFile,
     jsonEncode([for (final row in _folderRows.values) row.toJson()]),
@@ -1238,11 +1223,10 @@ class CloudCapabilityService implements ArchiveCloud {
     // Every malformed, unauthorized, expired, revoked, unavailable or failed
     // request follows the same silent path. Never emit a read/existence oracle.
     try {
-      if (_closed ||
-          !_shares.containsKey(_shareKey(share.capability.shareId))) {
+      if (!_canServe(share) ||
+          !identical(_shares[_shareKey(share.capability.shareId)], share)) {
         return;
       }
-      if (share.capability.expiresAtMs <= _now().millisecondsSinceEpoch) return;
       final request = _PieceRequest.parse(wire);
       if (request == null ||
           !_equal(request.shareId, share.capability.shareId)) {
@@ -1265,6 +1249,11 @@ class CloudCapabilityService implements ArchiveCloud {
     } catch (_) {}
   }
 
+  bool _canServe(_HostedShare share) =>
+      !_closed &&
+      !share.admission.isClosed &&
+      _now().millisecondsSinceEpoch < share.capability.expiresAtMs;
+
   /// Read the asked-for chunk, seal it, and send it back down a return circuit.
   ///
   /// Split out of [_serve] so the bounded part is exactly the expensive part.
@@ -1273,6 +1262,7 @@ class CloudCapabilityService implements ArchiveCloud {
   /// inbound datagram let one holder of a valid capability turn tiny requests
   /// into as many onion circuits as it cared to ask for.
   Future<void> _answer(_HostedShare share, _PieceRequest request) async {
+    if (!_canServe(share)) return;
     final length = CloudCapabilityCodec.chunkLength(
       share.capability,
       request.pieceIndex,
@@ -1286,7 +1276,7 @@ class CloudCapabilityService implements ArchiveCloud {
       offset,
       length,
     );
-    if (clear == null || clear.length != length) return;
+    if (!_canServe(share) || clear == null || clear.length != length) return;
     final sealed = await CloudCapabilityCodec.sealChunk(
       capability: share.capability,
       pieceIndex: request.pieceIndex,
@@ -1300,6 +1290,7 @@ class CloudCapabilityService implements ArchiveCloud {
       nonce: request.nonce,
       sealed: sealed,
     ).encode();
+    if (!_canServe(share)) return;
     await share.endpoint.sendAnonymous(
       servicePublicKey: request.returnServicePublicKey,
       targetAppId: request.returnAppId,
@@ -1445,7 +1436,9 @@ class CloudCapabilityService implements ArchiveCloud {
         final hosted = _shares.remove(shareId);
         _rows.remove(shareId);
         _capabilities.remove(shareId);
-        await hosted?.close();
+        if (hosted != null) {
+          await _retireEndpoint(hosted.endpoint.endpointId, hosted.close);
+        }
         continue;
       }
       final row = _RegistryRow.parse(event.payload['row']);
@@ -1476,7 +1469,10 @@ class CloudCapabilityService implements ArchiveCloud {
       if (_shares[shareId] == null ||
           current?.link != row.link ||
           _shares[shareId]!.providerSlot != providerSlot) {
-        await _shares.remove(shareId)?.close();
+        final hosted = _shares.remove(shareId);
+        if (hosted != null) {
+          await _retireEndpoint(hosted.endpoint.endpointId, hosted.close);
+        }
         try {
           await _host(row, capability);
         } catch (_) {}
@@ -1588,26 +1584,27 @@ class CloudCapabilityService implements ArchiveCloud {
   }
 
   Future<void> _close() async {
-    // Join accepted metadata writes. Late hosted-share registrations close
-    // themselves. The writer still receives any failure during cleanup.
-    await _metadataTasks.close().then<void>(
-      (_) {},
-      onError: (Object _, StackTrace _) {},
-    );
     _syncTimer?.cancel();
-    await _syncSubscription?.cancel();
     final shares = _shares.values.toList();
+    final folders = _folderShares.values.toList();
     _shares.clear();
-    for (final share in shares) {
-      await share.close();
-    }
-    final folderShares = _folderShares.values.toList();
     _folderShares.clear();
-    for (final share in folderShares) {
-      await share.close();
+    try {
+      // Stop every host in this turn, even if a different endpoint is still
+      // finishing a send. Owned endpoints and storage operations must settle.
+      await Future.wait([
+        for (final share in shares) share.close(),
+        for (final folder in folders) folder.close(),
+        ..._retiringEndpoints.values,
+        if (_syncSubscription case final subscription?) subscription.cancel(),
+        _metadataTasks.close().then<void>(
+          (_) {},
+          onError: (Object _, StackTrace _) {},
+        ),
+      ]);
+    } finally {
+      await _sync?.close();
     }
-    await Future.wait(_retiringEndpoints.values.toList());
-    await _sync?.close();
   }
 
   ContentManifest? _decodeManifest(Uint8List bytes) {
@@ -1642,16 +1639,22 @@ class CloudCapabilityService implements ArchiveCloud {
       endpointId >= _providerEndpointBase &&
       endpointId < _providerEndpointBase + maxActiveShares;
 
-  void _retire(_HostedShare hosted) {
-    final endpointId = hosted.endpoint.endpointId;
+  Future<void> _retireEndpoint(int endpointId, Future<void> Function() close) {
+    // Keep the slot reserved until active work and descriptor withdrawal
+    // settle, without delaying a local revoke on the network.
+    final closing = Future<void>.sync(close);
+    final pending = Future.wait<void>([
+      ?_retiringEndpoints[endpointId],
+      closing.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+    ]);
     late final Future<void> withdrawal;
-    withdrawal = hosted.withdraw().catchError((_) {}).whenComplete(() {
+    withdrawal = pending.then<void>((_) {
       if (identical(_retiringEndpoints[endpointId], withdrawal)) {
         _retiringEndpoints.remove(endpointId);
       }
     });
     _retiringEndpoints[endpointId] = withdrawal;
-    unawaited(withdrawal);
+    return closing;
   }
 }
 
@@ -1801,6 +1804,19 @@ class _FolderRegistryRow {
   }
 }
 
+Future<void> _closeHostedEndpoint(
+  CloudCapabilityEndpointPort endpoint,
+  StreamSubscription<Uint8List>? subscription,
+  Future<void> draining,
+) async {
+  try {
+    await subscription?.cancel();
+  } finally {
+    await draining;
+    await endpoint.close();
+  }
+}
+
 class _HostedFolderShare {
   _HostedFolderShare(
     this.row,
@@ -1815,6 +1831,7 @@ class _HostedFolderShare {
   final CloudFolderShareHost host;
   final int providerSlot;
   StreamSubscription<Uint8List>? subscription;
+  Future<void>? _closing;
 
   CloudFolderShareInfo get public => CloudFolderShareInfo(
     shareId: _shareKey(capability.shareId),
@@ -1831,19 +1848,15 @@ class _HostedFolderShare {
     });
   }
 
-  Future<void> close() async {
-    await stopAccepting();
-    await withdraw();
-  }
-
-  Future<void> stopAccepting() async {
+  Future<void> close() {
+    if (_closing case final closing?) return closing;
     final current = subscription;
     subscription = null;
-    await current?.cancel();
-  }
-
-  Future<void> withdraw() async {
-    await endpoint.close();
+    return _closing = _closeHostedEndpoint(
+      endpoint,
+      current,
+      host.stopServing(),
+    );
   }
 }
 
@@ -1854,6 +1867,7 @@ class _HostedShare {
   final CloudCapabilityEndpointPort endpoint;
   final int providerSlot;
   StreamSubscription<Uint8List>? subscription;
+  Future<void>? _closing;
 
   /// Per share, not per service: a holder who floods can only crowd out the
   /// share it was trusted with. One gate for the whole device would let that
@@ -1868,22 +1882,15 @@ class _HostedShare {
     expiresAtMs: capability.expiresAtMs,
   );
 
-  Future<void> close() async {
-    await stopAccepting();
-    await withdraw();
-  }
-
-  Future<void> stopAccepting() async {
+  Future<void> close() {
+    if (_closing case final closing?) return closing;
     final current = subscription;
     subscription = null;
-    // Before the cancel: whoever is queued for a slot is woken and refused
-    // rather than left holding a request nobody will ever answer.
-    admission.close();
-    await current?.cancel();
-  }
-
-  Future<void> withdraw() async {
-    await endpoint.close();
+    return _closing = _closeHostedEndpoint(
+      endpoint,
+      current,
+      admission.close(),
+    );
   }
 }
 

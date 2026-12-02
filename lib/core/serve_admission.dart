@@ -19,10 +19,8 @@ import 'dart:collection';
 /// 32 MiB the report assumed. The amplification that is real is circuits, not
 /// bytes off disk.
 ///
-/// ADMIT ONLY WHAT IS AUTHORIZED. Callers must run their MAC check BEFORE
-/// asking for a slot. A gate placed ahead of authorization is worse than none:
-/// anyone who can reach the endpoint fills the queue with garbage and the
-/// authorized requests are the ones refused.
+/// A caller that allows waiting must authenticate before admission, so
+/// unauthorized traffic cannot fill the queue and displace valid requests.
 class ServeAdmission {
   ServeAdmission({this.maxConcurrent = 8, this.maxWaiting = 32})
     : assert(maxConcurrent > 0),
@@ -41,10 +39,13 @@ class ServeAdmission {
   /// cheap; being unbounded is what turns a flood into memory growth.
   final int maxWaiting;
 
-  final Queue<Completer<void>> _waiting = Queue<Completer<void>>();
+  final Queue<Completer<bool>> _waiting = Queue<Completer<bool>>();
   int _running = 0;
   int _refused = 0;
   bool _closed = false;
+  Completer<void>? _draining;
+
+  bool get isClosed => _closed;
 
   /// Answers in flight, counting a slot handed to a waiter.
   int get running => _running;
@@ -69,17 +70,17 @@ class ServeAdmission {
     if (_running < maxConcurrent) {
       _running++;
     } else if (_waiting.length < maxWaiting) {
-      final slot = Completer<void>();
+      final slot = Completer<bool>();
       _waiting.add(slot);
-      await slot.future;
-      // Closed while we waited: the slot was handed over by `close`, not by a
-      // finished answer, and there is nothing left to answer for.
-      if (_closed) return null;
+      if (!await slot.future) return null;
     } else {
       _refused++;
       return null;
     }
     try {
+      // Even if close won the race after a handoff, this waiter owns the slot
+      // and must release it so the closing host can drain.
+      if (_closed) return null;
       return await body();
     } finally {
       _release();
@@ -93,20 +94,23 @@ class ServeAdmission {
   /// the slot instead, and two of them could then be admitted for one release.
   void _release() {
     if (_waiting.isNotEmpty) {
-      _waiting.removeFirst().complete();
+      _waiting.removeFirst().complete(true);
     } else {
       _running--;
+      if (_running == 0) _draining?.complete();
     }
   }
 
-  /// Refuse everything from here on and wake everyone who is waiting.
+  /// Refuse new work, wake waiters and join the answers already in progress.
   ///
   /// Without this a host that closes with requests queued leaves those futures
   /// pending forever, and whatever they captured with them.
-  void close() {
+  Future<void> close() {
     _closed = true;
     while (_waiting.isNotEmpty) {
-      _waiting.removeFirst().complete();
+      _waiting.removeFirst().complete(false);
     }
+    if (_running == 0) return Future<void>.value();
+    return (_draining ??= Completer<void>()).future;
   }
 }

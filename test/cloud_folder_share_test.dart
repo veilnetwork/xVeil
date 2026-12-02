@@ -25,6 +25,7 @@ class _SequenceRandom implements Random {
 /// In-memory storage that serves ranges of a few content ids.
 class _Storage implements CloudFolderShareStorage {
   final Map<String, Uint8List> files = {};
+  Future<void> Function(String contentId)? beforeRead;
 
   @override
   Future<Uint8List?> readFileRange(
@@ -32,6 +33,7 @@ class _Storage implements CloudFolderShareStorage {
     int offset,
     int length,
   ) async {
+    if (beforeRead case final wait?) await wait(contentId);
     final bytes = files[contentId];
     if (bytes == null || offset < 0 || offset + length > bytes.length) {
       return null;
@@ -513,6 +515,15 @@ void main() {
     () async {
       final fixture = await buildFolder(fileCount: 2);
       final hostToClient = StreamController<Uint8List>.broadcast();
+      addTearDown(hostToClient.close);
+      final reading = Completer<void>();
+      final release = Completer<void>();
+      fixture.storage.beforeRead = (_) async {
+        if (!reading.isCompleted) reading.complete();
+        await release.future;
+      };
+      final firstServe = Completer<void>();
+      var replies = 0;
       final host = CloudFolderShareHost(
         capability: fixture.capability,
         storage: fixture.storage,
@@ -523,7 +534,10 @@ void main() {
               required targetAppId,
               required targetEndpointId,
               required data,
-            }) async => hostToClient.add(data),
+            }) async {
+              replies++;
+              hostToClient.add(data);
+            },
       );
       final client = CloudFolderShareClient(
         capability: fixture.capability,
@@ -531,7 +545,10 @@ void main() {
         returnAppId: Uint8List.fromList(List.filled(32, 4)),
         returnEndpointId: 48,
         incoming: hostToClient.stream,
-        send: (data) async => unawaited(host.serve(data)),
+        send: (data) async {
+          final serving = host.serve(data);
+          if (!firstServe.isCompleted) firstServe.complete(serving);
+        },
         randomBytes: _counterBytes(),
         timeout: const Duration(milliseconds: 400),
       );
@@ -540,26 +557,30 @@ void main() {
           .firstWhere((e) => e.isFolder)
           .entries!
           .single;
-      // Replace the listing with only the top-level file (revision bumped).
-      await host.setListing(
-        CloudFolderListing(
-          name: 'Проекты',
-          revision: 3,
-          entries: [fixture.listing.entries.first],
-        ),
-      );
-      // The removed nested file no longer serves — the fetch times out silently.
-      await expectLater(
-        client.fetchFile(nestedFile),
-        throwsA(isA<TimeoutException>()),
-      );
+      final downloadingRemoved = client.fetchFile(nestedFile);
+      downloadingRemoved.ignore();
+      try {
+        await reading.future.timeout(const Duration(seconds: 2));
+        await host.setListing(
+          CloudFolderListing(
+            name: 'Проекты',
+            revision: 3,
+            entries: [fixture.listing.entries.first],
+          ),
+        );
+      } finally {
+        release.complete();
+      }
+      await firstServe.future;
+      expect(replies, 0);
+      // The already admitted request and its retries all get silence.
+      await expectLater(downloadingRemoved, throwsA(isA<TimeoutException>()));
       // The retained file still fetches.
       final topFile = fixture.listing.entries.first;
       expect(
         await client.fetchFile(topFile),
         fixture.plaintext[topFile.manifest!.contentId],
       );
-      await hostToClient.close();
     },
   );
 
