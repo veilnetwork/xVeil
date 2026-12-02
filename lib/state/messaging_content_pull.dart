@@ -1092,7 +1092,7 @@ extension _MessagingContentPull on MessagingService {
           !current()) {
         return;
       }
-      if (!_contentFailed.isClosed) _contentFailed.add(cid);
+      _reportContentDownloadFailure(cid);
     });
   }
 
@@ -1150,8 +1150,8 @@ extension _MessagingContentPull on MessagingService {
           try {
             await sink.close();
           } catch (_) {}
-          if (current() && !_contentFailed.isClosed) {
-            _contentFailed.add(cid);
+          if (current()) {
+            _reportContentDownloadFailure(cid);
           }
           _forgetFetchSavePath(cid, owner: sink.saveOwner);
         }
@@ -2680,12 +2680,8 @@ extension _MessagingContentPull on MessagingService {
           await sink.close();
         } catch (_) {}
       }
-      if (!ok &&
-          !handedOff &&
-          isCurrent() &&
-          emitFailure &&
-          !_contentFailed.isClosed) {
-        _contentFailed.add(cid);
+      if (!ok && !handedOff && isCurrent() && emitFailure) {
+        _reportContentDownloadFailure(cid);
       }
       if (!ok && !handedOff && sink != null && closeSinkOnFailure) {
         _forgetFetchSavePath(cid, owner: sink.saveOwner);
@@ -2855,7 +2851,7 @@ extension _MessagingContentPull on MessagingService {
               '${cid.substring(0, 12)} -> $savedPath: $error',
         );
         _forgetFetchSavePath(cid, owner: sink.saveOwner);
-        if (!_contentFailed.isClosed) _contentFailed.add(cid);
+        _reportContentDownloadFailure(cid);
       }
       return false;
     }
@@ -2928,6 +2924,7 @@ extension _MessagingContentPull on MessagingService {
     required bool Function() stillCurrent,
     Iterable<NodeId>? verifiedSources,
     bool datagrams = false,
+    bool verifiedOnDisk = false,
   }) async {
     if (!stillCurrent()) return false;
     // Stream headers usually describe only the blob. Keep the event ID
@@ -2943,6 +2940,7 @@ extension _MessagingContentPull on MessagingService {
         m,
         sink,
         reseed: !datagrams,
+        verifiedOnDisk: verifiedOnDisk,
         receiptPeer: groupScoped ? null : peer,
         progressTotal: progressTotal,
         stillCurrent: stillCurrent,
@@ -3021,12 +3019,12 @@ extension _MessagingContentPull on MessagingService {
           await _storage.storeVerifiedFilePiece(m, f.pieceIndex, piece);
         }
       } catch (e) {
-        fetch.xfer.unverify(f.pieceIndex); // write failed → re-request it
         devLog(
           () =>
               'xVeil[content]: piece ${f.pieceIndex} store/write failed '
               'for ${m.contentId.substring(0, 12)}: $e',
         );
+        await _contentFetching.failWrite(fetch, e);
         return;
       }
       if (!identical(_contentFetching.active(f.contentId)?.xfer, fetch.xfer) ||
@@ -3063,7 +3061,7 @@ extension _MessagingContentPull on MessagingService {
         datagrams: true,
       );
     } catch (_) {
-      if (stillCurrent() && !_contentFailed.isClosed) _contentFailed.add(cid);
+      if (stillCurrent()) _reportContentDownloadFailure(cid);
       rethrow; // Inbound dispatch records the storage failure.
     }
   }

@@ -367,13 +367,24 @@ class _MessagingContentFetching {
     await Future.wait(closing);
   }
 
-  Future<void> _expire(String contentId, {bool restarting = false}) async {
+  Future<void> failWrite(_ActiveContentFetch fetch, Object error) async {
+    final cid = fetch.manifest.contentId;
+    if (_entries[cid] != fetch) return;
+    await _expire(cid, writeError: error);
+  }
+
+  Future<void> _expire(
+    String contentId, {
+    bool restarting = false,
+    Object? writeError,
+  }) async {
     final fetch = take(contentId);
     if (fetch == null) return;
     final sink =
         fetch.sink ?? _owner._contentAvailability.takeParkedFileSave(contentId);
     final ownsDestination =
         sink == null || _owner._ownsFetchSavePath(contentId, sink);
+    final path = _owner._fetchSavePath[contentId]?.path;
     if (sink != null) {
       _owner._forgetFetchSavePath(contentId, owner: sink.saveOwner);
     }
@@ -381,10 +392,20 @@ class _MessagingContentFetching {
     if (!restarting &&
         ownsDestination &&
         !_owner._disposed &&
-        !_owner._cancelledDownloads.contains(contentId) &&
-        !_owner._contentFailed.isClosed) {
-      _owner._downloadResume.noteDatagramFailure(contentId, fetch.peer);
-      _owner._contentFailed.add(contentId);
+        !_owner._cancelledDownloads.contains(contentId)) {
+      if (writeError == null) {
+        _owner._downloadResume.noteDatagramFailure(contentId, fetch.peer);
+      } else if (fetch.sink != null && writeError is FileSystemException) {
+        _owner._downloadResume.reportDestinationWriteDenied(
+          contentId,
+          writeError,
+          path: path,
+        );
+      }
+      _owner._reportContentDownloadFailure(
+        contentId,
+        sourceFailure: writeError == null,
+      );
     }
     if (sink != null) {
       _owner._pullStarted(contentId);

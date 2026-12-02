@@ -462,6 +462,8 @@ enum ContentDownloadResult {
 /// Retry state for a saved download request.
 enum ContentResumeState { retrying, paused }
 
+typedef _ContentDownloadFailure = ({String contentId, bool sourceFailure});
+
 enum _StoredDownloadExport { saved, sourceUnavailable, failed }
 
 class _StoredDownloadSourceUnavailable implements Exception {

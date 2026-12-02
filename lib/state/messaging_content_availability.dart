@@ -186,9 +186,7 @@ class _MessagingContentAvailability {
             'xVeil[content]: re-advertise TIMED OUT for '
             '${contentId.substring(0, 12)} — no response before retry deadline',
       );
-      if (!_owner._contentFailed.isClosed) {
-        _owner._contentFailed.add(contentId);
-      }
+      _owner._reportContentDownloadFailure(contentId);
     });
     _reofferWaits[contentId] = (timer: timer, saveOwner: saveOwner);
     for (final peer in sources) {
@@ -835,8 +833,8 @@ class _MessagingContentAvailability {
     final closingPulls = verifyDestination == null
         ? null
         : _owner._contentStreams.abortPulls(contentId);
-    if (verifyDestination == null && !_owner._contentFailed.isClosed) {
-      _owner._contentFailed.add(contentId);
+    if (verifyDestination == null) {
+      _owner._reportContentDownloadFailure(contentId);
     }
     _owner._signal();
     await closingPending;

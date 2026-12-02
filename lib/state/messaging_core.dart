@@ -3500,8 +3500,20 @@ class MessagingService {
 
   /// Fires when a download attempt can't proceed. The UI clears the progress
   /// of that attempt while a saved request and its destination can still resume.
-  final _contentFailed = StreamController<String>.broadcast();
-  Stream<String> get contentDownloadFailed => _contentFailed.stream;
+  final _contentFailed =
+      StreamController<_ContentDownloadFailure>.broadcast();
+  late final Stream<String> contentDownloadFailed = _contentFailed.stream.map(
+    (failure) => failure.contentId,
+  );
+
+  void _reportContentDownloadFailure(
+    String contentId, {
+    bool sourceFailure = true,
+  }) {
+    if (!_contentFailed.isClosed) {
+      _contentFailed.add((contentId: contentId, sourceFailure: sourceFailure));
+    }
+  }
 
   /// Fires when the user explicitly cancels a content transfer. Kept separate
   /// from [contentDownloadFailed]: cancellation clears progress without showing
@@ -3950,7 +3962,7 @@ class MessagingService {
             'xVeil[content]: swarm download failed '
             '${contentId.substring(0, 12)} sources=$attempted',
       );
-      if (!_contentFailed.isClosed) _contentFailed.add(contentId);
+      _reportContentDownloadFailure(contentId);
       return ContentDownloadResult.noOffer;
     } on _DownloadPreparationRetired {
       return ContentDownloadResult.noOffer;
@@ -4474,7 +4486,7 @@ class MessagingService {
         } catch (_) {}
       }
       if (!preparation.isCurrent()) return false;
-      if (!_contentFailed.isClosed) _contentFailed.add(contentId);
+      _reportContentDownloadFailure(contentId);
       throw StateError('Download request could not be saved');
     }
   }
@@ -4810,16 +4822,16 @@ class MessagingService {
           keepDestination = true;
           return _StoredDownloadExport.sourceUnavailable;
         }
-        if (!_contentFailed.isClosed) _contentFailed.add(contentId);
+        _reportContentDownloadFailure(contentId);
       }
       return _StoredDownloadExport.failed;
     } catch (e) {
       devLog(() => 'xVeil[content]: export stored $short failed: $e');
-      if (_ownsFetchSavePath(contentId, sink) && !_contentFailed.isClosed) {
+      if (_ownsFetchSavePath(contentId, sink)) {
         if (e is FileSystemException) {
           _downloadResume.reportDestinationWriteDenied(contentId, e);
         }
-        _contentFailed.add(contentId);
+        _reportContentDownloadFailure(contentId, sourceFailure: false);
       }
       return _StoredDownloadExport.failed;
     } finally {

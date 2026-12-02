@@ -81,7 +81,10 @@ extension _MessagingContentReceive on MessagingService {
       return;
     }
     unawaited(_downloadResume.onOffer(m.contentId, fresh: fresh, manifest: m));
-    if (!fresh && _downloadResume.isPaused(m.contentId)) return;
+    if (_downloadResume.isPausedForLocalFailure(m.contentId) ||
+        (!fresh && _downloadResume.isPaused(m.contentId))) {
+      return;
+    }
 
     // A user download was PARKED waiting for this manifest (re-advertise after a
     // restart) → start it now with its destination (sink for unencrypted-to-file,
@@ -305,7 +308,10 @@ extension _MessagingContentReceive on MessagingService {
     _contentAvailability.rememberRef(peer, ref);
     unawaited(_contentAvailability.clearContentGone(cid, peer: peer));
     unawaited(_downloadResume.onOffer(cid, fresh: fresh));
-    if (!fresh && _downloadResume.isPaused(cid)) return;
+    if (_downloadResume.isPausedForLocalFailure(cid) ||
+        (!fresh && _downloadResume.isPaused(cid))) {
+      return;
+    }
     if (_contentAvailability.hasPending(cid)) {
       unawaited(_resumePendingFromManifestRef(peer, cid, ref));
       return;
@@ -358,21 +364,22 @@ extension _MessagingContentReceive on MessagingService {
       } catch (_) {}
       return;
     }
-    final storedPieces = <int>[];
-    if (sink == null &&
-        m.size <= kMaxIncomingFileBytes &&
+    final savedPieces = <int>[];
+    final readDestination = sink?.read;
+    if (m.size <= kMaxIncomingFileBytes &&
         !_contentFetching.contains(cid) &&
-        await _storage.fileSize(cid) == m.size) {
+        (readDestination != null ||
+            (sink == null && await _storage.fileSize(cid) == m.size))) {
       for (var index = verifiedPrefix; index < m.pieceCount; index++) {
         if (!canSetUp()) return;
-        final bytes = await _storage.readFileRange(
-          cid,
-          index * m.pieceSize,
-          m.pieceLength(index),
-        );
+        final offset = index * m.pieceSize;
+        final length = m.pieceLength(index);
+        final bytes = readDestination == null
+            ? await _storage.readFileRange(cid, offset, length)
+            : await readDestination(offset, length);
         if (!canSetUp()) return;
         if (bytes != null && m.verifyPiece(index, bytes)) {
-          storedPieces.add(index);
+          savedPieces.add(index);
         }
       }
     }
@@ -399,9 +406,20 @@ extension _MessagingContentReceive on MessagingService {
     var transfer = ContentTransfer(
       m,
       verifiedPrefix: verifiedPrefix,
-      verifiedPieces: storedPieces,
+      verifiedPieces: savedPieces,
     );
-    if (storedPieces.isNotEmpty && transfer.isComplete) {
+    if (savedPieces.isNotEmpty && transfer.isComplete) {
+      if (sink != null) {
+        await _finishReceived(
+          peer,
+          m,
+          sink,
+          stillCurrent: canSetUp,
+          datagrams: true,
+          verifiedOnDisk: true,
+        );
+        return;
+      }
       final present = await _storage.hasFile(cid);
       if (!canSetUp() || _contentFetching.contains(cid)) return;
       if (present) {

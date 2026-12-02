@@ -252,6 +252,7 @@ class _ObservedResumeStorage extends HiddenVolumeStorage {
   Future<void> Function()? beforeRegistryWrite;
   Future<void> Function(NodeId)? afterContactLookup;
   void Function()? onForbiddenRead;
+  void Function(int)? beforeFilePiece;
   String? refuseSavedPathFor;
   bool refuseNextRegistryRead = false;
   int registryReads = 0;
@@ -298,6 +299,28 @@ class _ObservedResumeStorage extends HiddenVolumeStorage {
     if (id == 'download-resume.registry.v1') await beforeRegistryWrite?.call();
     await super.storeFile(id, bytes, name: name, retireHints: retireHints);
     if (id == 'download-resume.registry.v1') onRegistryWrite?.call(bytes);
+  }
+
+  @override
+  Future<void> storeFilePiece(
+    String fileId,
+    int pieceIndex,
+    int pieceCount,
+    int pieceSize,
+    int totalSize,
+    Uint8List bytes, {
+    String? name,
+  }) async {
+    beforeFilePiece?.call(pieceIndex);
+    await super.storeFilePiece(
+      fileId,
+      pieceIndex,
+      pieceCount,
+      pieceSize,
+      totalSize,
+      bytes,
+      name: name,
+    );
   }
 
   @override
@@ -1143,6 +1166,9 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(attempts, 8);
     expect(await mB.pendingAutoResumeContentIds(), contains(cid));
+    mB.onDirectSessionUp(a);
+    await pumpEventQueue();
+    expect((await mB.contentResumeState.first)[cid], ContentResumeState.paused);
     await mB.cancelContentDownload(cid);
     await mB.dispose();
     mB = _makeService(tB, sB);
@@ -2219,6 +2245,131 @@ void main() {
         await mB.pendingAutoResumeContentIds(),
         extraByte ? [cid] : isEmpty,
       );
+    });
+  }
+
+  for (final plaintext in [false, true]) {
+    test('a datagram write failure keeps saved bytes and the download request '
+        '(plaintext=$plaintext)', () async {
+      await mB.dispose();
+      await sB.close();
+      final storage = _ObservedResumeStorage(_mem());
+      sB = storage;
+      await sB.open(password: 'fixture', createIfMissing: true);
+      await sB.upsertContact(
+        Contact(nodeId: a, status: ContactStatus.accepted),
+      );
+      mB = _makeService(tB, sB)..start();
+      tB.streamOpensFail = true;
+      const pieceSize = ContentManifest.defaultPieceSize;
+      final bytes = _rnd(pieceSize + 8192, 738);
+      final id = await offerToB(bytes, 'datagram-disk-recovery.bin');
+
+      final dir = await Directory.systemTemp.createTemp('xveil-datagram-write');
+      addTearDown(() => dir.delete(recursive: true));
+      final path = '${dir.path}/completed.bin';
+      final closed = Completer<void>();
+      final attempts = <int>[];
+      final failed = mB.contentDownloadFailed.firstWhere((cid) => cid == id);
+      failed.ignore();
+      final denied = plaintext
+          ? mB.contentDownloadDestinationAccessDenied.first
+          : null;
+      denied?.ignore();
+      if (plaintext) {
+        final sink = (await veilPlainFileSinkOpener(path))!;
+        addTearDown(sink.close);
+        expect(
+          await mB.downloadContentToFile(
+            a,
+            id,
+            path,
+            write: (offset, piece) async {
+              attempts.add(offset ~/ pieceSize);
+              if (offset > 0) {
+                throw FileSystemException(
+                  'Write refused',
+                  null,
+                  OSError('Access denied', Platform.isWindows ? 5 : 13),
+                );
+              }
+              await sink.write(offset, piece);
+            },
+            close: () async {
+              await sink.close();
+              if (!closed.isCompleted) closed.complete();
+            },
+          ),
+          ContentDownloadResult.started,
+        );
+      } else {
+        storage.beforeFilePiece = (index) {
+          attempts.add(index);
+          if (index > 0) {
+            throw const FileSystemException('Storage temporarily full');
+          }
+        };
+        expect(await mB.downloadContent(a, id), ContentDownloadResult.started);
+      }
+
+      await failed.timeout(const Duration(seconds: 4));
+      if (denied != null) {
+        expect(await denied.timeout(const Duration(seconds: 2)), path);
+        await closed.future.timeout(const Duration(seconds: 2));
+      }
+      expect(attempts, [0, 1]);
+      expect(await mB.pendingAutoResumeContentIds(), [id]);
+      expect(await mB.contentSavedPath(id), isNull);
+      expect(await sB.hasFile(id), isFalse);
+      expect(
+        plaintext
+            ? await File(path).readAsBytes()
+            : await sB.readFileRange(id, 0, pieceSize),
+        bytes.sublist(0, pieceSize),
+      );
+
+      await mB.dispose();
+      attempts.clear();
+      storage.beforeFilePiece = attempts.add;
+      mB = _makeService(tB, sB)..downloadResumeStartDelay = Duration.zero;
+      if (plaintext) {
+        final identity = plainDownloadDestinationIdentity(path)!;
+        mB.plainFileSinkOpener = (target, {bool resume = false}) async {
+          final sink = (await veilPlainFileSinkOpener(
+            target,
+            resume: resume,
+            expectedIdentity: identity,
+          ))!;
+          return (
+            read: sink.read,
+            close: sink.close,
+            write: (offset, piece) async {
+              attempts.add(offset ~/ pieceSize);
+              await sink.write(offset, piece);
+            },
+          );
+        };
+      }
+      final requested = <List<int>?>[];
+      tB.observeSend = (_, payload) {
+        final envelope = WireEnvelope.decode(payload);
+        if (envelope.kind != WireKind.pieceRequest) return;
+        final request = parsePieceRequest(envelope.body);
+        if (request.contentId == id) requested.add(request.indices);
+      };
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == id);
+      received.ignore();
+      mB.start();
+      expect(
+        (await received.timeout(const Duration(seconds: 8))).savedToPath,
+        plaintext ? path : null,
+      );
+      expect(
+        plaintext ? await File(path).readAsBytes() : await sB.loadFile(id),
+        bytes,
+      );
+      expect(attempts, [1]);
+      expect(requested.first, [1]);
     });
   }
 

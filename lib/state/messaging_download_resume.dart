@@ -15,6 +15,8 @@ class _IncompleteDownloadResumeRegistry extends StateError {
 
 enum _DownloadRegistryReadFailure { unavailable, invalid }
 
+enum _DownloadPauseCause { sourceUnavailable, localFailure }
+
 class _DownloadCancellation {
   final outcome = Completer<AsyncError?>();
   Timer? retry;
@@ -108,12 +110,12 @@ class _MessagingDownloadResume {
   final Map<String, _DownloadCompletion> _completions = {};
   final Map<String, _StoredDownloadFinalization> _storedFinalizations = {};
   final Map<String, _StoredRepairOfferWait> _storedRepairOffers = {};
-  final Set<String> _parked = {};
+  final Map<String, _DownloadPauseCause> _parked = {};
   final Set<String> _rejectedStoredCopies = {};
   final Map<String, Object> _persistedManifests = {};
   final Map<String, int> _activePullCount = {};
 
-  StreamSubscription<String>? _failedSub;
+  StreamSubscription<_ContentDownloadFailure>? _failedSub;
 
   final _resumeChanges =
       StreamController<Map<String, ContentResumeState>>.broadcast();
@@ -128,13 +130,15 @@ class _MessagingDownloadResume {
 
   bool reportDestinationWriteDenied(
     String contentId,
-    FileSystemException error,
-  ) {
+    FileSystemException error, {
+    String? path,
+  }) {
     if (!fileSystemWriteDenied(error)) return false;
-    if (error.path != null &&
+    final destination = path ?? error.path;
+    if (destination != null &&
         !_destinationAccessDenied.isClosed &&
         _reportedAccessDenied.add(contentId)) {
-      _destinationAccessDenied.add(error.path!);
+      _destinationAccessDenied.add(destination);
     }
     return true;
   }
@@ -173,6 +177,7 @@ class _MessagingDownloadResume {
     _preparations.remove(contentId);
     _sourceWakeDuringPull.remove(contentId);
     _datagramFailureOrder.remove(contentId);
+    _reportedAccessDenied.remove(contentId);
     _retireStoredRepairOffer(contentId);
     _rejectedStoredCopies.remove(contentId);
     _owner._contentStreams.retirePull(contentId);
@@ -369,9 +374,11 @@ class _MessagingDownloadResume {
     }
     _timers.clear();
     _attempts.clear();
+    _datagramFailureOrder.clear();
     _progressAt.clear();
     _sourceWakeDuringPull.clear();
     _parked.clear();
+    _reportedAccessDenied.clear();
     _rejectedStoredCopies.clear();
     _persistedManifests.clear();
     await _mutatePending((map) => map.clear());
@@ -518,7 +525,7 @@ class _MessagingDownloadResume {
     final next = {
       for (final id in _pendingCache?.keys ?? const <String>[])
         if (!_owner._cancelledDownloads.contains(id) && !_isComplete(id))
-          id: _parked.contains(id)
+          id: isPaused(id)
               ? ContentResumeState.paused
               : ContentResumeState.retrying,
     };
@@ -531,7 +538,7 @@ class _MessagingDownloadResume {
   }
 
   void _unpark(String contentId) {
-    if (!_parked.remove(contentId)) return;
+    if (_parked.remove(contentId) == null) return;
     _attempts.remove(contentId);
     _emitResumeState();
   }
@@ -748,7 +755,7 @@ class _MessagingDownloadResume {
 
   void finishUnavailable(String contentId) {
     complete(contentId);
-    if (!_owner._contentFailed.isClosed) _owner._contentFailed.add(contentId);
+    _owner._reportContentDownloadFailure(contentId);
   }
 
   Future<void> _persistCompletion(
@@ -842,6 +849,7 @@ class _MessagingDownloadResume {
   // before they are verified. Neither has advanced the saved download.
   void noteSavedProgress(String contentId) {
     if (!_canResume || _pendingCache?.containsKey(contentId) != true) return;
+    _reportedAccessDenied.remove(contentId);
     _progressAt[contentId] = _owner._retryNow();
     _sourceWakeDuringPull.remove(contentId);
     _attempts.remove(contentId);
@@ -874,15 +882,17 @@ class _MessagingDownloadResume {
   }
 
   Future<void> start() async {
-    _failedSub ??= _owner.contentDownloadFailed.listen((contentId) async {
+    _failedSub ??= _owner._contentFailed.stream.listen((failure) async {
       if (!_canResume) return;
+      final (:contentId, :sourceFailure) = failure;
       diagnosticJournal.record(DiagnosticEvent.downloadFailed);
       if ((await _pendingDownloads()).containsKey(contentId)) {
+        final sourceRestored = _takeRecentSourceWake(contentId);
         _schedule(
           contentId,
           backoff: true,
-          sourceFailure: true,
-          sourceRestored: _takeRecentSourceWake(contentId),
+          sourceFailure: sourceFailure,
+          sourceRestored: sourceFailure && sourceRestored,
         );
       }
     });
@@ -906,7 +916,7 @@ class _MessagingDownloadResume {
     _stopPendingReadRetry();
     final warmed = <String>{};
     for (final entry in pending.entries) {
-      if (_parked.contains(entry.key) || _isComplete(entry.key)) continue;
+      if (isPaused(entry.key) || _isComplete(entry.key)) continue;
       for (final peer in entry.value.peers) {
         final target = _owner._contentAvailability.streamTargetFor(
           peer,
@@ -920,7 +930,7 @@ class _MessagingDownloadResume {
     for (final contentId in pending.keys.toList(growable: false)) {
       // Reconnecting our own node does not establish a route to the holder.
       // Keep paused downloads idle until fresh evidence for that holder.
-      if (_parked.contains(contentId)) continue;
+      if (isPaused(contentId)) continue;
       _schedule(
         contentId,
         after: initial + stagger * index++,
@@ -967,12 +977,19 @@ class _MessagingDownloadResume {
     );
   }
 
-  bool isPaused(String contentId) => _parked.contains(contentId);
+  bool isPaused(String contentId) => _parked.containsKey(contentId);
 
-  bool _park(String contentId) {
+  bool isPausedForLocalFailure(String contentId) =>
+      _parked[contentId] == _DownloadPauseCause.localFailure;
+
+  bool _park(
+    String contentId, {
+    _DownloadPauseCause cause = _DownloadPauseCause.sourceUnavailable,
+  }) {
     _timers.remove(contentId)?.timer.cancel();
     _sourceWakeDuringPull.remove(contentId);
-    if (!_parked.add(contentId)) return false;
+    if (isPaused(contentId)) return false;
+    _parked[contentId] = cause;
     _emitResumeState();
     return true;
   }
@@ -1070,7 +1087,7 @@ class _MessagingDownloadResume {
     if (!_canResume) return;
     final candidates = advanceRetry
         ? pending.keys
-        : _parked.toList(growable: false);
+        : _parked.keys.toList(growable: false);
     for (final contentId in candidates) {
       final intent = pending[contentId];
       if (intent == null) {
@@ -1114,7 +1131,11 @@ class _MessagingDownloadResume {
     Duration delay, {
     bool fromHolder = true,
   }) {
-    if (!_canResume || _owner._cancelledDownloads.contains(contentId)) return;
+    if (!_canResume ||
+        _owner._cancelledDownloads.contains(contentId) ||
+        isPausedForLocalFailure(contentId)) {
+      return;
+    }
     final sourceRetry = _timers[contentId]?.sourceFailure == true;
     if (!isPaused(contentId) &&
         !sourceRetry &&
@@ -1169,7 +1190,12 @@ class _MessagingDownloadResume {
       // The failed pull may have been running on the old route. A fresh
       // wake warrants one attempt even when the offline budget is exhausted.
       if (attempt >= _resumeParkAfterAttempts && !sourceRestored) {
-        _park(contentId);
+        _park(
+          contentId,
+          cause: sourceFailure
+              ? _DownloadPauseCause.sourceUnavailable
+              : _DownloadPauseCause.localFailure,
+        );
         diagnosticJournal.record(
           DiagnosticEvent.downloadParked,
           values: {DiagnosticMetric.attempt: attempt},
@@ -1178,7 +1204,7 @@ class _MessagingDownloadResume {
           () =>
               'xVeil[content]: auto-resume PARKED '
               '${contentId.substring(0, 12)} after $attempt fruitless attempts — '
-              'waiting for a new offer or a holder to come online',
+              '${sourceFailure ? 'waiting for a holder' : 'local failure'}',
         );
         return;
       }
@@ -1622,8 +1648,10 @@ class _MessagingDownloadResume {
     } catch (error, stack) {
       // A late failure belongs to the retired attempt, not the replacement.
       if (!isCurrent()) return;
-      if (error is FileSystemException &&
-          reportDestinationWriteDenied(contentId, error)) {
+      final destination = _pendingCache?[contentId]?.externalPath;
+      if (destination != null &&
+          error is FileSystemException &&
+          reportDestinationWriteDenied(contentId, error, path: destination)) {
         _schedule(contentId, backoff: true);
         return;
       }
@@ -1721,7 +1749,6 @@ class _MessagingDownloadResume {
       // an opener that throws. A new user-selected path can replace this intent.
       throw StateError('Download destination unavailable');
     }
-    if (opened?.writeFailure == null) _reportedAccessDenied.remove(contentId);
     return _owner._downloadContentToFileFromAny(
       peers,
       contentId,
