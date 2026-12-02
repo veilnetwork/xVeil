@@ -1453,7 +1453,6 @@ class _MessagingDownloadResume {
       final intent = (await _pendingDownloads())[contentId];
       if (intent == null || !isCurrent()) return;
       final path = intent.externalPath;
-      var repairing = false;
       var hasStoredCopy = path == null
           ? await _owner._storage.hasFile(contentId)
           : await _owner._hasLocalDownloadCopy(contentId);
@@ -1471,7 +1470,6 @@ class _MessagingDownloadResume {
           return;
         }
         hasStoredCopy = false;
-        repairing = true;
       }
       // Reopen an outstanding external save to verify its destination.
       final unavailable =
@@ -1547,8 +1545,15 @@ class _MessagingDownloadResume {
         final manifest = await loadPersistedManifest(contentId);
         if (!isCurrent()) return;
         if (manifest != null) {
+          // A saved manifest identifies the bytes, and incoming offers
+          // identify which candidates actually advertised those bytes.
+          final holders = await _owner._storedContentSourcePeers(contentId);
+          if (!isCurrent()) return;
           for (final peer in peers) {
-            _owner._contentAvailability.rememberManifest(peer, manifest);
+            if (holders.contains(peer) &&
+                _owner._offered[contentId]?[peer] == null) {
+              _owner._contentAvailability.rememberManifest(peer, manifest);
+            }
           }
         } else if (await _verifyCompletedDestination(intent, isCurrent) ||
             !isCurrent()) {
@@ -1583,16 +1588,13 @@ class _MessagingDownloadResume {
       if (path != null) {
         await _resumePlainFile(intent, peers, isCurrent);
       } else {
-        // A stopped repair can reload with an incomplete blob and still
-        // needs the fallback that skips its remaining verified pieces.
-        final hasPartial =
-            repairing || await _owner._storage.fileSize(contentId) != null;
-        if (!isCurrent()) return;
+        // A resumed request can use the accepted holder's datagram route
+        // after stream attempts fail, even before storing the first piece.
         await _owner._downloadContentFromAny(
           peers,
           contentId,
           userInitiated: false,
-          allowDatagramsAfterStreamFailure: hasPartial,
+          allowDatagramsAfterStreamFailure: true,
         );
       }
     } catch (error, stack) {

@@ -100,6 +100,7 @@ class _StreamLink implements VeilTransport, StreamTransport {
   _StreamLink? peer;
   NodeId? sourceDevice;
   bool streamOpensFail = false;
+  bool dropPieceChunks = false;
   final _accepts =
       <({ReliableStream stream, NodeId src, SenderProvenance provenance})>[];
   Completer<void>? _acceptWaiter;
@@ -112,6 +113,7 @@ class _StreamLink implements VeilTransport, StreamTransport {
   /// Frames sent per destination — lets a test count how often a resume tick
   /// actually reached out, which is the thing parking is supposed to stop.
   final sendsTo = <String, int>{};
+  void Function(NodeId dst, Uint8List payload)? observeSend;
   Future<void>? Function(Uint8List)? beforeSend;
 
   @override
@@ -121,6 +123,11 @@ class _StreamLink implements VeilTransport, StreamTransport {
     bool anonymous = false,
   }) async {
     sendsTo[dst.hex] = (sendsTo[dst.hex] ?? 0) + 1;
+    observeSend?.call(dst, payload);
+    if (dropPieceChunks &&
+        WireEnvelope.decode(payload).kind == WireKind.pieceChunk) {
+      return;
+    }
     final before = beforeSend?.call(payload);
     if (before != null) await before;
     peer?._in.add(
@@ -210,14 +217,18 @@ SpaceOpener _mem() {
   return ({required password, required bool create}) => s;
 }
 
-MessagingService _makeService(_StreamLink t, HiddenVolumeStorage s) =>
-    MessagingService(
-      t,
-      s,
-      contentPacing: Duration.zero,
-      plainFileStream: true,
-      streamPullMaxAttempts: 2,
-    );
+MessagingService _makeService(
+  _StreamLink t,
+  HiddenVolumeStorage s, {
+  Duration? streamPayloadIdleTimeout,
+}) => MessagingService(
+  t,
+  s,
+  contentPacing: Duration.zero,
+  plainFileStream: true,
+  streamPullMaxAttempts: 2,
+  streamPayloadIdleTimeout: streamPayloadIdleTimeout,
+);
 
 class _HeldFileLookupStorage extends HiddenVolumeStorage {
   _HeldFileLookupStorage(super.opener);
@@ -463,6 +474,65 @@ void main() {
       if (onDiskWithoutOffer) {
         expect(await sB.loadMessages(a.hex), isEmpty);
       }
+      await mB.dispose();
+      mB = _makeService(tB, sB);
+      expect(await mB.pendingAutoResumeContentIds(), isEmpty);
+    });
+  }
+
+  for (final restart in [false, true]) {
+    test('download at zero can use datagrams after stream failure '
+        '(restart: $restart)', () async {
+      final bytes = _rnd(48000, 805);
+      final cid = await offerToB(bytes, 'resume-at-zero.bin');
+      final other = _id(3);
+      if (restart) {
+        await sB.upsertContact(
+          Contact(nodeId: other, status: ContactStatus.accepted),
+        );
+      }
+      cutLink();
+      expect(
+        await mB.downloadContentFromAny([if (restart) other, a], cid),
+        ContentDownloadResult.noOffer,
+      );
+      expect(await sB.fileSize(cid), isNull);
+      expect(await mB.pendingAutoResumeContentIds(), [cid]);
+      if (restart) {
+        await mB.dispose();
+        final stored = await sB.loadFile('mf:$cid');
+        expect(stored, isNotNull);
+        final manifest = ContentManifest.fromJson(
+          jsonDecode(utf8.decode(stored!)) as Map<String, dynamic>,
+        );
+        expect(manifest?.contentId, cid);
+        mB = _makeService(tB, sB)..downloadResumeStartDelay = Duration.zero;
+      }
+
+      tB.streamOpensFail = true;
+      healLink();
+      final probes = Map<String, int>.of(tB.openStreamAttempts);
+      final requested = <WireKind>[];
+      final pieceRequestTargets = <NodeId>[];
+      tB.observeSend = (dst, payload) {
+        final envelope = WireEnvelope.decode(payload);
+        requested.add(envelope.kind);
+        if (envelope.kind == WireKind.pieceRequest) {
+          pieceRequestTargets.add(dst);
+        }
+      };
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+      if (restart) {
+        mB.start();
+      } else {
+        await mB.reconcileOnConnect();
+      }
+      await received.timeout(const Duration(seconds: 6));
+      expect(await sB.loadFile(cid), bytes);
+      expect(requested, contains(WireKind.pieceRequest));
+      if (restart) expect(requested, isNot(contains(WireKind.contentReoffer)));
+      expect(pieceRequestTargets, everyElement(a));
+      expect(tB.openStreamAttempts[a.hex], greaterThan(probes[a.hex] ?? 0));
       await mB.dispose();
       mB = _makeService(tB, sB);
       expect(await mB.pendingAutoResumeContentIds(), isEmpty);
@@ -1547,6 +1617,12 @@ void main() {
   }
 
   test('a recovered holder can retry after the last offline failure', () async {
+    await mB.dispose();
+    mB = _makeService(
+      tB,
+      sB,
+      streamPayloadIdleTimeout: const Duration(milliseconds: 180),
+    )..start();
     final data = _rnd(4096, 117);
     final cid = await offerToB(data, 'recover-at-pause.bin');
     mB
@@ -1604,6 +1680,12 @@ void main() {
       'zero-byte retries stay paused '
       '${answersReoffers ? 'even when the holder reoffers' : 'while offline'}',
       () async {
+        await mB.dispose();
+        mB = _makeService(
+          tB,
+          sB,
+          streamPayloadIdleTimeout: const Duration(milliseconds: 180),
+        )..start();
         final bytes = _rnd(4096, 14);
         final cid = await offerToB(bytes, 'no-progress.bin');
         mB
@@ -1612,6 +1694,7 @@ void main() {
           ..downloadResumeBackoffCap = const Duration(milliseconds: 10);
         if (answersReoffers) {
           tB.streamOpensFail = true;
+          tA.dropPieceChunks = true;
         } else {
           cutLink();
         }
@@ -1669,6 +1752,7 @@ void main() {
             .skip(1)
             .firstWhere((s) => !s.containsKey(cid));
         tB.streamOpensFail = false;
+        tA.dropPieceChunks = false;
         healLink();
         if (answersReoffers) {
           mB.onDirectSessionUp(a);
