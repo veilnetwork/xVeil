@@ -3,8 +3,7 @@ import 'dart:async';
 import 'node_controller.dart';
 import 'process_launcher.dart';
 
-/// Resolves true once the node's IPC socket is reachable. Injected so the
-/// production probe (socket connect) and a test probe share one seam.
+/// Resolves true once the node's IPC endpoint is ready for an app client.
 typedef ReadinessProbe = Future<bool> Function();
 
 /// [NodeController] that runs the node as a child process — `veil-cli node run`
@@ -25,6 +24,7 @@ class SubprocessNodeController implements NodeController {
     this.environment,
     this.readinessTimeout = const Duration(seconds: 25),
     this.pollInterval = const Duration(milliseconds: 300),
+    this.exitGrace = const Duration(seconds: 5),
   });
 
   final String executable;
@@ -35,10 +35,15 @@ class SubprocessNodeController implements NodeController {
   final Map<String, String>? environment;
   final Duration readinessTimeout;
   final Duration pollInterval;
+  final Duration exitGrace;
 
   final _status = StreamController<NodeStatus>.broadcast();
   NodeStatus _current = NodeStatus.stopped;
   NodeProcess? _process;
+  Future<NodeProcess>? _spawning;
+  Future<bool>? _terminating;
+  Future<void>? _stopping;
+  bool _disposed = false;
   StreamSubscription<int>? _exitWatch;
   bool _economy = false;
 
@@ -72,142 +77,155 @@ class SubprocessNodeController implements NodeController {
 
   @override
   Future<void> start() async {
-    if (_current.phase == NodePhase.starting ||
+    if (_disposed ||
+        _stopping != null ||
+        _terminating != null ||
+        _spawning != null ||
+        _current.phase == NodePhase.starting ||
         _current.phase == NodePhase.connected) {
       return;
     }
     final mine = ++_generation;
     _emit(const NodeStatus(phase: NodePhase.starting));
 
-    // If a node is already running (e.g. left over from a previous session),
-    // adopt it instead of spawning a duplicate.
-    if (await readinessProbe()) {
-      if (mine != _generation) return;
-      _adopted = true;
-      _emit(const NodeStatus(phase: NodePhase.connected));
-      return;
-    }
-    if (mine != _generation) return;
-
-    final NodeProcess process;
-    try {
-      process = await launcher.start(
-        executable,
-        args,
-        workingDirectory: workingDirectory,
-        environment: environment,
-      );
-    } catch (e) {
-      if (mine != _generation) return;
-      _emit(NodeStatus(phase: NodePhase.error, message: 'spawn failed: $e'));
-      return;
-    }
-    // A stop landed while the spawn was in flight. The process is OURS and
-    // nobody else holds a handle to it, so it goes now — leaving it would be
-    // the stranded-child case one level up (audit XV-20), and publishing
-    // anything about it would overwrite the `stopped` the person was told.
-    if (mine != _generation) {
-      process.kill();
-      unawaited(process.exitCode);
-      return;
-    }
-    _process = process;
-    _adopted = false;
-
-    // DRAIN BOTH PIPES (audit XV-20). Nothing read them, so once the OS pipe
-    // buffer filled — 64 KiB on Linux, less elsewhere — the node BLOCKED on its
-    // next write and stopped doing anything, with no error anywhere: a node
-    // that talks too much wedged itself, and the amount it talks depends on log
-    // level and traffic. A bounded tail is kept so the reason a node died is
-    // still visible; the rest is discarded rather than accumulated.
-    _tail.clear();
-    _drains = [
-      process.stdoutLines.listen(_recordLine, onError: (_) {}),
-      process.stderrLines.listen(_recordLine, onError: (_) {}),
-    ];
-
     var exited = false;
-    // No generation check here on purpose: `_terminate` cancels this
-    // subscription BEFORE it signals, so a superseded start's watcher is
-    // already gone by the time the child dies. A guard was written here and
-    // removed — nothing could redden it.
-    _exitWatch = process.exitCode.asStream().listen((code) {
-      exited = true;
-      if (_current.phase != NodePhase.stopped) {
-        _emit(
-          NodeStatus(
-            phase: NodePhase.error,
-            message: 'node exited with code $code',
-          ),
-        );
+    try {
+      // Retire an owned child before probing. It may still answer after a stop
+      // timed out, or still hold the ports if the failure was during startup.
+      final previousExited = _process == null || await _terminate();
+      if (mine != _generation) return;
+      if (!previousExited) {
+        _reportUnconfirmedExit();
+        return;
       }
-    });
 
-    final deadline = DateTime.now().add(readinessTimeout);
-    while (!exited && DateTime.now().isBefore(deadline)) {
-      final ready = await readinessProbe();
-      // The node may have exited or been stopped while the probe was pending.
-      if (exited || mine != _generation) return;
-      if (ready) {
+      final alreadyReady = await readinessProbe().timeout(readinessTimeout);
+      if (mine != _generation) return;
+      _adopted = alreadyReady;
+      if (alreadyReady) {
         _emit(const NodeStatus(phase: NodePhase.connected));
         return;
       }
-      await Future<void>.delayed(pollInterval);
-    }
-    if (mine != _generation) return;
-    if (!exited && _current.phase != NodePhase.connected) {
-      // KILL IT (audit XV-20). Giving up on the WAIT used to leave the child
-      // RUNNING and unowned: it kept the admin socket and the listen port, and
-      // the next `start()` — seeing no readiness — spawned a second one beside
-      // it. Same shape as the stranded all-online node in XV-05: we stopped
-      // watching and called that stopping.
-      await _terminate();
+
+      final spawn = _spawning = _spawnOwned();
+      final NodeProcess process;
+      try {
+        process = await spawn;
+      } catch (error) {
+        if (mine == _generation) throw StateError('spawn failed: $error');
+        await _terminate();
+        return;
+      } finally {
+        _spawning = null;
+      }
+      if (mine != _generation) {
+        // The stopping call may have timed out while the launcher was pending.
+        // Keep ownership and reap the child when its handle finally arrives.
+        await _terminate();
+        return;
+      }
+
+      _exitWatch = process.exitCode.asStream().listen((code) {
+        exited = true;
+        if (mine == _generation) {
+          _emit(
+            NodeStatus(
+              phase: NodePhase.error,
+              message: 'node exited with code $code',
+            ),
+          );
+        }
+      });
+
+      final clock = Stopwatch()..start();
+      while (mine == _generation && !exited) {
+        final remaining = readinessTimeout - clock.elapsed;
+        if (remaining <= Duration.zero) break;
+        final ready = await readinessProbe().timeout(remaining);
+        if (mine != _generation || exited) return;
+        if (ready) {
+          _emit(const NodeStatus(phase: NodePhase.connected));
+          return;
+        }
+        final delay = readinessTimeout - clock.elapsed;
+        await Future<void>.delayed(delay < pollInterval ? delay : pollInterval);
+      }
+      if (mine != _generation || exited) return;
+      throw TimeoutException('node did not become ready before timeout');
+    } catch (error) {
+      if (mine != _generation || exited) return;
+      final terminated = await _terminate();
+      if (mine != _generation) return;
       _emit(
-        const NodeStatus(
+        NodeStatus(
           phase: NodePhase.error,
-          message: 'node did not become ready before timeout',
+          message: terminated
+              ? '$error'
+              : '$error. Node exit was not confirmed.',
         ),
       );
     }
   }
 
-  /// Longest we wait for a killed child to actually go away before giving up on
-  /// a clean reap. Short: the process was already told to die, and a caller
-  /// blocked here is a UI that appears frozen.
-  static const _exitGrace = Duration(seconds: 5);
+  Future<NodeProcess> _spawnOwned() async {
+    final process = await launcher.start(
+      executable,
+      args,
+      workingDirectory: workingDirectory,
+      environment: environment,
+    );
+    _process = process;
+    _tail.clear();
+    _drains = [
+      process.stdoutLines.listen(_recordLine, onError: (_) {}),
+      process.stderrLines.listen(_recordLine, onError: (_) {}),
+    ];
+    return process;
+  }
 
-  /// Stop the child and WAIT for it, so the caller's next `start()` cannot race
-  /// a process that still holds the port.
-  /// Signal the child and wait for it. Returns whether the exit was OBSERVED.
-  ///
-  /// The handle is dropped only when it was. It used to be cleared FIRST, so a
-  /// child that did not die within the grace left nothing to signal again —
-  /// and `stop()` announced `stopped` regardless, while a process still
-  /// holding the admin socket and the listen port was running
-  /// (report16 XV-06). The next `start()` then spawned beside it.
-  Future<bool> _terminate() async {
-    final process = _process;
-    for (final d in _drains) {
-      unawaited(d.cancel());
+  Future<bool> _terminate() => _terminating ??= _terminateOwned().whenComplete(
+    () => _terminating = null,
+  );
+
+  Future<bool> _terminateOwned() async {
+    final spawn = _spawning;
+    if (spawn != null) {
+      try {
+        final child = await spawn
+            .then<NodeProcess?>((process) => process)
+            .timeout(exitGrace, onTimeout: () => null);
+        if (child == null) return false;
+      } catch (_) {
+        // The launcher failed. There may still be a process if pipe setup failed.
+      }
     }
-    _drains = const [];
+
+    final process = _process;
+    if (process == null) return true;
     await _exitWatch?.cancel();
     _exitWatch = null;
-    if (process == null) {
-      _process = null;
-      return true;
-    }
-    process.kill();
-    var exited = false;
     try {
-      await process.exitCode.timeout(_exitGrace);
-      exited = true;
+      process.kill();
+      await process.exitCode.timeout(exitGrace);
     } catch (_) {
-      // Did not die in time, or was already reaped by somebody else. Either
-      // way this side has not seen it go.
+      // Retain the process and keep draining its pipes until its exit is seen.
+      return false;
     }
-    if (exited) _process = null;
-    return exited;
+    _process = null;
+    final drains = _drains;
+    _drains = const [];
+    await Future.wait(drains.map((drain) => drain.cancel()));
+    return true;
+  }
+
+  void _reportUnconfirmedExit() {
+    _emit(
+      const NodeStatus(
+        phase: NodePhase.error,
+        message:
+            'the node has not been seen to exit; it may still hold its socket and port',
+      ),
+    );
   }
 
   /// Bounded tail of the child's output, newest last.
@@ -242,50 +260,44 @@ class SubprocessNodeController implements NodeController {
   bool get economyMode => _economy;
 
   @override
-  Future<void> stop() async {
-    // Claimed FIRST, so a start still working through its awaits knows it has
-    // been superseded before it can publish anything (report17 XV17-M9).
+  Future<void> stop() =>
+      _stopping ??= _stop().whenComplete(() => _stopping = null);
+
+  Future<void> _stop() async {
     ++_generation;
-    final adopted = _adopted;
-    _adopted = false;
-    // Awaits the exit (audit XV-20): this used to `kill()` and return
-    // immediately, so a `start()` right after could spawn while the old process
-    // still held the admin socket and the listen port — and the old handle was
-    // already dropped, so nobody could stop it either.
-    final exited = await _terminate();
-    if (exited && adopted && await readinessProbe()) {
-      // A node this controller adopted rather than spawned: there was no
-      // handle to kill, and it is still answering. Reporting `stopped` here is
-      // the same false claim as the signalled-but-not-seen-to-exit case below
-      // — the node holds its admin socket and its listen port either way.
-      _emit(
-        const NodeStatus(
-          phase: NodePhase.error,
-          message:
-              'this node was adopted, not started here, so it cannot be '
-              'stopped from the app; it is still running',
-        ),
-      );
+    if (!await _terminate()) {
+      _reportUnconfirmedExit();
       return;
     }
-    if (exited) {
-      _emit(NodeStatus.stopped);
-      return;
+    if (_adopted) {
+      try {
+        if (await readinessProbe().timeout(readinessTimeout)) {
+          _emit(
+            const NodeStatus(
+              phase: NodePhase.error,
+              message:
+                  'this node was adopted, not started here, so it cannot be '
+                  'stopped from the app; it is still running',
+            ),
+          );
+          return;
+        }
+      } catch (error) {
+        _emit(
+          NodeStatus(
+            phase: NodePhase.error,
+            message: 'could not check whether the adopted node stopped: $error',
+          ),
+        );
+        return;
+      }
+      _adopted = false;
     }
-    // Signalled and not seen to go. Saying `stopped` here is the claim that
-    // made the next `start()` spawn beside a process still holding the admin
-    // socket and the listen port.
-    _emit(
-      const NodeStatus(
-        phase: NodePhase.error,
-        message:
-            'the node was signalled but has not been seen to exit; it may '
-            'still hold its socket and port',
-      ),
-    );
+    _emit(NodeStatus.stopped);
   }
 
   Future<void> dispose() async {
+    _disposed = true;
     await stop();
     await _status.close();
   }

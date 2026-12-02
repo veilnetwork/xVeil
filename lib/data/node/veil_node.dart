@@ -121,8 +121,7 @@ Future<BootstrapInvite> veilBootstrapInvite({
   return BootstrapInvite.parse(match.group(0)!);
 }
 
-/// Redeem a scanned/pasted invite — appends the peer as a `[[bootstrap_peers]]`
-/// entry so this node dials it (establishing the session in both directions).
+/// Remember the peer as a `[[bootstrap_peers]]` entry for the next launch.
 Future<void> veilBootstrapJoin({
   required String veilCliPath,
   required String configPath,

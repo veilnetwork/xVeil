@@ -1671,7 +1671,6 @@ class RealVeilStack {
     required this.myInvite,
     String? veilCliPath,
     String? configPath,
-    VeilFlutterTransport? nodeIpc,
     this._runtimeLease,
     this.listenPort = 0,
     this.lanListen = false,
@@ -1685,7 +1684,6 @@ class RealVeilStack {
     Future<void> Function(String uri)? joinEndpoint,
   }) : _cli = veilCliPath,
        _config = configPath,
-       _flutterTransport = nodeIpc,
        // ignore: prefer_initializing_formals
        _identityRefreshTimeout = identityRefreshTimeout,
        // An initializing formal is what the analyzer asks for and what Dart
@@ -1794,7 +1792,6 @@ class RealVeilStack {
   final String? _cli;
   final String? _config;
   // ...the deniable path uses the node's own IPC instead.
-  final VeilFlutterTransport? _flutterTransport;
   // Ownership of the ephemeral runtime dir (sockets + public PSK) this boot
   // CREATED. Released on dispose so it leaves NO at-rest artifact — and
   // released only after it proves the directory is still the one it made
@@ -3872,7 +3869,6 @@ class RealVeilStack {
       controller: controller,
       transport: transport,
       myInvite: invite,
-      nodeIpc: transport,
       runtimeLease: runtimeLease,
       listenPort: listenPort,
       lanListen: lanListen,
@@ -3921,24 +3917,20 @@ class RealVeilStack {
                 configPath: configPath,
                 appSocketPath: appSocketPath,
               ));
-    await controller.start();
-    // From here on there is a STARTED node behind every line, so every way out
-    // has to take it down again — a node left running with nobody holding it
-    // keeps its sockets, its runtime directory and, on the embedded path, an
-    // in-process runtime inside an app that has given up on it (report12
-    // X-L5).
-    //
-    // Two exits used to leave it: a phase that never reached `connected`
-    // threw with nothing stopped, and a failing bootstrap invite skipped both
-    // the node and the transport. Naming the legs in one place is what keeps
-    // the next exit from being a third.
     Future<void> unwind(List<(String, Future<void> Function())> legs) =>
         runCleanupLegs('veil-stack-dev-boot', legs).then((_) {});
 
-    if (controller.current.phase != NodePhase.connected) {
+    try {
+      await controller.start();
+    } catch (_) {
+      await unwind([('controller', controller.stop)]);
+      rethrow;
+    }
+    final status = controller.current;
+    if (status.phase != NodePhase.connected) {
       await unwind([('controller', controller.stop)]);
       throw StateError(
-        'node did not reach connected: ${controller.current.phase}',
+        'node did not reach connected: ${status.message ?? status.phase}',
       );
     }
 
@@ -3972,23 +3964,26 @@ class RealVeilStack {
     );
   }
 
-  /// Redeem a peer's invite so this node dials it — forms the bidirectional
-  /// session veil's directional dedup needs. (Pair with the peer redeeming
-  /// ours.) Uses the node's own IPC on the deniable path, `veil-cli` on the
-  /// config-file dev path.
-  Future<void> addContact(BootstrapInvite peer) {
-    // IDENTITY-ONLY invite (no transport): there is nothing to dial — the
-    // contact is reached by node_id over rendezvous, and the chat is keyed by
-    // node_id. A `bootstrap join` here would add a useless (or loopback)
-    // bootstrap peer. Only redeem invites that actually carry a dialable peer.
-    if (peer.transport == null) return Future.value();
-    final ft = _flutterTransport;
-    if (ft != null) return ft.joinInvite(peer.toUri());
-    return veilBootstrapJoin(
-      veilCliPath: _cli!,
-      configPath: _config!,
-      inviteUri: peer.toUri(),
-    );
+  /// Redeem a dialable peer invite on the live node. Config-file boots also
+  /// remember the peer for the next start.
+  Future<void> addContact(BootstrapInvite peer) async {
+    if (peer.transport == null) return;
+    final live = transport;
+    if (live is! VeilFlutterTransport) {
+      throw StateError('this stack has no Veil IPC transport');
+    }
+    final uri = peer.toUri();
+    final cli = _cli;
+    if (cli != null) {
+      if (peer.nodeId == myInvite.nodeId) return;
+      // The CLI writes TOML; only the IPC request updates the running node.
+      await veilBootstrapJoin(
+        veilCliPath: cli,
+        configPath: _config!,
+        inviteUri: uri,
+      );
+    }
+    await live.joinInvite(uri);
   }
 
   /// Tear the stack down: three INDEPENDENT legs, in reverse build order.

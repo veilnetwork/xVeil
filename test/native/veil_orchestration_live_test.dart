@@ -1,53 +1,57 @@
-import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/node_controller.dart';
 import 'package:xveil/data/node/veil_node.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
-import 'package:xveil/data/transport/veil_transport.dart';
 
-/// Full orchestration the app uses: SubprocessNodeController SPAWNS a real
-/// `veil-cli node run`, reaches connected via the socket readiness probe, then
-/// VeilFlutterTransport connects and a message round-trips. Env-gated (skips in
-/// normal `flutter test`):
-///   XVEIL_TEST_VEIL_CLI    = path to the veil-cli binary
-///   XVEIL_TEST_VEIL_CONFIG = path to an initialised, ipc-enabled config.toml
-///   VEIL_FFI_DYLIB         = path to libveilclient_ffi
+/// Env-gated smoke for spawning and restarting a real CLI node.
+/// Set XVEIL_TEST_VEIL_CLI, XVEIL_TEST_VEIL_CONFIG (with IPC enabled), and
+/// VEIL_FFI_DYLIB to matching native binaries and an isolated fixture config.
 void main() {
   final cli = Platform.environment['XVEIL_TEST_VEIL_CLI'];
   final config = Platform.environment['XVEIL_TEST_VEIL_CONFIG'];
-  final skip = (cli == null || config == null || cli.isEmpty || config.isEmpty)
-      ? 'set XVEIL_TEST_VEIL_CLI + XVEIL_TEST_VEIL_CONFIG + VEIL_FFI_DYLIB'
-      : false;
+  final library = Platform.environment['VEIL_FFI_DYLIB'];
+  final enabled = [
+    cli,
+    config,
+    library,
+  ].every((path) => path != null && path.isNotEmpty);
 
-  test('controller spawns a node and transport messages over it', () async {
-    final sock = '${File(config!).parent.path}/app.sock';
-    final controller = veilSubprocessController(
-      veilCliPath: cli!,
-      configPath: config,
-      appSocketPath: sock,
-    );
+  test(
+    'the CLI node reopens authenticated IPC after a stop',
+    () async {
+      final socket = '${File(config!).parent.path}/app.sock';
+      final controller = veilSubprocessController(
+        veilCliPath: cli!,
+        configPath: config,
+        appSocketPath: socket,
+      );
+      addTearDown(controller.dispose);
 
-    await controller.start();
-    expect(controller.current.phase, NodePhase.connected);
-
-    final transport = await VeilFlutterTransport.connect(sock);
-    try {
-      final me = await transport.nodeId();
-      final received = Completer<InboundMessage>();
-      final sub = transport.messages().listen((m) {
-        if (!received.isCompleted) received.complete(m);
-      });
-      await transport.send(me, Uint8List.fromList(utf8.encode('orchestrated')));
-      final msg = await received.future.timeout(const Duration(seconds: 8));
-      expect(utf8.decode(msg.payload), 'orchestrated');
-      await sub.cancel();
-    } finally {
-      await transport.dispose();
-      await controller.stop();
-    }
-  }, skip: skip, timeout: const Timeout(Duration(seconds: 60)));
+      final invite = await veilBootstrapInvite(
+        veilCliPath: cli,
+        configPath: config,
+      );
+      for (var attempt = 0; attempt < 2; attempt++) {
+        await controller.start();
+        expect(
+          controller.current.phase,
+          NodePhase.connected,
+          reason: controller.outputTail.join('\n'),
+        );
+        final transport = await VeilFlutterTransport.connect(socket);
+        try {
+          expect(await transport.nodeId(), invite.nodeId);
+        } finally {
+          await transport.dispose();
+        }
+        await controller.stop();
+        expect(controller.current.phase, NodePhase.stopped);
+        expect(await veilSocketProbe(socket)(), isFalse);
+      }
+    },
+    skip: enabled ? false : 'set CLI, config and FFI paths',
+    timeout: const Timeout(Duration(seconds: 60)),
+  );
 }

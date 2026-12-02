@@ -127,6 +127,7 @@ SubprocessNodeController _make(ProcessLauncher launcher, ReadinessProbe probe) {
     launcher: launcher,
     readinessTimeout: const Duration(seconds: 2),
     pollInterval: const Duration(milliseconds: 1),
+    exitGrace: const Duration(milliseconds: 500),
   );
 }
 
@@ -252,7 +253,7 @@ void main() {
         final controller = SubprocessNodeController(
           executable: 'veil-cli',
           args: const ['node', 'run'],
-          readinessProbe: () async => false, // never becomes ready
+          readinessProbe: _ParkedProbe().call,
           launcher: launcher,
           readinessTimeout: const Duration(milliseconds: 30),
           pollInterval: const Duration(milliseconds: 1),
@@ -360,30 +361,68 @@ void main() {
     // the start then finished, published `connected`, and the person was
     // looking at a node they had just switched off.
 
-    test('stop during the SPAWN wins, and the late child is killed', () async {
-      final proc = _FakeProcess();
+    test('stop during spawn waits for the late child to exit', () async {
+      final proc = _FakeProcess(exitDelay: const Duration(milliseconds: 25));
       final launcher = _ParkedLauncher(proc);
       final controller = _make(launcher, _falseThenTrue());
 
       final starting = controller.start();
       await launcher.spawnRequested;
 
-      await controller.stop();
-      expect(controller.current.phase, NodePhase.stopped);
-
+      final stopping = controller.stop();
+      await Future<void>.delayed(Duration.zero);
+      final phaseWhileSpawning = controller.current.phase;
       launcher.release();
-      await starting;
+      await Future.wait([starting, stopping]);
 
+      expect(phaseWhileSpawning, isNot(NodePhase.stopped));
       expect(
         controller.current.phase,
         NodePhase.stopped,
         reason: 'the superseded start published over the stop',
       );
       expect(
-        proc.killed,
+        proc.hasExited,
         isTrue,
         reason: 'the process it spawned outlived the stop, unowned',
       );
+    });
+
+    test('retry cannot adopt a child whose exit was not confirmed', () async {
+      final proc = _FakeProcess(dieOnKill: false);
+      final launcher = _FakeLauncher(proc);
+      final controller = _make(launcher, _falseThenTrue());
+      addTearDown(() async {
+        proc.exitWith(0);
+        await controller.dispose();
+      });
+      await controller.start();
+
+      await controller.stop();
+      await controller.start();
+      expect(launcher.starts, 1);
+      expect(proc.kills, 2);
+      expect(controller.current.phase, NodePhase.error);
+    });
+
+    test('a spawn that outlasts stop is still owned and reaped', () async {
+      final proc = _FakeProcess();
+      final launcher = _ParkedLauncher(proc);
+      final controller = _make(launcher, _falseThenTrue());
+      addTearDown(controller.dispose);
+      final starting = controller.start();
+      await launcher.spawnRequested;
+
+      await controller.stop();
+      expect(controller.current.phase, NodePhase.error);
+      await controller.start();
+      expect(launcher.starts, 1);
+
+      launcher.release();
+      await starting;
+      expect(proc.hasExited, isTrue);
+      await controller.stop();
+      expect(controller.current.phase, NodePhase.stopped);
     });
 
     test('stop during the readiness POLL wins', () async {

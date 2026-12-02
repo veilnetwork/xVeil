@@ -13,11 +13,18 @@ import 'package:xveil/data/veil_stack.dart';
 /// embedded path it is a runtime still inside an app that has given up on it
 /// (report12 X-L5).
 class _StartsButNeverConnects implements NodeController {
+  _StartsButNeverConnects({this.failure});
+
+  final StateError? failure;
   int starts = 0;
   int stops = 0;
 
   @override
-  Future<void> start() async => starts++;
+  Future<void> start() async {
+    starts++;
+    final error = failure;
+    if (error != null) throw error;
+  }
 
   @override
   Future<void> stop() async => stops++;
@@ -57,5 +64,21 @@ void main() {
           'it was RUNNING when the boot gave up — leaving it there keeps its '
           'sockets and its runtime directory for the life of the process',
     );
+  });
+
+  test('a throwing start still stops the controller', () async {
+    final error = StateError('fixture start failure');
+    final controller = _StartsButNeverConnects(failure: error);
+    RealVeilStack.debugControllerFactory = () => controller;
+
+    await expectLater(
+      RealVeilStack.start(
+        veilCliPath: '/nonexistent/veil-cli',
+        configPath: '/nonexistent/config.toml',
+        appSocketPath: '/nonexistent/app.sock',
+      ),
+      throwsA(same(error)),
+    );
+    expect(controller.stops, 1);
   });
 }
