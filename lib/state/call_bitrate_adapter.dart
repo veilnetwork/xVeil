@@ -913,6 +913,7 @@ class CallBitrateAdapter {
     int? audioReceiveDelayMs,
     int? audioReceiveTargetDelayMs,
     bool audioInterrupted = false,
+    bool peerAudioInterrupted = false,
     int? peerAudioDelayMs,
     int? peerCurrentAudioDelayMs,
     int? peerBufferedAudioDelayMs,
@@ -1081,6 +1082,7 @@ class CallBitrateAdapter {
           (!receiveRequested ||
               (incomingHealthy &&
                   !audioInterrupted &&
+                  !peerAudioInterrupted &&
                   (!newDrops || (videoPaused && validSourceDrops))))) {
         _mutedRecoveryStreak++;
         // The active direction can earn the same sparse probe as a call
@@ -1305,6 +1307,7 @@ class CallBitrateAdapter {
           (audioReceiveDelayMs == null || audioReceiveTargetDelayMs != null),
       missingAudioReceiverFeedback: !growthFeedbackAvailable,
       audioInterrupted: audioInterrupted,
+      peerAudioInterrupted: peerAudioInterrupted,
       videoLossObserved: videoLoss || _delivery.queuePressure,
       audioNetworkLossObserved: networkLoss.audio,
       audioNetworkLossAge: audioLossAge,
@@ -1448,6 +1451,7 @@ class CallBitrateAdapter {
     int? audioReceiveTargetDelayMs,
     bool audioReceiveTargetCoherent = true,
     bool audioInterrupted = false,
+    bool peerAudioInterrupted = false,
     bool videoLossObserved = false,
     bool audioNetworkLossObserved = false,
     Duration? audioNetworkLossAge,
@@ -1481,6 +1485,7 @@ class CallBitrateAdapter {
     int? audioReceiveAgeMs,
     bool videoFloorApplied = true,
   }) {
+    final playoutInterrupted = audioInterrupted || peerAudioInterrupted;
     _growthAllowed = false;
     _growthSampleHealthy = false;
     _startupRampSampleHealthy = false;
@@ -1728,7 +1733,7 @@ class CallBitrateAdapter {
         sendAudioExpected &&
         !repeatedNetworkLoss &&
         !newAudioDrops &&
-        !audioInterrupted &&
+        !playoutInterrupted &&
         feedbackAvailable &&
         smallAudioNetworkLoss &&
         rttMs > 0 &&
@@ -1758,7 +1763,7 @@ class CallBitrateAdapter {
         (audioReceiveSoftLossSignificant ?? repeatedReceiveLoss);
     final hardAudioLoss =
         newAudioDrops ||
-        audioInterrupted ||
+        playoutInterrupted ||
         (audioNetworkLossObserved && !isolatedNetworkLoss);
     final significantAudioLoss =
         hardAudioLoss || qualifiedSendLoss || qualifiedReceiveLoss;
@@ -1786,7 +1791,7 @@ class CallBitrateAdapter {
     _bufferInputs?.addAll({
       'audio_rtp_drop': newAudioDrops,
       'video_rtp_drop': videoLossObserved,
-      'audio_interruption': audioInterrupted,
+      'audio_interruption': playoutInterrupted,
       'audio_network_loss': audioNetworkLossObserved,
       'audio_network_loss_isolated': isolatedNetworkLoss,
       'audio_peer_concealment': audioConcealmentObserved,
@@ -1832,7 +1837,7 @@ class CallBitrateAdapter {
         !playoutBad &&
         !missingAudioReceiverFeedback &&
         !receiveOutage &&
-        !audioInterrupted &&
+        !playoutInterrupted &&
         !audioUnproven) {
       _badStreak = 0;
       _floorBadStreak = 0;
@@ -1887,7 +1892,7 @@ class CallBitrateAdapter {
         !bufferPressure &&
         !missingAudioReceiverFeedback &&
         !audioUnproven &&
-        !audioInterrupted &&
+        !playoutInterrupted &&
         receiveGood;
     final belowRecoveryDelay = playoutBelow(playoutRecoverMs);
     final audioPlayoutHealthy = audioPlayoutReady && belowRecoveryDelay;
@@ -2053,7 +2058,7 @@ class CallBitrateAdapter {
         (requirePeerAudioPlayout || requireAudioReceivePlayout) &&
         feedbackAvailable &&
         !audioUnproven &&
-        !audioInterrupted &&
+        !playoutInterrupted &&
         !freshAudioLoss &&
         sendRepairAllowsProbe &&
         receiveRepairAllowsProbe &&
@@ -2167,6 +2172,12 @@ class CallBitrateAdapter {
         _pauseForAudio(
           () => {
             DiagnosticMetric.videoPauseRecoveryTrialFailed,
+            if (playoutInterrupted)
+              DiagnosticMetric.videoPauseAudioInterruption,
+            if (audioInterrupted)
+              DiagnosticMetric.videoPauseLocalAudioInterruption,
+            if (peerAudioInterrupted)
+              DiagnosticMetric.videoPausePeerAudioInterruption,
             if (!sourceRecoveryProbeReady)
               DiagnosticMetric.videoPauseRecoveryProbeUnavailable,
             if (!measuredPlayoutReady)
@@ -2290,7 +2301,11 @@ class CallBitrateAdapter {
       _pauseForAudio(
         () => {
           if (newAudioDrops) DiagnosticMetric.videoPauseAudioTransmitDrop,
-          if (audioInterrupted) DiagnosticMetric.videoPauseAudioInterruption,
+          if (playoutInterrupted) DiagnosticMetric.videoPauseAudioInterruption,
+          if (audioInterrupted)
+            DiagnosticMetric.videoPauseLocalAudioInterruption,
+          if (peerAudioInterrupted)
+            DiagnosticMetric.videoPausePeerAudioInterruption,
           if (audioNetworkLossObserved && !isolatedNetworkLoss)
             DiagnosticMetric.videoPauseAudioRtpLoss,
           if (qualifiedSendLoss) DiagnosticMetric.videoPausePeerAudioDamage,

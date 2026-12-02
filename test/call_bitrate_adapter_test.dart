@@ -109,6 +109,7 @@ void main() {
     int? peerSequence,
     bool? peerBufferGrowing,
     bool interrupted = false,
+    bool peerInterrupted = false,
     bool recovered = false,
     bool send = true,
     bool receive = true,
@@ -141,6 +142,7 @@ void main() {
       peerAudioSampleSequence: peerSequence,
       peerAudioBufferGrowing: peerBufferGrowing,
       audioInterrupted: interrupted,
+      peerAudioInterrupted: peerInterrupted,
       audioRecoveryObserved: recovered,
       expectedAudioFeedbackReports: audioReceivers,
       expectedVideoFeedbackReports: videoReceivers,
@@ -262,6 +264,22 @@ void main() {
     expect(values, isNot(contains('videoPausePeerBufferCeiling')));
     expect(values['videoPausePeerAudioPressureDelayMs'], lessThan(300));
   }, skip: !kDiagnosticReportEnabled);
+
+  for (final (local, peer) in [(true, false), (false, true)]) {
+    test('diagnostics preserve which playout interrupted (local=$local)', () {
+      diagnosticJournal.clear();
+      addTearDown(diagnosticJournal.clear);
+      final adapter = direct(level: 4);
+      native(adapter, interrupted: local, peerInterrupted: peer);
+      native(adapter, interrupted: local, peerInterrupted: peer);
+      expect(adapter.audioReserve, isTrue);
+      final retained = diagnosticJournal.toJson()['last_evidence'] as Map;
+      final values = (retained['videoPauseDecision'] as Map)['values'] as Map;
+      expect(values['videoPauseAudioInterruption'], 1);
+      expect(values['videoPauseLocalAudioInterruption'], local ? 1 : null);
+      expect(values['videoPausePeerAudioInterruption'], peer ? 1 : null);
+    }, skip: !kDiagnosticReportEnabled);
+  }
 
   test(
     'late pause acknowledgement restores the floor while video is closed',

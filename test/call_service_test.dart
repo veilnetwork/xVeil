@@ -6430,6 +6430,8 @@ void main() {
       test(
         'established direct audio $mode is checked independently of parent admission',
         () {
+          diagnosticJournal.clear();
+          addTearDown(diagnosticJournal.clear);
           fakeAsync((async) {
             final fake = _FakeMessaging();
             final media = _FakeMedia()
@@ -6499,6 +6501,23 @@ void main() {
               mode == 'stopped' ? [CallTransportKind.relay] : isEmpty,
             );
             expect(svc.current?.status, CallStatus.active);
+            if (kDiagnosticReportEnabled) {
+              for (var i = 0; i < diagnosticJournal.capacity; i++) {
+                diagnosticJournal.record(DiagnosticEvent.transportSent);
+              }
+              final evidence =
+                  diagnosticJournal.toJson()['last_evidence'] as Map;
+              if (mode == 'stopped') {
+                final recovery = evidence['callRelayRecovery'] as Map;
+                expect(recovery['values'], {
+                  'origin': CallRelayRecoveryOrigin.establishedAudioStalled.index,
+                  'audioReceiveAgeMs':
+                      kCallDirectSessionSilence.inMilliseconds,
+                });
+              } else {
+                expect(evidence, isNot(contains('callRelayRecovery')));
+              }
+            }
             if (mode == 'stopped') {
               expect(
                 media.liveAdmissionChecks,

@@ -18,6 +18,7 @@ enum DiagnosticEvent {
   messageRetry,
   nativeSendFailed,
   callState,
+  callRelayRecovery,
   callSignalSent,
   callSignalFailed,
   callSignalReceived,
@@ -103,6 +104,15 @@ enum CameraStartOrigin {
 }
 
 enum AndroidCameraPreviewBackend { camera2, cameraX }
+
+/// Append values to preserve the codes in exported reports.
+enum CallRelayRecoveryOrigin {
+  establishedAudioStalled,
+  directSessionClosed,
+  networkHandover,
+  mediaReceiveDeadline,
+  diagnostic,
+}
 
 enum AndroidCameraPreviewLens { unknown, front, back, external }
 
@@ -199,6 +209,8 @@ enum DiagnosticMetric {
   videoPauseRecoveryHeadroomInsufficient,
   videoPauseAudioTransmitDrop,
   videoPauseAudioInterruption,
+  videoPauseLocalAudioInterruption,
+  videoPausePeerAudioInterruption,
   videoPauseAudioRtpLoss,
   videoPausePeerAudioDamage,
   videoPauseLocalAudioDamage,
@@ -698,6 +710,7 @@ class DiagnosticJournal {
     DiagnosticEvent.callAlert,
     DiagnosticEvent.spaceDiscoveryFailed,
     DiagnosticEvent.callHistoryRestore,
+    DiagnosticEvent.callRelayRecovery,
     DiagnosticEvent.mediaSample,
     DiagnosticEvent.videoPauseDecision,
     DiagnosticEvent.videoPauseApply,

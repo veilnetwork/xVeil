@@ -3185,7 +3185,10 @@ class CallService {
         call.peerPosture != CallPosture.direct) {
       return false;
     }
-    await _recoverSilentDirect(call);
+    await _recoverSilentDirect(
+      call,
+      origin: CallRelayRecoveryOrigin.diagnostic,
+    );
     final current = _current;
     return !_disposed &&
         current?.callId == call.callId &&
@@ -3197,7 +3200,12 @@ class CallService {
   /// for the peer's repair request then cannot recover this endpoint. After
   /// the existing receive grace, use the already permitted direct-posture
   /// relay and announce it on the durable live lanes.
-  Future<void> _recoverSilentDirect(Call call, {DateTime? retryBy}) async {
+  Future<void> _recoverSilentDirect(
+    Call call, {
+    required CallRelayRecoveryOrigin origin,
+    Duration? confirmedAudioSilence,
+    DateTime? retryBy,
+  }) async {
     if (_relayFallbackFlight != null ||
         (_relayCandidateRetry?.callId == call.callId &&
             _now().isBefore(_relayCandidateRetry!.until)) ||
@@ -3205,6 +3213,16 @@ class CallService {
         call.localPosture != CallPosture.direct ||
         call.peerPosture != CallPosture.direct) {
       return;
+    }
+    if (kDiagnosticReportEnabled) {
+      diagnosticJournal.record(
+        DiagnosticEvent.callRelayRecovery,
+        values: {
+          DiagnosticMetric.origin: origin.index,
+          DiagnosticMetric.audioReceiveAgeMs:
+              ?confirmedAudioSilence?.inMilliseconds,
+        },
+      );
     }
     devLog(
       () =>
@@ -3551,7 +3569,11 @@ class CallService {
               'early relay recovery call=${call.callId} '
               'native_age=${_now().difference(latestRxAt!).inMilliseconds}ms',
         );
-        await _recoverSilentDirect(current);
+        await _recoverSilentDirect(
+          current,
+          origin: CallRelayRecoveryOrigin.establishedAudioStalled,
+          confirmedAudioSilence: _now().difference(latestRxAt),
+        );
         return;
       }
       // Missing audio telemetry cannot confirm an audio outage. A current
@@ -3648,6 +3670,9 @@ class CallService {
     );
     await _recoverSilentDirect(
       current,
+      origin: early
+          ? CallRelayRecoveryOrigin.networkHandover
+          : CallRelayRecoveryOrigin.directSessionClosed,
       retryBy: early && _now().isBefore(handoverDeadline!)
           ? handoverDeadline
           : null,
@@ -4343,7 +4368,12 @@ class CallService {
           );
           unawaited(_repairMediaRoute(c.peer, c.callId));
         } else {
-          unawaited(_recoverSilentDirect(c));
+          unawaited(
+            _recoverSilentDirect(
+              c,
+              origin: CallRelayRecoveryOrigin.mediaReceiveDeadline,
+            ),
+          );
         }
       }
       unawaited(_checkLateP2P());

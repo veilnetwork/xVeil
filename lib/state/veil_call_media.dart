@@ -2362,10 +2362,12 @@ class VeilCallMediaController implements CallMediaController {
           healthRecovered: peerRecovered,
           expected: call.media.audio && !_microphoneState.muted,
         );
-        final audioInterrupted =
+        final localAudioInterrupted =
             call.media.audio &&
-            ((_peerAudioCaptureEnabled && _audioReceiveActivity.interrupted) ||
-                (!_microphoneState.muted && peerInterrupted));
+            _peerAudioCaptureEnabled &&
+            _audioReceiveActivity.interrupted;
+        final peerAudioInterrupted =
+            call.media.audio && !_microphoneState.muted && peerInterrupted;
         final receivePlayout = _audioReceiveActivity.playoutFeedback(now);
         final receiveAt = _audioReceiveActivity.lastRxAt;
         final nativeDrops = stats['audio_tx_rtp_drops'];
@@ -2389,7 +2391,7 @@ class VeilCallMediaController implements CallMediaController {
           receiveAgeMs: receiveAt == null
               ? null
               : now.difference(receiveAt).inMilliseconds,
-          interrupted: audioInterrupted,
+          interrupted: localAudioInterrupted || peerAudioInterrupted,
           recovered: localAudioRecovered,
           peerRecoveryObserved: peerAudioRecovered,
           audioTxDrops: nativeDrops is int ? nativeDrops : null,
@@ -2562,7 +2564,8 @@ class VeilCallMediaController implements CallMediaController {
             sendAudioExpected: call.media.audio && !_microphoneState.muted,
             requireAudioReceivePlayout:
                 call.media.audio && _peerAudioCaptureEnabled,
-            audioInterrupted: audioInterrupted,
+            audioInterrupted: localAudioInterrupted,
+            peerAudioInterrupted: peerAudioInterrupted,
             audioRecoveryObserved: localAudioRecovered,
             peerRecoveryObserved: peerAudioRecovered,
             receiveAudioExpected: call.media.audio && _peerAudioCaptureEnabled,
