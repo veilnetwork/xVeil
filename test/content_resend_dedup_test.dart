@@ -308,6 +308,96 @@ void main() {
     );
   }
 
+  for (final sourceExists in [true, false]) {
+    test(
+      'a blob lookup error with a restart source present=$sourceExists',
+      () async {
+        const name = 'verified-source.bin';
+        final data = rnd(40000, 202);
+        final dir = await Directory.systemTemp.createTemp(
+          'xveil-reoffer-metadata-',
+        );
+        addTearDown(() => dir.delete(recursive: true));
+        final file = await File('${dir.path}/$name').writeAsBytes(data);
+        await mB.setFileDownloadPolicy(
+          mB.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
+        );
+        final cid = (await mA.sendFileStreaming(
+          b,
+          name,
+          data.length,
+          (offset, length) async =>
+              Uint8List.sublistView(data, offset, offset + length),
+          close: () async {},
+          sourcePath: file.path,
+        ))!;
+        await mA.dispose();
+        expect(await sA.loadFile('mf:$cid'), isNotNull);
+        if (!sourceExists) await file.delete();
+        sA.beforeFilePresence = (fileId) async {
+          if (fileId == cid) {
+            throw FileSystemException('cannot read blob metadata');
+          }
+        };
+        mA = MessagingService(tA, sA, contentPacing: Duration.zero)
+          ..sourceOpener = veilSourceOpener
+          ..start();
+
+        Future<void> reoffer(String id) => mA.deliverInbound(
+          InboundMessage(
+            src: b,
+            payload: contentReofferEnvelope(cid).withFrameId(id).encode(),
+            provenance: SenderProvenance.sessionPeer,
+          ),
+        );
+        Future<InboundMessage> next(WireKind kind) => tB
+            .messages()
+            .firstWhere(
+              (inbound) => WireEnvelope.decode(inbound.payload).kind == kind,
+            )
+            .timeout(const Duration(seconds: 1));
+        var gones = 0;
+        final subscription = tB.messages().listen((inbound) {
+          if (WireEnvelope.decode(inbound.payload).kind ==
+              WireKind.contentGone) {
+            gones++;
+          }
+        });
+        addTearDown(subscription.cancel);
+        tA.offers = 0;
+        if (sourceExists) {
+          final offered = expectLater(
+            next(WireKind.contentManifest),
+            completes,
+          );
+          await reoffer('reoffer:unreadable-blob');
+          await offered;
+          final receipt = mB.contentReceived
+              .firstWhere((event) => event.contentId == cid)
+              .timeout(const Duration(seconds: 4));
+          final arrived = expectLater(receipt, completes);
+          expect(
+            await mB.downloadContent(a, cid),
+            ContentDownloadResult.started,
+          );
+          await arrived;
+          expect(await sB.loadFile(cid), data);
+          expect(gones, 0);
+        } else {
+          await reoffer('reoffer:unreadable-blob');
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          expect(gones, 0);
+          expect(tA.offers, 0);
+          sA.beforeFilePresence = null;
+          final gone = expectLater(next(WireKind.contentGone), completes);
+          await reoffer('reoffer:confirmed-missing');
+          await gone;
+          expect(gones, 1);
+        }
+      },
+    );
+  }
+
   test(
     'an interrupted journal write leaves a restartable streamed offer',
     () async {

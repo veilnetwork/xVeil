@@ -611,16 +611,45 @@ class _MessagingContentAvailability {
     bool Function() isCurrent, {
     required Message? post,
   }) async {
-    var manifest = await _owner._loadPersistedManifest(contentId);
+    final manifest = await _owner._loadPersistedManifest(contentId);
     if (!isCurrent()) return null;
-    if (manifest != null && await _owner._storage.hasFile(contentId)) {
-      return (
-        manifest: manifest,
-        source: null,
-        sourceRecord: null,
-        servedAt: _owner._now(),
-      );
+    if (manifest != null) {
+      try {
+        if (await _owner._storage.hasFile(contentId)) {
+          return (
+            manifest: manifest,
+            source: null,
+            sourceRecord: null,
+            servedAt: _owner._now(),
+          );
+        }
+      } catch (error, stack) {
+        final restored = await _restoreReofferPathSource(
+          contentId,
+          isCurrent,
+          manifest: manifest,
+          post: post,
+        );
+        // A readable original can serve independently of the local blob
+        // tier. Otherwise its lookup failure leaves availability unknown.
+        if (restored != null || !isCurrent()) return restored;
+        Error.throwWithStackTrace(error, stack);
+      }
     }
+    return _restoreReofferPathSource(
+      contentId,
+      isCurrent,
+      manifest: manifest,
+      post: post,
+    );
+  }
+
+  Future<_ServedContent?> _restoreReofferPathSource(
+    String contentId,
+    bool Function() isCurrent, {
+    required ContentManifest? manifest,
+    required Message? post,
+  }) async {
     if (_owner.sourceOpener == null || !isCurrent()) return null;
     final record = _owner._parseServedRecord(
       await _owner._storage.getSetting('served:$contentId'),
