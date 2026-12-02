@@ -33,6 +33,7 @@ void _sample(
   int audioDrops = 0,
   bool sourcePressure = false,
   bool filledJitterReserveConfirmed = false,
+  bool quietPlayoutConfirmed = false,
   bool videoExpected = true,
   bool interrupted = false,
   bool workerStalled = false,
@@ -69,6 +70,7 @@ void _sample(
     sampledAt: _epoch.add(Duration(seconds: n)),
     sourceBudgetPressured: sourcePressure,
     filledJitterReserveConfirmed: filledJitterReserveConfirmed,
+    quietPlayoutConfirmed: quietPlayoutConfirmed,
     videoSendExpected: videoExpected,
     requireAudioReceivePlayout: true,
     requirePeerAudioPlayout: true,
@@ -98,59 +100,72 @@ CallBitrateAdapter _started() {
 }
 
 void main() {
-  test('confirmed audio recovery lets delivered video grow above the floor', () {
-    final source = CallAudioSourcePressure(singlePeerPlayout: true);
-    final adapter = CallBitrateAdapter(baseBitrateKbps: 900, baseFps: 60);
-    adapter.applyPendingTarget((_) => true);
-    adapter.applyPendingPause((_) => true);
-    const stats = {
-      'audio_rtt_route_epoch': 1,
-      'rtt_ms': 81,
-      'worker_stalled': 0,
-      'audio_soft_loss_duration_supported': 1,
-      'audio_local_soft_loss_report_us': 0,
-      'audio_peer_soft_loss_duration_supported': 1,
-      'audio_peer_soft_loss_report_us': 0,
-      'audio_local_soft_loss_window_ms': 56.5,
-      'audio_peer_soft_loss_window_ms': 93,
-    };
+  for (final receiveDelay in [90, 305]) {
+    test(
+      'delivered video grows above the floor after audio recovers to $receiveDelay ms',
+      () {
+        final source = CallAudioSourcePressure(singlePeerPlayout: true);
+        final adapter = CallBitrateAdapter(baseBitrateKbps: 900, baseFps: 60);
+        adapter.applyPendingTarget((_) => true);
+        adapter.applyPendingPause((_) => true);
+        const stats = {
+          'audio_rtt_route_epoch': 1,
+          'rtt_ms': 81,
+          'worker_stalled': 0,
+          'audio_soft_loss_duration_supported': 1,
+          'audio_local_soft_loss_report_us': 0,
+          'audio_peer_soft_loss_duration_supported': 1,
+          'audio_peer_soft_loss_report_us': 0,
+          'audio_local_soft_loss_window_ms': 56.5,
+          'audio_peer_soft_loss_window_ms': 93,
+        };
 
-    for (var n = 1; n <= 8; n++) {
-      final sequence = n < 7 ? 1 : 2;
-      final pressure = source.observe(
-        sampledAt: _epoch.add(Duration(seconds: n)),
-        sendExpected: true,
-        receiveExpected: true,
-        requirePeerPlayout: true,
-        peerDelayMs: 100,
-        peerCurrentDelayMs: 100,
-        peerTargetDelayMs: 80,
-        peerSampleSequence: sequence,
-        peerBufferGrowing: false,
-        receiveDelayMs: 305,
-        receiveTargetDelayMs: 300,
-        receiveAgeMs: 10,
-        interrupted: n == 1,
-        recovered: n > 1,
-        audioTxDrops: 0,
-        nativeStats: stats,
-      );
-      _sample(
-        adapter,
-        n,
-        receiveDelay: 305,
-        receiveTarget: 300,
-        peerDelay: 100,
-        peerTarget: 80,
-        peerSequence: sequence,
-        sourcePressure: pressure == true || source.waitingForReserveConfirmation,
-        extra: stats,
-      );
-      if (n < 7) expect(adapter.acknowledgedTarget?.maxFps, 1);
-    }
+        for (var n = 1; n <= 8; n++) {
+          final sequence = n < 7 ? 1 : 2;
+          final pressure = source.observe(
+            sampledAt: _epoch.add(Duration(seconds: n)),
+            sendExpected: true,
+            receiveExpected: true,
+            requirePeerPlayout: true,
+            peerDelayMs: 100,
+            peerCurrentDelayMs: 100,
+            peerTargetDelayMs: 80,
+            peerSampleSequence: sequence,
+            peerBufferGrowing: false,
+            receiveDelayMs: receiveDelay,
+            receiveTargetDelayMs: 300,
+            receiveAgeMs: 10,
+            interrupted: n == 1,
+            recovered: n > 1,
+            audioTxDrops: 0,
+            nativeStats: stats,
+          );
+          _sample(
+            adapter,
+            n,
+            receiveDelay: receiveDelay,
+            receiveTarget: 300,
+            peerDelay: 100,
+            peerTarget: 80,
+            peerSequence: sequence,
+            sourcePressure:
+                pressure == true || source.waitingForReserveConfirmation,
+            quietPlayoutConfirmed: source.quietPlayoutConfirmed,
+            extra: stats,
+          );
+          if (n < 7) expect(adapter.acknowledgedTarget?.maxFps, 1);
+          if (receiveDelay == 90 && n == 7) {
+            expect(
+              adapter.acknowledgedTarget!.maxFps,
+              inInclusiveRange(1, 1.25),
+            );
+          }
+        }
 
-    expect(adapter.acknowledgedTarget!.maxFps, greaterThan(1));
-  });
+        expect(adapter.acknowledgedTarget!.maxFps, greaterThan(1));
+      },
+    );
+  }
 
   Map<String, dynamic> videoTiming() => {
     'rtt_ms': 0,
@@ -528,6 +543,31 @@ void main() {
     }
     observe(14);
     expect(a.acknowledgedTarget, (maxBitrateKbps: 48, maxFps: 3.125));
+  });
+
+  test('a quiet playout probe still yields to measured failures', () {
+    for (final failure in ['growing', 'loss', 'interruption', 'source hold']) {
+      final a = _started();
+      for (var n = 3; n <= 8; n++) {
+        _sample(
+          a,
+          n,
+          rtt: 100,
+          receiveDelay: 90,
+          receiveTarget: 300,
+          quietPlayoutConfirmed: true,
+          peerGrowing: failure == 'growing',
+          loss: failure == 'loss' ? 1 : 0,
+          interrupted: failure == 'interruption',
+          sourcePressure: failure == 'source hold',
+        );
+        expect(
+          a.acknowledgedTarget!.maxFps,
+          lessThanOrEqualTo(2),
+          reason: failure,
+        );
+      }
+    }
   });
 
   test('filled reserve probes await a newer peer report after handover', () {

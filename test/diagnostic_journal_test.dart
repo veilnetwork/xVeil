@@ -981,7 +981,11 @@ void main() {
     for (var code = 0; code < phases.length; code++) {
       final journal = DiagnosticJournal(enabled: true);
       journal.recordVideoDelivery(
-        {'phase': phases[code], 'probe_interval_ms': code.isEven ? 950 : 3000},
+        {
+          'phase': phases[code],
+          'probe_interval_ms': code.isEven ? 950 : 3000,
+          'quiet_playout_probe_eligible': code == 3,
+        },
         appliedFps: 1.25,
         sourceBudgetPressured: false,
       );
@@ -990,6 +994,7 @@ void main() {
         'videoProbeIntervalMs': code.isEven ? 950 : 3000,
         'videoAppliedFps': 1.25,
         'videoSourceBudgetPressured': 0,
+        'videoQuietPlayoutProbeEligible': code == 3 ? 1 : 0,
       });
     }
   });

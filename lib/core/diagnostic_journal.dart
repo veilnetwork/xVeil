@@ -206,6 +206,7 @@ enum DiagnosticMetric {
   videoProbeIntervalMs,
   videoAppliedFps,
   videoSourceBudgetPressured,
+  videoQuietPlayoutProbeEligible,
   videoPauseSharedSourcePressure,
   videoPauseRecoveryTrialFailed,
   videoPauseRecoveryProbeUnavailable,
@@ -796,6 +797,8 @@ class DiagnosticJournal {
     'supported': DiagnosticMetric.videoDeliverySupported,
     'probe_confirmed': DiagnosticMetric.videoDeliveryProbeConfirmed,
     'queue_pressure': DiagnosticMetric.videoDeliveryQueuePressure,
+    'quiet_playout_probe_eligible':
+        DiagnosticMetric.videoQuietPlayoutProbeEligible,
   };
 
   static const _mediaFields = {

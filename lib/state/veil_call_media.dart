@@ -2552,6 +2552,9 @@ class VeilCallMediaController implements CallMediaController {
             filledJitterReserveConfirmed:
                 _sourceFeedbackQueued > 0 &&
                 _sourcePressure.filledJitterReserveConfirmed,
+            quietPlayoutConfirmed:
+                _sourceFeedbackQueued > 0 &&
+                _sourcePressure.quietPlayoutConfirmed,
             sourceRecoveryProbeRequested: sourceRecoveryProbeRequested,
             sourceRecoveryProbeReady:
                 sourceRecoveryProbe &&

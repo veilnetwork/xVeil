@@ -128,6 +128,8 @@ class CallBitrateAdapter {
   /// End-to-end quality is verified separately with decoded PCM measurements.
   static const int playoutDegradeMs = CallAudioBufferWindow.ceilingMs;
   static const int playoutRecoverMs = 160;
+  static const int quietPlayoutProbeDelayMs =
+      playoutRecoverMs + CallAudioPlayoutReserve.nominalTargetMs;
   static const int _probeRecoveryBoundaryMs = 5;
   // Keep one short audio packet of headroom when part of the recovery window
   // was measured before the transport accepted a probe.
@@ -310,6 +312,7 @@ class CallBitrateAdapter {
       'startup_ramp_sample_healthy': _startupRampSampleHealthy,
       'rtt_probe_eligible': _deliveryRttProbeEligible,
       'jitter_probe_eligible': _deliveryJitterProbeEligible,
+      'quiet_playout_probe_eligible': _deliveryQuietPlayoutProbeEligible,
       'startup_good_streak_after': _startupGoodStreak,
       'growth_pause_transient': _growthSampleTransient,
       'ramp_recovery_needed': _rampNeedsRecovery,
@@ -330,8 +333,11 @@ class CallBitrateAdapter {
   bool _startupRampSampleHealthy = false;
   bool _deliveryRttProbeEligible = false;
   bool _deliveryJitterProbeEligible = false;
+  bool _deliveryQuietPlayoutProbeEligible = false;
   bool get _deliveryTransportProbeEligible =>
-      _deliveryRttProbeEligible || _deliveryJitterProbeEligible;
+      _deliveryRttProbeEligible ||
+      _deliveryJitterProbeEligible ||
+      _deliveryQuietPlayoutProbeEligible;
   bool _growthSampleTransient = false;
   int _rampRecoverySamples = 0;
   int _lastGrowthObservation = -1;
@@ -356,7 +362,10 @@ class CallBitrateAdapter {
 
   /// Small source-owned snapshot for anonymous reports, including release AOT.
   /// Stand decision history and peer/clock identifiers remain separate.
-  Map<String, Object?> get videoDeliveryDiagnostics => _delivery.diagnostics;
+  Map<String, Object?> get videoDeliveryDiagnostics => {
+    ..._delivery.diagnostics,
+    'quiet_playout_probe_eligible': _deliveryQuietPlayoutProbeEligible,
+  };
 
   Map<String, Object?> get bufferDiagnostics => !_captureAdaptationDiagnostics
       ? const {}
@@ -584,6 +593,7 @@ class CallBitrateAdapter {
     _startupRampSampleHealthy = false;
     _deliveryRttProbeEligible = false;
     _deliveryJitterProbeEligible = false;
+    _deliveryQuietPlayoutProbeEligible = false;
     _growthSampleTransient = false;
   }
 
@@ -600,6 +610,7 @@ class CallBitrateAdapter {
     _startupRampSampleHealthy = false;
     _deliveryRttProbeEligible = false;
     _deliveryJitterProbeEligible = false;
+    _deliveryQuietPlayoutProbeEligible = false;
     _growthSampleTransient = false;
     _rampRecoverySamples = 0;
     _lastGrowthObservation = -1;
@@ -907,6 +918,7 @@ class CallBitrateAdapter {
     DateTime? sampledAt,
     bool sourceBudgetPressured = false,
     bool filledJitterReserveConfirmed = false,
+    bool quietPlayoutConfirmed = false,
     bool sparseGroupAudioRecovery = false,
     bool sourceRecoveryProbeReady = false,
     bool sourceRecoveryProbeRequested = false,
@@ -938,6 +950,7 @@ class CallBitrateAdapter {
     _startupRampSampleHealthy = false;
     _deliveryRttProbeEligible = false;
     _deliveryJitterProbeEligible = false;
+    _deliveryQuietPlayoutProbeEligible = false;
     _growthSampleTransient = false;
     _growthSampleAt = sampledAt;
     // Require a distinct peer report during this earned recovery period,
@@ -1251,6 +1264,7 @@ class CallBitrateAdapter {
       sourceBudgetPressured: sourceBudgetPressured,
       filledJitterReserveConfirmed:
           filledJitterReserveConfirmed && peerReportOnRoute,
+      quietPlayoutConfirmed: quietPlayoutConfirmed && peerReportOnRoute,
       sparseGroupAudioRecovery: sparseGroupAudioRecovery && peerReportOnRoute,
       sourceRecoveryProbeReady: sourceRecoveryProbeReady && peerReportOnRoute,
       sourceRecoveryProbeRequested:
@@ -1450,6 +1464,7 @@ class CallBitrateAdapter {
     DateTime? sampledAt,
     bool sourceBudgetPressured = false,
     bool filledJitterReserveConfirmed = false,
+    bool quietPlayoutConfirmed = false,
     bool sparseGroupAudioRecovery = false,
     bool sourceRecoveryProbeReady = false,
     bool sourceRecoveryProbeRequested = false,
@@ -1507,6 +1522,7 @@ class CallBitrateAdapter {
     _startupRampSampleHealthy = false;
     _deliveryRttProbeEligible = false;
     _deliveryJitterProbeEligible = false;
+    _deliveryQuietPlayoutProbeEligible = false;
     _growthSampleTransient = false;
     _growthSampleAt = sampledAt;
     final freshPeerSample =
@@ -1899,8 +1915,7 @@ class CallBitrateAdapter {
     // a growing/capped buffer or fresh media loss can reduce video.
     // Video-only and legacy calls retain their transport-based ladder.
     final bad = (usePlayout ? bufferPressure : networkBad) || videoStepLoss;
-    final audioPlayoutReady =
-        targetsRecovered &&
+    final audioPlayoutUsable =
         feedbackAvailable &&
         rttMs > 0 &&
         txLossPct <= 1 &&
@@ -1910,6 +1925,7 @@ class CallBitrateAdapter {
         !audioUnproven &&
         !playoutInterrupted &&
         receiveGood;
+    final audioPlayoutReady = targetsRecovered && audioPlayoutUsable;
     final belowRecoveryDelay = playoutBelow(playoutRecoverMs);
     final audioPlayoutHealthy = audioPlayoutReady && belowRecoveryDelay;
     final audioHealthyApartFromRtt = audioPlayoutHealthy && jitterGood;
@@ -1925,8 +1941,8 @@ class CallBitrateAdapter {
     // not prove an audio failure that needs another twelve healthy samples.
     // Every expected audio direction must have measured playout; legacy,
     // unknown, congested and idle producers retain the ordinary reset.
-    final measuredPlayoutPathReady =
-        audioPlayoutReady &&
+    final measuredPlayoutPathUsable =
+        audioPlayoutUsable &&
         usePlayout &&
         (!sendAudioExpected || requirePeerAudioPlayout) &&
         (!receiveAudioExpected || requireAudioReceivePlayout) &&
@@ -1936,6 +1952,8 @@ class CallBitrateAdapter {
         !sourceBudgetPressured &&
         videoSendExpected &&
         measuredVideoProgress;
+    final measuredPlayoutPathReady =
+        targetsRecovered && measuredPlayoutPathUsable;
     final measuredPlayoutPathHealthy =
         measuredPlayoutPathReady && belowRecoveryDelay;
     final measuredAudioPathHealthy = measuredPlayoutPathHealthy && jitterGood;
@@ -1992,6 +2010,19 @@ class CallBitrateAdapter {
         (rttGood || highBaselineRttWarning) &&
         !transientGrowthHeld &&
         txLossPct == 0;
+    // A conservative audio target can outlast the queue that raised it.
+    // Trial only the next decoder-acknowledged rung after measured recovery.
+    _deliveryQuietPlayoutProbeEligible =
+        _delivery.supported &&
+        quietPlayoutConfirmed &&
+        !targetsRecovered &&
+        measuredPlayoutPathUsable &&
+        requirePeerAudioPlayout &&
+        requireAudioReceivePlayout &&
+        playoutBelow(quietPlayoutProbeDelayMs) &&
+        rttGood &&
+        !_networkAudioLoss.holdingGrowth &&
+        txLossPct == 0;
     _growthSampleTransient =
         rttGrowthHold ||
         (audioWithinRecoveryLimits &&
@@ -2004,6 +2035,7 @@ class CallBitrateAdapter {
       'rtt_growth_hold': rttGrowthHold,
       'newer_video_rtt_for_probe': newerVideoProbe && _deliveryRttProbeEligible,
       'jitter_probe_eligible': _deliveryJitterProbeEligible,
+      'quiet_playout_probe_eligible': _deliveryQuietPlayoutProbeEligible,
       'relative_rtt_warning': relativeRttWarning,
       'high_baseline_rtt_warning':
           measuredAudioPathHealthy && highBaselineRttWarning,
