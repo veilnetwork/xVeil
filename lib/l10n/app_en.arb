@@ -1145,6 +1145,14 @@
   "cloudDelete": "Delete",
   "cloudDeleteTitle": "Delete from your cloud?",
   "cloudDeleteBody": "The item will disappear from every linked device. This device keeps it in the trash until you empty it.",
+  "cloudStorageUpdateFailed": "Could not update cloud storage. {reason}",
+  "@cloudStorageUpdateFailed": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
   "cloudTrash": "Trash",
   "cloudTrashEmptyState": "The trash is empty",
   "cloudTrashHint": "Deleted items stay on this device until the trash is emptied. Other devices already see them as gone.",

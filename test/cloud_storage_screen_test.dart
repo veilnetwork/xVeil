@@ -12,6 +12,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/storage/fake_kv_log_store.dart';
+import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/domain/cloud.dart';
 import 'package:xveil/domain/cloud_capability.dart';
 import 'package:xveil/domain/chat.dart';
@@ -37,6 +39,28 @@ import 'package:xveil/state/cloud_document_store.dart';
 import 'package:xveil/data/transport/veil_mailbox.dart';
 
 import 'support/fake_hv_container.dart';
+
+class _CloudIndexWriteFailure extends HiddenVolumeStorage {
+  _CloudIndexWriteFailure()
+    : super(({required password, required create}) => FakeKvLogStore());
+
+  bool refuseNext = false;
+
+  @override
+  Future<void> putSetting(String key, String value) {
+    if (refuseNext && key == 'cloud.index.v1.active') {
+      refuseNext = false;
+      return Future.error(
+        const FileSystemException(
+          'write failed',
+          '/storage/cloud-index',
+          OSError('No space left on device', 28),
+        ),
+      );
+    }
+    return super.putSetting(key, value);
+  }
+}
 
 class _Sync implements CloudSyncPort {
   final _changes = StreamController<void>.broadcast();
@@ -1348,10 +1372,12 @@ void main() {
     expect(find.text('No accepted contacts to share with'), findsOneWidget);
   });
 
-  testWidgets('deleting a file offers it back from the trash', (tester) async {
+  testWidgets('delete and restore can be retried after a failed write', (
+    tester,
+  ) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final storage = FakeHvContainer().storage();
+    final storage = _CloudIndexWriteFailure();
     await storage.open(password: 'pw', createIfMissing: true);
     var clock = 21000;
     final service = CloudService(
@@ -1387,12 +1413,24 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
-    await tester.tap(find.byType(PopupMenuButton<String>).first);
+    Future<void> delete() async {
+      await tester.tap(find.byType(PopupMenuButton<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+      await tester.pumpAndSettle();
+    }
+
+    storage.refuseNext = true;
+    await delete();
+    expect(find.text('oops.bin'), findsOneWidget);
+    expect(find.textContaining('No space left on device'), findsOneWidget);
+    expect(await service.trashedItems(), isEmpty);
+    await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
-    await tester.pumpAndSettle();
+
+    await delete();
     expect(find.text('oops.bin'), findsNothing);
     expect(await service.listItems(), isEmpty);
 
@@ -1402,9 +1440,20 @@ void main() {
     expect(find.byKey(const ValueKey('cloud-trash-dialog')), findsOneWidget);
     expect(find.text('oops.bin'), findsOneWidget);
 
-    await tester.tap(
-      find.byKey(const ValueKey('cloud-trash-restore-trash_ui')),
+    final restore = find.byKey(const ValueKey('cloud-trash-restore-trash_ui'));
+    storage.refuseNext = true;
+    await tester.tap(restore);
+    await tester.pumpAndSettle();
+    expect(restore, findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('cloud-trash-dialog')),
+        matching: find.textContaining('No space left on device'),
+      ),
+      findsOneWidget,
     );
+    expect(await service.listItems(), isEmpty);
+    await tester.tap(restore);
     await tester.pumpAndSettle();
     expect(
       find.byKey(const ValueKey('cloud-trash-restore-trash_ui')),
@@ -1422,12 +1471,7 @@ void main() {
     expect(await service.readContentRange(restored, 0, bytes.length), bytes);
 
     // And delete-forever really does empty it.
-    await tester.tap(find.byType(PopupMenuButton<String>).first);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
-    await tester.pumpAndSettle();
+    await delete();
     await openCloudMenu(tester);
     await tester.tap(find.byKey(const ValueKey('cloud-trash')));
     await tester.pumpAndSettle();
@@ -1679,7 +1723,7 @@ void main() {
   ) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final storage = FakeHvContainer().storage();
+    final storage = _CloudIndexWriteFailure();
     await storage.open(password: 'pw', createIfMissing: true);
     var clock = 16000;
     final ids = ['bulk_folder', 'na', 'nb'].iterator;
@@ -1746,6 +1790,15 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('cloud-bulk-delete')));
     await tester.pumpAndSettle();
     expect(find.text('Delete 2 items from your cloud?'), findsOneWidget);
+    storage.refuseNext = true;
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(await service.listItems().then((items) => items.single.id), 'na');
+    expect(find.text('1 selected'), findsOneWidget);
+    expect(find.textContaining('No space left on device'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('cloud-bulk-delete')));
+    await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
     await tester.pumpAndSettle();
     expect(await service.listItems(), isEmpty);

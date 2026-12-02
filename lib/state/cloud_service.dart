@@ -1212,20 +1212,19 @@ class CloudService implements ArchiveCloud {
           ? noteHeads(current)
           : [current];
       final tombstone = current.tombstone(_nextTimestamp());
-      _items[itemId] = tombstone;
-      _noteHeads.remove(itemId);
+      final trash = Map.of(_trash);
       // Only rows that actually own bytes go to the trash. A row with no
       // content id has nothing to preserve, and writing one would put a
       // `cid: null` row into the materialized index -- which the storage
       // content collector reads fail-closed, disabling the sweep outright.
       if (current.contentId != null) {
-        _trash[itemId] = CloudTrashEntry(
+        trash[itemId] = CloudTrashEntry(
           item: current,
           trashedAtMs: _nextTimestamp(),
         );
       }
-      final overflowing = await _trimTrash();
-      await _saveIndex();
+      final overflowing = _trimTrash(trash);
+      await _commitTrash(trash, item: tombstone);
       _postItemBestEffort(tombstone);
       // The trash holds the displayed revision. Retire claims for the other
       // heads and entries that no longer fit in the trash.
@@ -1262,9 +1261,7 @@ class CloudService implements ArchiveCloud {
                 ? tombstone.revision
                 : entry.item.revision);
       final restored = entry.item.restoredAs(floor + 1, _nextTimestamp());
-      _items[itemId] = restored;
-      _trash.remove(itemId);
-      await _saveIndex();
+      await _commitTrash(Map.of(_trash)..remove(itemId), item: restored);
       _postItemBestEffort(restored);
       _emit();
       return true;
@@ -1276,11 +1273,11 @@ class CloudService implements ArchiveCloud {
   Future<bool> purgeItem(String itemId) async {
     await start();
     return _serialized(() async {
-      final entry = _trash.remove(itemId);
+      final entry = _trash[itemId];
       if (entry == null) return false;
       // The persisted index must release the trash entry before shared GC can
       // collect its bytes.
-      await _saveIndex();
+      await _commitTrash(Map.of(_trash)..remove(itemId));
       await _retireLocalClaimBestEffort(entry.item);
       _emit();
       return true;
@@ -1293,8 +1290,7 @@ class CloudService implements ArchiveCloud {
     return _serialized(() async {
       if (_trash.isEmpty) return 0;
       final released = _trash.values.toList();
-      _trash.clear();
-      await _saveIndex();
+      await _commitTrash({});
       for (final entry in released) {
         await _retireLocalClaimBestEffort(entry.item);
       }
@@ -1303,15 +1299,37 @@ class CloudService implements ArchiveCloud {
     });
   }
 
+  /// Publish the live row and its trash entry in the same index generation.
+  /// Keep both views on the last committed generation while storage writes.
+  Future<void> _commitTrash(
+    Map<String, CloudTrashEntry> trash, {
+    CloudItem? item,
+  }) async {
+    final rows = item == null
+        ? _indexRows()
+        : _indexRowsFrom({
+            ..._items,
+            item.id: item,
+          }, item.deleted ? (Map.of(_noteHeads)..remove(item.id)) : _noteHeads);
+    await _writeIndex(rows, _folders.values, trash.values);
+    if (item != null) {
+      _items[item.id] = item;
+      if (item.deleted) _noteHeads.remove(item.id);
+    }
+    _trash
+      ..clear()
+      ..addAll(trash);
+  }
+
   /// Oldest entries beyond [_maxTrashEntries], removed from the map and
   /// returned so the caller can scrub them after the index has been saved.
-  Future<List<CloudTrashEntry>> _trimTrash() async {
-    if (_trash.length <= _maxTrashEntries) return const [];
-    final ordered = _trash.values.toList()
+  List<CloudTrashEntry> _trimTrash(Map<String, CloudTrashEntry> trash) {
+    if (trash.length <= _maxTrashEntries) return const [];
+    final ordered = trash.values.toList()
       ..sort((left, right) => left.trashedAtMs.compareTo(right.trashedAtMs));
-    final overflow = ordered.take(_trash.length - _maxTrashEntries).toList();
+    final overflow = ordered.take(trash.length - _maxTrashEntries).toList();
     for (final entry in overflow) {
-      _trash.remove(entry.item.id);
+      trash.remove(entry.item.id);
     }
     return overflow;
   }

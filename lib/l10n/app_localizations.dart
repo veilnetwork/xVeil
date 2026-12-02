@@ -4778,6 +4778,12 @@ abstract class AppL10n {
   /// **'The item will disappear from every linked device. This device keeps it in the trash until you empty it.'**
   String get cloudDeleteBody;
 
+  /// No description provided for @cloudStorageUpdateFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not update cloud storage. {reason}'**
+  String cloudStorageUpdateFailed(String reason);
+
   /// No description provided for @cloudTrash.
   ///
   /// In en, this message translates to:

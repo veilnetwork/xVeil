@@ -2805,6 +2805,11 @@ class AppL10nRu extends AppL10n {
       'Элемент исчезнет со всех связанных устройств. На этом устройстве он останется в корзине, пока вы её не очистите.';
 
   @override
+  String cloudStorageUpdateFailed(String reason) {
+    return 'Не удалось обновить облачное хранилище. $reason';
+  }
+
+  @override
   String get cloudTrash => 'Корзина';
 
   @override

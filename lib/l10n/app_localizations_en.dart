@@ -2775,6 +2775,11 @@ class AppL10nEn extends AppL10n {
       'The item will disappear from every linked device. This device keeps it in the trash until you empty it.';
 
   @override
+  String cloudStorageUpdateFailed(String reason) {
+    return 'Could not update cloud storage. $reason';
+  }
+
+  @override
   String get cloudTrash => 'Trash';
 
   @override

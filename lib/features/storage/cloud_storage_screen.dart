@@ -38,6 +38,9 @@ String _cloudVerificationFailure(AppL10n l, Object error) =>
           : shownCause(error, kind: 'cloud-verification'),
     );
 
+String _cloudStorageUpdateFailure(AppL10n l, Object error) =>
+    l.cloudStorageUpdateFailed(shownCause(error, kind: 'cloud-storage-update'));
+
 /// Personal-cloud surface. The signed device-group log owns the logical index;
 /// this screen only selects local replication policy and asks the service to
 /// import/fetch/verify immutable content-addressed bytes.
@@ -885,9 +888,42 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
   Future<void> _showTrash() async {
     final service = ref.read(cloudServiceProvider);
     if (service == null) return;
-    var entries = await service.trashedItems();
-    if (!mounted) return;
     final l = AppL10n.of(context);
+    List<CloudTrashEntry> entries;
+    try {
+      entries = await service.trashedItems();
+    } catch (error) {
+      if (mounted) _notice(_cloudStorageUpdateFailure(l, error));
+      return;
+    }
+    if (!mounted) return;
+    var working = false;
+    String? failure;
+    Future<void> runAction(
+      BuildContext dialog,
+      StateSetter update,
+      Future<String?> Function() action,
+    ) async {
+      if (working) return;
+      update(() {
+        working = true;
+        failure = null;
+      });
+      try {
+        final notice = await action();
+        final updated = await service.trashedItems();
+        if (!dialog.mounted) return;
+        update(() => entries = updated);
+        if (mounted && notice != null) _notice(notice);
+      } catch (error) {
+        if (dialog.mounted) {
+          update(() => failure = _cloudStorageUpdateFailure(l, error));
+        }
+      } finally {
+        if (dialog.mounted) update(() => working = false);
+      }
+    }
+
     await showDialog<void>(
       context: context,
       builder: (context) => StatefulBuilder(
@@ -896,73 +932,95 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
           title: Text(l.cloudTrash),
           content: SizedBox(
             width: 420,
-            child: entries.isEmpty
-                ? Text(l.cloudTrashEmptyState)
-                : SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          l.cloudTrashHint,
-                          style: Theme.of(context).textTheme.bodySmall,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (failure case final message?)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        message,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
                         ),
-                        const SizedBox(height: 8),
-                        for (final entry in entries)
-                          ListTile(
-                            key: ValueKey('cloud-trash-${entry.item.id}'),
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(entry.item.name),
-                            subtitle: Text(formatCloudBytes(entry.item.size)),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                TextButton(
-                                  key: ValueKey(
-                                    'cloud-trash-restore-${entry.item.id}',
-                                  ),
-                                  onPressed: () async {
-                                    final name = entry.item.name;
-                                    await service.restoreItem(entry.item.id);
-                                    entries = await service.trashedItems();
-                                    if (!context.mounted) return;
-                                    setDialogState(() {});
-                                    _notice(l.cloudTrashRestored(name));
-                                  },
-                                  child: Text(l.cloudTrashRestore),
-                                ),
-                                IconButton(
-                                  key: ValueKey(
-                                    'cloud-trash-purge-${entry.item.id}',
-                                  ),
-                                  tooltip: l.cloudTrashDeleteForever,
-                                  onPressed: () async {
-                                    await service.purgeItem(entry.item.id);
-                                    entries = await service.trashedItems();
-                                    if (!context.mounted) return;
-                                    setDialogState(() {});
-                                  },
-                                  icon: const Icon(Icons.delete_forever),
-                                ),
-                              ],
-                            ),
-                          ),
-                      ],
+                      ),
                     ),
-                  ),
+                  if (entries.isEmpty)
+                    Text(l.cloudTrashEmptyState)
+                  else ...[
+                    Text(
+                      l.cloudTrashHint,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 8),
+                    for (final entry in entries)
+                      ListTile(
+                        key: ValueKey('cloud-trash-${entry.item.id}'),
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(entry.item.name),
+                        subtitle: Text(formatCloudBytes(entry.item.size)),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            TextButton(
+                              key: ValueKey(
+                                'cloud-trash-restore-${entry.item.id}',
+                              ),
+                              onPressed: working
+                                  ? null
+                                  : () => runAction(
+                                      context,
+                                      setDialogState,
+                                      () async {
+                                        final restored = await service
+                                            .restoreItem(entry.item.id);
+                                        return restored
+                                            ? l.cloudTrashRestored(
+                                                entry.item.name,
+                                              )
+                                            : null;
+                                      },
+                                    ),
+                              child: Text(l.cloudTrashRestore),
+                            ),
+                            IconButton(
+                              key: ValueKey(
+                                'cloud-trash-purge-${entry.item.id}',
+                              ),
+                              tooltip: l.cloudTrashDeleteForever,
+                              onPressed: working
+                                  ? null
+                                  : () => runAction(
+                                      context,
+                                      setDialogState,
+                                      () async {
+                                        await service.purgeItem(entry.item.id);
+                                        return null;
+                                      },
+                                    ),
+                              icon: const Icon(Icons.delete_forever),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+            ),
           ),
           actions: [
             if (entries.isNotEmpty)
               TextButton(
                 key: const ValueKey('cloud-trash-empty'),
-                onPressed: () async {
-                  await service.emptyTrash();
-                  entries = await service.trashedItems();
-                  if (!context.mounted) return;
-                  setDialogState(() {});
-                  _notice(l.cloudTrashEmptied);
-                },
+                onPressed: working
+                    ? null
+                    : () => runAction(context, setDialogState, () async {
+                        final removed = await service.emptyTrash();
+                        return removed > 0 ? l.cloudTrashEmptied : null;
+                      }),
                 child: Text(l.cloudTrashEmptyAction),
               ),
             TextButton(
@@ -1157,12 +1215,22 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
+    Object? failure;
+    final deleted = <String>{};
     for (final id in List.of(_selectedIds)) {
       try {
         await service.deleteItem(id);
-      } catch (_) {}
+        deleted.add(id);
+      } catch (error) {
+        failure ??= error;
+      }
     }
-    if (mounted) _exitSelection();
+    if (!mounted) return;
+    setState(() {
+      _selectedIds.removeAll(deleted);
+      _selecting = _selectedIds.isNotEmpty;
+    });
+    if (failure != null) _notice(_cloudStorageUpdateFailure(l, failure));
   }
 
   void _sortDocuments(List<CloudItem> documents) {
@@ -3030,7 +3098,12 @@ class _CloudItemTileState extends State<_CloudItemTile> {
         ],
       ),
     );
-    if (confirmed == true) await widget.service.deleteItem(widget.item.id);
+    if (confirmed != true || !mounted) return;
+    try {
+      await widget.service.deleteItem(widget.item.id);
+    } catch (error) {
+      if (mounted) _notice(_cloudStorageUpdateFailure(l, error));
+    }
   }
 
   Future<void> _share() async {

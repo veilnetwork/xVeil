@@ -2802,6 +2802,11 @@ class AppL10nEs extends AppL10n {
       'El elemento desaparecerá de todos los dispositivos vinculados. Este dispositivo lo conserva en la papelera hasta que la vacíes.';
 
   @override
+  String cloudStorageUpdateFailed(String reason) {
+    return 'No se pudo actualizar el almacenamiento en la nube. $reason';
+  }
+
+  @override
   String get cloudTrash => 'Papelera';
 
   @override

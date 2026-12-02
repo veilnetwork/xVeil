@@ -1124,6 +1124,7 @@
   "cloudDelete": "Eliminar",
   "cloudDeleteTitle": "¿Eliminar de tu nube?",
   "cloudDeleteBody": "El elemento desaparecerá de todos los dispositivos vinculados. Este dispositivo lo conserva en la papelera hasta que la vacíes.",
+  "cloudStorageUpdateFailed": "No se pudo actualizar el almacenamiento en la nube. {reason}",
   "cloudTrash": "Papelera",
   "cloudTrashEmptyState": "La papelera está vacía",
   "cloudTrashHint": "Los elementos eliminados siguen en este dispositivo hasta que se vacía la papelera. Los demás dispositivos ya los ven como eliminados.",

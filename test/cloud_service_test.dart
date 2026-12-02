@@ -2173,6 +2173,99 @@ void main() {
     },
   );
 
+  for (final operation in ['delete', 'restore', 'purge', 'empty']) {
+    test(
+      'a refused $operation leaves cloud data and trash retryable',
+      () async {
+        final storage = _CloudIndexWriteGate();
+        await storage.open(password: 'pw', createIfMissing: true);
+        addTearDown(storage.close);
+        CloudService open() => CloudService(
+          storage,
+          _FakeSync(_id(1))..connected = false,
+          contentReceived: const Stream.empty(),
+          integrityChecks: false,
+        );
+
+        final service = open();
+        addTearDown(service.close);
+        final item = await service.saveTextNote(
+          title: 'Document',
+          body: 'Original',
+        );
+        if (operation != 'delete') await service.deleteItem(item.id);
+        final second = await service.saveTextNote(
+          title: 'Keep',
+          body: 'Second',
+        );
+        await service.deleteItem(second.id);
+
+        Future<Object?> mutate() async => switch (operation) {
+          'delete' => await service.deleteItem(item.id).then((_) => true),
+          'restore' => await service.restoreItem(item.id),
+          'purge' => await service.purgeItem(item.id),
+          _ => await service.emptyTrash(),
+        };
+
+        Future<Map<String, Set<String>>> view(CloudService cloud) async => {
+          'live': {for (final item in await cloud.listItems()) item.id},
+          'trash': {
+            for (final entry in await cloud.trashedItems()) entry.item.id,
+          },
+        };
+        final before = await view(service);
+        const noSpace = FileSystemException(
+          'write failed',
+          '/storage/cloud-index',
+          OSError('No space left on device', 28),
+        );
+        final writing = Completer<void>();
+        final refuse = Completer<void>();
+        storage.beforePublish = () async {
+          writing.complete();
+          await refuse.future;
+          throw noSpace;
+        };
+        final refused = expectLater(mutate(), throwsA(same(noSpace)));
+        await writing.future;
+        try {
+          expect(await view(service), before);
+        } finally {
+          refuse.complete();
+          await refused;
+        }
+
+        expect(await view(service), before);
+        final refs = await storage.sharedContentReferenceSnapshot();
+        expect(
+          refs.referencedContentIds,
+          containsAll([item.contentId, second.contentId]),
+        );
+
+        expect(await mutate(), operation == 'empty' ? 2 : true);
+        final after = <String, Set<String>>{
+          'live': {if (operation == 'restore') item.id},
+          'trash': {
+            if (operation != 'empty') second.id,
+            if (operation == 'delete') item.id,
+          },
+        };
+        expect(await view(service), after);
+        await service.close();
+
+        final reopened = open();
+        addTearDown(reopened.close);
+        expect(await view(reopened), after);
+        if (operation == 'restore') {
+          expect(
+            await reopened.loadTextNote((await reopened.listItems()).single),
+            'Original',
+          );
+        }
+      },
+    );
+  }
+
   test(
     'a trashed row keeps this device claiming the copy it still holds',
     () async {
