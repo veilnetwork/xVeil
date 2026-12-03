@@ -120,12 +120,14 @@ class CallBitrateAdapter {
   DateTime? _directVideoStartupAt;
   int? _previousHandoverRttEpoch;
   bool _videoPausedAtDirectHandover = false;
+  bool _directVideoStartupWaitingForGrowth = false;
 
   /// Called only after a live native media route has committed.
   void noteDirectHandover(DateTime? at) {
     _directHandoverAt = at;
     _directVideoStartupAt = at;
     _previousHandoverRttEpoch = at == null ? null : _lastRttRouteEpoch;
+    _directVideoStartupWaitingForGrowth = false;
     _videoPausedAtDirectHandover =
         at != null && (_appliedPause == true || audioReserve);
   }
@@ -641,6 +643,16 @@ class CallBitrateAdapter {
       _lastGrowthObservation = _bufferObservationSequence;
       _lastGrowthAt = _growthSampleAt;
     }
+    final reduced =
+        previous != null &&
+        (proposed.maxFps < previous.maxFps ||
+            proposed.maxBitrateKbps < previous.maxBitrateKbps);
+    if (_directVideoStartupWaitingForGrowth && (grows || reduced)) {
+      _directVideoStartupWaitingForGrowth = false;
+      _directVideoStartupAt = reduced
+          ? null
+          : (_growthSampleAt ?? DateTime.now());
+    }
     if (atFloor && !_audioReserve && proposed == desired) {
       // A report that preceded this trial cannot prove it failed.
       _floorPeerSampleSequence = _lastPeerSampleSequence;
@@ -651,10 +663,7 @@ class CallBitrateAdapter {
     if (_delivery.supported && proposed != previous) {
       _delivery.applied(
         _growthSampleAt ?? DateTime.now(),
-        reduced:
-            previous != null &&
-            (proposed.maxFps < previous.maxFps ||
-                proposed.maxBitrateKbps < previous.maxBitrateKbps),
+        reduced: reduced,
       );
     }
     _deliveryProbe = false;
@@ -707,10 +716,15 @@ class CallBitrateAdapter {
       }
     }
     if (!applied) return false;
+    if (desired && _directVideoStartupWaitingForGrowth) {
+      _directVideoStartupWaitingForGrowth = false;
+      _directVideoStartupAt = null;
+    }
     if (!desired && _appliedPause == true && _videoPausedAtDirectHandover) {
-      // The decoder cannot confirm video while the sender is paused. Start
-      // the bounded ramp when the native gate actually accepts the resume.
+      // The one-fps retry can run before timing or decoder progress arrives.
+      // Keep the bounded ramp available until native accepts a growth step.
       _directVideoStartupAt = _growthSampleAt ?? _directVideoStartupAt;
+      _directVideoStartupWaitingForGrowth = true;
       _videoPausedAtDirectHandover = false;
     }
     _appliedPause = desired;
@@ -722,6 +736,7 @@ class CallBitrateAdapter {
   /// A diagnostic override changed native state outside this policy.
   void invalidateAppliedTarget() {
     _delivery.reset();
+    _directVideoStartupWaitingForGrowth = false;
     _pendingResolutionTrialAudioCuts = null;
     _deliveryTarget = null;
     _deliveryProbe = false;
@@ -1327,7 +1342,7 @@ class CallBitrateAdapter {
         _previousHandoverRttEpoch != null &&
         _withinWindow(now, _directVideoStartupAt, const Duration(seconds: 12));
     final directHandoverProbe =
-        directHandoverActive &&
+        (directHandoverActive || _directVideoStartupWaitingForGrowth) &&
         _freshDirectRouteAudio(stats, peerAudioSampleSequence);
     final videoTimingAvailable =
         supportsLowRateVideo &&

@@ -360,6 +360,75 @@ void main() {
     expect(a.acknowledgedTarget!.maxFps, 2);
   });
 
+  test('a resumed handover retains its bounded ramp until timing arrives', () {
+    final a = CallBitrateAdapter(
+      baseBitrateKbps: 900,
+      baseFps: 60,
+      initialLevel: 4,
+    );
+    a.applyPendingTarget((_) => true);
+    a.applyPendingPause((_) => true);
+
+    void observe(
+      int n,
+      int route,
+      int decoded, {
+      int rtt = 80,
+      bool interrupted = false,
+      bool apply = true,
+    }) {
+      _sample(
+        a,
+        n,
+        rtt: rtt,
+        receiveTarget: 500,
+        peerTarget: 500,
+        relayCamera: route == 1,
+        interrupted: interrupted,
+        decoder: {..._decoder(decoded), 'route_epoch': route},
+        extra: {
+          'audio_rtt_route_epoch': route,
+          'video_rtt_route_epoch': route,
+          'audio_feedback_reports': rtt == 0 ? 0 : 1,
+          'audio_local_soft_loss_window_ms': 0,
+          'audio_peer_soft_loss_window_ms': 0,
+        },
+        apply: apply,
+      );
+      a.applyPendingPause((_) => true);
+    }
+
+    observe(1, 1, 1);
+    for (var n = 2; n <= 4; n++) {
+      observe(n, 1, 1, interrupted: true);
+    }
+    expect(a.acknowledgedPause, isTrue);
+    a.noteDirectHandover(_epoch.add(const Duration(seconds: 5)));
+    for (var n = 5; n <= 24; n++) {
+      observe(n, 2, 1, rtt: 0, interrupted: true);
+    }
+    for (var n = 25; n <= 27; n++) {
+      observe(n, 2, 1, rtt: 0);
+    }
+    expect(a.acknowledgedPause, isFalse);
+    for (var n = 28; n <= 45; n++) {
+      observe(n, 2, n, rtt: 0);
+      expect(a.acknowledgedTarget!.maxFps, 1);
+    }
+    observe(46, 2, 46, apply: false);
+    expect(a.videoDeliveryDiagnostics['direct_handover_probe_eligible'], isTrue);
+    expect(a.applyPendingTarget((_) => false), isFalse);
+    expect(a.acknowledgedTarget!.maxFps, 1);
+    observe(61, 2, 61);
+    expect(a.acknowledgedTarget!.maxFps, 2);
+    observe(62, 2, 61); // No decoder ACK beyond the applied probe.
+    expect(a.acknowledgedTarget!.maxFps, 2);
+    observe(63, 2, 63);
+    expect(a.acknowledgedTarget!.maxFps, 4);
+    observe(74, 2, 74);
+    expect(a.videoDeliveryDiagnostics['direct_handover_probe_eligible'], isFalse);
+  });
+
   test(
     'a handover buffer hold preserves cadence until actual audio failure',
     () {
