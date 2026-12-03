@@ -116,6 +116,93 @@ CallBitrateAdapter _started() {
 }
 
 void main() {
+  const quietAudio = {
+    'audio_local_soft_loss_window_ms': 0,
+    'audio_peer_soft_loss_window_ms': 0,
+  };
+
+  for (final peerLag in [false, true]) {
+    test('subsecond lag alone does not pause verified audio, peer=$peerLag', () {
+      final a = CallBitrateAdapter(
+        baseBitrateKbps: 900,
+        baseFps: 60,
+        initialLevel: 4,
+      );
+      a.applyPendingTarget((_) => true);
+      a.applyPendingPause((_) => true);
+      void observe(int n, int buffered) {
+        _sample(
+          a,
+          n,
+          rtt: 138,
+          receiveDelay: peerLag ? 123 : 758,
+          receiveBufferedDelay: peerLag ? 123 : buffered,
+          peerDelay: peerLag ? 758 : 123,
+          peerBufferedDelay: peerLag ? buffered : 123,
+          receiveTarget: 500,
+          peerTarget: 500,
+          relayCamera: true,
+          extra: {...quietAudio, 'audio_rx_native_age_ms': 648},
+        );
+        a.applyPendingPause((_) => true);
+      }
+
+      for (var n = 1; n <= 8; n++) {
+        observe(n, 181);
+        expect(a.audioBufferPressure, isTrue);
+        expect(a.acknowledgedTarget!.maxFps, 1);
+        expect(a.acknowledgedPause, isFalse);
+      }
+      observe(9, 740);
+      observe(10, 740);
+      expect(a.acknowledgedPause, isTrue);
+    });
+  }
+
+  test('sparse recovery tolerates one brief receive gap with quiet queues', () {
+    final a = CallBitrateAdapter(
+      baseBitrateKbps: 900,
+      baseFps: 60,
+      initialLevel: 4,
+    );
+    a.applyPendingTarget((_) => true);
+    a.applyPendingPause((_) => true);
+
+    void observe(int n, {int age = 213, int rtt = 138, bool failed = false}) {
+      _sample(
+        a,
+        n,
+        rtt: rtt,
+        receiveDelay: 173,
+        receiveBufferedDelay: 173,
+        peerDelay: 758,
+        peerBufferedDelay: 181,
+        receiveTarget: 500,
+        peerTarget: 500,
+        relayCamera: true,
+        interrupted: failed,
+        extra: {...quietAudio, 'audio_rx_native_age_ms': age},
+      );
+      a.applyPendingPause((_) => true);
+    }
+
+    for (var n = 1; n <= 4; n++) {
+      observe(n, failed: true);
+    }
+    expect(a.acknowledgedPause, isTrue);
+    for (var n = 5; n <= 8; n++) {
+      observe(n, rtt: 7913);
+      expect(a.acknowledgedPause, isTrue);
+    }
+    observe(9);
+    observe(10, age: 648);
+    observe(11);
+    expect(a.acknowledgedPause, isTrue);
+    observe(12);
+    expect(a.acknowledgedPause, isFalse);
+    expect(a.acknowledgedTarget!.maxFps, 1);
+  });
+
   test('upstream lag alone permits the one-fps trial after playout recovers', () {
     final a = CallBitrateAdapter(
       baseBitrateKbps: 900,

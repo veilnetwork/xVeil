@@ -1937,16 +1937,49 @@ class CallBitrateAdapter {
         peerAudioSampleSequence == null ||
         _floorPeerSampleSequence == null ||
         peerAudioSampleSequence > _floorPeerSampleSequence!;
+    int? measuredQueue(int? buffered, int? current) =>
+        buffered != null &&
+            buffered >= 0 &&
+            current != null &&
+            buffered <= current
+        ? buffered
+        : null;
+    final receiveQueue = measuredQueue(
+      audioReceiveBufferedDelayMs,
+      audioReceiveDelayMs,
+    );
+    final peerQueue = hasCurrentPeerDelay
+        ? measuredQueue(peerBufferedAudioDelayMs, currentPeerDelay)
+        : null;
+    final verifiedDuplexQueues =
+        audioSoftLossBelowThreshold &&
+        requireAudioReceivePlayout &&
+        requirePeerAudioPlayout &&
+        audioReceiveTargetCoherent &&
+        peerAudioTargetCoherent &&
+        receiveQueue != null &&
+        peerQueue != null &&
+        peerAudioSampleSequence != null &&
+        peerAudioSampleSequence > 0;
+    final recentAudio =
+        audioReceiveAgeMs != null &&
+        audioReceiveAgeMs >= 0 &&
+        audioReceiveAgeMs < audioReceivePauseMs;
+    // At the applied sparse floor, use real queue measurements when present.
+    // Composite pressure still guards growth. On verified duplex audio a
+    // subsecond estimate by itself cannot establish a full camera pause.
+    final floorReceiveDelay = receiveQueue ?? audioReceiveDelayMs;
+    final floorPeerDelay = peerQueue ?? currentPeerDelay;
     final measuredFloor = atFloor && !_audioReserve && videoFloorApplied;
     final floorReceivePressure = _floorReceiveBuffer.observe(
-      measuredFloor && requireAudioReceivePlayout ? audioReceiveDelayMs : null,
+      measuredFloor && requireAudioReceivePlayout ? floorReceiveDelay : null,
       sampledAt: sampledAt,
       targetDelayMs: receiveReserveTarget,
       bufferedDelayMs: audioReceiveBufferedDelayMs,
     );
     final floorPeerPressure = _floorPeerBuffer.observe(
       measuredFloor && peerTrialMeasured && requirePeerAudioPlayout
-          ? currentPeerDelay
+          ? floorPeerDelay
           : null,
       sequence: peerAudioSampleSequence,
       sampledAt: sampledAt,
@@ -1961,12 +1994,31 @@ class CallBitrateAdapter {
         receivePressureDelay != null && receivePressureDelay >= playoutDegradeMs;
     final peerBufferCeiling =
         peerPressureDelay != null && peerPressureDelay >= playoutDegradeMs;
+    final recentDuplexPlayout =
+        verifiedDuplexQueues && recentAudio && rttMs < severeRttMs;
+    bool floorCeiling(int? pressure, int? buffered, int credit) {
+      if (pressure == null || pressure < playoutDegradeMs) return false;
+      return !recentDuplexPlayout ||
+          pressure >= audioReceivePauseMs ||
+          (buffered ?? 0) >= playoutDegradeMs + credit;
+    }
+
+    final floorReceiveCeiling = floorCeiling(
+      receivePressureDelay,
+      receiveQueue,
+      receiveReserveCredit,
+    );
+    final floorPeerCeiling = floorCeiling(
+      peerPressureDelay,
+      peerQueue,
+      peerReserveCredit,
+    );
     final floorReceiveFailure =
-        receiveBufferPressure && (floorReceivePressure || receiveBufferCeiling);
+        receiveBufferPressure && (floorReceivePressure || floorReceiveCeiling);
     final floorPeerFailure =
         peerBufferPressure &&
         peerTrialMeasured &&
-        (floorPeerPressure || peerBufferCeiling);
+        (floorPeerPressure || floorPeerCeiling);
     final floorBufferFailure =
         !audioBufferDelayOnly && (floorReceiveFailure || floorPeerFailure);
     final newDrops = _lastTxDrops != null && txDrops > _lastTxDrops!;
@@ -2453,37 +2505,22 @@ class CallBitrateAdapter {
     // Transport lag can exceed the strict growth rail while both actual
     // playout queues remain small. Confirm the separation from current
     // receiver measurements before admitting the one-fps floor.
-    bool smallPlayoutQueue(int? buffered, int? current, int? pressure) =>
-        buffered != null &&
-        buffered >= 0 &&
-        buffered < quietPlayoutProbeDelayMs &&
-        current != null &&
-        buffered <= current &&
-        pressure != null &&
-        (pressure < playoutRecoverMs || buffered < pressure);
-    final upstreamLagOnlyRecovery =
+    final sparsePlayoutReady =
         _appliedPause == true &&
-        audioBufferDelayOnly &&
-        measuredPlayoutReady &&
-        audioSoftLossBelowThreshold &&
+        verifiedDuplexQueues &&
+        feedbackAvailable &&
+        !audioUnproven &&
+        !freshAudioLoss &&
+        sendRepairAllowsProbe &&
+        receiveRepairAllowsProbe &&
         !sourceBudgetPressured &&
-        requirePeerAudioPlayout &&
-        requireAudioReceivePlayout &&
-        hasCurrentPeerDelay &&
-        peerAudioSampleSequence != null &&
         peerPlayoutUpdatedWhilePaused &&
-        smallPlayoutQueue(
-          audioReceiveBufferedDelayMs,
-          audioReceiveDelayMs,
-          receivePressureDelay,
-        ) &&
-        smallPlayoutQueue(
-          peerBufferedAudioDelayMs,
-          currentPeerDelay,
-          peerPressureDelay,
-        ) &&
-        playoutBelow(audioReceivePauseMs) &&
-        !belowRecoveryDelay;
+        rttMs < severeRttMs &&
+        receiveQueue - receiveReserveCredit < quietPlayoutProbeDelayMs &&
+        peerQueue - peerReserveCredit < quietPlayoutProbeDelayMs &&
+        playoutBelow(audioReceivePauseMs);
+    final upstreamLagOnlyRecovery =
+        sparsePlayoutReady && receiveGood && !belowRecoveryDelay;
     final measuredPlayoutHealthy =
         measuredPlayoutReady &&
         (belowRecoveryDelay ||
@@ -2618,12 +2655,11 @@ class CallBitrateAdapter {
     // Opus DTX. It earns no credit. Preserve the earlier healthy observation
     // until the next sample verifies playout. A second gap or a measured
     // impairment clears the streak through the ordinary reset below.
-    final heldForHandoverReceiveGap =
+    final heldForBriefReceiveGap =
         mayRecover &&
-        handoverPlayoutReady &&
+        (handoverPlayoutReady || sparsePlayoutReady) &&
         !receiveGood &&
-        audioReceiveAgeMs != null &&
-        audioReceiveAgeMs < audioReceivePauseMs &&
+        recentAudio &&
         _audioRecoveryStreak > 0 &&
         !_audioRecoveryBoundaryHeld;
     final pendingProbeHeadroom = playoutBelow(
@@ -2664,7 +2700,7 @@ class CallBitrateAdapter {
             useEarlyReserve && !measuredPlayoutHealthy && !audioGood;
         return target;
       }
-    } else if (heldForHandoverReceiveGap) {
+    } else if (heldForBriefReceiveGap) {
       _audioRecoveryBoundaryHeld = true;
     } else if (mayRecover &&
         _appliedPause == true &&
@@ -2715,7 +2751,7 @@ class CallBitrateAdapter {
         bufferPressure: bufferPressure || bufferGrowing,
         headroomInsufficient: !belowRecoveryDelay,
         sourcePressure: sourceBudgetPressured,
-        heldForReceiveGap: heldForHandoverReceiveGap,
+        heldForReceiveGap: heldForBriefReceiveGap,
         upstreamLagOnly: upstreamLagOnlyRecovery,
       );
     }
@@ -2755,11 +2791,11 @@ class CallBitrateAdapter {
           if (qualifiedSendLoss) DiagnosticMetric.videoPausePeerAudioDamage,
           if (qualifiedReceiveLoss) DiagnosticMetric.videoPauseLocalAudioDamage,
           if (usePlayout && floorReceiveFailure)
-            receiveBufferCeiling
+            floorReceiveCeiling
                 ? DiagnosticMetric.videoPauseLocalBufferCeiling
                 : DiagnosticMetric.videoPauseLocalBufferGrowth,
           if (usePlayout ? floorPeerFailure : peerPlayoutOutage)
-            peerBufferCeiling
+            (usePlayout ? floorPeerCeiling : peerBufferCeiling)
                 ? DiagnosticMetric.videoPausePeerBufferCeiling
                 : DiagnosticMetric.videoPausePeerBufferGrowth,
           if (!usePlayout && receiveOutage)
