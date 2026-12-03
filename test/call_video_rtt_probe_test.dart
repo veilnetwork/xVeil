@@ -243,7 +243,7 @@ void main() {
     expect(adapter.acknowledgedTarget!.maxFps, 16);
   });
 
-  test('a direct handover can reopen the sparse camera before an RTT echo', () {
+  void checkHandoverResumeWithoutRtt(int delay) {
     final a = CallBitrateAdapter(
       baseBitrateKbps: 900,
       baseFps: 60,
@@ -285,21 +285,31 @@ void main() {
     }
     expect(a.acknowledgedPause, isTrue);
     a.noteDirectHandover(_epoch.add(const Duration(seconds: 5)));
-    for (var n = 5; n <= 8; n++) {
+    for (var n = 5; n <= 8 + delay; n++) {
       observe(n, 2, 10); // The only peer report is from the relay.
       expect(a.acknowledgedPause, isTrue);
     }
-    observe(9, 2, 11);
-    observe(10, 2, 11, interrupted: true);
-    observe(11, 2, 12);
-    observe(12, 2, 12, receiveAgeMs: 650);
+    observe(9 + delay, 2, 11);
+    observe(10 + delay, 2, 11, interrupted: true);
+    observe(11 + delay, 2, 12);
+    observe(12 + delay, 2, 12, receiveAgeMs: 650);
     expect(a.acknowledgedPause, isTrue);
-    observe(13, 2, 12);
+    observe(13 + delay, 2, 12);
     expect(a.acknowledgedPause, isTrue);
-    observe(14, 2, 12);
+    observe(14 + delay, 2, 12);
     expect(a.acknowledgedPause, isFalse);
     expect(a.acknowledgedTarget!.maxFps, 1);
-  });
+  }
+
+  test(
+    'a direct handover can reopen the sparse camera before an RTT echo',
+    () => checkHandoverResumeWithoutRtt(0),
+  );
+
+  test(
+    'a paused camera can reopen before an RTT echo after startup expires',
+    () => checkHandoverResumeWithoutRtt(20),
+  );
 
   test('late native resume opens a fresh decoder-acknowledged direct ramp', () {
     final a = CallBitrateAdapter(

@@ -136,12 +136,16 @@ class CallBitrateAdapter {
   bool directHandoverSettling(DateTime now) =>
       _withinWindow(now, _directHandoverAt, const Duration(seconds: 4));
 
+  // A camera paused across the handover can recover after the startup window.
+  // Keep the new route's playout checks for that sparse retry.
   bool directHandoverHasFreshAudio(
     DateTime now,
     Map<String, dynamic> stats,
-    int? peerSequence,
-  ) =>
-      _withinWindow(now, _directHandoverAt, const Duration(seconds: 12)) &&
+    int? peerSequence, {
+    bool resumePausedVideo = false,
+  }) =>
+      (_withinWindow(now, _directHandoverAt, const Duration(seconds: 12)) ||
+          (resumePausedVideo && _videoPausedAtDirectHandover)) &&
       _freshDirectRouteAudio(stats, peerSequence);
 
   bool _freshDirectRouteAudio(
@@ -1444,7 +1448,12 @@ class CallBitrateAdapter {
       directHandoverProbe: directHandoverProbe,
       allowDirectHandoverResume:
           supportsLowRateVideo &&
-          directHandoverHasFreshAudio(now, stats, peerAudioSampleSequence) &&
+          directHandoverHasFreshAudio(
+            now,
+            stats,
+            peerAudioSampleSequence,
+            resumePausedVideo: true,
+          ) &&
           videoSendExpected &&
           requiredReports == 1 &&
           stats['worker_stalled'] == 0 &&
