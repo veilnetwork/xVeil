@@ -29,6 +29,7 @@ void main() {
     bool recovered = false,
     bool useMeasuredAudioDamage = false,
     bool directHandoverSettling = false,
+    bool directHandoverFreshAudio = false,
     DateTime? at,
     Map<String, dynamic>? nativeStats,
   }) => policy.observe(
@@ -60,6 +61,7 @@ void main() {
     recovered: recovered,
     useMeasuredAudioDamage: useMeasuredAudioDamage,
     directHandoverSettling: directHandoverSettling,
+    directHandoverFreshAudio: directHandoverFreshAudio,
   );
 
   void recover(
@@ -1486,6 +1488,74 @@ void main() {
     observe(3, route: 2);
     expect(policy.measuredAudioPressure, isNull);
     expect(observe(4, route: 2, interrupted: true), isTrue);
+    expect(policy.measuredAudioPressure, isTrue);
+  });
+
+  test('quiet handover playout can release encoder pressure before RTT', () {
+    final policy = CallAudioSourcePressure(singlePeerPlayout: true);
+    void observe(int sequence, {bool freshRoute = true, bool damaged = false}) {
+      sample(
+        policy,
+        peer: 200,
+        currentPeer: 200,
+        targetPeer: 500,
+        peerSequence: sequence,
+        peerGrowing: false,
+        local: 205,
+        targetLocal: 500,
+        interrupted: damaged,
+        useMeasuredAudioDamage: true,
+        directHandoverFreshAudio: freshRoute,
+        nativeStats: {
+          ...measured,
+          'audio_rtt_route_epoch': 2,
+          'rtt_ms': 0,
+          'audio_local_soft_loss_window_ms': damaged ? 600 : 0,
+          'audio_peer_soft_loss_window_ms': 0,
+        },
+      );
+    }
+
+    observe(1, damaged: true);
+    for (var n = 2; n <= 5; n++) {
+      observe(n, freshRoute: false);
+      expect(policy.quietPlayoutConfirmed, isFalse);
+    }
+    for (var n = 0; n < 4; n++) {
+      observe(6);
+      expect(policy.quietPlayoutConfirmed, isFalse);
+    }
+    observe(7);
+    expect(policy.quietPlayoutConfirmed, isTrue);
+    expect(policy.measuredAudioPressure, isFalse);
+    expect(policy.reserveSupportsRecoveryProbe, isFalse);
+    observe(8, damaged: true);
+    expect(policy.measuredAudioPressure, isTrue);
+  });
+
+  test('an unfilled target withholds growth without cutting frame size', () {
+    final policy = CallAudioSourcePressure(singlePeerPlayout: true);
+    bool? observe(int sequence, int local) => sample(
+      policy,
+      peer: 90,
+      currentPeer: 90,
+      peerSequence: sequence,
+      peerGrowing: false,
+      local: local,
+      targetLocal: 500,
+      useMeasuredAudioDamage: true,
+      nativeStats: {
+        ...measured,
+        'audio_rtt_route_epoch': 1,
+        'rtt_ms': 75,
+        'audio_local_soft_loss_window_ms': 0,
+        'audio_peer_soft_loss_window_ms': 0,
+      },
+    );
+
+    expect(observe(1, 100), isTrue);
+    expect(policy.measuredAudioPressure, isNull);
+    expect(observe(2, 1500), isTrue);
     expect(policy.measuredAudioPressure, isTrue);
   });
 

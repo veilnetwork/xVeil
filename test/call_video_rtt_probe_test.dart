@@ -147,6 +147,56 @@ void main() {
     expect(adapter.acknowledgedTarget!.maxFps, 16);
   });
 
+  test('a direct handover can reopen the sparse camera before an RTT echo', () {
+    final a = CallBitrateAdapter(
+      baseBitrateKbps: 900,
+      baseFps: 60,
+      initialLevel: 4,
+    );
+    a.applyPendingTarget((_) => true);
+    a.applyPendingPause((_) => true);
+
+    void observe(int n, int route, int sequence, {bool interrupted = false}) {
+      _sample(
+        a,
+        n,
+        rtt: route == 1 ? 80 : 0,
+        relayCamera: route == 1,
+        peerSequence: sequence,
+        interrupted: interrupted,
+        extra: {
+          'audio_rtt_route_epoch': route,
+          'video_rtt_route_epoch': route,
+          'audio_feedback_reports': route == 1 ? 1 : 0,
+          'video_feedback_reports': route == 1 ? 1 : 0,
+          'audio_local_soft_loss_window_ms': 0,
+          'audio_peer_soft_loss_window_ms': 0,
+        },
+      );
+      a.applyPendingPause((_) => true);
+    }
+
+    observe(1, 1, 7);
+    for (var n = 2; n <= 4; n++) {
+      observe(n, 1, n + 6, interrupted: true);
+    }
+    expect(a.acknowledgedPause, isTrue);
+    a.noteDirectHandover(_epoch.add(const Duration(seconds: 5)));
+    for (var n = 5; n <= 8; n++) {
+      observe(n, 2, 10); // The only peer report is from the relay.
+      expect(a.acknowledgedPause, isTrue);
+    }
+    observe(9, 2, 11);
+    observe(10, 2, 11, interrupted: true);
+    for (var n = 11; n <= 12; n++) {
+      observe(n, 2, 12);
+      expect(a.acknowledgedPause, isTrue);
+    }
+    observe(13, 2, 12);
+    expect(a.acknowledgedPause, isFalse);
+    expect(a.acknowledgedTarget!.maxFps, 1);
+  });
+
   test(
     'a handover buffer hold preserves cadence until actual audio failure',
     () {

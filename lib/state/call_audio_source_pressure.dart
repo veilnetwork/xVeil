@@ -1,3 +1,4 @@
+import '../core/diagnostic_journal.dart';
 import 'call_bitrate_adapter.dart';
 import 'call_audio_playout_reserve.dart';
 import 'call_audio_buffer_window.dart';
@@ -122,6 +123,7 @@ class CallAudioSourcePressure {
     bool recovered = false,
     bool useMeasuredAudioDamage = false,
     bool directHandoverSettling = false,
+    bool directHandoverFreshAudio = false,
     bool? peerRecoveryObserved,
     Map<String, dynamic>? nativeStats,
   }) {
@@ -425,14 +427,17 @@ class CallAudioSourcePressure {
         sampledAt != null &&
         hasRouteEpoch &&
         !routeChanged &&
-        rttMs is num &&
-        rttMs > 0 &&
-        rttMs < CallBitrateAdapter.severeRttMs &&
         peerBufferGrowing == false &&
         peerSampleSequence != null &&
         peerSampleSequence > 0;
+    final measuredRttUsable =
+        rttMs is num && rttMs > 0 && rttMs < CallBitrateAdapter.severeRttMs;
     final reserveMeasured =
-        playoutMeasured && playoutStable && peerCredit > 0 && receiveCredit > 0;
+        playoutMeasured &&
+        measuredRttUsable &&
+        playoutStable &&
+        peerCredit > 0 &&
+        receiveCredit > 0;
     const fastReservePressureMs = CallBitrateAdapter.quietPlayoutProbeDelayMs;
     final damageBelowThreshold = CallAudioSoftLoss.bothWindowsBelowThreshold(
       nativeStats,
@@ -444,6 +449,7 @@ class CallAudioSourcePressure {
     // the video decoder to test headroom under those conditions.
     final quietPlayout =
         playoutMeasured &&
+        (measuredRttUsable || (rttMs == 0 && directHandoverFreshAudio)) &&
         !measuredFailure &&
         belowDamageThreshold &&
         peerTarget != null &&
@@ -495,7 +501,36 @@ class CallAudioSourcePressure {
     final encoderAudioHealthy =
         (measuredHealthy && (!transient || durationKnown)) ||
         (useMeasuredAudioDamage && quietConfirmed && !shortHold);
-    _measuredAudioPressure = bad ? true : (encoderAudioHealthy ? false : null);
+    // A requested reserve can hold growth until it fills. Only an observed
+    // fault may shrink encoded frames on a measured two-party media route.
+    final encoderPressure = useMeasuredAudioDamage && singlePeerPlayout
+        ? measuredFailure
+        : bad;
+    _measuredAudioPressure = encoderPressure
+        ? true
+        : (encoderAudioHealthy ? false : null);
+    if (kDiagnosticReportEnabled &&
+        useMeasuredAudioDamage &&
+        singlePeerPlayout &&
+        (encoderPressure || (reserveUnfilled && !encoderAudioHealthy))) {
+      diagnosticJournal.record(
+        DiagnosticEvent.videoEncoderAudioDecision,
+        values: {
+          DiagnosticMetric.videoAudioFeedbackState: encoderPressure ? 1 : -1,
+          if (reserveUnfilled) DiagnosticMetric.videoEncoderReserveUnfilled: 1,
+          if (newDrop) DiagnosticMetric.videoCutAudioAdmission: 1,
+          if (interrupted) DiagnosticMetric.videoCutAudioInterruption: 1,
+          if (networkLoss && !isolatedNetworkLoss)
+            DiagnosticMetric.videoCutAudioRtpLoss: 1,
+          if ((soft.send ?? repeatedTransient) ||
+              (soft.receive ?? repeatedReceiveLoss))
+            DiagnosticMetric.videoCutAudioDamage: 1,
+          if ((peerPressure || receivePressure) && !_bufferDelayOnly)
+            DiagnosticMetric.videoCutAudioBuffer: 1,
+        },
+        minInterval: const Duration(seconds: 2),
+      );
+    }
     _growthHoldStartedAt = null;
     if (measuredHealthy && durationKnown && shortHold) {
       for (final tracker in [

@@ -133,6 +133,25 @@ class CallBitrateAdapter {
   bool directHandoverSettling(DateTime now) =>
       _withinDirectHandover(now, const Duration(seconds: 4));
 
+  bool directHandoverHasFreshAudio(
+    DateTime now,
+    Map<String, dynamic> stats,
+    int? peerSequence,
+  ) {
+    final previous = _previousHandoverRttEpoch;
+    final route = _lastRttRouteEpoch;
+    final baseline = _videoTimingPeerBaseline;
+    return previous != null &&
+        route != null &&
+        route > previous &&
+        _withinDirectHandover(now, const Duration(seconds: 12)) &&
+        stats['audio_rtt_route_epoch'] == route &&
+        stats['video_rtt_route_epoch'] == route &&
+        baseline != null &&
+        peerSequence != null &&
+        peerSequence > baseline;
+  }
+
   /// Healthy measured audio can retry the one-fps floor after three samples.
   /// A larger video budget still needs [recoverAfter] healthy samples. Small
   /// intermittent decoded trims must not restart a twelve-second camera hold.
@@ -251,6 +270,41 @@ class CallBitrateAdapter {
     _audioRecoveryStartedPending = false;
     _audioRecoveryBoundaryHeld = false;
     _reserveRecoveryRenewalWaited = false;
+  }
+
+  void _recordVideoPauseRecovery({
+    required bool handoverProbe,
+    required int streak,
+    bool awaitingFeedback = false,
+    bool awaitingPeer = false,
+    bool audioUnverified = false,
+    bool audioFailure = false,
+    bool bufferPressure = false,
+    bool headroomInsufficient = false,
+    bool sourcePressure = false,
+  }) {
+    if (!kDiagnosticReportEnabled) return;
+    diagnosticJournal.record(
+      DiagnosticEvent.videoPauseRecovery,
+      values: {
+        DiagnosticMetric.videoPauseRecoveryStreak: streak.clamp(
+          0,
+          recoverAfter,
+        ),
+        if (handoverProbe) DiagnosticMetric.videoPauseRecoveryWithoutRtt: 1,
+        if (awaitingFeedback)
+          DiagnosticMetric.videoPauseRecoveryAwaitingFeedback: 1,
+        if (awaitingPeer) DiagnosticMetric.videoPauseRecoveryAwaitingPeer: 1,
+        if (audioUnverified)
+          DiagnosticMetric.videoPauseRecoveryPlayoutUnverified: 1,
+        if (audioFailure) DiagnosticMetric.videoPauseRecoveryAudioFailure: 1,
+        if (bufferPressure)
+          DiagnosticMetric.videoPauseRecoveryBufferPressure: 1,
+        if (headroomInsufficient)
+          DiagnosticMetric.videoPauseRecoveryHeadroomInsufficient: 1,
+        if (sourcePressure) DiagnosticMetric.videoSourceBudgetPressured: 1,
+      },
+    );
   }
 
   int _severeStreak = 0;
@@ -1231,12 +1285,11 @@ class CallBitrateAdapter {
           sampledAt ?? DateTime.now(),
           const Duration(seconds: 12),
         );
-    final directHandoverProbe =
-        directHandoverActive &&
-        audioRoute is int &&
-        audioRoute > previousHandoverEpoch &&
-        stats['video_rtt_route_epoch'] == audioRoute &&
-        peerReportOnRoute;
+    final directHandoverProbe = directHandoverHasFreshAudio(
+      sampledAt ?? DateTime.now(),
+      stats,
+      peerAudioSampleSequence,
+    );
     final videoTimingAvailable =
         supportsLowRateVideo &&
         sendAudioExpected &&
@@ -1354,6 +1407,14 @@ class CallBitrateAdapter {
       preserveCadenceOnVideoLoss: preserveCadenceOnVideoLoss,
       relayCamera: relayCamera && peerReportOnRoute,
       directHandoverProbe: directHandoverProbe,
+      allowDirectHandoverResume:
+          supportsLowRateVideo &&
+          directHandoverProbe &&
+          videoSendExpected &&
+          requiredReports == 1 &&
+          stats['worker_stalled'] == 0 &&
+          audioDrops is int &&
+          audioDrops >= 0,
       sparseGroupAudioRecovery: sparseGroupAudioRecovery && peerReportOnRoute,
       sourceRecoveryProbeReady: sourceRecoveryProbeReady && peerReportOnRoute,
       sourceRecoveryProbeRequested:
@@ -1561,6 +1622,7 @@ class CallBitrateAdapter {
     bool preserveCadenceOnVideoLoss = false,
     bool relayCamera = false,
     bool directHandoverProbe = false,
+    bool allowDirectHandoverResume = false,
     bool sparseGroupAudioRecovery = false,
     bool sourceRecoveryProbeReady = false,
     bool sourceRecoveryProbeRequested = false,
@@ -2291,6 +2353,26 @@ class CallBitrateAdapter {
         (belowRecoveryDelay ||
             filledReserveRecovery ||
             (sparseGroupRecovery && freshPeerSample));
+    // The rebound audio sender report may take several seconds to receive
+    // its first RTCP echo. During that gap, current duplex playout and the
+    // new route's peer report can pay for the existing one-fps trial.
+    final handoverPlayoutRecovered =
+        allowDirectHandoverResume &&
+        _appliedPause == true &&
+        rttMs == 0 &&
+        requirePeerAudioPlayout &&
+        requireAudioReceivePlayout &&
+        hasCurrentPeerDelay &&
+        receiveGood &&
+        !audioUnproven &&
+        !bufferPressure &&
+        !bufferGrowing &&
+        !sourceBudgetPressured &&
+        !freshAudioLoss &&
+        sendRepairAllowsProbe &&
+        receiveRepairAllowsProbe &&
+        audioSoftLossBelowThreshold &&
+        playoutBelow(quietPlayoutProbeDelayMs);
     // The node can accept one small lossy trial while the app is still
     // collecting evidence for ordinary growth. Keep the same audio checks
     // and the existing sparse floor throughout the trial.
@@ -2400,7 +2482,10 @@ class CallBitrateAdapter {
       playoutDegradeMs - _pendingProbeHeadroomMs,
     );
     if (mayRecover &&
-        (measuredPlayoutHealthy || audioGood || useEarlyReserve)) {
+        (measuredPlayoutHealthy ||
+            audioGood ||
+            useEarlyReserve ||
+            handoverPlayoutRecovered)) {
       if (useEarlyReserve &&
           _audioRecoveryStartedPending &&
           !pendingProbeHeadroom) {
@@ -2410,7 +2495,8 @@ class CallBitrateAdapter {
         _audioRecoveryStartedPending = false;
       }
       _audioRecoveryStreak++;
-      final resumeAfter = measuredPlayoutHealthy || useEarlyReserve
+      final resumeAfter =
+          measuredPlayoutHealthy || useEarlyReserve || handoverPlayoutRecovered
           ? probeResumeAfter
           : recoverAfter;
       // Local audio can earn recovery while the peer's next report is in
@@ -2418,6 +2504,12 @@ class CallBitrateAdapter {
       // confirm that the other direction recovered.
       if (_audioRecoveryStreak >= resumeAfter &&
           peerPlayoutUpdatedWhilePaused) {
+        if (_appliedPause == true) {
+          _recordVideoPauseRecovery(
+            handoverProbe: handoverPlayoutRecovered,
+            streak: _audioRecoveryStreak,
+          );
+        }
         _releaseAudioHold();
         _reserveRecoveryTrial =
             useEarlyReserve && !measuredPlayoutHealthy && !audioGood;
@@ -2460,6 +2552,19 @@ class CallBitrateAdapter {
       // RTCP can arrive less often than the local sampling interval. Keep
       // prior credit on a cached report only while local audio stays clean.
       _resetAudioRecovery();
+    }
+    if (_audioReserve && _appliedPause == true) {
+      _recordVideoPauseRecovery(
+        handoverProbe: handoverPlayoutRecovered,
+        streak: _audioRecoveryStreak,
+        awaitingFeedback: !feedbackAvailable || rttMs == 0,
+        awaitingPeer: !peerPlayoutUpdatedWhilePaused,
+        audioUnverified: !receiveGood || audioUnproven,
+        audioFailure: freshAudioLoss,
+        bufferPressure: bufferPressure || bufferGrowing,
+        headroomInsufficient: !belowRecoveryDelay,
+        sourcePressure: sourceBudgetPressured,
+      );
     }
 
     final sustainedNetworkFailure =

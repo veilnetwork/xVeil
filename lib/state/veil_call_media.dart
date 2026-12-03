@@ -2429,6 +2429,13 @@ class VeilCallMediaController implements CallMediaController {
           useMeasuredAudioDamage: useMeasuredAudioDamage,
           directHandoverSettling:
               _bitrateAdapter?.directHandoverSettling(now) ?? false,
+          directHandoverFreshAudio:
+              _bitrateAdapter?.directHandoverHasFreshAudio(
+                now,
+                stats,
+                _peerAudioPlayout.sampleSequence,
+              ) ??
+              false,
           peerRecoveryObserved: peerAudioRecovered,
           audioTxDrops: nativeDrops is int ? nativeDrops : null,
           audioLossReportUs: stats['audio_loss_report_us'],
