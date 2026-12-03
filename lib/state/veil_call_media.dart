@@ -1599,6 +1599,12 @@ class VeilCallMediaController implements CallMediaController {
       // Preserve receive evidence for liveness, but give the new path its
       // own startup grace before the watchdog can request another rebuild.
       _receiveSessionStartedAt = _statsNow();
+      _bitrateAdapter?.noteDirectHandover(
+        previousTransport == CallTransportKind.relay &&
+                target == CallTransportKind.p2p && !_screenSharing
+            ? _receiveSessionStartedAt
+            : null,
+      );
       _activeCall = current!.copyWith(
         transport: target,
         mediaRoutePeer: opened.peer,
@@ -2421,6 +2427,8 @@ class VeilCallMediaController implements CallMediaController {
           interrupted: localAudioInterrupted || peerAudioInterrupted,
           recovered: localAudioRecovered,
           useMeasuredAudioDamage: useMeasuredAudioDamage,
+          directHandoverSettling:
+              _bitrateAdapter?.directHandoverSettling(now) ?? false,
           peerRecoveryObserved: peerAudioRecovered,
           audioTxDrops: nativeDrops is int ? nativeDrops : null,
           audioLossReportUs: stats['audio_loss_report_us'],
@@ -2431,6 +2439,9 @@ class VeilCallMediaController implements CallMediaController {
               stats['audio_local_concealment_report_us'],
         );
         _sourcePressured = sourcePressured;
+        if (kDiagnosticReportEnabled && _sourcePressure.handoverBufferHold) {
+          diagnosticJournal.record(DiagnosticEvent.videoHandoverBufferHold);
+        }
         engine.setAudioSourcePressure(
           _sourcePressure.measuredAudioPressure,
           sampledAt: now,
@@ -2584,6 +2595,7 @@ class VeilCallMediaController implements CallMediaController {
                 _sourceFeedbackQueued > 0 &&
                 _sourcePressure.quietPlayoutConfirmed,
             audioBufferDelayOnly: _sourcePressure.bufferDelayOnly,
+            handoverBufferHold: _sourcePressure.handoverBufferHold,
             audioRtpLossCovered: _sourcePressure.audioRtpLossCovered,
             preserveCadenceOnVideoLoss: useMeasuredAudioDamage,
             relayCamera:

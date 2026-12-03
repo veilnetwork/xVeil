@@ -111,6 +111,27 @@ class CallBitrateAdapter {
     maxBitrateKbps: 100,
     maxFps: 8,
   );
+  static const CallVideoBudget _directHandoverBudget = (
+    maxBitrateKbps: 200,
+    maxFps: 16,
+  );
+
+  DateTime? _directHandoverAt;
+  int? _previousHandoverRttEpoch;
+
+  /// Called only after a live native media route has committed.
+  void noteDirectHandover(DateTime? at) {
+    _directHandoverAt = at;
+    _previousHandoverRttEpoch = at == null ? null : _lastRttRouteEpoch;
+  }
+
+  bool _withinDirectHandover(DateTime now, Duration window) {
+    final at = _directHandoverAt;
+    return at != null && !now.isBefore(at) && now.difference(at) < window;
+  }
+
+  bool directHandoverSettling(DateTime now) =>
+      _withinDirectHandover(now, const Duration(seconds: 4));
 
   /// Healthy measured audio can retry the one-fps floor after three samples.
   /// A larger video budget still needs [recoverAfter] healthy samples. Small
@@ -353,12 +374,12 @@ class CallBitrateAdapter {
   bool _deliveryRttProbeEligible = false;
   bool _deliveryJitterProbeEligible = false;
   bool _deliveryQuietPlayoutProbeEligible = false;
-  bool _relayStartupProbeEligible = false;
+  CallVideoBudget? _startupProbeBudget;
   bool get _deliveryTransportProbeEligible =>
       _deliveryRttProbeEligible ||
       _deliveryJitterProbeEligible ||
       _deliveryQuietPlayoutProbeEligible ||
-      _relayStartupProbeEligible;
+      _startupProbeBudget != null;
   bool _growthSampleTransient = false;
   int _rampRecoverySamples = 0;
   int _lastGrowthObservation = -1;
@@ -386,7 +407,9 @@ class CallBitrateAdapter {
   Map<String, Object?> get videoDeliveryDiagnostics => {
     ..._delivery.diagnostics,
     'quiet_playout_probe_eligible': _deliveryQuietPlayoutProbeEligible,
-    'relay_startup_probe_eligible': _relayStartupProbeEligible,
+    'relay_startup_probe_eligible': _startupProbeBudget == _relayStartupBudget,
+    'direct_handover_probe_eligible':
+        _startupProbeBudget == _directHandoverBudget,
   };
 
   Map<String, Object?> get bufferDiagnostics => !_captureAdaptationDiagnostics
@@ -616,13 +639,15 @@ class CallBitrateAdapter {
     _deliveryRttProbeEligible = false;
     _deliveryJitterProbeEligible = false;
     _deliveryQuietPlayoutProbeEligible = false;
-    _relayStartupProbeEligible = false;
+    _startupProbeBudget = null;
     _growthSampleTransient = false;
   }
 
   /// A replacement engine has no memory of either the bitrate or the pause
   /// applied to its predecessor. Keep the policy, reapply both native controls.
   void invalidateAppliedState() {
+    noteDirectHandover(null);
+    _startupProbeBudget = null;
     _initialVideoTrialSamples = null;
     _restartTarget = targetForStart;
     _delivery.reset();
@@ -959,6 +984,7 @@ class CallBitrateAdapter {
     bool filledJitterReserveConfirmed = false,
     bool quietPlayoutConfirmed = false,
     bool audioBufferDelayOnly = false,
+    bool handoverBufferHold = false,
     bool audioRtpLossCovered = false,
     bool preserveCadenceOnVideoLoss = false,
     bool relayCamera = false,
@@ -994,7 +1020,7 @@ class CallBitrateAdapter {
     _deliveryRttProbeEligible = false;
     _deliveryJitterProbeEligible = false;
     _deliveryQuietPlayoutProbeEligible = false;
-    _relayStartupProbeEligible = false;
+    _startupProbeBudget = null;
     _growthSampleTransient = false;
     _growthSampleAt = sampledAt;
     // Require a distinct peer report during this earned recovery period,
@@ -1198,6 +1224,19 @@ class CallBitrateAdapter {
         (_videoTimingPeerBaseline != null &&
             peerAudioSampleSequence != null &&
             peerAudioSampleSequence > _videoTimingPeerBaseline!);
+    final previousHandoverEpoch = _previousHandoverRttEpoch;
+    final directHandoverActive =
+        previousHandoverEpoch != null &&
+        _withinDirectHandover(
+          sampledAt ?? DateTime.now(),
+          const Duration(seconds: 12),
+        );
+    final directHandoverProbe =
+        directHandoverActive &&
+        audioRoute is int &&
+        audioRoute > previousHandoverEpoch &&
+        stats['video_rtt_route_epoch'] == audioRoute &&
+        peerReportOnRoute;
     final videoTimingAvailable =
         supportsLowRateVideo &&
         sendAudioExpected &&
@@ -1309,10 +1348,12 @@ class CallBitrateAdapter {
       filledJitterReserveConfirmed:
           filledJitterReserveConfirmed && peerReportOnRoute,
       quietPlayoutConfirmed: quietPlayoutConfirmed && peerReportOnRoute,
-      audioBufferDelayOnly: audioBufferDelayOnly && peerReportOnRoute,
+      audioBufferDelayOnly:
+          handoverBufferHold || (audioBufferDelayOnly && peerReportOnRoute),
       audioRtpLossCovered: audioRtpLossCovered && peerReportOnRoute,
       preserveCadenceOnVideoLoss: preserveCadenceOnVideoLoss,
       relayCamera: relayCamera && peerReportOnRoute,
+      directHandoverProbe: directHandoverProbe,
       sparseGroupAudioRecovery: sparseGroupAudioRecovery && peerReportOnRoute,
       sourceRecoveryProbeReady: sourceRecoveryProbeReady && peerReportOnRoute,
       sourceRecoveryProbeRequested:
@@ -1415,6 +1456,7 @@ class CallBitrateAdapter {
               sampledAt ?? DateTime.now(),
               healthy:
                   (_growthSampleHealthy || _deliveryTransportProbeEligible) &&
+                  (!directHandoverActive || directHandoverProbe) &&
                   !sourceBudgetPressured &&
                   !_sourceFloor &&
                   !_sourcePause &&
@@ -1423,9 +1465,7 @@ class CallBitrateAdapter {
                   videoSendExpected &&
                   !_delivery.queuePressure,
               probeOnly: _deliveryTransportProbeEligible,
-              startupBudget: _relayStartupProbeEligible
-                  ? _relayStartupBudget
-                  : null,
+              startupBudget: _startupProbeBudget,
             );
       _growthAllowed = next != null;
       if (next != null) {
@@ -1520,6 +1560,7 @@ class CallBitrateAdapter {
     bool audioRtpLossCovered = false,
     bool preserveCadenceOnVideoLoss = false,
     bool relayCamera = false,
+    bool directHandoverProbe = false,
     bool sparseGroupAudioRecovery = false,
     bool sourceRecoveryProbeReady = false,
     bool sourceRecoveryProbeRequested = false,
@@ -1578,7 +1619,7 @@ class CallBitrateAdapter {
     _deliveryRttProbeEligible = false;
     _deliveryJitterProbeEligible = false;
     _deliveryQuietPlayoutProbeEligible = false;
-    _relayStartupProbeEligible = false;
+    _startupProbeBudget = null;
     _growthSampleTransient = false;
     _growthSampleAt = sampledAt;
     final freshPeerSample =
@@ -2090,19 +2131,24 @@ class CallBitrateAdapter {
         rttGood &&
         !_networkAudioLoss.holdingGrowth &&
         txLossPct == 0;
-    // At one FPS a 25% increase may take several relay reports to produce
-    // an extra frame. A clean duplex path can double up to a small camera
-    // budget. The delivery model still needs a decoder ACK for every step.
+    // Both a sparse relay and a newly confirmed direct route can probe a
+    // bounded camera budget. Each step still needs a causal decoder ACK.
+    final startupBudget = directHandoverProbe
+        ? _directHandoverBudget
+        : relayCamera
+        ? _relayStartupBudget
+        : null;
     final appliedVideo = _appliedTarget;
-    _relayStartupProbeEligible =
-        relayCamera &&
+    if (startupBudget != null &&
         _delivery.supported &&
         _delivery.phase == CallVideoDeliveryPhase.startup &&
         appliedVideo != null &&
-        appliedVideo.maxFps < _relayStartupBudget.maxFps &&
-        appliedVideo.maxBitrateKbps <= _relayStartupBudget.maxBitrateKbps &&
+        appliedVideo.maxFps < startupBudget.maxFps &&
+        appliedVideo.maxBitrateKbps <= startupBudget.maxBitrateKbps &&
         measuredPlayoutPathUsable &&
-        (targetsRecovered || quietPlayoutConfirmed) &&
+        (targetsRecovered ||
+            quietPlayoutConfirmed ||
+            (directHandoverProbe && belowRecoveryDelay)) &&
         requirePeerAudioPlayout &&
         requireAudioReceivePlayout &&
         audioSoftLossAllowsProbe &&
@@ -2111,7 +2157,9 @@ class CallBitrateAdapter {
         rttMs < absoluteRttDegradeMs &&
         rttMs <= baseline + bloatRecoverMs &&
         !transientGrowthHeld &&
-        txLossPct == 0;
+        txLossPct == 0) {
+      _startupProbeBudget = startupBudget;
+    }
     _growthSampleTransient =
         rttGrowthHold ||
         (audioWithinRecoveryLimits &&

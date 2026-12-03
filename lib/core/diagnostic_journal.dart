@@ -26,6 +26,7 @@ enum DiagnosticEvent {
   mediaSample,
   videoDelivery,
   videoBudgetCut,
+  videoHandoverBufferHold,
   videoPauseDecision,
   videoPauseApply,
   videoResumeApply,
@@ -228,6 +229,7 @@ enum DiagnosticMetric {
   videoSourceBudgetPressured,
   videoQuietPlayoutProbeEligible,
   videoRelayStartupProbeEligible,
+  videoDirectHandoverProbeEligible,
   videoCutAudioUnverified,
   videoCutAudioInterruption,
   videoCutAudioAdmission,
@@ -836,6 +838,8 @@ class DiagnosticJournal {
         DiagnosticMetric.videoQuietPlayoutProbeEligible,
     'relay_startup_probe_eligible':
         DiagnosticMetric.videoRelayStartupProbeEligible,
+    'direct_handover_probe_eligible':
+        DiagnosticMetric.videoDirectHandoverProbeEligible,
   };
 
   static const _mediaFields = {

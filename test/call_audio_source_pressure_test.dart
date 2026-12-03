@@ -28,6 +28,7 @@ void main() {
     Object? localConcealmentReportUs,
     bool recovered = false,
     bool useMeasuredAudioDamage = false,
+    bool directHandoverSettling = false,
     DateTime? at,
     Map<String, dynamic>? nativeStats,
   }) => policy.observe(
@@ -58,6 +59,7 @@ void main() {
     localAudioConcealmentReportUs: localConcealmentReportUs,
     recovered: recovered,
     useMeasuredAudioDamage: useMeasuredAudioDamage,
+    directHandoverSettling: directHandoverSettling,
   );
 
   void recover(
@@ -1486,6 +1488,48 @@ void main() {
     expect(observe(4, route: 2, interrupted: true), isTrue);
     expect(policy.measuredAudioPressure, isTrue);
   });
+
+  test(
+    'a direct handover holds brief buffer pressure and cuts sustained pressure',
+    () {
+      final policy = CallAudioSourcePressure(singlePeerPlayout: true);
+      const stats = {
+        ...measured,
+        'audio_rtt_route_epoch': 2,
+        'rtt_ms': 100,
+        'audio_local_soft_loss_window_ms': 0,
+        'audio_peer_soft_loss_window_ms': 0,
+      };
+      bool? observe(int delay, {bool interrupted = false, int age = 50}) =>
+          sample(
+            policy,
+            peer: null,
+            local: delay,
+            bufferedLocal: delay < 320 ? delay : 320,
+            targetLocal: 500,
+            age: age,
+            interrupted: interrupted,
+            directHandoverSettling: true,
+            useMeasuredAudioDamage: true,
+            nativeStats: stats,
+          );
+
+      expect(observe(559), isNull);
+      expect(policy.handoverBufferHold, isTrue);
+      expect(policy.measuredAudioPressure, isNull);
+      expect(observe(570), isNull);
+      expect(observe(580), isTrue);
+      expect(policy.handoverBufferHold, isFalse);
+      expect(policy.measuredAudioPressure, isTrue);
+
+      observe(80);
+      expect(observe(559), isNull);
+      expect(observe(559, interrupted: true), isTrue);
+      observe(80);
+      expect(observe(1050, age: 1000), isTrue);
+      expect(policy.handoverBufferHold, isFalse);
+    },
+  );
 
   test('verified direct audio can absorb a brief high buffer', () {
     for (final (local, age, lostMs, interrupted, expectedWarning) in [

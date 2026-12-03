@@ -1024,6 +1024,7 @@ void main() {
           'probe_interval_ms': code.isEven ? 950 : 3000,
           'quiet_playout_probe_eligible': code == 3,
           'relay_startup_probe_eligible': code == 0,
+          'direct_handover_probe_eligible': code == 1,
         },
         appliedFps: 1.25,
         sourceBudgetPressured: false,
@@ -1035,6 +1036,7 @@ void main() {
         'videoSourceBudgetPressured': 0,
         'videoQuietPlayoutProbeEligible': code == 3 ? 1 : 0,
         'videoRelayStartupProbeEligible': code == 0 ? 1 : 0,
+        'videoDirectHandoverProbeEligible': code == 1 ? 1 : 0,
       });
     }
   });

@@ -40,6 +40,8 @@ class CallAudioSourcePressure {
   bool _filledJitterReserveConfirmed = false;
   bool _quietPlayoutConfirmed = false;
   bool _bufferDelayOnly = false;
+  bool _handoverBufferHold = false;
+  DateTime? _handoverPressureSince;
   bool _audioRtpLossCovered = false;
   bool _reserveSupportsRecoveryProbe = false;
   bool _reserveGrowthHeld = false;
@@ -55,6 +57,7 @@ class CallAudioSourcePressure {
   /// Both audio directions are delivering below the damage threshold.
   /// Buffer delay may hold growth without reducing a proven video stream.
   bool get bufferDelayOnly => _bufferDelayOnly && !_quietPlayoutConfirmed;
+  bool get handoverBufferHold => _handoverBufferHold;
 
   /// The current RTP loss report is within the measured receiver's reserve.
   bool get audioRtpLossCovered => _audioRtpLossCovered;
@@ -118,6 +121,7 @@ class CallAudioSourcePressure {
     Object? localAudioConcealmentReportUs,
     bool recovered = false,
     bool useMeasuredAudioDamage = false,
+    bool directHandoverSettling = false,
     bool? peerRecoveryObserved,
     Map<String, dynamic>? nativeStats,
   }) {
@@ -307,7 +311,42 @@ class CallAudioSourcePressure {
         receivePressureDelay! < delayLimitMs &&
         receiveAgeMs! < delayLimitMs;
     final bufferWarning = peerPressure || receivePressure || reserveUnfilled;
-    _bufferDelayOnly = measuredAudioAvailable && bufferWarning;
+    // ACK and playout reports can straddle a direct handover. Let a brief
+    // buffer-only spike settle while the native audio counters still show
+    // delivery. Sustained pressure and actual audio failures retain priority.
+    final settlingPressure =
+        directHandoverSettling &&
+        sampledAt != null &&
+        (peerPressure || receivePressure);
+    _handoverPressureSince = settlingPressure
+        ? _handoverPressureSince ?? sampledAt
+        : null;
+    _handoverBufferHold =
+        settlingPressure &&
+        !sampledAt.isBefore(_handoverPressureSince!) &&
+        sampledAt.difference(_handoverPressureSince!) <
+            const Duration(seconds: 2) &&
+        useMeasuredAudioDamage &&
+        singlePeerPlayout &&
+        peerNeeded &&
+        receiveExpected &&
+        hasRouteEpoch &&
+        nativeStats?['worker_stalled'] == 0 &&
+        !newDrop &&
+        !interrupted &&
+        !networkLoss &&
+        soft.send == false &&
+        soft.receive == false &&
+        CallAudioSoftLoss.bothWindowsBelowThreshold(nativeStats) == true &&
+        receiveAgeMs != null &&
+        receiveAgeMs >= 0 &&
+        receiveAgeMs < CallBitrateAdapter.audioReceiveRecoverMs &&
+        receivePressureDelay != null &&
+        receivePressureDelay < delayLimitMs &&
+        (peerPressureDelay == null || peerPressureDelay < delayLimitMs);
+    _bufferDelayOnly =
+        bufferWarning &&
+        (settlingPressure ? _handoverBufferHold : measuredAudioAvailable);
     final hardPlayoutFailure =
         newDrop ||
         interrupted ||
@@ -584,6 +623,8 @@ class CallAudioSourcePressure {
     _filledJitterReserveConfirmed = false;
     _quietPlayoutConfirmed = false;
     _bufferDelayOnly = false;
+    _handoverBufferHold = false;
+    _handoverPressureSince = null;
     _audioRtpLossCovered = false;
     _reserveSupportsRecoveryProbe = false;
     _reserveGrowthHeld = false;

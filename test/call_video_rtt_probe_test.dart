@@ -35,6 +35,7 @@ void _sample(
   bool filledJitterReserveConfirmed = false,
   bool quietPlayoutConfirmed = false,
   bool audioBufferDelayOnly = false,
+  bool handoverBufferHold = false,
   bool audioRtpLossCovered = false,
   bool preserveCadenceOnVideoLoss = false,
   bool relayCamera = false,
@@ -76,6 +77,7 @@ void _sample(
     filledJitterReserveConfirmed: filledJitterReserveConfirmed,
     quietPlayoutConfirmed: quietPlayoutConfirmed,
     audioBufferDelayOnly: audioBufferDelayOnly,
+    handoverBufferHold: handoverBufferHold,
     audioRtpLossCovered: audioRtpLossCovered,
     preserveCadenceOnVideoLoss: preserveCadenceOnVideoLoss,
     relayCamera: relayCamera,
@@ -108,6 +110,71 @@ CallBitrateAdapter _started() {
 }
 
 void main() {
+  test('relay video ramps on fresh direct audio and decoder reports', () {
+    final adapter = CallBitrateAdapter(
+      baseBitrateKbps: 900,
+      baseFps: 60,
+      videoFpsCeiling: 30,
+    );
+    adapter.applyPendingTarget((_) => true);
+    adapter.applyPendingPause((_) => true);
+    void observe(int n, int route, int sequence, int decoded) => _sample(
+      adapter,
+      n,
+      relayCamera: route == 1,
+      peerSequence: sequence,
+      decoder: {..._decoder(decoded), 'route_epoch': route},
+      extra: {
+        'audio_rtt_route_epoch': route,
+        'video_rtt_route_epoch': route,
+        'audio_local_soft_loss_window_ms': 0,
+        'audio_peer_soft_loss_window_ms': 0,
+      },
+    );
+    for (var n = 1; n <= 4; n++) {
+      observe(n, 1, n, n);
+    }
+    const relay = (maxBitrateKbps: 100, maxFps: 8.0);
+    expect(adapter.acknowledgedTarget, relay);
+    adapter.noteDirectHandover(_epoch.add(const Duration(seconds: 5)));
+    observe(5, 1, 5, 5); // Reports can still belong to the relay.
+    observe(6, 2, 5, 6);
+    observe(7, 2, 5, 7); // The decoder advanced, but audio is still cached.
+    expect(adapter.acknowledgedTarget, relay);
+    observe(8, 2, 6, 7);
+    expect(adapter.acknowledgedTarget, (maxBitrateKbps: 200, maxFps: 16.0));
+    observe(9, 2, 7, 7); // A rate change needs a fresh decoder acknowledgement.
+    expect(adapter.acknowledgedTarget!.maxFps, 16);
+  });
+
+  test(
+    'a handover buffer hold preserves cadence until actual audio failure',
+    () {
+      final a = CallBitrateAdapter(
+        baseBitrateKbps: 900,
+        baseFps: 60,
+        initialLevel: 1,
+      );
+      a.applyPendingTarget((_) => true);
+      a.applyPendingPause((_) => true);
+      _sample(a, 1, extra: {'audio_rtt_route_epoch': 1});
+      a.noteDirectHandover(_epoch.add(const Duration(seconds: 2)));
+      for (var n = 2; n <= 3; n++) {
+        _sample(
+          a,
+          n,
+          receiveDelay: 559,
+          peerSequence: 1,
+          handoverBufferHold: true,
+          extra: {'audio_rtt_route_epoch': 2},
+        );
+      }
+      expect(a.acknowledgedTarget!.maxFps, 30);
+      _sample(a, 4, interrupted: true, extra: {'audio_rtt_route_epoch': 2});
+      expect(a.acknowledgedTarget!.maxFps, lessThan(30));
+    },
+  );
+
   test('relay camera starts with a bounded decoder-acknowledged ramp', () {
     final adapter = CallBitrateAdapter(baseBitrateKbps: 900, baseFps: 60);
     adapter.applyPendingTarget((_) => true);
