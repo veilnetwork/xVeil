@@ -15,6 +15,11 @@ class CallAudioSoftLoss {
     return duration != null && duration < _windowThresholdMs;
   }
 
+  static bool peerWindowBelowThreshold(Map<String, dynamic> stats) {
+    final duration = _validDuration(stats['audio_peer_soft_loss_window_ms']);
+    return duration != null && duration < _windowThresholdMs;
+  }
+
   static bool? bothWindowsBelowThreshold(Map<String, dynamic>? stats) {
     final peer = _validDuration(stats?['audio_peer_soft_loss_window_ms']);
     final local = _validDuration(stats?['audio_local_soft_loss_window_ms']);

@@ -39,6 +39,8 @@ class CallAudioSourcePressure {
   DateTime? _growthHoldStartedAt;
   bool _filledJitterReserveConfirmed = false;
   bool _quietPlayoutConfirmed = false;
+  bool _bufferDelayOnly = false;
+  bool _audioRtpLossCovered = false;
   bool _reserveSupportsRecoveryProbe = false;
   bool _reserveGrowthHeld = false;
   bool _latestNetworkLossWasIsolated = false;
@@ -49,6 +51,13 @@ class CallAudioSourcePressure {
 
   /// Fresh measurements from both receivers allow a decoder-backed trial.
   bool get quietPlayoutConfirmed => _quietPlayoutConfirmed;
+
+  /// Both audio directions are delivering below the damage threshold.
+  /// Buffer delay may hold growth without reducing a proven video stream.
+  bool get bufferDelayOnly => _bufferDelayOnly && !_quietPlayoutConfirmed;
+
+  /// The current RTP loss report is within the measured receiver's reserve.
+  bool get audioRtpLossCovered => _audioRtpLossCovered;
 
   /// Keep current admission, but earn no growth until this event's hold ends.
   /// Distinct from unknown measurements and from measured pressure.
@@ -108,6 +117,7 @@ class CallAudioSourcePressure {
     Object? peerAudioConcealmentReportUs,
     Object? localAudioConcealmentReportUs,
     bool recovered = false,
+    bool useMeasuredAudioDamage = false,
     bool? peerRecoveryObserved,
     Map<String, dynamic>? nativeStats,
   }) {
@@ -271,8 +281,37 @@ class CallAudioSourcePressure {
         (receiveTarget != null &&
             receiveTarget >= playoutDegradeMs &&
             receiveCredit == 0);
+    // Buffer occupancy and the wanted reserve can grow on a jittery link
+    // while speech is still played. Only fresh two-way measurements can
+    // qualify this as a warning. A full second of backlog or missing packets
+    // retains the ordinary protection.
+    const delayLimitMs = CallBitrateAdapter.audioReceivePauseMs;
+    final measuredAudioAvailable =
+        useMeasuredAudioDamage &&
+        singlePeerPlayout &&
+        peerNeeded &&
+        receiveExpected &&
+        hasCurrentPeerDelay &&
+        peerSampleSequence != null &&
+        peerSampleSequence > 0 &&
+        !unknown &&
+        hasRouteEpoch &&
+        !routeChanged &&
+        nativeStats?['worker_stalled'] == 0 &&
+        !newDrop &&
+        !interrupted &&
+        soft.send == false &&
+        soft.receive == false &&
+        CallAudioSoftLoss.bothWindowsBelowThreshold(nativeStats) == true &&
+        peerPressureDelay! < delayLimitMs &&
+        receivePressureDelay! < delayLimitMs &&
+        receiveAgeMs! < delayLimitMs;
+    final bufferWarning = peerPressure || receivePressure || reserveUnfilled;
+    _bufferDelayOnly = measuredAudioAvailable && bufferWarning;
     final hardPlayoutFailure =
-        newDrop || interrupted || peerPressure || receivePressure;
+        newDrop ||
+        interrupted ||
+        ((peerPressure || receivePressure) && !_bufferDelayOnly);
     final actualPlayoutStable =
         !hardPlayoutFailure &&
         nativeStats?['worker_stalled'] != 1 &&
@@ -304,7 +343,14 @@ class CallAudioSourcePressure {
     final rttMs = nativeStats?['rtt_ms'];
     // An authenticated current report in a direct call can confirm that a
     // small loss already played through. Preserve the existing source credit.
+    _audioRtpLossCovered =
+        networkLoss &&
+        measuredAudioAvailable &&
+        CallRtcpLoss.withinAudioDamageBudget(
+          nativeStats?['audio_loss_report_fraction'],
+        );
     final isolatedNetworkLoss =
+        _audioRtpLossCovered ||
         singlePeerPlayout &&
         networkLoss &&
         CallRtcpLoss.isSmallAudioLoss(
@@ -373,7 +419,9 @@ class CallAudioSourcePressure {
       peerSampleSequence,
     );
     _quietPlayoutConfirmed = quietConfirmed;
-    final bad = measuredFailure || (reserveUnfilled && !quietConfirmed);
+    final bad =
+        measuredFailure ||
+        (reserveUnfilled && !quietConfirmed && !_bufferDelayOnly);
     final fastReserve =
         reserveMeasured &&
         peerPressureDelay! < fastReservePressureMs &&
@@ -519,7 +567,7 @@ class CallAudioSourcePressure {
       return false;
     }
     if (_reserveGrowthHeld) return false;
-    if (waitingForReserveConfirmation) return null;
+    if ((_bufferDelayOnly && !bad) || waitingForReserveConfirmation) return null;
     return _pressured
         ? true
         : (good || sustainedConfirmed || measuredSmallTransient ? false : null);
@@ -531,6 +579,8 @@ class CallAudioSourcePressure {
     _measuredAudioPressure = null;
     _filledJitterReserveConfirmed = false;
     _quietPlayoutConfirmed = false;
+    _bufferDelayOnly = false;
+    _audioRtpLossCovered = false;
     _reserveSupportsRecoveryProbe = false;
     _reserveGrowthHeld = false;
     _latestNetworkLossWasIsolated = false;

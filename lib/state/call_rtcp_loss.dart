@@ -9,6 +9,11 @@ class CallRtcpLoss {
   static bool isSmallAudioLoss(Object? fraction) =>
       fraction is int && fraction > 0 && fraction <= 2;
 
+  /// An audio decoder that covered the loss can hold the video budget
+  /// while RTP losses stay within the same 10% limit as decoded audio.
+  static bool withinAudioDamageBudget(Object? fraction) =>
+      fraction is int && fraction > 0 && fraction <= 25;
+
   /// Age of the loss witness itself. A later healthy receiver report has its
   /// own age and cannot anchor an earlier loss. Older engines omit this field.
   static Duration? audioLossAge(Map<String, dynamic>? stats) {

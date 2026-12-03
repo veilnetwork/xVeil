@@ -165,7 +165,7 @@ class CallBitrateAdapter {
   CallVideoBudget? _deliveryTarget;
   bool _deliveryProbe = false;
 
-  void _cutVideo() {
+  void _cutVideo({required bool preserveCadence}) {
     if (!_delivery.supported || _appliedTarget == null) {
       _level = (_level + 2).clamp(0, ladder.length - 1);
       return;
@@ -175,12 +175,20 @@ class CallBitrateAdapter {
       1,
       baseBitrateKbps,
     );
+    final kbps = (previous.maxBitrateKbps / 2).floor().clamp(
+      floorKbps,
+      baseBitrateKbps,
+    );
+    // Keep motion while the average frame allocation is at least 750 bytes.
+    // A lower budget reduces cadence along with bitrate.
+    const minKbpsPerFps = 6;
+    final keepFps =
+        preserveCadence && kbps >= previous.maxFps * minKbpsPerFps;
     _deliveryTarget = (
-      maxBitrateKbps: (previous.maxBitrateKbps / 2).floor().clamp(
-        floorKbps,
-        baseBitrateKbps,
-      ),
-      maxFps: (previous.maxFps / 2).clamp(1.0, baseFps.toDouble()),
+      maxBitrateKbps: kbps,
+      maxFps: keepFps
+          ? previous.maxFps
+          : (previous.maxFps / 2).clamp(1.0, baseFps.toDouble()),
     );
     _setDeliveryLevel();
   }
@@ -201,6 +209,7 @@ class CallBitrateAdapter {
   int _goodStreak = 0;
   bool _startupRecovery;
   int _startupGoodStreak = 0;
+  int? _initialVideoTrialSamples;
   int _audioRecoveryStreak = 0;
   bool _audioRecoveryStartedPending = false;
   bool _audioRecoveryBoundaryHeld = false;
@@ -600,6 +609,7 @@ class CallBitrateAdapter {
   /// A replacement engine has no memory of either the bitrate or the pause
   /// applied to its predecessor. Keep the policy, reapply both native controls.
   void invalidateAppliedState() {
+    _initialVideoTrialSamples = null;
     _restartTarget = targetForStart;
     _delivery.reset();
     _deliveryTarget = null;
@@ -764,6 +774,7 @@ class CallBitrateAdapter {
     int? peerTargetAudioDelayMs,
     bool requirePeerAudioPlayout = false,
     bool receiveAudioExpected = false,
+    bool allowInitialVideoTrial = false,
     ({bool expected, int? ageMs})? audioReceiveQuality,
   }) {
     if (!supportsLowRateVideo) return;
@@ -839,6 +850,19 @@ class CallBitrateAdapter {
               receiveCredit,
               recoverMs: playoutRecoverMs,
             ));
+    if (allowInitialVideoTrial &&
+        _appliedTarget == null &&
+        _restartTarget == null &&
+        !audioInterrupted &&
+        (receive.ageMs == null || receive.ageMs! < audioReceivePauseMs) &&
+        (peerDelay == null || peerDelay < playoutDegradeMs) &&
+        (receivePressureDelay == null ||
+            receivePressureDelay < playoutDegradeMs) &&
+        CallAudioSoftLoss.bothWindowsBelowThreshold(stats) != false) {
+      _initialVideoTrialSamples ??= CallAudioBufferWindow.samples;
+      return;
+    }
+    _initialVideoTrialSamples = null;
     if (receiveUnproven ||
         playoutUnproven ||
         receivePlayoutUnproven ||
@@ -919,6 +943,9 @@ class CallBitrateAdapter {
     bool sourceBudgetPressured = false,
     bool filledJitterReserveConfirmed = false,
     bool quietPlayoutConfirmed = false,
+    bool audioBufferDelayOnly = false,
+    bool audioRtpLossCovered = false,
+    bool preserveCadenceOnVideoLoss = false,
     bool sparseGroupAudioRecovery = false,
     bool sourceRecoveryProbeReady = false,
     bool sourceRecoveryProbeRequested = false,
@@ -1265,6 +1292,9 @@ class CallBitrateAdapter {
       filledJitterReserveConfirmed:
           filledJitterReserveConfirmed && peerReportOnRoute,
       quietPlayoutConfirmed: quietPlayoutConfirmed && peerReportOnRoute,
+      audioBufferDelayOnly: audioBufferDelayOnly && peerReportOnRoute,
+      audioRtpLossCovered: audioRtpLossCovered && peerReportOnRoute,
+      preserveCadenceOnVideoLoss: preserveCadenceOnVideoLoss,
       sparseGroupAudioRecovery: sparseGroupAudioRecovery && peerReportOnRoute,
       sourceRecoveryProbeReady: sourceRecoveryProbeReady && peerReportOnRoute,
       sourceRecoveryProbeRequested:
@@ -1465,6 +1495,9 @@ class CallBitrateAdapter {
     bool sourceBudgetPressured = false,
     bool filledJitterReserveConfirmed = false,
     bool quietPlayoutConfirmed = false,
+    bool audioBufferDelayOnly = false,
+    bool audioRtpLossCovered = false,
+    bool preserveCadenceOnVideoLoss = false,
     bool sparseGroupAudioRecovery = false,
     bool sourceRecoveryProbeReady = false,
     bool sourceRecoveryProbeRequested = false,
@@ -1664,6 +1697,7 @@ class CallBitrateAdapter {
             'peer_window_ms': _peerBuffer.diagnosticSamples,
             'peer_pressure': peerBufferPressure,
             'pressure_can_advance': pressureSampleCanAdvance,
+            'audio_buffer_delay_only': audioBufferDelayOnly,
             'targets_recovered': targetsRecovered,
             'feedback_available': feedbackAvailable,
             'rtt_ms': rttMs,
@@ -1706,7 +1740,8 @@ class CallBitrateAdapter {
         peerBufferPressure &&
         peerTrialMeasured &&
         (floorPeerPressure || peerBufferCeiling);
-    final floorBufferFailure = floorReceiveFailure || floorPeerFailure;
+    final floorBufferFailure =
+        !audioBufferDelayOnly && (floorReceiveFailure || floorPeerFailure);
     final newDrops = _lastTxDrops != null && txDrops > _lastTxDrops!;
     _lastTxDrops = txDrops;
     final newAudioDrops =
@@ -1760,7 +1795,13 @@ class CallBitrateAdapter {
     // A small RTCP loss report can describe a packet NetEq already covered.
     // With measured playout in every active direction, hold growth on the
     // first event and cut on repetition or independent audio damage.
+    final coveredAudioRtpLoss =
+        audioNetworkLossObserved &&
+        audioRtpLossCovered &&
+        !newAudioDrops &&
+        !playoutInterrupted;
     final isolatedNetworkLoss =
+        coveredAudioRtpLoss ||
         audioNetworkLossObserved &&
         sendAudioExpected &&
         !repeatedNetworkLoss &&
@@ -1861,7 +1902,8 @@ class CallBitrateAdapter {
         (requirePeerAudioPlayout && peerAudioDelayMs == null);
     // Missing/stale reports cannot earn growth or declare buffer pressure.
     final playoutBad = bufferPressure;
-    if (!_reserveRecoveryTrial &&
+    if (_initialVideoTrialSamples == null &&
+        !_reserveRecoveryTrial &&
         !feedbackAvailable &&
         !freshMediaLoss &&
         !newDrops &&
@@ -1914,8 +1956,10 @@ class CallBitrateAdapter {
     // With measured playout support, RTT/loss/gaps may withhold growth but
     // a growing/capped buffer or fresh media loss can reduce video.
     // Video-only and legacy calls retain their transport-based ladder.
-    final bad = (usePlayout ? bufferPressure : networkBad) || videoStepLoss;
+    final playoutRequiresCut = bufferPressure && !audioBufferDelayOnly;
+    final bad = (usePlayout ? playoutRequiresCut : networkBad) || videoStepLoss;
     final audioPlayoutUsable =
+        !audioBufferDelayOnly &&
         feedbackAvailable &&
         rttMs > 0 &&
         txLossPct <= 1 &&
@@ -2384,6 +2428,73 @@ class CallBitrateAdapter {
       return target;
     }
 
+    void cutVideo({required bool afterRepeatedPressure}) {
+      final previousFps = _appliedTarget?.maxFps;
+      _cutVideo(
+        preserveCadence:
+            preserveCadenceOnVideoLoss &&
+            !afterRepeatedPressure &&
+            !significantAudioLoss,
+      );
+      _lastVideoCutAt = lossSampleAt;
+      if (kDiagnosticReportEnabled) {
+        diagnosticJournal.record(
+          DiagnosticEvent.videoBudgetCut,
+          values: {
+            DiagnosticMetric.videoAppliedFps: ?previousFps,
+            DiagnosticMetric.videoConfiguredFps: target.maxFps,
+            DiagnosticMetric.audioLocalDamageWindowMs:
+                ?audioDamageWindow?.localMs,
+            DiagnosticMetric.audioPeerDamageWindowMs:
+                ?audioDamageWindow?.peerMs,
+            if (playoutInterrupted)
+              DiagnosticMetric.videoCutAudioInterruption: 1,
+            if (newAudioDrops) DiagnosticMetric.videoCutAudioAdmission: 1,
+            if (audioNetworkLossObserved && !isolatedNetworkLoss)
+              DiagnosticMetric.videoCutAudioRtpLoss: 1,
+            if (repeatedSoftLoss && softCutReady)
+              DiagnosticMetric.videoCutAudioDamage: 1,
+            if (!videoCutHeld && (videoLossObserved || videoNetworkLossObserved))
+              DiagnosticMetric.videoCutVideoRtpLoss: 1,
+            if (afterRepeatedPressure && playoutRequiresCut)
+              DiagnosticMetric.videoCutAudioBuffer: 1,
+            if (afterRepeatedPressure && !usePlayout && networkBad)
+              DiagnosticMetric.videoCutTransportPressure: 1,
+          },
+        );
+      }
+    }
+
+    if (_initialVideoTrialSamples case final remaining?) {
+      final audioConfirmed =
+          !audioExpected ||
+          (feedbackAvailable &&
+              !audioUnproven &&
+              receiveGood &&
+              (!sendAudioExpected || hasCurrentPeerDelay));
+      if (audioConfirmed || significantAudioLoss) {
+        _initialVideoTrialSamples = null;
+      } else if (remaining > 1) {
+        _initialVideoTrialSamples = remaining - 1;
+      } else {
+        _initialVideoTrialSamples = null;
+        final previousFps = _appliedTarget?.maxFps;
+        _deliveryTarget = null;
+        _level = ladder.length - 1;
+        if (kDiagnosticReportEnabled) {
+          diagnosticJournal.record(
+            DiagnosticEvent.videoBudgetCut,
+            values: {
+              DiagnosticMetric.videoAppliedFps: ?previousFps,
+              DiagnosticMetric.videoConfiguredFps: target.maxFps,
+              DiagnosticMetric.videoCutAudioUnverified: 1,
+            },
+          );
+        }
+        return target;
+      }
+    }
+
     if (videoStepLoss && _level < ladder.length - 1) {
       // A new RTP admission failure, peer loss report or audio interruption is
       // source congestion evidence. Consume its event once; a retained count,
@@ -2392,8 +2503,7 @@ class CallBitrateAdapter {
       _goodStreak = 0;
       _badStreak = 0;
       _floorBadStreak = 0;
-      _cutVideo();
-      _lastVideoCutAt = lossSampleAt;
+      cutVideo(afterRepeatedPressure: false);
       return target;
     }
     if (bad) {
@@ -2402,8 +2512,7 @@ class CallBitrateAdapter {
       _badStreak++;
       if (_badStreak >= degradeAfter && _level < ladder.length - 1) {
         _badStreak = 0;
-        _cutVideo();
-        _lastVideoCutAt = lossSampleAt;
+        cutVideo(afterRepeatedPressure: true);
         // A rung was still available, so the floor streak restarts: the new
         // rung has not been given its chance yet.
         _floorBadStreak = 0;

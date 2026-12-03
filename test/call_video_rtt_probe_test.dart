@@ -34,6 +34,9 @@ void _sample(
   bool sourcePressure = false,
   bool filledJitterReserveConfirmed = false,
   bool quietPlayoutConfirmed = false,
+  bool audioBufferDelayOnly = false,
+  bool audioRtpLossCovered = false,
+  bool preserveCadenceOnVideoLoss = false,
   bool videoExpected = true,
   bool interrupted = false,
   bool workerStalled = false,
@@ -71,6 +74,9 @@ void _sample(
     sourceBudgetPressured: sourcePressure,
     filledJitterReserveConfirmed: filledJitterReserveConfirmed,
     quietPlayoutConfirmed: quietPlayoutConfirmed,
+    audioBufferDelayOnly: audioBufferDelayOnly,
+    audioRtpLossCovered: audioRtpLossCovered,
+    preserveCadenceOnVideoLoss: preserveCadenceOnVideoLoss,
     videoSendExpected: videoExpected,
     requireAudioReceivePlayout: true,
     requirePeerAudioPlayout: true,
@@ -166,6 +172,96 @@ void main() {
       },
     );
   }
+
+  test('a direct trial keeps cadence through decoded audio buffer peaks', () {
+    final a = CallBitrateAdapter(
+      baseBitrateKbps: 900,
+      baseFps: 60,
+      initialLevel: 1,
+    );
+    a.prepareVideoSend(
+      const {},
+      requirePeerAudioPlayout: true,
+      receiveAudioExpected: true,
+      allowInitialVideoTrial: true,
+    );
+    const starting = (maxBitrateKbps: 450, maxFps: 30.0);
+    expect(a.targetForStart, starting);
+    a.applyPendingTarget((_) => true);
+    a.applyPendingPause((_) => true);
+
+    for (var n = 1; n <= 5; n++) {
+      _sample(
+        a,
+        n,
+        receiveDelay: 446,
+        receiveTarget: 380,
+        audioBufferDelayOnly: true,
+      );
+      expect(a.acknowledgedTarget, starting);
+      expect(a.audioReserve, isFalse);
+    }
+
+    _sample(a, 6, receiveDelay: 446, interrupted: true);
+    expect(a.acknowledgedTarget!.maxFps, lessThan(30));
+  });
+
+  test('covered audio loss holds video and video loss cuts bitrate first', () {
+    final a = CallBitrateAdapter(
+      baseBitrateKbps: 900,
+      baseFps: 60,
+      initialLevel: 1,
+    );
+    a.applyPendingTarget((_) => true);
+    a.applyPendingPause((_) => true);
+    _sample(a, 1, audioBufferDelayOnly: true);
+    _sample(a, 2, audioLoss: 1000000, audioRtpLossCovered: true);
+    expect(a.acknowledgedTarget, (maxBitrateKbps: 450, maxFps: 30.0));
+
+    _sample(
+      a,
+      3,
+      preserveCadenceOnVideoLoss: true,
+      extra: {'video_tx_rtp_drops': 1},
+    );
+    expect(a.acknowledgedTarget, (maxBitrateKbps: 225, maxFps: 30.0));
+
+    _sample(a, 4, interrupted: true, preserveCadenceOnVideoLoss: true);
+    expect(a.acknowledgedTarget!.maxFps, lessThan(30));
+  });
+
+  test('unverified audio cannot keep the initial direct trial', () {
+    final a = CallBitrateAdapter(
+      baseBitrateKbps: 900,
+      baseFps: 60,
+      initialLevel: 1,
+    );
+    a.prepareVideoSend(
+      const {},
+      requirePeerAudioPlayout: true,
+      allowInitialVideoTrial: true,
+    );
+    a.applyPendingTarget((_) => true);
+    for (var n = 1; n <= 6; n++) {
+      _sample(a, n, peerDelay: null, extra: {'audio_feedback_reports': 0});
+    }
+    expect(a.acknowledgedTarget!.maxFps, 1);
+  });
+
+  test('a direct trial starts sparse if audio is already interrupted', () {
+    final a = CallBitrateAdapter(
+      baseBitrateKbps: 900,
+      baseFps: 60,
+      initialLevel: 1,
+    );
+    a.prepareVideoSend(
+      const {},
+      audioInterrupted: true,
+      requirePeerAudioPlayout: true,
+      allowInitialVideoTrial: true,
+    );
+    expect(a.targetForStart.maxFps, 1);
+  });
 
   Map<String, dynamic> videoTiming() => {
     'rtt_ms': 0,

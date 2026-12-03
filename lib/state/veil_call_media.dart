@@ -30,6 +30,7 @@ import 'call_video_profile.dart';
 import 'call_audio_receive_activity.dart';
 import 'call_media_receive_activity.dart';
 import 'call_audio_source_pressure.dart';
+import 'call_audio_soft_loss.dart';
 import 'call_audio_framing.dart';
 import 'call_microphone_state.dart';
 import 'call_audio_start_state.dart';
@@ -2362,14 +2363,41 @@ class VeilCallMediaController implements CallMediaController {
           healthRecovered: peerRecovered,
           expected: call.media.audio && !_microphoneState.muted,
         );
+        final receivePlayout = _audioReceiveActivity.playoutFeedback(now);
+        final receiveAt = _audioReceiveActivity.lastRxAt;
+        final receiveAgeMs = receiveAt == null
+            ? null
+            : now.difference(receiveAt).inMilliseconds;
+        final peerPlayoutDelay = _peerAudioPlayout.currentDelayMs(now);
+        final useMeasuredAudioDamage =
+            _chanTransport == CallTransportKind.p2p ||
+            _chanTransport == CallTransportKind.relay;
+        const maxGapMs = CallBitrateAdapter.audioReceivePauseMs;
+        bool withinAudioLimit(int? value) =>
+            value != null && value >= 0 && value < maxGapMs;
+        // An interruption counter also reports a short episode which has
+        // already cleared. In that case the fresh decoder window decides.
+        final localInterruptionRecovered =
+            useMeasuredAudioDamage &&
+            withinAudioLimit(receiveAgeMs) &&
+            withinAudioLimit(receivePlayout.delayMs) &&
+            stats['audio_soft_loss_duration_supported'] == 1 &&
+            CallAudioSoftLoss.receiveWindowBelowThreshold(stats);
+        final peerInterruptionRecovered =
+            useMeasuredAudioDamage &&
+            withinAudioLimit(peerPlayoutDelay) &&
+            stats['audio_peer_soft_loss_duration_supported'] == 1 &&
+            CallAudioSoftLoss.peerWindowBelowThreshold(stats);
         final localAudioInterrupted =
             call.media.audio &&
             _peerAudioCaptureEnabled &&
-            _audioReceiveActivity.interrupted;
+            _audioReceiveActivity.interrupted &&
+            !localInterruptionRecovered;
         final peerAudioInterrupted =
-            call.media.audio && !_microphoneState.muted && peerInterrupted;
-        final receivePlayout = _audioReceiveActivity.playoutFeedback(now);
-        final receiveAt = _audioReceiveActivity.lastRxAt;
+            call.media.audio &&
+            !_microphoneState.muted &&
+            peerInterrupted &&
+            !peerInterruptionRecovered;
         final nativeDrops = stats['audio_tx_rtp_drops'];
         final sourcePressured = _sourcePressure.observe(
           nativeStats: stats,
@@ -2380,7 +2408,7 @@ class VeilCallMediaController implements CallMediaController {
               (call.peerProtocolVersion ?? 1) >=
               kCallAudioPlayoutFeedbackMinVersion,
           peerDelayMs: _peerAudioPlayout.delayMs(now),
-          peerCurrentDelayMs: _peerAudioPlayout.currentDelayMs(now),
+          peerCurrentDelayMs: peerPlayoutDelay,
           peerBufferedDelayMs: _peerAudioPlayout.bufferedDelayMs(now),
           peerTargetDelayMs: _peerAudioPlayout.targetDelayMs(now),
           peerSampleSequence: _peerAudioPlayout.sampleSequence,
@@ -2388,11 +2416,10 @@ class VeilCallMediaController implements CallMediaController {
           receiveDelayMs: receivePlayout.delayMs,
           receiveBufferedDelayMs: receivePlayout.bufferedDelayMs,
           receiveTargetDelayMs: receivePlayout.targetDelayMs,
-          receiveAgeMs: receiveAt == null
-              ? null
-              : now.difference(receiveAt).inMilliseconds,
+          receiveAgeMs: receiveAgeMs,
           interrupted: localAudioInterrupted || peerAudioInterrupted,
           recovered: localAudioRecovered,
+          useMeasuredAudioDamage: useMeasuredAudioDamage,
           peerRecoveryObserved: peerAudioRecovered,
           audioTxDrops: nativeDrops is int ? nativeDrops : null,
           audioLossReportUs: stats['audio_loss_report_us'],
@@ -2555,6 +2582,9 @@ class VeilCallMediaController implements CallMediaController {
             quietPlayoutConfirmed:
                 _sourceFeedbackQueued > 0 &&
                 _sourcePressure.quietPlayoutConfirmed,
+            audioBufferDelayOnly: _sourcePressure.bufferDelayOnly,
+            audioRtpLossCovered: _sourcePressure.audioRtpLossCovered,
+            preserveCadenceOnVideoLoss: useMeasuredAudioDamage,
             sourceRecoveryProbeRequested: sourceRecoveryProbeRequested,
             sourceRecoveryProbeReady:
                 sourceRecoveryProbe &&
@@ -2876,6 +2906,14 @@ class VeilCallMediaController implements CallMediaController {
     return _bitrateAdapter = CallBitrateAdapter(
       baseBitrateKbps: profile.maxBitrateKbps,
       baseFps: profile.maxFps,
+      // A fresh direct channel can try 30 FPS within half of its video budget.
+      // Later steps still require measured delivery through the native adapter.
+      initialLevel:
+          previous == null &&
+              _chanTransport == CallTransportKind.p2p &&
+              engine.supportsLowRateVideo
+          ? 1
+          : null,
       supportsLowRateVideo: engine.supportsLowRateVideo,
     );
   }
@@ -2911,6 +2949,7 @@ class VeilCallMediaController implements CallMediaController {
               (!_microphoneState.muted &&
                   _peerAudioPlayout.takeInterruption())),
       receiveAudioExpected: call.media.audio && _peerAudioCaptureEnabled,
+      allowInitialVideoTrial: _chanTransport == CallTransportKind.p2p,
       peerAudioDelayMs: _peerAudioPlayout.delayMs(now),
       peerCurrentAudioDelayMs: _peerAudioPlayout.currentDelayMs(now),
       peerBufferedAudioDelayMs: _peerAudioPlayout.bufferedDelayMs(now),

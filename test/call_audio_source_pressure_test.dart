@@ -27,6 +27,7 @@ void main() {
     Object? concealmentReportUs,
     Object? localConcealmentReportUs,
     bool recovered = false,
+    bool useMeasuredAudioDamage = false,
     DateTime? at,
     Map<String, dynamic>? nativeStats,
   }) => policy.observe(
@@ -56,6 +57,7 @@ void main() {
     peerAudioConcealmentReportUs: concealmentReportUs,
     localAudioConcealmentReportUs: localConcealmentReportUs,
     recovered: recovered,
+    useMeasuredAudioDamage: useMeasuredAudioDamage,
   );
 
   void recover(
@@ -1446,6 +1448,75 @@ void main() {
       expect(policy.quietPlayoutConfirmed, isFalse);
     });
   }
+
+  test('verified direct audio can absorb a brief high buffer', () {
+    for (final (local, age, lostMs, interrupted, expectedWarning) in [
+      (446, 28, 104, false, true),
+      (446, 28, 600, false, false),
+      (446, 1000, 0, false, false),
+      (1000, 28, 0, false, false),
+      (446, 28, 0, true, false),
+    ]) {
+      final policy = CallAudioSourcePressure(singlePeerPlayout: true);
+      bool? result;
+      for (var n = 1; n <= 6; n++) {
+        result = sample(
+          policy,
+          peer: 90,
+          currentPeer: 90,
+          peerSequence: n,
+          peerGrowing: false,
+          local: local,
+          bufferedLocal: 90,
+          targetLocal: 380,
+          age: age,
+          interrupted: interrupted,
+          useMeasuredAudioDamage: true,
+          nativeStats: {
+            ...measured,
+            'audio_rtt_route_epoch': 1,
+            'rtt_ms': 74,
+            'audio_local_soft_loss_window_ms': lostMs,
+            'audio_peer_soft_loss_window_ms': 0,
+          },
+        );
+      }
+      expect(policy.bufferDelayOnly, expectedWarning);
+      expect(policy.measuredAudioPressure, expectedWarning ? isNull : isTrue);
+      expect(result, expectedWarning ? isNull : isTrue);
+    }
+  });
+
+  test('repaired audio RTP loss uses the decoded damage limit', () {
+    for (final (fraction, damage, covered) in [
+      (25, 104, true),
+      (26, 104, false),
+      (25, 600, false),
+    ]) {
+      final policy = CallAudioSourcePressure(singlePeerPlayout: true);
+      for (var n = 1; n <= 3; n++) {
+        sample(
+          policy,
+          peer: 90,
+          currentPeer: 90,
+          peerSequence: n,
+          peerGrowing: false,
+          useMeasuredAudioDamage: true,
+          lossReportUs: n == 3 ? 1000000 : 0,
+          nativeStats: {
+            ...measured,
+            'audio_rtt_route_epoch': 1,
+            'rtt_ms': 75,
+            'audio_loss_report_fraction': fraction,
+            'audio_local_soft_loss_window_ms': damage,
+            'audio_peer_soft_loss_window_ms': 0,
+          },
+        );
+      }
+      expect(policy.audioRtpLossCovered, covered);
+      expect(policy.measuredAudioPressure, !covered);
+    }
+  });
 
   test('upstream age cannot treat an unfilled reserve as healthy', () {
     for (final incoming in [false, true]) {
