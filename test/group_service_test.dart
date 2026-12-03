@@ -714,7 +714,6 @@ class _ScheduledPublicationStorage extends FaultedGroupPublicationStorage {
   bool loseIndexReply = false;
   bool refuseJobRead = false;
   String? refuseJobReadId;
-  String? unreadableGroupHeaderId;
   final Set<String> refuseJobWriteIds = {};
   int refusedJobWrites = 0;
   bool refuseIndexRemoval = false;
@@ -775,10 +774,6 @@ class _ScheduledPublicationStorage extends FaultedGroupPublicationStorage {
 
   @override
   Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async {
-    if (fileId == unreadableGroupHeaderId) {
-      unreadableGroupHeaderId = null;
-      return Uint8List.fromList(utf8.encode('{}'));
-    }
     if ((refuseJobRead && fileId.startsWith('space.scheduled-post.v1:')) ||
         fileId == 'space.scheduled-post.v1:$refuseJobReadId') {
       throw StateError('scheduled file unavailable');
@@ -914,6 +909,7 @@ class _HeldGroupHeaderStorage extends HiddenVolumeStorage
   Completer<void>? captured;
   int headerReads = 0;
   bool failRead = false;
+  ({String key, Uint8List? bytes})? nextHeaderRead;
   bool failNextHeaderWrite = false;
   Completer<void>? headerWriteEntered, headerWriteRelease;
 
@@ -950,6 +946,11 @@ class _HeldGroupHeaderStorage extends HiddenVolumeStorage
 
   @override
   Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async {
+    final injected = nextHeaderRead;
+    if (injected != null && injected.key == fileId) {
+      nextHeaderRead = null;
+      return injected.bytes;
+    }
     final bytes = await super.loadFile(fileId, maxBytes: maxBytes);
     await _afterHeaderRead(fileId);
     return bytes;
@@ -1706,6 +1707,66 @@ void main() {
       expect(after, isNot(contains(ghost)));
     },
   );
+
+  for (final readFailure in [
+    'missing bytes',
+    'invalid bytes',
+    'legacy setting',
+    'stale legacy fallback',
+  ]) {
+    test(
+      'snapshot preserves an unreadable local journal ($readFailure)',
+      () async {
+        final storage = _HeldGroupHeaderStorage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        addTearDown(storage.close);
+        final service = GroupService(storage, _FakeSigner(owner));
+        addTearDown(service.dispose);
+        final spaceId = await service.createSpace(
+          'Keep local posts',
+          visibility: SpaceVisibility.public,
+        );
+        final oldSnapshot = service.snapshotJson((await service.load(spaceId))!);
+        const body = 'Preserve this newer post';
+        expect(
+          await service.publishSpacePost(spaceId, body: body, broadcast: false),
+          isNotNull,
+        );
+        final key = 'group:${spaceId.hex}';
+        final header = (await storage.loadFile(key))!;
+        final legacy = readFailure == 'legacy setting';
+        if (legacy) {
+          await storage.deleteStoredFile(key);
+          await storage.putSetting(key, oldSnapshot);
+          expect((await service.load(spaceId))?.manifest.groupId, spaceId);
+          await storage.putSetting(key, '{}');
+        } else {
+          if (readFailure == 'stale legacy fallback') {
+            await storage.putSetting(key, oldSnapshot);
+          }
+          storage.nextHeaderRead = (
+            key: key,
+            bytes: readFailure == 'invalid bytes'
+                ? Uint8List.fromList(utf8.encode('{}'))
+                : null,
+          );
+        }
+
+        expect(await service.ingestSnapshot(oldSnapshot), isFalse);
+        expect(storage.nextHeaderRead, isNull);
+        if (legacy) {
+          expect(await storage.loadFile(key), isNull);
+          expect(await storage.getSetting(key), '{}');
+          await storage.storeFile(key, header, name: 'group');
+        } else {
+          expect(await storage.loadFile(key), header);
+        }
+        expect((await service.postsOf(spaceId)).single.body, body);
+        expect(await service.ingestSnapshot(oldSnapshot), isTrue);
+        expect((await service.postsOf(spaceId)).single.body, body);
+      },
+    );
+  }
 
   test(
     'a read racing an index write does not fall back to the legacy copy',
@@ -25826,7 +25887,7 @@ void main() {
   test(
     'scheduled publication retries when its authorization state cannot be read',
     () async {
-      final storage = _ScheduledPublicationStorage();
+      final storage = _HeldGroupHeaderStorage();
       await storage.open(password: 'pw', createIfMissing: true);
       addTearDown(storage.close);
       final service = GroupService(storage, _FakeSigner(owner));
@@ -25843,10 +25904,13 @@ void main() {
         body: 'Publish when authority is readable',
         scheduledAtMs: dueAt,
       ))!;
-      storage.unreadableGroupHeaderId = 'group:${spaceId.hex}';
+      storage.nextHeaderRead = (
+        key: 'group:${spaceId.hex}',
+        bytes: Uint8List.fromList(utf8.encode('{}')),
+      );
 
       final initial = await service.runDueScheduledSpacePosts(nowMs: dueAt);
-      expect(storage.unreadableGroupHeaderId, isNull);
+      expect(storage.nextHeaderRead, isNull);
       expect(initial.deferred, 1);
       expect(initial.failed, 0);
       expect(await service.postsOf(spaceId), isEmpty);

@@ -6389,7 +6389,12 @@ class GroupService implements ArchiveGroups {
   Future<String?> _readBundleRaw(String key) async {
     final blob = await _storage.loadFile(key);
     if (blob != null) return utf8.decode(blob);
-    return _storage.getSetting(key);
+    final legacy = await _storage.getSetting(key);
+    if (legacy != null &&
+        (_bundleWrites.containsKey(key) || await _storage.hasFile(key))) {
+      return null;
+    }
+    return legacy;
   }
 
   /// Every way this returns null says the group does not exist, and callers
@@ -6404,7 +6409,7 @@ class GroupService implements ArchiveGroups {
     var files = await _loadBundleFiles(groupId);
     var raw = files.raw;
     if (raw == null) {
-      _loadRefused(groupId, 'no bundle in the file store nor the legacy key');
+      _loadRefused(groupId, 'no readable bundle in the file store or legacy key');
       return null;
     }
     try {
@@ -19418,6 +19423,28 @@ class GroupService implements ArchiveGroups {
     }
 
     final existing = loadedBundle ?? await load(manifest.groupId);
+    if (existing == null) {
+      final key = _key(manifest.groupId);
+      try {
+        // A missing decode can be a transient read or damaged history.
+        // Materialize a new journal only when local storage is empty.
+        if (_bundleWrites.containsKey(key) ||
+            await _storage.hasFile(key) ||
+            await _storage.getSetting(key) != null) {
+          _loadRefused(
+            manifest.groupId,
+            'snapshot merge needs the local journal',
+          );
+          return false;
+        }
+      } catch (error) {
+        _loadRefused(
+          manifest.groupId,
+          'snapshot presence check failed (${error.runtimeType})',
+        );
+        return false;
+      }
+    }
     if ((existing == null &&
             !_validSovereignBundle(manifest, incomingSovereignBundle)) ||
         (existing != null &&
