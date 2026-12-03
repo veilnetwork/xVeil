@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import '../core/diagnostic_journal.dart';
 import 'call_audio_playout_reserve.dart';
 import 'call_video_delivery_model.dart';
@@ -2835,8 +2837,25 @@ class CallBitrateAdapter {
       } else {
         _initialVideoTrialSamples = null;
         final previousFps = _appliedTarget?.maxFps;
+        final previousBudget = targetForStart;
         _deliveryTarget = null;
-        _level = ladder.length - 1;
+        _deliveryProbe = false;
+        // Late audio feedback cannot justify the initial video budget, but
+        // silence from the reports alone is not a measured audio failure.
+        // Hold the penultimate rung until normal playout or loss takes over.
+        final waitingLevel = ladder.length - 2;
+        if (_level < waitingLevel) _level = waitingLevel;
+        if (_delivery.supported) {
+          final waitingBudget = target;
+          _deliveryTarget = (
+            maxBitrateKbps: math.min(
+              waitingBudget.maxBitrateKbps,
+              previousBudget.maxBitrateKbps,
+            ),
+            maxFps: math.min(waitingBudget.maxFps, previousBudget.maxFps),
+          );
+          _setDeliveryLevel();
+        }
         if (kDiagnosticReportEnabled) {
           diagnosticJournal.record(
             DiagnosticEvent.videoBudgetCut,

@@ -624,23 +624,33 @@ void main() {
     expect(a.acknowledgedTarget!.maxBitrateKbps, greaterThan(450));
   });
 
-  test('unverified audio cannot keep the initial direct trial', () {
-    final a = CallBitrateAdapter(
-      baseBitrateKbps: 900,
-      baseFps: 60,
-      initialLevel: 1,
-    );
-    a.prepareVideoSend(
-      const {},
-      requirePeerAudioPlayout: true,
-      allowInitialVideoTrial: true,
-    );
-    a.applyPendingTarget((_) => true);
-    for (var n = 1; n <= 6; n++) {
-      _sample(a, n, peerDelay: null, extra: {'audio_feedback_reports': 0});
-    }
-    expect(a.acknowledgedTarget!.maxFps, 1);
-  });
+  test(
+    'late audio feedback limits the direct trial without stalling video',
+    () {
+      final a = CallBitrateAdapter(
+        baseBitrateKbps: 900,
+        baseFps: 60,
+        initialLevel: 1,
+      );
+      a.prepareVideoSend(
+        const {},
+        requirePeerAudioPlayout: true,
+        allowInitialVideoTrial: true,
+      );
+      a.applyPendingTarget((_) => true);
+      for (var n = 1; n <= 12; n++) {
+        _sample(a, n, peerDelay: null, extra: {'audio_feedback_reports': 0});
+        expect(
+          a.acknowledgedTarget,
+          n < 6
+              ? (maxBitrateKbps: 450, maxFps: 30.0)
+              : (maxBitrateKbps: 90, maxFps: 6.0),
+        );
+      }
+      _sample(a, 13, peerDelay: null, interrupted: true);
+      expect(a.acknowledgedTarget!.maxFps, lessThan(6));
+    },
+  );
 
   test('a direct trial starts sparse if audio is already interrupted', () {
     final a = CallBitrateAdapter(

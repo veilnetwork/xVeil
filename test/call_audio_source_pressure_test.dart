@@ -1639,6 +1639,47 @@ void main() {
     }
   });
 
+  for (final peerLag in [false, true]) {
+    test('brief upstream lag holds video with small queues, peer=$peerLag', () {
+      final policy = CallAudioSourcePressure(singlePeerPlayout: true);
+      bool? observe(int sequence, int latency, {int buffered = 122}) => sample(
+        policy,
+        peer: peerLag ? latency : 90,
+        currentPeer: peerLag ? latency : 90,
+        bufferedPeer: peerLag ? buffered : 90,
+        peerSequence: sequence,
+        local: peerLag ? 90 : latency,
+        bufferedLocal: peerLag ? 90 : buffered,
+        age: 213,
+        useMeasuredAudioDamage: true,
+        nativeStats: {
+          ...measured,
+          'audio_rtt_route_epoch': 2,
+          'rtt_ms': 79,
+          'audio_local_soft_loss_window_ms': 0,
+          'audio_peer_soft_loss_window_ms': 0,
+        },
+      );
+
+      observe(1, 122);
+      for (var sequence = 2; sequence <= 3; sequence++) {
+        expect(observe(sequence, 3157), isNull);
+        expect(policy.bufferDelayOnly, isTrue);
+        expect(policy.measuredAudioPressure, isNull);
+      }
+      // Continued lag must still reduce video, even with no measured damage.
+      expect(observe(4, 3157), isTrue);
+      expect(policy.bufferDelayOnly, isFalse);
+      expect(policy.measuredAudioPressure, isTrue);
+
+      observe(5, 122);
+      // A genuinely large queue gets normal protection on the first sample.
+      expect(observe(6, 3157, buffered: 500), isTrue);
+      expect(policy.bufferDelayOnly, isFalse);
+      expect(policy.measuredAudioPressure, isTrue);
+    });
+  }
+
   test('repaired audio RTP loss uses the decoded damage limit', () {
     for (final (fraction, damage, covered) in [
       (25, 104, true),

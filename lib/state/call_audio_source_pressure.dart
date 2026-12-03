@@ -43,6 +43,7 @@ class CallAudioSourcePressure {
   bool _bufferDelayOnly = false;
   bool _handoverBufferHold = false;
   DateTime? _handoverPressureSince;
+  DateTime? _upstreamLagSince;
   bool _audioRtpLossCovered = false;
   bool _reserveSupportsRecoveryProbe = false;
   bool _reserveGrowthHeld = false;
@@ -229,6 +230,7 @@ class CallAudioSourcePressure {
       _networkAudioLoss.reset();
       _peerBuffer.reset(keepSequence: true);
       _receiveBuffer.reset();
+      _upstreamLagSince = null;
       _audioRouteEpoch = routeEpoch;
     }
     final peerPressure = _peerBuffer.observe(
@@ -292,7 +294,7 @@ class CallAudioSourcePressure {
     // qualify this as a warning. A full second of backlog or missing packets
     // retains the ordinary protection.
     const delayLimitMs = CallBitrateAdapter.audioReceivePauseMs;
-    final measuredAudioAvailable =
+    final measuredDuplexAudio =
         useMeasuredAudioDamage &&
         singlePeerPlayout &&
         peerNeeded &&
@@ -308,10 +310,35 @@ class CallAudioSourcePressure {
         !interrupted &&
         soft.send == false &&
         soft.receive == false &&
-        CallAudioSoftLoss.bothWindowsBelowThreshold(nativeStats) == true &&
+        CallAudioSoftLoss.bothWindowsBelowThreshold(nativeStats) == true;
+    final measuredAudioAvailable =
+        measuredDuplexAudio &&
         peerPressureDelay! < delayLimitMs &&
         receivePressureDelay! < delayLimitMs &&
         receiveAgeMs! < delayLimitMs;
+    // The pressure estimate includes RTP age ahead of the decoder. A burst
+    // can report seconds of lag while both playout queues remain small and
+    // sound is still being delivered. Hold video briefly in this case, even
+    // on relay. Persistent lag and actual audio failures still cut video.
+    bool queueHasHeadroom(int? bufferedMs, int creditMs) {
+      final delay = CallAudioPlayoutReserve.pressureDelayMs(bufferedMs, creditMs);
+      return delay != null && delay < playoutRecoverMs;
+    }
+
+    final upstreamLag =
+        sampledAt != null &&
+        measuredDuplexAudio &&
+        receiveAgeMs! < CallBitrateAdapter.audioReceiveRecoverMs &&
+        (peerPressureDelay! >= delayLimitMs ||
+            receivePressureDelay! >= delayLimitMs) &&
+        queueHasHeadroom(peerBufferedDelayMs, peerCredit) &&
+        queueHasHeadroom(receiveBufferedDelayMs, receiveCredit);
+    _upstreamLagSince = upstreamLag ? _upstreamLagSince ?? sampledAt : null;
+    final briefUpstreamLag =
+        upstreamLag &&
+        !networkLoss &&
+        !sampledAt.isBefore(_upstreamLagSince!) &&
+        sampledAt.difference(_upstreamLagSince!) < const Duration(seconds: 2);
     final bufferWarning = peerPressure || receivePressure || reserveUnfilled;
     // ACK and playout reports can straddle a direct handover. Let a brief
     // buffer-only spike settle while the native audio counters still show
@@ -348,7 +375,8 @@ class CallAudioSourcePressure {
         (peerPressureDelay == null || peerPressureDelay < delayLimitMs);
     _bufferDelayOnly =
         bufferWarning &&
-        (settlingPressure ? _handoverBufferHold : measuredAudioAvailable);
+        (briefUpstreamLag ||
+            (settlingPressure ? _handoverBufferHold : measuredAudioAvailable));
     final hardPlayoutFailure =
         newDrop ||
         interrupted ||
@@ -660,6 +688,7 @@ class CallAudioSourcePressure {
     _bufferDelayOnly = false;
     _handoverBufferHold = false;
     _handoverPressureSince = null;
+    _upstreamLagSince = null;
     _audioRtpLossCovered = false;
     _reserveSupportsRecoveryProbe = false;
     _reserveGrowthHeld = false;
