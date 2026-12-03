@@ -3815,14 +3815,13 @@ class GroupService implements ArchiveGroups {
   /// actions share this gate, so a concurrently arriving delta cannot restore
   /// an older bundle and erase a freshly persisted message/epoch key.
   Future<T> _serialized<T>(NodeId groupId, Future<T> Function() action) =>
-      _serializedOn(_mutationTails, groupId, action);
+      _serializedOn(_mutationTails, groupId.hex, action);
 
   Future<T> _serializedOn<T>(
     Map<String, Future<void>> tails,
-    NodeId groupId,
+    String id,
     Future<T> Function() action,
   ) async {
-    final id = groupId.hex;
     final previous = tails[id] ?? Future<void>.value();
     final gate = Completer<void>();
     tails[id] = gate.future;
@@ -4075,7 +4074,7 @@ class GroupService implements ArchiveGroups {
     if (_disposed || sender == null) return Future.value(null);
     // Keep outgoing FIFO and one active fanout per group, while incoming
     // validation and local control changes retain their independent lane.
-    return _serializedOn(_groupCallSendTails, groupId, () async {
+    return _serializedOn(_groupCallSendTails, groupId.hex, () async {
       if (_disposed) return null;
       final prepared = await _serialized(
         groupId,
@@ -6029,6 +6028,11 @@ class GroupService implements ArchiveGroups {
     });
   }
 
+  static const _groupIndexKey = 'groups.index';
+
+  Future<T> _serializeGroupIndex<T>(Future<T> Function() action) =>
+      _serializedOn(_mutationTails, _groupIndexKey, action);
+
   /// The group index lists EVERY group/Space id, so in one settings record
   /// it outgrows the hidden-volume record capacity at roughly 30+ groups
   /// (~2.2 KiB) — from then on creating or even ingesting any new group
@@ -6045,19 +6049,30 @@ class GroupService implements ArchiveGroups {
     // tombstone, silently disables shared-content GC. The old comment on the
     // legacy clear ("inert because reads prefer the file") holds only while
     // the file read cannot miss.
-    await _awaitStoreWrite('groups.index');
-    final blob = await _storage.loadFile('groups.index');
-    if (blob != null) return utf8.decode(blob, allowMalformed: true);
-    return _storage.getSetting('groups.index');
+    await _awaitStoreWrite(_groupIndexKey);
+    final blob = await _storage.loadFile(_groupIndexKey);
+    if (blob != null) {
+      if (blob.isEmpty) throw StateError('group index file is empty');
+      return utf8.decode(blob);
+    }
+    if (_bundleWrites.containsKey(_groupIndexKey) ||
+        await _storage.hasFile(_groupIndexKey)) {
+      throw StateError('group index file is unreadable');
+    }
+    return _storage.getSetting(_groupIndexKey);
   }
 
-  Future<List<String>> _index() async {
+  Future<List<String>> _index({bool forUpdate = false}) async {
     final raw = await _readIndexJson();
     if (raw == null || raw.isEmpty) return [];
     try {
       final d = jsonDecode(raw);
-      return d is List ? d.whereType<String>().toList() : [];
+      if (d is! List || (forUpdate && d.any((id) => id is! String))) {
+        throw const FormatException('invalid group index');
+      }
+      return d.whereType<String>().toList();
     } catch (_) {
+      if (forUpdate) throw StateError('group index could not be decoded');
       return [];
     }
   }
@@ -6103,8 +6118,12 @@ class GroupService implements ArchiveGroups {
   /// was never written here (or was purged along with it), and requiring the
   /// tombstone check too keeps a recoverable Space out of reach. Returns the
   /// ids it removed, or would remove when [apply] is false.
-  Future<List<String>> repairIndexGhosts({bool apply = false}) async {
-    final ids = await _index();
+  Future<List<String>> repairIndexGhosts({bool apply = false}) => apply
+      ? _serializeGroupIndex(() => _repairIndexGhosts(apply: true))
+      : _repairIndexGhosts(apply: false);
+
+  Future<List<String>> _repairIndexGhosts({required bool apply}) async {
+    final ids = await _index(forUpdate: apply);
     final ghosts = <String>[];
     for (final hex in ids) {
       NodeId groupId;
@@ -6115,6 +6134,7 @@ class GroupService implements ArchiveGroups {
         continue;
       }
       if (await _loadBundleRaw(groupId) != null) continue;
+      if (await _storage.hasFile(_key(groupId))) continue;
       if (await _readGroupKindHint(hex) != null) continue;
       if (await deletedSpaceTombstone(groupId) != null) continue;
       ghosts.add(hex);
@@ -6134,26 +6154,66 @@ class GroupService implements ArchiveGroups {
   }
 
   Future<void> _setIndex(List<String> ids) async {
+    final bytes = Uint8List.fromList(utf8.encode(jsonEncode(ids)));
     final write = _storage.storeFile(
-      'groups.index',
-      Uint8List.fromList(utf8.encode(jsonEncode(ids))),
+      _groupIndexKey,
+      bytes,
       name: 'groups-index',
     );
-    _bundleWrites['groups.index'] = write;
+    _bundleWrites[_groupIndexKey] = write;
     try {
       await write;
+    } catch (error, stack) {
+      Uint8List? committed;
+      try {
+        committed = await _storage.loadFile(_groupIndexKey);
+      } catch (_) {
+        // Report the write failure when its commit cannot be verified.
+      }
+      if (committed == null || !_listEquals(committed, bytes)) {
+        Error.throwWithStackTrace(error, stack);
+      }
     } finally {
-      if (identical(_bundleWrites['groups.index'], write)) {
-        _bundleWrites.remove('groups.index');
+      if (identical(_bundleWrites[_groupIndexKey], write)) {
+        _bundleWrites.remove(_groupIndexKey);
       }
     }
     try {
-      await _storage.putSetting('groups.index', '');
+      await _storage.putSetting(_groupIndexKey, '');
     } catch (_) {
       // The file copy is authoritative; a lingering legacy value is inert
       // because reads prefer the file.
     }
   }
+
+  Future<GroupBundle> _saveIndexedGroup(
+    GroupBundle bundle, {
+    bool notify = true,
+  }) => _serializeGroupIndex(() async {
+    if (_disposed) throw StateError('group service is closed');
+    final groupId = bundle.manifest.groupId;
+    final ids = await _index(forUpdate: true);
+    if (ids.contains(groupId.hex)) return _save(bundle, notify: notify);
+
+    // Reserve the index entry before publishing the group. A missing
+    // bundle stays invisible to list readers and can be retried by sync.
+    await _setIndex([...ids, groupId.hex]);
+    try {
+      return await _save(bundle, notify: notify);
+    } catch (_) {
+      try {
+        final key = _key(groupId);
+        if (!await _storage.hasFile(key) &&
+            await _storage.getSetting(key) == null) {
+          await _setIndex(ids);
+          await _clearGroupKindHint(groupId.hex);
+        }
+      } catch (_) {
+        devLog(() => 'xVeil[group]: index cleanup needs another attempt');
+      }
+      rethrow;
+    }
+  });
 
   // ── Group-kind hint index. PURE PERF HINT: the hourly maintenance loops
   // (retention sweep, deleted-Space purge) used to load and decrypt EVERY
@@ -8823,11 +8883,21 @@ class GroupService implements ArchiveGroups {
       }
     }
     if (removedIds.isNotEmpty) {
-      final latest = await _index();
-      await _setIndex([
-        for (final id in latest)
-          if (!removedIds.contains(id)) id,
-      ]);
+      try {
+        await _serializeGroupIndex(() async {
+          final latest = await _index(forUpdate: true);
+          final kept = <String>[];
+          for (final id in latest) {
+            if (!removedIds.contains(id) ||
+                await _storage.hasFile(_key(NodeId.fromHex(id)))) {
+              kept.add(id);
+            }
+          }
+          if (kept.length != latest.length) await _setIndex(kept);
+        });
+      } catch (_) {
+        failed++;
+      }
     }
     if (purged > 0) {
       await _storage.scrubDeleted();
@@ -9089,10 +9159,7 @@ class GroupService implements ArchiveGroups {
     }
     // Creation is visible only after both the bundle and its index entry are
     // durable. Emitting from _save here races listGroups against the old index.
-    await _save(bundle, notify: false);
-    final idx = await _index();
-    idx.add(gid.hex);
-    await _setIndex(idx);
+    await _saveIndexedGroup(bundle, notify: false);
     // The durable bundle/index commit is the moment list consumers may expose
     // the new Space. Without this tick an already-mounted Communities screen
     // kept its old StreamProvider value until some unrelated group mutation.
@@ -9169,10 +9236,7 @@ class GroupService implements ArchiveGroups {
     }
     // Creation is visible only after both the bundle and its index entry are
     // durable. Emitting from _save here races listGroups against the old index.
-    await _save(bundle, notify: false);
-    final idx = await _index();
-    idx.add(gid.hex);
-    await _setIndex(idx);
+    await _saveIndexedGroup(bundle, notify: false);
     // Creation is a list mutation too. Group chat screens are opened directly
     // after this call, so the missing tick stayed invisible until Back: the
     // Chats tab then kept the pre-create provider snapshot indefinitely.
@@ -20217,7 +20281,9 @@ class GroupService implements ArchiveGroups {
             },
           )
         : saved;
-    final committed = await _save(deviceFiltered, notify: !feedAccessChanged);
+    final committed = existing == null
+        ? await _saveIndexedGroup(deviceFiltered, notify: !feedAccessChanged)
+        : await _save(deviceFiltered, notify: !feedAccessChanged);
     if (feedAccessChanged) _invalidateFeedAccess();
     final freshPosts = !man.isSpace
         ? const <SpacePostView>[]
@@ -20243,13 +20309,6 @@ class GroupService implements ArchiveGroups {
       ).state;
       _publishDeviceMembersCache(committed.manifest, committedState);
       await _primeDeviceAdmission(committed, committedState);
-    }
-    if (existing == null) {
-      final idx = await _index();
-      if (!idx.contains(man.groupId.hex)) {
-        idx.add(man.groupId.hex);
-        await _setIndex(idx);
-      }
     }
     if (man.name != kDeviceGroupName &&
         _epochService != null &&
@@ -21764,7 +21823,7 @@ class GroupService implements ArchiveGroups {
       }
     }
 
-    final minted = await _save(
+    final minted = await _saveIndexedGroup(
       GroupBundle(
         manifest: manifest,
         control: control,
@@ -21772,11 +21831,6 @@ class GroupService implements ArchiveGroups {
         sovereignBundle: encryptedSovereign,
       ),
     );
-    final idx = await _index();
-    if (!idx.contains(gid.hex)) {
-      idx.add(gid.hex);
-      await _setIndex(idx);
-    }
     return (bundle: minted, state: folded.state);
   }
 

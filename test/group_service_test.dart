@@ -910,6 +910,7 @@ class _HeldGroupHeaderStorage extends HiddenVolumeStorage
   int headerReads = 0;
   bool failRead = false;
   ({String key, Uint8List? bytes})? nextHeaderRead;
+  bool loseNextIndexWriteReply = false;
   bool failNextHeaderWrite = false;
   Completer<void>? headerWriteEntered, headerWriteRelease;
 
@@ -931,6 +932,10 @@ class _HeldGroupHeaderStorage extends HiddenVolumeStorage
       throw StateError('injected device header write failure');
     }
     await super.storeFile(fileId, bytes, name: name, retireHints: retireHints);
+    if (fileId == 'groups.index' && loseNextIndexWriteReply) {
+      loseNextIndexWriteReply = false;
+      throw StateError('group index committed but reply was lost');
+    }
   }
 
   Future<void> _afterHeaderRead(String fileId) async {
@@ -1764,6 +1769,136 @@ void main() {
         expect((await service.postsOf(spaceId)).single.body, body);
         expect(await service.ingestSnapshot(oldSnapshot), isTrue);
         expect((await service.postsOf(spaceId)).single.body, body);
+      },
+    );
+  }
+
+  for (final readFailure in [
+    'malformed JSON',
+    'missing bytes with legacy copy',
+  ]) {
+    test(
+      'group creation preserves an unreadable index ($readFailure)',
+      () async {
+        final storage = _HeldGroupHeaderStorage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        addTearDown(storage.close);
+        final service = GroupService(storage, _FakeSigner(owner));
+        addTearDown(service.dispose);
+        final existing = await service.createGroup('Existing group');
+        const key = 'groups.index';
+        final original = (await storage.loadFile(key))!;
+        final roots = await storage.settingsKeys();
+        if (readFailure != 'malformed JSON') {
+          await storage.putSetting(key, jsonEncode(['f' * 64]));
+        }
+        storage.nextHeaderRead = (
+          key: key,
+          bytes: readFailure == 'malformed JSON'
+              ? Uint8List.fromList(utf8.encode('{'))
+              : null,
+        );
+
+        await expectLater(service.createGroup('Retry later'), throwsStateError);
+        expect(storage.nextHeaderRead, isNull);
+        expect(await storage.loadFile(key), original);
+        expect(
+          (await storage.settingsKeys()).where(
+            (key) => key.startsWith('file:group:'),
+          ),
+          roots.where((key) => key.startsWith('file:group:')),
+        );
+        final added = await service.createGroup('After recovery');
+        final groups = await service.listGroups();
+        expect(
+          groups.map((group) => group.groupId),
+          unorderedEquals([existing, added]),
+        );
+      },
+    );
+  }
+
+  test(
+    'concurrent group and Space creation preserves both index entries',
+    () async {
+      final storage = _HeldGroupHeaderStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final service = GroupService(storage, _FakeSigner(owner));
+      addTearDown(service.dispose);
+      final existing = await service.createGroup('Existing group');
+      final release = Completer<void>();
+      final captured = Completer<void>();
+      storage.heldKey = 'groups.index';
+      storage.release = release;
+      storage.captured = captured;
+      final group = service.createGroup('Concurrent group');
+      await captured.future;
+      final space = service.createSpace('Concurrent Space');
+      try {
+        await Future<void>.delayed(Duration.zero);
+      } finally {
+        storage.release = null;
+        release.complete();
+      }
+
+      final ids = await Future.wait([group, space]);
+      expect(
+        (await service.indexedGroups()).map((entry) => entry.hex),
+        unorderedEquals([existing.hex, ...ids.map((id) => id.hex)]),
+      );
+      expect(
+        (await service.listGroups()).map((entry) => entry.groupId),
+        unorderedEquals([existing, ids.first]),
+      );
+      expect((await service.listSpaces()).single.groupId, ids.last);
+    },
+  );
+
+  test('group index verifies a committed write after a lost reply', () async {
+    final storage = _HeldGroupHeaderStorage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final service = GroupService(storage, _FakeSigner(owner));
+    addTearDown(service.dispose);
+    final existing = await service.createGroup('Existing group');
+
+    storage.loseNextIndexWriteReply = true;
+    final added = await service.createGroup('Group after lost reply');
+    expect(storage.loseNextIndexWriteReply, isFalse);
+    expect(
+      (await service.listGroups()).map((entry) => entry.groupId),
+      unorderedEquals([existing, added]),
+    );
+  });
+
+  for (final committed in [false, true]) {
+    test(
+      'group index retains only durable groups after a failed save ($committed)',
+      () async {
+        final storage = FaultedGroupPublicationStorage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        addTearDown(storage.close);
+        final service = GroupService(storage, _FakeSigner(owner));
+        addTearDown(service.dispose);
+        await service.createGroup('Existing group');
+
+        if (committed) {
+          storage.losePublicationReply = true;
+        } else {
+          storage.beforePublication = () async {
+            throw StateError('group header could not be written');
+          };
+        }
+        await expectLater(service.createGroup('Second group'), throwsStateError);
+
+        final index = await service.indexedGroups();
+        expect(index, hasLength(committed ? 2 : 1));
+        expect(index.every((entry) => entry.hasBundle), isTrue);
+        expect(
+          (await service.listGroups()).map((entry) => entry.name),
+          unorderedEquals(['Existing group', if (committed) 'Second group']),
+        );
       },
     );
   }
