@@ -200,6 +200,12 @@ enum DiagnosticMetric {
   videoEncoderTargetBps,
   videoEncodedPixels,
   videoFramePixelCap,
+  videoAudioFeedbackState,
+  videoAudioPixelCuts,
+  videoAudioPixelRecoveries,
+  videoAudioGrowthHolds,
+  videoPacerDelayMs,
+  videoRtpDrops,
   videoCaptureSubmittedFrames,
   videoCaptureProcessedFrames,
   videoCaptureReplacedFrames,
@@ -532,6 +538,11 @@ class DiagnosticJournal {
   static const _mediaDiscreteFields = {
     ..._audioStartFields,
     ..._cameraCaptureFields,
+    'video_audio_feedback_state': (
+      DiagnosticMetric.videoAudioFeedbackState,
+      -1,
+      1,
+    ),
     // Receiver reserve, not network RTT or a user-selected send interval.
     'audio_jb_target_ms': (DiagnosticMetric.audioTargetDelayMs, -1, 60000),
     // Distinguish current playout from the relative RTP age used for pressure.
@@ -867,6 +878,11 @@ class DiagnosticJournal {
     'video_encoder_target_bps': DiagnosticMetric.videoEncoderTargetBps,
     'video_frame_encoded_pixels': DiagnosticMetric.videoEncodedPixels,
     'video_frame_pixel_cap': DiagnosticMetric.videoFramePixelCap,
+    'video_audio_pixel_cuts': DiagnosticMetric.videoAudioPixelCuts,
+    'video_audio_pixel_recoveries': DiagnosticMetric.videoAudioPixelRecoveries,
+    'video_audio_growth_holds': DiagnosticMetric.videoAudioGrowthHolds,
+    'pacer_delay_ms': DiagnosticMetric.videoPacerDelayMs,
+    'video_tx_rtp_drops': DiagnosticMetric.videoRtpDrops,
     'android420_submitted': DiagnosticMetric.videoCaptureSubmittedFrames,
     'android420_processed': DiagnosticMetric.videoCaptureProcessedFrames,
     'android420_replaced': DiagnosticMetric.videoCaptureReplacedFrames,

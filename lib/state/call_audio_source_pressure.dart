@@ -443,9 +443,6 @@ class CallAudioSourcePressure {
         (!(localConcealed || recovered || soft.receive == true) ||
             soft.receive != null);
     final good = (measuredHealthy || (fastReserve && !bad)) && !transient;
-    _measuredAudioPressure = bad
-        ? true
-        : (measuredHealthy && (!transient || durationKnown) ? false : null);
     final measuredSmallTransient =
         measuredHealthy && durationKnown && transient;
     final shortHold =
@@ -453,6 +450,13 @@ class CallAudioSourcePressure {
         (_transientLoss.holdingGrowth ||
             _receiveTransientLoss.holdingGrowth ||
             _networkAudioLoss.holdingGrowth);
+    // The encoder also needs the confirmed recovery. Otherwise a stable
+    // playout reserve can permit more FPS while pixel recovery sees no audio
+    // evidence. Keep transient holds and new measured pressure authoritative.
+    final encoderAudioHealthy =
+        (measuredHealthy && (!transient || durationKnown)) ||
+        (useMeasuredAudioDamage && quietConfirmed && !shortHold);
+    _measuredAudioPressure = bad ? true : (encoderAudioHealthy ? false : null);
     _growthHoldStartedAt = null;
     if (measuredHealthy && durationKnown && shortHold) {
       for (final tracker in [

@@ -1449,6 +1449,44 @@ void main() {
     });
   }
 
+  test('confirmed steady duplex audio permits encoder resolution recovery', () {
+    final policy = CallAudioSourcePressure(singlePeerPlayout: true);
+    bool? observe(int sequence, {int route = 1, bool interrupted = false}) =>
+        sample(
+          policy,
+          peer: 200,
+          currentPeer: 200,
+          targetPeer: 80,
+          peerSequence: sequence,
+          peerGrowing: false,
+          local: 205,
+          targetLocal: 80,
+          interrupted: interrupted,
+          useMeasuredAudioDamage: true,
+          nativeStats: {
+            ...measured,
+            'audio_rtt_route_epoch': route,
+            'rtt_ms': 180,
+            'audio_local_soft_loss_window_ms': 50,
+            'audio_peer_soft_loss_window_ms': 40,
+          },
+        );
+
+    expect(observe(1, interrupted: true), isTrue);
+    for (var n = 0; n < 6; n++) {
+      observe(1);
+      expect(policy.measuredAudioPressure, isNull, reason: 'cached report');
+    }
+    expect(observe(2), isFalse);
+    expect(policy.quietPlayoutConfirmed, isTrue);
+    expect(policy.measuredAudioPressure, isFalse);
+
+    observe(3, route: 2);
+    expect(policy.measuredAudioPressure, isNull);
+    expect(observe(4, route: 2, interrupted: true), isTrue);
+    expect(policy.measuredAudioPressure, isTrue);
+  });
+
   test('verified direct audio can absorb a brief high buffer', () {
     for (final (local, age, lostMs, interrupted, expectedWarning) in [
       (446, 28, 104, false, true),
