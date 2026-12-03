@@ -19,6 +19,7 @@ enum DiagnosticEvent {
   nativeSendFailed,
   callState,
   callRelayRecovery,
+  callP2PUpgrade,
   callSignalSent,
   callSignalFailed,
   callSignalReceived,
@@ -117,6 +118,36 @@ enum CallRelayRecoveryOrigin {
   networkHandover,
   mediaReceiveDeadline,
   diagnostic,
+}
+
+/// Append values to preserve the codes in exported reports.
+enum CallP2PUpgradeStage {
+  offline,
+  upgradeNotAllowed,
+  routeOperationInProgress,
+  retryCooldown,
+  waitingForDiscovery,
+  peerUnreachable,
+  directSessionNotAdmitted,
+  waitingForPeerReadiness,
+  qualifyingCandidate,
+  active,
+  candidateRejected,
+  failed,
+  superseded,
+  localPolicyRefused,
+}
+
+/// Append values to preserve the codes in exported reports.
+enum VideoGrowthDecision {
+  policyHold,
+  awaitingDecoderProgress,
+  nativeBudgetCooldown,
+  draining,
+  atCeiling,
+  probeCooldown,
+  proposed,
+  awaitingAppliedBudget,
 }
 
 enum AndroidCameraPreviewLens { unknown, front, back, external }
@@ -235,6 +266,7 @@ enum DiagnosticMetric {
   concealedSamples,
   audioPayloadAgeMs,
   videoDeliveryPhase,
+  videoGrowthDecision,
   videoDeliverySupported,
   videoDeliveryProbeConfirmed,
   videoDeliveryQueuePressure,
@@ -791,6 +823,7 @@ class DiagnosticJournal {
     DiagnosticEvent.spaceDiscoveryFailed,
     DiagnosticEvent.callHistoryRestore,
     DiagnosticEvent.callRelayRecovery,
+    DiagnosticEvent.callP2PUpgrade,
     DiagnosticEvent.mediaSample,
     DiagnosticEvent.videoDelivery,
     DiagnosticEvent.videoBudgetCut,
@@ -838,6 +871,7 @@ class DiagnosticJournal {
   /// or native clocks are copied. Unknown fields and malformed values stay out.
   void recordVideoDelivery(
     Map<String, Object?> snapshot, {
+    VideoGrowthDecision? growthDecision,
     double? appliedFps,
     bool? sourceBudgetPressured,
   }) {
@@ -855,6 +889,7 @@ class DiagnosticJournal {
       DiagnosticEvent.videoDelivery,
       values: {
         DiagnosticMetric.videoDeliveryPhase: ?phase,
+        DiagnosticMetric.videoGrowthDecision: ?growthDecision?.index,
         for (final entry in _videoDeliveryBooleans.entries)
           if (snapshot[entry.key] case final bool flag)
             entry.value: flag ? 1 : 0,

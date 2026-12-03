@@ -957,12 +957,16 @@ void main() {
         'recent': _PrivateValue(),
         'video_delivery_peers': {'private-peer-canary': _PrivateValue()},
       };
-      journal.recordVideoDelivery(snapshot);
+      journal.recordVideoDelivery(
+        snapshot,
+        growthDecision: VideoGrowthDecision.awaitingDecoderProgress,
+      );
       snapshot['probe_interval_ms'] = 3000;
       final event = (journal.toJson()['events'] as List).single as Map;
       expect(event['event'], 'videoDelivery');
       expect(event['values'], {
         'videoDeliveryPhase': 3,
+        'videoGrowthDecision': 1,
         'videoDeliverySupported': 1,
         'videoDeliveryProbeConfirmed': 0,
         'videoDeliveryQueuePressure': 1,
@@ -998,6 +1002,7 @@ void main() {
       final journal = DiagnosticJournal(enabled: true);
       journal.recordVideoDelivery({
         'phase': _PrivateValue(),
+        'growth_decision': value,
         'supported': 1,
         'probe_confirmed': 'yes',
         'queue_pressure': {'private-peer': _PrivateValue()},

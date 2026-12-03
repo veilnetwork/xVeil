@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import '../core/diagnostic_journal.dart';
+
 typedef CallVideoBudget = ({int maxBitrateKbps, double maxFps});
 
 enum CallVideoDeliveryPhase { startup, drain, cruise, probe }
@@ -26,6 +28,7 @@ class CallVideoDeliveryModel {
   bool supported = false, queuePressure = false, _credit = false;
   int generation = 0;
   double deliveryKbps = 0;
+  VideoGrowthDecision? _growthDecision;
 
   /// Let the acknowledged reduction drain before reacting to another video
   /// loss observation. Audio protection remains independent of this interval.
@@ -45,6 +48,7 @@ class CallVideoDeliveryModel {
     _rates.clear();
     supported = queuePressure = _credit = false;
     deliveryKbps = 0;
+    _growthDecision = null;
     phase = CallVideoDeliveryPhase.startup;
     _lastApply = _drainUntil = _nextProbe = null;
     _measuredProbeInterval = null;
@@ -60,6 +64,7 @@ class CallVideoDeliveryModel {
     int? rttMs,
   }) {
     queuePressure = _credit = false;
+    _growthDecision = null;
     if (sourcePaused) {
       _qualified.clear();
       _barriers.addAll(_senderWatermarks);
@@ -279,19 +284,30 @@ class CallVideoDeliveryModel {
     bool probeOnly = false,
     CallVideoBudget? startupBudget,
   }) {
-    if (!healthy ||
-        !_credit ||
-        (_lastApply != null &&
-            now.difference(_lastApply!) < const Duration(milliseconds: 950))) {
+    if (!healthy) {
+      _growthDecision = VideoGrowthDecision.policyHold;
+      return null;
+    }
+    if (!_credit) {
+      _growthDecision = VideoGrowthDecision.awaitingDecoderProgress;
+      return null;
+    }
+    if (_lastApply != null &&
+        now.difference(_lastApply!) < const Duration(milliseconds: 950)) {
+      _growthDecision = VideoGrowthDecision.nativeBudgetCooldown;
       return null;
     }
     if (_drainUntil != null) {
-      if (now.isBefore(_drainUntil!)) return null;
+      if (now.isBefore(_drainUntil!)) {
+        _growthDecision = VideoGrowthDecision.draining;
+        return null;
+      }
       _drainUntil = null;
       phase = CallVideoDeliveryPhase.cruise;
     }
     if (applied == ceiling) {
       phase = CallVideoDeliveryPhase.cruise;
+      _growthDecision = VideoGrowthDecision.atCeiling;
       return null;
     }
     final startup = phase == CallVideoDeliveryPhase.startup;
@@ -300,6 +316,7 @@ class CallVideoDeliveryModel {
         ((_nextProbe != null && now.isBefore(_nextProbe!)) ||
             (lastApply != null &&
                 now.isBefore(lastApply.add(_probeInterval))))) {
+      _growthDecision = VideoGrowthDecision.probeCooldown;
       return null;
     }
     // A new causal decoder ACK already closes the previous startup probe.
@@ -323,6 +340,7 @@ class CallVideoDeliveryModel {
     final fpsCeiling = boundedStartup
         ? math.min(ceiling.maxFps, startupBudget.maxFps)
         : ceiling.maxFps;
+    _growthDecision = VideoGrowthDecision.proposed;
     return (
       maxBitrateKbps: math.min(
         bitrateCeiling,
@@ -379,6 +397,8 @@ class CallVideoDeliveryModel {
     'queue_pressure': queuePressure,
     'probe_interval_ms': _probeInterval.inMilliseconds,
   };
+
+  VideoGrowthDecision? get growthDecision => _growthDecision;
 }
 
 class _DeliverySample {

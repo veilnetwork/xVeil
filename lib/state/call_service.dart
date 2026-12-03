@@ -690,6 +690,7 @@ class CallService {
   DateTime? _lastEarlyDirectTrialAt;
   DateTime? _lateP2PActivatedAt;
   int _lateP2PGeneration = 0;
+  CallP2PUpgradeStage? _lastP2PUpgradeStage;
   Object? _pendingDirectReadiness;
   void Function()? _onLateP2PAdmission;
 
@@ -725,6 +726,7 @@ class CallService {
     _lateP2PRetryTimer = null;
     _lastEarlyDirectTrialAt = null;
     _lateP2PActivatedAt = null;
+    _lastP2PUpgradeStage = null;
   }
 
   void _rearmP2PAfterRelay({
@@ -804,6 +806,20 @@ class CallService {
       c.peerPosture == CallPosture.direct &&
       _signalProtocolVersion >= kCallLateP2PUpgradeMinVersion &&
       (c.peerProtocolVersion ?? 1) >= kCallLateP2PUpgradeMinVersion;
+
+  void _reportP2PUpgrade(Call c, CallP2PUpgradeStage stage) {
+    if (!kDiagnosticReportEnabled ||
+        c.status != CallStatus.active ||
+        c.transport != CallTransportKind.relay ||
+        _lastP2PUpgradeStage == stage) {
+      return;
+    }
+    _lastP2PUpgradeStage = stage;
+    diagnosticJournal.record(
+      DiagnosticEvent.callP2PUpgrade,
+      values: {DiagnosticMetric.state: stage.index},
+    );
+  }
 
   Future<bool> _discoverLateDirectSession(
     NodeId identity,
@@ -890,21 +906,32 @@ class CallService {
     final media = _media;
     final retry = _lateP2PRetry;
     final early = retry != null && _now().isBefore(retry.at);
-    if (c == null ||
-        media == null ||
-        _networkOffline ||
-        !_canUpgradeP2P(c) ||
-        _lateP2PBusy ||
-        _mediaRepair?.epoch == _mediaOperationEpoch ||
-        _relayHandoverProbe?.epoch == _mediaOperationEpoch ||
-        _relayFallbackFlight != null ||
-        _relayRebuildAdmission != null ||
-        (early &&
-            (!retry.allowAdmissionWake ||
-                check != _LateP2PCheck.admissionOnly)) ||
-        media.isRepairingReceiveSession ||
-        (!_lateP2PLocalReady && _lateP2PAttempted) ||
-        (c.transport == CallTransportKind.p2p && _lateP2PPeerActive) ||
+    if (c == null || media == null || _lateP2PBusy) return;
+    final deferred = switch (c) {
+      _ when _networkOffline => CallP2PUpgradeStage.offline,
+      _ when !_canUpgradeP2P(c) => CallP2PUpgradeStage.upgradeNotAllowed,
+      _
+          when _mediaRepair?.epoch == _mediaOperationEpoch ||
+              _relayHandoverProbe?.epoch == _mediaOperationEpoch ||
+              _relayFallbackFlight != null ||
+              _relayRebuildAdmission != null =>
+        CallP2PUpgradeStage.routeOperationInProgress,
+      _
+          when early &&
+              (!retry.allowAdmissionWake ||
+                  check != _LateP2PCheck.admissionOnly) =>
+        CallP2PUpgradeStage.retryCooldown,
+      _
+          when media.isRepairingReceiveSession ||
+              (!_lateP2PLocalReady && _lateP2PAttempted) =>
+        CallP2PUpgradeStage.routeOperationInProgress,
+      _ => null,
+    };
+    if (deferred != null) {
+      _reportP2PUpgrade(c, deferred);
+      return;
+    }
+    if ((c.transport == CallTransportKind.p2p && _lateP2PPeerActive) ||
         (c.transport != CallTransportKind.relay &&
             !_lateP2PLocalReady &&
             !_lateP2PPeerReady)) {
@@ -935,6 +962,10 @@ class CallService {
         !_networkOffline &&
         networkVersion == _networkObservationVersion;
 
+    void report(CallP2PUpgradeStage stage) {
+      if (stillCurrent()) _reportP2PUpgrade(c, stage);
+    }
+
     Future<bool> readOnCurrentNetwork(Future<bool> Function() read) async {
       admissionAtCheck = _relayConnectionGeneration;
       final retired = Completer<bool>();
@@ -960,6 +991,11 @@ class CallService {
       if (!await _localAllowsP2P(c.mediaIdentity) ||
           !sameNetwork() ||
           !_lateP2PConsent) {
+        report(
+          sameNetwork() && _lateP2PConsent
+              ? CallP2PUpgradeStage.localPolicyRefused
+              : CallP2PUpgradeStage.superseded,
+        );
         return;
       }
       if (!_lateP2PLocalReady && check != _LateP2PCheck.admissionOnly) {
@@ -989,6 +1025,7 @@ class CallService {
                 'endpoint refresh not needed',
           );
         } else {
+          report(CallP2PUpgradeStage.waitingForDiscovery);
           admissionAtCheck = lastAdmission;
           final reachable = await _discoverLateDirectSession(
             c.mediaIdentity,
@@ -996,7 +1033,14 @@ class CallService {
             readDirectAdmission: readDirectAdmission,
             isCurrent: () => sameNetwork() && _lateP2PConsent,
           );
-          if (!reachable || !sameNetwork() || !_lateP2PConsent) return;
+          if (!sameNetwork() || !_lateP2PConsent) {
+            report(CallP2PUpgradeStage.superseded);
+            return;
+          }
+          if (!reachable) {
+            report(CallP2PUpgradeStage.peerUnreachable);
+            return;
+          }
         }
       }
       // Admission can disappear between heartbeats while we await the peer.
@@ -1016,11 +1060,21 @@ class CallService {
       admissionAtCheck = null;
       if (!admitted || !_lateP2PConsent) {
         _lateP2PLocalReady = false;
+        report(
+          _lateP2PConsent
+              ? CallP2PUpgradeStage.directSessionNotAdmitted
+              : CallP2PUpgradeStage.superseded,
+        );
         return;
       }
       if (!await _localAllowsP2P(c.mediaIdentity) ||
           !sameNetwork() ||
           !_lateP2PConsent) {
+        report(
+          sameNetwork() && _lateP2PConsent
+              ? CallP2PUpgradeStage.localPolicyRefused
+              : CallP2PUpgradeStage.superseded,
+        );
         return;
       }
       _lateP2PLocalReady = true;
@@ -1029,8 +1083,12 @@ class CallService {
           !_lateP2PPeerReady ||
           _lateP2PAttempted ||
           _current?.transport != CallTransportKind.relay) {
+        if (!_lateP2PPeerReady) {
+          report(CallP2PUpgradeStage.waitingForPeerReadiness);
+        }
         return;
       }
+      report(CallP2PUpgradeStage.qualifyingCandidate);
       _lateP2PAttempted = true;
       if (early && _now().isBefore(retry.at)) {
         _lastEarlyDirectTrialAt = _now();
@@ -1054,6 +1112,7 @@ class CallService {
       if (!stillCurrent()) return;
       final cur = _current!;
       if (ok && media.activeTransport == CallTransportKind.p2p) {
+        report(CallP2PUpgradeStage.active);
         _lateP2PRetry = null;
         _lateP2PRetryTimer?.cancel();
         _lateP2PRetryTimer = null;
@@ -1063,6 +1122,7 @@ class CallService {
           () => 'xVeil[call-media]: late direct route active call=${c.callId}',
         );
       } else {
+        report(CallP2PUpgradeStage.candidateRejected);
         if (media.activeTransport == CallTransportKind.relay) {
           // An unconfirmed candidate leaves the old engine/channel untouched.
           // A transient loss or newly admitted route can recover later.
@@ -1091,6 +1151,7 @@ class CallService {
         await _followRelayFallback(c.peer, c.callId);
       }
     } catch (error) {
+      report(CallP2PUpgradeStage.failed);
       devLog(() => 'xVeil[call-media]: late direct route failed: $error');
       if (stillCurrent() && _lateP2PAttempted) {
         if (media.activeTransport == CallTransportKind.relay) {

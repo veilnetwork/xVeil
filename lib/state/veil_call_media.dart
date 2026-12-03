@@ -2712,6 +2712,7 @@ class VeilCallMediaController implements CallMediaController {
           if (kDiagnosticReportEnabled) {
             diagnosticJournal.recordVideoDelivery(
               adapter.videoDeliveryDiagnostics,
+              growthDecision: adapter.videoGrowthDecision,
               appliedFps: adapter.acknowledgedTarget?.maxFps,
               sourceBudgetPressured: sourceBudgetPressured,
             );

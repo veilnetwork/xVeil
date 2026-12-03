@@ -487,6 +487,12 @@ class CallBitrateAdapter {
         _startupProbeBudget == _directHandoverBudget,
   };
 
+  VideoGrowthDecision? get videoGrowthDecision =>
+      _delivery.growthDecision ??
+      (_delivery.supported && _appliedTarget == null
+          ? VideoGrowthDecision.awaitingAppliedBudget
+          : null);
+
   Map<String, Object?> get bufferDiagnostics => !_captureAdaptationDiagnostics
       ? const {}
       : {
