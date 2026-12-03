@@ -12515,9 +12515,8 @@ class GroupService implements ArchiveGroups {
     return job;
   }
 
-  Future<({String grant, String lifecycle, int policyVersion})?>
-  _scheduledSpacePostAuthorization(NodeId spaceId) async {
-    final bundle = await load(spaceId);
+  ({String grant, String lifecycle, int policyVersion})?
+  _scheduledSpacePostAuthorization(GroupBundle? bundle) {
     if (bundle == null || !bundle.manifest.isSpace) return null;
     final folded = foldControlLog(
       owner: bundle.manifest.owner,
@@ -12540,7 +12539,8 @@ class GroupService implements ArchiveGroups {
     return (
       grant: grant,
       lifecycle:
-          state.lifecycleTransitionHash ?? _legacyPostGeneration(spaceId),
+          state.lifecycleTransitionHash ??
+          _legacyPostGeneration(bundle.manifest.groupId),
       policyVersion: state.policyVersion,
     );
   }
@@ -12602,7 +12602,7 @@ class GroupService implements ArchiveGroups {
         media: List<MediaObject>.unmodifiable(media),
       );
       if (!cleartext.isStructurallyValid) return null;
-      final authorization = await _scheduledSpacePostAuthorization(spaceId);
+      final authorization = _scheduledSpacePostAuthorization(await load(spaceId));
       if (authorization == null) return null;
       final candidate = ScheduledSpacePost(
         id: draftReceipt ?? _newSpaceInviteId(),
@@ -12906,9 +12906,12 @@ class GroupService implements ArchiveGroups {
     try {
       post = await _serialized(job.spaceId, () async {
         if (_disposed) return null;
-        final authorization = await _scheduledSpacePostAuthorization(
-          job.spaceId,
-        );
+        final bundle = await load(job.spaceId);
+        if (_disposed) return null;
+        if (bundle == null) {
+          throw StateError('could not read scheduled publication authority');
+        }
+        final authorization = _scheduledSpacePostAuthorization(bundle);
         if (authorization == null ||
             !_scheduledAuthorizationMatches(job, authorization)) {
           return null;
@@ -12922,6 +12925,7 @@ class GroupService implements ArchiveGroups {
           broadcast: true,
           createdAtMs: publicationAt,
           publishedAtMs: publicationAt,
+          loadedBundle: bundle,
           scheduledReceipt: (id: job.id, indexedIds: indexedIds),
         );
       });
@@ -12979,7 +12983,7 @@ class GroupService implements ArchiveGroups {
         await _finishScheduledSpacePost(ids, job);
         return true;
       }
-      final authorization = await _scheduledSpacePostAuthorization(spaceId);
+      final authorization = _scheduledSpacePostAuthorization(await load(spaceId));
       if (authorization == null || _disposed) return false;
       final now = _now();
       final reset = ScheduledSpacePost(

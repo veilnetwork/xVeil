@@ -714,6 +714,7 @@ class _ScheduledPublicationStorage extends FaultedGroupPublicationStorage {
   bool loseIndexReply = false;
   bool refuseJobRead = false;
   String? refuseJobReadId;
+  String? unreadableGroupHeaderId;
   final Set<String> refuseJobWriteIds = {};
   int refusedJobWrites = 0;
   bool refuseIndexRemoval = false;
@@ -774,6 +775,10 @@ class _ScheduledPublicationStorage extends FaultedGroupPublicationStorage {
 
   @override
   Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async {
+    if (fileId == unreadableGroupHeaderId) {
+      unreadableGroupHeaderId = null;
+      return Uint8List.fromList(utf8.encode('{}'));
+    }
     if ((refuseJobRead && fileId.startsWith('space.scheduled-post.v1:')) ||
         fileId == 'space.scheduled-post.v1:$refuseJobReadId') {
       throw StateError('scheduled file unavailable');
@@ -25815,6 +25820,46 @@ void main() {
         await service.dispose();
         await storage.close();
       }
+    },
+  );
+
+  test(
+    'scheduled publication retries when its authorization state cannot be read',
+    () async {
+      final storage = _ScheduledPublicationStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final service = GroupService(storage, _FakeSigner(owner));
+      addTearDown(service.dispose);
+      final spaceId = await service.createSpace(
+        'Unavailable publication authority',
+        visibility: SpaceVisibility.public,
+      );
+      final dueAt = DateTime.now()
+          .add(const Duration(minutes: 5))
+          .millisecondsSinceEpoch;
+      final job = (await service.scheduleSpacePost(
+        spaceId,
+        body: 'Publish when authority is readable',
+        scheduledAtMs: dueAt,
+      ))!;
+      storage.unreadableGroupHeaderId = 'group:${spaceId.hex}';
+
+      final initial = await service.runDueScheduledSpacePosts(nowMs: dueAt);
+      expect(storage.unreadableGroupHeaderId, isNull);
+      expect(initial.deferred, 1);
+      expect(initial.failed, 0);
+      expect(await service.postsOf(spaceId), isEmpty);
+      final pending = (await service.scheduledSpacePosts(spaceId)).single;
+      expect(pending.id, job.id);
+      expect(pending.status, ScheduledSpacePostStatus.pending);
+
+      final recovery = await service.runDueScheduledSpacePosts(
+        nowMs: dueAt + 60000,
+      );
+      expect(recovery.published, 1);
+      expect((await service.postsOf(spaceId)).single.body, job.body);
+      expect(await service.scheduledSpacePosts(spaceId), isEmpty);
     },
   );
 
