@@ -116,13 +116,11 @@ class _AddPeerSheetState extends ConsumerState<AddPeerSheet> {
     final l = AppL10n.of(context);
     final scheme = Theme.of(context).colorScheme;
     final invite = _parsed;
+    final bottomInset =
+        MediaQuery.viewInsetsOf(context).bottom +
+        MediaQuery.paddingOf(context).bottom;
     return Padding(
-      padding: EdgeInsets.fromLTRB(
-        16,
-        0,
-        16,
-        16 + MediaQuery.viewInsetsOf(context).bottom,
-      ),
+      padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + bottomInset),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,

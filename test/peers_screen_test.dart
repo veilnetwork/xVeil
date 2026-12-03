@@ -58,6 +58,29 @@ void main() {
     expect(find.text(l.peersEmpty), findsOneWidget);
   });
 
+  testWidgets('the add peer button clears Android system navigation', (
+    tester,
+  ) async {
+    const bottomInset = 80.0;
+    tester.view.padding = FakeViewPadding(
+      bottom: bottomInset * tester.view.devicePixelRatio,
+    );
+    addTearDown(tester.view.resetPadding);
+    await tester.pumpWidget(_host(const []));
+    await tester.pump();
+    final l = AppL10n.of(tester.element(find.byType(PeersScreen)));
+    await tester.tap(find.text(l.peersAddAction));
+    await tester.pumpAndSettle();
+
+    final button = find.widgetWithText(FilledButton, l.peersAddAction);
+    final screenHeight =
+        tester.view.physicalSize.height / tester.view.devicePixelRatio;
+    expect(
+      tester.getRect(button).bottom,
+      lessThanOrEqualTo(screenHeight - bottomInset),
+    );
+  });
+
   testWidgets('tapping a peer opens its details with the full node_id',
       (tester) async {
     final peer = PeerInfo(
