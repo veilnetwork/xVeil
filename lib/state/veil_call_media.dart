@@ -2636,6 +2636,7 @@ class VeilCallMediaController implements CallMediaController {
             peerBufferedAudioDelayMs: _peerAudioPlayout.bufferedDelayMs(now),
             peerTargetAudioDelayMs: _peerAudioPlayout.targetDelayMs(now),
             peerAudioSampleSequence: _peerAudioPlayout.sampleSequence,
+            peerAudioReportAge: _peerAudioPlayout.reportAge(now),
             peerAudioBufferGrowing: _peerAudioPlayout.bufferGrowing(now),
             requirePeerAudioPlayout:
                 call.media.audio &&

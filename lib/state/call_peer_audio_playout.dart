@@ -126,15 +126,14 @@ class CallPeerAudioPlayout {
   CallAudioRecoveryIdentity? recoveryIdentity(DateTime now) =>
       _recoveryIdentity;
 
-  int? delayMs(DateTime now) {
+  Duration? reportAge(DateTime now) {
     final received = _receivedAt;
-    if (received == null ||
-        now.difference(received) < Duration.zero ||
-        now.difference(received) > lifetime) {
-      return null;
-    }
-    return _delayMs;
+    if (received == null) return null;
+    final age = now.difference(received);
+    return age >= Duration.zero && age <= lifetime ? age : null;
   }
+
+  int? delayMs(DateTime now) => reportAge(now) == null ? null : _delayMs;
 
   /// Same receipt/replay lifetime as the peak; a current snapshot cannot
   /// survive after the authenticated report has expired.

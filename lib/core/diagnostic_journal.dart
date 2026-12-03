@@ -279,6 +279,7 @@ enum DiagnosticMetric {
   videoRelayStartupProbeEligible,
   videoDirectHandoverProbeEligible,
   videoDirectRecoveryProbeEligible,
+  videoDirectRecoveryPeerReportAgeMs,
   videoCutAudioUnverified,
   videoCutAudioInterruption,
   videoCutAudioAdmission,

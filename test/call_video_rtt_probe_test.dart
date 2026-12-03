@@ -28,6 +28,7 @@ void _sample(
   int? peerCurrentDelay,
   int? peerBufferedDelay,
   int? peerSequence,
+  Duration? peerReportAge,
   int receiveTarget = 60,
   int peerTarget = 60,
   bool peerGrowing = false,
@@ -98,6 +99,7 @@ void _sample(
     peerBufferedAudioDelayMs: peerBufferedDelay,
     peerTargetAudioDelayMs: peerTarget,
     peerAudioSampleSequence: peerSequence ?? n,
+    peerAudioReportAge: peerReportAge,
     peerAudioBufferGrowing: peerGrowing,
     audioInterrupted: interrupted,
     expectedVideoFeedbackReports: expectedReceivers,
@@ -137,11 +139,13 @@ void main() {
       int n, {
       int route = 1,
       int? peerSequence,
+      Duration? peerReportAge,
       int videoDrops = 1,
       bool sourcePressure = false,
       bool interrupted = false,
       int? peerQueue = 90,
       Map<String, dynamic>? decoder,
+      bool apply = true,
     }) => _sample(
       a,
       n,
@@ -153,9 +157,11 @@ void main() {
       receiveTarget: 500,
       peerTarget: 500,
       peerSequence: peerSequence,
+      peerReportAge: peerReportAge,
       sourcePressure: sourcePressure,
       interrupted: interrupted,
       decoder: decoder,
+      apply: apply,
       extra: {
         ...quietAudio,
         'audio_rtt_route_epoch': route,
@@ -176,27 +182,47 @@ void main() {
       expect(a.acknowledgedTarget, reduced);
     }
     observe(15, sourcePressure: true);
-    observe(16, peerQueue: null);
+    observe(16, peerSequence: 15, peerReportAge: const Duration(seconds: 1));
     expect(a.acknowledgedTarget, reduced);
-    observe(17);
+    observe(17, peerQueue: null);
+    expect(a.acknowledgedTarget, reduced);
+    observe(18);
     expect(a.acknowledgedTarget, (maxBitrateKbps: 68, maxFps: 4.5));
-    observe(18, decoder: _decoder(17));
+    observe(19, peerReportAge: Duration.zero, decoder: _decoder(18));
     expect(a.acknowledgedTarget, (maxBitrateKbps: 68, maxFps: 4.5));
-    observe(19);
+    observe(
+      20,
+      peerSequence: 19,
+      peerReportAge: const Duration(seconds: 1),
+      apply: false,
+    );
+    expect(a.applyPendingTarget((_) => false), isFalse);
+    expect(a.applyPendingTarget((_) => true), isTrue);
     expect(a.acknowledgedTarget, (maxBitrateKbps: 100, maxFps: 6.75));
-    observe(20);
+    observe(
+      21,
+      peerSequence: 19,
+      peerReportAge: const Duration(milliseconds: 1500),
+    );
+    expect(a.acknowledgedTarget, (maxBitrateKbps: 100, maxFps: 6.75));
+    observe(22, peerReportAge: const Duration(seconds: 2));
+    expect(a.acknowledgedTarget, (maxBitrateKbps: 100, maxFps: 6.75));
+    observe(23, peerReportAge: Duration.zero);
     expect(a.acknowledgedTarget, (maxBitrateKbps: 100, maxFps: 8.0));
-    observe(21);
+    observe(24);
     expect(a.acknowledgedTarget!.maxFps, 8);
-    observe(22, interrupted: true);
+    observe(25, interrupted: true);
     expect(a.acknowledgedTarget!.maxFps, lessThan(8));
     if (kDiagnosticReportEnabled) {
       final events = diagnosticJournal.toJson()['events'] as List;
       expect(
         events
             .where((row) => row['event'] == 'videoDirectRecoveryProbe')
-            .map((row) => row['values']['videoConfiguredFps']),
-        [4.5, 6.75, 8.0],
+            .map((row) => (
+              row['values']['videoConfiguredFps'],
+              row['values']['videoDirectRecoveryPeerReportAgeMs'],
+            )),
+        [(4.5, null), (6.75, 1000), (8.0, 0)],
       );
     }
   });

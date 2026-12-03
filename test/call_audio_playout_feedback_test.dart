@@ -295,9 +295,15 @@ void main() {
       ),
       start.add(const Duration(seconds: 10)),
     );
+    expect(
+      peer.reportAge(start.add(const Duration(seconds: 11))),
+      const Duration(seconds: 11),
+    );
     expect(peer.bufferGrowing(start.add(const Duration(seconds: 11))), isTrue);
+    expect(peer.reportAge(start.add(const Duration(seconds: 13))), isNull);
     expect(peer.bufferGrowing(start.add(const Duration(seconds: 13))), isNull);
     peer.invalidateMeasurement();
+    expect(peer.reportAge(start), isNull);
     expect(peer.bufferGrowing(start), isNull);
     peer.observe(
       const CallAudioPlayoutFeedback(

@@ -121,12 +121,15 @@ class CallBitrateAdapter {
     maxBitrateKbps: 100,
     maxFps: 8,
   );
+  static const _directRecoveryAudioReportLifetime = Duration(seconds: 2);
 
   DateTime? _directHandoverAt;
   DateTime? _directVideoStartupAt;
   int? _previousHandoverRttEpoch;
   bool _videoPausedAtDirectHandover = false;
   bool _directVideoStartupWaitingForGrowth = false;
+  int? _directRecoveryPeerThrough;
+  Duration? _directRecoveryAudioReportAge;
 
   /// Called only after a live native media route has committed.
   void noteDirectHandover(DateTime? at) {
@@ -134,6 +137,7 @@ class CallBitrateAdapter {
     _directVideoStartupAt = at;
     _previousHandoverRttEpoch = at == null ? null : _lastRttRouteEpoch;
     _directVideoStartupWaitingForGrowth = false;
+    _directRecoveryPeerThrough = null;
     _videoPausedAtDirectHandover =
         at != null && (_appliedPause == true || audioReserve);
   }
@@ -657,15 +661,20 @@ class CallBitrateAdapter {
     if (grows) {
       _lastGrowthObservation = _bufferObservationSequence;
       _lastGrowthAt = _growthSampleAt;
-      if (kDiagnosticReportEnabled && _deliveryDirectRecoveryProbeEligible) {
-        diagnosticJournal.record(
-          DiagnosticEvent.videoDirectRecoveryProbe,
-          values: {
-            DiagnosticMetric.videoConfiguredBitrateBps:
-                proposed.maxBitrateKbps * 1000,
-            DiagnosticMetric.videoConfiguredFps: proposed.maxFps,
-          },
-        );
+      if (_deliveryDirectRecoveryProbeEligible) {
+        _directRecoveryPeerThrough = _lastPeerSampleSequence;
+        if (kDiagnosticReportEnabled) {
+          diagnosticJournal.record(
+            DiagnosticEvent.videoDirectRecoveryProbe,
+            values: {
+              DiagnosticMetric.videoConfiguredBitrateBps:
+                  proposed.maxBitrateKbps * 1000,
+              DiagnosticMetric.videoConfiguredFps: proposed.maxFps,
+              DiagnosticMetric.videoDirectRecoveryPeerReportAgeMs:
+                  ?_directRecoveryAudioReportAge?.inMilliseconds,
+            },
+          );
+        }
       }
     }
     final reduced =
@@ -1142,6 +1151,7 @@ class CallBitrateAdapter {
     int? peerBufferedAudioDelayMs,
     int? peerTargetAudioDelayMs,
     int? peerAudioSampleSequence,
+    Duration? peerAudioReportAge,
     bool? peerAudioBufferGrowing,
     bool requirePeerAudioPlayout = false,
     int? expectedAudioFeedbackReports,
@@ -1564,6 +1574,7 @@ class CallBitrateAdapter {
       peerTargetAudioDelayMs: peerTargetAudioDelayMs,
       peerAudioTargetCoherent: requiredReports == 1,
       peerAudioSampleSequence: peerAudioSampleSequence,
+      peerAudioReportAge: peerAudioReportAge,
       peerAudioBufferGrowing: peerAudioBufferGrowing,
       requirePeerAudioPlayout: requirePeerAudioPlayout && sendAudioExpected,
       requireAudioReceive: receive.expected,
@@ -1798,6 +1809,7 @@ class CallBitrateAdapter {
     int? peerTargetAudioDelayMs,
     bool peerAudioTargetCoherent = true,
     int? peerAudioSampleSequence,
+    Duration? peerAudioReportAge,
     bool? peerAudioBufferGrowing,
     bool requirePeerAudioPlayout = false,
     bool missingAudioReceiverFeedback = false,
@@ -2386,6 +2398,24 @@ class CallBitrateAdapter {
         ? _relayStartupBudget
         : null;
     final appliedVideo = _appliedTarget;
+    if (directRouteAudioFresh &&
+        (freshAudioLoss ||
+            bufferPressure ||
+            sourceBudgetPressured ||
+            !verifiedDuplexQueues)) {
+      _directRecoveryPeerThrough = _lastPeerSampleSequence;
+    }
+    // Audio feedback and the decoder ACK are delivered independently.
+    // A recent report may fund one accepted step after the ACK arrives.
+    // Failed native applications leave that report available for retry.
+    final peerAvailableForRecovery =
+        peerAudioSampleSequence != null &&
+        peerAudioSampleSequence == _lastPeerSampleSequence &&
+        peerAudioSampleSequence > (_directRecoveryPeerThrough ?? 0) &&
+        (peerAudioReportAge == null
+            ? freshPeerSample
+            : peerAudioReportAge >= Duration.zero &&
+                  peerAudioReportAge < _directRecoveryAudioReportLifetime);
     // A cut moves the delivery model out of startup. A fresh decoder ACK
     // and quiet queues on the confirmed direct route can fund a small ramp
     // again, even while the requested audio reserve remains high.
@@ -2398,13 +2428,14 @@ class CallBitrateAdapter {
         appliedVideo.maxBitrateKbps <= _directRecoveryBudget.maxBitrateKbps &&
         measuredPlayoutPathUsable &&
         verifiedDuplexQueues &&
-        freshPeerSample &&
+        peerAvailableForRecovery &&
         receiveQueue - receiveReserveCredit < playoutRecoverMs &&
         peerQueue - peerReserveCredit < playoutRecoverMs &&
         playoutBelow(quietPlayoutProbeDelayMs) &&
         rttGood &&
         !transientGrowthHeld &&
         txLossPct == 0;
+    _directRecoveryAudioReportAge = peerAudioReportAge;
     if (startupBudget != null &&
         _delivery.supported &&
         _delivery.phase == CallVideoDeliveryPhase.startup &&
