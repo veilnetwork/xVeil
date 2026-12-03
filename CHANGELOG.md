@@ -8,6 +8,25 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+## [0.13.124] - 2026-12-04
+
+### Added
+
+- Save data on metered Android connections by reducing background relay
+  discovery once enough relays can receive messages. The setting can be
+  turned off for the normal discovery behavior.
+
+### Fixed
+
+- Resume audio and video across direct and relayed call routes, and keep
+  calls connected when camera capture or media setup needs to recover.
+- Retry pending delivery and download work after reconnects and temporary
+  storage failures. Confirm a file download after its final save succeeds.
+- Preserve drafts, scheduled publications and newer local group history
+  during interrupted writes and synchronization.
+- Keep concurrent changes to the group list and restore groups whose local
+  journals survived an older index failure.
+
 ## [0.13.122] - 2026-11-28
 
 ### Fixed
