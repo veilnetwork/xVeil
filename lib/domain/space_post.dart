@@ -392,6 +392,7 @@ class ScheduledSpacePost {
     this.publicationAtMs,
     this.lastAttemptAtMs,
     this.fromDraft = false,
+    this.requiresPublicationReceipt = false,
   });
 
   final String id;
@@ -408,6 +409,10 @@ class ScheduledSpacePost {
   final ScheduledSpacePostStatus status;
   final int? publicationAtMs;
   final int? lastAttemptAtMs;
+
+  /// New attempts commit a local receipt with the post. Older jobs may only
+  /// have their publication timestamp and content as recovery evidence.
+  final bool requiresPublicationReceipt;
 
   /// The ID doubles as a receipt for the exact local draft that queued it.
   final bool fromDraft;
@@ -437,12 +442,14 @@ class ScheduledSpacePost {
         ScheduledSpacePostStatus.retired => fromDraft,
       }) &&
       (publicationAtMs == null || publicationAtMs! >= scheduledAtMs) &&
+      (!requiresPublicationReceipt || publicationAtMs != null) &&
       (hasContent || status == ScheduledSpacePostStatus.retired);
 
   ScheduledSpacePost withProgress({
     required ScheduledSpacePostStatus status,
     int? publicationAtMs,
     int? lastAttemptAtMs,
+    bool? requiresPublicationReceipt,
   }) => ScheduledSpacePost(
     id: id,
     spaceId: spaceId,
@@ -459,6 +466,8 @@ class ScheduledSpacePost {
     publicationAtMs: publicationAtMs ?? this.publicationAtMs,
     lastAttemptAtMs: lastAttemptAtMs ?? this.lastAttemptAtMs,
     fromDraft: fromDraft,
+    requiresPublicationReceipt:
+        requiresPublicationReceipt ?? this.requiresPublicationReceipt,
   );
 
   Map<String, dynamic> toJson({bool includeDraftOrigin = false}) => {
@@ -477,6 +486,7 @@ class ScheduledSpacePost {
     'status': status.name,
     if (publicationAtMs != null) 'publicationAt': publicationAtMs,
     if (lastAttemptAtMs != null) 'lastAttemptAt': lastAttemptAtMs,
+    if (requiresPublicationReceipt) 'requiresPublicationReceipt': true,
     if (includeDraftOrigin && fromDraft) 'fromDraft': true,
   };
 
@@ -497,6 +507,8 @@ class ScheduledSpacePost {
         value['pv'] is! int ||
         value['status'] is! String ||
         (value['fromDraft'] != null && value['fromDraft'] is! bool) ||
+        (value['requiresPublicationReceipt'] != null &&
+            value['requiresPublicationReceipt'] is! bool) ||
         (value['publicationAt'] != null && value['publicationAt'] is! int) ||
         (value['lastAttemptAt'] != null && value['lastAttemptAt'] is! int)) {
       return null;
@@ -527,6 +539,7 @@ class ScheduledSpacePost {
         publicationAtMs: value['publicationAt'] as int?,
         lastAttemptAtMs: value['lastAttemptAt'] as int?,
         fromDraft: value['fromDraft'] == true,
+        requiresPublicationReceipt: value['requiresPublicationReceipt'] == true,
       );
       return scheduled.isStructurallyValid ? scheduled : null;
     } catch (_) {

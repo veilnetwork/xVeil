@@ -320,6 +320,7 @@ class GroupBundle {
     this.channelEpochReceipts = const {},
     this.controlReceipts = const {},
     this.publishedDraftReceipt,
+    this.publishedScheduledPostIds = const {},
   });
   final SpaceManifest manifest;
   final List<ControlEntry> control;
@@ -437,6 +438,10 @@ class GroupBundle {
   /// in a snapshot. Retention can remove the post while this receipt remains.
   final String? publishedDraftReceipt;
 
+  /// Scheduled job IDs committed with their posts, kept locally while the
+  /// queue may still refer to them. Never sent in a snapshot.
+  final Set<String> publishedScheduledPostIds;
+
   /// The earliest moment this device is willing to believe [entry] existed:
   /// its own claim, floored by when we first held it.
   ///
@@ -469,6 +474,7 @@ class GroupBundle {
     Map<String, int>? channelEpochReceipts,
     Map<String, int>? controlReceipts,
     String? publishedDraftReceipt,
+    Set<String>? publishedScheduledPostIds,
   }) => GroupBundle(
     manifest: manifest ?? this.manifest,
     control: control ?? this.control,
@@ -492,6 +498,8 @@ class GroupBundle {
     channelEpochReceipts: channelEpochReceipts ?? this.channelEpochReceipts,
     controlReceipts: controlReceipts ?? this.controlReceipts,
     publishedDraftReceipt: publishedDraftReceipt ?? this.publishedDraftReceipt,
+    publishedScheduledPostIds:
+        publishedScheduledPostIds ?? this.publishedScheduledPostIds,
   );
 }
 
@@ -6584,6 +6592,16 @@ class GroupService implements ArchiveGroups {
           if (at is int && at >= 0) controlReceipts['${entry.key}'] = at;
         }
       }
+      final rawScheduledReceipts = d['scheduledRx'];
+      if (rawScheduledReceipts != null &&
+          (rawScheduledReceipts is! List ||
+              rawScheduledReceipts.length > _maxScheduledSpacePosts ||
+              rawScheduledReceipts.any(
+                (id) =>
+                    id is! String || !_scheduledSpacePostIdPattern.hasMatch(id),
+              ))) {
+        throw const FormatException('invalid scheduled publication receipts');
+      }
       final material = await _mergeEpochMaterial(
         manifest: manifest,
         control: control,
@@ -6640,6 +6658,8 @@ class GroupService implements ArchiveGroups {
         publishedDraftReceipt: d['draftRx'] is String
             ? d['draftRx'] as String
             : null,
+        publishedScheduledPostIds:
+            (rawScheduledReceipts as List?)?.cast<String>().toSet() ?? const {},
       );
     } catch (error) {
       // A throw here is indistinguishable from "no such group" to every
@@ -6918,6 +6938,8 @@ class GroupService implements ArchiveGroups {
       if (b.channelEpochReceipts.isNotEmpty) 'cex': b.channelEpochReceipts,
       if (controlReceipts.isNotEmpty) 'crx': controlReceipts,
       if (b.publishedDraftReceipt != null) 'draftRx': b.publishedDraftReceipt,
+      if (b.publishedScheduledPostIds.isNotEmpty)
+        'scheduledRx': b.publishedScheduledPostIds.toList(),
     };
     // Published while the writes below are in flight so a concurrent read
     // waits for the new bytes instead of reading the half-replaced blob as a
@@ -12736,6 +12758,8 @@ class GroupService implements ArchiveGroups {
       throw StateError('could not verify the previous scheduled publication');
     }
     if (!bundle.manifest.isSpace) return false;
+    if (bundle.publishedScheduledPostIds.contains(job.id)) return true;
+    if (job.requiresPublicationReceipt) return false;
     // The creation record remains evidence after an edit or a tombstone hides
     // the publication from the feed.
     final authored = _acceptedPostChain(
@@ -12788,6 +12812,7 @@ class GroupService implements ArchiveGroups {
     }
     final effectiveNow = nowMs ?? _clockNowMs();
     final queue = await _readScheduledSpacePostQueue(allowUnreadable: true);
+    final indexedIds = queue.ids.toSet();
     final removed = <String>{};
     final deferred = queue.unreadable;
     var scanned = 0;
@@ -12808,7 +12833,11 @@ class GroupService implements ArchiveGroups {
       }
       scanned++;
       try {
-        final result = await _executeScheduledSpacePost(job, effectiveNow);
+        final result = await _executeScheduledSpacePost(
+          job,
+          effectiveNow,
+          indexedIds,
+        );
         if (result.remove) removed.add(job.id);
         switch (result.outcome) {
           case _ScheduledSpacePostOutcome.published:
@@ -12851,6 +12880,7 @@ class GroupService implements ArchiveGroups {
   _executeScheduledSpacePost(
     ScheduledSpacePost original,
     int effectiveNow,
+    Set<String> indexedIds,
   ) async {
     if (await _serialized(
       original.spaceId,
@@ -12868,6 +12898,7 @@ class GroupService implements ArchiveGroups {
     final job = original.withProgress(
       status: ScheduledSpacePostStatus.pending,
       publicationAtMs: publicationAt,
+      requiresPublicationReceipt: true,
     );
     await _storeScheduledSpacePost(job);
     SpacePost? post;
@@ -12891,6 +12922,7 @@ class GroupService implements ArchiveGroups {
           broadcast: true,
           createdAtMs: publicationAt,
           publishedAtMs: publicationAt,
+          scheduledReceipt: (id: job.id, indexedIds: indexedIds),
         );
       });
     } catch (_) {
@@ -12964,7 +12996,7 @@ class GroupService implements ArchiveGroups {
         policyVersion: authorization.policyVersion,
         fromDraft: job.fromDraft,
       );
-      final result = await _executeScheduledSpacePost(reset, now);
+      final result = await _executeScheduledSpacePost(reset, now, ids.toSet());
       if (result.remove) await _removeScheduledSpacePosts(ids, {id});
       if (result.outcome != _ScheduledSpacePostOutcome.deferred) {
         changes.value++;
@@ -13112,6 +13144,7 @@ class GroupService implements ArchiveGroups {
     int? publishedAtMs,
     GroupBundle? loadedBundle,
     String? draftReceipt,
+    ({String id, Set<String> indexedIds})? scheduledReceipt,
   }) async {
     final cleartext = SpacePostCleartext(
       title: title.trim(),
@@ -13273,6 +13306,7 @@ class GroupService implements ArchiveGroups {
       checkpointResult.created,
       broadcast: broadcast,
       draftReceipt: draftReceipt,
+      scheduledReceipt: scheduledReceipt,
     );
     _observeSpace(
       SpaceObservationType.postPublished,
@@ -13574,15 +13608,28 @@ class GroupService implements ArchiveGroups {
     ControlEntry? checkpoint, {
     required bool broadcast,
     String? draftReceipt,
+    ({String id, Set<String> indexedIds})? scheduledReceipt,
   }) async {
     await _saveWithPublicationReadback(
       bundle.copyWith(
         posts: [...bundle.posts, signed],
         publishedDraftReceipt: draftReceipt,
+        publishedScheduledPostIds: scheduledReceipt == null
+            ? null
+            : {
+                ...bundle.publishedScheduledPostIds.intersection(
+                  scheduledReceipt.indexedIds,
+                ),
+                scheduledReceipt.id,
+              },
       ),
       (committed) {
         if (draftReceipt != null &&
             committed.publishedDraftReceipt != draftReceipt) {
+          return false;
+        }
+        if (scheduledReceipt != null &&
+            !committed.publishedScheduledPostIds.contains(scheduledReceipt.id)) {
           return false;
         }
         final hash = _spacePostHash(signed);
@@ -20126,6 +20173,7 @@ class GroupService implements ArchiveGroups {
       // exactly when it is needed. [_save] then stamps whatever is new.
       controlReceipts: existing?.controlReceipts ?? const <String, int>{},
       publishedDraftReceipt: existing?.publishedDraftReceipt,
+      publishedScheduledPostIds: existing?.publishedScheduledPostIds ?? const {},
     );
     final feedAccessChanged = hadFeedAccess != hasFeedAccess;
     // Do not construct the device-only hash witness for ordinary histories.

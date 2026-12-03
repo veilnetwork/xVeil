@@ -25875,6 +25875,67 @@ void main() {
   );
 
   test(
+    'a recovered scheduled post cannot be confused with another due post',
+    () async {
+      final storage = _ScheduledPublicationStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final service = GroupService(storage, _FakeSigner(owner));
+      addTearDown(service.dispose);
+      final spaceId = await service.createSpace(
+        'Separate scheduled publications',
+        visibility: SpaceVisibility.public,
+      );
+      final dueAt = DateTime.now()
+          .add(const Duration(minutes: 5))
+          .millisecondsSinceEpoch;
+      final first = (await service.scheduleSpacePost(
+        spaceId,
+        body: 'Same text',
+        scheduledAtMs: dueAt,
+      ))!;
+      final second = (await service.scheduleSpacePost(
+        spaceId,
+        body: 'Same text',
+        scheduledAtMs: dueAt + 1,
+      ))!;
+      expect(second.id, isNot(first.id));
+      storage.beforePublication = () async {
+        storage.beforePublication = null;
+        throw StateError('first publication header unavailable');
+      };
+
+      final initial = await service.runDueScheduledSpacePosts(nowMs: dueAt + 2);
+      expect(initial.deferred, 1);
+      expect(initial.published, 1);
+      expect((await service.postsOf(spaceId)).single.body, 'Same text');
+      expect((await service.scheduledSpacePosts(spaceId)).single.id, first.id);
+      final bundle = (await service.load(spaceId))!;
+      expect(bundle.publishedScheduledPostIds, {second.id});
+      expect(service.snapshotJson(bundle), isNot(contains(second.id)));
+
+      await service.dispose();
+      await storage.close();
+      await storage.open(password: 'pw', createIfMissing: false);
+      final reopened = GroupService(storage, _FakeSigner(owner));
+      addTearDown(reopened.dispose);
+      final recovery = await reopened.runDueScheduledSpacePosts(
+        nowMs: dueAt + 60002,
+      );
+      expect(recovery.reconciled, 0);
+      expect(recovery.published, 1);
+      expect(
+        (await reopened.postsOf(spaceId)).map((post) => post.body),
+        ['Same text', 'Same text'],
+      );
+      expect(await reopened.scheduledSpacePosts(spaceId), isEmpty);
+      expect((await reopened.load(spaceId))!.publishedScheduledPostIds, {
+        first.id,
+      });
+    },
+  );
+
+  test(
     'publish now executes the selected scheduled job beyond the batch limit',
     () async {
       final storage = FakeHvContainer().storage();
@@ -25985,22 +26046,29 @@ void main() {
       ))!;
       service.debugWallClockMs = () => job.scheduledAtMs + 1;
       storage.refuseIndexRemoval = true;
+      storage.losePublicationReply = true;
       await expectLater(
         service.runDueScheduledSpacePosts(nowMs: job.scheduledAtMs),
         throwsStateError,
       );
+      storage.losePublicationReply = false;
       final published = (await service.postsOf(spaceId)).single;
       expect(await service.deleteSpacePost(spaceId, published.postId), isTrue);
       expect(await service.postsOf(spaceId), isEmpty);
       storage.refuseIndexRemoval = false;
 
+      await service.dispose();
+      await storage.close();
+      await storage.open(password: 'pw', createIfMissing: false);
+      final reopened = GroupService(storage, _FakeSigner(owner));
+      addTearDown(reopened.dispose);
       expect(
-        await service.publishScheduledSpacePostNow(spaceId, job.id),
+        await reopened.publishScheduledSpacePostNow(spaceId, job.id),
         isTrue,
       );
-      expect(await service.scheduledSpacePosts(spaceId), isEmpty);
-      expect(await service.postsOf(spaceId), isEmpty);
-      expect((await service.load(spaceId))!.posts, hasLength(2));
+      expect(await reopened.scheduledSpacePosts(spaceId), isEmpty);
+      expect(await reopened.postsOf(spaceId), isEmpty);
+      expect((await reopened.load(spaceId))!.posts, hasLength(2));
     },
   );
 
