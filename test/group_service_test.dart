@@ -898,10 +898,11 @@ class _CountingGroupReadStorage extends HiddenVolumeStorage {
 
 class _HeldGroupHeaderStorage extends HiddenVolumeStorage
     with _IndividualFixtureWrites {
-  _HeldGroupHeaderStorage()
+  _HeldGroupHeaderStorage([FakeHvContainer? container])
     : super(
-        ({required Uint8List password, required bool create}) =>
-            FakeKvLogStore(),
+        container?.passwordOpener ??
+            ({required Uint8List password, required bool create}) =>
+                FakeKvLogStore(),
       );
 
   String? heldKey;
@@ -1712,6 +1713,90 @@ void main() {
       expect(after, isNot(contains(ghost)));
     },
   );
+
+  for (final readInterrupted in [false, true]) {
+    testWidgets(
+      'startup recovers missing group index entries (read interrupted: $readInterrupted)',
+      (tester) async {
+        final storage = _HeldGroupHeaderStorage(FakeHvContainer());
+        await storage.open(password: 'pw', createIfMissing: true);
+        final original = GroupService(storage, _FakeSigner(owner));
+        GroupService? reopened;
+        try {
+          final listed = await original.createGroup('Existing group');
+          final chat = await original.createGroup('Previously hidden chat');
+          final space = await original.createSpace(
+            'Previously hidden Space',
+            visibility: SpaceVisibility.public,
+          );
+          final tombstoned = await original.createSpace('Purged Space journal');
+          expect(
+            await original.postMessage(chat, 'Old message', broadcast: false),
+            isTrue,
+          );
+          expect(
+            await original.publishSpacePost(
+              space,
+              body: 'Old publication',
+              broadcast: false,
+            ),
+            isNotNull,
+          );
+          final now = DateTime.now().millisecondsSinceEpoch;
+          // A purge writes its tombstone before removing the journal.
+          await storage.putSetting(
+            'space.deleted:${tombstoned.hex}.v1',
+            jsonEncode(
+              SpaceDeletionTombstone(
+                spaceId: tombstoned,
+                deleteTransitionHash: 'a' * 64,
+                recoveryDeadlineMs: now - 1,
+                purgedAtMs: now,
+              ).toJson(),
+            ),
+          );
+          await storage.storeFile(
+            'groups.index',
+            Uint8List.fromList(utf8.encode(jsonEncode([listed.hex]))),
+            name: 'groups-index',
+          );
+          await original.dispose();
+          await storage.close();
+          await storage.open(password: 'pw', createIfMissing: false);
+
+          final restored = GroupService(storage, _FakeSigner(owner));
+          reopened = restored;
+          expect(
+            (await restored.indexedGroups()).map((entry) => entry.hex),
+            [listed.hex],
+          );
+          if (readInterrupted) {
+            storage.nextHeaderRead = (key: 'group:${chat.hex}', bytes: null);
+          }
+          restored.startSpaceLifecycleMaintenance();
+          await tester.pump();
+
+          expect((await restored.listSpaces()).single.groupId, space);
+          if (readInterrupted) {
+            expect((await restored.listGroups()).single.groupId, listed);
+            await tester.pump(const Duration(hours: 1));
+          }
+          expect(
+            (await restored.indexedGroups()).map((entry) => entry.hex),
+            unorderedEquals([listed.hex, chat.hex, space.hex]),
+          );
+          expect((await restored.messagesOf(chat)).single.body, 'Old message');
+          expect((await restored.postsOf(space)).single.body, 'Old publication');
+          expect(restored.changes.value, greaterThan(0));
+        } finally {
+          await reopened?.dispose();
+          await original.dispose();
+          await tester.pump();
+          await storage.close();
+        }
+      },
+    );
+  }
 
   for (final readFailure in [
     'missing bytes',

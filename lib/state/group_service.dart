@@ -6029,6 +6029,10 @@ class GroupService implements ArchiveGroups {
   }
 
   static const _groupIndexKey = 'groups.index';
+  static final _groupJournalKey = RegExp(
+    r'^(?:file|ondisk|set):group:([0-9a-f]{64})$',
+  );
+  bool _groupIndexRecoveryComplete = false;
 
   Future<T> _serializeGroupIndex<T>(Future<T> Function() action) =>
       _serializedOn(_mutationTails, _groupIndexKey, action);
@@ -6102,6 +6106,52 @@ class GroupService implements ArchiveGroups {
       ));
     }
     return out;
+  }
+
+  /// Restore entries lost by earlier index writes from the journals that
+  /// still exist in this identity. Read only missing journals.
+  Future<void> _recoverUnindexedGroups() async {
+    if (_groupIndexRecoveryComplete || _disposed) return;
+    try {
+      await _serializeGroupIndex(() async {
+        if (_groupIndexRecoveryComplete || _disposed) return;
+        final indexed = (await _index(forUpdate: true)).toSet();
+        final missing = <String>{};
+        for (final key in await _storage.settingsKeys()) {
+          final id = _groupJournalKey.firstMatch(key)?.group(1);
+          if (id != null && !indexed.contains(id)) missing.add(id);
+        }
+
+        var complete = true;
+        final recovered = <String>[];
+        for (final hex in missing) {
+          if (_disposed) return;
+          final id = NodeId.fromHex(hex);
+          try {
+            final tombstone = await _storage.getSetting(
+              _spaceDeletionTombstoneKey(id),
+            );
+            if (tombstone != null && tombstone.isNotEmpty) continue;
+            final bundle = await load(id);
+            if (bundle?.manifest.groupId == id) {
+              recovered.add(hex);
+            } else {
+              complete = false;
+            }
+          } catch (_) {
+            complete = false;
+          }
+        }
+        if (_disposed) return;
+        if (recovered.isNotEmpty) {
+          await _setIndex([...indexed, ...recovered]);
+          changes.value++;
+        }
+        _groupIndexRecoveryComplete = complete;
+      });
+    } catch (error) {
+      devLog(() => 'xVeil[group]: index recovery deferred (${error.runtimeType})');
+    }
   }
 
   /// Remove index entries that nothing backs: no bundle, no kind hint, no
@@ -7957,6 +8007,8 @@ class GroupService implements ArchiveGroups {
     if (_spaceDeletionMaintenanceRunning) return;
     _spaceDeletionMaintenanceRunning = true;
     try {
+      await _recoverUnindexedGroups();
+      if (_disposed) return;
       await purgeDeletedSpaces();
       // Retention rows first: freed media references become unreachable and
       // the shared-content GC below can then mark/collect the blobs.
