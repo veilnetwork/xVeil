@@ -37,6 +37,7 @@ void _sample(
   bool audioBufferDelayOnly = false,
   bool audioRtpLossCovered = false,
   bool preserveCadenceOnVideoLoss = false,
+  bool relayCamera = false,
   bool videoExpected = true,
   bool interrupted = false,
   bool workerStalled = false,
@@ -77,6 +78,7 @@ void _sample(
     audioBufferDelayOnly: audioBufferDelayOnly,
     audioRtpLossCovered: audioRtpLossCovered,
     preserveCadenceOnVideoLoss: preserveCadenceOnVideoLoss,
+    relayCamera: relayCamera,
     videoSendExpected: videoExpected,
     requireAudioReceivePlayout: true,
     requirePeerAudioPlayout: true,
@@ -106,6 +108,32 @@ CallBitrateAdapter _started() {
 }
 
 void main() {
+  test('relay camera starts with a bounded decoder-acknowledged ramp', () {
+    final adapter = CallBitrateAdapter(baseBitrateKbps: 900, baseFps: 60);
+    adapter.applyPendingTarget((_) => true);
+    adapter.applyPendingPause((_) => true);
+    const audio = {
+      'audio_local_soft_loss_window_ms': 0,
+      'audio_peer_soft_loss_window_ms': 0,
+    };
+
+    _sample(adapter, 1, relayCamera: true, extra: audio);
+    _sample(adapter, 2, relayCamera: true, decoder: _decoder(1), extra: audio);
+    expect(adapter.acknowledgedTarget!.maxFps, 1);
+
+    _sample(adapter, 3, relayCamera: true, extra: audio);
+    expect(adapter.acknowledgedTarget!.maxFps, 2);
+    _sample(adapter, 4, relayCamera: true, sourcePressure: true, extra: audio);
+    expect(adapter.acknowledgedTarget!.maxFps, 2);
+    _sample(adapter, 5, relayCamera: true, extra: audio);
+    expect(adapter.acknowledgedTarget!.maxFps, 4);
+    _sample(adapter, 6, relayCamera: true, extra: audio);
+    expect(adapter.acknowledgedTarget, (maxBitrateKbps: 100, maxFps: 8.0));
+
+    _sample(adapter, 7, relayCamera: true, interrupted: true, extra: audio);
+    expect(adapter.acknowledgedTarget!.maxFps, lessThan(8));
+  });
+
   for (final receiveDelay in [90, 305]) {
     test(
       'delivered video grows above the floor after audio recovers to $receiveDelay ms',

@@ -277,6 +277,7 @@ class CallVideoDeliveryModel {
     DateTime now, {
     required bool healthy,
     bool probeOnly = false,
+    CallVideoBudget? startupBudget,
   }) {
     if (!healthy ||
         !_credit ||
@@ -305,21 +306,33 @@ class CallVideoDeliveryModel {
     // The 950-ms native-ACK pacing above bounds the next step even under an
     // RTT warning. A separate three-second cruise timer can miss a short
     // healthy window and leave a proven sparse source stalled for seconds.
-    // A healthy decoder/audio path can cautiously test headroom while RTT
-    // lies between recovery and failure rails. Its sparse cadence must obey
-    // the same 25% bound as bytes; adding one whole FPS would double 1 FPS.
-    final gain = startup && !probeOnly ? 2.0 : 1.25;
-    final fpsIncrement = startup && !probeOnly ? 1.0 : applied.maxFps * 0.25;
+    // Transport-only probes normally grow both cadence and bytes by 25%.
+    // A caller can supply a smaller, measured budget for fast startup. Each
+    // step remains bounded by that budget and the negotiated route ceiling.
+    final boundedStartup =
+        startup &&
+        startupBudget != null &&
+        applied.maxFps < startupBudget.maxFps &&
+        applied.maxBitrateKbps <= startupBudget.maxBitrateKbps;
+    final fast = startup && (!probeOnly || boundedStartup);
+    final gain = fast ? 2.0 : 1.25;
+    final fpsIncrement = fast ? 1.0 : applied.maxFps * 0.25;
+    final bitrateCeiling = boundedStartup
+        ? math.min(ceiling.maxBitrateKbps, startupBudget.maxBitrateKbps)
+        : ceiling.maxBitrateKbps;
+    final fpsCeiling = boundedStartup
+        ? math.min(ceiling.maxFps, startupBudget.maxFps)
+        : ceiling.maxFps;
     return (
       maxBitrateKbps: math.min(
-        ceiling.maxBitrateKbps,
+        bitrateCeiling,
         math.max(
           applied.maxBitrateKbps + 1,
           (applied.maxBitrateKbps * gain).ceil(),
         ),
       ),
       maxFps: math.min(
-        ceiling.maxFps,
+        fpsCeiling,
         math.max(applied.maxFps + fpsIncrement, applied.maxFps * gain),
       ),
     );

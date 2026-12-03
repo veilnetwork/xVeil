@@ -196,6 +196,13 @@ enum DiagnosticMetric {
   videoRxFps,
   videoTxFrames,
   videoConfiguredFps,
+  videoConfiguredBitrateBps,
+  videoEncoderTargetBps,
+  videoEncodedPixels,
+  videoFramePixelCap,
+  videoCaptureSubmittedFrames,
+  videoCaptureProcessedFrames,
+  videoCaptureReplacedFrames,
   videoAdmittedFrames,
   videoTxHolds75Ms,
   videoArrivalFrames,
@@ -214,6 +221,7 @@ enum DiagnosticMetric {
   videoAppliedFps,
   videoSourceBudgetPressured,
   videoQuietPlayoutProbeEligible,
+  videoRelayStartupProbeEligible,
   videoCutAudioUnverified,
   videoCutAudioInterruption,
   videoCutAudioAdmission,
@@ -815,6 +823,8 @@ class DiagnosticJournal {
     'queue_pressure': DiagnosticMetric.videoDeliveryQueuePressure,
     'quiet_playout_probe_eligible':
         DiagnosticMetric.videoQuietPlayoutProbeEligible,
+    'relay_startup_probe_eligible':
+        DiagnosticMetric.videoRelayStartupProbeEligible,
   };
 
   static const _mediaFields = {
@@ -853,6 +863,13 @@ class DiagnosticJournal {
     'video_rx_deliver_fps': DiagnosticMetric.videoRxFps,
     'video_tx_frames': DiagnosticMetric.videoTxFrames,
     'max_fps': DiagnosticMetric.videoConfiguredFps,
+    'target_bitrate_bps': DiagnosticMetric.videoConfiguredBitrateBps,
+    'video_encoder_target_bps': DiagnosticMetric.videoEncoderTargetBps,
+    'video_frame_encoded_pixels': DiagnosticMetric.videoEncodedPixels,
+    'video_frame_pixel_cap': DiagnosticMetric.videoFramePixelCap,
+    'android420_submitted': DiagnosticMetric.videoCaptureSubmittedFrames,
+    'android420_processed': DiagnosticMetric.videoCaptureProcessedFrames,
+    'android420_replaced': DiagnosticMetric.videoCaptureReplacedFrames,
     'video_tx_admitted_frame_markers': DiagnosticMetric.videoAdmittedFrames,
     'video_tx_holds_75ms': DiagnosticMetric.videoTxHolds75Ms,
     'video_rx_arrival_frames': DiagnosticMetric.videoArrivalFrames,
