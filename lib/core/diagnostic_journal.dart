@@ -265,6 +265,7 @@ enum DiagnosticMetric {
   videoPauseRecoveryAudioFailure,
   videoPauseRecoveryBufferPressure,
   videoPauseRecoveryReceiveHold,
+  videoPauseRecoveryUpstreamLagOnly,
   videoEncoderReserveUnfilled,
   videoPauseAudioTransmitDrop,
   videoPauseAudioInterruption,

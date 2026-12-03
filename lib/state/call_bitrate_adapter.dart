@@ -292,6 +292,7 @@ class CallBitrateAdapter {
     bool headroomInsufficient = false,
     bool sourcePressure = false,
     bool heldForReceiveGap = false,
+    bool upstreamLagOnly = false,
   }) {
     if (!kDiagnosticReportEnabled) return;
     diagnosticJournal.record(
@@ -314,6 +315,7 @@ class CallBitrateAdapter {
           DiagnosticMetric.videoPauseRecoveryHeadroomInsufficient: 1,
         if (sourcePressure) DiagnosticMetric.videoSourceBudgetPressured: 1,
         if (heldForReceiveGap) DiagnosticMetric.videoPauseRecoveryReceiveHold: 1,
+        if (upstreamLagOnly) DiagnosticMetric.videoPauseRecoveryUpstreamLagOnly: 1,
       },
     );
   }
@@ -2413,10 +2415,45 @@ class CallBitrateAdapter {
         !newAudioDrops &&
         rttMs > 0 &&
         txLossPct == 0;
+    // Transport lag can exceed the strict growth rail while both actual
+    // playout queues remain small. Confirm the separation from current
+    // receiver measurements before admitting the one-fps floor.
+    bool smallPlayoutQueue(int? buffered, int? current, int? pressure) =>
+        buffered != null &&
+        buffered >= 0 &&
+        buffered < quietPlayoutProbeDelayMs &&
+        current != null &&
+        buffered <= current &&
+        pressure != null &&
+        (pressure < playoutRecoverMs || buffered < pressure);
+    final upstreamLagOnlyRecovery =
+        _appliedPause == true &&
+        audioBufferDelayOnly &&
+        measuredPlayoutReady &&
+        audioSoftLossBelowThreshold &&
+        !sourceBudgetPressured &&
+        requirePeerAudioPlayout &&
+        requireAudioReceivePlayout &&
+        hasCurrentPeerDelay &&
+        peerAudioSampleSequence != null &&
+        peerPlayoutUpdatedWhilePaused &&
+        smallPlayoutQueue(
+          audioReceiveBufferedDelayMs,
+          audioReceiveDelayMs,
+          receivePressureDelay,
+        ) &&
+        smallPlayoutQueue(
+          peerBufferedAudioDelayMs,
+          currentPeerDelay,
+          peerPressureDelay,
+        ) &&
+        playoutBelow(audioReceivePauseMs) &&
+        !belowRecoveryDelay;
     final measuredPlayoutHealthy =
         measuredPlayoutReady &&
         (belowRecoveryDelay ||
             filledReserveRecovery ||
+            upstreamLagOnlyRecovery ||
             (sparseGroupRecovery && freshPeerSample));
     // The rebound audio sender report may take several seconds to receive
     // its first RTCP echo. During that gap, current duplex playout and the
@@ -2585,6 +2622,7 @@ class CallBitrateAdapter {
           _recordVideoPauseRecovery(
             handoverProbe: handoverPlayoutRecovered,
             streak: _audioRecoveryStreak,
+            upstreamLagOnly: upstreamLagOnlyRecovery,
           );
         }
         _releaseAudioHold();
@@ -2644,6 +2682,7 @@ class CallBitrateAdapter {
         headroomInsufficient: !belowRecoveryDelay,
         sourcePressure: sourceBudgetPressured,
         heldForReceiveGap: heldForHandoverReceiveGap,
+        upstreamLagOnly: upstreamLagOnlyRecovery,
       );
     }
 

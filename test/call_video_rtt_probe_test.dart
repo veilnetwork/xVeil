@@ -22,8 +22,10 @@ void _sample(
   int n, {
   int rtt = 295,
   int? receiveDelay = 60,
+  int? receiveBufferedDelay,
   int? peerDelay = 60,
   int? peerCurrentDelay,
+  int? peerBufferedDelay,
   int? peerSequence,
   int receiveTarget = 60,
   int peerTarget = 60,
@@ -59,7 +61,8 @@ void _sample(
       'tx_jitter_ms': 10,
       'audio_rx_pkts': n * 10,
       'audio_rx_native_age_ms': 10,
-      'audio_delay_ms': ?receiveDelay,
+      'audio_delay_ms': ?(receiveBufferedDelay ?? receiveDelay),
+      if (receiveBufferedDelay != null) 'audio_pressure_delay_ms': receiveDelay,
       'audio_jb_target_ms': receiveTarget,
       'audio_tx_rtp_drops': audioDrops,
       'audio_loss_report_us': audioLoss,
@@ -87,10 +90,11 @@ void _sample(
     requireAudioReceivePlayout: true,
     requirePeerAudioPlayout: true,
     receiveAudioExpected: true,
-    audioReceiveDelayMs: receiveDelay,
+    audioReceiveDelayMs: receiveBufferedDelay == null ? receiveDelay : null,
     audioReceiveTargetDelayMs: receiveTarget,
     peerAudioDelayMs: peerDelay,
     peerCurrentAudioDelayMs: peerCurrentDelay ?? peerDelay,
+    peerBufferedAudioDelayMs: peerBufferedDelay,
     peerTargetAudioDelayMs: peerTarget,
     peerAudioSampleSequence: peerSequence ?? n,
     peerAudioBufferGrowing: peerGrowing,
@@ -112,6 +116,54 @@ CallBitrateAdapter _started() {
 }
 
 void main() {
+  test('upstream lag alone permits the one-fps trial after playout recovers', () {
+    final a = CallBitrateAdapter(
+      baseBitrateKbps: 900,
+      baseFps: 60,
+      initialLevel: 4,
+    );
+    a.applyPendingTarget((_) => true);
+    a.applyPendingPause((_) => true);
+
+    void observe(int n, int buffered, {bool interrupted = false}) {
+      _sample(
+        a,
+        n,
+        rtt: 80,
+        receiveDelay: 520,
+        receiveBufferedDelay: buffered,
+        peerBufferedDelay: 60,
+        audioBufferDelayOnly: !interrupted,
+        interrupted: interrupted,
+        extra: {
+          'audio_local_soft_loss_window_ms': 0,
+          'audio_peer_soft_loss_window_ms': 0,
+        },
+      );
+      a.applyPendingPause((_) => true);
+    }
+
+    for (var n = 1; n <= 4; n++) {
+      observe(n, 440, interrupted: true);
+    }
+    expect(a.acknowledgedPause, isTrue);
+    for (var n = 5; n <= 8; n++) {
+      observe(n, 440);
+      expect(a.acknowledgedPause, isTrue);
+    }
+    observe(9, 100);
+    observe(10, 100, interrupted: true);
+    observe(11, 100);
+    observe(12, 100);
+    expect(a.acknowledgedPause, isTrue);
+    observe(13, 100);
+    expect(a.acknowledgedPause, isFalse);
+    for (var n = 14; n <= 18; n++) {
+      observe(n, 100);
+      expect(a.acknowledgedTarget!.maxFps, 1);
+    }
+  });
+
   test('one decoder-acknowledged video step funds pixels before cadence', () {
     final a = CallBitrateAdapter(
       baseBitrateKbps: 900,
