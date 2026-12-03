@@ -1552,7 +1552,8 @@ class CallBitrateAdapter {
       missingAudioReceiverFeedback: !growthFeedbackAvailable,
       audioInterrupted: audioInterrupted,
       peerAudioInterrupted: peerAudioInterrupted,
-      videoLossObserved: videoLoss || _delivery.queuePressure,
+      videoLossObserved: videoLoss,
+      videoDeliveryQueuePressure: _delivery.queuePressure,
       audioNetworkLossObserved: networkLoss.audio,
       audioNetworkLossAge: audioLossAge,
       nativeRepeatedAudioLoss: repeatedAudioLoss,
@@ -1739,6 +1740,7 @@ class CallBitrateAdapter {
     bool audioInterrupted = false,
     bool peerAudioInterrupted = false,
     bool videoLossObserved = false,
+    bool videoDeliveryQueuePressure = false,
     bool audioNetworkLossObserved = false,
     Duration? audioNetworkLossAge,
     bool smallAudioNetworkLoss = false,
@@ -2064,8 +2066,11 @@ class CallBitrateAdapter {
     final significantAudioLoss =
         hardAudioLoss || qualifiedSendLoss || qualifiedReceiveLoss;
     final freshAudioLoss = significantAudioLoss || isolatedNetworkLoss;
-    final freshMediaLoss =
-        freshAudioLoss || videoLossObserved || videoNetworkLossObserved;
+    final videoFailure =
+        videoLossObserved ||
+        videoNetworkLossObserved ||
+        videoDeliveryQueuePressure;
+    final freshMediaLoss = freshAudioLoss || videoFailure;
     final lossSampleAt = sampledAt ?? DateTime.now();
     if (_lastVideoCutAt != null && lossSampleAt.isBefore(_lastVideoCutAt!)) {
       _lastVideoCutAt = null;
@@ -2079,22 +2084,20 @@ class CallBitrateAdapter {
     // audio failure and buffer pressure retain their immediate protection.
     final videoCutHeld =
         _delivery.supported && _delivery.draining(lossSampleAt);
-    final hardMediaLoss =
-        hardAudioLoss ||
-        (!videoCutHeld && (videoLossObserved || videoNetworkLossObserved));
+    final hardMediaLoss = hardAudioLoss || (!videoCutHeld && videoFailure);
     final repeatedSoftLoss = qualifiedSendLoss || qualifiedReceiveLoss;
     final videoStepLoss = hardMediaLoss || (repeatedSoftLoss && softCutReady);
     _bufferInputs?.addAll({
       'audio_rtp_drop': newAudioDrops,
       'video_rtp_drop': videoLossObserved,
+      'video_delivery_queue_pressure': videoDeliveryQueuePressure,
       'audio_interruption': playoutInterrupted,
       'audio_network_loss': audioNetworkLossObserved,
       'audio_network_loss_isolated': isolatedNetworkLoss,
       'audio_peer_concealment': audioConcealmentObserved,
       'audio_local_concealment': audioReceiveConcealmentObserved,
       'video_network_loss': videoNetworkLossObserved,
-      'video_cut_held_for_drain':
-          videoCutHeld && (videoLossObserved || videoNetworkLossObserved),
+      'video_cut_held_for_drain': videoCutHeld && videoFailure,
       'audio_latency_recovery':
           audioRecoveryObserved || audioReceiveRecoveryObserved,
       'audio_receiver_latency_recovery': audioReceiveRecoveryObserved,
@@ -2606,8 +2609,7 @@ class CallBitrateAdapter {
     final mayRecover =
         _audioReserve &&
         !freshAudioLoss &&
-        (_appliedPause == true ||
-            (!videoLossObserved && !videoNetworkLossObserved)) &&
+        (_appliedPause == true || !videoFailure) &&
         (audioTxDrops != null || !newDrops);
     final useEarlyReserve = _appliedPause == true && earlyReserveRecovery;
     // A single short receive gap can straddle the stats poll, including in
@@ -2801,8 +2803,15 @@ class CallBitrateAdapter {
               DiagnosticMetric.videoCutAudioRtpLoss: 1,
             if (repeatedSoftLoss && softCutReady)
               DiagnosticMetric.videoCutAudioDamage: 1,
-            if (!videoCutHeld && (videoLossObserved || videoNetworkLossObserved))
+            if (!videoCutHeld && videoFailure) ...{
               DiagnosticMetric.videoCutVideoRtpLoss: 1,
+              if (videoLossObserved)
+                DiagnosticMetric.videoCutVideoSourceDrop: 1,
+              if (videoNetworkLossObserved)
+                DiagnosticMetric.videoCutVideoReceiverLoss: 1,
+              if (videoDeliveryQueuePressure)
+                DiagnosticMetric.videoCutVideoQueuePressure: 1,
+            },
             if (afterRepeatedPressure && playoutRequiresCut)
               DiagnosticMetric.videoCutAudioBuffer: 1,
             if (afterRepeatedPressure && !usePlayout && networkBad)

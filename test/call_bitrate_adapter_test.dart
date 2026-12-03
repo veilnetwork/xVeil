@@ -237,6 +237,40 @@ void main() {
     });
   }, skip: !kDiagnosticReportEnabled);
 
+  const videoCutCauses = [
+    DiagnosticMetric.videoCutVideoSourceDrop,
+    DiagnosticMetric.videoCutVideoReceiverLoss,
+    DiagnosticMetric.videoCutVideoQueuePressure,
+  ];
+  for (final cause in videoCutCauses) {
+    test('video cut reports ${cause.name}', () {
+      diagnosticJournal.clear();
+      addTearDown(diagnosticJournal.clear);
+      final adapter = direct();
+      apply(adapter);
+      final target = adapter.onSample(
+        sampledAt: nextTime(adapter),
+        rttMs: 80,
+        txJitterMs: 0,
+        txLossPct: 0,
+        txDrops: 0,
+        videoLossObserved: cause == DiagnosticMetric.videoCutVideoSourceDrop,
+        videoNetworkLossObserved:
+            cause == DiagnosticMetric.videoCutVideoReceiverLoss,
+        videoDeliveryQueuePressure:
+            cause == DiagnosticMetric.videoCutVideoQueuePressure,
+      );
+      expect(target, isNotNull);
+      final retained = diagnosticJournal.toJson()['last_evidence'] as Map;
+      final values = (retained['videoBudgetCut'] as Map)['values'] as Map;
+      expect(values['videoCutVideoRtpLoss'], 1);
+      expect(
+        videoCutCauses.where((metric) => values[metric.name] == 1),
+        [cause],
+      );
+    }, skip: !kDiagnosticReportEnabled);
+  }
+
   test('diagnostics distinguish buffer growth from a reached ceiling', () {
     diagnosticJournal.clear();
     addTearDown(diagnosticJournal.clear);
