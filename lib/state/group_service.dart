@@ -12871,6 +12871,7 @@ class GroupService implements ArchiveGroups {
     );
     await _storeScheduledSpacePost(job);
     SpacePost? post;
+    var publicationThrew = false;
     try {
       post = await _serialized(job.spaceId, () async {
         if (_disposed) return null;
@@ -12893,7 +12894,7 @@ class GroupService implements ArchiveGroups {
         );
       });
     } catch (_) {
-      post = null;
+      publicationThrew = true;
     }
     if (post != null) {
       return (
@@ -12905,8 +12906,8 @@ class GroupService implements ArchiveGroups {
       // Do not turn untouched work into a permanent failure during lock.
       return (outcome: _ScheduledSpacePostOutcome.deferred, remove: false);
     }
-    // A write can throw after committing. Confirm the original signed row
-    // before exposing a failed job that the person could try again.
+    // A write can throw after committing. Check the original signed row before
+    // retrying or marking the job as failed.
     if (await _serialized(
       job.spaceId,
       () => _scheduledPostAlreadyPublished(job),
@@ -12915,6 +12916,9 @@ class GroupService implements ArchiveGroups {
         outcome: _ScheduledSpacePostOutcome.reconciled,
         remove: await _retireScheduledSpacePost(job),
       );
+    }
+    if (publicationThrew) {
+      return (outcome: _ScheduledSpacePostOutcome.deferred, remove: false);
     }
     await _storeScheduledSpacePost(
       job.withProgress(

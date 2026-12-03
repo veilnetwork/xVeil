@@ -25818,6 +25818,62 @@ void main() {
     },
   );
 
+  testWidgets(
+    'scheduled publication retries after a storage refusal before commit',
+    (tester) async {
+      final storage = _ScheduledPublicationStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final service = GroupService(storage, _FakeSigner(owner));
+      try {
+        var now = DateTime.now().millisecondsSinceEpoch;
+        service.debugWallClockMs = () => now;
+        final dueAt = now + 60000;
+        final spaceId = await service.createSpace(
+          'Schedule publication recovery',
+          visibility: SpaceVisibility.public,
+        );
+        await service.scheduleSpacePost(
+          spaceId,
+          body: 'Publish after recovery',
+          scheduledAtMs: dueAt,
+        );
+        var writes = 0;
+        storage.beforePublication = () async {
+          writes++;
+          if (writes == 1) throw StateError('publication header unavailable');
+        };
+
+        now = dueAt;
+        service.startScheduledSpacePostMaintenance();
+        await tester.pump();
+        expect(writes, 1);
+        expect(await service.postsOf(spaceId), isEmpty);
+        final pending = (await service.scheduledSpacePosts(spaceId)).single;
+        expect(pending.status, ScheduledSpacePostStatus.pending);
+        expect(pending.publicationAtMs, dueAt);
+
+        now += 59000;
+        await tester.pump(const Duration(seconds: 59));
+        expect(writes, 1);
+        now += 1000;
+        await tester.pump(const Duration(seconds: 1));
+        expect(writes, 2);
+        expect(
+          (await service.postsOf(spaceId)).single.body,
+          'Publish after recovery',
+        );
+        expect(await service.scheduledSpacePosts(spaceId), isEmpty);
+
+        now += 60000;
+        await tester.pump(const Duration(minutes: 1));
+        expect(writes, 2);
+      } finally {
+        await service.dispose();
+        await storage.close();
+      }
+    },
+  );
+
   test(
     'publish now executes the selected scheduled job beyond the batch limit',
     () async {
