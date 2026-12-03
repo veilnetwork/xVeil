@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/data/node/node_controller.dart';
 import 'package:xveil/features/network/network_screen.dart';
+import 'package:xveil/features/network/peers_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/network_reconnect.dart';
 import 'package:xveil/state/providers.dart';
@@ -11,6 +13,7 @@ import 'package:xveil/state/providers.dart';
 Widget _host(
   NodeStatus status, {
   int? sessions,
+  Widget? app,
   SharedPreferences? preferences,
 }) => ProviderScope(
       overrides: [
@@ -22,11 +25,12 @@ Widget _host(
         if (preferences != null)
           prefsProvider.overrideWith((ref) async => preferences),
       ],
-      child: MaterialApp(
-        localizationsDelegates: AppL10n.localizationsDelegates,
-        supportedLocales: AppL10n.supportedLocales,
-        home: const NetworkScreen(),
-      ),
+      child: app ??
+          MaterialApp(
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: const NetworkScreen(),
+          ),
     );
 
 void main() {
@@ -93,6 +97,36 @@ void main() {
     final l = AppL10n.of(tester.element(find.byType(NetworkScreen)));
     expect(find.text(l.reachOffline), findsOneWidget);
     expect(find.text(l.networkStatusConnected), findsNothing);
+  });
+
+  testWidgets('a running node can add its first peer', (tester) async {
+    final router = GoRouter(
+      routes: [
+        GoRoute(path: '/', builder: (_, _) => const NetworkScreen()),
+        GoRoute(path: '/peers', builder: (_, _) => const PeersScreen()),
+      ],
+    );
+    addTearDown(router.dispose);
+    await tester.pumpWidget(
+      _host(
+        const NodeStatus(phase: NodePhase.connected),
+        sessions: 0,
+        app: MaterialApp.router(
+          routerConfig: router,
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(NetworkScreen)));
+    await tester.tap(find.text(l.reachOffline));
+    await tester.pumpAndSettle();
+
+    expect(find.text(l.peersEmpty), findsOneWidget);
+    await tester.tap(find.text(l.peersAddAction));
+    await tester.pumpAndSettle();
+    expect(find.text(l.peersAddFieldLabel), findsOneWidget);
   });
 
   testWidgets('renders the secondary controls (proxy / nodes)', (tester) async {

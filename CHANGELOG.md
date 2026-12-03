@@ -28,6 +28,7 @@ bumps may change behaviour a user notices.
   journals survived an older index failure.
 - Update the native cryptography dependencies for RustSec advisory
   RUSTSEC-2026-0620.
+- Let a running node add its first peer by link from Overlay network.
 
 ## [0.13.122] - 2026-11-28
 

@@ -878,7 +878,8 @@ class _StatusCard extends ConsumerWidget {
     final sub = phase == NodePhase.connected && peers != null
         ? l.networkPeers(peers)
         : ((message != null && message!.isNotEmpty) ? message! : '—');
-    final tappable = phase == NodePhase.connected && (peers ?? 0) > 0;
+    // The peer list is also where a running node adds its first peer.
+    final tappable = phase == NodePhase.connected;
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Card(
