@@ -26,6 +26,8 @@ bumps may change behaviour a user notices.
   during interrupted writes and synchronization.
 - Keep concurrent changes to the group list and restore groups whose local
   journals survived an older index failure.
+- Update the native cryptography dependencies for RustSec advisory
+  RUSTSEC-2026-0620.
 
 ## [0.13.122] - 2026-11-28
 
