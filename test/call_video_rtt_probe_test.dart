@@ -249,6 +249,55 @@ void main() {
     expect(a.acknowledgedTarget!.maxFps, 1);
   });
 
+  test('late native resume opens a fresh decoder-acknowledged direct ramp', () {
+    final a = CallBitrateAdapter(
+      baseBitrateKbps: 900,
+      baseFps: 60,
+      initialLevel: 4,
+    );
+    a.applyPendingTarget((_) => true);
+    a.applyPendingPause((_) => true);
+
+    void observe(int n, int route, int decoded, {bool interrupted = false}) {
+      _sample(
+        a,
+        n,
+        rtt: 80,
+        receiveTarget: 500,
+        peerTarget: 500,
+        relayCamera: route == 1,
+        interrupted: interrupted,
+        decoder: {..._decoder(decoded), 'route_epoch': route},
+        extra: {
+          'audio_rtt_route_epoch': route,
+          'video_rtt_route_epoch': route,
+          'audio_local_soft_loss_window_ms': 0,
+          'audio_peer_soft_loss_window_ms': 0,
+        },
+      );
+      a.applyPendingPause((_) => true);
+    }
+
+    observe(1, 1, 1);
+    for (var n = 2; n <= 4; n++) {
+      observe(n, 1, 1, interrupted: true);
+    }
+    expect(a.acknowledgedPause, isTrue);
+    a.noteDirectHandover(_epoch.add(const Duration(seconds: 5)));
+    for (var n = 5; n <= 24; n++) {
+      observe(n, 2, 1, interrupted: true);
+    }
+    for (var n = 25; n <= 27; n++) {
+      observe(n, 2, 1);
+    }
+    expect(a.acknowledgedPause, isFalse);
+    observe(28, 2, 1);
+    expect(a.acknowledgedTarget!.maxFps, 1);
+    observe(29, 2, 29);
+    expect(a.videoDeliveryDiagnostics['direct_handover_probe_eligible'], isTrue);
+    expect(a.acknowledgedTarget!.maxFps, 2);
+  });
+
   test(
     'a handover buffer hold preserves cadence until actual audio failure',
     () {

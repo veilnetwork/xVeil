@@ -117,24 +117,34 @@ class CallBitrateAdapter {
   );
 
   DateTime? _directHandoverAt;
+  DateTime? _directVideoStartupAt;
   int? _previousHandoverRttEpoch;
+  bool _videoPausedAtDirectHandover = false;
 
   /// Called only after a live native media route has committed.
   void noteDirectHandover(DateTime? at) {
     _directHandoverAt = at;
+    _directVideoStartupAt = at;
     _previousHandoverRttEpoch = at == null ? null : _lastRttRouteEpoch;
+    _videoPausedAtDirectHandover =
+        at != null && (_appliedPause == true || audioReserve);
   }
 
-  bool _withinDirectHandover(DateTime now, Duration window) {
-    final at = _directHandoverAt;
-    return at != null && !now.isBefore(at) && now.difference(at) < window;
-  }
+  bool _withinWindow(DateTime now, DateTime? at, Duration window) =>
+      at != null && !now.isBefore(at) && now.difference(at) < window;
 
   bool directHandoverSettling(DateTime now) =>
-      _withinDirectHandover(now, const Duration(seconds: 4));
+      _withinWindow(now, _directHandoverAt, const Duration(seconds: 4));
 
   bool directHandoverHasFreshAudio(
     DateTime now,
+    Map<String, dynamic> stats,
+    int? peerSequence,
+  ) =>
+      _withinWindow(now, _directHandoverAt, const Duration(seconds: 12)) &&
+      _freshDirectRouteAudio(stats, peerSequence);
+
+  bool _freshDirectRouteAudio(
     Map<String, dynamic> stats,
     int? peerSequence,
   ) {
@@ -144,7 +154,6 @@ class CallBitrateAdapter {
     return previous != null &&
         route != null &&
         route > previous &&
-        _withinDirectHandover(now, const Duration(seconds: 12)) &&
         stats['audio_rtt_route_epoch'] == route &&
         stats['video_rtt_route_epoch'] == route &&
         baseline != null &&
@@ -692,6 +701,12 @@ class CallBitrateAdapter {
       }
     }
     if (!applied) return false;
+    if (!desired && _appliedPause == true && _videoPausedAtDirectHandover) {
+      // The decoder cannot confirm video while the sender is paused. Start
+      // the bounded ramp when the native gate actually accepts the resume.
+      _directVideoStartupAt = _growthSampleAt ?? _directVideoStartupAt;
+      _videoPausedAtDirectHandover = false;
+    }
     _appliedPause = desired;
     _pausedPeerSampleSequence = desired ? _lastPeerSampleSequence : null;
     _resetFloorFrames();
@@ -1301,18 +1316,13 @@ class CallBitrateAdapter {
         (_videoTimingPeerBaseline != null &&
             peerAudioSampleSequence != null &&
             peerAudioSampleSequence > _videoTimingPeerBaseline!);
-    final previousHandoverEpoch = _previousHandoverRttEpoch;
+    final now = sampledAt ?? DateTime.now();
     final directHandoverActive =
-        previousHandoverEpoch != null &&
-        _withinDirectHandover(
-          sampledAt ?? DateTime.now(),
-          const Duration(seconds: 12),
-        );
-    final directHandoverProbe = directHandoverHasFreshAudio(
-      sampledAt ?? DateTime.now(),
-      stats,
-      peerAudioSampleSequence,
-    );
+        _previousHandoverRttEpoch != null &&
+        _withinWindow(now, _directVideoStartupAt, const Duration(seconds: 12));
+    final directHandoverProbe =
+        directHandoverActive &&
+        _freshDirectRouteAudio(stats, peerAudioSampleSequence);
     final videoTimingAvailable =
         supportsLowRateVideo &&
         sendAudioExpected &&
@@ -1432,7 +1442,7 @@ class CallBitrateAdapter {
       directHandoverProbe: directHandoverProbe,
       allowDirectHandoverResume:
           supportsLowRateVideo &&
-          directHandoverProbe &&
+          directHandoverHasFreshAudio(now, stats, peerAudioSampleSequence) &&
           videoSendExpected &&
           requiredReports == 1 &&
           stats['worker_stalled'] == 0 &&
