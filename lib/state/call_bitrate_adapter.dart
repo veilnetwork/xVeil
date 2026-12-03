@@ -55,6 +55,7 @@ class CallBitrateAdapter {
     required this.baseBitrateKbps,
     required this.baseFps,
     int? initialLevel,
+    this.videoFpsCeiling,
     this.supportsLowRateVideo = true,
   }) : assert(
          initialLevel == null ||
@@ -66,6 +67,10 @@ class CallBitrateAdapter {
   /// Route-profile budget this call negotiated; the ladder scales below it.
   final int baseBitrateKbps;
   final int baseFps;
+  final int? videoFpsCeiling;
+
+  double get _maximumVideoFps =>
+      (videoFpsCeiling ?? baseFps).clamp(1, baseFps).toDouble();
 
   /// Older native engines clamp to 30 kbit/s and integer fps. Their targets
   /// must describe the effective budget rather than cache an unapplied one.
@@ -913,6 +918,7 @@ class CallBitrateAdapter {
         ? (_level == ladder.length - 1 ? 1.0 : baseFps * cadenceLadder[_level])
               .clamp(1.0, baseFps.toDouble())
         : (baseFps * cadenceLadder[_level]).round().clamp(1, 60).toDouble();
+    if (fps > _maximumVideoFps) fps = _maximumVideoFps;
     if (_sourceFloor && fps > 1) fps = 1;
     final rungKbps = (baseBitrateKbps * ladder[_level]).round();
     // A slower cadence must not grant each encoded frame more bytes. The
@@ -1393,7 +1399,7 @@ class CallBitrateAdapter {
           ? null
           : _delivery.propose(
               previous,
-              (maxBitrateKbps: baseBitrateKbps, maxFps: baseFps.toDouble()),
+              (maxBitrateKbps: baseBitrateKbps, maxFps: _maximumVideoFps),
               sampledAt ?? DateTime.now(),
               healthy:
                   (_growthSampleHealthy || _deliveryTransportProbeEligible) &&

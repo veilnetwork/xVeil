@@ -230,6 +230,23 @@ void main() {
     expect(a.acknowledgedTarget!.maxFps, lessThan(30));
   });
 
+  test('decoder-backed bitrate growth respects the active cadence ceiling', () {
+    final a = CallBitrateAdapter(
+      baseBitrateKbps: 900,
+      baseFps: 60,
+      videoFpsCeiling: 30,
+      initialLevel: 1,
+    );
+    a.applyPendingTarget((_) => true);
+    a.applyPendingPause((_) => true);
+
+    for (var n = 1; n <= 16; n++) {
+      _sample(a, n, rtt: 100);
+      expect(a.acknowledgedTarget!.maxFps, 30);
+    }
+    expect(a.acknowledgedTarget!.maxBitrateKbps, greaterThan(450));
+  });
+
   test('unverified audio cannot keep the initial direct trial', () {
     final a = CallBitrateAdapter(
       baseBitrateKbps: 900,

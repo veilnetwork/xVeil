@@ -115,6 +115,7 @@ final ValueNotifier<VeilVideoFrame?> localVideoFrame =
     ValueNotifier<VeilVideoFrame?>(null);
 
 const _directVideoProfile = directCallVideoProfile;
+const _androidDirectCallFpsCeiling = 30;
 const _anonymousVideoProfile = anonymousCallVideoProfile;
 
 const int _compactRelayRtpPacketSize = 1000;
@@ -2896,16 +2897,21 @@ class VeilCallMediaController implements CallMediaController {
     CallVideoProfile profile,
     VeilMediaEngine engine,
   ) {
+    final fpsCeiling = _androidCameraCapture && profile == _directVideoProfile
+        ? _androidDirectCallFpsCeiling
+        : null;
     final previous = _bitrateAdapter;
     if (previous != null &&
         previous.baseBitrateKbps == profile.maxBitrateKbps &&
         previous.baseFps == profile.maxFps &&
+        previous.videoFpsCeiling == fpsCeiling &&
         previous.supportsLowRateVideo == engine.supportsLowRateVideo) {
       return previous;
     }
     return _bitrateAdapter = CallBitrateAdapter(
       baseBitrateKbps: profile.maxBitrateKbps,
       baseFps: profile.maxFps,
+      videoFpsCeiling: fpsCeiling,
       // A fresh direct channel can try 30 FPS within half of its video budget.
       // Later steps still require measured delivery through the native adapter.
       initialLevel:
@@ -4378,7 +4384,7 @@ class VeilCallMediaController implements CallMediaController {
       engineAddress: engine.nativeAddress,
       width: profile.cameraWidth,
       height: profile.cameraHeight,
-      fps: profile.maxFps,
+      fps: highQuality ? _androidDirectCallFpsCeiling : profile.maxFps,
       cameraId: cameraId,
     );
     if (!mayCapture() || _androidNativeCam != nativeCam) {
