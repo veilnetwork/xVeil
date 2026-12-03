@@ -2605,6 +2605,10 @@ class VeilCallMediaController implements CallMediaController {
             handoverBufferHold: _sourcePressure.handoverBufferHold,
             audioRtpLossCovered: _sourcePressure.audioRtpLossCovered,
             preserveCadenceOnVideoLoss: useMeasuredAudioDamage,
+            allowResolutionProbe:
+                _androidCameraCapture &&
+                !_screenSharing &&
+                useMeasuredAudioDamage,
             relayCamera:
                 _androidCameraCapture &&
                 !_screenSharing &&

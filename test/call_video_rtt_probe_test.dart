@@ -38,6 +38,7 @@ void _sample(
   bool handoverBufferHold = false,
   bool audioRtpLossCovered = false,
   bool preserveCadenceOnVideoLoss = false,
+  bool allowResolutionProbe = false,
   bool relayCamera = false,
   bool videoExpected = true,
   bool interrupted = false,
@@ -80,6 +81,7 @@ void _sample(
     handoverBufferHold: handoverBufferHold,
     audioRtpLossCovered: audioRtpLossCovered,
     preserveCadenceOnVideoLoss: preserveCadenceOnVideoLoss,
+    allowResolutionProbe: allowResolutionProbe,
     relayCamera: relayCamera,
     videoSendExpected: videoExpected,
     requireAudioReceivePlayout: true,
@@ -110,6 +112,48 @@ CallBitrateAdapter _started() {
 }
 
 void main() {
+  test('one decoder-acknowledged video step funds pixels before cadence', () {
+    final a = CallBitrateAdapter(
+      baseBitrateKbps: 900,
+      baseFps: 60,
+      initialLevel: 3,
+    );
+    a.applyPendingTarget((_) => true);
+    a.applyPendingPause((_) => true);
+    final initial = a.acknowledgedTarget!;
+
+    void observe(int n, int decoded) => _sample(
+      a,
+      n,
+      rtt: 80,
+      allowResolutionProbe: true,
+      decoder: _decoder(decoded),
+      extra: {
+        'video_audio_feedback_state': 0,
+        'video_audio_pixel_cuts': 1,
+        'video_frame_pixel_cap': 7200,
+        'video_encoder_target_bps': 62000,
+      },
+    );
+
+    for (var n = 1; n <= 6 && a.acknowledgedTarget == initial; n++) {
+      observe(n, n);
+    }
+    final trial = a.acknowledgedTarget!;
+    expect(trial.maxFps, initial.maxFps);
+    expect(trial.maxBitrateKbps, greaterThan(initial.maxBitrateKbps));
+    expect(
+      trial.maxBitrateKbps,
+      lessThanOrEqualTo((initial.maxBitrateKbps * 1.25).ceil()),
+    );
+    observe(7, 1);
+    expect(a.acknowledgedTarget, trial);
+    for (var n = 8; n <= 13 && a.acknowledgedTarget == trial; n++) {
+      observe(n, n);
+    }
+    expect(a.acknowledgedTarget!.maxFps, greaterThan(trial.maxFps));
+  });
+
   test('relay video ramps on fresh direct audio and decoder reports', () {
     final adapter = CallBitrateAdapter(
       baseBitrateKbps: 900,
@@ -156,7 +200,13 @@ void main() {
     a.applyPendingTarget((_) => true);
     a.applyPendingPause((_) => true);
 
-    void observe(int n, int route, int sequence, {bool interrupted = false}) {
+    void observe(
+      int n,
+      int route,
+      int sequence, {
+      bool interrupted = false,
+      int receiveAgeMs = 10,
+    }) {
       _sample(
         a,
         n,
@@ -169,6 +219,7 @@ void main() {
           'video_rtt_route_epoch': route,
           'audio_feedback_reports': route == 1 ? 1 : 0,
           'video_feedback_reports': route == 1 ? 1 : 0,
+          'audio_rx_native_age_ms': receiveAgeMs,
           'audio_local_soft_loss_window_ms': 0,
           'audio_peer_soft_loss_window_ms': 0,
         },
@@ -188,11 +239,12 @@ void main() {
     }
     observe(9, 2, 11);
     observe(10, 2, 11, interrupted: true);
-    for (var n = 11; n <= 12; n++) {
-      observe(n, 2, 12);
-      expect(a.acknowledgedPause, isTrue);
-    }
+    observe(11, 2, 12);
+    observe(12, 2, 12, receiveAgeMs: 650);
+    expect(a.acknowledgedPause, isTrue);
     observe(13, 2, 12);
+    expect(a.acknowledgedPause, isTrue);
+    observe(14, 2, 12);
     expect(a.acknowledgedPause, isFalse);
     expect(a.acknowledgedTarget!.maxFps, 1);
   });

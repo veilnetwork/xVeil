@@ -282,6 +282,7 @@ class CallBitrateAdapter {
     bool bufferPressure = false,
     bool headroomInsufficient = false,
     bool sourcePressure = false,
+    bool heldForReceiveGap = false,
   }) {
     if (!kDiagnosticReportEnabled) return;
     diagnosticJournal.record(
@@ -303,6 +304,7 @@ class CallBitrateAdapter {
         if (headroomInsufficient)
           DiagnosticMetric.videoPauseRecoveryHeadroomInsufficient: 1,
         if (sourcePressure) DiagnosticMetric.videoSourceBudgetPressured: 1,
+        if (heldForReceiveGap) DiagnosticMetric.videoPauseRecoveryReceiveHold: 1,
       },
     );
   }
@@ -429,6 +431,8 @@ class CallBitrateAdapter {
   bool _deliveryJitterProbeEligible = false;
   bool _deliveryQuietPlayoutProbeEligible = false;
   CallVideoBudget? _startupProbeBudget;
+  int? _resolutionTrialAudioCuts;
+  int? _pendingResolutionTrialAudioCuts;
   bool get _deliveryTransportProbeEligible =>
       _deliveryRttProbeEligible ||
       _deliveryJitterProbeEligible ||
@@ -598,6 +602,20 @@ class CallBitrateAdapter {
           proposed.maxFps > previous.maxFps;
     }
     if (!apply(proposed)) return false;
+    final resolutionTrial = _pendingResolutionTrialAudioCuts;
+    if (resolutionTrial != null && grows && proposed == desired) {
+      _resolutionTrialAudioCuts = resolutionTrial;
+      if (kDiagnosticReportEnabled) {
+        diagnosticJournal.record(
+          DiagnosticEvent.videoResolutionProbe,
+          values: {
+            DiagnosticMetric.videoConfiguredBitrateBps:
+                proposed.maxBitrateKbps * 1000,
+            DiagnosticMetric.videoConfiguredFps: proposed.maxFps,
+          },
+        );
+      }
+    }
     if (floorProbe) {
       // This separately admitted trial starts a fresh, measured floor. Its
       // ordinary recovery period must not be preceded by an old ramp hold.
@@ -683,6 +701,7 @@ class CallBitrateAdapter {
   /// A diagnostic override changed native state outside this policy.
   void invalidateAppliedTarget() {
     _delivery.reset();
+    _pendingResolutionTrialAudioCuts = null;
     _deliveryTarget = null;
     _deliveryProbe = false;
     _appliedTarget = null;
@@ -702,6 +721,8 @@ class CallBitrateAdapter {
   void invalidateAppliedState() {
     noteDirectHandover(null);
     _startupProbeBudget = null;
+    _resolutionTrialAudioCuts = null;
+    _pendingResolutionTrialAudioCuts = null;
     _initialVideoTrialSamples = null;
     _restartTarget = targetForStart;
     _delivery.reset();
@@ -1041,6 +1062,7 @@ class CallBitrateAdapter {
     bool handoverBufferHold = false,
     bool audioRtpLossCovered = false,
     bool preserveCadenceOnVideoLoss = false,
+    bool allowResolutionProbe = false,
     bool relayCamera = false,
     bool sparseGroupAudioRecovery = false,
     bool sourceRecoveryProbeReady = false,
@@ -1075,6 +1097,7 @@ class CallBitrateAdapter {
     _deliveryJitterProbeEligible = false;
     _deliveryQuietPlayoutProbeEligible = false;
     _startupProbeBudget = null;
+    _pendingResolutionTrialAudioCuts = null;
     _growthSampleTransient = false;
     _growthSampleAt = sampledAt;
     // Require a distinct peer report during this earned recovery period,
@@ -1509,7 +1532,7 @@ class CallBitrateAdapter {
     _bufferInputs?['video_timing_fallback'] = useVideoTiming;
     if (_delivery.supported) {
       final previous = _appliedTarget;
-      final next = previous == null
+      var next = previous == null
           ? null
           : _delivery.propose(
               previous,
@@ -1528,6 +1551,38 @@ class CallBitrateAdapter {
               probeOnly: _deliveryTransportProbeEligible,
               startupBudget: _startupProbeBudget,
             );
+      final pixelCap = stats['video_frame_pixel_cap'];
+      final audioCuts = stats['video_audio_pixel_cuts'];
+      final encoderBps = stats['video_encoder_target_bps'];
+      // When the camera is still visibly constrained after an audio cut,
+      // spend one approved decoder-ACKed step on bytes per frame. A second
+      // step after that cut returns to ordinary cadence growth.
+      if (allowResolutionProbe &&
+          previous != null &&
+          previous.maxFps >= 6 &&
+          next != null &&
+          next.maxFps > previous.maxFps &&
+          next.maxBitrateKbps > previous.maxBitrateKbps &&
+          _startupProbeBudget == null &&
+          stats['video_audio_feedback_state'] == 0 &&
+          pixelCap is int &&
+          pixelCap > 0 &&
+          pixelCap <= 160 * 90 &&
+          audioCuts is int &&
+          audioCuts > 0 &&
+          audioCuts != _resolutionTrialAudioCuts &&
+          encoderBps is int &&
+          // A 25% increase can reach the native 60-kbit/s recovery floor.
+          encoderBps >= 48000) {
+        _pendingResolutionTrialAudioCuts = audioCuts;
+        next = (
+          maxBitrateKbps: next.maxBitrateKbps.clamp(
+            previous.maxBitrateKbps + 1,
+            (previous.maxBitrateKbps * 1.25).ceil(),
+          ),
+          maxFps: previous.maxFps,
+        );
+      }
       _growthAllowed = next != null;
       if (next != null) {
         _deliveryTarget = next;
@@ -2356,14 +2411,13 @@ class CallBitrateAdapter {
     // The rebound audio sender report may take several seconds to receive
     // its first RTCP echo. During that gap, current duplex playout and the
     // new route's peer report can pay for the existing one-fps trial.
-    final handoverPlayoutRecovered =
+    final handoverPlayoutReady =
         allowDirectHandoverResume &&
         _appliedPause == true &&
         rttMs == 0 &&
         requirePeerAudioPlayout &&
         requireAudioReceivePlayout &&
         hasCurrentPeerDelay &&
-        receiveGood &&
         !audioUnproven &&
         !bufferPressure &&
         !bufferGrowing &&
@@ -2373,6 +2427,7 @@ class CallBitrateAdapter {
         receiveRepairAllowsProbe &&
         audioSoftLossBelowThreshold &&
         playoutBelow(quietPlayoutProbeDelayMs);
+    final handoverPlayoutRecovered = handoverPlayoutReady && receiveGood;
     // The node can accept one small lossy trial while the app is still
     // collecting evidence for ordinary growth. Keep the same audio checks
     // and the existing sparse floor throughout the trial.
@@ -2478,6 +2533,18 @@ class CallBitrateAdapter {
             (!videoLossObserved && !videoNetworkLossObserved)) &&
         (audioTxDrops != null || !newDrops);
     final useEarlyReserve = _appliedPause == true && earlyReserveRecovery;
+    // A single short receive gap can straddle the stats poll, including in
+    // Opus DTX. It earns no credit. Preserve the earlier healthy observation
+    // until the next sample verifies playout. A second gap or a measured
+    // impairment clears the streak through the ordinary reset below.
+    final heldForHandoverReceiveGap =
+        mayRecover &&
+        handoverPlayoutReady &&
+        !receiveGood &&
+        audioReceiveAgeMs != null &&
+        audioReceiveAgeMs < audioReceivePauseMs &&
+        _audioRecoveryStreak > 0 &&
+        !_audioRecoveryBoundaryHeld;
     final pendingProbeHeadroom = playoutBelow(
       playoutDegradeMs - _pendingProbeHeadroomMs,
     );
@@ -2515,6 +2582,8 @@ class CallBitrateAdapter {
             useEarlyReserve && !measuredPlayoutHealthy && !audioGood;
         return target;
       }
+    } else if (heldForHandoverReceiveGap) {
+      _audioRecoveryBoundaryHeld = true;
     } else if (mayRecover &&
         _appliedPause == true &&
         measuredTrialReserve &&
@@ -2564,6 +2633,7 @@ class CallBitrateAdapter {
         bufferPressure: bufferPressure || bufferGrowing,
         headroomInsufficient: !belowRecoveryDelay,
         sourcePressure: sourceBudgetPressured,
+        heldForReceiveGap: heldForHandoverReceiveGap,
       );
     }
 
