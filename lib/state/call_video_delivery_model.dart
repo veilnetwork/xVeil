@@ -283,6 +283,7 @@ class CallVideoDeliveryModel {
     required bool healthy,
     bool probeOnly = false,
     CallVideoBudget? startupBudget,
+    CallVideoBudget? recoveryBudget,
   }) {
     if (!healthy) {
       _growthDecision = VideoGrowthDecision.policyHold;
@@ -326,19 +327,19 @@ class CallVideoDeliveryModel {
     // Transport-only probes normally grow both cadence and bytes by 25%.
     // A caller can supply a smaller, measured budget for fast startup. Each
     // step remains bounded by that budget and the negotiated route ceiling.
-    final boundedStartup =
-        startup &&
-        startupBudget != null &&
-        applied.maxFps < startupBudget.maxFps &&
-        applied.maxBitrateKbps <= startupBudget.maxBitrateKbps;
-    final fast = startup && (!probeOnly || boundedStartup);
-    final gain = fast ? 2.0 : 1.25;
+    final trial = startup ? startupBudget : recoveryBudget;
+    final bounded =
+        trial != null &&
+        applied.maxFps < trial.maxFps &&
+        applied.maxBitrateKbps <= trial.maxBitrateKbps;
+    final fast = startup && (!probeOnly || bounded);
+    final gain = fast ? 2.0 : bounded ? 1.5 : 1.25;
     final fpsIncrement = fast ? 1.0 : applied.maxFps * 0.25;
-    final bitrateCeiling = boundedStartup
-        ? math.min(ceiling.maxBitrateKbps, startupBudget.maxBitrateKbps)
+    final bitrateCeiling = bounded
+        ? math.min(ceiling.maxBitrateKbps, trial.maxBitrateKbps)
         : ceiling.maxBitrateKbps;
-    final fpsCeiling = boundedStartup
-        ? math.min(ceiling.maxFps, startupBudget.maxFps)
+    final fpsCeiling = bounded
+        ? math.min(ceiling.maxFps, trial.maxFps)
         : ceiling.maxFps;
     _growthDecision = VideoGrowthDecision.proposed;
     return (

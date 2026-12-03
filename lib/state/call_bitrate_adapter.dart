@@ -117,6 +117,10 @@ class CallBitrateAdapter {
     maxBitrateKbps: 200,
     maxFps: 16,
   );
+  static const CallVideoBudget _directRecoveryBudget = (
+    maxBitrateKbps: 100,
+    maxFps: 8,
+  );
 
   DateTime? _directHandoverAt;
   DateTime? _directVideoStartupAt;
@@ -449,6 +453,7 @@ class CallBitrateAdapter {
   bool _deliveryRttProbeEligible = false;
   bool _deliveryJitterProbeEligible = false;
   bool _deliveryQuietPlayoutProbeEligible = false;
+  bool _deliveryDirectRecoveryProbeEligible = false;
   CallVideoBudget? _startupProbeBudget;
   int? _resolutionTrialAudioCuts;
   int? _pendingResolutionTrialAudioCuts;
@@ -456,6 +461,7 @@ class CallBitrateAdapter {
       _deliveryRttProbeEligible ||
       _deliveryJitterProbeEligible ||
       _deliveryQuietPlayoutProbeEligible ||
+      _deliveryDirectRecoveryProbeEligible ||
       _startupProbeBudget != null;
   bool _growthSampleTransient = false;
   int _rampRecoverySamples = 0;
@@ -487,6 +493,7 @@ class CallBitrateAdapter {
     'relay_startup_probe_eligible': _startupProbeBudget == _relayStartupBudget,
     'direct_handover_probe_eligible':
         _startupProbeBudget == _directHandoverBudget,
+    'direct_recovery_probe_eligible': _deliveryDirectRecoveryProbeEligible,
   };
 
   VideoGrowthDecision? get videoGrowthDecision =>
@@ -650,6 +657,16 @@ class CallBitrateAdapter {
     if (grows) {
       _lastGrowthObservation = _bufferObservationSequence;
       _lastGrowthAt = _growthSampleAt;
+      if (kDiagnosticReportEnabled && _deliveryDirectRecoveryProbeEligible) {
+        diagnosticJournal.record(
+          DiagnosticEvent.videoDirectRecoveryProbe,
+          values: {
+            DiagnosticMetric.videoConfiguredBitrateBps:
+                proposed.maxBitrateKbps * 1000,
+            DiagnosticMetric.videoConfiguredFps: proposed.maxFps,
+          },
+        );
+      }
     }
     final reduced =
         previous != null &&
@@ -756,6 +773,7 @@ class CallBitrateAdapter {
     _deliveryRttProbeEligible = false;
     _deliveryJitterProbeEligible = false;
     _deliveryQuietPlayoutProbeEligible = false;
+    _deliveryDirectRecoveryProbeEligible = false;
     _startupProbeBudget = null;
     _growthSampleTransient = false;
   }
@@ -779,6 +797,7 @@ class CallBitrateAdapter {
     _deliveryRttProbeEligible = false;
     _deliveryJitterProbeEligible = false;
     _deliveryQuietPlayoutProbeEligible = false;
+    _deliveryDirectRecoveryProbeEligible = false;
     _growthSampleTransient = false;
     _rampRecoverySamples = 0;
     _lastGrowthObservation = -1;
@@ -1140,6 +1159,7 @@ class CallBitrateAdapter {
     _deliveryRttProbeEligible = false;
     _deliveryJitterProbeEligible = false;
     _deliveryQuietPlayoutProbeEligible = false;
+    _deliveryDirectRecoveryProbeEligible = false;
     _startupProbeBudget = null;
     _pendingResolutionTrialAudioCuts = null;
     _growthSampleTransient = false;
@@ -1349,9 +1369,13 @@ class CallBitrateAdapter {
     final directHandoverActive =
         _previousHandoverRttEpoch != null &&
         _withinWindow(now, _directVideoStartupAt, const Duration(seconds: 12));
+    final directRouteAudioFresh = _freshDirectRouteAudio(
+      stats,
+      peerAudioSampleSequence,
+    );
     final directHandoverProbe =
         (directHandoverActive || _directVideoStartupWaitingForGrowth) &&
-        _freshDirectRouteAudio(stats, peerAudioSampleSequence);
+        directRouteAudioFresh;
     final videoTimingAvailable =
         supportsLowRateVideo &&
         sendAudioExpected &&
@@ -1469,6 +1493,7 @@ class CallBitrateAdapter {
       preserveCadenceOnVideoLoss: preserveCadenceOnVideoLoss,
       relayCamera: relayCamera && peerReportOnRoute,
       directHandoverProbe: directHandoverProbe,
+      directRouteAudioFresh: directRouteAudioFresh,
       allowDirectHandoverResume:
           supportsLowRateVideo &&
           directHandoverHasFreshAudio(
@@ -1595,6 +1620,9 @@ class CallBitrateAdapter {
                   !_delivery.queuePressure,
               probeOnly: _deliveryTransportProbeEligible,
               startupBudget: _startupProbeBudget,
+              recoveryBudget: _deliveryDirectRecoveryProbeEligible
+                  ? _directRecoveryBudget
+                  : null,
             );
       final pixelCap = stats['video_frame_pixel_cap'];
       final audioCuts = stats['video_audio_pixel_cuts'];
@@ -1609,6 +1637,7 @@ class CallBitrateAdapter {
           next.maxFps > previous.maxFps &&
           next.maxBitrateKbps > previous.maxBitrateKbps &&
           _startupProbeBudget == null &&
+          !_deliveryDirectRecoveryProbeEligible &&
           stats['video_audio_feedback_state'] == 0 &&
           pixelCap is int &&
           pixelCap > 0 &&
@@ -1722,6 +1751,7 @@ class CallBitrateAdapter {
     bool preserveCadenceOnVideoLoss = false,
     bool relayCamera = false,
     bool directHandoverProbe = false,
+    bool directRouteAudioFresh = false,
     bool allowDirectHandoverResume = false,
     bool sparseGroupAudioRecovery = false,
     bool sourceRecoveryProbeReady = false,
@@ -1782,6 +1812,7 @@ class CallBitrateAdapter {
     _deliveryRttProbeEligible = false;
     _deliveryJitterProbeEligible = false;
     _deliveryQuietPlayoutProbeEligible = false;
+    _deliveryDirectRecoveryProbeEligible = false;
     _startupProbeBudget = null;
     _growthSampleTransient = false;
     _growthSampleAt = sampledAt;
@@ -2355,6 +2386,25 @@ class CallBitrateAdapter {
         ? _relayStartupBudget
         : null;
     final appliedVideo = _appliedTarget;
+    // A cut moves the delivery model out of startup. A fresh decoder ACK
+    // and quiet queues on the confirmed direct route can fund a small ramp
+    // again, even while the requested audio reserve remains high.
+    _deliveryDirectRecoveryProbeEligible =
+        directRouteAudioFresh &&
+        _delivery.supported &&
+        _delivery.phase != CallVideoDeliveryPhase.startup &&
+        appliedVideo != null &&
+        appliedVideo.maxFps < _directRecoveryBudget.maxFps &&
+        appliedVideo.maxBitrateKbps <= _directRecoveryBudget.maxBitrateKbps &&
+        measuredPlayoutPathUsable &&
+        verifiedDuplexQueues &&
+        freshPeerSample &&
+        receiveQueue - receiveReserveCredit < playoutRecoverMs &&
+        peerQueue - peerReserveCredit < playoutRecoverMs &&
+        playoutBelow(quietPlayoutProbeDelayMs) &&
+        rttGood &&
+        !transientGrowthHeld &&
+        txLossPct == 0;
     if (startupBudget != null &&
         _delivery.supported &&
         _delivery.phase == CallVideoDeliveryPhase.startup &&

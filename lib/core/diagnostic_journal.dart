@@ -33,6 +33,7 @@ enum DiagnosticEvent {
   videoPauseRecovery,
   videoEncoderAudioDecision,
   videoResolutionProbe,
+  videoDirectRecoveryProbe,
   videoResumeApply,
   downloadRetry,
   downloadParked,
@@ -277,6 +278,7 @@ enum DiagnosticMetric {
   videoQuietPlayoutProbeEligible,
   videoRelayStartupProbeEligible,
   videoDirectHandoverProbeEligible,
+  videoDirectRecoveryProbeEligible,
   videoCutAudioUnverified,
   videoCutAudioInterruption,
   videoCutAudioAdmission,
@@ -835,6 +837,7 @@ class DiagnosticJournal {
     DiagnosticEvent.videoPauseRecovery,
     DiagnosticEvent.videoEncoderAudioDecision,
     DiagnosticEvent.videoResolutionProbe,
+    DiagnosticEvent.videoDirectRecoveryProbe,
     DiagnosticEvent.videoResumeApply,
     DiagnosticEvent.audioStart,
     DiagnosticEvent.cameraStart,
@@ -920,6 +923,8 @@ class DiagnosticJournal {
         DiagnosticMetric.videoRelayStartupProbeEligible,
     'direct_handover_probe_eligible':
         DiagnosticMetric.videoDirectHandoverProbeEligible,
+    'direct_recovery_probe_eligible':
+        DiagnosticMetric.videoDirectRecoveryProbeEligible,
   };
 
   static const _mediaFields = {

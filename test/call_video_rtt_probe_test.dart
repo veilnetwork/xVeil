@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/diagnostic_journal.dart';
 import 'package:xveil/state/call_audio_source_pressure.dart';
 import 'package:xveil/state/call_bitrate_adapter.dart';
 
@@ -120,6 +121,85 @@ void main() {
     'audio_local_soft_loss_window_ms': 0,
     'audio_peer_soft_loss_window_ms': 0,
   };
+
+  test('a direct route can recover cadence after a cut and audio refill', () {
+    diagnosticJournal.clear();
+    addTearDown(diagnosticJournal.clear);
+    final a = CallBitrateAdapter(
+      baseBitrateKbps: 900,
+      baseFps: 60,
+      initialLevel: 3,
+    );
+    a.applyPendingTarget((_) => true);
+    a.applyPendingPause((_) => true);
+
+    void observe(
+      int n, {
+      int route = 1,
+      int? peerSequence,
+      int videoDrops = 1,
+      bool sourcePressure = false,
+      bool interrupted = false,
+      int? peerQueue = 90,
+      Map<String, dynamic>? decoder,
+    }) => _sample(
+      a,
+      n,
+      rtt: 91,
+      receiveDelay: 89,
+      receiveBufferedDelay: 89,
+      peerDelay: 90,
+      peerBufferedDelay: peerQueue,
+      receiveTarget: 500,
+      peerTarget: 500,
+      peerSequence: peerSequence,
+      sourcePressure: sourcePressure,
+      interrupted: interrupted,
+      decoder: decoder,
+      extra: {
+        ...quietAudio,
+        'audio_rtt_route_epoch': route,
+        'video_rtt_route_epoch': route,
+        'video_tx_rtp_drops': videoDrops,
+      },
+    );
+
+    observe(1, route: 0, videoDrops: 0);
+    a.noteDirectHandover(_epoch.add(const Duration(seconds: 2)));
+    observe(2, peerSequence: 1, videoDrops: 0);
+    observe(3);
+    const reduced = (maxBitrateKbps: 45, maxFps: 3.0);
+    expect(a.acknowledgedTarget, reduced);
+
+    for (var n = 4; n <= 14; n++) {
+      observe(n, peerSequence: 3);
+      expect(a.acknowledgedTarget, reduced);
+    }
+    observe(15, sourcePressure: true);
+    observe(16, peerQueue: null);
+    expect(a.acknowledgedTarget, reduced);
+    observe(17);
+    expect(a.acknowledgedTarget, (maxBitrateKbps: 68, maxFps: 4.5));
+    observe(18, decoder: _decoder(17));
+    expect(a.acknowledgedTarget, (maxBitrateKbps: 68, maxFps: 4.5));
+    observe(19);
+    expect(a.acknowledgedTarget, (maxBitrateKbps: 100, maxFps: 6.75));
+    observe(20);
+    expect(a.acknowledgedTarget, (maxBitrateKbps: 100, maxFps: 8.0));
+    observe(21);
+    expect(a.acknowledgedTarget!.maxFps, 8);
+    observe(22, interrupted: true);
+    expect(a.acknowledgedTarget!.maxFps, lessThan(8));
+    if (kDiagnosticReportEnabled) {
+      final events = diagnosticJournal.toJson()['events'] as List;
+      expect(
+        events
+            .where((row) => row['event'] == 'videoDirectRecoveryProbe')
+            .map((row) => row['values']['videoConfiguredFps']),
+        [4.5, 6.75, 8.0],
+      );
+    }
+  });
 
   for (final peerLag in [false, true]) {
     test('subsecond lag alone does not pause verified audio, peer=$peerLag', () {
