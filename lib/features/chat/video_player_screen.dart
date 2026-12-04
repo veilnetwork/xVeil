@@ -39,10 +39,7 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
     required this.ownerStorage,
     this.fileKey,
     this.sourcePath,
-  }) : assert(
-         (fileKey == null) != (sourcePath == null),
-         'exactly one video source is required',
-       );
+  }) : assert((fileKey == null) != (sourcePath == null));
 
   /// Blob key, exactly like the image preview keys it (fileId when held,
   /// else the contentId — loadFile resolves both).

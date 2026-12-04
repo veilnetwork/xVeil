@@ -15,6 +15,7 @@ import 'package:veil_media/veil_media.dart' show VeilVnotePlayer;
 
 import '../../state/whisper_model_controller.dart';
 import '../common/async_error_view.dart';
+import '../common/attachment_image.dart';
 import '../common/attachment_image_viewer.dart';
 import '../../core/format.dart';
 import '../../core/ids.dart';

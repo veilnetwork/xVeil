@@ -10,6 +10,9 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import '../../domain/media_object.dart' show kInlineImageMaxBytes;
+import '../common/attachment_image.dart';
+
 /// How much to blur a [thumbWidth]-wide thumb blown up to [boxWidth].
 ///
 /// The thumb is 32 px on its long side at best and 16 at worst (the generator
@@ -68,23 +71,31 @@ class _BlurredThumbState extends State<BlurredThumb> {
   @override
   void didUpdateWidget(BlurredThumb oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.bytes, widget.bytes)) _measure();
+    if (!identical(oldWidget.bytes, widget.bytes)) {
+      _thumbWidth = null;
+      _measure();
+    }
   }
 
   /// The thumb's own width decides the blur, and only the decoder knows it.
   /// Until it answers, the old fixed sigma stands in — a frame of slightly
   /// crisp placeholder is better than a frame of nothing.
   Future<void> _measure() async {
+    final bytes = widget.bytes;
+    if (bytes.length > kInlineImageMaxBytes) return;
+    ui.ImmutableBuffer? buffer;
+    ui.ImageDescriptor? descriptor;
     try {
-      final codec = await ui.instantiateImageCodec(widget.bytes);
-      final frame = await codec.getNextFrame();
-      final w = frame.image.width;
-      frame.image.dispose();
-      codec.dispose();
-      if (!mounted) return;
+      buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      descriptor = await ui.ImageDescriptor.encoded(buffer);
+      final w = descriptor.width;
+      if (!mounted || !identical(widget.bytes, bytes)) return;
       setState(() => _thumbWidth = w);
     } catch (_) {
-      // Undecodable thumb: the Image below will show its own error state.
+      // AttachmentImage displays the unreadable preview.
+    } finally {
+      descriptor?.dispose();
+      buffer?.dispose();
     }
   }
 
@@ -100,11 +111,11 @@ class _BlurredThumbState extends State<BlurredThumb> {
         sigmaY: sigma,
         tileMode: TileMode.decal,
       ),
-      child: Image.memory(
+      child: AttachmentImage.memory(
         widget.bytes,
         fit: widget.fit,
-        filterQuality: FilterQuality.medium,
-        gaplessPlayback: true,
+        width: 256,
+        height: 256,
       ),
     );
   }

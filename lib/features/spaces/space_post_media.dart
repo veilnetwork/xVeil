@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/document_export.dart';
 import '../common/document_export_review.dart';
+import '../common/attachment_image.dart';
 import '../common/attachment_image_viewer.dart';
 import '../../core/ids.dart';
 import '../../state/app_controller.dart';
@@ -424,15 +425,30 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
             await storage.loadFile(_cid, maxBytes: kInlineImageMaxBytes);
         if (!mounted || !current()) return;
         if (bytes != null) {
-          await showDialog<void>(
+          final save = await showDialog<bool>(
             context: context,
             builder: (_) => AttachmentImageViewer(
               owner: storage,
               builder: (_) => Dialog(
-                child: InteractiveViewer(child: Image.memory(bytes)),
+                child: InteractiveViewer(
+                  child: AttachmentImage.memory(
+                    bytes,
+                    errorBuilder: (context, _, _) => Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.broken_image_outlined),
+                        TextButton(
+                          onPressed: () => Navigator.of(context).pop(true),
+                          child: Text(AppL10n.of(context).chatFileSaveAs),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ),
           );
+          if (current() && save == true) await _saveHeld(current);
         } else {
           await _saveHeld(current);
         }
@@ -461,7 +477,9 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
           builder: (_) => AttachmentImageViewer(
             owner: storage,
             builder: (_) => Dialog(
-              child: InteractiveViewer(child: Image.file(File(sourcePath))),
+              child: InteractiveViewer(
+                child: AttachmentImage.file(File(sourcePath)),
+              ),
             ),
           ),
         );
@@ -606,12 +624,14 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
                   ? Stack(
                       fit: StackFit.passthrough,
                       children: [
-                        Image.memory(
-                          _image!,
+                        SizedBox(
                           height: 132,
-                          fit: BoxFit.cover,
-                          gaplessPlayback: true,
-                          errorBuilder: (_, _, _) => const SizedBox(height: 72),
+                          child: AttachmentImage.memory(
+                            _image!,
+                            fit: BoxFit.cover,
+                            width: 512,
+                            height: 512,
+                          ),
                         ),
                         Positioned(
                           left: 8,

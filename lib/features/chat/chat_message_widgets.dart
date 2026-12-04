@@ -144,10 +144,11 @@ class _StickerPackCardState extends ConsumerState<_StickerPackCard> {
             width: 48,
             height: 48,
             child: thumb != null
-                ? Image.memory(
+                ? AttachmentImage.memory(
                     thumb,
                     fit: BoxFit.contain,
-                    gaplessPlayback: true,
+                    width: 256,
+                    height: 256,
                   )
                 : Icon(
                     Icons.sticky_note_2_outlined,
@@ -309,16 +310,15 @@ class _StickerContentState extends ConsumerState<_StickerContent> {
           ? _placeholder(context, thumb)
           : _bytes == null
           ? _placeholder(context, thumb)
-          : Image.memory(
+          : AttachmentImage.memory(
               _bytes!,
               fit: BoxFit.contain,
-              gaplessPlayback: true,
               filterQuality: FilterQuality.medium,
-              cacheWidth: mediaPreviewCacheDimension(
+              width: mediaPreviewCacheDimension(
                 _StickerContent._side,
                 MediaQuery.devicePixelRatioOf(context),
               ),
-              cacheHeight: mediaPreviewCacheDimension(
+              height: mediaPreviewCacheDimension(
                 _StickerContent._side,
                 MediaQuery.devicePixelRatioOf(context),
               ),
@@ -335,10 +335,11 @@ class _StickerContentState extends ConsumerState<_StickerContent> {
         if (thumb != null)
           ImageFiltered(
             imageFilter: ui.ImageFilter.blur(sigmaX: 6, sigmaY: 6),
-            child: Image.memory(
+            child: AttachmentImage.memory(
               thumb,
               fit: BoxFit.contain,
-              gaplessPlayback: true,
+              width: 256,
+              height: 256,
             ),
           )
         else
@@ -441,7 +442,7 @@ class _VnoteBubble extends ConsumerWidget {
                                 .frame,
                           )
                         else if (thumb != null)
-                          Image.memory(
+                          AttachmentImage.memory(
                             thumb,
                             fit: BoxFit.cover,
                             filterQuality: FilterQuality.low,
@@ -452,7 +453,8 @@ class _VnoteBubble extends ConsumerWidget {
                             // reported as "flickering like filming one screen
                             // with another", and only while at rest, because a
                             // playing note paints a decoded frame it holds.
-                            gaplessPlayback: true,
+                            width: 512,
+                            height: 512,
                           )
                         else
                           ColoredBox(color: scheme.surfaceContainerHighest),
@@ -1269,12 +1271,12 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
           );
         }
         final bytes = _resolved;
+        final onFile = widget.paused
+            ? widget.onResume
+            : progress != null
+            ? onCancel
+            : onOpen;
         if (bytes == null) {
-          final onTap = widget.paused
-              ? widget.onResume
-              : progress != null
-              ? onCancel
-              : onOpen;
           // Not downloaded yet. With an embedded micro-thumb → an instant
           // blurred preview (tap = the same download affordance); without →
           // the compact file chip.
@@ -1289,7 +1291,7 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
           }
           if (thumb != null) {
             return GestureDetector(
-              onTap: onTap,
+              onTap: onFile,
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(10),
                 // Fixed preview box: a 32-px micro-thumb has a tiny intrinsic
@@ -1340,28 +1342,7 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
               ),
             );
           }
-          return InkWell(
-            onTap: onTap,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.image_outlined, size: 20, color: scheme.primary),
-                const SizedBox(width: 8),
-                Flexible(child: Text(name, overflow: TextOverflow.ellipsis)),
-                if (progress != null && onCancel != null) ...[
-                  const SizedBox(width: 8),
-                  CancelableDownloadProgress(
-                    paused: widget.paused,
-                    onResume: widget.onResume,
-                    progress: progress,
-                    onCancel: onCancel!,
-                    size: 24,
-                    strokeWidth: 2,
-                  ),
-                ],
-              ],
-            ),
-          );
+          return _fileChip(scheme, onFile);
         }
         final fileName = name;
         return GestureDetector(
@@ -1382,22 +1363,21 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
             borderRadius: BorderRadius.circular(10),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 240, maxWidth: 280),
-              child: Image.memory(
+              child: AttachmentImage.memory(
                 bytes,
                 fit: BoxFit.cover,
-                gaplessPlayback: true,
                 // Decode only to the physical display footprint. Keeping a
                 // 12-MP source as a full RGBA surface for a 280×240 bubble can
-                // cost tens of MiB per visible message; the original bytes are
-                // still used by the full-screen gallery for lossless zoom.
-                cacheWidth: mediaPreviewCacheDimension(
+                // cost tens of MiB per visible message.
+                width: mediaPreviewCacheDimension(
                   280,
                   MediaQuery.devicePixelRatioOf(context),
                 ),
-                cacheHeight: mediaPreviewCacheDimension(
+                height: mediaPreviewCacheDimension(
                   240,
                   MediaQuery.devicePixelRatioOf(context),
                 ),
+                errorBuilder: (_, _, _) => _fileChip(scheme, onFile),
               ),
             ),
           ),
@@ -1405,6 +1385,29 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
       },
     );
   }
+
+  Widget _fileChip(ColorScheme scheme, VoidCallback? onTap) => InkWell(
+    onTap: onTap,
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.image_outlined, size: 20, color: scheme.primary),
+        const SizedBox(width: 8),
+        Flexible(child: Text(name, overflow: TextOverflow.ellipsis)),
+        if (progress != null && onCancel != null) ...[
+          const SizedBox(width: 8),
+          CancelableDownloadProgress(
+            paused: widget.paused,
+            onResume: widget.onResume,
+            progress: progress,
+            onCancel: onCancel!,
+            size: 24,
+            strokeWidth: 2,
+          ),
+        ],
+      ],
+    ),
+  );
 }
 
 /// One entry of the conversation media gallery: an image message, keyed the
@@ -1414,6 +1417,14 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
 /// embedded micro-thumb, the fallback rendering for pages whose blob isn't
 /// downloaded yet.
 typedef GalleryItem = ({String id, String fileKey, String name, String? thumb});
+
+const _unavailableGalleryImage = Center(
+  child: Icon(
+    Icons.image_not_supported_outlined,
+    color: Colors.white38,
+    size: 48,
+  ),
+);
 
 /// The gallery retains raw decrypted bytes only for the visible page and its
 /// immediate neighbours. A conversation may contain hundreds of large images;
@@ -1579,26 +1590,25 @@ class _MediaGalleryState extends ConsumerState<_MediaGallery> {
                       sigmaY: 6,
                       tileMode: TileMode.decal,
                     ),
-                    child: Image.memory(
+                    child: AttachmentImage.memory(
                       thumb,
                       fit: BoxFit.contain,
-                      gaplessPlayback: true,
+                      width: 256,
+                      height: 256,
+                      errorBuilder: (_, _, _) => _unavailableGalleryImage,
                     ),
                   );
                 }
-                return const Center(
-                  child: Icon(
-                    Icons.image_not_supported_outlined,
-                    color: Colors.white38,
-                    size: 48,
-                  ),
-                );
+                return _unavailableGalleryImage;
               }
               return Center(
                 child: InteractiveViewer(
                   minScale: 0.5,
                   maxScale: 5,
-                  child: Image.memory(bytes, gaplessPlayback: true),
+                  child: AttachmentImage.memory(
+                    bytes,
+                    errorBuilder: (_, _, _) => _unavailableGalleryImage,
+                  ),
                 ),
               );
             },
@@ -1628,7 +1638,10 @@ class _FullscreenImage extends StatelessWidget {
         child: InteractiveViewer(
           minScale: 0.5,
           maxScale: 5,
-          child: Image.memory(bytes, gaplessPlayback: true),
+          child: AttachmentImage.memory(
+            bytes,
+            errorBuilder: (_, _, _) => _unavailableGalleryImage,
+          ),
         ),
       ),
     );

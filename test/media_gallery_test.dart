@@ -15,6 +15,7 @@ import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/features/chat/chat_screen.dart';
+import 'package:xveil/features/common/attachment_image.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/messaging_providers.dart';
 import 'package:xveil/state/providers.dart';
@@ -26,11 +27,16 @@ final _photo = base64Decode(
 );
 
 class _PhotoStorage extends HiddenVolumeStorage {
-  _PhotoStorage({this.inlineRead, this.lateRead, this.refuse = false})
-    : super(({required password, required create}) => FakeKvLogStore());
+  _PhotoStorage({
+    this.inlineRead,
+    this.lateRead,
+    this.refuse = false,
+    this.bytes,
+  }) : super(({required password, required create}) => FakeKvLogStore());
 
   final Future<Uint8List?>? inlineRead;
   final Future<Uint8List?>? lateRead;
+  final Uint8List? bytes;
   final bool refuse;
   final reads = <String>[];
 
@@ -44,7 +50,7 @@ class _PhotoStorage extends HiddenVolumeStorage {
     if (refuse) throw const FileSystemException('Photo could not be read');
     if (reads.length == 1 && inlineRead != null) return inlineRead;
     if (reads.length == 2 && lateRead != null) return lateRead;
-    return _photo;
+    return bytes ?? _photo;
   }
 }
 
@@ -115,9 +121,7 @@ void main() {
       addTearDown(providers.dispose);
       await tester.pumpWidget(_chat(providers));
       await tester.pumpAndSettle();
-      final photo = find.byWidgetPredicate(
-        (widget) => widget is Image && widget.image is ResizeImage,
-      );
+      final photo = find.byType(AttachmentImage);
       expect(photo, findsOneWidget);
       final preview = find.ancestor(
         of: photo,
@@ -164,6 +168,34 @@ void main() {
     expect(chipVisible, isTrue);
   });
 
+  testWidgets('an invalid photo still has a file action in the chat', (
+    tester,
+  ) async {
+    final storage = _PhotoStorage(bytes: Uint8List.fromList([1, 2, 3]));
+    await storage.open(password: 'fixture', createIfMissing: true);
+    final providers = _providers(() => storage);
+    addTearDown(providers.dispose);
+    await tester.pumpWidget(_chat(providers));
+    await tester.pumpAndSettle();
+    final image = find.byType(Image);
+    expect(image, findsOneWidget);
+    await tester.runAsync(
+      () => precacheImage(
+        tester.widget<Image>(image).image,
+        tester.element(image),
+        onError: (_, _) {},
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('photo.png'), findsOneWidget);
+    expect(
+      find.ancestor(of: find.text('photo.png'), matching: find.byType(InkWell)),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('a late photo cannot fill the preview for a different file key', (
     tester,
   ) async {
@@ -187,12 +219,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(storage.reads, ['photo', 'photo-updated']);
     expect(find.text('photo.png'), findsOneWidget);
-    expect(
-      find.byWidgetPredicate(
-        (widget) => widget is Image && widget.image is ResizeImage,
-      ),
-      findsNothing,
-    );
+    expect(find.byType(AttachmentImage), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

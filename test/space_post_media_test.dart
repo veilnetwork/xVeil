@@ -44,12 +44,13 @@ class _DelayedSource implements MessagingService {
 }
 
 class _NoLocalAttachment implements Storage {
-  _NoLocalAttachment({this.imageBytes});
+  _NoLocalAttachment({this.imageBytes, this.held = false});
 
   final Future<Uint8List?>? imageBytes;
+  final bool held;
 
   @override
-  Future<bool> hasFile(String fileId) async => false;
+  Future<bool> hasFile(String fileId) async => held;
 
   @override
   Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async =>
@@ -242,6 +243,49 @@ void main() {
     expect(fetch.requests, 1);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets(
+    'a stored publication image can still be saved if it cannot decode',
+    (tester) async {
+      final providers = ProviderContainer(
+        overrides: [
+          appControllerProvider.overrideWith(_AttachmentOwner.new),
+          storageProvider.overrideWithValue(
+            _NoLocalAttachment(
+              imageBytes: Future.value(Uint8List.fromList([1, 2, 3])),
+              held: true,
+            ),
+          ),
+          messagingServiceProvider.overrideWithValue(_DelayedSource()),
+          contentDownloadStatusProvider.overrideWith(
+            (_, _) => (progress: null, pending: false, paused: false),
+          ),
+        ],
+      );
+      addTearDown(providers.dispose);
+      await tester.pumpWidget(_attachmentHost(providers));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('photo.png'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      final dialog = find.byType(Dialog);
+      expect(dialog, findsOneWidget);
+      final preview = find.descendant(of: dialog, matching: find.byType(Image));
+      await tester.runAsync(
+        () => precacheImage(
+          tester.widget<Image>(preview).image,
+          tester.element(preview),
+          onError: (_, _) {},
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.descendant(of: dialog, matching: find.text('Save as')),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('an open publication image closes on identity switch', (
     tester,

@@ -55,6 +55,7 @@ import '../../state/voice_message.dart' show formatVoiceDuration;
 import '../../state/voice_play_controller.dart';
 import '../../state/voice_record_controller.dart';
 import '../chat/attachment_preview.dart';
+import '../common/attachment_image.dart';
 import '../chat/vnote_preview.dart';
 import '../chat/cancelable_download_progress.dart';
 import '../chat/camera_capture_screen.dart';
@@ -2126,15 +2127,14 @@ class _GroupBubble extends StatelessWidget {
                 SizedBox(
                   width: 140,
                   height: 140,
-                  child: Image.memory(
-                    base64Decode(att.dataB64),
+                  child: AttachmentImage.inline(
+                    att.dataB64,
                     fit: BoxFit.contain,
-                    gaplessPlayback: true,
-                    cacheWidth: mediaPreviewCacheDimension(
+                    width: mediaPreviewCacheDimension(
                       140,
                       MediaQuery.devicePixelRatioOf(context),
                     ),
-                    cacheHeight: mediaPreviewCacheDimension(
+                    height: mediaPreviewCacheDimension(
                       140,
                       MediaQuery.devicePixelRatioOf(context),
                     ),
@@ -2239,15 +2239,14 @@ class _GroupBubble extends StatelessWidget {
                                     attachment: message.attachment!,
                                     onFetch: onFetchContent,
                                   )
-                                : Image.memory(
-                                    base64Decode(message.attachment!.dataB64),
+                                : AttachmentImage.inline(
+                                    message.attachment!.dataB64,
                                     fit: BoxFit.cover,
-                                    gaplessPlayback: true,
-                                    cacheWidth: mediaPreviewCacheDimension(
+                                    width: mediaPreviewCacheDimension(
                                       240,
                                       MediaQuery.devicePixelRatioOf(context),
                                     ),
-                                    cacheHeight: mediaPreviewCacheDimension(
+                                    height: mediaPreviewCacheDimension(
                                       320,
                                       MediaQuery.devicePixelRatioOf(context),
                                     ),
@@ -2348,7 +2347,12 @@ class _GroupFileAttachment extends ConsumerWidget {
                     fit: StackFit.expand,
                     alignment: Alignment.center,
                     children: [
-                      Image.memory(thumb, fit: BoxFit.cover),
+                      AttachmentImage.memory(
+                        thumb,
+                        fit: BoxFit.cover,
+                        width: 512,
+                        height: 512,
+                      ),
                       ColoredBox(color: Colors.black.withValues(alpha: 0.18)),
                       if (downloading)
                         Center(
@@ -2561,15 +2565,14 @@ class _GroupRefImageState extends ConsumerState<_GroupRefImage> {
       fit: StackFit.expand,
       children: [
         if (image != null)
-          Image.memory(
+          AttachmentImage.memory(
             image,
             fit: BoxFit.cover,
-            gaplessPlayback: true,
-            cacheWidth: mediaPreviewCacheDimension(
+            width: mediaPreviewCacheDimension(
               240,
               MediaQuery.devicePixelRatioOf(context),
             ),
-            cacheHeight: mediaPreviewCacheDimension(
+            height: mediaPreviewCacheDimension(
               320,
               MediaQuery.devicePixelRatioOf(context),
             ),

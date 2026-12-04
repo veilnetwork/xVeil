@@ -15,6 +15,8 @@ import '../../l10n/app_localizations.dart';
 import '../../core/bounded_file.dart';
 import '../../state/providers.dart';
 import '../../state/sticker_store.dart';
+import '../../state/sticker_message.dart' show kStickerMaxBytes;
+import '../common/attachment_image.dart';
 
 /// Opens the sticker sheet; resolves to either a sticker item id (send that
 /// sticker), `pack:<packId>` (share that pack to the chat), or null.
@@ -356,17 +358,21 @@ class _StickerCell extends ConsumerWidget {
       borderRadius: BorderRadius.circular(8),
       onTap: () => onSelected(itemId),
       child: FutureBuilder<Uint8List?>(
-        future: ref.read(storageProvider).loadFile(stickerFileKey(itemId)),
+        future: ref.read(storageProvider).loadFile(
+          stickerFileKey(itemId),
+          maxBytes: kStickerMaxBytes,
+        ),
         builder: (context, snap) {
           final bytes = snap.data;
           if (bytes == null) {
             return const ColoredBox(color: Colors.transparent);
           }
-          return Image.memory(
+          return AttachmentImage.memory(
             bytes,
             fit: BoxFit.contain,
-            gaplessPlayback: true,
             filterQuality: FilterQuality.medium,
+            width: 512,
+            height: 512,
           );
         },
       ),
