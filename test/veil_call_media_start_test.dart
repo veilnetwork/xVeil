@@ -3871,6 +3871,50 @@ void main() {
     },
   );
 
+  test(
+    'peer video starts without requesting camera or changing audio route',
+    () async {
+      final engine = _CameraChoiceEngine();
+      const audio = MethodChannel('xveil/test_peer_video_audio');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final routes = <bool>[];
+      messenger.setMockMethodCallHandler(audio, (call) async {
+        if (call.method == 'setRoute') {
+          routes.add((call.arguments as Map)['speaker'] as bool);
+        }
+        return false;
+      });
+      var cameraRequests = 0;
+      final controller = VeilCallMediaController(
+        _Transport(),
+        audioRouter: CallAudioRouter(channel: audio, hasNativePhoneRoute: true),
+        requestCamera: () async {
+          cameraRequests++;
+          return false;
+        },
+        engineFactory:
+            ({required veilChan, required localId, required peerId}) => engine,
+      );
+      try {
+        expect(
+          await controller.start(_call().copyWith(cameraOn: false)),
+          isTrue,
+        );
+        expect(routes, [false]);
+        expect(await controller.mountPeerVideo(), isTrue);
+        expect(engine.videoStarts, 1);
+        expect(cameraRequests, 0);
+        expect(routes, [false]);
+        expect(engine.cameraStarts, isEmpty);
+        expect(controller.capturePermissions.value?.camera, isNull);
+      } finally {
+        await controller.stop();
+        messenger.setMockMethodCallHandler(audio, null);
+      }
+    },
+  );
+
   for (final replacement in [false, true]) {
     test(
       'late video upgrade cannot survive hangup (new call=$replacement)',

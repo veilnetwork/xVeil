@@ -3106,7 +3106,16 @@ class VeilCallMediaController implements CallMediaController {
   }
 
   @override
-  Future<bool> setVideoEnabled(bool enabled) async {
+  Future<bool> setVideoEnabled(bool enabled) =>
+      _mountVideo(enabled, localCameraIntent: true);
+
+  @override
+  Future<bool> mountPeerVideo() => _mountVideo(true, localCameraIntent: false);
+
+  Future<bool> _mountVideo(
+    bool enabled, {
+    required bool localCameraIntent,
+  }) async {
     final call = _activeCall;
     if (!enabled || call == null || (_engine == null && !_routeRepairing)) {
       return false;
@@ -3119,14 +3128,16 @@ class VeilCallMediaController implements CallMediaController {
         _activeCall?.mediaIdentity == call.mediaIdentity;
     // Same bounded Apple TCC pre-prompt as a video call's start(): never let
     // the permission sheet hold the route-repair queue of the running call.
-    final status = await _requestCamera().timeout(
-      const Duration(seconds: 5),
-      onTimeout: () => MediaPermissionStatus.unavailable,
-    );
-    if (!sameCall()) return false;
-    _reportCapturePermission(call.callId, status, camera: true);
-    final granted = status == MediaPermissionStatus.allowed;
-    devLog(() => 'xVeil[call-media]: mid-call camera permission=$granted');
+    if (localCameraIntent) {
+      final status = await _requestCamera().timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => MediaPermissionStatus.unavailable,
+      );
+      if (!sameCall()) return false;
+      _reportCapturePermission(call.callId, status, camera: true);
+      final granted = status == MediaPermissionStatus.allowed;
+      devLog(() => 'xVeil[call-media]: mid-call camera permission=$granted');
+    }
     return operations.runForCall(
       call.callId,
       () => _activeCall?.callId,
@@ -3161,11 +3172,15 @@ class VeilCallMediaController implements CallMediaController {
         }
         devLog(() => 'xVeil[call-media]: mid-call video mount=$ok');
         if (!ok) return false;
-        await _audioRouter.useDefaultFor(
-          currentCall.media.copyWith(video: true),
-        );
+        if (localCameraIntent) {
+          await _audioRouter.useDefaultFor(
+            currentCall.media.copyWith(video: true),
+          );
+        }
         if (!isCurrent()) return false;
-        if (_androidVideoChannel != null) await _startAndroidVideoRenderer(engine);
+        if (_androidVideoChannel != null) {
+          await _startAndroidVideoRenderer(engine);
+        }
         if (!isCurrent()) return false;
         // Keep newer mic/camera/screen intent and a committed route instead of
         // restoring the snapshot taken before permission or platform awaits.

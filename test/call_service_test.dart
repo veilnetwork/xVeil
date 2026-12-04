@@ -12492,6 +12492,161 @@ void main() {
       });
     });
 
+    for (final throwsError in [false, true]) {
+      test('peer video waits for a successful mount (throws=$throwsError)', () {
+        fakeAsync((async) {
+          final wire = _FakeMessaging();
+          final media = _FakeMedia();
+          final service = CallService(
+            wire,
+            now: () => clock.now(),
+            media: media,
+          )..start();
+          wire.onCallSignal!(
+            peer,
+            const CallSignal(
+              callId: 'peer-video',
+              type: CallSignalType.offer,
+              media: CallMedia(audio: true),
+              posture: CallPosture.direct,
+            ),
+          );
+          service.accept();
+          async.flushMicrotasks();
+          expect(service.current?.status, CallStatus.active);
+          media.log.clear();
+          final mount = Completer<bool>();
+          media.videoGate = mount;
+
+          void offerVideo(int at, {bool screen = false}) => wire.onCallSignal!(
+            peer,
+            CallSignal(
+              callId: 'peer-video',
+              type: CallSignalType.renegotiate,
+              media: CallMedia(audio: true, video: true, screen: screen),
+              sentAtMs: at,
+            ),
+          );
+          offerVideo(1001);
+          async.flushMicrotasks();
+          expect(service.current?.media.video, isFalse);
+          if (throwsError) {
+            mount.completeError(StateError('fixture renderer failed'));
+          } else {
+            mount.complete(false);
+          }
+          async.flushMicrotasks();
+          expect(service.current?.status, CallStatus.active);
+          expect(service.current?.media.video, isFalse);
+          expect(service.current?.micOn, isTrue);
+
+          final retry = Completer<bool>();
+          media.videoGate = retry;
+          offerVideo(1002, screen: true);
+          offerVideo(1003, screen: false);
+          async.flushMicrotasks();
+          expect(media.log, ['video:true', 'video:true']);
+          retry.complete(true);
+          async.flushMicrotasks();
+          expect(service.current?.media.video, isTrue);
+          expect(service.current?.media.screen, isFalse);
+          expect(service.current?.cameraOn, isFalse);
+          service.dispose();
+          async.flushMicrotasks();
+        });
+      });
+    }
+
+    test('a peer video upgrade waits until audio startup completes', () {
+      fakeAsync((async) {
+        final wire = _FakeMessaging();
+        final gate = Completer<bool>();
+        final media = _FakeMedia()..startGate = gate;
+        final service = CallService(wire, now: () => clock.now(), media: media)
+          ..start();
+        wire.onCallSignal!(
+          peer,
+          const CallSignal(
+            callId: 'connecting-video',
+            type: CallSignalType.offer,
+            media: CallMedia(audio: true),
+            posture: CallPosture.direct,
+          ),
+        );
+        service.accept();
+        async.flushMicrotasks();
+        expect(service.current?.status, CallStatus.connecting);
+        wire.onCallSignal!(
+          peer,
+          const CallSignal(
+            callId: 'connecting-video',
+            type: CallSignalType.renegotiate,
+            media: CallMedia(audio: true, video: true),
+            sentAtMs: 2000,
+          ),
+        );
+        async.flushMicrotasks();
+        expect(media.log, isEmpty);
+        expect(service.current?.media.video, isFalse);
+
+        gate.complete(true);
+        async.flushMicrotasks();
+        expect(service.current?.status, CallStatus.active);
+        expect(service.current?.media.video, isTrue);
+        expect(service.current?.cameraOn, isFalse);
+        expect(media.log, ['video:true']);
+        service.dispose();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('a pending peer video mount cannot change the next call', () {
+      fakeAsync((async) {
+        final wire = _FakeMessaging();
+        final mount = Completer<bool>();
+        final media = _FakeMedia()..videoGate = mount;
+        final service = CallService(wire, now: () => clock.now(), media: media)
+          ..start();
+        const offer = CallSignal(
+          callId: 'reused-video',
+          type: CallSignalType.offer,
+          media: CallMedia(audio: true),
+          posture: CallPosture.direct,
+        );
+        wire.onCallSignal!(peer, offer);
+        service.accept();
+        async.flushMicrotasks();
+        wire.onCallSignal!(
+          peer,
+          const CallSignal(
+            callId: 'reused-video',
+            type: CallSignalType.renegotiate,
+            media: CallMedia(audio: true, video: true, screen: true),
+            sentAtMs: 2000,
+          ),
+        );
+        async.flushMicrotasks();
+        expect(media.log, ['video:true']);
+        service.hangup();
+        async.flushMicrotasks();
+
+        final nextPeer = NodeId.fromHex('b' * 64);
+        wire.onCallSignal!(nextPeer, offer);
+        service.accept();
+        async.flushMicrotasks();
+        final next = service.current;
+        expect(next?.peer, nextPeer);
+        expect(next?.status, CallStatus.active);
+
+        mount.complete(true);
+        async.flushMicrotasks();
+        expect(service.current, same(next));
+        expect(service.current?.media.video, isFalse);
+        service.dispose();
+        async.flushMicrotasks();
+      });
+    });
+
     test('share is a no-op on an audio-only call', () {
       fakeAsync((async) {
         final fake = _FakeMessaging();

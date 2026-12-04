@@ -251,6 +251,10 @@ abstract class CallMediaController {
   /// when there is no live session or no video backend.
   Future<bool> setVideoEnabled(bool enabled) async => false;
 
+  /// Prepare the video pipeline for a peer's upgrade, without asking for
+  /// access to the local camera.
+  Future<bool> mountPeerVideo() => setVideoEnabled(true);
+
   /// Start/stop sharing the local screen as the call's video source (replaces
   /// the camera while on — single VP8 track). Returns false when this
   /// platform has no screen backend or capture can't start; a no-op false if
@@ -1202,6 +1206,11 @@ class CallService {
   /// re-drives and out-of-order deliveries fold strictly-newer (an old
   /// re-driven media set must never regress a newer one). Reset per call.
   int _lastRenegotiateAtMs = 0;
+
+  /// The latest visual offer can arrive before audio startup finishes. The
+  /// mount token admits one operation at a time for the current call.
+  ({int sentAtMs, CallMedia media})? _pendingPeerVideo;
+  Object? _peerVideoMount;
   int _lastTransportInfoAtMs = 0;
 
   /// The single active (or just-ended) call, or null when idle.
@@ -2537,17 +2546,79 @@ class CallService {
     if (media == null || media.isEmpty || at == null) return;
     if (at <= _lastRenegotiateAtMs) return; // stale or duplicate re-drive
     _lastRenegotiateAtMs = at;
-    final gainedVideo = media.video && !c.media.video;
-    if (gainedVideo) {
-      // The peer upgraded an audio call to video: mount our own video
-      // pipeline (send + receive) on the live session so their frames render.
-      // Receiving video never implies transmitting it — our camera is OFF
-      // until the user turns it on (audio-only calls carry the constructor's
-      // default cameraOn=true, which was meaningless without video).
-      _set(c.copyWith(media: media, cameraOn: false));
-      unawaited(_media?.setVideoEnabled(true));
+    final needsVideo =
+        (media.video || media.screen) && !(c.media.video || c.media.screen);
+    if (needsVideo) {
+      _pendingPeerVideo = (sentAtMs: at, media: media);
+      _mountPendingPeerVideo();
     } else {
-      _set(c.copyWith(media: media));
+      _pendingPeerVideo = null;
+      _applyPeerMedia(c, media);
+    }
+  }
+
+  void _applyPeerMedia(Call call, CallMedia media) {
+    // The peer advertises its visual posture. The existing audio pipeline and
+    // our local capture controls have their own owners.
+    _set(
+      call.copyWith(
+        media: call.media.copyWith(
+          video: call.media.video || media.video,
+          screen: call.screenOn || media.screen,
+        ),
+        cameraOn: call.media.video && call.cameraOn,
+      ),
+    );
+  }
+
+  void _mountPendingPeerVideo() {
+    final call = _current;
+    final pending = _pendingPeerVideo;
+    if (call == null ||
+        call.status != CallStatus.active ||
+        pending == null ||
+        _peerVideoMount != null) {
+      return;
+    }
+    final attempt = Object();
+    _peerVideoMount = attempt;
+    unawaited(_completePeerVideoMount(call, pending.sentAtMs, attempt));
+  }
+
+  Future<void> _completePeerVideoMount(
+    Call call,
+    int sentAtMs,
+    Object attempt,
+  ) async {
+    var mounted = false;
+    try {
+      mounted = await _media?.mountPeerVideo() ?? false;
+    } catch (error) {
+      devLog(
+        () =>
+            'xVeil[call-media]: peer video mount failed (${error.runtimeType})',
+      );
+    }
+    if (!identical(_peerVideoMount, attempt)) return;
+    _peerVideoMount = null;
+    final current = _current;
+    final pending = _pendingPeerVideo;
+    if (_disposed ||
+        current == null ||
+        current.status != CallStatus.active ||
+        current.callId != call.callId ||
+        current.peer != call.peer ||
+        current.peerDevice != call.peerDevice ||
+        pending == null) {
+      return;
+    }
+    if (mounted || current.media.video || current.media.screen) {
+      _pendingPeerVideo = null;
+      _applyPeerMedia(current, pending.media);
+    } else if (pending.sentAtMs != sentAtMs) {
+      _mountPendingPeerVideo();
+    } else {
+      _pendingPeerVideo = null;
     }
   }
 
@@ -4718,6 +4789,8 @@ class CallService {
       _lastPeerHealthAtMs = null;
       _lastAppliedPeerRepairAtMs = null;
       _lastRenegotiateAtMs = 0;
+      _pendingPeerVideo = null;
+      _peerVideoMount = null;
       _lastTransportInfoAtMs = 0;
       _pendingRelayCallId = null;
       _pendingRelayPeer = null;
@@ -4788,8 +4861,12 @@ class CallService {
     } else {
       _lateP2PActivatedAt = null;
     }
+    final becameActive =
+        call.status == CallStatus.active &&
+        _current?.status != CallStatus.active;
     _current = call;
     if (!_changes.isClosed) _changes.add(call);
+    if (becameActive) _mountPendingPeerVideo();
   }
 
   /// Bring up media for the currently-connecting call, then promote it to
@@ -4993,6 +5070,8 @@ class CallService {
     _outgoingProposal = null;
     _directSessionUnavailable = false;
     _mediaOperationEpoch++;
+    _pendingPeerVideo = null;
+    _peerVideoMount = null;
     _messaging.backgroundStashPaused = false;
     if (_media == null) {
       _releaseSlot();
@@ -5069,6 +5148,8 @@ class CallService {
     _resetLateP2P();
     // Cleared here, not left behind: it is what those post-await checks read.
     _current = null;
+    _pendingPeerVideo = null;
+    _peerVideoMount = null;
     callVideoPrompt.value = null;
     _cancelRingTimeout();
     _cancelHeartbeat();
