@@ -4353,11 +4353,14 @@ class VeilCallMediaController implements CallMediaController {
   }
 
   Future<void> _startAndroidVideoRenderer(VeilMediaEngine engine) async {
+    if (_engine != engine) return;
     final existing = _androidVideoRenderer;
     if (existing?.isRunning ?? false) return;
     if (existing != null) {
       _androidVideoRenderer = null;
       await _retireNativeSource(engine, existing.stop);
+      // Teardown or another start can take ownership while native stop drains.
+      if (_engine != engine || _androidVideoRenderer != null) return;
     }
     final renderer = AndroidNativeCallVideoRenderer();
     _androidVideoRenderer = renderer;

@@ -40,7 +40,7 @@ internal class NativeCallMediaPlugin : FlutterPlugin, ActivityAware {
 
     override fun onDetachedFromActivity() {
         attached = false
-        // Keep the camera owner available to a later stop on this engine.
+        // Keep the sources available to a later stop on this engine.
         // A window handoff may ask Dart to tear down its engine after this.
         camera?.stop()
         video?.stop()
@@ -53,6 +53,7 @@ internal class NativeCallMediaPlugin : FlutterPlugin, ActivityAware {
         cameraChannel = null
         videoChannel = null
         camera = null
+        video?.dispose()
         video = null
     }
 
@@ -120,11 +121,15 @@ internal class NativeCallMediaPlugin : FlutterPlugin, ActivityAware {
                         return
                     }
                     val renderer = video ?: NativeCallVideoRenderer(binding.textureRegistry).also { video = it }
-                    result.success(renderer.start(call.argument<Number>("engine")?.toLong() ?: 0L))
+                    renderer.start(call.argument<Number>("engine")?.toLong() ?: 0L) { value, error ->
+                        if (error == null) result.success(value)
+                        else result.error("video_renderer_start", error, null)
+                    }
                 }
                 "stop" -> {
-                    video?.stop()
-                    result.success(true)
+                    val renderer = video
+                    if (renderer == null) result.success(true)
+                    else renderer.stop { result.success(true) }
                 }
                 "stats" -> result.success(video?.stats() ?: emptyMap<String, Any>())
                 else -> result.notImplemented()
