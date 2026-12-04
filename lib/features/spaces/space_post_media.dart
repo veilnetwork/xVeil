@@ -12,6 +12,7 @@ import '../../core/ids.dart';
 import '../../state/app_controller.dart';
 import '../../core/filesystem_errors.dart';
 import '../../data/serve_source.dart';
+import '../../data/storage/storage.dart';
 import '../../domain/chat_file_export.dart';
 import '../../domain/media_file_name.dart';
 import '../../domain/media_object.dart' show kInlineImageMaxBytes;
@@ -331,29 +332,15 @@ class _SpacePostMediaTile extends ConsumerStatefulWidget {
 
 class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
   Uint8List? _image;
-  bool _loadingImage = false;
+  Storage? _imageStorage;
+  Object? _imageRead;
   bool _imageReadAttempted = false;
-  bool _busy = false;
+  Object? _tap;
+  bool get _busy => _tap != null;
   String get _cid => widget.media.contentId!;
 
-  @override
-  void initState() {
-    super.initState();
-    if (widget.media.kind == 'image') unawaited(_loadImage());
-  }
-
-  @override
-  void didUpdateWidget(covariant _SpacePostMediaTile oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.media.contentId != widget.media.contentId) {
-      _image = null;
-      _imageReadAttempted = false;
-      if (widget.media.kind == 'image') unawaited(_loadImage());
-    }
-  }
-
-  Future<void> _loadImage() async {
-    if (_loadingImage || _imageReadAttempted) return;
+  Future<void> _loadImage(Storage storage) async {
+    if (_imageRead != null || _imageReadAttempted) return;
     // The size the SENDER declared is a hint, not a bound: it was `(size ?? 0) >
     // limit`, so a post that simply omitted one read as zero and sailed through
     // to a whole-file read of any size at all. The real ceiling is enforced by
@@ -362,24 +349,24 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
     final declared = widget.media.size;
     if (declared != null && declared > kInlineImageMaxBytes) return;
     _imageReadAttempted = true;
-    _loadingImage = true;
+    final request = _imageRead = Object();
     Uint8List? bytes;
     try {
-      bytes = await ref
-          .read(storageProvider)
-          .loadFile(_cid, maxBytes: kInlineImageMaxBytes);
+      bytes = await storage.loadFile(_cid, maxBytes: kInlineImageMaxBytes);
     } catch (_) {}
-    _loadingImage = false;
-    if (mounted && bytes != null) setState(() => _image = bytes);
+    if (!mounted ||
+        !identical(_imageRead, request) ||
+        !identical(ref.read(storageProvider), storage)) {
+      return;
+    }
+    _imageRead = null;
+    if (bytes != null) setState(() => _image = bytes);
   }
 
-  Future<void> _saveHeld() async {
-    final app = ref.read(appControllerProvider.notifier);
-    final lease = app.leaseIdentity();
+  Future<void> _saveHeld(bool Function() current) async {
     final storage = ref.read(storageProvider);
     final cid = _cid;
     final l = AppL10n.of(context);
-    bool current() => mounted && app.holdsIdentity(lease);
     String message;
     try {
       final saved = await exportStoredChatFile(
@@ -409,9 +396,9 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
     }
   }
 
-  Future<void> _openOrFetch(bool held) async {
+  Future<void> _openOrFetch(bool held, bool Function() current) async {
     if (held) {
-      if (widget.media.kind == 'video' && mounted) {
+      if (widget.media.kind == 'video') {
         await Navigator.of(context).push(
           MaterialPageRoute<void>(
             builder: (_) =>
@@ -424,29 +411,31 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
         // `Image.memory` decodes on top of that, at a size whoever sent it
         // chose. Over the ceiling `loadFile` returns null, and the null arm
         // below already offers to save the file instead of showing it.
+        final storage = ref.read(storageProvider);
+        final preview = identical(_imageStorage, storage) ? _image : null;
         final bytes =
-            _image ??
-            await ref
-                .read(storageProvider)
-                .loadFile(_cid, maxBytes: kInlineImageMaxBytes);
-        if (bytes != null && mounted) {
+            preview ??
+            await storage.loadFile(_cid, maxBytes: kInlineImageMaxBytes);
+        if (!mounted || !current()) return;
+        if (bytes != null) {
           await showDialog<void>(
             context: context,
             builder: (_) =>
                 Dialog(child: InteractiveViewer(child: Image.memory(bytes))),
           );
         } else {
-          await _saveHeld();
+          await _saveHeld(current);
         }
       } else {
-        await _saveHeld();
+        await _saveHeld(current);
       }
       return;
     }
     final messaging = ref.read(messagingServiceProvider);
     final sourcePath = await messaging.verifiedGroupContentSourcePath(_cid);
+    if (!mounted || !current()) return;
     if (sourcePath != null) {
-      if (widget.media.kind == 'video' && mounted) {
+      if (widget.media.kind == 'video') {
         await Navigator.of(context).push(
           MaterialPageRoute<void>(
             builder: (_) => VideoPlayerScreen(
@@ -455,7 +444,7 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
             ),
           ),
         );
-      } else if (widget.media.kind == 'image' && mounted) {
+      } else if (widget.media.kind == 'image') {
         await showDialog<void>(
           context: context,
           builder: (_) => Dialog(
@@ -463,7 +452,7 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
           ),
         );
       } else {
-        await _openSource(sourcePath);
+        await _openSource(sourcePath, current);
       }
       return;
     }
@@ -480,14 +469,14 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
                 _cid,
                 widget.author,
               ));
-    if (!started && mounted) {
+    if (!started && mounted && current()) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(AppL10n.of(context).spaceOperationFailed)),
       );
     }
   }
 
-  Future<void> _openSource(String path) async {
+  Future<void> _openSource(String path, bool Function() current) async {
     try {
       if (Platform.isMacOS) {
         await Process.run('open', [path]);
@@ -502,7 +491,7 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
         return;
       }
     } catch (_) {}
-    if (mounted) {
+    if (current()) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('${AppL10n.of(context).chatFileSaved}: $path')),
       );
@@ -517,22 +506,47 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
 
   Future<void> _handleTap(bool held) async {
     if (_busy) return;
-    setState(() => _busy = true);
+    final app = ref.read(appControllerProvider.notifier);
+    final lease = app.leaseIdentity();
+    if (!app.holdsIdentity(lease)) return;
+    final storage = ref.read(storageProvider);
+    final attachment = widget;
+    final tap = Object();
+    bool current() =>
+        mounted &&
+        identical(_tap, tap) &&
+        app.holdsIdentity(lease) &&
+        identical(ref.read(storageProvider), storage) &&
+        widget.spaceId == attachment.spaceId &&
+        widget.author == attachment.author &&
+        widget.publicOnly == attachment.publicOnly &&
+        widget.media.contentId == attachment.media.contentId &&
+        widget.media.kind == attachment.media.kind;
+
+    setState(() => _tap = tap);
     try {
-      await _openOrFetch(held);
+      await _openOrFetch(held, current);
     } catch (_) {
-      if (mounted) {
+      if (mounted && current()) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(AppL10n.of(context).spaceOperationFailed)),
         );
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && identical(_tap, tap)) setState(() => _tap = null);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final storage = ref.watch(storageProvider);
+    if (!identical(_imageStorage, storage)) {
+      _imageStorage = storage;
+      _image = null;
+      _imageRead = null;
+      _imageReadAttempted = false;
+      _tap = null;
+    }
     final (progress: progress, pending: downloading, :paused) = ref.watch(
       contentDownloadStatusProvider(_cid),
     );
@@ -542,10 +556,11 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
     if (downloading && widget.media.kind == 'image') {
       _imageReadAttempted = false;
     } else if (_image == null && widget.media.kind == 'image') {
-      unawaited(_loadImage());
+      unawaited(_loadImage(storage));
     }
     return FutureBuilder<bool>(
-      future: ref.read(storageProvider).hasFile(_cid).catchError((_) => false),
+      key: ObjectKey(storage),
+      future: storage.hasFile(_cid).catchError((_) => false),
       builder: (context, snapshot) {
         final held = snapshot.data ?? false;
         final scheme = Theme.of(context).colorScheme;

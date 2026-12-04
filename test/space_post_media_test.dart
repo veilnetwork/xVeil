@@ -1,9 +1,248 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/storage/storage.dart';
+import 'package:xveil/domain/media_object.dart';
 import 'package:xveil/features/spaces/space_post_media.dart';
+import 'package:xveil/l10n/app_localizations.dart';
+import 'package:xveil/state/app_controller.dart';
+import 'package:xveil/state/group_service_providers.dart';
+import 'package:xveil/state/messaging.dart';
+import 'package:xveil/state/providers.dart';
+
+class _AttachmentOwner extends AppController {
+  int generation = 0;
+
+  @override
+  AppState build() => const AppState(AppPhase.ready);
+
+  @override
+  IdentityLease leaseIdentity() => IdentityLease(null, generation, 0);
+
+  @override
+  bool holdsIdentity(IdentityLease lease) => lease.epoch == generation;
+}
+
+class _DelayedSource implements MessagingService {
+  final path = Completer<String?>();
+  var lookups = 0;
+
+  @override
+  Future<String?> verifiedGroupContentSourcePath(String contentId) {
+    lookups++;
+    return path.future;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _NoLocalAttachment implements Storage {
+  _NoLocalAttachment({this.imageBytes});
+
+  final Future<Uint8List?>? imageBytes;
+
+  @override
+  Future<bool> hasFile(String fileId) async => false;
+
+  @override
+  Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async =>
+      imageBytes;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _AttachmentFetch implements GroupService {
+  int requests = 0;
+
+  @override
+  Future<bool> fetchGroupContent(
+    NodeId groupId,
+    String cid,
+    NodeId holder,
+  ) async {
+    requests++;
+    return true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final _photo = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9'
+  'awAAAABJRU5ErkJggg==',
+);
+
+Widget _attachmentHost(ProviderContainer providers) =>
+    UncontrolledProviderScope(
+      container: providers,
+      child: MaterialApp(
+        localizationsDelegates: AppL10n.localizationsDelegates,
+        supportedLocales: AppL10n.supportedLocales,
+        home: Scaffold(
+          body: MediaObjectList(
+            spaceId: NodeId.fromHex('11' * 32),
+            author: NodeId.fromHex('22' * 32),
+            media: [
+              MediaObject(
+                contentId: '33' * 32,
+                kind: 'image',
+                name: 'photo.png',
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
 
 void main() {
+  for (final decodedBeforeSwitch in [false, true]) {
+    testWidgets('a preview belongs to the identity that read it '
+        '(shown before switch=$decodedBeforeSwitch)', (tester) async {
+      final prior = Completer<Uint8List?>();
+      Storage storage = _NoLocalAttachment(imageBytes: prior.future);
+      final providers = ProviderContainer(
+        overrides: [
+          storageProvider.overrideWith((_) => storage),
+          messagingServiceProvider.overrideWithValue(_DelayedSource()),
+          contentDownloadStatusProvider.overrideWith(
+            (_, _) => (progress: null, pending: false, paused: false),
+          ),
+        ],
+      );
+      addTearDown(providers.dispose);
+      await tester.pumpWidget(_attachmentHost(providers));
+      if (decodedBeforeSwitch) {
+        prior.complete(_photo);
+        await tester.pumpAndSettle();
+        expect(find.byType(Image), findsOneWidget);
+      }
+
+      final after = Completer<Uint8List?>();
+      storage = _NoLocalAttachment(imageBytes: after.future);
+      providers.invalidate(storageProvider);
+      await tester.pump();
+      if (!decodedBeforeSwitch) prior.complete(_photo);
+      await tester.pumpAndSettle();
+      expect(find.byType(Image), findsNothing);
+
+      after.complete(_photo);
+      await tester.pumpAndSettle();
+      expect(find.byType(Image), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final (sourceFound, changeIdentity) in [
+    (true, false),
+    (true, true),
+    (false, false),
+    (false, true),
+  ]) {
+    testWidgets('a delayed attachment stays with its tap '
+        '(source found=$sourceFound, identity changed=$changeIdentity)', (
+      tester,
+    ) async {
+      final directory = Directory.systemTemp.createTempSync('xveil-space-tap-');
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final image = File('${directory.path}/photo.png')
+        ..writeAsBytesSync(_photo);
+      final messaging = _DelayedSource();
+      final owner = _AttachmentOwner();
+      final fetch = _AttachmentFetch();
+      final providers = ProviderContainer(
+        overrides: [
+          appControllerProvider.overrideWith(() => owner),
+          storageProvider.overrideWithValue(_NoLocalAttachment()),
+          messagingServiceProvider.overrideWithValue(messaging),
+          contentDownloadStatusProvider.overrideWith(
+            (_, _) => (progress: null, pending: false, paused: false),
+          ),
+          groupServiceProvider.overrideWithValue(fetch),
+        ],
+      );
+      addTearDown(providers.dispose);
+      providers.read(appControllerProvider);
+      await tester.pumpWidget(_attachmentHost(providers));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('photo.png'));
+      await tester.pump();
+      expect(messaging.lookups, 1);
+      if (changeIdentity) owner.generation++;
+      messaging.path.complete(sourceFound ? image.path : null);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      final previewOpened = find
+          .byType(InteractiveViewer)
+          .evaluate()
+          .isNotEmpty;
+      if (previewOpened) {
+        tester.state<NavigatorState>(find.byType(Navigator)).pop();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(previewOpened, sourceFound && !changeIdentity);
+      expect(fetch.requests, !sourceFound && !changeIdentity ? 1 : 0);
+    });
+  }
+
+  testWidgets('a retired tap cannot hold or release a new identity’s tap', (
+    tester,
+  ) async {
+    final oldSource = _DelayedSource();
+    var source = oldSource;
+    var storage = _NoLocalAttachment();
+    final owner = _AttachmentOwner();
+    final fetch = _AttachmentFetch();
+    final providers = ProviderContainer(
+      overrides: [
+        appControllerProvider.overrideWith(() => owner),
+        storageProvider.overrideWith((_) => storage),
+        messagingServiceProvider.overrideWith((_) => source),
+        groupServiceProvider.overrideWithValue(fetch),
+        contentDownloadStatusProvider.overrideWith(
+          (_, _) => (progress: null, pending: false, paused: false),
+        ),
+      ],
+    );
+    addTearDown(providers.dispose);
+    await tester.pumpWidget(_attachmentHost(providers));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('photo.png'));
+    await tester.pump();
+    expect(oldSource.lookups, 1);
+
+    owner.generation++;
+    source = _DelayedSource();
+    storage = _NoLocalAttachment();
+    providers.invalidate(storageProvider);
+    providers.invalidate(messagingServiceProvider);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('photo.png'));
+    await tester.pump();
+    expect(source.lookups, 1);
+
+    oldSource.path.complete(null);
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(fetch.requests, 0);
+
+    source.path.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(fetch.requests, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   test(
     'Space publication media classification is stable and case-insensitive',
     () {
