@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import '../core/document_export.dart' show DocumentExportException;
 import '../data/serve_source.dart' show PrivateExportFile;
 import '../data/storage/managed_fs_platform.dart';
 
@@ -39,6 +40,7 @@ Future<bool> writeStreamedFile({
   );
   PrivateExportFile? staging;
   var published = false;
+  (Object, StackTrace)? interrupted;
   try {
     final stage = staging = await PrivateExportFile.open(sibling.path);
     bool canContinue() {
@@ -71,10 +73,11 @@ Future<bool> writeStreamedFile({
     try {
       await writes.flush();
       await writes.close();
-    } on FileSystemException catch (error) {
+    } on FileSystemException catch (error, stack) {
       if (error.osError != null) {
         throw FileSystemException(error.message, file.path, error.osError);
       }
+      interrupted = (error, stack);
       return false;
     }
     // Test wrappers can refuse I/O, but only the creation owner releases it.
@@ -102,8 +105,12 @@ Future<bool> writeStreamedFile({
       if (error.osError != null) rethrow;
     }
     return false;
-  } on ManagedFsFailure catch (error) {
-    if (error.kind == ManagedFsFailureKind.changed) return false;
+  } catch (error, stack) {
+    interrupted = (error, stack);
+    if (error is ManagedFsFailure &&
+        error.kind == ManagedFsFailureKind.changed) {
+      return false;
+    }
     rethrow;
   } finally {
     if (staging != null && !published) {
@@ -114,8 +121,11 @@ Future<bool> writeStreamedFile({
       }
       try {
         staging.discard();
-      } catch (_) {
-        // The original refusal is still reported if cleanup also fails.
+      } catch (cleanup, stack) {
+        final (error, trace) =
+            interrupted ?? (const DocumentExportException('finish'), stack);
+        final failure = DocumentExportException.filesystem('finish', error);
+        Error.throwWithStackTrace(failure.withCleanupFailure(cleanup), trace);
       }
     }
   }

@@ -23,6 +23,7 @@ final class PrivateExportFile {
   final Isolate _isolate;
   final WorkerDeath _watch;
   Future<void>? _closing;
+  bool _mayContainBytes = false;
 
   static Future<PrivateExportFile> open(String path) async {
     final owner = Isolate.current;
@@ -49,7 +50,10 @@ final class PrivateExportFile {
 
   void verifyIdentity() => _requirePrivateExportIdentity(path, _identity);
 
-  Future<void> write(Uint8List bytes) => _call(_ExportFileCommand.write, bytes);
+  Future<void> write(Uint8List bytes) {
+    if (bytes.isNotEmpty) _mayContainBytes = true;
+    return _call(_ExportFileCommand.write, bytes);
+  }
 
   Future<void> flush() => _call(_ExportFileCommand.flush);
 
@@ -60,7 +64,11 @@ final class PrivateExportFile {
       });
 
   /// Only delete the entry that still names our creation handle.
-  void discard() => _discardPrivateExport(path, _identity);
+  void discard() {
+    if (!_discardPrivateExport(path, _identity) && _mayContainBytes) {
+      throw ManagedFsFailure(ManagedFsFailureKind.changed, path: path);
+    }
+  }
 
   Future<void> _call(_ExportFileCommand command, [Uint8List? bytes]) async {
     if (_closing != null) throw StateError('Export file is closing');
@@ -87,10 +95,12 @@ void _requirePrivateExportIdentity(String path, String identity) {
   throw ManagedFsFailure(ManagedFsFailureKind.changed, path: path);
 }
 
-void _discardPrivateExport(String path, String identity) {
-  if (plainDownloadDestinationIdentity(path, reportFailure: true) == identity) {
-    File(path).deleteSync();
+bool _discardPrivateExport(String path, String identity) {
+  if (plainDownloadDestinationIdentity(path, reportFailure: true) != identity) {
+    return false;
   }
+  File(path).deleteSync();
+  return true;
 }
 
 Object _privateExportFailure(String path, Object error) =>

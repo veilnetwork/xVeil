@@ -46,6 +46,16 @@ class DocumentExportException implements Exception {
   final bool permissionDenied;
   final bool partialMayRemain;
   final ManagedFsFailure? filesystemFailure;
+
+  DocumentExportException withCleanupFailure(Object cleanup) =>
+      DocumentExportException(
+        stage,
+        permissionDenied: permissionDenied,
+        partialMayRemain: true,
+        filesystemFailure:
+            filesystemFailure ?? _failure('abort', cleanup).filesystemFailure,
+      );
+
   @override
   String toString() => 'Document export failed ($stage)';
 }
@@ -74,14 +84,8 @@ Future<Object> abortFailedDocument(
   try {
     await document?.abort();
     return error;
-  } catch (_) {
-    final failure = _failure('abort', error);
-    return DocumentExportException(
-      failure.stage,
-      permissionDenied: failure.permissionDenied,
-      partialMayRemain: true,
-      filesystemFailure: failure.filesystemFailure,
-    );
+  } catch (cleanup) {
+    return _failure('abort', error).withCleanupFailure(cleanup);
   }
 }
 
@@ -514,19 +518,22 @@ class _FileExportDocument extends _SequentialDocument {
     }
     state = _DocumentState.aborted;
     await activeWrite;
-    var failed = false;
     try {
       await staging.close();
     } catch (_) {
-      failed = true;
+      // Discard still checks whether this export's output can be removed.
     }
     try {
       staging.discard();
-    } catch (_) {
-      failed = true;
-    }
-    if (failed) {
-      throw const DocumentExportException('abort', partialMayRemain: true);
+    } catch (error) {
+      throw const DocumentExportException('abort').withCleanupFailure(
+        _failure(
+          'abort',
+          error,
+          destinationPath: target.parent.path,
+          stagingPath: staging.path,
+        ),
+      );
     }
   }
 }

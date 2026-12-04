@@ -352,6 +352,92 @@ void main() {
     expect(file.existsSync(), isFalse);
   });
 
+  test(
+    'cleanup refusal keeps the source error and reports the staged bytes',
+    () async {
+      if (posixEuid() == 0) return;
+      final file = target()..writeAsStringSync('prior');
+      final expected = Uint8List.fromList([7, 8]);
+      try {
+        await expectLater(
+          writeStreamedFile(
+            file: file,
+            size: 4,
+            chunk: 2,
+            read: (offset, _) async {
+              if (offset == 0) return expected;
+              expect(posixChmod(dir.path, 0x140), 0);
+              throw const DocumentExportException('source-integrity');
+            },
+          ),
+          throwsA(
+            isA<DocumentExportException>()
+                .having(
+                  (error) => error.stage,
+                  'source error',
+                  'source-integrity',
+                )
+                .having(
+                  (error) => error.partialMayRemain,
+                  'partial output',
+                  true,
+                )
+                .having(
+                  (error) => error.filesystemFailure?.accessDenied,
+                  'cleanup access',
+                  true,
+                )
+                .having(
+                  (error) => error.permissionDenied,
+                  'write denied',
+                  false,
+                ),
+          ),
+        );
+        expect(file.readAsStringSync(), 'prior');
+        final partial = dir.listSync().whereType<File>().singleWhere(
+          (entry) => entry.path != file.path,
+        );
+        expect(partial.readAsBytesSync(), expected);
+      } finally {
+        posixChmod(dir.path, 0x1c0);
+      }
+    },
+    skip: !Platform.isMacOS && !Platform.isLinux,
+  );
+
+  test('a moved partial export is preserved and reported', () async {
+    final file = target()..writeAsStringSync('prior');
+    final moved = target('moved');
+    await expectLater(
+      writeStreamedFile(
+        file: file,
+        size: 4,
+        chunk: 2,
+        read: (offset, _) async {
+          if (offset == 0) return [7, 8];
+          final staging = dir.listSync().whereType<File>().singleWhere(
+            (entry) => entry.path != file.path,
+          );
+          staging.renameSync(moved.path);
+          staging.writeAsStringSync('other file');
+          return [9, 10];
+        },
+      ),
+      throwsA(
+        isA<DocumentExportException>()
+            .having((error) => error.stage, 'stage', 'destination-changed')
+            .having((error) => error.partialMayRemain, 'partial output', true),
+      ),
+    );
+    expect(file.readAsStringSync(), 'prior');
+    expect(moved.readAsBytesSync(), [7, 8]);
+    final replacement = dir.listSync().whereType<File>().singleWhere(
+      (entry) => entry.path != file.path && entry.path != moved.path,
+    );
+    expect(replacement.readAsStringSync(), 'other file');
+  });
+
   test('a close that fails is a failure, and still cleans up', () async {
     // Fail after closing the real handle to simulate a late filesystem error.
     final file = target();

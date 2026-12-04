@@ -30,6 +30,7 @@ enum CloudExportResult {
   partial,
   accessPolicy,
   destinationChanged,
+  destinationChangedWithPartial,
   destinationType,
   manifestUnavailable,
   integrityFailed,
@@ -47,6 +48,8 @@ String cloudExportResultText(AppL10n l, CloudExportResult result) =>
         '${l.cloudExportFailed} ${l.exportPartialMayRemain}',
       CloudExportResult.accessPolicy => l.exportAccessPolicyCannotBePreserved,
       CloudExportResult.destinationChanged => l.exportDestinationChanged,
+      CloudExportResult.destinationChangedWithPartial =>
+        '${l.exportDestinationChanged} ${l.exportPartialMayRemain}',
       CloudExportResult.destinationType => l.exportDestinationNotFile,
       CloudExportResult.manifestUnavailable => l.cloudManifestUnavailable,
       CloudExportResult.integrityFailed => l.chatFileIntegrityFailed,
@@ -172,6 +175,8 @@ Future<CloudExportResult> exportCloudItem(
       (false, true, 'source-integrity') =>
         CloudExportResult.integrityFailedWithPartial,
       (false, false, 'source-integrity') => CloudExportResult.integrityFailed,
+      (false, true, 'destination-changed') =>
+        CloudExportResult.destinationChangedWithPartial,
       (false, true, _) => CloudExportResult.partial,
       (_, _, 'access-policy') => CloudExportResult.accessPolicy,
       (_, _, 'destination-changed') => CloudExportResult.destinationChanged,

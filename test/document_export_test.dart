@@ -855,6 +855,53 @@ void main() {
   );
 
   test(
+    'desktop export describes an OS refusal to remove its partial output',
+    () async {
+      if (posixEuid() == 0) return;
+      debugDefaultTargetPlatformOverride = Platform.isMacOS
+          ? TargetPlatform.macOS
+          : TargetPlatform.linux;
+      final dir = Directory.systemTemp.createTempSync('xveil-export-cleanup-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final target = File('${dir.path}/$filename')..writeAsStringSync('prior');
+      FilePickerPlatform.instance = _LocalPicker(target.path);
+      final document = (await openExportDocument(filename))!;
+      await document.write([1, 2, 3]);
+      try {
+        expect(posixChmod(dir.path, 0x140), 0);
+        final failure = await abortFailedDocument(
+          document,
+          const DocumentExportException('source-integrity'),
+        );
+        expect(
+          failure,
+          isA<DocumentExportException>()
+              .having(
+                (error) => error.stage,
+                'source error',
+                'source-integrity',
+              )
+              .having((error) => error.partialMayRemain, 'partial output', true)
+              .having(
+                (error) => error.filesystemFailure?.accessDenied,
+                'cleanup access',
+                true,
+              )
+              .having(
+                (error) => error.filesystemFailure?.path,
+                'cleanup folder',
+                dir.path,
+              ),
+        );
+        expect(target.readAsStringSync(), 'prior');
+      } finally {
+        posixChmod(dir.path, 0x1c0);
+      }
+    },
+    skip: !Platform.isMacOS && !Platform.isLinux,
+  );
+
+  test(
     'iOS preserves the changed destination and partial output reason',
     () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;

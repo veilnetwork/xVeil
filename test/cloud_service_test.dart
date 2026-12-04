@@ -2127,6 +2127,37 @@ void main() {
     });
   }
 
+  test(
+    'cloud export keeps both the changed name and cleanup warning',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final service = CloudService(
+        storage,
+        _FakeSync(_id(1)),
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      addTearDown(service.close);
+      final bytes = _bytes(24);
+      final item = await service.importContent(
+        name: 'changed.bin',
+        size: bytes.length,
+        readRange: _reader(bytes),
+      );
+      final result = await exportCloudItem(
+        service,
+        item,
+        pick: (_) async => throw const DocumentExportException(
+          'destination-changed',
+          partialMayRemain: true,
+        ),
+      );
+      expect(result, CloudExportResult.destinationChangedWithPartial);
+    },
+  );
+
   for (final (kind, expected) in [
     ('missing manifest', CloudExportResult.manifestUnavailable),
     ('wrong manifest', CloudExportResult.manifestUnavailable),
