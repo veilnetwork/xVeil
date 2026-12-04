@@ -4434,11 +4434,19 @@ class VeilCallMediaController implements CallMediaController {
     }
     bool stillStarting() => operation == _cameraOperationEpoch && mayCapture();
     if (!stillStarting()) return;
-    var closing = _androidCameraCloses.waitForCurrentCloses();
+    var closing = _androidCameraCloses.prepareToOpen();
     while (closing != null) {
-      await closing;
+      final closed = await closing;
       if (!stillStarting()) return;
-      closing = _androidCameraCloses.waitForCurrentCloses();
+      if (!closed) {
+        diagnosticJournal.recordCameraStart(
+          success: false,
+          origin: CameraStartOrigin.previousCameraClose,
+        );
+        if (reportOutcome) _reportCameraStartOutcome(engine, false);
+        return;
+      }
+      closing = _androidCameraCloses.prepareToOpen();
     }
     if (_androidNativeCam != null || _androidCam != null) return;
     final profile = highQuality ? _directVideoProfile : _anonymousVideoProfile;

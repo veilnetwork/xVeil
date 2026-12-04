@@ -3,11 +3,23 @@ import 'dart:typed_data';
 
 import 'package:camera_platform_interface/camera_platform_interface.dart';
 import 'package:camera/camera.dart' as camera;
+import 'package:fake_async/fake_async.dart';
 import 'package:xveil/core/capture_resource_lifetime.dart';
 import 'package:xveil/state/owned_camera_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/state/android_camera_capture.dart';
 import 'support/camera_retirement_platform.dart';
+
+class _PendingCameraClose extends AndroidCameraCapture {
+  final closed = Completer<void>();
+  int stops = 0;
+
+  @override
+  Future<void> stop() {
+    stops++;
+    return closed.future;
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -52,6 +64,30 @@ void main() {
       expect(platform.errors, isEmpty);
     },
   );
+
+  test('camera restart deadline leaves the original close pending', () {
+    fakeAsync((clock) {
+      final tracker = AndroidCameraCloseTracker();
+      final oldCamera = _PendingCameraClose();
+      var released = false;
+      bool? first, second;
+      tracker.close(oldCamera).then((_) => released = true);
+      tracker.prepareToOpen()!.then((value) => first = value);
+
+      clock.elapse(AndroidCameraCloseTracker.restartWait);
+      expect(first, isFalse);
+      expect(released, isFalse);
+      expect(oldCamera.stops, 1);
+
+      tracker.prepareToOpen()!.then((value) => second = value);
+      oldCamera.closed.complete();
+      clock.flushMicrotasks();
+      expect(oldCamera.stops, 1);
+      expect(second, isTrue);
+      expect(released, isTrue);
+      expect(tracker.prepareToOpen(), isNull);
+    });
+  });
 
   test(
     'a recovered camera can still report a later terminal failure',

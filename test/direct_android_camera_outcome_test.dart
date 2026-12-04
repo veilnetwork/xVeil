@@ -683,14 +683,17 @@ void main() {
     });
   }
 
-  for (final cancelRetry in [false, true]) {
+  for (final outcome in ['retry', 'cancel', 'close refusal', 'close timeout']) {
     test(
-      'Android fallback camera loss drains before retry, cancelled=$cancelRetry',
+      'Android fallback camera loss drains before retry: $outcome',
       () async {
+        final cancelRetry = outcome == 'cancel';
+        final closeRefused = outcome == 'close refusal';
         final previous = CameraPlatform.instance;
         final oldCameraClosed = Completer<void>();
         final platform = RetirementCameraPlatform()
-          ..disposeGate = oldCameraClosed;
+          ..disposeGate = oldCameraClosed
+          ..refuseDispose = closeRefused;
         CameraPlatform.instance = platform;
         final wire = _Wire(), engine = _Engine(), slot = CallSlot();
         final camera = _ObservedPluginCamera(),
@@ -708,6 +711,14 @@ void main() {
         );
         final service = CallService(wire, media: controller, callSlot: slot)
           ..start();
+        void expectCloseFailureEvidence() {
+          if (!kDiagnosticReportEnabled) return;
+          final evidence = diagnosticJournal.toJson()['last_evidence'] as Map;
+          final values = (evidence['cameraStart'] as Map)['values'] as Map;
+          expect(values['success'], 0);
+          expect(values['origin'], CameraStartOrigin.previousCameraClose.index);
+        }
+
         Future<void>? retry;
         try {
           await _connect(service, wire);
@@ -730,16 +741,57 @@ void main() {
           expect(service.current?.micOn, isTrue);
           expect(engine.audioStops, 0);
           expect(platform.disposals, 1);
-          retry = service.setCameraEnabled(true);
-          await pumpEventQueue();
-          expect(
-            creation,
-            1,
-            reason: 'the old platform camera is still closing',
-          );
-          if (cancelRetry) await service.setCameraEnabled(false);
-          oldCameraClosed.complete();
-          await retry;
+          if (closeRefused) {
+            oldCameraClosed.complete();
+            await pumpEventQueue();
+            expect(platform.errors, contains(id));
+            await service.setCameraEnabled(true);
+            expect(platform.disposals, 2);
+            expect(
+              creation,
+              1,
+              reason: 'the old platform camera is still owned',
+            );
+            expect(service.current?.cameraOn, isFalse);
+            expectCloseFailureEvidence();
+            platform.refuseDispose = false;
+            await service.setCameraEnabled(true);
+            expect(
+              platform.disposals,
+              3,
+              reason: 'retry closes the same camera',
+            );
+            expect(platform.errors, isNot(contains(id)));
+          } else {
+            retry = service.setCameraEnabled(true);
+            await pumpEventQueue();
+            expect(
+              creation,
+              1,
+              reason: 'the old platform camera is still closing',
+            );
+            if (outcome == 'close timeout') {
+              await retry.timeout(
+                AndroidCameraCloseTracker.restartWait +
+                    const Duration(seconds: 2),
+              );
+              expect(service.current?.cameraOn, isFalse);
+              expectCloseFailureEvidence();
+              expect(platform.errors, contains(id));
+              oldCameraClosed.complete();
+              await pumpEventQueue();
+              expect(
+                creation,
+                1,
+                reason: 'late close cannot revive the request',
+              );
+              await service.setCameraEnabled(true);
+            } else {
+              if (cancelRetry) await service.setCameraEnabled(false);
+              oldCameraClosed.complete();
+              await retry;
+            }
+          }
           if (cancelRetry) {
             expect(creation, 1);
             expect(androidCallCameraPreviewController.value, isNull);
@@ -753,6 +805,7 @@ void main() {
           expect(service.current?.cameraOn, !cancelRetry);
           expect(engine.audioStops, 0);
         } finally {
+          platform.refuseDispose = false;
           if (!oldCameraClosed.isCompleted) oldCameraClosed.complete();
           await retry;
           service.dispose();

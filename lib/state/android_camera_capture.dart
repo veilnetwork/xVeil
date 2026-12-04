@@ -41,21 +41,52 @@ final ValueNotifier<CameraController?> androidCallCameraPreviewController =
 /// A retired CameraX preview can still own the device while its close drains.
 /// Register the close before notifying listeners that the preview is gone.
 class AndroidCameraCloseTracker {
-  final _pending = <Future<void>>{};
+  static const restartWait = Duration(seconds: 5);
+  // Null records a returned error. The same source still owns its backend
+  // and a later attempt must retry its close before opening another camera.
+  final _closing = Map<AndroidCameraCapture, Future<void>?>.identity();
 
-  Future<void> close(AndroidCameraCapture camera) async {
+  Future<void> close(AndroidCameraCapture camera) {
+    final pending = _closing[camera];
+    if (pending != null) return pending;
     final closing = Completer<void>();
-    _pending.add(closing.future);
-    try {
-      await camera.stop();
-    } finally {
-      _pending.remove(closing.future);
-      closing.complete();
-    }
+    _closing[camera] = closing.future;
+    unawaited(
+      Future<void>.sync(camera.stop).then<void>(
+        (_) {
+          _closing.remove(camera);
+          closing.complete();
+        },
+        onError: (Object error, StackTrace stack) {
+          _closing[camera] = null;
+          closing.completeError(error, stack);
+        },
+      ),
+    );
+    return closing.future;
   }
 
-  Future<void>? waitForCurrentCloses() =>
-      _pending.isEmpty ? null : Future.wait(_pending);
+  Future<bool>? prepareToOpen() {
+    if (_closing.isEmpty) return null;
+    final cameras = _closing.keys.toList();
+    return Future.wait(cameras.map(close), eagerError: true)
+        .then<bool>(
+          (_) => true,
+          onError: (Object _, StackTrace _) {
+            devLog(() => 'veil-cam: previous camera close failed');
+            return false;
+          },
+        )
+        .timeout(
+          restartWait,
+          onTimeout: () {
+            // End the attempt to reopen while the original close and backend
+            // lease continue waiting for the platform reply.
+            devLog(() => 'veil-cam: previous camera close still pending');
+            return false;
+          },
+        );
+  }
 }
 
 const MethodChannel _cameraCapabilitiesChannel = MethodChannel(

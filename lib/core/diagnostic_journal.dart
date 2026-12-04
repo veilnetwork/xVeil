@@ -112,6 +112,7 @@ enum CameraStartOrigin {
   deviceSelection,
   recovery,
   channelAdmission,
+  previousCameraClose,
 }
 
 enum AndroidCameraPreviewBackend { camera2, cameraX }

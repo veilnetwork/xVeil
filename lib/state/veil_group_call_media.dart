@@ -2110,11 +2110,19 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
         identical(_screenStarting, screenRequest) &&
         _androidCamera == null;
     if (!stillStarting()) return;
-    var closing = _androidCameraCloses.waitForCurrentCloses();
+    var closing = _androidCameraCloses.prepareToOpen();
     while (closing != null) {
-      await closing;
+      final closed = await closing;
       if (!stillStarting()) return;
-      closing = _androidCameraCloses.waitForCurrentCloses();
+      if (!closed) {
+        _reportCameraStartOutcome(
+          engine,
+          false,
+          CameraStartOrigin.previousCameraClose,
+        );
+        return;
+      }
+      closing = _androidCameraCloses.prepareToOpen();
     }
     final camera = _createAndroidCamera();
     _androidCamera = camera;
