@@ -1123,6 +1123,9 @@ class GroupCallService {
   ({int attempt, Future<void> stopped})? _mediaStop;
 
   Future<void> _stopMediaAndReleaseSlot() {
+    // An idle group service does not own the audio route or microphone grant.
+    // Once the lease is released, another call may already be using them.
+    if (_callSlot != null && _slotLease == null) return Future.value();
     final attempt = _callAttemptEpoch;
     final pending = _mediaStop;
     if (pending != null && pending.attempt == attempt) return pending.stopped;

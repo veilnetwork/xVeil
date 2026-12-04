@@ -764,6 +764,35 @@ void main() {
     },
   );
 
+  for (final finishedCall in [false, true]) {
+    test('disposing idle group media leaves the direct route alone '
+        '(finishedCall=$finishedCall)', () async {
+      final groups = _FakeGroups(NodeId.fromHex('a' * 64));
+      final media = _GatedMedia();
+      final slot = CallSlot();
+      final service = GroupCallService(groups, media: media, callSlot: slot)
+        ..start();
+      addTearDown(groups.close);
+      if (finishedCall) {
+        expect(
+          await service.startCall(groupId, const CallMedia(audio: true)),
+          isTrue,
+        );
+        await pumpEventQueue();
+        expect(service.current?.status, GroupCallStatus.active);
+        await service.leave();
+        await pumpEventQueue();
+      }
+      final stops = finishedCall ? 1 : 0;
+      expect(media.stops, stops);
+      final directLease = slot.acquire(CallSlotOwner.direct);
+      expect(directLease, isNotNull);
+      await service.dispose();
+      expect(media.stops, stops);
+      expect(slot.owner, CallSlotOwner.direct);
+    });
+  }
+
   test('disposing joins a pending group media stop', () async {
     final groups = _FakeGroups(NodeId.fromHex('a' * 64));
     final slot = CallSlot(), stopped = Completer<void>();

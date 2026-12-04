@@ -23,6 +23,32 @@ import 'package:xveil/state/providers.dart';
 import 'package:xveil/state/veil_call_media.dart';
 
 void main() {
+  for (final finishedCall in [false, true]) {
+    test('disposing idle direct media leaves the group route alone '
+        '(finishedCall=$finishedCall)', () async {
+      final slot = CallSlot();
+      final wire = _FakeMessaging();
+      final media = _FakeMedia();
+      final service = CallService(wire, media: media, callSlot: slot)..start();
+      if (finishedCall) {
+        wire.onCallSignal!(NodeId.fromHex('a' * 64), _diagnosticOffer());
+        await service.accept();
+        await pumpEventQueue();
+        expect(service.current?.status, CallStatus.active);
+        await service.hangup();
+        await pumpEventQueue();
+      }
+      final stops = finishedCall ? 1 : 0;
+      expect(media.stops, stops);
+      final groupLease = slot.acquire(CallSlotOwner.group);
+      expect(groupLease, isNotNull);
+      service.dispose();
+      await pumpEventQueue();
+      expect(media.stops, stops);
+      expect(slot.owner, CallSlotOwner.group);
+    });
+  }
+
   test('an app call without a media-capable node ends after answer', () async {
     final peer = NodeId.fromHex('a' * 64);
     final wire = _FakeMessaging();
@@ -13834,7 +13860,11 @@ class _FakeMedia extends CallMediaController {
   }
 
   @override
-  Future<void> stop() async {}
+  Future<void> stop() async {
+    stops++;
+  }
+
+  int stops = 0;
 
   @override
   Future<bool> repairRoute() async {
@@ -13949,12 +13979,7 @@ class _GatedRelaySwitchMedia extends _FakeMedia {
 
 class _UnprovenRelayMedia extends _FakeMedia {
   bool candidateProven = false;
-  int stops = 0;
   bool retainDirect = true;
-  @override
-  Future<void> stop() async {
-    stops++;
-  }
 
   @override
   Future<bool> switchRoute(

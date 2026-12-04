@@ -4913,6 +4913,10 @@ class CallService {
   ({String? callId, Future<void> stopped})? _mediaStop;
 
   Future<void> _stopMediaAndReleaseSlot({String? callId}) {
+    // Audio routing and the microphone foreground grant are shared with group
+    // calls. A service that never acquired the slot or already released it
+    // has no media to stop, even if its provider is only now being disposed.
+    if (_callSlot != null && _slotLease == null) return Future.value();
     final targetCallId = callId ?? _current?.callId;
     final pending = _mediaStop;
     if (pending != null &&
