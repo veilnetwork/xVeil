@@ -8,6 +8,22 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+## [0.13.125] - 2026-12-04
+
+### Fixed
+
+- Recover network detection and message delivery after temporary startup
+  failures and reconnects. Let retries for separate conversations and
+  identities progress independently.
+- Keep calls connected during Android camera, screen sharing and remote
+  video recovery. Retry call signaling when the media control path fails.
+- Keep the active identity usable while another profile opens, and stop
+  background actions from crossing into a different identity after a switch.
+- Verify attachments and recovery material in archives and saved exports.
+  Restore large attachments and report files that could not be recovered.
+- Preserve unsaved cloud notes and shared document drafts. Keep conflicting
+  note versions available until a version is chosen.
+
 ## [0.13.124] - 2026-12-04
 
 ### Added
