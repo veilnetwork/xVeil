@@ -1298,7 +1298,12 @@ void main() {
           authorPubKey: Uint8List(32),
         );
         tA.online = false;
-        await mA.sendGroupCallSignal(b, signal, '{"ciphertext":true}');
+        await mA.sendGroupCallSignal(
+          b,
+          signal,
+          '{"ciphertext":true}',
+          canPublish: () => true,
+        );
         await _settle();
         expect(received, isNull);
         expect(

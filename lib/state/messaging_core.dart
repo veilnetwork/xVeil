@@ -853,8 +853,14 @@ class MessagingService {
   Future<void> sendGroupCallSignal(
     NodeId dst,
     GroupCallSignal signal,
-    String frameJson,
-  ) => _realtimeControl.sendGroupCallSignal(dst, signal, frameJson);
+    String frameJson, {
+    bool Function()? canPublish,
+  }) => _realtimeControl.sendGroupCallSignal(
+    dst,
+    signal,
+    frameJson,
+    canPublish: canPublish,
+  );
 
   /// Allow [peer] to pull membership-authorized group content [cid].
   void grantGroupContentServe(

@@ -251,8 +251,7 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
     sendPublicFeedRequest: messaging.sendSpacePublicFeedRequest,
     sendPublicFeedChunk: messaging.sendSpacePublicFeedChunk,
     sendPublicMediaGrantRequest: messaging.sendSpacePublicMediaGrantRequest,
-    sendGroupCallFrame: (peer, signal, json) =>
-        messaging.sendGroupCallSignal(peer, signal, json),
+    sendGroupCallFrame: messaging.sendGroupCallSignal,
     grantContentServe: messaging.grantGroupContentServe,
     grantPublicContentServe: (peer, contentId) =>
         messaging.grantGroupContentServe(

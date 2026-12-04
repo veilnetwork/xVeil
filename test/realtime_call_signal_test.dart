@@ -1274,6 +1274,66 @@ void main() {
     transport.realtimeGate.complete();
   });
 
+  for (final restart in [false, true]) {
+    test('a retired group invitation cannot publish (restart=$restart)', () async {
+      final store = _BlockingOutboxStorage();
+      await store.open(password: 'pw', createIfMissing: true);
+      addTearDown(store.close);
+      await store.upsertContact(
+        Contact(nodeId: peer, status: ContactStatus.accepted),
+      );
+      final service = MessagingService(transport, store);
+      addTearDown(service.dispose);
+      addTearDown(() {
+        if (!store.releaseEnqueue.isCompleted) store.releaseEnqueue.complete();
+      });
+      var current = true;
+      final signal = GroupCallSignal(
+        groupId: _id(9),
+        callId: 'group-retiring',
+        author: me,
+        membershipEpoch: 1,
+        type: GroupCallSignalType.announce,
+        media: const CallMedia(audio: true),
+        sentAtMs: DateTime.now().millisecondsSinceEpoch,
+        nonce: '000000000000000000000001',
+        signature: Uint8List(64),
+        authorPubKey: Uint8List(32),
+      );
+      transport.failSends = restart;
+      final sending = service.sendGroupCallSignal(
+        peer,
+        signal,
+        'opaque epoch-encrypted signal',
+        canPublish: () => current,
+      );
+      await store.enqueueEntered.future;
+      if (!restart) current = false;
+      store.releaseEnqueue.complete();
+      await sending;
+      await pumpEventQueue();
+
+      if (restart) {
+        expect(await store.pendingOutboxFrames(), hasLength(1));
+        await service.dispose();
+        final replacement = MessagingService(transport, store);
+        addTearDown(replacement.dispose);
+        transport.failSends = false;
+        transport.normalSends = 0;
+        transport.realtimeSends = 0;
+        transport.relayRealtimeSends = 0;
+        await replacement.debugFlushOutboxFrames();
+      } else {
+        await service.debugFlushOutboxFrames();
+      }
+      await pumpEventQueue();
+      expect(await store.pendingOutboxFrames(), isEmpty);
+      expect(transport.normalSends, 0);
+      expect(transport.realtimeSends, 0);
+      expect(transport.relayRealtimeSends, 0);
+    });
+  }
+
   test('a call frame-id cannot move chat content into realtime', () async {
     final envelope = const WireEnvelope.reconnect('ordinary');
     await storage.enqueueOutboxFrame(

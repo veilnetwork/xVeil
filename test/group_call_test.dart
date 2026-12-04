@@ -247,7 +247,7 @@ class _CallEgressFixture {
       epochService: GroupEpochService(
         LoopbackMailboxCrypto(senderForOpen: owner),
       ),
-      sendGroupCallFrame: (peer, signal, json) {
+      sendGroupCallFrame: (peer, signal, json, {canPublish}) {
         if (throwSync) {
           throwSync = false;
           throw StateError('synthetic sender failure');
@@ -302,12 +302,13 @@ class _CallEgressFixture {
     }
   }
 
-  Future<GroupCallSignal?> broadcast(String id) =>
+  Future<GroupCallSignal?> broadcast(String id, {bool Function()? canPublish}) =>
       groups.broadcastGroupCallSignal(
         gid,
         channelId: channel,
         callId: id,
         type: GroupCallSignalType.heartbeat,
+        canPublish: canPublish,
       );
 
   Future<void> close() async {
@@ -339,7 +340,7 @@ void main() {
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
-        sendGroupCallFrame: (_, _, _) async {
+        sendGroupCallFrame: (_, _, _, {canPublish}) async {
           if (hold) {
             entered.complete();
             await release.future;
@@ -352,7 +353,7 @@ void main() {
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
-        sendGroupCallFrame: (_, _, json) async {
+        sendGroupCallFrame: (_, _, json, {canPublish}) async {
           incoming = json;
         },
       );
@@ -443,7 +444,7 @@ void main() {
       epochService: GroupEpochService(
         LoopbackMailboxCrypto(senderForOpen: owner),
       ),
-      sendGroupCallFrame: (_, _, json) => send(b, owner, json),
+      sendGroupCallFrame: (_, _, json, {canPublish}) => send(b, owner, json),
     );
     b = GroupService(
       bStore,
@@ -451,7 +452,7 @@ void main() {
       epochService: GroupEpochService(
         LoopbackMailboxCrypto(senderForOpen: owner),
       ),
-      sendGroupCallFrame: (_, _, json) => send(a, bob, json),
+      sendGroupCallFrame: (_, _, json, {canPublish}) => send(a, bob, json),
     );
     final jobs = <Future<GroupCallSignal?>>[];
     try {
@@ -660,7 +661,7 @@ void main() {
           epochService: GroupEpochService(
             LoopbackMailboxCrypto(senderForOpen: stand.owner),
           ),
-          sendGroupCallFrame: (_, _, _) async {
+          sendGroupCallFrame: (_, _, _, {canPublish}) async {
             if (++sent == 1) {
               entered.complete();
               await release.future;
@@ -750,6 +751,28 @@ void main() {
     );
   }
 
+  test('retired call fanouts skip pending recipients and release their turn', () async {
+    final stand = _CallEgressFixture();
+    await stand.open('group');
+    addTearDown(stand.close);
+    var current = true;
+    final first = stand.broadcast('retired', canPublish: () => current);
+    await stand.entered.future;
+    final queued = stand.broadcast('also-retired', canPublish: () => current);
+    current = false;
+    final retry = stand.broadcast('retry');
+    stand.release.complete();
+
+    expect(await first, isNull);
+    expect(await queued, isNull);
+    expect(await retry, isNotNull);
+    expect(stand.frames.map((frame) => frame.signal.callId), [
+      'retired',
+      'retry',
+      'retry',
+    ]);
+  });
+
   for (final synchronous in [false, true]) {
     test(
       'call egress sender failure retires its turn sync=$synchronous',
@@ -831,7 +854,7 @@ void main() {
           epochService: GroupEpochService(
             LoopbackMailboxCrypto(senderForOpen: owner),
           ),
-          sendGroupCallFrame: (peer, signal, json) async {
+          sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
             ownerSignals.add(signal);
             if (peer == bob) await bobGroups.ingestGroupCallFrame(owner, json);
           },
@@ -849,7 +872,7 @@ void main() {
           epochService: GroupEpochService(
             LoopbackMailboxCrypto(senderForOpen: owner),
           ),
-          sendGroupCallFrame: (peer, signal, json) async {
+          sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
             if (peer == owner) {
               await ownerGroups.ingestGroupCallFrame(bob, json);
             }
@@ -1121,7 +1144,7 @@ void main() {
       epochService: GroupEpochService(
         LoopbackMailboxCrypto(senderForOpen: owner),
       ),
-      sendGroupCallFrame: (_, _, _) async {},
+      sendGroupCallFrame: (_, _, _, {canPublish}) async {},
     );
     final spaceId = await groups.createSpace('Voice Space');
     final textChannel = (await groups.channelsOf(spaceId)).single.channelId;
@@ -1198,7 +1221,7 @@ void main() {
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
-        sendGroupCallFrame: (peer, signal, json) async {
+        sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
           ownerFrames.add((peer: peer, signal: signal, json: json));
           if (peer == bob) {
             await bobGroups.ingestGroupCallFrame(owner, json);
@@ -1241,7 +1264,7 @@ void main() {
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
-        sendGroupCallFrame: (peer, signal, json) async {
+        sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
           bobFrames.add((peer: peer, signal: signal, json: json));
           if (peer == owner) {
             ownerAccepted.add(
@@ -1256,7 +1279,7 @@ void main() {
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
-        sendGroupCallFrame: (_, _, _) async {},
+        sendGroupCallFrame: (_, _, _, {canPublish}) async {},
       );
       expect(
         await bobGroups.ingestSnapshot(
@@ -1417,7 +1440,7 @@ void main() {
       epochService: GroupEpochService(
         LoopbackMailboxCrypto(senderForOpen: owner),
       ),
-      sendGroupCallFrame: (_, _, _) async {},
+      sendGroupCallFrame: (_, _, _, {canPublish}) async {},
     );
     final spaceId = await ownerGroups.createSpace('Quiet room');
     final voiceChannel = await ownerGroups.createChannel(
@@ -1452,7 +1475,7 @@ void main() {
       epochService: GroupEpochService(
         LoopbackMailboxCrypto(senderForOpen: owner),
       ),
-      sendGroupCallFrame: (_, _, _) async {},
+      sendGroupCallFrame: (_, _, _, {canPublish}) async {},
     );
     final bobCalls = GroupCallService(bobGroups)..start();
     addTearDown(bobCalls.dispose);
@@ -1526,7 +1549,7 @@ void main() {
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
-        sendGroupCallFrame: (peer, signal, json) async {
+        sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
           ownerFrames.add((peer: peer, signal: signal, json: json));
         },
       );
@@ -1551,7 +1574,7 @@ void main() {
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
-        sendGroupCallFrame: (peer, signal, json) async {
+        sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
           bobFrames.add((peer: peer, signal: signal, json: json));
         },
       );
@@ -1666,7 +1689,7 @@ void main() {
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
-        sendGroupCallFrame: (peer, signal, json) async {
+        sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
           if (peer == bob) await bobGroups.ingestGroupCallFrame(owner, json);
         },
       );
@@ -1683,7 +1706,7 @@ void main() {
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
-        sendGroupCallFrame: (peer, signal, json) async {
+        sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
           if (peer == owner) await ownerGroups.ingestGroupCallFrame(bob, json);
         },
       );
@@ -1739,7 +1762,7 @@ void main() {
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
-        sendGroupCallFrame: (peer, signal, json) async {
+        sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
           if (peer == bob) await bobGroups.ingestGroupCallFrame(owner, json);
         },
       );
@@ -1756,7 +1779,7 @@ void main() {
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
-        sendGroupCallFrame: (peer, signal, json) async {
+        sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
           if (peer == owner) await ownerGroups.ingestGroupCallFrame(bob, json);
         },
       );
@@ -1830,7 +1853,7 @@ void main() {
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
-        sendGroupCallFrame: (peer, signal, json) async {
+        sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
           if (peer == bob) await bobGroups.ingestGroupCallFrame(owner, json);
         },
       );
@@ -1847,7 +1870,7 @@ void main() {
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
-        sendGroupCallFrame: (peer, signal, json) async {
+        sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
           bobSignals.add(signal);
           if (peer == owner) await ownerGroups.ingestGroupCallFrame(bob, json);
         },
@@ -2059,7 +2082,7 @@ void main() {
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
-        sendGroupCallFrame: (_, _, _) async {},
+        sendGroupCallFrame: (_, _, _, {canPublish}) async {},
       );
       final groupId = await ownerService.createGroup('Room media');
       expect(
@@ -2080,7 +2103,7 @@ void main() {
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
-        sendGroupCallFrame: (_, _, _) async {},
+        sendGroupCallFrame: (_, _, _, {canPublish}) async {},
       );
       expect(
         await bobService.ingestSnapshot(
@@ -2148,7 +2171,7 @@ void main() {
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
-        sendGroupCallFrame: (_, _, _) async {},
+        sendGroupCallFrame: (_, _, _, {canPublish}) async {},
       );
       expect(
         await strangerService.groupCallMediaSecret(

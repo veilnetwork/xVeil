@@ -74,6 +74,7 @@ class _FakeGroups implements GroupService {
     required GroupCallSignalType type,
     CallMedia? media,
     CallEndReason? reason,
+    bool Function()? canPublish,
   }) async {
     sent.add(type);
     return _signal(type, callId: callId, author: _self, media: media);

@@ -6198,6 +6198,7 @@ class _CameraIntentGroups implements GroupService {
     required GroupCallSignalType type,
     CallMedia? media,
     CallEndReason? reason,
+    bool Function()? canPublish,
   }) async => GroupCallSignal(
     groupId: groupId,
     channelId: channelId,
@@ -6599,6 +6600,7 @@ class _CameraOutcomeGroups extends _CameraIntentGroups {
     required GroupCallSignalType type,
     CallMedia? media,
     CallEndReason? reason,
+    bool Function()? canPublish,
   }) async {
     final signal = await super.broadcastGroupCallSignal(
       groupId,
@@ -6607,6 +6609,7 @@ class _CameraOutcomeGroups extends _CameraIntentGroups {
       type: type,
       media: media,
       reason: reason,
+      canPublish: canPublish,
     );
     if (signal != null) sent.add(signal);
     return signal;

@@ -338,8 +338,9 @@ typedef GroupCallFrameSender =
     Future<void> Function(
       NodeId peer,
       GroupCallSignal signal,
-      String frameJson,
-    );
+      String frameJson, {
+      bool Function()? canPublish,
+    });
 
 class SpaceDiscoveryPublishSweep {
   const SpaceDiscoveryPublishSweep({

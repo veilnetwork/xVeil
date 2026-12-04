@@ -4069,6 +4069,8 @@ class GroupService implements ArchiveGroups {
   /// use the Space membership epoch and every current member; restricted voice
   /// rooms use their independent channel epoch and explicit current ACL. No
   /// call plaintext or key is persisted.
+  /// [canPublish] fences sends owned by a local call attempt through fanout
+  /// and transport admission.
   Future<GroupCallSignal?> broadcastGroupCallSignal(
     NodeId groupId, {
     NodeId? channelId,
@@ -4076,13 +4078,15 @@ class GroupService implements ArchiveGroups {
     required GroupCallSignalType type,
     CallMedia? media,
     CallEndReason? reason,
+    bool Function()? canPublish,
   }) {
     final sender = sendGroupCallFrame;
-    if (_disposed || sender == null) return Future.value(null);
+    bool publishing() => !_disposed && canPublish?.call() != false;
+    if (sender == null || !publishing()) return Future.value(null);
     // Keep outgoing FIFO and one active fanout per group, while incoming
     // validation and local control changes retain their independent lane.
     return _serializedOn(_groupCallSendTails, groupId.hex, () async {
-      if (_disposed) return null;
+      if (!publishing()) return null;
       final prepared = await _serialized(
         groupId,
         () => _prepareGroupCallSignal(
@@ -4094,13 +4098,15 @@ class GroupService implements ArchiveGroups {
           reason: reason,
         ),
       );
-      if (_disposed || prepared == null) return null;
+      if (prepared == null || !publishing()) return null;
       try {
         for (final recipient in prepared.recipients) {
           Future<bool>? delivery;
           final admitted = await _serialized(groupId, () async {
+            if (!publishing()) return false;
             final current = await _authorizeGroupCall(groupId, channelId);
             final allowed =
+                publishing() &&
                 current != null &&
                 current.membershipEpoch == prepared.signal.membershipEpoch &&
                 current.channelEpoch == prepared.signal.channelEpoch &&
@@ -4111,7 +4117,13 @@ class GroupService implements ArchiveGroups {
             // its transport future there. Observe failure immediately so an
             // early rejected future cannot become an unhandled async error.
             try {
-              delivery = sender(recipient, prepared.signal, prepared.frameJson)
+              delivery =
+                  sender(
+                    recipient,
+                    prepared.signal,
+                    prepared.frameJson,
+                    canPublish: canPublish == null ? null : publishing,
+                  )
                   .then<bool>(
                     (_) => true,
                     onError: (Object _, StackTrace _) => false,
@@ -4126,7 +4138,7 @@ class GroupService implements ArchiveGroups {
           // not hold incoming validation or subsequent control mutations.
           if (!await delivery!) return null;
         }
-        return prepared.signal;
+        return publishing() ? prepared.signal : null;
       } catch (_) {
         return null;
       }

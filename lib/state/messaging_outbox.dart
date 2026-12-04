@@ -382,6 +382,16 @@ class _MessagingOutbox {
   static const _withdrawnCallOfferCap = 4096;
   final _withdrawnCallOffers = <String>{};
 
+  // A group setup frame belongs to a live local call attempt. A persisted
+  // frame with the setup marker has no owner after process restart.
+  static const _groupSetupMarker = 'setup:';
+  final _groupSetupPublications = <String, bool Function()>{};
+
+  bool _groupSetupCurrent(String peerHex, String frameId) =>
+      !frameId.startsWith('gcall:') ||
+      !frameId.endsWith(':$_groupSetupMarker$peerHex') ||
+      (_groupSetupPublications[_key(peerHex, frameId)]?.call() ?? false);
+
   void _rememberCallOfferWithdrawal(String peerHex, String frameId) {
     final key = _key(peerHex, frameId);
     if (_withdrawnCallOffers.add(key) &&
@@ -1144,6 +1154,7 @@ class _MessagingOutbox {
         snapshot.contains(frame.peerHex, frame.frameId) &&
         _pieceRequestCurrent(frame.peerHex, frame.frameId) &&
         !_isWithdrawnCallOffer(frame.peerHex, frame.frameId) &&
+        _groupSetupCurrent(frame.peerHex, frame.frameId) &&
         !_editExpiry.blocks(frame.peerHex, frame.frameId) &&
         !_owner._replication._expiry.blocks(frame.peerHex, frame.frameId);
     // The authoritative count, once per cycle. Everything between cycles only
@@ -1206,7 +1217,8 @@ class _MessagingOutbox {
         continue;
       }
       if (!_pieceRequestCurrent(frame.peerHex, frame.frameId) ||
-          _isWithdrawnCallOffer(frame.peerHex, frame.frameId)) {
+          _isWithdrawnCallOffer(frame.peerHex, frame.frameId) ||
+          !_groupSetupCurrent(frame.peerHex, frame.frameId)) {
         retire(frame.peerHex, frame.frameId);
         continue;
       }
@@ -1501,7 +1513,8 @@ class _MessagingOutbox {
           entry.consentEpoch,
         ) &&
         _pieceRequestCurrent(entry.frame.peerHex, entry.frame.frameId) &&
-        !_isWithdrawnCallOffer(entry.frame.peerHex, entry.frame.frameId);
+        !_isWithdrawnCallOffer(entry.frame.peerHex, entry.frame.frameId) &&
+        _groupSetupCurrent(entry.frame.peerHex, entry.frame.frameId);
     bool inSnapshot() =>
         snapshot.contains(entry.frame.peerHex, entry.frame.frameId) &&
         consentCurrent();
@@ -2290,6 +2303,7 @@ class _MessagingOutbox {
   /// Keep the synchronous invalidation and early-live ACK race bookkeeping.
   void _forgetRetiredFrame(String peerHex, String frameId) {
     final key = _key(peerHex, frameId);
+    _groupSetupPublications.remove(key);
     _acceptanceRoutesToRetry.remove(key);
     _owner._contacts.retireAcceptance(peerHex, frameId);
     _callReceiptKeys.remove(key);
@@ -2316,6 +2330,7 @@ class _MessagingOutbox {
   void dispose() {
     _callReceiptKeys.clear();
     _withdrawnCallOffers.clear();
+    _groupSetupPublications.clear();
     _acceptanceRoutesToRetry.clear();
     _pendingFullRecovery = false;
     _pendingCallRecovery = false;

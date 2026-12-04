@@ -20,6 +20,7 @@ import 'veil_group_call_media.dart';
 
 const _uuid = Uuid();
 const Duration _groupCallAdmissionTimeout = Duration(seconds: 5);
+const Duration _groupCallSetupTimeout = Duration(seconds: 15);
 const Duration kGroupCallRingTimeout = Duration(seconds: 45);
 const Duration kGroupCallHeartbeatInterval = Duration(seconds: 5);
 const Duration kGroupCallLivenessTimeout = Duration(seconds: 20);
@@ -165,6 +166,7 @@ class GroupCallService {
   StreamSubscription<GroupCallCameraFailure>? _cameraUnavailableSubscription;
   int _cameraOperationEpoch = 0;
   int _callAttemptEpoch = 0;
+  Completer<GroupCallSignal?>? _pendingSetup;
   int _membershipCheckEpoch = 0;
   Timer? _ringTimer;
   Timer? _heartbeatTimer;
@@ -444,24 +446,45 @@ class GroupCallService {
 
   Future<bool> _connect(GroupCall call, GroupCallSignalType type) async {
     final attempt = _callAttemptEpoch;
+    final pending = Completer<GroupCallSignal?>();
+    _pendingSetup = pending;
+    bool current() => _stillCurrent(call, attempt) != null;
     GroupCallSignal? sent;
+    var timedOut = false;
     try {
-      sent = await _groups.broadcastGroupCallSignal(
-        call.groupId,
-        channelId: call.channelId,
-        callId: call.callId,
-        type: type,
-        media: call.media,
-      );
+      sent = await Future.any<GroupCallSignal?>([
+        _groups.broadcastGroupCallSignal(
+          call.groupId,
+          channelId: call.channelId,
+          callId: call.callId,
+          type: type,
+          media: call.media,
+          canPublish: current,
+        ),
+        pending.future,
+      ]).timeout(_groupCallSetupTimeout);
     } catch (error) {
+      timedOut = error is TimeoutException;
       devLog(
         () => 'xVeil[group-call]: ${type.name} failed (${error.runtimeType})',
       );
+    } finally {
+      if (identical(_pendingSetup, pending)) _pendingSetup = null;
     }
     // The room ID can be reused by an immediate rejoin after leaving.
-    if (attempt != _callAttemptEpoch || !_stillOn(call)) return false;
+    if (!current()) return false;
     if (sent == null) {
+      if (timedOut) {
+        diagnosticJournal.record(
+          DiagnosticEvent.groupCallSetupTimeout,
+          values: {
+            DiagnosticMetric.code: type.index,
+            DiagnosticMetric.durationMs: _groupCallSetupTimeout.inMilliseconds,
+          },
+        );
+      }
       _end(CallEndReason.error, roomOver: type == GroupCallSignalType.announce);
+      if (timedOut) _sendLeave(call, CallEndReason.error);
       return false;
     }
     _startTimers();
@@ -531,6 +554,10 @@ class GroupCallService {
     // seconds (same class as the 1:1 hangup fix). A lost leave only costs the
     // peers one liveness timeout before they drop us.
     _end(reason);
+    _sendLeave(call, reason);
+  }
+
+  void _sendLeave(GroupCall call, CallEndReason reason) {
     if (call.isJoined(_groups.selfId)) {
       Future<GroupCallSignal?>.sync(
         () => _groups.broadcastGroupCallSignal(
@@ -973,6 +1000,7 @@ class GroupCallService {
       return;
     }
     _lastMediaRepairJoinAt = now;
+    final attempt = _callAttemptEpoch;
     devLog(
       () =>
           'xVeil[group-call]: no audio from a live unmuted participant — '
@@ -985,6 +1013,7 @@ class GroupCallService {
         callId: call.callId,
         type: GroupCallSignalType.join,
         media: _localMedia(call),
+        canPublish: () => _stillCurrent(call, attempt) != null,
       ),
     );
   }
@@ -1033,6 +1062,7 @@ class GroupCallService {
   Future<void> _reannounce() async {
     final call = _current;
     if (call == null || !call.isLive || !call.isJoined(_groups.selfId)) return;
+    final attempt = _callAttemptEpoch;
     await _groups.broadcastGroupCallSignal(
       call.groupId,
       channelId: call.channelId,
@@ -1042,6 +1072,7 @@ class GroupCallService {
       // join. Existing peers treat it as presence-only; heartbeat carries the
       // current (possibly all-off) posture every five seconds.
       media: call.media,
+      canPublish: () => _stillCurrent(call, attempt) != null,
     );
   }
 
@@ -1151,6 +1182,7 @@ class GroupCallService {
     final call = _current;
     if (call == null || !call.isLive) return;
     ++_callAttemptEpoch;
+    _settlePendingSetup();
     _audioExpectedSince.clear();
     _lastMediaRepairJoinAt = null;
     if (roomOver) {
@@ -1304,10 +1336,17 @@ class GroupCallService {
 
   Future<void>? _disposal;
 
+  void _settlePendingSetup() {
+    final pending = _pendingSetup;
+    _pendingSetup = null;
+    pending?.complete(null);
+  }
+
   Future<void> dispose() => _disposal ??= _dispose();
 
   Future<void> _dispose() async {
     _disposed = true;
+    _settlePendingSetup();
     _current = null;
     _groups.changes.removeListener(_onGroupChanged);
     _cancelRingTimer();

@@ -118,6 +118,7 @@ class _FakeGroups implements GroupService {
     required GroupCallSignalType type,
     CallMedia? media,
     CallEndReason? reason,
+    bool Function()? canPublish,
   }) async {
     _maybeFail(type.name);
     final refusal = refuseNextSend;
@@ -129,6 +130,7 @@ class _FakeGroups implements GroupService {
     }
     final gate = sendGate;
     if (gate != null) await gate.future;
+    if (canPublish?.call() == false) return null;
     sent.add(type);
     return GroupCallSignal(
       groupId: groupId,
@@ -1072,6 +1074,42 @@ void main() {
     );
   });
 
+  test('a stalled group invitation releases the call slot', () {
+    fakeAsync((async) {
+      final groups = _FakeGroups(NodeId.fromHex('a' * 64));
+      final slot = CallSlot();
+      final media = _GatedMedia();
+      final service = GroupCallService(groups, callSlot: slot, media: media)
+        ..start();
+      final write = Completer<void>();
+      try {
+        groups.sendGate = write;
+        bool? result;
+        unawaited(
+          service.startCall(groupId, const CallMedia(audio: true))
+              .then((outcome) => result = outcome),
+        );
+        async.flushMicrotasks();
+        expect(service.current?.status, GroupCallStatus.connecting);
+        expect(result, isNull);
+        async.elapse(const Duration(seconds: 15));
+        expect(result, isFalse);
+        expect(service.current?.status, GroupCallStatus.ended);
+        expect(slot.owner, isNull);
+
+        write.complete();
+        async.flushMicrotasks();
+        expect(media.starts, 0);
+        expect(groups.sent, isNot(contains(GroupCallSignalType.announce)));
+      } finally {
+        if (!write.isCompleted) write.complete();
+        unawaited(service.dispose());
+        unawaited(groups.close());
+        async.flushMicrotasks();
+      }
+    });
+  });
+
   test(
     'outgoing admission leaves the call slot available during the read',
     () async {
@@ -1439,15 +1477,15 @@ void main() {
       // The user leaves while the announce is still in flight.
       await svc.leave().timeout(const Duration(milliseconds: 200));
       expect(svc.current?.status, GroupCallStatus.ended);
-
-      fake.sendGate!.complete();
       expect(
-        await starting,
+        await starting.timeout(const Duration(milliseconds: 200)),
         isFalse,
-        reason: 'a start that came back to an ended room reported success',
+        reason: 'leaving must settle the start while the write is still held',
       );
+      fake.sendGate!.complete();
       await pumpEventQueue();
 
+      expect(fake.sent, [GroupCallSignalType.leave]);
       expect(
         media.starts,
         0,

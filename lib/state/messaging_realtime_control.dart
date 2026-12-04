@@ -764,8 +764,10 @@ class _MessagingRealtimeControl {
   Future<void> sendGroupCallSignal(
     NodeId peer,
     GroupCallSignal signal,
-    String frameJson,
-  ) async {
+    String frameJson, {
+    bool Function()? canPublish,
+  }) async {
+    if (_owner._disposed || canPublish?.call() == false) return;
     final envelope = WireEnvelope.groupCallSignal(
       frameJson,
       sentAtMs: signal.sentAtMs,
@@ -775,7 +777,12 @@ class _MessagingRealtimeControl {
     // session does not prove the other endpoint can decrypt its ratchet frame.
     // The signed group event and durable id still deduplicate accepted copies.
     if (signal.type == GroupCallSignalType.heartbeat) {
-      await _sendCallLive(peer, envelope.encode(), contactIdentity: true);
+      await _sendCallLive(
+        peer,
+        envelope.encode(),
+        contactIdentity: true,
+        admitTransport: canPublish,
+      );
       return;
     }
     // The DESTINATION is part of the id, and it was not.
@@ -786,14 +793,42 @@ class _MessagingRealtimeControl {
     // silently did nothing for the rest. They were left with the live leg,
     // which is sent `awaitLive: false` and is nothing at all for a member who
     // is offline: exactly the member a durable control frame exists for.
-    await _owner.sendDurable(
-      peer,
-      'gcall:${signal.groupId.hex}:${signal.callId}:'
-      '${signal.type.name}:${signal.nonce}:${peer.hex}',
-      envelope,
-      liveSender: (wire) => _sendCallLive(peer, wire, contactIdentity: true),
-      awaitLive: false,
-    );
+    final marker = canPublish == null ? '' : _MessagingOutbox._groupSetupMarker;
+    final frameId = 'gcall:${signal.groupId.hex}:${signal.callId}:'
+        '${signal.type.name}:${signal.nonce}:$marker${peer.hex}';
+    final outbox = _owner._outbox;
+    final key = _MessagingOutbox._key(peer.hex, frameId);
+    bool current() =>
+        !_owner._disposed && outbox._groupSetupCurrent(peer.hex, frameId);
+    if (canPublish != null) outbox._groupSetupPublications[key] = canPublish;
+    var enqueued = false;
+    try {
+      await outbox.send(
+        peer,
+        frameId,
+        envelope,
+        liveSender: (wire) => _sendCallLive(
+          peer,
+          wire,
+          contactIdentity: true,
+          admitTransport: current,
+        ),
+        awaitLive: false,
+        canPublish: current,
+        onEnqueued: () => enqueued = true,
+      );
+    } finally {
+      // The write may have finished after the call ended. Invalidate any
+      // flush that already picked up the row, then retire it from storage.
+      if (canPublish != null &&
+          identical(outbox._groupSetupPublications[key], canPublish)) {
+        if (!enqueued) {
+          outbox._groupSetupPublications.remove(key);
+        } else if (!current()) {
+          outbox.retire(peer.hex, frameId);
+        }
+      }
+    }
   }
 
   /// Race admitted realtime and ordinary contact lanes for call control. Both
