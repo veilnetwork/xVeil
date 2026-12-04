@@ -605,9 +605,16 @@ void main() {
         'the earlier switch dropping alerts',
       );
       await h.controller.switchIdentity(first);
+      final tokens = h.container.read(opaqueNotificationPayloadsProvider);
+      final owners = h.container.read(notificationOwnersProvider);
+      final identity = h.container.read(appControllerProvider).identity!;
+      final token = tokens.mint('current-chat');
+      owners.remember('current-chat', identity.nodeId.hex);
       parked.complete();
       await earlier;
       expect(h.container.read(appControllerProvider).activeIdentity, first);
+      expect(tokens.resolve(token), 'current-chat');
+      expect(owners.mayReplyAs('current-chat', identity.nodeId.hex), isTrue);
       expect(
         (await h.container.read(storageProvider).loadProfile())!.displayName,
         first == 'alice' ? 'Alice' : 'Bob',
@@ -615,6 +622,39 @@ void main() {
       await h.controller.lock();
     },
   );
+
+  test(
+    'all-online switches while the OS notification clear is pending',
+    () async {
+      final h = await _allOnlineHarness();
+      final c = h.container;
+      h.gate.complete();
+      await h.controller.unlock('masterpw');
+      final first = c.read(appControllerProvider).activeIdentity;
+      final other = first == 'alice' ? 'bob' : 'alice';
+      final parked = Completer<void>();
+      addTearDown(() {
+        if (!parked.isCompleted) parked.complete();
+      });
+      final before = h.notifications.cancelCalls;
+      final tokens = c.read(opaqueNotificationPayloadsProvider);
+      final token = tokens.mint('old-chat');
+      h.notifications.gate = parked;
+      final switching = h.controller.switchIdentity(other);
+      await _pumpUntil(() => h.notifications.cancelCalls > before, 'the OS clear');
+      try {
+        await switching.timeout(const Duration(seconds: 5));
+        expect(parked.isCompleted, isFalse);
+        expect(c.read(appControllerProvider).activeIdentity, other);
+        expect(tokens.resolve(token), isNull);
+      } finally {
+        parked.complete();
+        await switching;
+        await h.controller.lock();
+      }
+    },
+  );
+
   test(
     'all-online selection at edit finalization keeps every identity hosted',
     () async {

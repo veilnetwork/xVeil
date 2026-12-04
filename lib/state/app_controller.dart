@@ -4149,27 +4149,34 @@ class AppController extends Notifier<AppState> {
     ref.read(vnoteRecordControllerProvider.notifier).stopForPrivacy();
   }
 
-  /// Drop every posted alert and everything that attributes one.
-  ///
-  /// A notification outlives the session that posted it: the OS shade is
-  /// shared, the alert stays until somebody dismisses it, and its inline reply
-  /// is live the whole time. Lock has cleared the shade all along; a SWITCH
-  /// did not, so alerts posted by the identity being left behind stayed on
-  /// screen — and the owner map that decides who may reply to them survived
-  /// too, in a class whose `clear` production never called
-  /// (report17 XV17-M12).
-  ///
-  /// The order is deliberate: cancel the alerts FIRST, then drop what resolves
-  /// them. A token dropped while its alert is still on screen makes that alert
-  /// unroutable rather than absent.
-  Future<void> _dropPostedNotifications() async {
-    try {
-      await ref.read(notificationServiceProvider).cancelAll();
-    } catch (_) {
-      // A notification backend that is not up cannot be holding anything.
-    }
+  /// Retire the current notification routes and ask the OS to clear the alerts.
+  Future<bool> _dropPostedNotifications() async {
+    // Revoke local routes before waiting. A superseded switch can get its OS
+    // reply after another identity has already registered new notifications.
     ref.read(opaqueNotificationPayloadsProvider).clear();
     ref.read(notificationOwnersProvider).clear();
+    try {
+      // The service still owns any late native clear and orders new posts
+      // behind it. The OS response must not block a lock or identity switch.
+      await ref
+          .read(notificationServiceProvider)
+          .cancelAll()
+          .timeout(const Duration(seconds: 3));
+      return true;
+    } catch (error, stack) {
+      errorJournal.record(
+        kind: 'notification-clear-incomplete',
+        error: error is TimeoutException
+            ? TimeoutException(
+                'Notification cleanup did not finish',
+                error.duration,
+              )
+            : StateError('Notification cleanup failed'),
+        stack: stack,
+        atMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      return false;
+    }
   }
 
   Future<void> _activateOnline(String label, List<String> identities) async {
@@ -6859,39 +6866,9 @@ class AppController extends Notifier<AppState> {
     // and locked before the stack came up) must not outlive the session that
     // produced it — the next unlock may be a different identity entirely.
     takePendingIdentityPhrase();
-    // Posted alerts and their payloads outlive a lock otherwise (audit XV-03):
-    // `cancelAll` only ran on RESUME, so locking left the shade holding
-    // notifications for a session that is over — and, before the opaque-token
-    // change, their conversation ids with them. Cancel first, then drop the
-    // token map: a token that resolved after lock would point at a chat this
-    // process can no longer open.
-    try {
-      // The service still owns any late native clear and orders new posts
-      // behind it. The OS response must not hold the container open.
-      await ref
-          .read(notificationServiceProvider)
-          .cancelAll()
-          .timeout(const Duration(seconds: 3));
-    } catch (error, stack) {
+    if (!await _dropPostedNotifications()) {
       _incomplete.add('notifications');
-      errorJournal.record(
-        kind: 'notification-clear-incomplete',
-        error: error is TimeoutException
-            ? TimeoutException(
-                'Notification cleanup did not finish',
-                error.duration,
-              )
-            : StateError('Notification cleanup failed'),
-        stack: stack,
-        atMs: DateTime.now().millisecondsSinceEpoch,
-      );
     }
-    ref.read(opaqueNotificationPayloadsProvider).clear();
-    // And what attributes an alert to an identity. Kept in memory only and by
-    // design — a restart leaves every earlier notification unattributable,
-    // which is the safe direction — but until this call the map was never
-    // cleared by anything in production (report17 XV17-M12).
-    ref.read(notificationOwnersProvider).clear();
     // The session is over, so the screen lock has nothing left to cover — and
     // must not carry this session's password recogniser into the next one,
     // which may well be a different identity entirely.
