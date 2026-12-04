@@ -1,9 +1,68 @@
 import 'dart:io';
 
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/notifications/notification_service.dart';
+import 'package:xveil/domain/identity.dart';
+import 'package:xveil/domain/inline_custom_emoji.dart';
+import 'package:xveil/domain/media_object.dart';
+import 'package:xveil/routing/router.dart';
+import 'package:xveil/state/app_controller.dart';
+import 'package:xveil/state/group_service_providers.dart';
+import 'package:xveil/state/messaging.dart';
+import 'package:xveil/state/notifications.dart';
+import 'package:xveil/state/providers.dart';
 import 'package:xveil/data/notifications/opaque_payload.dart';
 
 import 'support/expect_before.dart';
+
+NodeId _id(int value) => NodeId(Uint8List(32)..fillRange(0, 32, value));
+
+class _App extends AppController {
+  @override
+  AppState build() =>
+      AppState(AppPhase.ready, identity: Identity(nodeId: _id(1)));
+}
+
+class _Messaging extends Fake implements MessagingService {
+  final replies = <({NodeId target, String text})>[];
+
+  @override
+  Future<bool> sendText(
+    NodeId dst,
+    String text, {
+    String? replyToId,
+    String? forwardedFrom,
+    List<InlineCustomEmoji> customEmoji = const [],
+    void Function()? onStored,
+  }) async {
+    replies.add((target: dst, text: text));
+    return true;
+  }
+}
+
+class _Groups extends Fake implements GroupService {
+  final replies = <({NodeId target, String text})>[];
+
+  @override
+  Future<bool> postMessage(
+    NodeId groupId,
+    String body, {
+    NodeId? channelId,
+    MediaObject? attachment,
+    String? replyTo,
+    List<InlineCustomEmoji> customEmoji = const [],
+    bool broadcast = true,
+  }) async {
+    replies.add((target: groupId, text: body));
+    return true;
+  }
+}
 
 /// A notification outlives the session that posted it.
 ///
@@ -127,6 +186,93 @@ void main() {
 
     expect(owners.mayReplyAs('other', a), isTrue);
   });
+
+  for (final group in [false, true]) {
+    testWidgets(
+      'inline reply is refused outside an admitted session (group=$group)',
+      (tester) async {
+        const channel = MethodChannel(
+          'dexterous.com/flutter/local_notifications',
+        );
+        const codec = StandardMethodCodec();
+        final messenger = tester.binding.defaultBinaryMessenger;
+        AndroidFlutterLocalNotificationsPlugin.registerWith();
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          return call.method == 'initialize' ? true : null;
+        });
+        addTearDown(() {
+          channel.setMethodCallHandler(null);
+          messenger.setMockMethodCallHandler(channel, null);
+        });
+
+        final direct = _Messaging();
+        final groups = _Groups();
+        final router = GoRouter(
+          initialLocation: '/home',
+          routes: [
+            for (final path in ['/home', '/chat/:id', '/group/:id'])
+              GoRoute(path: path, builder: (_, _) => const SizedBox()),
+          ],
+        );
+        final container = ProviderContainer(
+          overrides: [
+            appControllerProvider.overrideWith(_App.new),
+            messagingServiceProvider.overrideWithValue(direct),
+            groupServiceProvider.overrideWithValue(groups),
+            routerProvider.overrideWithValue(router),
+          ],
+        );
+        addTearDown(router.dispose);
+        addTearDown(container.dispose);
+        final service = container.read(notificationServiceProvider);
+        await tester.idle();
+        expect(service.isReady, isTrue);
+
+        final target = _id(2);
+        final payload = group ? 'group:${target.hex}' : target.hex;
+        final owners = container.read(notificationOwnersProvider);
+        owners.remember(payload, _id(1).hex);
+        Future<void> reply(String text) => messenger.handlePlatformMessage(
+          channel.name,
+          codec.encodeMethodCall(
+            MethodCall('didReceiveNotificationResponse', {
+              'notificationId': 5,
+              'notificationResponseType':
+                  NotificationResponseType.selectedNotificationAction.index,
+              'actionId': NotificationService.replyActionId,
+              'input': text,
+              'payload': payload,
+            }),
+          ),
+          (reply) => codec.decodeEnvelope(reply!),
+        );
+
+        for (final boundary in [
+          sessionEndDepthProvider,
+          identityStorageWorkDepthProvider,
+        ]) {
+          container.read(boundary.notifier).state = 1;
+          expect(
+            container.read(appControllerProvider).identity?.nodeId,
+            _id(1),
+          );
+          expect(container.read(sessionWorkIdentityProvider), isNull);
+          await reply('old reply');
+          expect(direct.replies, isEmpty);
+          expect(groups.replies, isEmpty);
+          expect(router.routeInformationProvider.value.uri.path, '/home');
+          container.read(boundary.notifier).state = 0;
+        }
+
+        await reply('active reply');
+        expect(group ? groups.replies : direct.replies, [
+          (target: target, text: 'active reply'),
+        ]);
+        await tester.pump(Duration.zero);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
 
   group('and the app actually uses it', () {
     // Structural, because the reply callback runs inside a live notification

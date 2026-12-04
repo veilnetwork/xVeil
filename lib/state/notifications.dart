@@ -320,6 +320,10 @@ final notificationServiceProvider = Provider<NotificationService>((ref) {
       }
     },
     onReply: (raw, text) {
+      // Teardown can still be waiting on the OS while the old identity is
+      // visible. Only an admitted session can send or open a reply target.
+      final active = ref.read(sessionWorkIdentityProvider)?.hex;
+      if (active == null) return;
       // Reply is offered only in FULL preview (the hidden lock screen has no
       // sender to reply to), so `raw` is normally the real payload — but it is
       // resolved anyway rather than assumed, because the two decisions live in
@@ -341,7 +345,6 @@ final notificationServiceProvider = Provider<NotificationService>((ref) {
       // A payload nobody recorded is refused too: unattributable is exactly
       // the case this is for. The chat still opens, which costs nothing and
       // says nothing.
-      final active = ref.read(appControllerProvider).identity?.nodeId.hex;
       if (!ref.read(notificationOwnersProvider).mayReplyAs(payload, active)) {
         final route = notificationRouteForPayload(payload);
         if (route != null) {
