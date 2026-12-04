@@ -32,7 +32,10 @@ import 'dart:typed_data';
 
 import '../core/error_journal.dart';
 import '../data/node/sovereign_identity_material.dart'
-    show kSovereignBundleSetting, readSovereignCredential;
+    show
+        hasSovereignCredentialEnvelope,
+        kSovereignBundleSetting,
+        readSovereignCredential;
 import '../data/storage/file_store.dart'
     show VerifiedFilePieceWrites, kMaxStoredFileBytes;
 import '../data/storage/storage.dart';
@@ -187,12 +190,28 @@ bool _sameBytes(List<int> a, List<int> b) {
   return true;
 }
 
-String _decodeArchivedIdentity(Uint8List bytes) {
+String _decodeArchivedIdentity(Uint8List? bytes) {
+  if (bytes == null || bytes.isEmpty) {
+    throw const TransferException(TransferFailure.corrupt, 'empty node config');
+  }
+  final String config;
   try {
-    return utf8.decode(bytes).trim();
+    config = utf8.decode(bytes).trim();
   } on FormatException {
     throw const TransferException(TransferFailure.corrupt, 'identity encoding');
   }
+  if (config.isEmpty) {
+    throw const TransferException(TransferFailure.corrupt, 'empty node config');
+  }
+  return config;
+}
+
+Uint8List _readArchivedCredential(TransferRecord record) {
+  final bytes = record.payload;
+  if (bytes == null || !hasSovereignCredentialEnvelope(bytes)) {
+    throw const TransferException(TransferFailure.corrupt, 'identity credential');
+  }
+  return bytes;
 }
 
 /// Reads an archive into an open space.
@@ -293,9 +312,7 @@ class DataImporter {
       if (!reader.header.includesIdentity) return null;
       await for (final record in reader.records(password: password)) {
         if (record.kind != TransferRecordKind.identity) continue;
-        final payload = record.payload;
-        if (payload == null || payload.isEmpty) return null;
-        return _decodeArchivedIdentity(payload);
+        return _decodeArchivedIdentity(record.payload);
       }
       // The header said one was coming and none arrived. A file that lied is
       // refused rather than quietly obeyed, the same way the merge refuses it.
@@ -322,11 +339,10 @@ class DataImporter {
   }) async {
     final reader = await DataTransferReader.open(bytes);
     try {
+      if (!reader.header.includesIdentity) return null;
       await for (final record in reader.records(password: password)) {
         if (record.kind != TransferRecordKind.credential) continue;
-        final payload = record.payload;
-        if (payload == null || payload.isEmpty) return null;
-        return Uint8List.fromList(payload);
+        return _readArchivedCredential(record);
       }
       // Absent is ordinary: every archive written before this record existed,
       // and every archive exported without the identity.
@@ -361,13 +377,9 @@ class DataImporter {
     if (identity == null) {
       throw const ImportRefused(ImportRefusal.identityWouldBeReplaced);
     }
-    final configBytes = identity.payload;
-    final bundle = credential?.payload;
     return (
-      config: configBytes == null || configBytes.isEmpty
-          ? null
-          : _decodeArchivedIdentity(configBytes),
-      credential: bundle == null || bundle.isEmpty ? null : bundle,
+      config: _decodeArchivedIdentity(identity.payload),
+      credential: credential == null ? null : _readArchivedCredential(credential),
     );
   }
 
@@ -594,9 +606,7 @@ class DataImporter {
           if (!header.includesIdentity) {
             throw const ImportRefused(ImportRefusal.identityWouldBeReplaced);
           }
-          final payload = record.payload;
-          if (payload == null || payload.isEmpty) break;
-          final incoming = _decodeArchivedIdentity(payload);
+          final incoming = _decodeArchivedIdentity(record.payload);
           final held = (await _storage.loadNodeConfig() ?? '').trim();
           if (!mayApply()) break records;
           // WHAT IS BEING REPLACED, not merely whether something is there.
@@ -635,8 +645,10 @@ class DataImporter {
           // keeps it, and one that holds none takes this — which is the
           // arrangement that makes an archive restore an identity rather than
           // a lookalike.
-          final bundle = record.payload;
-          if (bundle == null || bundle.isEmpty) break;
+          if (!header.includesIdentity) {
+            throw const ImportRefused(ImportRefusal.identityWouldBeReplaced);
+          }
+          final bundle = _readArchivedCredential(record);
           final heldCredential = await readSovereignCredential(_storage);
           if (!mayApply()) break records;
           final mine = heldCredential.bundle;

@@ -69,6 +69,7 @@ String documentExportFailureText(AppL10n l, Object error, String fallback) {
           'destination-changed' => l.exportDestinationChanged,
           'destination-type' => l.exportDestinationNotFile,
           'source-integrity' => l.chatFileIntegrityFailed,
+          'archive-identity' => l.transferExportIdentityUnavailable,
           _ => fallback,
         };
   return error.partialMayRemain

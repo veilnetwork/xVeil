@@ -93,6 +93,8 @@ class _ReadOnly
   @override
   Future<bool> hasFile(String id) => inner.hasFile(id);
   @override
+  Future<int?> fileSize(String id) => inner.fileSize(id);
+  @override
   Future<List<RosterEntry>?> loadRosterForMaintenance() =>
       inner.loadRosterForMaintenance();
   @override

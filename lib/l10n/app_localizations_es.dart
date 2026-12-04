@@ -8081,6 +8081,10 @@ class AppL10nEs extends AppL10n {
       'No se pudo guardar el archivo. Comprueba el destino e inténtalo de nuevo.';
 
   @override
+  String get transferExportIdentityUnavailable =>
+      'Las claves necesarias para restaurar esta identidad no están disponibles. Desactiva «Incluir la identidad» para guardar las conversaciones y los archivos.';
+
+  @override
   String get transferIdentitySwitched =>
       'Cambiaste de identidad, así que no se realizó: pertenece a la identidad desde la que se inició.';
 

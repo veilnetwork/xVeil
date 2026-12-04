@@ -3617,6 +3617,7 @@
   "transferPasswordLabel": "Password",
   "transferWorking": "Working…",
   "transferExportFailed": "Could not save the archive. Check the destination and try again.",
+  "transferExportIdentityUnavailable": "The keys needed to restore this identity are unavailable. Turn off “Include the identity” to save your conversations and files.",
   "transferIdentitySwitched": "You switched identity, so this was not carried out — it belongs to the identity it was started from.",
   "transferProgress": "{done} of {total}",
   "@transferProgress": {

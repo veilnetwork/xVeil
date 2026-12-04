@@ -7981,6 +7981,10 @@ class AppL10nEn extends AppL10n {
       'Could not save the archive. Check the destination and try again.';
 
   @override
+  String get transferExportIdentityUnavailable =>
+      'The keys needed to restore this identity are unavailable. Turn off “Include the identity” to save your conversations and files.';
+
+  @override
   String get transferIdentitySwitched =>
       'You switched identity, so this was not carried out — it belongs to the identity it was started from.';
 

@@ -24,6 +24,7 @@ import 'package:xveil/l10n/app_localizations_en.dart';
 import 'package:xveil/state/app_controller.dart';
 import 'package:xveil/state/cloud_capability_service.dart';
 import 'package:xveil/state/cloud_service.dart';
+import 'package:xveil/state/data_import.dart';
 import 'package:xveil/state/device_sync_appliers.dart';
 import 'package:xveil/state/group_service_providers.dart';
 import 'package:xveil/state/messaging.dart';
@@ -394,6 +395,56 @@ void main() {
         ),
         findsOneWidget,
       );
+      await tester.pumpWidget(const SizedBox());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    'a linked device can export data when its identity keys are unavailable',
+    (tester) async {
+      final refused = _Document();
+      final data = _Document()..release.complete();
+      var selected = 0;
+      await mount(
+        tester,
+        (_) async => ++selected == 1 ? refused : data,
+        deviceId: NodeId(Uint8List(32)..fillRange(0, 32, 7)),
+      );
+      await container
+          .read(storageProvider)
+          .saveNodeConfig('[identity]\nkey = "fixture"');
+      final includeIdentity = find.text(l.transferIncludeIdentity);
+      final exportOpen = find.text(l.transferExportOpen);
+      await tester.ensureVisible(includeIdentity);
+      await tester.tap(includeIdentity);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(exportOpen);
+      await tester.tap(exportOpen);
+      await tester.pumpAndSettle();
+
+      expect(refused.writes, 0);
+      expect(refused.finishing.isCompleted, isFalse);
+      expect(refused.aborts, 1);
+      expect(
+        find.descendant(
+          of: find.byType(SnackBar),
+          matching: find.text(l.transferExportIdentityUnavailable),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.ensureVisible(includeIdentity);
+      await tester.tap(includeIdentity);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(exportOpen);
+      await tester.tap(exportOpen);
+      await tester.pumpAndSettle();
+      expect(data.finishing.isCompleted, isTrue);
+      await tester.runAsync(() async {
+        final header = await DataImporter.inspect(Stream.value(data.bytes));
+        expect(header.includesIdentity, isFalse);
+      });
       await tester.pumpWidget(const SizedBox());
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),

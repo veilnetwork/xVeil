@@ -18,6 +18,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/document_export.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart'
     show kSovereignBundleSetting;
@@ -142,6 +143,17 @@ class _Space implements Storage {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _UnreadableCredentialSpace extends _Space {
+  _UnreadableCredentialSpace()
+    : super(nodeConfig: '[identity]\nkey = "fixture"');
+
+  @override
+  Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async =>
+      fileId == kSovereignBundleSetting
+      ? null
+      : super.loadFile(fileId, maxBytes: maxBytes);
 }
 
 class _ProfileWriteFailureSpace extends _Space {
@@ -1982,6 +1994,164 @@ void main() {
       space.files[kSovereignBundleSetting] = credentialBytes();
       return space;
     }
+
+    test(
+      'an identity export refuses missing or unreadable local keys',
+      () async {
+        final unreadable = _UnreadableCredentialSpace();
+        unreadable.files[kSovereignBundleSetting] = credentialBytes();
+        unreadable.settings[kSovereignBundleSetting] = base64Encode(
+          credentialBytes(),
+        );
+        for (final storage in [
+          _Space(),
+          _Space(nodeConfig: ' \n '),
+          _deviceWithHistory()..files[kSovereignBundleSetting] = Uint8List(0),
+          _deviceWithHistory()..files[kSovereignBundleSetting] = Uint8List(32),
+          unreadable,
+        ]) {
+          var written = 0;
+          final exporter = DataExporter(
+            storage: storage,
+            nodeIdHex: hexOf(1),
+            syncedSettingKeys: {},
+          );
+          await expectLater(
+            exporter.run(
+              includeIdentity: true,
+              sink: (bytes) async => written += bytes.length,
+            ),
+            throwsA(
+              isA<DocumentExportException>().having(
+                (error) => error.stage,
+                'stage',
+                'archive-identity',
+              ),
+            ),
+          );
+          expect(written, 0);
+          final dataOnly = await _exportOf(storage);
+          expect(
+            await DataImporter.readIdentity(Stream.value(dataOnly)),
+            isNull,
+          );
+        }
+      },
+    );
+
+    test(
+      'a linked device cannot back up its identity with only the device key',
+      () async {
+        final source = _deviceWithHistory();
+        final exporter = DataExporter(
+          storage: source,
+          nodeIdHex: hexOf(1),
+          localDeviceNodeIdHex: hexOf(2),
+          syncedSettingKeys: {},
+        );
+        final out = BytesBuilder();
+        Future<DataExportReport> export() => exporter.run(
+          includeIdentity: true,
+          sink: (bytes) async => out.add(bytes),
+        );
+        await expectLater(
+          export(),
+          throwsA(
+            isA<DocumentExportException>().having(
+              (error) => error.stage,
+              'stage',
+              'archive-identity',
+            ),
+          ),
+        );
+        expect(out.length, 0);
+
+        source.settings[kSovereignBundleSetting] = base64Encode(
+          credentialBytes(),
+        );
+        await export();
+        expect(
+          await DataImporter.readCredential(Stream.value(out.toBytes())),
+          credentialBytes(),
+        );
+      },
+    );
+
+    test(
+      'an empty credential record is a damaged archive, not a legacy backup',
+      () async {
+        final out = BytesBuilder();
+        final writer = await DataTransferWriter.open(
+          sink: (bytes) async => out.add(bytes),
+          header: TransferHeader(
+            createdMs: 1,
+            nodeIdHex: hexOf(1),
+            includesIdentity: true,
+            includesFiles: false,
+          ),
+        );
+        await writer.add(
+          TransferRecord(
+            kind: TransferRecordKind.identity,
+            payload: utf8.encode('[identity]\nkey = "fixture"'),
+          ),
+        );
+        await writer.add(
+          TransferRecord(
+            kind: TransferRecordKind.credential,
+            payload: Uint8List(0),
+          ),
+        );
+        await writer.close();
+        final reader = await DataTransferReader.open(
+          Stream.value(out.toBytes()),
+        );
+        try {
+          await expectLater(
+            DataImporter.readIdentityMaterial(reader),
+            throwsA(
+              isA<TransferException>().having(
+                (error) => error.failure,
+                'failure',
+                TransferFailure.corrupt,
+              ),
+            ),
+          );
+        } finally {
+          await reader.close();
+        }
+      },
+    );
+
+    test('a data-only archive cannot install a credential record', () async {
+      final out = BytesBuilder();
+      final writer = await DataTransferWriter.open(
+        sink: (bytes) async => out.add(bytes),
+        header: TransferHeader(
+          createdMs: 1,
+          nodeIdHex: hexOf(1),
+          includesIdentity: false,
+          includesFiles: false,
+        ),
+      );
+      await writer.add(
+        TransferRecord(
+          kind: TransferRecordKind.credential,
+          payload: credentialBytes(),
+        ),
+      );
+      await writer.close();
+      final storage = _Space();
+      await expectLater(
+        DataImporter(
+          storage: storage,
+          appliers: _Collector().appliers,
+          selfNodeIdHex: hexOf(1),
+        ).run(bytes: Stream.value(out.toBytes())),
+        throwsA(isA<ImportRefused>()),
+      );
+      expect(storage.files[kSovereignBundleSetting], isNull);
+    });
 
     test('an identity export carries it, and a fresh device takes it', () async {
       final archive = await _exportOf(

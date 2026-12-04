@@ -13838,6 +13838,12 @@ abstract class AppL10n {
   /// **'Could not save the archive. Check the destination and try again.'**
   String get transferExportFailed;
 
+  /// No description provided for @transferExportIdentityUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The keys needed to restore this identity are unavailable. Turn off “Include the identity” to save your conversations and files.'**
+  String get transferExportIdentityUnavailable;
+
   /// No description provided for @transferIdentitySwitched.
   ///
   /// In en, this message translates to:

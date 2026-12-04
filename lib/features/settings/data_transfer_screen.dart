@@ -209,6 +209,7 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
       final exporter = DataExporter(
         storage: owner.storage,
         nodeIdHex: owner.selfHex,
+        localDeviceNodeIdHex: owner.deviceHex,
         syncedSettingKeys: ref
             .read(deviceSettingsSyncHubProvider)
             .syncedKeys

@@ -181,7 +181,15 @@ Future<({Uint8List? bundle, bool corrupt})> readSovereignCredential(
 ) async {
   Uint8List? file;
   try {
-    file = await storage.loadFile(kSovereignBundleSetting);
+    file = await storage.loadFile(
+      kSovereignBundleSetting,
+      maxBytes: kMaxSovereignCredentialBytes,
+    );
+    if (file == null &&
+        (await storage.fileSize(kSovereignBundleSetting) != null ||
+            await storage.hasFile(kSovereignBundleSetting))) {
+      return (bundle: null, corrupt: true);
+    }
   } catch (_) {
     return (bundle: null, corrupt: true);
   }
@@ -272,6 +280,16 @@ class SovereignRestoreRefused implements Exception {
 /// raw; the margin is for a format that grows, not for a file that is really
 /// something else.
 const int kMaxSovereignCredentialBytes = 16 * 1024;
+
+/// A basic envelope check before carrying a credential into or out of an
+/// archive. The native opener still authenticates it with the recovery secret.
+bool hasSovereignCredentialEnvelope(Uint8List bytes) {
+  if (bytes.length <= 4 || bytes.length > kMaxSovereignCredentialBytes) {
+    return false;
+  }
+  final magic = String.fromCharCodes(bytes.take(4));
+  return magic == 'XVSB' || magic == 'XVRC';
+}
 
 /// Records a verified file export or a restore from a certificate file in this
 /// identity's local container. It cannot tell whether that file still exists,

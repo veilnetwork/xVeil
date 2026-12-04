@@ -31,7 +31,7 @@ import 'dart:typed_data';
 
 import '../core/document_export.dart' show DocumentExportException;
 import '../data/node/sovereign_identity_material.dart'
-    show readSovereignCredential;
+    show hasSovereignCredentialEnvelope, readSovereignCredential;
 import '../data/storage/file_store.dart' show kMaxStoredFileBytes;
 import '../data/storage/storage.dart';
 import '../domain/chat.dart';
@@ -152,6 +152,7 @@ class DataExporter {
   DataExporter({
     required Storage storage,
     required String nodeIdHex,
+    String? localDeviceNodeIdHex,
     required Set<String> syncedSettingKeys,
     ArchiveGroups? groups,
     List<ArchiveCloud> cloud = const [],
@@ -160,6 +161,7 @@ class DataExporter {
   }) : this._(
          storage,
          nodeIdHex,
+         localDeviceNodeIdHex,
          syncedSettingKeys,
          groups,
          cloud,
@@ -172,6 +174,7 @@ class DataExporter {
   DataExporter._(
     this._storage,
     this._nodeIdHex,
+    this._localDeviceNodeIdHex,
     this._syncedSettingKeys,
     this._groups,
     this._cloud,
@@ -197,6 +200,7 @@ class DataExporter {
   final List<ArchiveCloud> _cloud;
 
   final String _nodeIdHex;
+  final String? _localDeviceNodeIdHex;
 
   /// The settings the device-group sync carries, asked of the hub rather than
   /// copied from it — see [DeviceSettingsSyncHub.syncedKeys].
@@ -212,7 +216,7 @@ class DataExporter {
       if (key.startsWith('set:')) key.substring('set:'.length),
   ];
 
-  /// Count what is there, without reading a byte of file content.
+  /// Count what is there without reading attachment payloads.
   Future<DataExportPlan> plan() async {
     final conversations = await _storage.loadConversations();
     var messages = 0;
@@ -294,6 +298,7 @@ class DataExporter {
     void Function(int done, int total)? onProgress,
     TransferSeal? cost,
   }) async {
+    final identity = includeIdentity ? await _readIdentity() : null;
     final counted = await plan();
     var written = 0;
     var total =
@@ -378,15 +383,14 @@ class DataExporter {
     step();
 
     // 2. The identity itself, if asked for.
-    if (includeIdentity) {
-      final toml = await _storage.loadNodeConfig();
-      if (toml != null) {
-        final payload = Uint8List.fromList(utf8.encode(toml));
-        await writer.add(
-          TransferRecord(kind: TransferRecordKind.identity, payload: payload),
-        );
-        records++;
-      }
+    if (identity != null) {
+      await writer.add(
+        TransferRecord(
+          kind: TransferRecordKind.identity,
+          payload: utf8.encode(identity.config),
+        ),
+      );
+      records++;
       // AND THE CREDENTIAL, which is the part that is actually the identity.
       //
       // The node config above is the transport key. The address a person's
@@ -400,13 +404,11 @@ class DataExporter {
       // archive carries a locked box: an XVSB still needs the 24 words and an
       // XVRC still needs its code, so an archive alone is not the identity
       // even when it is not sealed.
-      final credential = await readSovereignCredential(_storage);
-      final bundle = credential.bundle;
-      if (bundle != null && bundle.isNotEmpty) {
+      if (identity.credential case final bundle?) {
         await writer.add(
           TransferRecord(
             kind: TransferRecordKind.credential,
-            payload: Uint8List.fromList(bundle),
+            payload: bundle,
           ),
         );
         records++;
@@ -655,6 +657,23 @@ class DataExporter {
     ?message.fileId,
     ?message.fileContentId,
   }.where((id) => _attachmentFileId.hasMatch(id));
+
+  Future<({String config, Uint8List? credential})> _readIdentity() async {
+    final config = await _storage.loadNodeConfig();
+    if (config == null || config.trim().isEmpty) {
+      throw const DocumentExportException('archive-identity');
+    }
+    final credential = await readSovereignCredential(_storage);
+    final bundle = credential.bundle;
+    // A linked device's transport config cannot recreate its public identity.
+    final deviceId = _localDeviceNodeIdHex;
+    final linked = deviceId != null && _nodeIdHex != deviceId;
+    if (credential.corrupt ||
+        (bundle == null ? linked : !hasSovereignCredentialEnvelope(bundle))) {
+      throw const DocumentExportException('archive-identity');
+    }
+    return (config: config, credential: bundle);
+  }
 
   Future<_ArchiveManifest> _readManifest(String id) async {
     final key = '$kContentManifestFilePrefix$id';
