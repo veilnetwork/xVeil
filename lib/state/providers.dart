@@ -468,7 +468,12 @@ final nodeControllerProvider = Provider<NodeController>((ref) {
 
 final veilTransportProvider = Provider<VeilTransport>((ref) {
   final stack = ref.watch(realStackProvider);
-  if (stack != null) return stack.transport; // owned/disposed by the stack
+  return stack?.transport ?? ref.watch(fallbackVeilTransportProvider);
+});
+
+/// Also used to prepare an offline identity's display ID before changing the
+/// active stack. The previous identity may still have a real transport then.
+final fallbackVeilTransportProvider = Provider.autoDispose<VeilTransport>((ref) {
   // NO REAL STACK. What stands in depends on the build (audit XV-01).
   //
   // `LoopbackTransport` echoes every send back as an inbound message FROM the

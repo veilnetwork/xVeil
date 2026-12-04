@@ -4180,86 +4180,52 @@ class AppController extends Notifier<AppState> {
   }
 
   Future<void> _activateOnline(String label, List<String> identities) async {
-    // FIRST STATEMENT, before any await. A generation taken later is the
-    // generation of whatever happened during the wait: `lock()` bumps it at
-    // its very first line and publishes `locked` at its last, so a lock
-    // landing inside `_dropPostedNotifications` handed this switch the
-    // POST-LOCK number. `_supersededSince` then compared the new value with
-    // itself, said nothing had superseded us, and let `ready` be published
-    // over a lock screen the person had just raised (report18 XV18-M7).
     final gen = _lifecycle;
-    // And which activation this is. A second switch started while this one is
-    // reading a profile makes this one stale, and a stale activation must
-    // publish NOTHING — not the view, not the state.
     final activation = ++_activation;
-    // BEFORE the view is re-pointed: from here on, this identity is the one a
-    // reply would be sent from, and no alert from the one being left behind
-    // may still be on screen offering to send it.
-    _stopMediaCapture();
-    await _dropPostedNotifications();
-    if (_supersededSince(gen)) {
-      devLog(() => 'xVeil[all-online]: locked mid-activate — staying locked');
-      return;
-    }
-    if (activation != _activation) {
-      devLog(() => 'xVeil[all-online]: superseded by a later switch');
-      return;
-    }
-    // And the session may be gone with it. `!` here threw an unhandled
-    // null-check across the switch when a lock got there first, which is the
-    // same window by another name.
     final session = ref.read(sessionProvider);
-    if (session == null) {
-      devLog(() => 'xVeil[all-online]: no session mid-activate — staying put');
+    if (session == null) return;
+    bool isCurrent() =>
+        ref.mounted &&
+        !_supersededSince(gen) &&
+        activation == _activation &&
+        identical(ref.read(sessionProvider), session);
+
+    _stopMediaCapture();
+    // Read through the target's hosted handle while the old screen and its
+    // services still point at the same identity.
+    final storage = session.storageFor(label);
+    final stack = session.stackFor(label);
+    final UserProfile? loaded;
+    try {
+      loaded = await storage?.loadProfile();
+    } catch (error, stackTrace) {
+      if (!isCurrent()) return;
+      if (error is! CorruptIdentityRecord) rethrow;
+      await _haltOnDamagedIdentity(error, stackTrace);
       return;
     }
+    if (!isCurrent()) return;
+    final profile = loaded ?? _profileOfSpaceWithNoRecord();
+    final nodeId =
+        stack?.myInvite.nodeId ??
+        await ref.read(fallbackVeilTransportProvider).nodeId();
+    if (!isCurrent()) return;
+    await _dropPostedNotifications();
+    if (!isCurrent()) return;
+
+    // Publish the prepared view without yielding between its service routes
+    // and the identity displayed on screen.
     _activeLabel = label;
     ref.read(activeIdentityProvider.notifier).state = label;
-    final stack = session.stackFor(label);
     ref.read(realStackProvider.notifier).state = stack;
-    // Follow the identity being shown. Its node was booted with ITS answer; a
-    // screen still rendering the previously active identity's would report the
-    // wrong posture for this one and write over it if touched.
     final seedsAnswer = session.usesBundledSeeds(label);
     if (seedsAnswer != null &&
         ref.read(bundledSeedsChoiceProvider) != seedsAnswer) {
       ref.read(bundledSeedsChoiceProvider.notifier).state = seedsAnswer;
     }
-    final st = session.storageFor(label);
-    // Providers now resolve to this label's own hosted space. Internal session
-    // setup also takes leases, before the outer operation has returned.
+    // Internal session setup can take a lease before its caller returns.
     for (final owner in [_identityEditOwner, _identityViewOwner]) {
       if (owner != null && owner.current()) owner.viewReadable = true;
-    }
-    // Same damaged-vs-absent split as the one-active path (audit XV-13), with
-    // one honest difference: all-online has ALREADY booted every node by the
-    // time we get here, so — unlike [_loadProfileOrHalt] on unlock — this
-    // cannot promise the space was never written to. It promises the smaller
-    // thing that still matters: no session opens on top of a damaged record.
-    final UserProfile? loaded;
-    try {
-      loaded = st != null ? await st.loadProfile() : null;
-    } on CorruptIdentityRecord catch (e, stk) {
-      await _haltOnDamagedIdentity(e, stk);
-      return;
-    }
-    final profile = loaded ?? _profileOfSpaceWithNoRecord();
-    final nodeId = stack != null
-        ? stack.myInvite.nodeId
-        : await ref.read(veilTransportProvider).nodeId();
-    if (_supersededSince(gen)) {
-      // Locked while the profile / node id was being read. `ready` here would
-      // put the messenger back over a lock screen the user just raised.
-      devLog(() => 'xVeil[all-online]: locked mid-activate — staying locked');
-      return;
-    }
-    if (activation != _activation) {
-      // Another switch overtook this one while the profile was being read. It
-      // has already pointed the providers at ITS identity; publishing here
-      // would leave the screen naming one identity while every write went to
-      // the other.
-      devLog(() => 'xVeil[all-online]: superseded before publish');
-      return;
     }
     _restoreAccessVerifier();
     state = AppState(

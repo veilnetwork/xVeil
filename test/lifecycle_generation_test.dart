@@ -20,6 +20,7 @@ import 'package:xveil/domain/identity.dart';
 import 'package:xveil/domain/roster.dart';
 import 'package:xveil/state/app_controller.dart';
 import 'package:xveil/state/keep_all_online_controller.dart';
+import 'package:xveil/state/messaging_providers.dart';
 import 'package:xveil/state/multi_identity_session.dart';
 import 'package:xveil/data/notifications/notification_service.dart';
 import 'package:xveil/state/notifications.dart';
@@ -108,14 +109,24 @@ class _RecordingBacking implements AsyncMultiSpaceBacking {
   _RecordingBacking(this._inner);
   final MultiSpaceBacking _inner;
   var closed = 0;
+  Future<Uint8List?> Function()? nextProfileRead;
 
   @override
   Future<int> openSpace(Uint8List keys) async => _inner.openSpace(keys);
   @override
   Future<int> commit(int id, List<KvLogOp> ops) async => _inner.commit(id, ops);
   @override
-  Future<Uint8List?> get(int id, int namespace, Uint8List key) async =>
-      _inner.get(id, namespace, key);
+  Future<Uint8List?> get(int id, int namespace, Uint8List key) async {
+    final read = nextProfileRead;
+    if (read != null &&
+        namespace == Ns.settings &&
+        String.fromCharCodes(key) == 'identity') {
+      nextProfileRead = null;
+      return read();
+    }
+    return _inner.get(id, namespace, key);
+  }
+
   @override
   Future<Uint8List?> readLog(int id, int namespace, int logId) async =>
       _inner.readLog(id, namespace, logId);
@@ -742,6 +753,68 @@ void main() {
       expect(c.read(appControllerProvider).activeIdentity, other);
     },
   );
+
+  for (final outcome in [
+    'ready',
+    'obsolete damaged profile',
+    'obsolete read error',
+  ]) {
+    test(
+      'a held hosted profile cannot publish a split or obsolete view ($outcome)',
+      () async {
+        final superseded = outcome != 'ready';
+        final h = await _allOnlineHarness();
+        final c = h.container;
+        h.gate.complete();
+        await h.controller.unlock('masterpw');
+        final first = c.read(appControllerProvider).activeIdentity!;
+        final other = first == 'alice' ? 'bob' : 'alice';
+        final firstStorage = c.read(storageProvider);
+        final session = c.read(sessionProvider)!;
+        final entered = Completer<void>();
+        final read = Completer<Uint8List?>();
+        h.backing.nextProfileRead = () {
+          entered.complete();
+          return read.future;
+        };
+        final switching = h.controller.switchIdentity(other);
+        try {
+          await entered.future;
+          if (superseded) {
+            await h.controller.switchIdentity(first);
+            if (outcome == 'obsolete damaged profile') {
+              read.complete(Uint8List.fromList('{'.codeUnits));
+            } else {
+              read.completeError(StateError('fixture storage read failed'));
+            }
+          } else {
+            expect(c.read(appControllerProvider).activeIdentity, first);
+            expect(c.read(activeIdentityProvider), first);
+            expect(c.read(storageProvider), same(firstStorage));
+            expect(
+              c.read(messagingServiceProvider),
+              same(session.messagingFor(first)),
+            );
+            read.complete(
+              Uint8List.fromList('{"dn":"target profile"}'.codeUnits),
+            );
+          }
+          await switching;
+          final chosen = superseded ? first : other;
+          expect(c.read(appControllerProvider).phase, AppPhase.ready);
+          expect(c.read(appControllerProvider).activeIdentity, chosen);
+          expect(c.read(storageProvider), same(session.storageFor(chosen)));
+        } finally {
+          if (!read.isCompleted) read.complete(null);
+          try {
+            await switching;
+          } finally {
+            await h.controller.lock();
+          }
+        }
+      },
+    );
+  }
 
   test('all-online CONTROL: with no lock the same boot reaches ready and the '
       'session IS published', () async {
