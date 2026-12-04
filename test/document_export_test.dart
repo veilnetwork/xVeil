@@ -672,6 +672,62 @@ void main() {
     },
   );
 
+  test('a corrupt attachment preserves an existing backup archive', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    final dir = Directory.systemTemp.createTempSync('xveil-backup-integrity-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final target = _existingExport(dir, filename, 'previous backup');
+    FilePickerPlatform.instance = _LocalPicker(target.path);
+    final storage = HiddenVolumeStorage.fromStore(FakeKvLogStore());
+    addTearDown(storage.close);
+    final bytes = Uint8List.fromList(List.generate(2501, (i) => i % 251));
+    final manifest = ContentManifest.fromBytes(
+      'attachment.bin',
+      bytes,
+      pieceSize: 1024,
+    );
+    final id = manifest.contentId;
+    await storage.storeFile(
+      '$kContentManifestFilePrefix$id',
+      utf8.encode(jsonEncode(manifest.toJson())),
+    );
+    await storage.storeFile(id, Uint8List.fromList(bytes)..[2048] ^= 0xff);
+    final source = await exporter(storage: storage);
+    Future<DataExportReport?> save() => exportDataArchive(
+      exporter: source,
+      name: filename,
+      stillOurs: () => true,
+      includeIdentity: false,
+      includeFiles: true,
+      pick: _openTestExport,
+    );
+    await expectLater(
+      save(),
+      throwsA(
+        isA<DocumentExportException>().having(
+          (e) => e.stage,
+          'stage',
+          'source-integrity',
+        ),
+      ),
+    );
+    expect(await target.readAsString(), 'previous backup');
+    expect(dir.listSync().map((entry) => entry.path), [target.path]);
+
+    await storage.storeFile(id, bytes);
+    expect((await save())?.files, 1);
+    final reader = await DataTransferReader.open(target.openRead());
+    try {
+      final records = await reader.records().toList();
+      expect(
+        records.singleWhere((record) => record.meta['id'] == id).payload,
+        bytes,
+      );
+    } finally {
+      await reader.close();
+    }
+  });
+
   test(
     'desktop publication preserves the destination after the owner leaves',
     () async {

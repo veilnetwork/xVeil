@@ -29,11 +29,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../core/document_export.dart' show DocumentExportException;
 import '../data/node/sovereign_identity_material.dart'
     show readSovereignCredential;
 import '../data/storage/file_store.dart' show kMaxStoredFileBytes;
 import '../data/storage/storage.dart';
 import '../domain/chat.dart';
+import '../domain/chat_file_export.dart' show requireVerifiedExportPiece;
 import '../domain/content_manifest.dart';
 import '../domain/data_transfer.dart';
 import '../domain/device_sync.dart';
@@ -45,6 +47,12 @@ import '../domain/contact_preferences.dart';
 /// Files above this limit keep their manifest but omit their payload. Export
 /// streams the bytes, but the importer still holds one archive record in RAM.
 const int kExportFileByteCeiling = 64 * 1024 * 1024;
+
+typedef _ArchiveManifest = ({
+  Uint8List? bytes,
+  ContentManifest? manifest,
+  bool recorded,
+});
 
 /// What an export would contain — answered before it runs, so the person can
 /// be asked about the files with the two sizes in front of them.
@@ -67,7 +75,7 @@ class DataExportPlan {
   final int settings;
   final int callLogEntries;
 
-  /// Files whose bytes CAN be carried.
+  /// Stored payloads with a usable layout, before checking their bytes.
   final int files;
   final int fileBytes;
 
@@ -241,10 +249,7 @@ class DataExporter {
         oversize++;
         continue;
       }
-      if (size > kMaxStoredFileBytes) {
-        final bytes = await _storage.loadFile('$kContentManifestFilePrefix$id');
-        if (archivedFileManifest(id, bytes)?.size != size) continue;
-      }
+      if (!_canExportPayload(size, await _readManifest(id))) continue;
       files++;
       fileBytes += size;
     }
@@ -564,10 +569,9 @@ class DataExporter {
     //    without holding a gigabyte — and the content MANIFESTS beside them.
     //
     //    A manifest (`mf:<cid>`) is how a piecewise-stored blob is read back
-    //    and how a device knows a piece of content exists at all. It is a few
-    //    hundred bytes, and it travels whether or not the bytes do: an archive
-    //    without files still tells the restored device what this identity has,
-    //    so the content can be fetched from a peer instead of being invisible.
+    //    and how a device knows a piece of content exists. A valid manifest
+    //    travels even in an archive without file bytes, so the restored device
+    //    can still fetch those files from a peer.
     //    `storedContentIds` holds bare cids — a cid is in it when it has a
     //    payload OR a manifest — so the manifest is asked for by name.
     final skipped = <String>[];
@@ -578,14 +582,13 @@ class DataExporter {
       ...snapshot.storedContentIds,
       ...attachments,
     }.where(isTransferableFileId)) {
-      final manifestId = '$kContentManifestFilePrefix$id';
-      final manifest = await _storage.loadFile(manifestId);
-      if (manifest != null && manifest.isNotEmpty) {
+      final descriptor = await _readManifest(id);
+      if (descriptor.bytes case final bytes?) {
         await writer.add(
           TransferRecord(
             kind: TransferRecordKind.file,
-            meta: {'id': manifestId},
-            payload: manifest,
+            meta: {'id': '$kContentManifestFilePrefix$id'},
+            payload: bytes,
           ),
         );
         records++;
@@ -599,8 +602,7 @@ class DataExporter {
       if (size == null ||
           size > _fileCeiling ||
           !await _storage.hasFile(id) ||
-          (size > kMaxStoredFileBytes &&
-              archivedFileManifest(id, manifest)?.size != size)) {
+          !_canExportPayload(size, descriptor)) {
         skipped.add(id);
         continue;
       }
@@ -608,7 +610,7 @@ class DataExporter {
         kind: TransferRecordKind.file,
         meta: {'id': id},
         length: size,
-        payload: _fileChunks(id, size),
+        payload: _fileChunks(id, size, descriptor.manifest),
       );
       records++;
       files++;
@@ -654,17 +656,45 @@ class DataExporter {
     ?message.fileContentId,
   }.where((id) => _attachmentFileId.hasMatch(id));
 
-  Stream<List<int>> _fileChunks(String id, int size) async* {
+  Future<_ArchiveManifest> _readManifest(String id) async {
+    final key = '$kContentManifestFilePrefix$id';
+    final bytes = await _storage.loadFile(key, maxBytes: kMaxStoredFileBytes);
+    final manifest = archivedFileManifest(id, bytes);
+    final recorded =
+        bytes != null ||
+        await _storage.fileSize(key) != null ||
+        await _storage.hasFile(key);
+    return (
+      bytes: manifest == null ? null : bytes,
+      manifest: manifest,
+      recorded: recorded,
+    );
+  }
+
+  // Only short legacy attachments can be restored without a known layout.
+  bool _canExportPayload(int size, _ArchiveManifest descriptor) {
+    if (descriptor.manifest case final manifest?) return manifest.size == size;
+    return !descriptor.recorded && size <= kMaxStoredFileBytes;
+  }
+
+  Stream<List<int>> _fileChunks(
+    String id,
+    int size,
+    ContentManifest? manifest,
+  ) async* {
     const window = 1 << 20;
     var offset = 0;
+    final blockSize = manifest?.pieceSize ?? window;
     while (offset < size) {
-      final want = (size - offset) < window ? (size - offset) : window;
+      final want = (size - offset).clamp(0, blockSize);
       final chunk = await _storage.readFileRange(id, offset, want);
-      if (chunk == null || chunk.isEmpty) {
-        throw StateError('file $id ended at $offset of $size');
+      if (chunk == null || chunk.length != want) {
+        throw const DocumentExportException('source-integrity');
       }
-      offset += chunk.length;
-      yield chunk;
+      yield manifest == null
+          ? chunk
+          : requireVerifiedExportPiece(manifest, offset, chunk);
+      offset += want;
     }
   }
 }

@@ -396,19 +396,34 @@ void main() {
   );
 
   test(
-    'manifest-only content is skipped, while a real empty file travels',
+    'export preserves valid manifests and empty files while omitting unusable data',
     () async {
       final space = _Space();
-      final cid = List.filled(64, 'a').join();
-      space.files['$kContentManifestFilePrefix$cid'] = Uint8List.fromList([1]);
+      final manifest = ContentManifest.fromBytes('pending.bin', Uint8List(1));
+      final cid = manifest.contentId;
+      final manifestId = '$kContentManifestFilePrefix$cid';
+      final manifestBytes = utf8.encode(jsonEncode(manifest.toJson()));
+      final damagedId = 'a' * 64;
+      final damagedManifestId = '$kContentManifestFilePrefix$damagedId';
+      final short = ContentManifest.fromBytes('short.bin', Uint8List(3));
+      final shortId = short.contentId;
+      final shortManifestId = '$kContentManifestFilePrefix$shortId';
+      final shortManifestBytes = utf8.encode(jsonEncode(short.toJson()));
+      space.files[manifestId] = manifestBytes;
+      space.files[damagedManifestId] = Uint8List.fromList([1]);
+      space.files[damagedId] = Uint8List.fromList([1, 2, 3]);
+      space.files[shortManifestId] = shortManifestBytes;
+      space.files[shortId] = Uint8List(2);
       space.files['empty'] = Uint8List(0);
       final out = BytesBuilder();
-      final report = await DataExporter(
+      final exporter = DataExporter(
         storage: space,
         nodeIdHex: hexOf(1),
         syncedSettingKeys: {},
-      ).run(sink: (b) async => out.add(b), includeFiles: true);
-      expect(report.skippedFiles, contains(cid));
+      );
+      expect((await exporter.plan()).files, 1);
+      final report = await exporter.run(sink: (b) async => out.add(b));
+      expect(report.skippedFiles, unorderedEquals([cid, damagedId, shortId]));
       final target = _Space();
       await DataImporter(
         storage: target,
@@ -417,7 +432,11 @@ void main() {
       ).run(bytes: Stream.value(out.takeBytes()));
       expect(target.files.containsKey(cid), isFalse);
       expect(target.files['empty'], isEmpty);
-      expect(target.files['$kContentManifestFilePrefix$cid'], [1]);
+      expect(target.files[manifestId], manifestBytes);
+      expect(target.files[damagedId], isNull);
+      expect(target.files[damagedManifestId], isNull);
+      expect(target.files[shortId], isNull);
+      expect(target.files[shortManifestId], shortManifestBytes);
     },
   );
 
@@ -1369,11 +1388,12 @@ void main() {
   /// without files said nothing about what this identity had.
   test('content manifests travel, with or without the bytes', () async {
     final space = _deviceWithHistory();
-    const cid =
-        'abababababababababababababababababababababababababababababababab';
-    space.files[cid] = Uint8List.fromList([1, 2, 3, 4]);
+    final bytes = Uint8List.fromList([1, 2, 3, 4]);
+    final manifest = ContentManifest.fromBytes('attachment.bin', bytes);
+    final cid = manifest.contentId;
+    space.files[cid] = bytes;
     space.files['$kContentManifestFilePrefix$cid'] = Uint8List.fromList(
-      utf8.encode('{"contentId":"$cid","size":4}'),
+      utf8.encode(jsonEncode(manifest.toJson())),
     );
 
     final withoutFiles = await _exportOf(space, includeFiles: false);

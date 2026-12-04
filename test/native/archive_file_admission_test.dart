@@ -179,6 +179,7 @@ void main() {
         'partial.bin',
         bytes,
         pieceSize: 2,
+        chunkBytes: 2,
       );
       final id = manifest.contentId;
       final manifestId = '$kContentManifestFilePrefix$id';
