@@ -631,6 +631,7 @@ class VeilCallMediaController implements CallMediaController {
   }
 
   Timer? _controlPollTimer;
+  int? _controlReadyChannel;
 
   @override
   Stream<CallSignal> get peerCallControl => _peerCallControl.stream;
@@ -649,8 +650,13 @@ class VeilCallMediaController implements CallMediaController {
   Stream<String> get cameraUnavailable => _cameraUnavailable.stream;
 
   @override
-  bool get canReceiveEphemeralHealth =>
-      _engine != null && _chan != null && _transport.hasCallControl(_chan!);
+  bool get canReceiveEphemeralHealth {
+    final channel = _chan;
+    return _engine != null &&
+        channel != null &&
+        _controlReadyChannel == channel &&
+        _transport.hasCallControl(channel);
+  }
 
   @override
   bool sendEphemeralCallControl(CallSignal signal) {
@@ -682,18 +688,34 @@ class VeilCallMediaController implements CallMediaController {
 
   void _startControlPolling() {
     _controlPollTimer?.cancel();
-    if (!_transport.supportsCallControl) return;
+    _controlReadyChannel = null;
+    try {
+      if (!_transport.supportsCallControl) return;
+    } catch (_) {
+      diagnosticJournal.recordCallMediaControlFailure(
+        CallMediaControlOperation.readiness,
+      );
+    }
+    final epoch = _mediaEpoch;
     _controlPollTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
       final call = _activeCall;
-      if (call == null) return;
+      if (call == null || _mediaEpoch != epoch) return;
       final active = _chan;
       if (_peerRelayProbes.hasListener &&
           active != null &&
-          _chanTransport == CallTransportKind.p2p &&
-          _transport.takeRelayProbeRequest(active)) {
-        _peerRelayProbes.add(call);
+          _chanTransport == CallTransportKind.p2p) {
+        try {
+          if (_transport.takeRelayProbeRequest(active)) {
+            _peerRelayProbes.add(call);
+          }
+        } catch (_) {
+          diagnosticJournal.recordCallMediaControlFailure(
+            CallMediaControlOperation.probe,
+          );
+        }
       }
-      if ((call.peerProtocolVersion ?? 1) < kCallCompactHealthMinVersion) {
+      if (_mediaEpoch != epoch ||
+          (call.peerProtocolVersion ?? 1) < kCallCompactHealthMinVersion) {
         return;
       }
       // Older receive bindings remain valid through a make-before-break
@@ -704,7 +726,18 @@ class VeilCallMediaController implements CallMediaController {
         ..._receiveOnlyChannels.values,
       };
       for (final channel in channels) {
-        for (final bytes in _transport.pollCallControl(channel)) {
+        final List<Uint8List> packets;
+        try {
+          packets = _transport.pollCallControl(channel);
+          if (channel == _chan) _controlReadyChannel = channel;
+        } catch (_) {
+          if (channel == _chan) _controlReadyChannel = null;
+          diagnosticJournal.recordCallMediaControlFailure(
+            CallMediaControlOperation.receive,
+          );
+          continue;
+        }
+        for (final bytes in packets) {
           CallSignal? signal;
           try {
             signal = CallSignal.tryDecode(utf8.decode(bytes));
@@ -3355,6 +3388,7 @@ class VeilCallMediaController implements CallMediaController {
     _sourceFeedbackPending = false;
     _controlPollTimer?.cancel();
     _controlPollTimer = null;
+    _controlReadyChannel = null;
     // Retain the last real receipt across an internal rebuild. Rebase the
     // counter only after the replacement engine exists in start(): an old
     // engine still finishing teardown must not replay its count as new life.

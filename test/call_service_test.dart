@@ -3571,6 +3571,76 @@ void main() {
       });
     });
 
+    test('compact control faults still send regular call health', () {
+      diagnosticJournal.clear();
+      fakeAsync((async) {
+        final wire = _FakeMessaging();
+        final media = _CompactHealthMedia()
+          ..openedTransport = CallTransportKind.relay;
+        final service = CallService(wire, now: clock.now, media: media)
+          ..start();
+        const callId = 'compact-failure';
+        try {
+          wire.onCallSignal!(peer, offer(callId));
+          unawaited(service.accept());
+          async.flushMicrotasks();
+          wire.sent.clear();
+          void tick() {
+            wire.onCallSignal!(
+              peer,
+              CallSignal(
+                callId: callId,
+                type: CallSignalType.health,
+                compactHealthReady: true,
+                sentAtMs: clock.now().millisecondsSinceEpoch,
+              ),
+            );
+            media.rxAt = clock.now();
+            async.elapse(kCallHeartbeatInterval);
+            async.flushMicrotasks();
+          }
+
+          tick();
+          expect(wire.sent.single.compactHealthReady, isTrue);
+          wire.sent.clear();
+
+          media.rejectCompactSend = true;
+          unawaited(service.setMicEnabled(false));
+          async.flushMicrotasks();
+          expect(wire.sent.single.capture?.audio, isFalse);
+          expect(wire.sent.single.compactHealthReady, isTrue);
+          expect(media.compact, isEmpty);
+          if (kDiagnosticReportEnabled) {
+            final evidence = diagnosticJournal.toJson()['last_evidence'] as Map;
+            expect((evidence['callMediaControlFailed'] as Map)['values'], {
+              'code': CallMediaControlOperation.send.index,
+            });
+          }
+          wire.sent.clear();
+
+          media.rejectCompactSend = false;
+          media.rejectCompactReadiness = true;
+          tick();
+          expect(wire.sent.single.compactHealthReady, isFalse);
+          expect(media.compact, isEmpty);
+          if (kDiagnosticReportEnabled) {
+            final counts = diagnosticJournal.toJson()['counts'] as Map;
+            expect(counts['callMediaControlFailed'], 2);
+          }
+          wire.sent.clear();
+
+          media.rejectCompactReadiness = false;
+          tick();
+          expect(media.compact.single.capture?.audio, isFalse);
+          expect(wire.sent, isEmpty);
+          expect(service.current?.status, CallStatus.active);
+        } finally {
+          service.dispose();
+          async.flushMicrotasks();
+        }
+      });
+    });
+
     test('compact receiver readiness must be fresh and can be withdrawn', () {
       fakeAsync((async) {
         final fake = _FakeMessaging();
@@ -13834,16 +13904,24 @@ class _CompactHealthMedia extends _FakeMedia {
   final health = StreamController<CallSignal>.broadcast();
   final compact = <CallSignal>[];
   bool admit = true;
+  bool rejectCompactReadiness = false;
+  bool rejectCompactSend = false;
   void Function(CallSignal)? onCompact;
 
   @override
   Stream<CallSignal> get peerCallControl => health.stream;
 
   @override
-  bool get canReceiveEphemeralHealth => true;
+  bool get canReceiveEphemeralHealth {
+    if (rejectCompactReadiness) {
+      throw StateError('compact receiver unavailable');
+    }
+    return true;
+  }
 
   @override
   bool sendEphemeralCallControl(CallSignal signal) {
+    if (rejectCompactSend) throw StateError('compact sender unavailable');
     if (!admit) return false;
     compact.add(signal);
     onCompact?.call(signal);

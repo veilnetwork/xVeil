@@ -86,7 +86,11 @@ enum DiagnosticEvent {
   callSetupBlocked,
   groupCallAdmissionTimeout,
   groupCallSetupTimeout,
+  callMediaControlFailed,
 }
+
+/// Stages on the optional call-key-authenticated media control lane.
+enum CallMediaControlOperation { readiness, send, probe, receive }
 
 enum SpaceDiscoveryFailureStage {
   transportUnavailable,
@@ -448,6 +452,13 @@ class DiagnosticJournal {
       _dropped++;
     }
   }
+
+  void recordCallMediaControlFailure(CallMediaControlOperation operation) =>
+      record(
+        DiagnosticEvent.callMediaControlFailed,
+        values: {DiagnosticMetric.code: operation.index},
+        minInterval: const Duration(seconds: 1),
+      );
 
   /// Native JSON can contain peer-keyed maps. Never copy it wholesale, recurse,
   /// stringify values or infer that an unknown numeric field is safe to export.
@@ -837,6 +848,7 @@ class DiagnosticJournal {
     DiagnosticEvent.groupCallAdmissionTimeout,
     DiagnosticEvent.groupCallSetupTimeout,
     DiagnosticEvent.callRelayRecovery,
+    DiagnosticEvent.callMediaControlFailed,
     DiagnosticEvent.callP2PUpgrade,
     DiagnosticEvent.mediaSample,
     DiagnosticEvent.videoDelivery,

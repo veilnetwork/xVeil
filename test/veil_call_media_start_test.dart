@@ -510,6 +510,46 @@ class _HandoverEngine extends _Engine {
   bool setMaxRtpPacketSize(int bytes) => true;
 }
 
+class _FlakyControlTransport extends _HandoverTransport {
+  bool failProbeRead = false;
+  bool probeReady = false;
+  final failedChannels = <int>{};
+  final packets = <int, List<Uint8List>>{};
+
+  @override
+  bool get supportsCallControl => true;
+
+  @override
+  bool hasCallControl(int channel) => true;
+
+  @override
+  bool takeRelayProbeRequest(int channel) {
+    if (failProbeRead) throw StateError('probe reader unavailable');
+    final pending = probeReady;
+    probeReady = false;
+    return pending;
+  }
+
+  @override
+  List<Uint8List> pollCallControl(int channel) {
+    if (failedChannels.contains(channel)) {
+      throw StateError('reader unavailable');
+    }
+    return packets.remove(channel) ?? const [];
+  }
+
+  void enqueue(int channel, String callId, {required int sentAtMs}) {
+    final signal = CallSignal(
+      callId: callId,
+      type: CallSignalType.health,
+      sentAtMs: sentAtMs,
+    );
+    packets
+        .putIfAbsent(channel, () => [])
+        .add(Uint8List.fromList(utf8.encode(signal.encode())));
+  }
+}
+
 class _ScreenHandoverTransport extends _HandoverTransport {
   final captureSources = <(int, bool)>[];
   int? refusedChannel;
@@ -3226,6 +3266,80 @@ void main() {
       }
     });
   }
+
+  test(
+    'call control polling recovers independently of relay probe reads',
+    () async {
+      final transport = _FlakyControlTransport()..proofAvailable = true;
+      final engine = _HandoverEngine();
+      final controller = VeilCallMediaController(
+        transport,
+        engineFactory:
+            ({required veilChan, required localId, required peerId}) => engine,
+      );
+      final polls = <void Function()>[];
+      final signals = <CallSignal>[];
+      final probes = <Call>[];
+      final signalSub = controller.peerCallControl.listen(signals.add);
+      final probeSub = controller.peerRelayProbes.listen(probes.add);
+      addTearDown(() async {
+        await controller.stop();
+        await signalSub.cancel();
+        await probeSub.cancel();
+        await transport.networkDispatches.close();
+      });
+      final call = _call(
+        direct: true,
+      ).copyWith(peerProtocolVersion: kCallSignalProtocolVersion);
+      await runZoned(
+        () async {
+          expect(await controller.start(call), isTrue);
+
+          transport.failProbeRead = true;
+          transport.enqueue(42, call.callId, sentAtMs: 1);
+          polls.single();
+          await pumpEventQueue();
+          expect(signals.map((signal) => signal.sentAtMs), [1]);
+          expect(controller.canReceiveEphemeralHealth, isTrue);
+
+          transport.failProbeRead = false;
+          transport.probeReady = true;
+          transport.failedChannels.add(42);
+          polls.single();
+          expect(probes.map((probe) => probe.callId), [call.callId]);
+          expect(controller.canReceiveEphemeralHealth, isFalse);
+
+          // The old receive binding can still fail while the new relay works.
+          expect(await controller.switchRoute(CallTransportKind.relay), isTrue);
+          expect(controller.canReceiveEphemeralHealth, isFalse);
+          transport.enqueue(43, 'another-call', sentAtMs: 2);
+          transport.enqueue(43, call.callId, sentAtMs: 3);
+          polls.single();
+          await pumpEventQueue();
+          expect(signals.map((signal) => signal.sentAtMs), [1, 3]);
+          expect(controller.canReceiveEphemeralHealth, isTrue);
+
+          transport.failedChannels.clear();
+          transport.failedChannels.add(43);
+          transport.enqueue(42, call.callId, sentAtMs: 4);
+          polls.single();
+          await pumpEventQueue();
+          expect(signals.map((signal) => signal.sentAtMs), [1, 3, 4]);
+          expect(controller.canReceiveEphemeralHealth, isFalse);
+        },
+        zoneSpecification: ZoneSpecification(
+          createPeriodicTimer: (self, parent, zone, interval, callback) {
+            if (interval != const Duration(milliseconds: 100)) {
+              return parent.createPeriodicTimer(zone, interval, callback);
+            }
+            final timer = parent.createPeriodicTimer(zone, interval, (_) {});
+            polls.add(() => zone.runUnary(callback, timer));
+            return timer;
+          },
+        ),
+      );
+    },
+  );
 
   for (final retrySucceeds in [false, true]) {
     test('relay retry reuses one opened candidate: $retrySucceeds', () async {

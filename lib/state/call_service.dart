@@ -3856,12 +3856,8 @@ class CallService {
         (call.peerProtocolVersion ?? 1) >= kCallCompactHealthMinVersion) {
       // The qualified relay can already carry this call while ratchet or
       // mailbox traffic is stalled. Keep the durable copy below as a backstop.
-      try {
-        if (_media?.sendEphemeralCallControl(signal) == true) {
-          devLog(() => 'xVeil[call-media]: relay settlement queued on media');
-        }
-      } catch (_) {
-        devLog(() => 'xVeil[call-media]: relay settlement media queue failed');
+      if (_trySendEphemeralCallControl(signal)) {
+        devLog(() => 'xVeil[call-media]: relay settlement queued on media');
       }
     }
     unawaited(() async {
@@ -4280,6 +4276,28 @@ class CallService {
 
   // ---- helpers ------------------------------------------------------------
 
+  bool _canReceiveEphemeralHealth() {
+    try {
+      return _media?.canReceiveEphemeralHealth ?? false;
+    } catch (_) {
+      diagnosticJournal.recordCallMediaControlFailure(
+        CallMediaControlOperation.readiness,
+      );
+      return false;
+    }
+  }
+
+  bool _trySendEphemeralCallControl(CallSignal signal) {
+    try {
+      return _media?.sendEphemeralCallControl(signal) ?? false;
+    } catch (_) {
+      diagnosticJournal.recordCallMediaControlFailure(
+        CallMediaControlOperation.send,
+      );
+      return false;
+    }
+  }
+
   /// Keep control on the contact's identity conversation after a forked
   /// answer pins media to a device. A device id has neither the identity's
   /// realtime inbox nor its ratchet conversation; a later admitted session
@@ -4303,10 +4321,11 @@ class CallService {
         // here so an immediate mute/feedback report is newer than the last
         // periodic heartbeat on either carrier.
         sentAtMs: signal.sentAtMs ?? _now().millisecondsSinceEpoch,
-        compactHealthReady: _media?.canReceiveEphemeralHealth ?? false,
+        compactHealthReady: _canReceiveEphemeralHealth(),
       );
       _audioFeedbackSchedule.recordAttempt(signal.audioPlayout, _now());
     }
+    // Withdraw local readiness on the regular lane when receive polling fails.
     if (admitHealth == null &&
         allowCompactHealth &&
         call != null &&
@@ -4315,6 +4334,7 @@ class CallService {
         call.status == CallStatus.active &&
         signal.type == CallSignalType.health &&
         signal.onBehalfOf == null &&
+        signal.compactHealthReady == true &&
         !signal.mediaRepairRequested &&
         _signalProtocolVersion >= kCallCompactHealthMinVersion &&
         (call.peerProtocolVersion ?? 1) >= kCallCompactHealthMinVersion &&
@@ -4324,7 +4344,7 @@ class CallService {
         _lastRegularHealthAt != null &&
         _now().difference(_lastRegularHealthAt!) <
             const Duration(seconds: 30) &&
-        (_media?.sendEphemeralCallControl(signal) ?? false)) {
+        _trySendEphemeralCallControl(signal)) {
       return Future<void>.value();
     }
     // A guarded handover send may still be dropped after consent or IO waits.
