@@ -69,6 +69,8 @@ class _GroupCallOverlayState extends ConsumerState<GroupCallOverlay> {
   bool _minimized = false;
   bool _pipActive = false;
   bool _screenDevicesLoading = false;
+  bool _joining = false;
+  bool _joinFailed = false;
   List<CallMediaDevice>? _screenDevices;
 
   @override
@@ -103,6 +105,8 @@ class _GroupCallOverlayState extends ConsumerState<GroupCallOverlay> {
     _minimized = false;
     _screenDevices = null;
     _screenDevicesLoading = false;
+    _joining = false;
+    _joinFailed = false;
   }
 
   bool _ownsScreenAction(_GroupScreenOwner owner) {
@@ -114,6 +118,26 @@ class _GroupCallOverlayState extends ConsumerState<GroupCallOverlay> {
         _ownerFor(owner.calls, current) == owner &&
         ref.read(appControllerProvider).phase == AppPhase.ready &&
         identical(ref.read(groupCallServiceProvider), owner.calls);
+  }
+
+  Future<void> _join(_GroupScreenOwner owner) async {
+    if (_joining || !_ownsScreenAction(owner)) return;
+    setState(() {
+      _joining = true;
+      _joinFailed = false;
+    });
+    var joined = false;
+    try {
+      joined = await owner.calls.join();
+    } finally {
+      if (_ownsScreenAction(owner)) {
+        setState(() {
+          _joining = false;
+          _joinFailed =
+              !joined && owner.calls.current?.status == GroupCallStatus.ringing;
+        });
+      }
+    }
   }
 
   void _showConnectionFailure(
@@ -336,7 +360,8 @@ class _GroupCallOverlayState extends ConsumerState<GroupCallOverlay> {
                 onMinimize: call.status == GroupCallStatus.ringing
                     ? null
                     : () => setState(() => _minimized = true),
-                onAccept: () => unawaited(calls.join()),
+                onAccept: _joining ? null : () => unawaited(_join(owner)),
+                joinFailed: _joinFailed,
                 onDecline: () => unawaited(calls.decline()),
                 onLeave: () => unawaited(calls.leave()),
                 onEndEveryone: () => unawaited(calls.endForEveryone()),
@@ -397,6 +422,7 @@ class GroupCallRoomView extends StatelessWidget {
     required this.onScreen,
     this.onSettings,
     this.onMinimize,
+    this.joinFailed = false,
     this.microphonePermission,
     this.cameraPermission,
     this.localVideoFrame,
@@ -408,7 +434,8 @@ class GroupCallRoomView extends StatelessWidget {
   final NodeId selfId;
   final bool isAdmin;
   final VoidCallback? onMinimize;
-  final VoidCallback onAccept;
+  final VoidCallback? onAccept;
+  final bool joinFailed;
   final VoidCallback onDecline;
   final VoidCallback onLeave;
   final VoidCallback onEndEveryone;
@@ -515,9 +542,21 @@ class GroupCallRoomView extends StatelessWidget {
             },
           ),
         ),
-        if (call.status == GroupCallStatus.ringing)
-          _RingingControls(onAccept: onAccept, onDecline: onDecline)
-        else
+        if (call.status == GroupCallStatus.ringing) ...[
+          if (joinFailed)
+            Semantics(
+              liveRegion: true,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(
+                  l.groupCallConnectionFailed,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+            ),
+          _RingingControls(onAccept: onAccept, onDecline: onDecline),
+        ] else
           _ActiveControls(
             call: call,
             isAdmin: isAdmin,
@@ -787,7 +826,7 @@ class _MediaDot extends StatelessWidget {
 
 class _RingingControls extends StatelessWidget {
   const _RingingControls({required this.onAccept, required this.onDecline});
-  final VoidCallback onAccept;
+  final VoidCallback? onAccept;
   final VoidCallback onDecline;
 
   @override

@@ -6186,9 +6186,10 @@ class _CameraIntentGroups implements GroupService {
   Future<GroupState?> stateOf(NodeId groupId) async =>
       GroupState.genesis(selfId);
   @override
-  Future<({int? channelEpoch, Set<NodeId> recipients})?>
-  currentVoiceChannelAdmission(NodeId groupId, NodeId? channelId) async =>
-      (channelEpoch: null, recipients: {selfId});
+  Future<GroupVoiceAdmission?> currentVoiceChannelAdmission(
+    NodeId groupId,
+    NodeId? channelId,
+  ) async => (membershipEpoch: 0, channelEpoch: null, recipients: {selfId});
   @override
   Future<GroupCallSignal?> broadcastGroupCallSignal(
     NodeId groupId, {

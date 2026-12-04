@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/diagnostic_journal.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/domain/call_signal.dart';
 import 'package:xveil/domain/group_call.dart';
@@ -57,6 +59,7 @@ class _FakeGroups implements GroupService {
   /// gives a reconcile something to publish — otherwise it finds nothing
   /// different and writes nothing, and a test built on it proves nothing.
   int? channelEpoch;
+  int membershipEpoch = 0;
 
   final _incoming = StreamController<GroupCallSignal>.broadcast();
 
@@ -77,14 +80,21 @@ class _FakeGroups implements GroupService {
   }
 
   @override
-  Future<({int? channelEpoch, Set<NodeId> recipients})?>
-  currentVoiceChannelAdmission(NodeId groupId, NodeId? channelId) async {
+  Future<GroupVoiceAdmission?> currentVoiceChannelAdmission(
+    NodeId groupId,
+    NodeId? channelId,
+  ) async {
+    _maybeFail('state');
     _maybeFail('admission');
     final gate = excludeOnceGate;
     if (gate != null) {
       excludeOnceGate = null;
       await gate.future;
-      return (channelEpoch: null, recipients: <NodeId>{});
+      return (
+        membershipEpoch: membershipEpoch,
+        channelEpoch: null,
+        recipients: <NodeId>{},
+      );
     }
     final admit = admitOnceGate;
     if (admit != null) {
@@ -92,7 +102,11 @@ class _FakeGroups implements GroupService {
       await admit.future;
     }
     return channelId == null
-        ? (channelEpoch: channelEpoch, recipients: {_selfId})
+        ? (
+            membershipEpoch: membershipEpoch,
+            channelEpoch: channelEpoch,
+            recipients: {_selfId},
+          )
         : null;
   }
 
@@ -965,6 +979,71 @@ void main() {
         },
       );
     }
+  }
+
+  for (final join in [false, true]) {
+    test(
+      'a stalled group admission leaves ${join ? 'join' : 'start'} retryable',
+      () {
+        fakeAsync((async) {
+          diagnosticJournal.clear();
+          final groups = _FakeGroups(NodeId.fromHex('a' * 64));
+          final media = _GatedMedia();
+          final slot = CallSlot();
+          final service = GroupCallService(groups, media: media, callSlot: slot)
+            ..start();
+          final gate = Completer<void>();
+          const audio = CallMedia(audio: true);
+          Future<bool> connect() =>
+              join ? service.join() : service.startCall(groupId, audio);
+          try {
+            if (join) {
+              unawaited(ring(service, groups));
+              async.flushMicrotasks();
+            }
+            groups.admitOnceGate = gate;
+            bool? firstResult;
+            unawaited(connect().then((outcome) => firstResult = outcome));
+            async.flushMicrotasks();
+            expect(groups.admitOnceGate, isNull);
+            expect(firstResult, isNull);
+
+            async.elapse(const Duration(seconds: 5));
+            expect(firstResult, isFalse);
+            expect(service.current?.status, join ? GroupCallStatus.ringing : null);
+            expect(slot.owner, join ? CallSlotOwner.group : null);
+            expect(groups.sent, isEmpty);
+            if (kDiagnosticReportEnabled) {
+              final evidence = diagnosticJournal.toJson()['last_evidence'] as Map;
+              expect((evidence['groupCallAdmissionTimeout'] as Map)['values'], {
+                'durationMs': 5000,
+              });
+            }
+
+            groups.membershipEpoch = 5;
+            bool? secondResult;
+            unawaited(connect().then((outcome) => secondResult = outcome));
+            async.flushMicrotasks();
+            expect(secondResult, isTrue);
+            final established = service.current;
+            expect(established?.status, GroupCallStatus.active);
+            expect(established?.membershipEpoch, 5);
+            gate.complete();
+            async.flushMicrotasks();
+            expect(service.current, same(established));
+            expect(media.starts, 1);
+            expect(groups.sent, [
+              join ? GroupCallSignalType.join : GroupCallSignalType.announce,
+            ]);
+          } finally {
+            if (!gate.isCompleted) gate.complete();
+            unawaited(service.dispose());
+            unawaited(groups.close());
+            async.flushMicrotasks();
+          }
+        });
+      },
+    );
   }
 
   test('a second accept can only join a ringing room once', () async {

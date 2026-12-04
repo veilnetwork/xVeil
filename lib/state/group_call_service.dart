@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../core/diagnostic_journal.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
 import '../data/transport/veil_flutter_transport.dart';
@@ -18,6 +19,7 @@ import 'providers.dart';
 import 'veil_group_call_media.dart';
 
 const _uuid = Uuid();
+const Duration _groupCallAdmissionTimeout = Duration(seconds: 5);
 const Duration kGroupCallRingTimeout = Duration(seconds: 45);
 const Duration kGroupCallHeartbeatInterval = Duration(seconds: 5);
 const Duration kGroupCallLivenessTimeout = Duration(seconds: 20);
@@ -263,7 +265,6 @@ class GroupCallService {
     if (call == null || !call.isLive) return;
     final attempt = _callAttemptEpoch;
     final check = ++_membershipCheckEpoch;
-    final state = await _groups.stateOf(call.groupId);
     final admission = await _groups.currentVoiceChannelAdmission(
       call.groupId,
       call.channelId,
@@ -271,9 +272,7 @@ class GroupCallService {
     if (check != _membershipCheckEpoch) return;
     final live = _stillCurrent(call, attempt);
     if (live == null) return;
-    if (state == null ||
-        admission == null ||
-        !admission.recipients.contains(_groups.selfId)) {
+    if (admission == null || !admission.recipients.contains(_groups.selfId)) {
       _end(CallEndReason.error, roomOver: true);
       return;
     }
@@ -281,18 +280,16 @@ class GroupCallService {
       live.participants,
     );
     participants.removeWhere(
-      (hex, participant) =>
-          state.members[hex] == null ||
-          !admission.recipients.contains(participant.nodeId),
+      (_, participant) => !admission.recipients.contains(participant.nodeId),
     );
-    final epochChanged = state.epoch != live.membershipEpoch;
+    final epochChanged = admission.membershipEpoch != live.membershipEpoch;
     final channelEpochChanged = admission.channelEpoch != live.channelEpoch;
     if (participants.length != live.participants.length ||
         epochChanged ||
         channelEpochChanged) {
       _set(
         live.copyWith(
-          membershipEpoch: state.epoch,
+          membershipEpoch: admission.membershipEpoch,
           channelEpoch: admission.channelEpoch,
           participants: participants,
         ),
@@ -312,22 +309,25 @@ class GroupCallService {
     }
   }
 
-  Future<({int membershipEpoch, int? channelEpoch, Set<NodeId> recipients})?>
-  _readCallAdmission(NodeId groupId, NodeId? channelId) async {
+  Future<GroupVoiceAdmission?> _tryReadCallAdmission(
+    NodeId groupId,
+    NodeId? channelId,
+  ) async {
     try {
-      final state = await _groups.stateOf(groupId);
-      if (state == null) return null;
-      final admission = await _groups.currentVoiceChannelAdmission(
-        groupId,
-        channelId,
-      );
-      if (admission == null) return null;
-      return (
-        membershipEpoch: state.epoch,
-        channelEpoch: admission.channelEpoch,
-        recipients: admission.recipients,
-      );
+      return await _groups
+          .currentVoiceChannelAdmission(groupId, channelId)
+          .timeout(_groupCallAdmissionTimeout);
     } catch (error) {
+      if (error is TimeoutException && !_disposed) {
+        diagnosticJournal.record(
+          DiagnosticEvent.groupCallAdmissionTimeout,
+          values: {
+            DiagnosticMetric.durationMs:
+                error.duration?.inMilliseconds ??
+                _groupCallAdmissionTimeout.inMilliseconds,
+          },
+        );
+      }
       devLog(
         () => 'xVeil[group-call]: admission read failed (${error.runtimeType})',
       );
@@ -348,7 +348,7 @@ class GroupCallService {
   }) async {
     if (media.isEmpty || !_canStartCall) return false;
     final attempt = _callAttemptEpoch;
-    final admission = await _readCallAdmission(groupId, channelId);
+    final admission = await _tryReadCallAdmission(groupId, channelId);
     if (attempt != _callAttemptEpoch ||
         admission == null ||
         !admission.recipients.contains(_groups.selfId) ||
@@ -394,7 +394,7 @@ class GroupCallService {
       return false;
     }
     final attempt = _callAttemptEpoch;
-    final admission = await _readCallAdmission(call.groupId, call.channelId);
+    final admission = await _tryReadCallAdmission(call.groupId, call.channelId);
     final ringing = _current;
     if (attempt != _callAttemptEpoch ||
         !_stillOn(call) ||

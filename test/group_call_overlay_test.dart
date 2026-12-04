@@ -11,6 +11,7 @@ import 'package:xveil/domain/call_signal.dart';
 import 'package:xveil/domain/group_call.dart';
 import 'package:xveil/domain/group_policy.dart';
 import 'package:xveil/features/calls/call_lifecycle_bridge.dart';
+import 'package:xveil/features/calls/call_surface.dart';
 import 'package:xveil/features/calls/group_call_overlay.dart';
 import 'package:xveil/features/calls/video_frame_view.dart';
 import 'package:xveil/l10n/app_localizations.dart';
@@ -64,6 +65,14 @@ class _ScreenCalls extends Fake implements GroupCallService {
   final selected = Completer<bool>();
   final screenStarts = <String>[];
   final selections = <String>[];
+  final pendingJoins = <Completer<bool>>[];
+
+  @override
+  Future<bool> join() {
+    final request = Completer<bool>();
+    pendingJoins.add(request);
+    return request.future;
+  }
 
   @override
   Future<List<CallMediaDevice>> listScreens() {
@@ -140,6 +149,57 @@ Future<void> _pumpForFrame(WidgetTester tester, Finder frame) async {
 }
 
 void main() {
+  testWidgets('a failed accept remains retryable on the incoming call', (
+    tester,
+  ) async {
+    final calls = _ScreenCalls();
+    final changes = StreamController<GroupCall?>.broadcast();
+    addTearDown(changes.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appControllerProvider.overrideWith(_ReadyApp.new),
+          currentGroupCallProvider.overrideWith((_) => changes.stream),
+          groupCallServiceProvider.overrideWithValue(calls),
+          groupServiceProvider.overrideWithValue(_Groups()),
+        ],
+        child: MaterialApp(
+          locale: const Locale('en'),
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+          home: const Scaffold(body: SizedBox.expand()),
+          builder: (_, child) =>
+              Stack(children: [?child, const GroupCallOverlay()]),
+        ),
+      ),
+    );
+    calls.current = _call(status: GroupCallStatus.ringing);
+    changes.add(calls.current);
+    await tester.pumpAndSettle();
+    final accept = find.byKey(const ValueKey('group-call-accept'));
+    final failure = find.text('Could not connect to the group call.');
+
+    await tester.tap(accept);
+    await tester.pumpAndSettle();
+    expect(tester.widget<CallControlAction>(accept).onPressed, isNull);
+    calls.pendingJoins.single.complete(false);
+    await tester.pumpAndSettle();
+    expect(failure, findsOneWidget);
+    expect(tester.widget<CallControlAction>(accept).onPressed, isNotNull);
+
+    await tester.tap(accept);
+    await tester.pumpAndSettle();
+    expect(failure, findsNothing);
+    final retry = calls.pendingJoins.last;
+    calls.current = _call(status: GroupCallStatus.ringing, callId: 'replacement');
+    changes.add(calls.current);
+    await tester.pumpAndSettle();
+    retry.complete(false);
+    await tester.pumpAndSettle();
+    expect(failure, findsNothing);
+    expect(tester.widget<CallControlAction>(accept).onPressed, isNotNull);
+  });
+
   for (final scenario in ['failed', 'hangup', 'replaced']) {
     testWidgets('group call connection notice respects $scenario', (
       tester,

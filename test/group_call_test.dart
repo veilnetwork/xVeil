@@ -150,8 +150,10 @@ class _GateableAdmissionGroups extends GroupService {
   bool admissionAvailable = true;
 
   @override
-  Future<({Set<NodeId> recipients, int? channelEpoch})?>
-  currentVoiceChannelAdmission(NodeId groupId, NodeId? channelId) async {
+  Future<GroupVoiceAdmission?> currentVoiceChannelAdmission(
+    NodeId groupId,
+    NodeId? channelId,
+  ) async {
     if (!admissionAvailable) return null;
     return super.currentVoiceChannelAdmission(groupId, channelId);
   }

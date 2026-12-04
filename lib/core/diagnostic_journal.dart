@@ -84,6 +84,7 @@ enum DiagnosticEvent {
   fileServeStalled,
   // code: active call=0, stop pending=1; state is the local slot owner.
   callSetupBlocked,
+  groupCallAdmissionTimeout,
 }
 
 enum SpaceDiscoveryFailureStage {
@@ -831,6 +832,7 @@ class DiagnosticJournal {
     DiagnosticEvent.spaceDiscoveryFailed,
     DiagnosticEvent.callHistoryRestore,
     DiagnosticEvent.callSetupBlocked,
+    DiagnosticEvent.groupCallAdmissionTimeout,
     DiagnosticEvent.callRelayRecovery,
     DiagnosticEvent.callP2PUpgrade,
     DiagnosticEvent.mediaSample,

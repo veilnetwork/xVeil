@@ -678,6 +678,13 @@ typedef _QueuedDevicePost = ({
   _DevicePostScope? scope,
 });
 
+/// Voice access and both epochs from the same folded group data.
+typedef GroupVoiceAdmission = ({
+  Set<NodeId> recipients,
+  int membershipEpoch,
+  int? channelEpoch,
+});
+
 class GroupService implements ArchiveGroups {
   GroupService(
     this._storage,
@@ -9611,8 +9618,10 @@ class GroupService implements ArchiveGroups {
   /// Current participants allowed into one voice scope. Resolving this once
   /// lets the call FSM reconcile an N-party room without decrypting the same
   /// protected channel control separately for every participant.
-  Future<({Set<NodeId> recipients, int? channelEpoch})?>
-  currentVoiceChannelAdmission(NodeId groupId, NodeId? channelId) async {
+  Future<GroupVoiceAdmission?> currentVoiceChannelAdmission(
+    NodeId groupId,
+    NodeId? channelId,
+  ) async {
     final bundle = await load(groupId);
     if (bundle == null || bundle.manifest.isSovereignDevice) return null;
     final state = foldControlLog(
@@ -9656,6 +9665,7 @@ class GroupService implements ArchiveGroups {
               ))
             member,
       },
+      membershipEpoch: state.epoch,
       channelEpoch: channelEpoch,
     );
   }

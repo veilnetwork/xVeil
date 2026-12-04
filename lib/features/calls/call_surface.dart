@@ -162,7 +162,7 @@ class CallControlAction extends StatelessWidget {
 
   final IconData icon;
   final String label;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   final bool selected;
   final bool destructive;
   final bool positive;
@@ -183,8 +183,9 @@ class CallControlAction extends StatelessWidget {
       button: true,
       label: label,
       selected: selected,
+      enabled: onPressed != null,
       child: Material(
-        color: background,
+        color: onPressed == null ? const Color(0xFF20252D) : background,
         shape: CircleBorder(side: BorderSide(color: Colors.white24)),
         clipBehavior: Clip.antiAlias,
         child: InkWell(

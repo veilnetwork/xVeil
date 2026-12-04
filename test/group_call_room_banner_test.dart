@@ -54,10 +54,16 @@ class _FakeGroups implements GroupService {
   Future<GroupState?> stateOf(NodeId groupId) async => _twoMemberState();
 
   @override
-  Future<({int? channelEpoch, Set<NodeId> recipients})?>
-  currentVoiceChannelAdmission(NodeId groupId, NodeId? channelId) async =>
+  Future<GroupVoiceAdmission?> currentVoiceChannelAdmission(
+    NodeId groupId,
+    NodeId? channelId,
+  ) async =>
       channelId == null
-      ? (channelEpoch: null, recipients: {_self, _initiator})
+      ? (
+          membershipEpoch: _twoMemberState().epoch,
+          channelEpoch: null,
+          recipients: {_self, _initiator},
+        )
       : null;
 
   @override
