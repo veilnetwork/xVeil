@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/document_export.dart';
 import '../common/document_export_review.dart';
+import '../common/attachment_image_viewer.dart';
 import '../../core/ids.dart';
 import '../../state/app_controller.dart';
 import '../../core/filesystem_errors.dart';
@@ -425,8 +426,12 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
         if (bytes != null) {
           await showDialog<void>(
             context: context,
-            builder: (_) =>
-                Dialog(child: InteractiveViewer(child: Image.memory(bytes))),
+            builder: (_) => AttachmentImageViewer(
+              owner: storage,
+              builder: (_) => Dialog(
+                child: InteractiveViewer(child: Image.memory(bytes)),
+              ),
+            ),
           );
         } else {
           await _saveHeld(current);
@@ -453,8 +458,11 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
       } else if (widget.media.kind == 'image') {
         await showDialog<void>(
           context: context,
-          builder: (_) => Dialog(
-            child: InteractiveViewer(child: Image.file(File(sourcePath))),
+          builder: (_) => AttachmentImageViewer(
+            owner: storage,
+            builder: (_) => Dialog(
+              child: InteractiveViewer(child: Image.file(File(sourcePath))),
+            ),
           ),
         );
       } else {

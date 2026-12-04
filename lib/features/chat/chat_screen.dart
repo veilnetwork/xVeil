@@ -15,6 +15,7 @@ import 'package:veil_media/veil_media.dart' show VeilVnotePlayer;
 
 import '../../state/whisper_model_controller.dart';
 import '../common/async_error_view.dart';
+import '../common/attachment_image_viewer.dart';
 import '../../core/format.dart';
 import '../../core/ids.dart';
 import '../../core/bounded_file.dart';
@@ -1068,6 +1069,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// Tap on a DOWNLOADED inline image: open the swipeable media gallery over
   /// every downloaded image of the loaded conversation, positioned on [m].
   void _openImageGallery(Message m) {
+    if (!_stillOurs()) return;
     final items = conversationGalleryItems(
       ref.read(messagesProvider(widget.peerHex)).value ?? const <Message>[],
     );
@@ -1076,7 +1078,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (initial < 0) initial = 0;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => _MediaGallery(items: items, initialIndex: initial),
+        builder: (_) => AttachmentImageViewer(
+          owner: _storage,
+          builder: (_) => _MediaGallery(
+            items: items,
+            initialIndex: initial,
+            storage: _storage,
+          ),
+        ),
       ),
     );
   }

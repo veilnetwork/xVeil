@@ -1158,32 +1158,42 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
   /// save-file instead of the viewer.
   Uint8List? _resolved;
   bool _initialLoading = true;
-  bool _loadInFlight = false;
+  Storage? _owner;
+  Object? _loadInFlight;
+  Object _switcherKey = Object();
   DateTime? _lastAttemptAt;
 
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_load());
+  void _reset() {
+    _resolved = null;
+    _initialLoading = true;
+    _loadInFlight = null;
+    _lastAttemptAt = null;
+    _switcherKey = Object();
   }
 
-  Future<void> _load() async {
-    if (_loadInFlight) return;
-    _loadInFlight = true;
+  Future<void> _load(Storage owner) async {
+    if (_loadInFlight != null || !identical(ref.read(storageProvider), owner)) {
+      return;
+    }
+    final request = _loadInFlight = Object();
     _lastAttemptAt = DateTime.now();
+    Uint8List? bytes;
     try {
-      final bytes = await ref
-          .read(storageProvider)
-          .loadFile(widget.fileKey, maxBytes: kInlineImageMaxBytes);
-      if (!mounted) return;
-      if (bytes != null || _initialLoading) {
-        setState(() {
-          _resolved = bytes;
-          _initialLoading = false;
-        });
-      }
-    } finally {
-      _loadInFlight = false;
+      bytes = await owner.loadFile(widget.fileKey, maxBytes: kInlineImageMaxBytes);
+    } catch (error) {
+      devLog(() => 'xVeil[chat]: could not read preview (${error.runtimeType})');
+    }
+    if (!mounted ||
+        !identical(_loadInFlight, request) ||
+        !identical(ref.read(storageProvider), owner)) {
+      return;
+    }
+    _loadInFlight = null;
+    if (bytes != null || _initialLoading) {
+      setState(() {
+        _resolved = bytes;
+        _initialLoading = false;
+      });
     }
   }
 
@@ -1191,9 +1201,7 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
   void didUpdateWidget(covariant _ImagePreview old) {
     super.didUpdateWidget(old);
     if (old.fileKey != widget.fileKey) {
-      _resolved = null;
-      _initialLoading = true;
-      unawaited(_load());
+      _reset();
       return;
     }
     if (_resolved != null || _initialLoading) return;
@@ -1206,7 +1214,10 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
     final throttleOk =
         last == null ||
         DateTime.now().difference(last) > const Duration(seconds: 2);
-    if (downloadEnded || throttleOk) unawaited(_load());
+    final owner = _owner;
+    if ((downloadEnded || throttleOk) && owner != null) {
+      unawaited(_load(owner));
+    }
   }
 
   String get name => widget.name;
@@ -1218,12 +1229,19 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
 
   @override
   Widget build(BuildContext context) {
+    final owner = ref.watch(storageProvider);
+    if (!identical(_owner, owner)) {
+      _owner = owner;
+      _reset();
+    }
+    if (_initialLoading) unawaited(_load(owner));
     final scheme = Theme.of(context).colorScheme;
     // The blurred placeholder gives way to the photo as a fade, not a cut.
     // These are two different subtrees, so a plain rebuild swapped them in one
     // frame — the picture appeared to snap into focus out of nowhere. Keyed on
     // "do we have the bytes yet", which is exactly the moment worth animating.
     return AnimatedSwitcher(
+      key: ObjectKey(_switcherKey),
       duration: const Duration(milliseconds: 220),
       // Cross-fade in place: the default lays the outgoing child out again and
       // the fixed-size preview box would jump.
@@ -1233,12 +1251,12 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
       ),
       child: KeyedSubtree(
         key: ValueKey<bool>(_resolved != null),
-        child: _content(context, scheme),
+        child: _content(context, scheme, owner),
       ),
     );
   }
 
-  Widget _content(BuildContext context, ColorScheme scheme) {
+  Widget _content(BuildContext context, ColorScheme scheme, Storage owner) {
     return Builder(
       builder: (context) {
         // First load → spinner. Loaded-but-absent (not in store) → a
@@ -1345,12 +1363,19 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
             ),
           );
         }
+        final fileName = name;
         return GestureDetector(
           onTap:
               onView ??
               () => Navigator.of(context).push(
                 MaterialPageRoute<void>(
-                  builder: (_) => _FullscreenImage(bytes: bytes, name: name),
+                  builder: (_) => AttachmentImageViewer(
+                    owner: owner,
+                    builder: (_) => _FullscreenImage(
+                      bytes: bytes,
+                      name: fileName,
+                    ),
+                  ),
                 ),
               ),
           child: ClipRRect(
@@ -1448,9 +1473,14 @@ List<GalleryItem> conversationGalleryItems(List<Message> messages) => [
 /// from the encrypted store on demand; each page zooms independently. The
 /// app bar shows the current file name and the position in the set.
 class _MediaGallery extends ConsumerStatefulWidget {
-  const _MediaGallery({required this.items, required this.initialIndex});
+  const _MediaGallery({
+    required this.items,
+    required this.initialIndex,
+    required this.storage,
+  });
   final List<GalleryItem> items;
   final int initialIndex;
+  final Storage storage;
 
   @override
   ConsumerState<_MediaGallery> createState() => _MediaGalleryState();
@@ -1468,16 +1498,17 @@ class _MediaGalleryState extends ConsumerState<_MediaGallery> {
   final Map<String, Future<Uint8List?>> _loads = {};
 
   Future<Uint8List?> _load(int index) {
+    final storage = widget.storage;
+    if (!identical(ref.read(storageProvider), storage)) return Future.value();
     final fileKey = widget.items[index].fileKey;
     final keep = mediaGalleryRetainedKeys(widget.items, _current);
     if (!keep.contains(fileKey)) {
-      return ref
-          .read(storageProvider)
-          .loadFile(fileKey, maxBytes: kInlineImageMaxBytes);
+      return storage.loadFile(fileKey, maxBytes: kInlineImageMaxBytes);
     }
-    return _loads[fileKey] ??= ref
-        .read(storageProvider)
-        .loadFile(fileKey, maxBytes: kInlineImageMaxBytes);
+    return _loads[fileKey] ??= storage.loadFile(
+      fileKey,
+      maxBytes: kInlineImageMaxBytes,
+    );
   }
 
   void _onPageChanged(int index) {

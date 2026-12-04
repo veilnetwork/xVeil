@@ -243,6 +243,43 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('an open publication image closes on identity switch', (
+    tester,
+  ) async {
+    final directory = Directory.systemTemp.createTempSync('xveil-space-view-');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final photo = File('${directory.path}/photo.png')..writeAsBytesSync(_photo);
+    var storage = _NoLocalAttachment();
+    final source = _DelayedSource()..path.complete(photo.path);
+    final owner = _AttachmentOwner();
+    final providers = ProviderContainer(
+      overrides: [
+        appControllerProvider.overrideWith(() => owner),
+        storageProvider.overrideWith((_) => storage),
+        messagingServiceProvider.overrideWithValue(source),
+        contentDownloadStatusProvider.overrideWith(
+          (_, _) => (progress: null, pending: false, paused: false),
+        ),
+      ],
+    );
+    addTearDown(providers.dispose);
+    await tester.pumpWidget(_attachmentHost(providers));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('photo.png'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+
+    owner.generation++;
+    storage = _NoLocalAttachment();
+    providers.invalidate(storageProvider);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    final dialogClosed = find.byType(Dialog).evaluate().isEmpty;
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(dialogClosed, isTrue);
+  });
+
   test(
     'Space publication media classification is stable and case-insensitive',
     () {
