@@ -270,64 +270,122 @@ class CloudItem {
 /// [CloudService.restoreItem] has something to bring back.
 ///
 /// It lives in the same materialized index as the rows themselves, encoded as
-/// an ordinary `cloudEntry` under a `trash:`-prefixed key. That key is not a
-/// valid item id, so [CloudItem.fromEvent] refuses it and neither the item
-/// fold nor anything downstream mistakes it for a live row; the storage-layer
-/// content GC, which reads only the kind and the content id, sees a live row
-/// and keeps the bytes. Both halves fall out of the encoding, with no change
-/// to the fold and no change to the collector.
+/// ordinary `cloudEntry` rows under `trash:`-prefixed keys. Those keys are not
+/// valid item IDs, so [CloudItem.fromEvent] refuses them. The storage-layer
+/// content collector reads each row's content ID and keeps its bytes.
 ///
 /// Local by construction: the entry is never posted to the device group, so
 /// undo belongs to the device that deleted. Other devices see the tombstone
 /// and nothing else, which is what they saw before the trash existed.
 class CloudTrashEntry {
-  const CloudTrashEntry({required this.item, required this.trashedAtMs});
+  const CloudTrashEntry({
+    required this.item,
+    required this.trashedAtMs,
+    this.alternateHeads = const [],
+  });
 
   /// The row exactly as it stood immediately before its tombstone.
   final CloudItem item;
   final int trashedAtMs;
+  final List<CloudItem> alternateHeads;
 
   static const keyPrefix = 'trash:';
 
-  DeviceSyncEvent toEvent() => DeviceSyncEvent(
+  Iterable<CloudItem> get preservedVersions sync* {
+    yield item;
+    yield* alternateHeads;
+  }
+
+  DeviceSyncEvent toEvent() => _eventFor(item, '$keyPrefix${item.id}');
+
+  Iterable<DeviceSyncEvent> toEvents() sync* {
+    yield toEvent();
+    for (final head in alternateHeads) {
+      yield _eventFor(head, '$keyPrefix${item.id}:${head.contentId}');
+    }
+  }
+
+  DeviceSyncEvent _eventFor(CloudItem version, String key) => DeviceSyncEvent(
     kind: DeviceSyncKind.cloudEntry,
-    key: '$keyPrefix${item.id}',
+    key: key,
     tsMs: trashedAtMs,
-    payload: {...item.toEvent().payload, 'trash': trashedAtMs},
+    payload: {...version.toEvent().payload, 'trash': trashedAtMs},
   );
 
+  static bool recognizesEvent(DeviceSyncEvent event) =>
+      _readEvent(event) != null;
+
   static CloudTrashEntry? fromEvent(DeviceSyncEvent event) {
+    final row = _readEvent(event);
+    if (row == null || row.alternate) return null;
+    return CloudTrashEntry(item: row.item, trashedAtMs: row.trashedAtMs);
+  }
+
+  static ({CloudItem item, int trashedAtMs, bool alternate})? _readEvent(
+    DeviceSyncEvent event,
+  ) {
     if (event.kind != DeviceSyncKind.cloudEntry ||
         !event.key.startsWith(keyPrefix)) {
       return null;
     }
     final trashedAt = event.payload['trash'];
     if (trashedAt is! int || trashedAt < 0) return null;
+    final key = event.key.substring(keyPrefix.length);
+    final divider = key.indexOf(':');
     final item = CloudItem.fromEvent(
       DeviceSyncEvent(
         kind: DeviceSyncKind.cloudEntry,
-        key: event.key.substring(keyPrefix.length),
+        key: divider == -1 ? key : key.substring(0, divider),
         tsMs: event.tsMs,
         payload: event.payload,
       ),
     );
     if (item == null || item.deleted) return null;
-    return CloudTrashEntry(item: item, trashedAtMs: trashedAt);
+    final alternate = divider != -1;
+    if (alternate &&
+        (item.kind != CloudItemKind.note ||
+            key.substring(divider + 1) != item.contentId)) {
+      return null;
+    }
+    return (item: item, trashedAtMs: trashedAt, alternate: alternate);
   }
 }
 
 /// Newest-wins fold of the trash rows in a materialized index.
 Map<String, CloudTrashEntry> foldCloudTrash(Iterable<DeviceSyncEvent> events) {
-  final winners = <String, CloudTrashEntry>{};
+  final winners = <String, ({CloudItem item, int trashedAtMs})>{};
+  final alternates = <(String, int), Map<String, CloudItem>>{};
   for (final event in events) {
-    final entry = CloudTrashEntry.fromEvent(event);
+    final entry = CloudTrashEntry._readEvent(event);
     if (entry == null) continue;
-    final previous = winners[entry.item.id];
+    final id = entry.item.id;
+    if (entry.alternate) {
+      final versions = alternates.putIfAbsent((
+        id,
+        entry.trashedAtMs,
+      ), () => {});
+      versions[entry.item.contentId!] = entry.item;
+      continue;
+    }
+    final previous = winners[id];
     if (previous == null || entry.trashedAtMs >= previous.trashedAtMs) {
-      winners[entry.item.id] = entry;
+      winners[id] = (item: entry.item, trashedAtMs: entry.trashedAtMs);
     }
   }
-  return winners;
+  return {
+    for (final entry in winners.values)
+      entry.item.id: CloudTrashEntry(
+        item: entry.item,
+        trashedAtMs: entry.trashedAtMs,
+        alternateHeads: List.unmodifiable([
+          if (entry.item.kind == CloudItemKind.note)
+            for (final head
+                in alternates[(entry.item.id, entry.trashedAtMs)]?.values ??
+                    const <CloudItem>[])
+              if (head.contentId != entry.item.contentId) head,
+        ]),
+      ),
+  };
 }
 
 /// One flat personal-cloud folder. Folders are pure owner-side organization of

@@ -53,6 +53,32 @@ void main() {
     expect(folded[item.id]?.revision, 2);
   });
 
+  test('trash branches attach only to their own deletion', () {
+    final old = CloudTrashEntry(
+      item: _note('a'),
+      trashedAtMs: 20,
+      alternateHeads: [_note('b')],
+    );
+    final newer = CloudTrashEntry(
+      item: _note('c'),
+      trashedAtMs: 30,
+      alternateHeads: [_note('d')],
+    );
+    final restored = foldCloudTrash([
+      ...newer.toEvents().toList().reversed,
+      ...old.toEvents(),
+    ]).values.single;
+    expect(
+      restored.preservedVersions.map((item) => item.contentId),
+      [newer.item.contentId, newer.alternateHeads.single.contentId],
+    );
+    expect(
+      CloudTrashEntry.fromEvent(old.toEvent())?.item.contentId,
+      old.item.contentId,
+    );
+    expect(foldCloudItems([...old.toEvents(), ...newer.toEvents()]), isEmpty);
+  });
+
   test('malformed and oversized index rows fail closed', () {
     final base = _item().toEvent();
     expect(

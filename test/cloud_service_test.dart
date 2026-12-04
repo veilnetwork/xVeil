@@ -3034,6 +3034,148 @@ void main() {
   );
 
   test(
+    'trash retains every note branch across a restart and an archive',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final anotherStorage = FakeHvContainer().storage();
+      await anotherStorage.open(password: 'pw', createIfMissing: true);
+      addTearDown(anotherStorage.close);
+      final sync = _FakeSync(_id(1));
+      var clock = 5000;
+      CloudService open(HiddenVolumeStorage storage, _FakeSync sync) =>
+          CloudService(
+            storage,
+            sync,
+            contentReceived: const Stream.empty(),
+            now: () => DateTime.fromMillisecondsSinceEpoch(clock++),
+            newId: () => 'note_in_trash',
+            integrityChecks: false,
+          );
+      final cloud = open(storage, sync);
+      addTearDown(cloud.close);
+      final root = await cloud.saveTextNote(title: 'Branches', body: 'root');
+      final left = await cloud.saveTextNote(
+        itemId: root.id,
+        expectedRevision: root.revision,
+        expectedContentId: root.contentId,
+        title: 'Branches',
+        body: 'left version',
+      );
+      final rightBody = Uint8List.fromList(utf8.encode('right version'));
+      final manifest = ContentManifest.fromBytes('Branches', rightBody);
+      await storage.storeFile(manifest.contentId, rightBody);
+      await storage.storeFile(
+        'mf:${manifest.contentId}',
+        Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+      );
+      final right = CloudItem(
+        id: root.id,
+        kind: CloudItemKind.note,
+        name: root.name,
+        contentId: manifest.contentId,
+        size: rightBody.length,
+        createdAtMs: root.createdAtMs,
+        modifiedAtMs: left.modifiedAtMs + 1,
+        revision: left.revision,
+        deleted: false,
+        parentContentIds: [root.contentId!],
+      );
+      await cloud.adoptArchivedCloudEvents([right.toEvent()]);
+      final heads = cloud.noteHeads((await cloud.listItems()).single);
+      final contentIds = {left.contentId!, right.contentId!};
+      expect(heads.map((head) => head.contentId).toSet(), contentIds);
+
+      await cloud.deleteItem(root.id);
+      expect(await cloud.listItems(), isEmpty);
+      expect(await cloud.trashedItems(), hasLength(1));
+      final refs = await storage.sharedContentReferenceSnapshot();
+      expect(refs.complete, isTrue);
+      expect(refs.referencedContentIds, containsAll(contentIds));
+      expect(refs.referencedContentIds, isNot(contains(root.contentId)));
+
+      final archivedRows = await cloud.archivableCloudEvents();
+      for (final cid in contentIds) {
+        for (final key in [cid, 'mf:$cid']) {
+          await anotherStorage.storeFile(key, (await storage.loadFile(key))!);
+        }
+      }
+      await cloud.close();
+      final restarted = open(storage, _FakeSync(_id(1)));
+      addTearDown(restarted.close);
+      final imported = open(
+        anotherStorage,
+        _FakeSync(_id(2))..connected = false,
+      );
+      addTearDown(imported.close);
+      final decodedRows = [
+        for (final row in archivedRows)
+          DeviceSyncEvent.fromBody(row.toBody(), requireV1: true)!,
+      ];
+      expect(await imported.adoptArchivedCloudEvents(decodedRows), 3);
+      expect(await imported.adoptArchivedCloudEvents(decodedRows), 0);
+      expect(await imported.listItems(), isEmpty);
+
+      // A concurrent edit can bring the note back before this device undoes
+      // its local deletion. Restoring the trash must preserve that edit too.
+      final remoteBody = Uint8List.fromList(utf8.encode('remote version'));
+      final remoteManifest = ContentManifest.fromBytes(root.name, remoteBody);
+      await anotherStorage.storeFile(remoteManifest.contentId, remoteBody);
+      await anotherStorage.storeFile(
+        'mf:${remoteManifest.contentId}',
+        Uint8List.fromList(utf8.encode(jsonEncode(remoteManifest.toJson()))),
+      );
+      final current = CloudItem(
+        id: root.id,
+        kind: CloudItemKind.note,
+        name: root.name,
+        contentId: remoteManifest.contentId,
+        size: remoteBody.length,
+        createdAtMs: root.createdAtMs,
+        modifiedAtMs: right.modifiedAtMs + 100,
+        revision: 4,
+        deleted: false,
+        parentContentIds: [right.contentId!],
+      );
+      await imported.adoptArchivedCloudEvents([current.toEvent()]);
+
+      for (final restoredCloud in [restarted, imported]) {
+        expect(await restoredCloud.restoreItem(root.id), isTrue);
+        if (restoredCloud == imported) {
+          await restoredCloud.adoptArchivedCloudEvents([current.toEvent()]);
+        }
+        final restored = (await restoredCloud.listItems()).single;
+        final restoredHeads = restoredCloud.noteHeads(restored);
+        expect(restored.contentId, right.contentId);
+        expect(restoredHeads.map((head) => head.contentId).toSet(), {
+          ...contentIds,
+          if (restoredCloud == imported) current.contentId,
+        });
+        expect(
+          {
+            for (final head in restoredHeads)
+              await restoredCloud.loadTextNote(head),
+          },
+          {
+            'left version',
+            'right version',
+            if (restoredCloud == imported) 'remote version',
+          },
+        );
+      }
+
+      await restarted.deleteItem(root.id);
+      expect(await restarted.purgeItem(root.id), isTrue);
+      expect(
+        (await storage.sharedContentReferenceSnapshot()).referencedContentIds
+            .intersection(contentIds),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
     'deleting moves the row to the trash and restore brings it back',
     () async {
       final container = FakeHvContainer();
