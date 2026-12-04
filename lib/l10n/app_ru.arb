@@ -1692,6 +1692,8 @@
   "settingsLanguage": "Язык",
   "settingsLockNow": "Заблокировать",
   "settingsSwitchIdentity": "Сменить личность",
+  "identitySelectionUnreadable": "Не удалось прочитать профиль выбранной личности. Повторите попытку.",
+  "identitySelectionDamaged": "Профиль выбранной личности повреждён.",
   "settingsAddIdentity": "Добавить личность",
   "settingsFiles": "Файлы",
   "settingsFilesHint": "Лимит авто-загрузки и заблокированные типы",

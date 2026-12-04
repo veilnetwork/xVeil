@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../data/storage/storage.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/app_controller.dart';
@@ -24,21 +25,15 @@ class AccountSettingsScreen extends ConsumerWidget {
     // All-online: every identity's storage is open, so we can show each one's
     // unread total — the signal for which identity to switch to.
     final session = ref.read(sessionProvider);
-    final unread = <String, int>{};
-    if (session != null) {
-      for (final label in state.identities) {
-        final st = session.storageFor(label);
-        if (st != null) {
-          unread[label] = (await st.loadConversations()).fold<int>(
-            0,
-            (sum, c) => sum + c.unread,
-          );
-        }
-      }
-    }
-    if (!context.mounted) return;
+    final unread = <String, Future<int>>{
+      for (final label in state.identities)
+        if (label != state.activeIdentity)
+          if (session?.storageFor(label) case final storage?)
+            label: _unreadCount(storage),
+    };
     final l = AppL10n.of(context);
     final ctrl = ref.read(appControllerProvider.notifier);
+    final lease = ctrl.leaseIdentity();
     await showModalBottomSheet<void>(
       context: context,
       builder: (sheet) => SafeArea(
@@ -66,8 +61,16 @@ class AccountSettingsScreen extends ConsumerWidget {
                     children: [
                       if (label == state.activeIdentity)
                         const Icon(Icons.check)
-                      else if ((unread[label] ?? 0) > 0)
-                        Badge(label: Text('${unread[label]}')),
+                      else if (unread[label] case final count?)
+                        FutureBuilder<int>(
+                          future: count,
+                          builder: (context, snapshot) {
+                            final value = snapshot.data ?? 0;
+                            return value > 0
+                                ? Badge(label: Text('$value'))
+                                : const SizedBox.shrink();
+                          },
+                        ),
                       IconButton(
                         tooltip: l.settingsAnonymousRouting,
                         icon: Icon(
@@ -112,7 +115,8 @@ class AccountSettingsScreen extends ConsumerWidget {
                   ),
                   onTap: () {
                     Navigator.of(sheet).pop();
-                    if (label != state.activeIdentity) {
+                    if (label != state.activeIdentity &&
+                        ctrl.holdsIdentity(lease)) {
                       ctrl.switchIdentity(label);
                     }
                   },
@@ -122,6 +126,17 @@ class AccountSettingsScreen extends ConsumerWidget {
         ),
       ),
     );
+  }
+
+  Future<int> _unreadCount(Storage storage) async {
+    try {
+      return (await storage.loadConversations()).fold<int>(
+        0,
+        (sum, conversation) => sum + conversation.unread,
+      );
+    } catch (_) {
+      return 0;
+    }
   }
 
   @override

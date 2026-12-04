@@ -4162,6 +4162,14 @@ class AppL10nEs extends AppL10n {
   String get settingsSwitchIdentity => 'Cambiar de identidad';
 
   @override
+  String get identitySelectionUnreadable =>
+      'No se pudo leer el perfil de la identidad seleccionada. Inténtalo de nuevo.';
+
+  @override
+  String get identitySelectionDamaged =>
+      'El perfil de la identidad seleccionada está dañado.';
+
+  @override
   String get settingsAddIdentity => 'Añadir una identidad';
 
   @override

@@ -1751,6 +1751,8 @@
   "settingsLanguage": "Language",
   "settingsLockNow": "Lock now",
   "settingsSwitchIdentity": "Switch identity",
+  "identitySelectionUnreadable": "Could not read the selected identity’s profile. Try again.",
+  "identitySelectionDamaged": "The selected identity’s profile is damaged.",
   "settingsAddIdentity": "Add identity",
   "settingsFiles": "Files",
   "settingsFilesHint": "Auto-download limit & blocked types",

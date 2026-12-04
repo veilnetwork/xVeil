@@ -1,12 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/storage/storage.dart';
+import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/identity.dart';
 import 'package:xveil/domain/roster.dart';
 import 'package:xveil/features/settings/account_settings_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/app_controller.dart';
+import 'package:xveil/state/multi_identity_session.dart';
 import 'package:xveil/state/providers.dart';
 
 import 'support/fake_hv_container.dart';
@@ -25,6 +31,64 @@ import 'support/fake_hv_container.dart';
 /// Two halves, because the defect can come back on either side: the screen must
 /// redraw when the revision moves, and the controller must move it.
 void main() {
+  testWidgets('the identity picker opens while unread counts are pending', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final pending = Completer<List<Conversation>>();
+    final ctrl = _StubController(
+      initial: const AppState(
+        AppPhase.ready,
+        identities: ['alice', 'bob', 'carol'],
+        activeIdentity: 'alice',
+      ),
+    );
+    final session = _UnreadSession({
+      'bob': _UnreadStorage(pending.future),
+      'carol': _UnreadStorage(
+        Future.value([
+          Conversation(
+            peer: Contact(nodeId: NodeId.fromHex('2a' * 32)),
+            unread: 4,
+          ),
+        ]),
+      ),
+    });
+    final c = ProviderContainer(
+      overrides: [
+        appControllerProvider.overrideWith(() => ctrl),
+        sessionProvider.overrideWith((_) => session),
+        identityOriginProvider.overrideWith((_) async => null),
+      ],
+    );
+    addTearDown(c.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: c,
+        child: const MaterialApp(
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+          home: AccountSettingsScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(AccountSettingsScreen)));
+    try {
+      await tester.tap(find.text(l.settingsSwitchIdentity));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(ListTile, 'bob'), findsOneWidget);
+      expect(find.text('4'), findsOneWidget);
+      pending.completeError(StateError('fixture unread index unavailable'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(ListTile, 'bob'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      if (!pending.isCompleted) pending.complete([]);
+      await tester.pumpAndSettle();
+    }
+  });
+
   testWidgets('the screen redraws off the changed flag, not off AppState', (
     tester,
   ) async {
@@ -118,10 +182,12 @@ void main() {
 /// bootstrap, no space, no node reboot. Single-identity mode (empty
 /// `identities` ⇒ not master), so the switch takes the single-identity branch.
 class _StubController extends AppController {
+  _StubController({this.initial = const AppState(AppPhase.ready)});
+  final AppState initial;
   bool anonymous = false;
 
   @override
-  AppState build() => const AppState(AppPhase.ready);
+  AppState build() => initial;
 
   @override
   bool get singleIdentityAnonymous => anonymous;
@@ -137,4 +203,20 @@ class _StubController extends AppController {
     ref.read(anonymityRevisionProvider.notifier).state++;
     return true;
   }
+}
+
+class _UnreadSession extends Fake implements MultiIdentitySession {
+  _UnreadSession(this.storages);
+  final Map<String, Storage> storages;
+
+  @override
+  Storage? storageFor(String label) => storages[label];
+}
+
+class _UnreadStorage extends Fake implements Storage {
+  _UnreadStorage(this.unread);
+  final Future<List<Conversation>> unread;
+
+  @override
+  Future<List<Conversation>> loadConversations() => unread;
 }

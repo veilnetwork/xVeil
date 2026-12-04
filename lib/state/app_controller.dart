@@ -144,6 +144,8 @@ enum PreparingReason { node, unlocking, firstRunMining }
 
 enum UnlockFailure { wrongPassword, storageBusy, storageUnavailable }
 
+enum IdentitySelectionFailure { unreadableProfile, damagedProfile }
+
 UnlockFailure _storageUnlockFailure(Object error) => switch (error) {
   hv.HvException(kind: 'Busy') ||
   ManagedWorkerFailure(
@@ -164,6 +166,7 @@ class AppState {
     this.phase, {
     this.identity,
     this.unlockFailure,
+    this.identitySelectionFailure,
     this.storageAccessFailure,
     this.identities = const [],
     this.activeIdentity,
@@ -175,6 +178,7 @@ class AppState {
   final bool erasureBusy;
   final Identity? identity;
   final UnlockFailure? unlockFailure;
+  final IdentitySelectionFailure? identitySelectionFailure;
   final ManagedFsFailure? storageAccessFailure;
   bool get unlockError => unlockFailure != null;
 
@@ -194,12 +198,13 @@ class AppState {
   /// True when the unlocked space is a master managing several identities.
   bool get isMaster => identities.isNotEmpty;
 
-  /// An unlock failure belongs to the previous attempt and is cleared here.
+  /// Failure feedback belongs to the attempt that reported it.
   AppState copyWith({
     AppPhase? phase,
     Identity? identity,
     List<String>? identities,
     String? activeIdentity,
+    IdentitySelectionFailure? identitySelectionFailure,
     PreparingReason? preparingReason,
     bool? erasureBusy,
   }) => AppState(
@@ -207,6 +212,7 @@ class AppState {
     identity: identity ?? this.identity,
     identities: identities ?? this.identities,
     activeIdentity: activeIdentity ?? this.activeIdentity,
+    identitySelectionFailure: identitySelectionFailure,
     preparingReason: preparingReason ?? PreparingReason.node,
     erasureBusy: erasureBusy ?? this.erasureBusy,
   );
@@ -4179,7 +4185,11 @@ class AppController extends Notifier<AppState> {
     }
   }
 
-  Future<void> _activateOnline(String label, List<String> identities) async {
+  Future<void> _activateOnline(
+    String label,
+    List<String> identities, {
+    bool keepCurrentOnProfileFailure = false,
+  }) async {
     final gen = _lifecycle;
     final activation = ++_activation;
     final session = ref.read(sessionProvider);
@@ -4200,6 +4210,29 @@ class AppController extends Notifier<AppState> {
       loaded = await storage?.loadProfile();
     } catch (error, stackTrace) {
       if (!isCurrent()) return;
+      if (keepCurrentOnProfileFailure) {
+        final damaged = error is CorruptIdentityRecord;
+        final message = damaged
+            ? 'Identity profile is damaged'
+            : 'Identity profile read failed';
+        final code = error is FileSystemException
+            ? error.osError?.errorCode
+            : null;
+        errorJournal.record(
+          kind: 'identity-selection',
+          error: code == null
+              ? StateError(message)
+              : FileSystemException(message, null, OSError('read failed', code)),
+          stack: stackTrace,
+          atMs: DateTime.now().millisecondsSinceEpoch,
+        );
+        state = state.copyWith(
+          identitySelectionFailure: damaged
+              ? IdentitySelectionFailure.damagedProfile
+              : IdentitySelectionFailure.unreadableProfile,
+        );
+        return;
+      }
       if (error is! CorruptIdentityRecord) rethrow;
       await _haltOnDamagedIdentity(error, stackTrace);
       return;
@@ -4278,7 +4311,11 @@ class AppController extends Notifier<AppState> {
     if (previous == null && mutation == null && session != null) {
       try {
         if (label != _activeLabel || concurrentActivation) {
-          await _activateOnline(label, state.identities);
+          await _activateOnline(
+            label,
+            state.identities,
+            keepCurrentOnProfileFailure: state.phase == AppPhase.ready,
+          );
         }
       } finally {
         _identitySelections--;

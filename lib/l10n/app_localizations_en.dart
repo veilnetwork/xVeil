@@ -4120,6 +4120,14 @@ class AppL10nEn extends AppL10n {
   String get settingsSwitchIdentity => 'Switch identity';
 
   @override
+  String get identitySelectionUnreadable =>
+      'Could not read the selected identity’s profile. Try again.';
+
+  @override
+  String get identitySelectionDamaged =>
+      'The selected identity’s profile is damaged.';
+
+  @override
   String get settingsAddIdentity => 'Add identity';
 
   @override

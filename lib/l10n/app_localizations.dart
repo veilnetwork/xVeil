@@ -7160,6 +7160,18 @@ abstract class AppL10n {
   /// **'Switch identity'**
   String get settingsSwitchIdentity;
 
+  /// No description provided for @identitySelectionUnreadable.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read the selected identity’s profile. Try again.'**
+  String get identitySelectionUnreadable;
+
+  /// No description provided for @identitySelectionDamaged.
+  ///
+  /// In en, this message translates to:
+  /// **'The selected identity’s profile is damaged.'**
+  String get identitySelectionDamaged;
+
   /// No description provided for @settingsAddIdentity.
   ///
   /// In en, this message translates to:

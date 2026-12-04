@@ -18,6 +18,7 @@ import 'features/lock/screen_lock_overlay.dart';
 import 'l10n/app_localizations.dart';
 import 'routing/router.dart';
 import 'state/api_server.dart';
+import 'state/app_controller.dart';
 import 'state/call_log.dart';
 import 'state/cloud_capability_service.dart';
 import 'state/cloud_service.dart';
@@ -94,12 +95,35 @@ class XVeilApp extends ConsumerWidget {
                 // for it is gone before the answer arrives.
                 const WipeReportHost(),
                 const _PreferenceWriteWarnings(),
+                const _IdentitySelectionWarnings(),
               ],
             ),
           ),
         ),
       ),
     );
+  }
+}
+
+class _IdentitySelectionWarnings extends ConsumerWidget {
+  const _IdentitySelectionWarnings();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.listen(appControllerProvider, (_, next) {
+      final failure = next.identitySelectionFailure;
+      if (failure == null) return;
+      final l = AppL10n.of(context);
+      final message = switch (failure) {
+        IdentitySelectionFailure.damagedProfile => l.identitySelectionDamaged,
+        IdentitySelectionFailure.unreadableProfile =>
+          l.identitySelectionUnreadable,
+      };
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.hideCurrentSnackBar();
+      messenger?.showSnackBar(SnackBar(content: Text(message)));
+    });
+    return const SizedBox.shrink();
   }
 }
 

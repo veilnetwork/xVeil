@@ -1699,6 +1699,8 @@
   "settingsLanguage": "Idioma",
   "settingsLockNow": "Bloquear ahora",
   "settingsSwitchIdentity": "Cambiar de identidad",
+  "identitySelectionUnreadable": "No se pudo leer el perfil de la identidad seleccionada. Inténtalo de nuevo.",
+  "identitySelectionDamaged": "El perfil de la identidad seleccionada está dañado.",
   "settingsAddIdentity": "Añadir una identidad",
   "settingsFiles": "Archivos",
   "settingsFilesHint": "Límite de descarga automática y tipos bloqueados",

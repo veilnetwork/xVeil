@@ -1,13 +1,44 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:xveil/app.dart';
+import 'package:xveil/l10n/app_localizations.dart';
+import 'package:xveil/routing/router.dart';
+import 'package:xveil/state/app_controller.dart';
 import 'package:xveil/state/model_exchange_service.dart';
 
 import 'support/fake_messaging.dart';
 import 'support/fake_setting_storage.dart';
 
 void main() {
+  testWidgets('a failed identity selection is reported on the current screen', (
+    tester,
+  ) async {
+    final controller = _SelectionController();
+    final router = GoRouter(
+      routes: [GoRoute(path: '/', builder: (_, _) => const Scaffold())],
+    );
+    addTearDown(router.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appControllerProvider.overrideWith(() => controller),
+          routerProvider.overrideWithValue(router),
+        ],
+        child: const XVeilApp(),
+      ),
+    );
+    await tester.pump();
+    final l = AppL10n.of(tester.element(find.byType(Scaffold)));
+    controller.fail(IdentitySelectionFailure.unreadableProfile);
+    await tester.pumpAndSettle();
+    expect(find.text(l.identitySelectionUnreadable), findsOneWidget);
+    controller.fail(IdentitySelectionFailure.damagedProfile);
+    await tester.pumpAndSettle();
+    expect(find.text(l.identitySelectionDamaged), findsOneWidget);
+  });
+
   testWidgets(
     'model inventory responder is attached without visiting settings',
     (tester) async {
@@ -46,4 +77,13 @@ void main() {
     // Splash shows a spinner while bootstrapping.
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
   });
+}
+
+class _SelectionController extends AppController {
+  @override
+  AppState build() => const AppState(AppPhase.ready);
+
+  void fail(IdentitySelectionFailure failure) {
+    state = state.copyWith(identitySelectionFailure: failure);
+  }
 }

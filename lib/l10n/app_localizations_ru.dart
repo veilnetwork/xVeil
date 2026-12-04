@@ -4157,6 +4157,14 @@ class AppL10nRu extends AppL10n {
   String get settingsSwitchIdentity => 'Сменить личность';
 
   @override
+  String get identitySelectionUnreadable =>
+      'Не удалось прочитать профиль выбранной личности. Повторите попытку.';
+
+  @override
+  String get identitySelectionDamaged =>
+      'Профиль выбранной личности повреждён.';
+
+  @override
   String get settingsAddIdentity => 'Добавить личность';
 
   @override

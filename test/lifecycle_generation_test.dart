@@ -830,6 +830,44 @@ void main() {
     expect(h.backing.closed, 0);
   });
 
+  for (final damaged in [false, true]) {
+    test(
+      'a refused hosted profile leaves the active identity usable (damaged=$damaged)',
+      () async {
+        final h = await _allOnlineHarness();
+        final c = h.container;
+        h.gate.complete();
+        await h.controller.unlock('masterpw');
+        final first = c.read(appControllerProvider).activeIdentity!;
+        final other = first == 'alice' ? 'bob' : 'alice';
+        final session = c.read(sessionProvider);
+        final storage = c.read(storageProvider);
+        h.backing.nextProfileRead = () async {
+          if (damaged) return Uint8List.fromList('{'.codeUnits);
+          throw StateError('fixture storage read failed');
+        };
+
+        await h.controller.switchIdentity(other);
+        expect(c.read(appControllerProvider).phase, AppPhase.ready);
+        expect(c.read(appControllerProvider).activeIdentity, first);
+        expect(
+          c.read(appControllerProvider).identitySelectionFailure,
+          damaged
+              ? IdentitySelectionFailure.damagedProfile
+              : IdentitySelectionFailure.unreadableProfile,
+        );
+        expect(c.read(sessionProvider), same(session));
+        expect(c.read(storageProvider), same(storage));
+        expect(h.disposedNodes, isEmpty);
+
+        await h.controller.switchIdentity(other);
+        expect(c.read(appControllerProvider).activeIdentity, other);
+        expect(c.read(appControllerProvider).identitySelectionFailure, isNull);
+        await h.controller.lock();
+      },
+    );
+  }
+
   // ── The twin the report did not connect: the worker's own spawn window ────
 
   test('twin: closing while the worker is still spawning shuts THAT worker '
