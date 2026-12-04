@@ -12,6 +12,8 @@ import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/domain/identity.dart';
 import 'package:xveil/state/api_server.dart';
 import 'package:xveil/state/app_controller.dart';
+import 'package:xveil/state/call_service.dart';
+import 'package:xveil/state/call_slot.dart';
 import 'package:xveil/state/group_service_providers.dart';
 import 'package:xveil/state/messaging.dart';
 import 'package:xveil/state/providers.dart';
@@ -72,6 +74,49 @@ Future<_HeldStore> _store(String id, {required bool enabled, bool token = true})
 void main() {
   setUp(() => ApiServerController.debugBindPort = 0);
   tearDown(() => ApiServerController.debugBindPort = kApiPort);
+
+  test('the call endpoint reports local capture contention as a refusal', () async {
+    final storage = await _store('token-a', enabled: true);
+    addTearDown(storage.close);
+    _active = storage;
+    final messaging = _Messaging();
+    final slot = CallSlot();
+    final lease = slot.acquire(CallSlotOwner.group);
+    final calls = CallService(messaging, callSlot: slot);
+    addTearDown(calls.dispose);
+    final providers = ProviderContainer(overrides: [
+      appControllerProvider.overrideWith(_App.new),
+      storageProvider.overrideWithValue(storage),
+      groupServiceProvider.overrideWithValue(null),
+      messagingServiceProvider.overrideWithValue(messaging),
+      realStackProvider.overrideWith((ref) => null),
+      callServiceProvider.overrideWithValue(calls),
+    ]);
+    addTearDown(providers.dispose);
+    providers.read(apiServerControllerProvider);
+    final controller = providers.read(apiServerControllerProvider.notifier);
+    await _until(() => controller.boundPort != null);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final uri = Uri.parse('http://127.0.0.1:${controller.boundPort}/v1/calls');
+    for (final releasing in [false, true]) {
+      if (releasing) slot.beginRelease(lease);
+      final request = await client.postUrl(uri);
+      request.headers.set('Authorization', 'Bearer token-a');
+      request.headers.contentType = ContentType.json;
+      request.write(jsonEncode({'to': '22' * 32, 'media': 'audio'}));
+      final response = await request.close();
+      expect(response.statusCode, 400);
+      expect(jsonDecode(await utf8.decodeStream(response)), {
+        'error': releasing
+            ? 'previous call media is still closing'
+            : 'another call is already active',
+      });
+      expect(calls.current, isNull);
+    }
+  });
+
   for (final scenario in ['enable-existing', 'enable-new-token', 'disable']) {
     test('late $scenario for A cannot change B opt-in or listener', () async {
       final disable = scenario == 'disable';

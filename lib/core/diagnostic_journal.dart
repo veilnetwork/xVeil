@@ -82,6 +82,8 @@ enum DiagnosticEvent {
   windowsRuntimeOverride,
   networkCostChange,
   fileServeStalled,
+  // code: active call=0, stop pending=1; state is the local slot owner.
+  callSetupBlocked,
 }
 
 enum SpaceDiscoveryFailureStage {
@@ -828,6 +830,7 @@ class DiagnosticJournal {
     DiagnosticEvent.callAlert,
     DiagnosticEvent.spaceDiscoveryFailed,
     DiagnosticEvent.callHistoryRestore,
+    DiagnosticEvent.callSetupBlocked,
     DiagnosticEvent.callRelayRecovery,
     DiagnosticEvent.callP2PUpgrade,
     DiagnosticEvent.mediaSample,

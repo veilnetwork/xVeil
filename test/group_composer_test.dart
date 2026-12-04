@@ -661,14 +661,15 @@ void main() {
       findsOneWidget,
     );
   });
-  for (final scenario in ['admission', 'busy', 'signal']) {
+  for (final scenario in ['admission', 'busy', 'releasing', 'signal']) {
     testWidgets('group chat reports the call setup failure ($scenario)', (
       tester,
     ) async {
       final slot = CallSlot();
-      final competing = scenario == 'busy'
+      final competing = scenario == 'busy' || scenario == 'releasing'
           ? slot.acquire(CallSlotOwner.direct)
           : null;
+      if (scenario == 'releasing') slot.beginRelease(competing);
       final (storage, service, calls, groupId) = (await tester.runAsync(
         () async {
           final storage = FakeHvContainer().storage();
@@ -716,11 +717,11 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('group-call-start-audio')));
       await tester.pumpAndSettle();
       expect(
-        find.text(
-          scenario == 'busy'
-              ? 'Another call is already active'
-              : 'Could not connect to the group call.',
-        ),
+        find.textContaining(switch (scenario) {
+          'busy' => 'Another call is already active',
+          'releasing' => 'xVeil is still releasing the microphone and camera',
+          _ => 'Could not connect to the group call.',
+        }),
         findsOneWidget,
       );
       await tester.pump(const Duration(seconds: 5));

@@ -36,9 +36,11 @@ class CallSlotLease {
 
 class CallSlot {
   CallSlotLease? _lease;
+  bool _isReleasing = false;
   int _issued = 0;
 
   CallSlotOwner? get owner => _lease?.owner;
+  bool get isReleasing => _isReleasing;
 
   /// The lease, or null when the slot is taken.
   ///
@@ -54,13 +56,21 @@ class CallSlot {
     return lease;
   }
 
+  /// Mark the lease as cleaning up while it still owns capture.
+  void beginRelease(CallSlotLease? lease) {
+    if (lease != null && identical(_lease, lease)) _isReleasing = true;
+  }
+
   /// Give up [lease], if it is still the one that holds the slot.
   ///
   /// Null and stale leases are no-ops on purpose: teardown paths run more than
   /// once and from more than one direction, and the safe answer to "release
   /// something I may no longer hold" is to do nothing.
   void release(CallSlotLease? lease) {
-    if (lease != null && identical(_lease, lease)) _lease = null;
+    if (lease != null && identical(_lease, lease)) {
+      _isReleasing = false;
+      _lease = null;
+    }
   }
 
   bool occupiedByOther(CallSlotOwner owner) =>

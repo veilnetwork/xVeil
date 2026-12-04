@@ -22,7 +22,9 @@ void main() {
     // The old call's OTHER teardown path, arriving now. Teardown runs from
     // more than one direction — `_end` and `dispose` both reach it — so this
     // is ordinary, not exotic.
+    slot.beginRelease(first);
     slot.release(first);
+    expect(slot.isReleasing, isFalse);
 
     expect(
       slot.owner,
@@ -37,7 +39,11 @@ void main() {
           'stacks on one microphone',
     );
 
+    slot.beginRelease(second);
+    expect(slot.isReleasing, isTrue);
+    expect(slot.acquire(CallSlotOwner.group), isNull);
     slot.release(second);
+    expect(slot.isReleasing, isFalse);
     expect(slot.owner, isNull, reason: 'the live call could not give it up');
   });
 

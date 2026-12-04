@@ -1133,6 +1133,7 @@ class GroupCallService {
     final completion = Completer<void>();
     // A synchronous media callback can dispose the service while stop starts.
     _mediaStop = (attempt: attempt, stopped: completion.future);
+    _callSlot?.beginRelease(lease);
     unawaited(() async {
       try {
         await _media?.stop();

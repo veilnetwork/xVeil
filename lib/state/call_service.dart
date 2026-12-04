@@ -128,7 +128,7 @@ const Duration kCallSetupLookupTimeout = Duration(seconds: 5);
 const Duration _callHistoryRestoreTimeout = Duration(seconds: 5);
 
 /// Submission of an offer or answer can finish after the dialog changed.
-enum CallSetupResult { ignored, submitted, failed }
+enum CallSetupResult { ignored, submitted, failed, busy, mediaStopping }
 
 /// How long `media.start` may take before the call is torn down.
 ///
@@ -1472,15 +1472,23 @@ class CallService {
 
   // ---- outbound user actions ---------------------------------------------
 
-  /// Place a call to [peer] offering [media]. No-op if a call is already live or
-  /// [media] is empty.
+  /// Place a call to [peer] offering [media]. Report when another call owns
+  /// capture or when its media is still closing.
   Future<CallSetupResult> placeCall(NodeId peer, CallMedia media) async {
     final ready = _historyReady;
     if (ready != null) await ready;
-    if (_disposed || (_current?.isLive ?? false) || media.isEmpty) {
-      return CallSetupResult.ignored;
+    if (_disposed || media.isEmpty) return CallSetupResult.ignored;
+    if ((_current?.isLive ?? false) || !_takeSlot()) {
+      final releasing = _callSlot?.isReleasing ?? false;
+      diagnosticJournal.record(
+        DiagnosticEvent.callSetupBlocked,
+        values: {
+          DiagnosticMetric.code: releasing ? 1 : 0,
+          DiagnosticMetric.state: _callSlot?.owner?.index ?? -1,
+        },
+      );
+      return releasing ? CallSetupResult.mediaStopping : CallSetupResult.busy;
     }
-    if (!_takeSlot()) return CallSetupResult.ignored;
     final callId = _uuid.v4();
     final posture = _localPosture;
     // Unconditional: media on every route is sealed with a key derived from
@@ -4930,6 +4938,7 @@ class CallService {
     // service synchronously from stop. A second stop may already see a detached
     // engine and return while the first still owns capture teardown.
     _mediaStop = stopping;
+    _callSlot?.beginRelease(lease);
     unawaited(() async {
       try {
         await _media?.stop();

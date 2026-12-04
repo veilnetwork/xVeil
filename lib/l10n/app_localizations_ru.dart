@@ -5985,7 +5985,11 @@ class AppL10nRu extends AppL10n {
   String get groupCallStartVideo => 'Начать групповой видеозвонок';
 
   @override
-  String get groupCallBusy => 'Уже активен другой звонок';
+  String get callLocalBusy => 'Уже активен другой звонок';
+
+  @override
+  String get callMediaStopping =>
+      'xVeil ещё освобождает микрофон и камеру после предыдущего звонка. Попробуйте ещё раз через несколько секунд.';
 
   @override
   String get groupCallLeave => 'Выйти из звонка';

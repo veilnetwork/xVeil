@@ -1520,6 +1520,26 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   void _snack(String msg) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
 
+  Future<void> _placeCall(CallMedia media) async {
+    final calls = ref.read(callServiceProvider);
+    final peer = _peer;
+    final result = await calls.placeCall(peer, media);
+    if (!mounted ||
+        !_stillOurs() ||
+        _peer != peer ||
+        !identical(calls, ref.read(callServiceProvider))) {
+      return;
+    }
+    final l = AppL10n.of(context);
+    final message = switch (result) {
+      CallSetupResult.busy => l.callLocalBusy,
+      CallSetupResult.mediaStopping => l.callMediaStopping,
+      CallSetupResult.failed => l.callConnectionFailed,
+      CallSetupResult.submitted || CallSetupResult.ignored => null,
+    };
+    if (message != null) _snack(message);
+  }
+
   /// Long-press menu on a message bubble. Own (outgoing) text messages can be
   /// edited or unsent for everyone; any message can be deleted from this device
   /// (the deniable "purge what was sent to you").
@@ -2480,8 +2500,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 PopupMenuButton<CallMedia>(
                   icon: const Icon(Icons.call),
                   tooltip: l.callStartTooltip,
-                  onSelected: (m) =>
-                      ref.read(callServiceProvider).placeCall(_peer, m),
+                  onSelected: _placeCall,
                   itemBuilder: (_) => [
                     PopupMenuItem(
                       value: const CallMedia(audio: true),

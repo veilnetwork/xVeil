@@ -819,11 +819,13 @@ void main() {
     });
     await pumpEventQueue();
     expect(slot.owner, CallSlotOwner.group);
+    expect(slot.isReleasing, isTrue);
     expect(media.stops, 1);
     expect(disposed, isFalse);
     stopped.complete();
     await disposal;
     expect(slot.owner, isNull);
+    expect(slot.isReleasing, isFalse);
   });
 
   for (final rejoin in [false, true]) {

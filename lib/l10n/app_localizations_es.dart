@@ -6005,7 +6005,11 @@ class AppL10nEs extends AppL10n {
   String get groupCallStartVideo => 'Iniciar una videollamada de grupo';
 
   @override
-  String get groupCallBusy => 'Ya hay otra llamada activa';
+  String get callLocalBusy => 'Ya hay otra llamada activa';
+
+  @override
+  String get callMediaStopping =>
+      'xVeil todavía está liberando el micrófono y la cámara de la llamada anterior. Vuelve a intentarlo en unos segundos.';
 
   @override
   String get groupCallLeave => 'Salir de la llamada';

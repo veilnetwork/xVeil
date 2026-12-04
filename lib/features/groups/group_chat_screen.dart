@@ -981,11 +981,13 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
       return;
     }
     final l = AppL10n.of(context);
-    _snack(
-      ref.read(callSlotProvider).owner != null
-          ? l.groupCallBusy
-          : l.groupCallConnectionFailed,
-    );
+    final slot = ref.read(callSlotProvider);
+    final message = slot.isReleasing
+        ? l.callMediaStopping
+        : slot.owner != null
+        ? l.callLocalBusy
+        : l.groupCallConnectionFailed;
+    _snack(message);
   }
 
   /// Pick a sticker from the user's library and post it inline (kind='sticker'

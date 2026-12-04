@@ -534,7 +534,13 @@ class ApiServerController extends Notifier<ApiConfig> {
               screen: media == 'screen',
             ),
           );
-      return result == CallSetupResult.failed ? 'could not place call' : null;
+      return switch (result) {
+        CallSetupResult.submitted => null,
+        CallSetupResult.busy => 'another call is already active',
+        CallSetupResult.mediaStopping => 'previous call media is still closing',
+        CallSetupResult.ignored ||
+        CallSetupResult.failed => 'could not place call',
+      };
     } catch (e) {
       return '$e';
     }

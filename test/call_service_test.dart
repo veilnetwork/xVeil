@@ -49,6 +49,47 @@ void main() {
     });
   }
 
+  test('outgoing call can be retried after prior media finishes closing', () async {
+    diagnosticJournal.clear();
+    final peer = NodeId.fromHex('a' * 64);
+    final wire = _FakeMessaging();
+    final slot = CallSlot();
+    final drained = Completer<void>();
+    final media = _FakeMedia()..stopping = drained.future;
+    final service = CallService(wire, media: media, callSlot: slot)..start();
+    addTearDown(() {
+      if (!drained.isCompleted) drained.complete();
+      service.dispose();
+    });
+
+    wire.onCallSignal!(peer, _diagnosticOffer());
+    await service.accept();
+    await pumpEventQueue();
+    expect(service.current?.status, CallStatus.active);
+    const audio = CallMedia(audio: true);
+    expect(await service.placeCall(peer, audio), CallSetupResult.busy);
+    await service.hangup();
+    expect(service.current, isNull);
+    expect(slot.isReleasing, isTrue);
+    wire.sent.clear();
+    expect(await service.placeCall(peer, audio), CallSetupResult.mediaStopping);
+    expect(wire.sent, isEmpty);
+    expect(slot.owner, CallSlotOwner.direct);
+    if (kDiagnosticReportEnabled) {
+      final evidence = diagnosticJournal.toJson()['last_evidence'] as Map;
+      expect((evidence['callSetupBlocked'] as Map)['values'], {
+        'code': 1,
+        'state': CallSlotOwner.direct.index,
+      });
+    }
+
+    drained.complete();
+    await pumpEventQueue();
+    expect(slot.isReleasing, isFalse);
+    expect(await service.placeCall(peer, audio), CallSetupResult.submitted);
+    expect(wire.sent.single.type, CallSignalType.offer);
+  });
+
   test('an app call without a media-capable node ends after answer', () async {
     final peer = NodeId.fromHex('a' * 64);
     final wire = _FakeMessaging();
@@ -13862,9 +13903,12 @@ class _FakeMedia extends CallMediaController {
   @override
   Future<void> stop() async {
     stops++;
+    final pending = stopping;
+    if (pending != null) await pending;
   }
 
   int stops = 0;
+  Future<void>? stopping;
 
   @override
   Future<bool> repairRoute() async {

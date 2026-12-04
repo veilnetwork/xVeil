@@ -10394,11 +10394,17 @@ abstract class AppL10n {
   /// **'Start group video call'**
   String get groupCallStartVideo;
 
-  /// No description provided for @groupCallBusy.
+  /// No description provided for @callLocalBusy.
   ///
   /// In en, this message translates to:
   /// **'Another call is already active'**
-  String get groupCallBusy;
+  String get callLocalBusy;
+
+  /// No description provided for @callMediaStopping.
+  ///
+  /// In en, this message translates to:
+  /// **'xVeil is still releasing the microphone and camera from the previous call. Try again in a few seconds.'**
+  String get callMediaStopping;
 
   /// No description provided for @groupCallLeave.
   ///

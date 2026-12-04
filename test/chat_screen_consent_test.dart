@@ -24,6 +24,7 @@ import 'package:xveil/features/chat/cancelable_download_progress.dart';
 import 'package:xveil/features/chat/chat_screen.dart';
 import 'package:xveil/features/chat/custom_emoji_controller.dart';
 import 'package:xveil/l10n/app_localizations.dart';
+import 'package:xveil/state/call_slot.dart';
 import 'package:xveil/state/media_ffi.dart';
 import 'package:xveil/state/messaging.dart';
 import 'package:xveil/state/providers.dart';
@@ -39,6 +40,7 @@ Widget _host(
   Stream<Map<String, ContentResumeState>>? resumeState,
   Stream<({String contentId, int done, int total})>? progress,
   bool pushedChat = false,
+  CallSlot? callSlot,
 }) => ProviderScope(
   overrides: [
     contactProvider(_hex).overrideWith((ref) => Stream.value(contact)),
@@ -48,6 +50,7 @@ Widget _host(
     if (storage != null) singleSpaceStorageProvider.overrideWithValue(storage),
     if (messaging != null)
       messagingServiceProvider.overrideWithValue(messaging),
+    if (callSlot != null) callSlotProvider.overrideWithValue(callSlot),
     if (resumeState != null)
       contentResumeStateProvider.overrideWith(
         (ref) => ContentResumeNotifier.forStream(resumeState),
@@ -227,6 +230,29 @@ void main() {
     VeilMediaNative.debugForceAvailable = null;
     VeilMediaNative.forgetProbe();
   });
+
+  for (final releasing in [false, true]) {
+    testWidgets('a call attempt explains local audio use (releasing=$releasing)',
+        (tester) async {
+      final slot = CallSlot();
+      final lease = slot.acquire(CallSlotOwner.group);
+      expect(lease, isNotNull);
+      if (releasing) slot.beginRelease(lease);
+      await tester.pumpWidget(_host(_c(ContactStatus.accepted), callSlot: slot));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Call'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Audio call'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining(releasing
+            ? 'xVeil is still releasing the microphone and camera'
+            : 'Another call is already active'),
+        findsOneWidget,
+      );
+    });
+  }
 
   testWidgets('incoming request shows Accept / Block, no composer', (
     tester,
