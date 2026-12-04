@@ -2691,7 +2691,7 @@ void main() {
         );
         addTearDown(() => dir.delete(recursive: true));
         final path = '${dir.path}/completed.bin';
-        final download = NewPlainDownload.open(path);
+        final download = await NewPlainDownload.open(path);
         addTearDown(download.close);
         final entered = Completer<void>();
         final release = Completer<void>();

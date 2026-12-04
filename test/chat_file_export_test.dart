@@ -86,8 +86,8 @@ void main() {
       final dir = Directory.systemTemp.createTempSync('xveil-plain-');
       addTearDown(() => dir.deleteSync(recursive: true));
       final target = File('${dir.path}/target')..writeAsStringSync('original');
-      expect(
-        () => NewPlainDownload.open(target.path),
+      await expectLater(
+        NewPlainDownload.open(target.path),
         throwsA(isA<PathExistsException>()),
       );
       expect(target.readAsStringSync(), 'original');
@@ -95,7 +95,7 @@ void main() {
       expect(target.readAsStringSync(), 'original');
 
       final path = '${dir.path}/incoming';
-      final download = NewPlainDownload.open(path);
+      final download = await NewPlainDownload.open(path);
       addTearDown(download.close);
       await download.write(2, Uint8List.fromList([99]));
       await download.write(0, Uint8List.fromList([97]));
@@ -125,7 +125,7 @@ void main() {
       final dir = Directory.systemTemp.createTempSync('xveil-download-flush-');
       addTearDown(() => dir.deleteSync(recursive: true));
       final path = '${dir.path}/target';
-      final download = NewPlainDownload.open(path);
+      final download = await NewPlainDownload.open(path);
       addTearDown(download.close);
       await download.write(0, Uint8List.fromList([1, 2, 3]));
       final flushed = download.flush();
@@ -136,6 +136,25 @@ void main() {
         download.write(0, Uint8List(1)),
         throwsA(isA<FileSystemException>()),
       );
+    },
+  );
+
+  test(
+    'resume waits for the previous worker to release the destination',
+    () async {
+      final dir = Directory.systemTemp.createTempSync('xveil-download-owner-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final path = '${dir.path}/target';
+      final download = await NewPlainDownload.open(path);
+      addTearDown(download.close);
+      await download.write(0, Uint8List.fromList([1, 2, 3]));
+      Future<VeilPlainFileResume?> reopen() =>
+          veilPlainFileResumeOpener(path, expectedIdentity: download.identity);
+      expect(await reopen(), isNull);
+      await download.close();
+      final resumed = (await reopen())!;
+      addTearDown(resumed.sink.close);
+      expect(await resumed.sink.read!(0, 3), [1, 2, 3]);
     },
   );
 

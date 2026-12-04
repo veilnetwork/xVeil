@@ -7033,7 +7033,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
     await out.parent.create(recursive: true);
     final NewPlainDownload download;
     try {
-      download = NewPlainDownload.open(path);
+      download = await NewPlainDownload.open(path);
     } on PathExistsException {
       return _json(req, {
         'ok': false,

@@ -4755,16 +4755,22 @@ class MessagingService {
     _FetchSink sink,
   ) async {
     final identity = sink.destinationIdentity;
-    _requirePlainDownloadDestination(path, identity);
+    await _requirePlainDownloadDestination(path, identity);
+    if (!_ownsFetchSavePath(contentId, sink)) {
+      throw const _DownloadPreparationRetired();
+    }
     await _storage.putSetting(
       'saved:$contentId',
       identity == null ? path : '$_savedPathPrefix$identity\n$path',
     );
   }
 
-  void _requirePlainDownloadDestination(String path, String? identity) {
+  Future<void> _requirePlainDownloadDestination(
+    String path,
+    String? identity,
+  ) async {
     if (identity != null &&
-        plainDownloadDestinationIdentity(path, reportFailure: true) !=
+        await inspectPlainDownloadDestination(path, reportFailure: true) !=
             identity) {
       throw FileSystemException('Download destination changed', path);
     }
@@ -4888,7 +4894,11 @@ class MessagingService {
       checkOwner();
       await _recordSavedContentPath(contentId, savedPath, sink);
       checkOwner();
-      _requirePlainDownloadDestination(savedPath, sink.destinationIdentity);
+      await _requirePlainDownloadDestination(
+        savedPath,
+        sink.destinationIdentity,
+      );
+      checkOwner();
       _publishContentReceived(
         contentId,
         name,

@@ -3007,10 +3007,14 @@ extension _MessagingContentPull on MessagingService {
     // Saving metadata can yield after the destination handle has closed.
     // Recheck the name before acknowledging the file or retiring its intent.
     try {
-      _requirePlainDownloadDestination(savedPath, sink.destinationIdentity);
+      await _requirePlainDownloadDestination(
+        savedPath,
+        sink.destinationIdentity,
+      );
     } on FileSystemException catch (error) {
       return fail(error, destinationOperation: true);
     }
+    if (!isCurrent()) return false;
     if (receiptPeer != null) {
       _queueContentReceipt(receiptPeer, manifest.msgId ?? cid);
     }

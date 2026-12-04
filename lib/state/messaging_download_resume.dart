@@ -262,22 +262,51 @@ class _MessagingDownloadResume {
     }
 
     AsyncError? failure;
+    var discardPending = false;
     try {
       final removal = _removeCancelledIntent(contentId, cancellation);
       _clearRetryState(contentId);
-      await Future.wait<void>([removal, closeCancelledPulls()]);
+      final closing = closeCancelledPulls();
+      final closed = closing
+          .then((_) => true)
+          .timeout(const Duration(seconds: 2), onTimeout: () => false);
+      await Future.wait<void>([removal, closed]);
       final cancelledIntent = await removal;
       // The UI can delete a returned path. A newer attempt may have reused it
       // even if its transfer has already completed.
       if (!isCurrent()) return null;
+      final finishedClosing = await closed;
       if (cancelledIntent?.externalPath case final path?
           when discardUnfinished) {
-        discardPlainDownloadDestination(
+        void discard() => discardPlainDownloadDestination(
           path,
           cancelledIntent?.destinationIdentity,
         );
+        if (finishedClosing) {
+          discard();
+        } else {
+          // A slow flush keeps its handle alive. The cancelled transfer can
+          // disappear now, but only its still-current owner may discard later.
+          discardPending = true;
+          unawaited(
+            closing
+                .then((_) {
+                  if (isCurrent()) discard();
+                })
+                .whenComplete(() {
+                  if (isCurrent()) _cancellations.remove(contentId);
+                })
+                .catchError((Object error, StackTrace stack) {
+                  _report(
+                    'download-cancel-cleanup',
+                    cause: error,
+                    stack: stack,
+                  );
+                }),
+          );
+        }
       }
-      return savedPath;
+      return finishedClosing ? savedPath : null;
     } catch (error, stack) {
       if (!isCurrent()) return null;
       failure = AsyncError(error, stack);
@@ -290,7 +319,9 @@ class _MessagingDownloadResume {
           _owner._contentCancelled.add(contentId);
         }
         _owner._signal();
-        if (cancellation.retry == null) _cancellations.remove(contentId);
+        if (cancellation.retry == null && !discardPending) {
+          _cancellations.remove(contentId);
+        }
       }
       cancellation.outcome.complete(failure);
     }
@@ -1746,7 +1777,7 @@ class _MessagingDownloadResume {
     final expected = intent.destinationIdentity;
     if (_testPlainFileSinkOpener != null ||
         (expected != null &&
-            plainDownloadDestinationIdentity(path, reportFailure: true) ==
+            await inspectPlainDownloadDestination(path, reportFailure: true) ==
                 expected)) {
       return true;
     }

@@ -1361,7 +1361,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         );
       }
       if (dest == null || !_stillOurs()) return;
-      download = NewPlainDownload.open(dest);
+      download = await NewPlainDownload.open(dest);
+      if (!_stillOurs()) {
+        try {
+          await download.close();
+          download.discard();
+        } catch (_) {}
+        return;
+      }
     } catch (error) {
       if (_stillOurs()) {
         _snack(

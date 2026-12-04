@@ -293,33 +293,27 @@ Future<VeilPinnedOpen> veilOpenPinnedSource(
 /// A fresh download owns just the file it created. Keep the selected name
 /// for resume and verify the object before cleaning up a failed download.
 final class NewPlainDownload {
-  NewPlainDownload._(this.path, this.identity, this._destination);
+  NewPlainDownload._(this._worker);
+  final _DownloadFileWorker _worker;
 
-  final String path;
-  final String identity;
-  final _PlainDownloadDestination _destination;
+  String get path => _worker.path;
+  String get identity => _worker.identity;
 
-  static NewPlainDownload open(String path) {
+  static Future<NewPlainDownload> open(String path) async {
     if (path.contains('\u0000')) {
       throw FileSystemException('Invalid download destination', path);
     }
-    final io = Platform.isWindows
-        ? _openWindowsDownloadIo(path, null)
-        : _openPosixDownloadIo(path, null);
-    if (io == null) {
+    final worker = await _DownloadFileWorker.open(path);
+    if (worker == null) {
       throw FileSystemException('Could not verify the new download', path);
     }
-    return NewPlainDownload._(
-      path,
-      io.identity,
-      _plainDownloadSink(path, io, resume: false),
-    );
+    return NewPlainDownload._(worker);
   }
 
   Future<void> write(int offset, Uint8List bytes) =>
-      _destination.sink.write(offset, bytes);
-  Future<void> flush() => _destination.flush();
-  Future<void> close() => _destination.sink.close();
+      _worker.write(offset, bytes);
+  Future<void> flush() => _worker.flush();
+  Future<void> close() => _worker.close();
   void discard() => discardPlainDownloadDestination(path, identity);
 }
 
@@ -379,13 +373,23 @@ typedef VeilPlainFileResume = ({
 Future<VeilPlainFileResume?> veilPlainFileResumeOpener(
   String path, {
   required String? expectedIdentity,
-}) async => expectedIdentity == null
-    ? null
-    : _openPlainDownloadForResume(path, expectedIdentity, allowReadOnly: true);
+}) async {
+  if (expectedIdentity == null) return null;
+  final worker = await _DownloadFileWorker.open(
+    path,
+    expected: expectedIdentity,
+    allowReadOnly: true,
+  );
+  if (worker == null) return null;
+  final failure = worker.writeFailure;
+  return (
+    sink: worker.sink(resume: true),
+    flush: failure == null ? worker.flush : null,
+    writeFailure: failure,
+  );
+}
 
 /// Open a new sink, or reopen only the saved destination object for resume.
-/// The resume path uses an existing-file handle and checks its identity
-/// before returning a writer or reader to the transfer engine.
 Future<VeilPlainFileSink?> veilPlainFileSinkOpener(
   String path, {
   bool resume = false,
@@ -393,15 +397,27 @@ Future<VeilPlainFileSink?> veilPlainFileSinkOpener(
 }) async {
   if (resume) {
     if (expectedIdentity == null) return null;
-    return _openPlainDownloadForResume(path, expectedIdentity)?.sink;
+    final worker = await _DownloadFileWorker.open(
+      path,
+      expected: expectedIdentity,
+    );
+    return worker?.sink(resume: true);
   }
   try {
     await File(path).parent.create(recursive: true);
-    return NewPlainDownload.open(path)._destination.sink;
+    return (await NewPlainDownload.open(path))._worker.sink(resume: false);
   } on FileSystemException {
     return null;
   }
 }
+
+Future<String?> inspectPlainDownloadDestination(
+  String path, {
+  bool reportFailure = false,
+}) => Isolate.run(
+  () => plainDownloadDestinationIdentity(path, reportFailure: reportFailure),
+  debugName: 'Download destination check',
+);
 
 /// Read EXACTLY [length] bytes at [offset], looping until satisfied or EOF
 /// ([RandomAccessFile.read] may return fewer than asked on some platforms).

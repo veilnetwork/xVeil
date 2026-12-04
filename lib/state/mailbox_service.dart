@@ -429,6 +429,7 @@ class MailboxService implements MailboxSink {
   // Wakes received during a fetch need another pass. Null represents a full
   // poll for a legacy wake or an unreachable named relay.
   final _pendingWakeRelays = <NodeId?>{};
+  final _interruptedWakeRelays = <NodeId>{};
   final _wakeFollowups = <NodeId, Timer>{};
   // Relays coalesce wakes for two seconds. One fetch after that window covers
   // a second deposit that landed after the immediate fetch had finished.
@@ -466,7 +467,18 @@ class MailboxService implements MailboxSink {
 
   void _queueWakeDrain(NodeId? relay) {
     _pendingWakeRelays.add(relay);
+    _yieldSliceCollection();
     unawaited(_drainTick());
+  }
+
+  void _yieldSliceCollection() {
+    final active = _collectingFromRelay;
+    if (active != null &&
+        _pendingWakeRelays.whereType<NodeId>().any(
+          (relay) => relay != active,
+        )) {
+      _cancelDrain();
+    }
   }
 
   /// (Re)arm the self-scheduling drain loop at the CURRENT cadence — the hot
@@ -931,6 +943,10 @@ class MailboxService implements MailboxSink {
       if (!completion.isCompleted) completion.complete();
       // A wake that landed mid-pass names mail this pass may never have looked
       // for. Spend it before discovery work queued during this pass.
+      if (_pendingWakeRelays.isEmpty && _interruptedWakeRelays.isNotEmpty) {
+        _pendingWakeRelays.addAll(_interruptedWakeRelays);
+        _interruptedWakeRelays.clear();
+      }
       if (_pendingWakeRelays.isNotEmpty || _pendingDrainNudge) {
         if (discoveryOnly && !hasWake) _discoveryDrainRequested = true;
         unawaited(_drainTick());
@@ -947,7 +963,7 @@ class MailboxService implements MailboxSink {
     try {
       await _drainRelays(relays);
       if (_drainCancellation?.isCompleted == true) {
-        if (!_disposed && !_handleDead) _pendingWakeRelays.addAll(relays);
+        if (!_disposed && !_handleDead) _interruptedWakeRelays.addAll(relays);
         return;
       }
       _unpolledRelays.removeAll(relays);
@@ -959,6 +975,8 @@ class MailboxService implements MailboxSink {
     }
   }
 
+  NodeId? _collectingFromRelay;
+
   Future<List<DrainedMessage>> _drainRelays(List<NodeId> relays) =>
       _orchestrator.drain(
         me: _me,
@@ -966,8 +984,15 @@ class MailboxService implements MailboxSink {
         ourCertVersion: _ourCertVersion,
         knownRelays: relays,
         cancelled: _drainCancellation?.future,
+        onSliceCollection: (relay) {
+          _collectingFromRelay = relay;
+          if (relay != null) _yieldSliceCollection();
+        },
         shouldContinue: () =>
-            !backgroundDrainPaused && !_disposed && !_handleDead,
+            !backgroundDrainPaused &&
+            !_disposed &&
+            !_handleDead &&
+            _drainCancellation?.isCompleted != true,
         // The messaging layer deduplicates by content ID. Deliver each blob
         // as soon as it opens, while the orchestrator drains the backlog.
         alreadyHave: (_) async => false,
@@ -1060,7 +1085,8 @@ class MailboxService implements MailboxSink {
     var gotMail = false;
     var unreachable = false;
     final publisherKeys = {
-      for (final relay in drainRelays) relay: _publisherRegistrations[relay]?.key,
+      for (final relay in drainRelays)
+        relay: _publisherRegistrations[relay]?.key,
     };
     try {
       // Deduped union: the relay we registered at + the candidate relays whose
@@ -1079,6 +1105,16 @@ class MailboxService implements MailboxSink {
             '${drainRelays.map((r) => r.short).join(",")} hot=$_isHot',
       );
       final recovered = await _drainRelays(drainRelays);
+      if (_drainCancellation?.isCompleted == true) {
+        if (_pendingWakeRelays.isNotEmpty) {
+          if (fullSweep) {
+            _pendingDrainNudge = true;
+          } else {
+            _discoveryDrainRequested = true;
+          }
+        }
+        return;
+      }
       _unpolledRelays.removeAll(drainRelays);
       devLog(
         () =>
@@ -1096,7 +1132,8 @@ class MailboxService implements MailboxSink {
       // depositing. Retry at a bounded, near-cadence interval instead.
       unreachable = true;
       for (final MapEntry(key: relay, value: key) in publisherKeys.entries) {
-        if (key != null && identical(_publisherRegistrations[relay]?.key, key)) {
+        if (key != null &&
+            identical(_publisherRegistrations[relay]?.key, key)) {
           _publisherRegistrations.remove(relay);
         }
       }
@@ -1106,43 +1143,46 @@ class MailboxService implements MailboxSink {
       // polling), never like a confirmed-empty inbox.
       unreachable = true;
     } finally {
-      if (gotMail) {
-        // Mail delivered — clear all back-off and re-poll promptly (more may be
-        // queued at the relay), and open the burst window: an incoming message
-        // is the strongest predictor that another follows within seconds.
-        _heat();
-        _emptyDrainStreak = 0;
-        _drainSkips = 0;
-        if (_drainTimer != null) {
-          _armDrainLoop(); // switch to the hot cadence NOW
+      // A preempted fetch never established that the mailbox was empty.
+      if (_drainCancellation?.isCompleted != true) {
+        if (gotMail) {
+          // Mail delivered — clear all back-off and re-poll promptly (more may be
+          // queued at the relay), and open the burst window: an incoming message
+          // is the strongest predictor that another follows within seconds.
+          _heat();
+          _emptyDrainStreak = 0;
+          _drainSkips = 0;
+          if (_drainTimer != null) {
+            _armDrainLoop(); // switch to the hot cadence NOW
+          }
+        } else if (unreachable) {
+          // Transient: bounded retry. Don't touch the idle streak (a relay never
+          // confirmed empty), and cap the skip low so pending mail is stranded for
+          // seconds, not minutes — while still spacing the (up to fetch-timeout)
+          // IPC sends enough not to stall the UI every tick.
+          if (fullSweep || _drainSkips > _failureBackoffSkips) {
+            _drainSkips = _failureBackoffSkips;
+          }
+        } else if (fullSweep && _isHot) {
+          // Empty, but a conversation window is open: keep polling every hot
+          // tick — "empty right now" is expected while we WAIT for the reply,
+          // so it must not count toward the idle back-off. The window's own
+          // expiry is the bound (then the branch below resumes escalating).
+          _emptyDrainStreak = 0;
+          _drainSkips = 0;
+        } else if (fullSweep) {
+          // A relay authoritatively answered with an empty mailbox — genuinely
+          // idle, so the exponential back-off is appropriate here.
+          _emptyDrainStreak++;
+          _drainSkips = idleDrainSkips(_emptyDrainStreak, _drainInterval);
         }
-      } else if (unreachable) {
-        // Transient: bounded retry. Don't touch the idle streak (a relay never
-        // confirmed empty), and cap the skip low so pending mail is stranded for
-        // seconds, not minutes — while still spacing the (up to fetch-timeout)
-        // IPC sends enough not to stall the UI every tick.
-        if (fullSweep || _drainSkips > _failureBackoffSkips) {
-          _drainSkips = _failureBackoffSkips;
-        }
-      } else if (fullSweep && _isHot) {
-        // Empty, but a conversation window is open: keep polling every hot
-        // tick — "empty right now" is expected while we WAIT for the reply,
-        // so it must not count toward the idle back-off. The window's own
-        // expiry is the bound (then the branch below resumes escalating).
-        _emptyDrainStreak = 0;
-        _drainSkips = 0;
-      } else if (fullSweep) {
-        // A relay authoritatively answered with an empty mailbox — genuinely
-        // idle, so the exponential back-off is appropriate here.
-        _emptyDrainStreak++;
-        _drainSkips = idleDrainSkips(_emptyDrainStreak, _drainInterval);
+        devLog(
+          () =>
+              'xVeil[mailbox]: drain verdict gotMail=$gotMail '
+              'unreachable=$unreachable skips=$_drainSkips '
+              'emptyStreak=$_emptyDrainStreak hot=$_isHot',
+        );
       }
-      devLog(
-        () =>
-            'xVeil[mailbox]: drain verdict gotMail=$gotMail '
-            'unreachable=$unreachable skips=$_drainSkips '
-            'emptyStreak=$_emptyDrainStreak hot=$_isHot',
-      );
     }
   }
 
@@ -1159,6 +1199,7 @@ class MailboxService implements MailboxSink {
     }
     _wakeFollowups.clear();
     _pendingWakeRelays.clear();
+    _interruptedWakeRelays.clear();
     _pendingDrainNudge = false;
     await _eventSub?.cancel();
     _eventSub = null;

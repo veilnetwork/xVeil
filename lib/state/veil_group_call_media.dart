@@ -499,6 +499,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
   int _sessionRequestEpoch = 0;
   Completer<void> _sessionSuperseded = Completer<void>();
   final _openingPeers = <(int, NodeId)>{};
+  int? _peerRetryRequest;
   static const _peerOpenDeadline = Duration(seconds: 5);
   static const _peerOpenConcurrency = 4;
   Completer<MediaPermissionStatus>? _startPermissionCancellation;
@@ -676,14 +677,25 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
       if (!isCurrent()) return false;
       _cameraPermission = status;
     }
-    final localId = await _transport.localNodeId();
-    if (!isCurrent()) return false;
+    final superseded = _sessionSuperseded.future;
+    final localId = await Future.any<Uint8List?>([
+      _transport.localNodeId(),
+      superseded.then((_) => null),
+    ]);
+    if (localId == null || !isCurrent()) return false;
     _localNode = NodeId(localId);
     _localIdHex = _localNode!.hex;
     // Bindings load the local choice asynchronously. Do not start capture
     // with defaults and apply a saved off-choice after the first samples.
     try {
-      if (_audioProcessingReady != null) await _audioProcessingReady;
+      final ready = _audioProcessingReady;
+      if (ready != null &&
+          !await Future.any<bool>([
+            ready.then((_) => true),
+            superseded.then((_) => false),
+          ])) {
+        return false;
+      }
     } catch (_) {
       return false;
     }
@@ -785,6 +797,37 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
         await _startVideoLocked(startScreen: call.screenOn);
       }
     });
+  }
+
+  @override
+  Future<void> retryMissingPeers(GroupCall call) async {
+    final request = _sessionRequestEpoch;
+    bool hasMissingPeer() => call.participants.values.any((participant) {
+      final peer = participant.nodeId;
+      return peer != _localNode &&
+          _expectedMediaPeers.contains(peer.hex) &&
+          !_peers.containsKey(peer.hex) &&
+          !_openingPeers.contains((request, peer));
+    });
+
+    if (_engineRequest != request ||
+        _peerRetryRequest == request ||
+        !hasMissingPeer()) {
+      return;
+    }
+    _peerRetryRequest = request;
+    try {
+      await _locked(() async {
+        if (_sessionRequestEpoch != request ||
+            _engineRequest != request ||
+            !hasMissingPeer()) {
+          return;
+        }
+        await _syncPeersLocked(call, retryOnly: true);
+      });
+    } finally {
+      if (_peerRetryRequest == request) _peerRetryRequest = null;
+    }
   }
 
   @override
@@ -912,6 +955,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
   Future<void> _syncPeersLocked(
     GroupCall call, {
     bool startWhenReady = false,
+    bool retryOnly = false,
   }) async {
     final request = _sessionRequestEpoch;
     final engine = _engine;
@@ -920,65 +964,73 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
         request == _sessionRequestEpoch &&
         _engineRequest == request &&
         _engine == engine;
-    final nextAudioPeers = call.participants.values
-        .where((peer) => peer.nodeId.hex != _localIdHex && peer.media.audio)
-        .map((peer) => peer.nodeId.hex)
-        .toSet();
-    final nextMediaPeers = call.participants.keys
-        .where((key) => key != _localIdHex)
-        .toSet();
-    if (!setEquals(nextMediaPeers, _expectedMediaPeers) ||
-        !setEquals(nextAudioPeers, _expectedAudioPeers)) {
-      // A new/unmuted/replaced receiver cannot spend the old roster's earned
-      // source headroom while channel creation or its measurements are pending.
-      _sourcePressure.reset();
-      _sourcePressured = null;
-      _engine?.setAudioSourcePressure(null);
-      _sourcePriority.invalidate();
-    }
-    _expectedMediaPeers
-      ..clear()
-      ..addAll(nextMediaPeers);
-    if (_audioEnabled &&
-        _videoRunning &&
-        nextAudioPeers.any((key) => !_expectedAudioPeers.contains(key))) {
-      // Reduce BEFORE opening/adding the fanout, including an existing peer
-      // that unmutes. The next fresh samples must establish this peer's audio
-      // health rather than spending the old roster's earned video budget.
-      final adapter = _bitrateAdapter;
-      if (adapter != null && engine.supportsVideoSendPause) {
-        adapter.prepareVideoSend(
-          const {},
-          audioReceiveQuality: (expected: true, ageMs: null),
-        );
-        _applyVideoPolicy(engine, adapter);
-      }
-    }
-    _expectedAudioPeers
-      ..clear()
-      ..addAll(nextAudioPeers);
     final desired = <String, NodeId>{
       for (final participant in call.participants.values)
-        if (participant.nodeId.hex != _localIdHex)
+        if (participant.nodeId.hex != _localIdHex &&
+            (!retryOnly ||
+                _expectedMediaPeers.contains(participant.nodeId.hex)))
           participant.nodeId.hex: participant.nodeId,
     };
 
-    for (final key in _peers.keys.toList(growable: false)) {
-      if (desired.containsKey(key)) continue;
-      final peer = _peers.remove(key)!;
-      _lastRxPackets.remove(key);
-      _lastRxAt.remove(key);
-      _lastVideoRxAt.remove(key);
-      _audioReceiveActivity.remove(key);
-      _peerVideoFrames[key]?.value = null;
-      try {
-        engine.removePeer(peer.nodeId);
-      } finally {
-        _transport.close(peer.channel);
+    if (!retryOnly) {
+      final nextAudioPeers = call.participants.values
+          .where((peer) => peer.nodeId.hex != _localIdHex && peer.media.audio)
+          .map((peer) => peer.nodeId.hex)
+          .toSet();
+      final nextMediaPeers = call.participants.keys
+          .where((key) => key != _localIdHex)
+          .toSet();
+      if (!setEquals(nextMediaPeers, _expectedMediaPeers) ||
+          !setEquals(nextAudioPeers, _expectedAudioPeers)) {
+        // A new/unmuted/replaced receiver cannot spend the old roster's earned
+        // source headroom while channel creation or its measurements are pending.
+        _sourcePressure.reset();
+        _sourcePressured = null;
+        _engine?.setAudioSourcePressure(null);
+        _sourcePriority.invalidate();
+      }
+      _expectedMediaPeers
+        ..clear()
+        ..addAll(nextMediaPeers);
+      if (_audioEnabled &&
+          _videoRunning &&
+          nextAudioPeers.any((key) => !_expectedAudioPeers.contains(key))) {
+        // Reduce BEFORE opening/adding the fanout, including an existing peer
+        // that unmutes. The next fresh samples must establish this peer's audio
+        // health rather than spending the old roster's earned video budget.
+        final adapter = _bitrateAdapter;
+        if (adapter != null && engine.supportsVideoSendPause) {
+          adapter.prepareVideoSend(
+            const {},
+            audioReceiveQuality: (expected: true, ageMs: null),
+          );
+          _applyVideoPolicy(engine, adapter);
+        }
+      }
+      _expectedAudioPeers
+        ..clear()
+        ..addAll(nextAudioPeers);
+      for (final key in _peers.keys.toList(growable: false)) {
+        if (desired.containsKey(key)) continue;
+        final peer = _peers.remove(key)!;
+        _lastRxPackets.remove(key);
+        _lastRxAt.remove(key);
+        _lastVideoRxAt.remove(key);
+        _audioReceiveActivity.remove(key);
+        _peerVideoFrames[key]?.value = null;
+        try {
+          engine.removePeer(peer.nodeId);
+        } finally {
+          _transport.close(peer.channel);
+        }
       }
     }
     final missing = desired.entries
-        .where((entry) => !_peers.containsKey(entry.key))
+        .where(
+          (entry) =>
+              !_peers.containsKey(entry.key) &&
+              !_openingPeers.contains((request, entry.value)),
+        )
         .toList(growable: false);
     if (missing.isEmpty) return;
     final localNode = _localNode;

@@ -8,6 +8,7 @@ import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/transport/veil_mailbox.dart';
 import 'package:xveil/data/transport/veil_mailbox_network.dart';
 import 'package:xveil/state/mailbox_orchestrator.dart';
+import 'package:xveil/state/mailbox_service.dart';
 
 Uint8List id(int i) => Uint8List.fromList(List.filled(32, i));
 final a = NodeId(id(11));
@@ -65,6 +66,7 @@ class FakeApp implements veil.AppHandle {
   @override
   dynamic noSuchMethod(Invocation invocation) {
     if (invocation.memberName == #sendAnonymousAuthenticatedWithReply ||
+        invocation.memberName == #sendAnonymousAuthenticatedDirectWithReply ||
         invocation.memberName == #sendAnonymousAuthenticated) {
       final args = invocation.namedArguments;
       return Future<void>.sync(
@@ -90,7 +92,171 @@ VeilNetworkMailboxRelay makeRelay(
   fetchTimeout: fetchTimeout,
 );
 
+class _ServiceClient extends FakeClient {
+  final events_ = StreamController<veil.VeilEvent>.broadcast();
+
+  @override
+  Stream<veil.VeilEvent> events() => events_.stream;
+
+  @override
+  Future<({Uint8List key, int validUntilUnix})?> lookupRelayX25519(
+    Uint8List nodeId,
+  ) async => (key: Uint8List(32), validUntilUnix: 0);
+
+  @override
+  Future<void> registerRendezvousPublisher({
+    required Uint8List rendezvousNodeId,
+    required Uint8List authCookie,
+    required int validityWindowSecs,
+    int relayKemAlgo = 0,
+    Uint8List? relayKemPk,
+    int relayKemValidUntilUnix = 0,
+  }) async {}
+}
+
 void main() {
+  test('the next poll accepts a reply to an in-flight FETCH', () async {
+    final app = FakeApp();
+    addTearDown(app.incoming.close);
+    final relay = makeRelay(app, fetchTimeout: const Duration(seconds: 2));
+    final release = Completer<void>();
+    var slowRequests = 0;
+    var fastRequests = 0;
+    final slowSent = Completer<void>();
+    app.onSend = (origin, endpoint, _) async {
+      expect(endpoint, kMailboxFetchEndpointId);
+      if (origin == 11) {
+        fastRequests++;
+        app.reply(
+          origin,
+          response(
+            fastRequests == 1
+                ? [
+                    (30, [7]),
+                  ]
+                : [],
+          ),
+        );
+        return;
+      }
+      slowRequests++;
+      if (slowRequests == 1) {
+        await release.future;
+        app.reply(
+          origin,
+          response([
+            (31, [8]),
+          ]),
+        );
+        slowSent.complete();
+      } else {
+        app.reply(
+          origin,
+          response([
+            (31, [8]),
+          ]),
+        );
+      }
+    };
+    Future<List<StoredMailboxBlob>> poll() =>
+        relay.fetch(me: me, authCookie: Uint8List(0), knownRelays: [a, b]);
+    try {
+      expect((await poll()).single.blob, [7]);
+      final next = poll();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(slowRequests, 1);
+      release.complete();
+      expect((await next).single.blob, [8]);
+    } finally {
+      if (!release.isCompleted) release.complete();
+      await slowSent.future.timeout(const Duration(seconds: 2));
+    }
+    expect((await poll()).single.blob, [8]);
+    expect(slowRequests, 2);
+  });
+
+  test(
+    'a targeted wake interrupts unrelated mailbox slice collection',
+    () async {
+      final client = _ServiceClient();
+      final app = FakeApp();
+      final crypto = LoopbackMailboxCrypto(senderForOpen: b);
+      final urgent = await crypto.seal(
+        recipient: me,
+        appId: id(39),
+        endpointId: 7,
+        data: Uint8List.fromList([42]),
+      );
+      final held = List.generate(2, (_) => Completer<void>());
+      final requested = List.generate(3, (_) => Completer<void>());
+      final delivered = <int>[];
+      final deliveredUrgent = Completer<void>();
+      final allFetches = <int>[];
+      var sliceRequests = 0;
+      var haveUrgent = false;
+      var urgentAcked = false;
+      app.onSend = (origin, endpoint, request) async {
+        switch (endpoint) {
+          case kMailboxFetchEndpointId:
+            allFetches.add(origin);
+            app.reply(
+              origin,
+              response(
+                origin == 12 && sliceRequests == 0
+                    ? [(30, [])]
+                    : origin == 11 && haveUrgent && !urgentAcked
+                    ? [(31, urgent)]
+                    : [],
+              ),
+            );
+          case kMailboxSliceEndpointId:
+            final round = sliceRequests++;
+            if (round >= requested.length) return;
+            final offset = request.buffer
+                .asByteData(request.offsetInBytes)
+                .getUint32(32);
+            requested[round].complete();
+            if (round < held.length) await held[round].future;
+            final payload = slice(id(30), [round]);
+            payload.buffer.asByteData()
+              ..setUint32(32, offset)
+              ..setUint32(36, 3);
+            app.reply(origin, payload);
+          case kMailboxAckEndpointId:
+            if (request.first == 31) urgentAcked = true;
+        }
+      };
+      final service = MailboxService(
+        client: client,
+        me: me,
+        orchestrator: MailboxOrchestrator(crypto, makeRelay(app)),
+        drainInterval: const Duration(minutes: 5),
+        deliver: (msg) async {
+          delivered.add(msg.payload.single);
+          deliveredUrgent.complete();
+        },
+      )..hotDrainInterval = const Duration(minutes: 5);
+      try {
+        await service.start(relays: [a, b]);
+        await requested[0].future.timeout(const Duration(seconds: 3));
+        final baseline = allFetches.length;
+        haveUrgent = true;
+        service.onDepositWake(relay: a);
+        await deliveredUrgent.future.timeout(const Duration(seconds: 1));
+        expect(held.first.isCompleted, isFalse);
+        expect(delivered, [42]);
+        expect(allFetches.skip(baseline), contains(11));
+      } finally {
+        for (final gate in held) {
+          if (!gate.isCompleted) gate.complete();
+        }
+        await service.dispose();
+        await app.incoming.close();
+        await client.events_.close();
+      }
+    },
+  );
+
   test('FETCH accepts a reply delivered before send returns', () async {
     final app = FakeApp();
     addTearDown(app.incoming.close);

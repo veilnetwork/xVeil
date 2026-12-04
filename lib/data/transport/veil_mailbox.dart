@@ -273,6 +273,7 @@ abstract interface class BatchedMailboxFetch {
     required Set<String> neverCollect,
     bool Function()? shouldContinue,
     Future<void>? cancelled,
+    void Function(NodeId?)? onSliceCollection,
   });
 }
 

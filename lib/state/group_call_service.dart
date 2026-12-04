@@ -101,6 +101,7 @@ class GroupCallCameraFailure {
 abstract class GroupCallMediaController {
   Future<bool> start(GroupCall call);
   Future<void> update(GroupCall call);
+  Future<void> retryMissingPeers(GroupCall call) async {}
   Future<void> stop();
   Future<void> setMicMuted(bool muted) async {}
   Future<void> setCameraEnabled(bool enabled) async {}
@@ -1216,6 +1217,8 @@ class GroupCallService {
       return;
     }
     final now = _now();
+    NodeId? target;
+    DateTime? oldestAttempt;
     for (final participant in call.participants.values) {
       final peer = participant.nodeId;
       if (peer == _groups.selfId ||
@@ -1227,24 +1230,31 @@ class GroupCallService {
       final since = video != null && video.isAfter(expected) ? video : expected;
       final previous = _videoRepairAt[peer.hex];
       if (now.difference(since) < kGroupCallMediaRepairSilence * 2 ||
-          (previous != null && (video == null || !video.isAfter(previous)))) {
+          (previous != null &&
+              now.difference(previous) < kGroupCallMediaRepairMinInterval)) {
         continue;
       }
-      _videoRepairAt[peer.hex] = now;
-      final attempt = _callAttemptEpoch;
-      final sent = await _groups.broadcastGroupCallSignal(
-        call.groupId,
-        channelId: call.channelId,
-        callId: call.callId,
-        type: GroupCallSignalType.repairVideo,
-        target: peer,
-        canPublish: () => _stillCurrent(call, attempt) != null,
-      );
-      if (sent == null && _videoRepairAt[peer.hex] == now) {
-        _videoRepairAt.remove(peer.hex);
+      if (previous == null ||
+          oldestAttempt == null ||
+          previous.isBefore(oldestAttempt)) {
+        target = peer;
+        oldestAttempt = previous;
+        if (previous == null) break;
       }
-      return;
     }
+    if (target == null) return;
+    _videoRepairAt[target.hex] = now;
+    final attempt = _callAttemptEpoch;
+    // Local dispatch cannot establish that the peer received the request.
+    // Prefer peers that have waited longest even when a dispatch fails.
+    await _groups.broadcastGroupCallSignal(
+      call.groupId,
+      channelId: call.channelId,
+      callId: call.callId,
+      type: GroupCallSignalType.repairVideo,
+      target: target,
+      canPublish: () => _stillCurrent(call, attempt) != null,
+    );
   }
 
   Future<void> _heartbeat() async {
@@ -1289,6 +1299,8 @@ class GroupCallService {
     if (changed) {
       _set(call.copyWith(participants: participants));
       await _syncMedia();
+    } else if (call.status == GroupCallStatus.active) {
+      await _media?.retryMissingPeers(call);
     }
   }
 

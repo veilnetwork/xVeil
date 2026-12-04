@@ -490,6 +490,7 @@ class MailboxOrchestrator {
     List<NodeId> knownRelays = const [],
     bool Function()? shouldContinue,
     Future<void>? cancelled,
+    void Function(NodeId?)? onSliceCollection,
 
     /// Invoked the moment a blob is opened and verified, BEFORE the loop goes
     /// looking for more. The returned list still carries everything, so a
@@ -545,6 +546,7 @@ class MailboxOrchestrator {
               neverCollect: neverCollect,
               shouldContinue: shouldContinue,
               cancelled: cancelled,
+              onSliceCollection: onSliceCollection,
             )
           : Stream.fromFuture(
               relay

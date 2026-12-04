@@ -58,15 +58,160 @@ String? _windowsDownloadPathIdentity(
 typedef _DownloadPositionedIo =
     int Function(Pointer<Uint8> buffer, int remaining, int offset);
 
-VeilPlainFileResume? _openPlainDownloadForResume(
-  String path,
-  String expected, {
-  bool allowReadOnly = false,
-}) {
-  try {
-    if (plainDownloadDestinationIdentity(path, reportFailure: true) !=
-        expected) {
+enum _DownloadFileCommand { read, write, flush, close }
+
+typedef _DownloadFileRequest = (
+  _DownloadFileCommand,
+  int,
+  int,
+  Uint8List?,
+  SendPort,
+);
+typedef _DownloadFileReady = (SendPort, String, FileSystemException?);
+
+/// The worker keeps the original descriptor and serializes every operation,
+/// including Windows cursor changes and close after an admitted flush.
+final class _DownloadFileWorker {
+  _DownloadFileWorker(
+    this.path,
+    this.identity,
+    this.writeFailure,
+    this._requests,
+    this._isolate,
+    this._watch,
+  );
+
+  final String path, identity;
+  final FileSystemException? writeFailure;
+  final SendPort _requests;
+  final Isolate _isolate;
+  final WorkerDeath _watch;
+  Future<void>? _closing;
+  Future<void>? _flushing;
+  bool _closed = false;
+  static final _active = <String>{};
+
+  static Future<_DownloadFileWorker?> open(
+    String path, {
+    String? expected,
+    bool allowReadOnly = false,
+  }) async {
+    // A resumed attempt cannot write to an object whose previous worker
+    // is still draining. Reserve before spawning to cover concurrent resumes.
+    if (expected != null && !_active.add(expected)) return null;
+    var ready = false;
+    try {
+      final owner = Isolate.current;
+      final (:isolate, :watch, :reply) = await WorkerDeath.spawn(
+        _serveDownloadFile,
+        (port) => (owner, path, expected, allowReadOnly, port),
+        worker: 'download file',
+      );
+      if (reply is _DownloadFileReady) {
+        final (requests, identity, writeFailure) = reply;
+        _active.add(identity);
+        ready = true;
+        return _DownloadFileWorker(
+          path,
+          identity,
+          writeFailure,
+          requests,
+          isolate,
+          watch,
+        );
+      }
+      watch.dispose();
+      isolate.kill(priority: Isolate.immediate);
+      if (reply != null) throw reply;
       return null;
+    } finally {
+      if (!ready && expected != null) _active.remove(expected);
+    }
+  }
+
+  VeilPlainFileSink sink({required bool resume}) =>
+      (write: write, close: close, read: resume ? read : null);
+
+  Future<void> write(int offset, Uint8List bytes) async {
+    if (bytes.isEmpty) return;
+    if (_flushing != null) {
+      throw FileSystemException('Download destination is flushing', path);
+    }
+    await _call(_DownloadFileCommand.write, offset: offset, bytes: bytes);
+  }
+
+  Future<Uint8List?> read(int offset, int length) async {
+    if (_closed) return null;
+    return await _call(
+          _DownloadFileCommand.read,
+          offset: offset,
+          length: length,
+        )
+        as Uint8List?;
+  }
+
+  Future<void> flush() async {
+    if (_closed) {
+      throw FileSystemException('Download destination is closing', path);
+    }
+    await (_flushing ??= _call(_DownloadFileCommand.flush).whenComplete(() {
+      _flushing = null;
+    }));
+  }
+
+  Future<void> close() {
+    final closing = _closing;
+    if (closing != null) return closing;
+    if (_closed) return Future.value();
+    final close = _call(_DownloadFileCommand.close);
+    _closed = true;
+    return _closing = close.whenComplete(() {
+      _watch.dispose();
+      _isolate.kill(priority: Isolate.immediate);
+      _active.remove(identity);
+      _closing = null;
+    });
+  }
+
+  Future<Object?> _call(
+    _DownloadFileCommand command, {
+    int offset = 0,
+    int length = 0,
+    Uint8List? bytes,
+  }) async {
+    if (_closed) {
+      throw FileSystemException('Download destination is closing', path);
+    }
+    final reply = ReceivePort();
+    try {
+      _requests.send((command, offset, length, bytes, reply.sendPort));
+      final result = await _watch.race(reply.first);
+      if (result is! (Object?, Object?)) {
+        throw FileSystemException('Download worker did not answer', path);
+      }
+      final (value, error) = result;
+      if (error != null) throw error;
+      return value;
+    } finally {
+      reply.close();
+    }
+  }
+}
+
+Future<void> _serveDownloadFile(
+  (Isolate, String, String?, bool, SendPort) config,
+) async {
+  final (owner, path, expected, allowReadOnly, ready) = config;
+  final inbox = StorageWorkerInbox(owner);
+  try {
+    if (!await inbox.confirmOwner()) {
+      throw FileSystemException('Download owner is unavailable', path);
+    }
+    if (expected != null &&
+        plainDownloadDestinationIdentity(path, reportFailure: true) !=
+            expected) {
+      ready.send(null);
+      return;
     }
     final open = Platform.isWindows
         ? _openWindowsDownloadIo
@@ -80,110 +225,84 @@ VeilPlainFileResume? _openPlainDownloadForResume(
       writeFailure = error;
       io = open(path, expected, readOnly: true);
     }
-    if (io == null) return null;
-    final destination = _plainDownloadSink(
-      path,
-      io,
-      resume: true,
-      writeFailure: writeFailure,
-    );
-    return (
-      sink: destination.sink,
-      flush: writeFailure == null ? destination.flush : null,
-      writeFailure: writeFailure,
-    );
-  } on ArgumentError {
-    return null;
-  }
-}
-
-typedef _PlainDownloadDestination = ({
-  VeilPlainFileSink sink,
-  Future<void> Function() flush,
-});
-
-_PlainDownloadDestination _plainDownloadSink(
-  String path,
-  _DownloadFileIo io, {
-  required bool resume,
-  FileSystemException? writeFailure,
-}) {
-  var closed = false;
-  Future<void>? flushing;
-  bool matches() =>
-      plainDownloadDestinationIdentity(path, reportFailure: true) ==
-      io.identity;
-
-  Future<void> flush() async {
-    if (closed || !matches()) {
-      throw FileSystemException('Download destination changed', path);
+    if (io == null) {
+      ready.send(null);
+      return;
     }
-    // Keep the bound handle alive while the OS flushes it without blocking the
-    // UI isolate. Closing (including cancellation) joins an accepted flush.
-    await (flushing ??= _flushDownloadInWorker(
-      io.handle,
-      path,
-    ).whenComplete(() => flushing = null));
-  }
-
-  final VeilPlainFileSink sink = (
-    write: (offset, bytes) async {
-      if (bytes.isEmpty) return;
-      if (closed || flushing != null) {
-        throw FileSystemException('Download destination is closing', path);
-      }
+    final file = io;
+    var closed = false;
+    bool matches() =>
+        plainDownloadDestinationIdentity(path, reportFailure: true) ==
+        file.identity;
+    void verify() {
       if (!matches()) {
         throw FileSystemException('Download destination changed', path);
       }
-      if (writeFailure != null) throw writeFailure;
-      _writeToBoundFile(path, io, offset, bytes);
-    },
-    read: !resume
-        ? null
-        : (offset, length) async {
-            if (closed || !matches()) {
-              return null;
-            }
-            if (length == 0) return Uint8List(0);
-            return using((arena) {
-              final buffer = arena<Uint8>(length);
-              var read = 0;
-              while (read < length) {
-                final count = io.read(
-                  buffer + read,
-                  length - read,
-                  offset + read,
-                );
-                if (count < 0) return null;
-                if (count == 0) break;
-                read += count;
-              }
-              return Uint8List.fromList(buffer.asTypedList(read));
-            });
-          },
-    close: () async {
-      if (closed) return;
-      closed = true;
-      try {
-        if (flushing case final pending?) await pending;
-        if (!resume && !matches()) {
-          throw FileSystemException('Download destination changed', path);
+    }
+
+    inbox.listen(null, (message) {
+      if (message == null) {
+        try {
+          if (!closed) file.close();
+        } catch (_) {
+        } finally {
+          closed = true;
+          inbox.close();
         }
-      } finally {
-        io.close();
+        return;
       }
-    },
-  );
-  return (sink: sink, flush: flush);
+      if (message is! _DownloadFileRequest) return;
+      final (command, offset, length, bytes, reply) = message;
+      try {
+        if (closed) {
+          throw FileSystemException('Download destination is closed', path);
+        }
+        Object? value;
+        switch (command) {
+          case _DownloadFileCommand.read:
+            if (matches()) value = _readDownloadPiece(file, offset, length);
+          case _DownloadFileCommand.write:
+            verify();
+            if (writeFailure != null) throw writeFailure;
+            _writeToBoundFile(path, file, offset, bytes!);
+          case _DownloadFileCommand.flush:
+            verify();
+            file.flush();
+          case _DownloadFileCommand.close:
+            closed = true;
+            try {
+              if (expected == null) verify();
+            } finally {
+              file.close();
+            }
+        }
+        reply.send((value, null));
+      } catch (error) {
+        reply.send((null, error));
+      }
+    });
+    ready.send((inbox.sendPort, file.identity, writeFailure));
+  } catch (error) {
+    ready.send(error);
+  } finally {
+    inbox.closeIfUnserved();
+  }
 }
 
-Future<void> _flushDownloadInWorker(int handle, String path) => Isolate.run(() {
-  if (Platform.isWindows) {
-    _flushWindowsDownload(handle, path);
-  } else {
-    posixFlushFile(handle, path);
-  }
-}, debugName: 'Download flush');
+Uint8List? _readDownloadPiece(_DownloadFileIo file, int offset, int length) {
+  if (length == 0) return Uint8List(0);
+  return using((arena) {
+    final buffer = arena<Uint8>(length);
+    var read = 0;
+    while (read < length) {
+      final count = file.read(buffer + read, length - read, offset + read);
+      if (count < 0) return null;
+      if (count == 0) break;
+      read += count;
+    }
+    return Uint8List.fromList(buffer.asTypedList(read));
+  });
+}
 
 void _writeToBoundFile(
   String path,

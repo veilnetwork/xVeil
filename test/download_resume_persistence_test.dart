@@ -669,7 +669,7 @@ void main() {
     final bytes = Uint8List.fromList([1, 3, 5, 7]);
     final id = ContentManifest.fromBytes('completed.bin', bytes).contentId;
     await s.storeFile(id, bytes);
-    final download = NewPlainDownload.open(path);
+    final download = await NewPlainDownload.open(path);
     addTearDown(download.close);
     expect(
       await service.downloadContentToFile(
@@ -705,7 +705,7 @@ void main() {
       final bytes = Uint8List.fromList([1, 3, 5, 7]);
       final manifest = ContentManifest.fromBytes('completed.bin', bytes);
       final id = manifest.contentId;
-      final download = NewPlainDownload.open(file.path);
+      final download = await NewPlainDownload.open(file.path);
       addTearDown(download.close);
       Future<ContentDownloadResult> save() => service.downloadContentToFile(
         peer,
@@ -842,7 +842,7 @@ void main() {
       final dir = Directory.systemTemp.createTempSync('xveil-refused-save-');
       addTearDown(() => dir.deleteSync(recursive: true));
       final target = File('${dir.path}/destination');
-      final download = NewPlainDownload.open(target.path);
+      final download = await NewPlainDownload.open(target.path);
       final contentId = cid(74);
       final bytes = Uint8List.fromList([1, 2, 3]);
       if (cached) await s.storeFile(contentId, bytes);
@@ -1036,7 +1036,7 @@ void main() {
           ContentDownloadResult.requestedReoffer,
         );
         await s.storeFile(id, bytes);
-        final sink = NewPlainDownload.open(target.path);
+        final sink = await NewPlainDownload.open(target.path);
         Future<void> write(int offset, Uint8List data) async {
           if (interrupted) {
             throw const FileSystemException(

@@ -8,6 +8,9 @@ import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 import 'package:camera_platform_interface/camera_platform_interface.dart'
     show CameraErrorEvent, CameraPlatform;
 import 'package:xveil/state/call_slot.dart';
+import 'package:xveil/state/call_noise_suppression.dart';
+import 'package:xveil/data/storage/fake_kv_log_store.dart';
+import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/state/call_service.dart'
     show CallMediaDevice, CallMediaDeviceKind;
 import 'support/camera_retirement_platform.dart';
@@ -168,7 +171,119 @@ void main() {
     }
   });
 
+  test(
+    'leaving releases the call slot before an audio setting loads',
+    () async {
+      final self = _id(1);
+      final engine = _FakeEngine();
+      final storage = _PendingAudioSetting();
+      final processing = CallNoiseSuppressionSettings(storage);
+      final slot = CallSlot();
+      final groups = _CameraOutcomeGroups(self);
+      final transport = _ObservedIdentityTransport(self);
+      final controller = VeilGroupCallMediaController(
+        transport,
+        roomMediaSecret: _room(),
+        engineFactory: (_) => engine,
+        networkActivity: CallNetworkActivity(setActive: (_) async => false),
+        requestMicrophone: () async => true,
+        audioProcessingReady: processing.ready,
+      );
+      final calls = GroupCallService(groups, media: controller, callSlot: slot)
+        ..start();
+      try {
+        expect(
+          await calls.startCall(_id(9), const CallMedia(audio: true)),
+          isTrue,
+        );
+        await transport.read.future.timeout(const Duration(seconds: 2));
+        await pumpEventQueue();
+        expect(calls.current?.status, GroupCallStatus.connecting);
+        expect(slot.owner, CallSlotOwner.group);
+        await calls.leave();
+        await pumpEventQueue();
+        expect(calls.current?.status, GroupCallStatus.ended);
+        expect(slot.owner, isNull);
+        final next = slot.acquire(CallSlotOwner.direct);
+        expect(next, isNotNull);
+        slot.release(next);
+        expect(engine.started, 0);
+      } finally {
+        storage.pending.complete('0');
+        await processing.ready;
+        await calls.dispose();
+        await groups.close();
+        processing.dispose();
+        await storage.close();
+      }
+      expect(slot.owner, isNull);
+    },
+  );
 
+  test('heartbeats retry a failed peer open without a roster change', () async {
+    final self = _id(1), peer = _id(2);
+    final transport = _FirstFailedGroupPeerOpen(self);
+    final engine = _FakeEngine();
+    final groups = _RetryPeerGroups(self, peer);
+    final controller = VeilGroupCallMediaController(
+      transport,
+      roomMediaSecret: _room(),
+      engineFactory: (_) => engine,
+      networkActivity: CallNetworkActivity(setActive: (_) async => false),
+      requestMicrophone: () async => true,
+    );
+    final calls = GroupCallService(
+      groups,
+      media: controller,
+      heartbeatInterval: const Duration(milliseconds: 60),
+      reannounceInterval: const Duration(milliseconds: 20),
+    )..start();
+    Future<void> signal(GroupCallSignalType type) async {
+      final current = calls.current!;
+      groups._incoming.add(
+        GroupCallSignal(
+          groupId: current.groupId,
+          callId: current.callId,
+          author: peer,
+          membershipEpoch: 0,
+          type: type,
+          sentAtMs: DateTime.now().millisecondsSinceEpoch,
+          nonce: 'probe-${type.name}',
+          signature: Uint8List(64),
+          authorPubKey: Uint8List(32),
+          media: const CallMedia(audio: false),
+        ),
+      );
+      await pumpEventQueue();
+    }
+
+    try {
+      final active = calls.changes.firstWhere(
+        (call) => call?.status == GroupCallStatus.active,
+      );
+      expect(
+        await calls.startCall(_id(9), const CallMedia(audio: true)),
+        isTrue,
+      );
+      await active;
+      await signal(GroupCallSignalType.join);
+      expect(calls.current?.participants, contains(peer.hex));
+      expect(transport.opened, [peer]);
+      expect(engine.added, isEmpty);
+      for (var i = 0; i < 4; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 70));
+        await signal(GroupCallSignalType.heartbeat);
+        await signal(GroupCallSignalType.announce);
+      }
+      expect(calls.current?.participants, contains(peer.hex));
+      expect(calls.current?.status, GroupCallStatus.active);
+      expect(transport.opened, [peer, peer]);
+      expect(engine.added, [peer]);
+    } finally {
+      await calls.dispose();
+      await groups.close();
+    }
+  });
 
   for (final stage in [
     'permission',
@@ -6706,4 +6821,50 @@ class _CameraOutcomeMedia extends GroupCallMediaController {
   @override
   Future<void> setCameraEnabled(bool enabled) async =>
       cameraOperation?.call(enabled);
+}
+
+class _FirstFailedGroupPeerOpen extends _FakeTransport {
+  _FirstFailedGroupPeerOpen(super.self);
+  @override
+  Future<int> open(
+    NodeId peer, {
+    required Uint8List txKey,
+    required Uint8List rxKey,
+  }) async {
+    final channel = await super.open(peer, txKey: txKey, rxKey: rxKey);
+    if (channel == 1) throw StateError('transient native open refusal');
+    return channel;
+  }
+}
+
+class _PendingAudioSetting extends HiddenVolumeStorage {
+  _PendingAudioSetting() : super.fromStore(FakeKvLogStore());
+  final pending = Completer<String?>();
+  @override
+  Future<String?> getSetting(String key) {
+    expect(key, kCallNoiseSuppressionSetting);
+    return pending.future;
+  }
+}
+
+class _ObservedIdentityTransport extends _FakeTransport {
+  _ObservedIdentityTransport(super.self);
+  final read = Completer<void>();
+  @override
+  Future<Uint8List> localNodeId() async {
+    if (!read.isCompleted) read.complete();
+    return super.localNodeId();
+  }
+}
+
+class _RetryPeerGroups extends _CameraOutcomeGroups {
+  _RetryPeerGroups(super.selfId, this.peer);
+  final NodeId peer;
+
+  @override
+  Future<GroupVoiceAdmission?> currentVoiceChannelAdmission(
+    NodeId groupId,
+    NodeId? channelId,
+  ) async =>
+      (membershipEpoch: 0, channelEpoch: null, recipients: {selfId, peer});
 }
