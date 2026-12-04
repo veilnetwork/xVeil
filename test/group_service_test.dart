@@ -14269,6 +14269,54 @@ void main() {
     },
   );
 
+  test('compaction keeps a cloud deletion boundary after restore', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final svc = GroupService(storage, _FakeSigner(owner));
+    await svc.linkDevice(bob, sovereign: sovereign);
+    final deviceGid = NodeId.fromHex((await svc.deviceGroupIdHex())!);
+
+    CloudItem note(String byte, int revision, int timestamp) => CloudItem(
+      id: 'note_1',
+      kind: CloudItemKind.note,
+      name: 'Note',
+      contentId: byte * 64,
+      size: 1,
+      createdAtMs: 1,
+      modifiedAtMs: timestamp,
+      revision: revision,
+      deleted: false,
+      parentContentIds: ['b' * 64],
+    );
+    final gone = note('c', 3, 10).tombstone(20);
+    final restored = note('d', 5, 30);
+    final stale = note('e', 2, 60);
+    for (final item in [gone, restored, stale]) {
+      expect(await svc.postDeviceEvent(item.toEvent()), isTrue);
+    }
+
+    for (var i = 0; i < 2; i++) {
+      await svc.compactStateLogs(deviceGid);
+      final bundle = (await svc.load(deviceGid))!;
+      final rows = [
+        for (final message in bundle.messages)
+          ?DeviceSyncEvent.fromBody(message.body),
+      ];
+      expect(
+        rows.map(CloudItem.fromEvent).whereType<CloudItem>().any(
+          (item) => item.id == gone.id && item.deleted && item.revision == 4,
+        ),
+        isTrue,
+      );
+      expect(foldCloudItems(rows)[restored.id]?.contentId, restored.contentId);
+      expect(
+        foldCloudNoteHeads(rows)[restored.id]?.single.contentId,
+        restored.contentId,
+      );
+    }
+  });
+
   test('device-group compaction collects replica claims whose content no '
       'revision can ask for — the cid in the claim key made every claim a '
       'device ever made immortal', () async {

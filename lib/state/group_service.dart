@@ -56,7 +56,12 @@ import '../domain/chat.dart'
 import '../domain/call_signal.dart';
 import '../domain/call_log.dart';
 import '../domain/cloud.dart'
-    show CloudItem, answerableCloudContentIds, unresolvedCloudNoteRevisions;
+    show
+        CloudItem,
+        answerableCloudContentIds,
+        foldCloudItems,
+        foldCloudTombstones,
+        unresolvedCloudNoteRevisions;
 import '../domain/device_sync.dart';
 import '../domain/device_link.dart';
 import '../domain/group.dart';

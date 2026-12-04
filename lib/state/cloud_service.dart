@@ -275,6 +275,7 @@ class CloudService implements ArchiveCloud {
 
   Map<String, CloudItem> _items = {};
   Map<String, List<CloudItem>> _noteHeads = {};
+  Map<String, CloudItem> _tombstones = {};
   Map<String, CloudFolder> _folders = {};
 
   /// Deleted rows still holding their bytes, keyed by item id. Local to this
@@ -468,6 +469,7 @@ class CloudService implements ArchiveCloud {
     _profile = profile;
     _items = foldCloudItems(events);
     _noteHeads = foldCloudNoteHeads(events);
+    _tombstones = foldCloudTombstones(events);
     _folders = foldCloudFolders(events);
     _trash = foldCloudTrash(events);
     _claims.clear();
@@ -604,17 +606,19 @@ class CloudService implements ArchiveCloud {
   Future<void> _commitIndex({
     Map<String, CloudItem>? items,
     Map<String, List<CloudItem>>? noteHeads,
+    Map<String, CloudItem>? tombstones,
     Map<String, CloudFolder>? folders,
     Map<String, CloudTrashEntry>? trash,
   }) async {
     final nextItems = items ?? _items;
     final nextHeads = noteHeads ?? _noteHeads;
+    final nextTombstones = tombstones ?? _tombstones;
     final nextFolders = folders ?? _folders;
     final nextTrash = trash ?? _trash;
     await _saveMaterialized(
       _indexSetting,
       jsonEncode([
-        for (final item in _indexRowsFrom(nextItems, nextHeads))
+        for (final item in _indexRowsFrom(nextItems, nextHeads, nextTombstones))
           item.toEvent().toBody(),
         for (final folder in nextFolders.values) folder.toEvent().toBody(),
         // Trash rows are local. Only _indexRows is used to republish items.
@@ -624,6 +628,7 @@ class CloudService implements ArchiveCloud {
     );
     _items = nextItems;
     _noteHeads = nextHeads;
+    _tombstones = nextTombstones;
     _folders = nextFolders;
     _trash = nextTrash;
   }
@@ -642,6 +647,7 @@ class CloudService implements ArchiveCloud {
     return _commitIndex(
       items: {..._items, item.id: item},
       noteHeads: noteHeads,
+      tombstones: item.deleted ? {..._tombstones, item.id: item} : null,
       trash: trash,
     );
   }
@@ -652,14 +658,21 @@ class CloudService implements ArchiveCloud {
     _emit();
   }
 
-  Iterable<CloudItem> _indexRows() => _indexRowsFrom(_items, _noteHeads);
+  Iterable<CloudItem> _indexRows() =>
+      _indexRowsFrom(_items, _noteHeads, _tombstones);
 
   Iterable<CloudItem> _indexRowsFrom(
     Map<String, CloudItem> items,
     Map<String, List<CloudItem>> noteHeads,
+    Map<String, CloudItem> tombstones,
   ) sync* {
     for (final item in items.values) {
       yield item;
+      final tombstone = tombstones[item.id];
+      if (tombstone != null &&
+          (!item.deleted || item.revision != tombstone.revision)) {
+        yield tombstone;
+      }
       final currentCid = item.contentId;
       for (final head in noteHeads[item.id] ?? const <CloudItem>[]) {
         if (head.contentId != currentCid) yield head;
@@ -735,6 +748,7 @@ class CloudService implements ArchiveCloud {
       await _commitIndex(
         items: items,
         noteHeads: noteHeads,
+        tombstones: foldCloudTombstones(merged),
         folders: folders,
         trash: trash,
       );
@@ -805,6 +819,7 @@ class CloudService implements ArchiveCloud {
     await _commitIndex(
       items: mergedItems,
       noteHeads: mergedHeads,
+      tombstones: foldCloudTombstones(mergedEvents),
       folders: mergedFolders,
     );
     if (_closed) return;
@@ -1289,7 +1304,17 @@ class CloudService implements ArchiveCloud {
     await _serialized(() async {
       final current = _items[itemId];
       if (current == null || current.deleted) return;
-      final tombstone = current.tombstone(_nextTimestamp());
+      final heads = noteHeads(current);
+      var newestKnownRevision = _tombstones[itemId]?.revision ?? 0;
+      for (final head in heads) {
+        if (head.revision > newestKnownRevision) {
+          newestKnownRevision = head.revision;
+        }
+      }
+      final tombstone = current.tombstone(
+        _nextTimestamp(),
+        newestKnownRevision: newestKnownRevision,
+      );
       final trash = Map.of(_trash);
       // Only rows that actually own bytes go to the trash. A row with no
       // content id has nothing to preserve, and writing one would put a
@@ -1300,7 +1325,7 @@ class CloudService implements ArchiveCloud {
           item: current,
           trashedAtMs: _nextTimestamp(),
           alternateHeads: [
-            for (final head in noteHeads(current))
+            for (final head in heads)
               if (head.contentId != current.contentId) head,
           ],
         );
@@ -1336,7 +1361,8 @@ class CloudService implements ArchiveCloud {
           for (final head in noteHeads(current))
             if (head.contentId != entry.item.contentId) head.contentId!: head,
       };
-      var floor = current?.revision ?? entry.item.revision;
+      var floor = _tombstones[itemId]?.revision ?? 0;
+      if (current != null && current.revision > floor) floor = current.revision;
       if (entry.item.revision > floor) floor = entry.item.revision;
       for (final version in otherHeads.values) {
         if (version.revision > floor) floor = version.revision;
@@ -1345,6 +1371,10 @@ class CloudService implements ArchiveCloud {
       // displayed branch gets the last timestamp so it stays the winner.
       if (current != null && current.modifiedAtMs > _lastTimestamp) {
         _lastTimestamp = current.modifiedAtMs;
+      }
+      final tombstone = _tombstones[itemId];
+      if (tombstone != null && tombstone.modifiedAtMs > _lastTimestamp) {
+        _lastTimestamp = tombstone.modifiedAtMs;
       }
       final alternates = [
         for (final head in otherHeads.values)

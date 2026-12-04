@@ -103,7 +103,7 @@ class CloudItem {
           },
   );
 
-  CloudItem tombstone(int atMs) => CloudItem(
+  CloudItem tombstone(int atMs, {int newestKnownRevision = 0}) => CloudItem(
     id: id,
     kind: kind,
     name: '',
@@ -111,7 +111,8 @@ class CloudItem {
     size: 0,
     createdAtMs: createdAtMs,
     modifiedAtMs: atMs,
-    revision: revision + 1,
+    revision:
+        (revision > newestKnownRevision ? revision : newestKnownRevision) + 1,
     deleted: true,
   );
 
@@ -686,31 +687,43 @@ class CloudReplicationProfile {
   }
 }
 
-Map<String, CloudItem> foldCloudItems(Iterable<DeviceSyncEvent> events) {
-  final source = events.toList();
-  // Absorbing guard, pass 1: the highest tombstone revision per id across the
-  // WHOLE log — a tombstone must absorb stale rows even when it loses the
-  // plain newest-timestamp race (e.g. to a concurrent metadata-only folder
-  // move, which never bumps revision).
-  final tombstoneRevision = <String, int>{};
-  for (final event in source) {
+/// The highest deletion revision per item, including restored items.
+Map<String, CloudItem> foldCloudTombstones(Iterable<DeviceSyncEvent> events) {
+  final tombstones = <String, CloudItem>{};
+  for (final event in events) {
     final item = CloudItem.fromEvent(event);
     if (item == null || !item.deleted) continue;
-    final previous = tombstoneRevision[item.id];
-    if (previous == null || item.revision > previous) {
-      tombstoneRevision[item.id] = item.revision;
+    final previous = tombstones[item.id];
+    if (previous == null ||
+        item.revision > previous.revision ||
+        (item.revision == previous.revision &&
+            item.modifiedAtMs > previous.modifiedAtMs)) {
+      tombstones[item.id] = item;
     }
   }
-  // Pass 2: newest-wins over the surviving candidates. A live row below the
+  return tombstones;
+}
+
+bool _coveredByCloudDeletion(CloudItem item, Map<String, CloudItem> tombstones) =>
+    !item.deleted && item.revision < (tombstones[item.id]?.revision ?? 0);
+
+Map<String, CloudItem> foldCloudItems(Iterable<DeviceSyncEvent> events) {
+  final source = events.toList();
+  return _foldCloudItems(source, foldCloudTombstones(source));
+}
+
+Map<String, CloudItem> _foldCloudItems(
+  List<DeviceSyncEvent> events,
+  Map<String, CloudItem> tombstones,
+) {
+  // Newest-wins over the surviving candidates. A live row below the
   // tombstone's revision is a version the deletion already covered; only a
   // genuinely newer version (concurrent edit, revision >= tombstone) may
   // still recreate the item by LWW — the pre-folder semantics.
   final winners = <String, ({CloudItem item, DeviceSyncEvent event})>{};
-  for (final event in source) {
+  for (final event in events) {
     final item = CloudItem.fromEvent(event);
-    if (item == null) continue;
-    final tombstone = tombstoneRevision[item.id];
-    if (!item.deleted && tombstone != null && item.revision < tombstone) {
+    if (item == null || _coveredByCloudDeletion(item, tombstones)) {
       continue;
     }
     final previous = winners[item.id];
@@ -733,12 +746,16 @@ Map<String, List<CloudItem>> foldCloudNoteHeads(
   Iterable<DeviceSyncEvent> events,
 ) {
   final source = events.toList();
-  final winners = foldCloudItems(source);
+  final tombstones = foldCloudTombstones(source);
+  final winners = _foldCloudItems(source, tombstones);
   final byItem =
       <String, Map<String, ({CloudItem item, DeviceSyncEvent event})>>{};
   for (final event in source) {
     final item = CloudItem.fromEvent(event);
-    if (item == null || item.deleted || item.kind != CloudItemKind.note) {
+    if (item == null ||
+        item.deleted ||
+        item.kind != CloudItemKind.note ||
+        _coveredByCloudDeletion(item, tombstones)) {
       continue;
     }
     final cid = item.contentId!;

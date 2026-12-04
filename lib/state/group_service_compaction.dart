@@ -337,21 +337,35 @@ class _LogCompaction {
       for (final e in entries)
         if (deviceSyncEffectiveAt(e, nowMs)) e,
     ];
+    final views = [entries, if (effective.length != entries.length) effective];
     // Both reachability questions below decide what to DELETE, and a deferred
     // revision changes the answer in both directions: present, it can orphan an
     // honest claim; absent, it can orphan its own. So each is asked under both
     // views and a row survives if either view keeps it. With no deferred row
     // the two views are the same list and the outcome is unchanged.
     final noteBranches = {
-      ...unresolvedCloudNoteRevisions(entries),
-      ...unresolvedCloudNoteRevisions(effective),
+      for (final view in views) ...unresolvedCloudNoteRevisions(view),
+    };
+    // Keep the deletion boundary after a restore and the live winner that
+    // respected it. The raw LWW winner can be a stale offline edit.
+    (String, int, int, String?) cloudVersion(CloudItem item) =>
+        (item.id, item.revision, item.modifiedAtMs, item.contentId);
+    final cloudAnchors = {
+      for (final view in views)
+        for (final item in [
+          ...foldCloudItems(view).values,
+          ...foldCloudTombstones(view).values,
+        ])
+          cloudVersion(item),
     };
     // Claims key on the cid, so a new revision of an object mints a NEW key
     // and the old claim wins its own key forever — this is what actually grew
     // the device log to thousands of rows. A claim whose cid no longer belongs
     // to any answerable revision is unreachable: nothing can ask for it.
     final answerable = answerableCloudContentIds(entries);
-    final answerableNow = answerableCloudContentIds(effective);
+    final answerableNow = views.length == 1
+        ? answerable
+        : answerableCloudContentIds(effective);
     for (final m in valid) {
       final head = heads[m.author.hex];
       if (head == null || m.seq > head.seq) heads[m.author.hex] = m;
@@ -361,14 +375,15 @@ class _LogCompaction {
         unknown.add(m.ref);
         continue;
       }
-      if (event.kind == DeviceSyncKind.cloudEntry &&
-          noteBranches.contains(
-            '${event.key}|${CloudItem.fromEvent(event)?.contentId}',
-          )) {
-        branches.add(m.ref);
-      }
       if (!deviceSyncEffectiveAt(event, nowMs)) {
         deferred.add(m.ref);
+        continue;
+      }
+      if (CloudItem.fromEvent(event) case final item?) {
+        if (cloudAnchors.contains(cloudVersion(item)) ||
+            noteBranches.contains('${item.id}|${item.contentId}')) {
+          branches.add(m.ref);
+        }
         continue;
       }
       if (event.kind == DeviceSyncKind.cloudReplica &&

@@ -475,6 +475,33 @@ void main() {
     expect(folded[item.id]?.revision, 6);
   });
 
+  test('restoring a note does not reopen branches below its tombstone', () {
+    final old = _note('a', modified: 90, revision: 2, parents: ['b' * 64]);
+    final gone = _note('b', modified: 20, revision: 3).tombstone(30);
+    final restored = _note('c', modified: 40, revision: 5, parents: ['b' * 64]);
+    final concurrent = _note(
+      'd',
+      modified: 35,
+      revision: 4,
+      parents: ['b' * 64],
+    );
+    final rows = [
+      gone.toEvent(),
+      restored.toEvent(),
+      concurrent.toEvent(),
+      old.toEvent(),
+    ];
+    expect(foldCloudItems(rows)[restored.id]?.contentId, restored.contentId);
+    expect(
+      foldCloudNoteHeads(rows)[restored.id]?.map((head) => head.contentId),
+      unorderedEquals([restored.contentId, concurrent.contentId]),
+    );
+    expect(answerableCloudContentIds(rows)[restored.id], {
+      restored.contentId,
+      concurrent.contentId,
+    });
+  });
+
   test('a folder move wins the LWW row without disturbing note DAG heads', () {
     final root = _note('a');
     final edit = _note(

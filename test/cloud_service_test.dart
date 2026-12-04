@@ -3033,6 +3033,63 @@ void main() {
     },
   );
 
+  test('cloud deletion covers every known branch and survives restore', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    CloudService open() => CloudService(
+      storage,
+      _FakeSync(_id(1))..connected = false,
+      contentReceived: const Stream.empty(),
+      now: () => DateTime.fromMillisecondsSinceEpoch(1000),
+      integrityChecks: false,
+    );
+    CloudItem note(String byte, int revision, int timestamp) => CloudItem(
+      id: 'note_1',
+      kind: CloudItemKind.note,
+      name: 'Note',
+      contentId: byte * 64,
+      size: 1,
+      createdAtMs: 1,
+      modifiedAtMs: timestamp,
+      revision: revision,
+      deleted: false,
+      parentContentIds: ['a' * 64],
+    );
+    final recent = note('b', 2, 900);
+    final deeper = note('c', 4, 899);
+    final stale = note('d', 4, 1200);
+    final service = open();
+    addTearDown(service.close);
+    await service.adoptArchivedCloudEvents([recent.toEvent(), deeper.toEvent()]);
+    expect((await service.listItems()).single.contentId, recent.contentId);
+    await service.deleteItem(recent.id);
+    expect((await service.listItems(includeDeleted: true)).single.revision, 5);
+    await service.adoptArchivedCloudEvents([stale.toEvent()]);
+    expect(await service.listItems(), isEmpty);
+    expect(await service.restoreItem(recent.id), isTrue);
+    expect(
+      (await service.archivableCloudEvents())
+          .map(CloudItem.fromEvent)
+          .whereType<CloudItem>()
+          .where((item) => item.deleted)
+          .single
+          .revision,
+      5,
+    );
+    await service.close();
+
+    final restarted = open();
+    addTearDown(restarted.close);
+    await restarted.adoptArchivedCloudEvents([stale.toEvent()]);
+    final restored = (await restarted.listItems()).single;
+    expect(restored.contentId, recent.contentId);
+    expect(
+      restarted.noteHeads(restored).map((head) => head.contentId),
+      unorderedEquals([recent.contentId, deeper.contentId]),
+    );
+  });
+
   test(
     'trash retains every note branch across a restart and an archive',
     () async {
