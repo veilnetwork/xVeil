@@ -60,6 +60,9 @@ class _FakeGroups implements GroupService {
   /// different and writes nothing, and a test built on it proves nothing.
   int? channelEpoch;
   int membershipEpoch = 0;
+  final voicePeers = <NodeId>{};
+  NodeId? groupOwner;
+  Completer<void>? stateOnceGate;
 
   final _incoming = StreamController<GroupCallSignal>.broadcast();
 
@@ -76,7 +79,10 @@ class _FakeGroups implements GroupService {
   @override
   Future<GroupState?> stateOf(NodeId groupId) async {
     _maybeFail('state');
-    return GroupState.genesis(_selfId);
+    final gate = stateOnceGate;
+    stateOnceGate = null;
+    await gate?.future;
+    return GroupState.genesis(groupOwner ?? _selfId);
   }
 
   @override
@@ -105,7 +111,7 @@ class _FakeGroups implements GroupService {
         ? (
             membershipEpoch: membershipEpoch,
             channelEpoch: channelEpoch,
-            recipients: {_selfId},
+            recipients: {_selfId, ...voicePeers},
           )
         : null;
   }
@@ -727,6 +733,131 @@ void main() {
       ),
     );
     await ringing;
+  }
+
+  for (final scenario in [
+    'winner',
+    'selection',
+    'ended',
+    'late-end',
+    'expired',
+    'excluded',
+    'new-call',
+  ]) {
+    test('simultaneous group call handoff respects $scenario', () async {
+      final peer = NodeId.fromHex('d' * 64);
+      final groups = _FakeGroups(NodeId.fromHex('a' * 64))
+        ..groupOwner = peer
+        ..voicePeers.add(peer);
+      final slot = CallSlot();
+      final stopped = Completer<void>();
+      final heldRead = Completer<void>();
+      final media = _GatedMedia()..onStop = (_) => stopped.future;
+      var now = DateTime(2026, 12, 4);
+      final service = GroupCallService(
+        groups,
+        media: media,
+        callSlot: slot,
+        now: () => now,
+      )..start();
+      addTearDown(() async {
+        if (!heldRead.isCompleted) heldRead.complete();
+        if (!stopped.isCompleted) stopped.complete();
+        await service.dispose();
+        await groups.close();
+      });
+      void push(String id, GroupCallSignalType type) {
+        groups._incoming.add(
+          GroupCallSignal(
+            groupId: groupId,
+            callId: id,
+            author: peer,
+            membershipEpoch: 0,
+            type: type,
+            sentAtMs: now.millisecondsSinceEpoch,
+            nonce: 'aabbccddeeff001122334455',
+            signature: Uint8List(64),
+            authorPubKey: Uint8List(32),
+            media: type == GroupCallSignalType.announce
+                ? const CallMedia(audio: true)
+                : null,
+          ),
+        );
+      }
+
+      const audio = CallMedia(audio: true);
+      expect(await service.startCall(groupId, audio), isTrue);
+      await pumpEventQueue();
+      final outgoing = service.current!;
+      expect(outgoing.status, GroupCallStatus.active);
+      push('0-b', GroupCallSignalType.announce);
+      await pumpEventQueue();
+      expect(service.current?.status, GroupCallStatus.ended);
+      expect(slot.isReleasing, isTrue);
+      expect(media.starts, 1);
+
+      if (scenario == 'selection') {
+        push('0-a', GroupCallSignalType.announce);
+        push(outgoing.callId, GroupCallSignalType.end);
+        push('0-c', GroupCallSignalType.announce);
+        await pumpEventQueue();
+        expect(service.activeRoomFor(groupId)?.callId, '0-a');
+      }
+      if (scenario == 'ended' || scenario == 'late-end') {
+        if (scenario == 'late-end') groups.stateOnceGate = heldRead;
+        push('0-b', GroupCallSignalType.end);
+        await pumpEventQueue();
+        expect(groups.stateOnceGate, isNull);
+      }
+      if (scenario == 'expired') now = now.add(kGroupCallRingTimeout);
+      if (scenario == 'excluded') groups.voicePeers.clear();
+      if (scenario == 'new-call') groups.admitOnceGate = heldRead;
+      stopped.complete();
+      await pumpEventQueue();
+
+      expect(slot.isReleasing, isFalse);
+      expect(media.starts, 1);
+      if (scenario == 'new-call') {
+        expect(groups.admitOnceGate, isNull);
+        final nextGroup = NodeId.fromHex('e' * 64);
+        expect(await service.startCall(nextGroup, audio), isTrue);
+        await pumpEventQueue();
+        final replacement = service.current;
+        expect(replacement?.groupId, nextGroup);
+        expect(replacement?.status, GroupCallStatus.active);
+        heldRead.complete();
+        await pumpEventQueue();
+        expect(service.current, same(replacement));
+        expect(slot.owner, CallSlotOwner.group);
+      } else if (scenario == 'winner' ||
+          scenario == 'selection' ||
+          scenario == 'late-end') {
+        expect(service.current?.callId, scenario == 'selection' ? '0-a' : '0-b');
+        expect(service.current?.status, GroupCallStatus.ringing);
+        expect(slot.owner, CallSlotOwner.group);
+        if (scenario == 'late-end') {
+          heldRead.complete();
+          await pumpEventQueue();
+          expect(service.current?.status, GroupCallStatus.ended);
+          expect(slot.owner, isNull);
+        } else {
+          expect(await service.join(), isTrue);
+          await pumpEventQueue();
+          expect(service.current?.status, GroupCallStatus.active);
+          expect(media.starts, 2);
+          if (scenario == 'selection') {
+            push('0-c', GroupCallSignalType.announce);
+            await pumpEventQueue();
+            expect(service.current?.callId, '0-a');
+            expect(service.activeRoomFor(groupId), isNull);
+          }
+        }
+      } else {
+        expect(service.current?.callId, outgoing.callId);
+        expect(service.current?.status, GroupCallStatus.ended);
+        expect(slot.owner, isNull);
+      }
+    });
   }
 
   test(

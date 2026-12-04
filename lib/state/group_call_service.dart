@@ -11,6 +11,7 @@ import '../data/transport/veil_flutter_transport.dart';
 import '../domain/call_signal.dart';
 import '../domain/group.dart';
 import '../domain/group_call.dart';
+import '../domain/group_policy.dart' show GroupState;
 import 'call_noise_suppression.dart';
 import 'call_service.dart';
 import 'call_slot.dart';
@@ -168,6 +169,7 @@ class GroupCallService {
   int _callAttemptEpoch = 0;
   Completer<GroupCallSignal?>? _pendingSetup;
   int _membershipCheckEpoch = 0;
+  ({GroupCallSignal signal, DateTime receivedAt})? _pendingRoomSwitch;
   Timer? _ringTimer;
   Timer? _heartbeatTimer;
   Timer? _reannounceTimer;
@@ -734,83 +736,16 @@ class GroupCallService {
   }
 
   Future<void> _onSignal(GroupCallSignal signal) async {
-    var call = _current;
+    if (_disposed) return;
     if (signal.type == GroupCallSignalType.announce) {
-      if (_isEndedCall(signal.groupId, signal.callId)) return;
-      // Every announce for a room that is not known-dead keeps the passive
-      // banner alive — including ones that must not ring (already declined,
-      // busy in another call, no free slot).
-      _recordRoom(signal);
-      if (call == null || !call.isLive) {
-        if (_ringSuppressedCallIds.contains(signal.callId)) return;
-        if (_otherCallBusy()) return;
-        if (!_takeSlot()) return;
-        final at = DateTime.fromMillisecondsSinceEpoch(signal.sentAtMs);
-        final media = signal.media!;
-        call = GroupCall(
-          groupId: signal.groupId,
-          channelId: signal.channelId,
-          channelEpoch: signal.channelEpoch,
-          callId: signal.callId,
-          initiator: signal.author,
-          membershipEpoch: signal.membershipEpoch,
-          media: media,
-          status: GroupCallStatus.ringing,
-          startedAt: at,
-          micOn: media.audio,
-          cameraOn: media.video && !media.screen,
-          screenOn: media.screen,
-          participants: {
-            signal.author.hex: GroupCallParticipant(
-              nodeId: signal.author,
-              media: media,
-              joinedAt: at,
-              lastSeenAt: _now(),
-              mediaUpdatedAtMs: signal.sentAtMs,
-            ),
-          },
-        );
-        _set(call);
-        _armRingTimer();
-        return;
-      }
-      if (call.groupId != signal.groupId ||
-          call.channelId != signal.channelId) {
-        return;
-      }
-      if (call.callId != signal.callId) {
-        // Simultaneous rooms converge on the lexicographically smaller id.
-        if (signal.callId.compareTo(call.callId) >= 0) return;
-        _end(CallEndReason.cancelled);
-        await _onSignal(signal);
-        return;
-      }
-      // Announce carries room capabilities so a peer that missed join can be
-      // reconstructed. For an already-known participant it is only presence:
-      // applying those capabilities would turn their muted mic/camera back on.
-      _touchParticipant(
-        signal,
-        joinedIfMissing: true,
-        foldExistingMedia: false,
-      );
+      await _onAnnounce(signal);
       return;
     }
-    // Durable lifecycle frames are intentionally short-lived but may reorder.
-    // Remember an authenticated admin end even when its announce has not
-    // arrived yet, so end-before-announce cannot resurrect a phantom ring.
-    if (signal.type == GroupCallSignalType.end &&
-        (call == null ||
-            !call.isLive ||
-            call.groupId != signal.groupId ||
-            call.callId != signal.callId)) {
-      final state = await _groups.stateOf(signal.groupId);
-      final role = state?.roleOf(signal.author);
-      if (role != null && role.rank >= GroupRole.admin.rank) {
-        _rememberEndedCall(signal.groupId, signal.callId);
-        _forgetRoom(signal.groupId, signal.channelId);
-      }
+    if (signal.type == GroupCallSignalType.end) {
+      await _onRoomEnd(signal);
       return;
     }
+    final call = _current;
     if (call == null ||
         !call.isLive ||
         call.groupId != signal.groupId ||
@@ -830,18 +765,6 @@ class GroupCallService {
         await _syncMedia();
       case GroupCallSignalType.leave:
         _removeParticipant(signal.author);
-      case GroupCallSignalType.end:
-        final state = await _groups.stateOf(call.groupId);
-        final role = state?.roleOf(signal.author);
-        // The role was read for THIS room. `_end` acts on whatever is current,
-        // so without this an admin of room A, arriving after a switch, ended
-        // room B — an authorization fact applied to a different object
-        // (report19 XV19-H1).
-        if (role != null &&
-            role.rank >= GroupRole.admin.rank &&
-            _stillOn(call)) {
-          _end(signal.reason ?? CallEndReason.hangup, roomOver: true);
-        }
       case GroupCallSignalType.heartbeat:
         _touchParticipant(signal, joinedIfMissing: false);
       case GroupCallSignalType.renegotiate:
@@ -851,8 +774,150 @@ class GroupCallService {
         // Busy is per-recipient feedback, not a room-wide terminal event.
         break;
       case GroupCallSignalType.announce:
+      case GroupCallSignalType.end:
       case GroupCallSignalType.unknown:
         break;
+    }
+  }
+
+  Future<void> _onAnnounce(GroupCallSignal signal) async {
+    if (_isEndedCall(signal.groupId, signal.callId)) return;
+    final suppressed = _ringSuppressedCallIds.contains(signal.callId);
+    final pending = _pendingRoomSwitch;
+    if (pending != null) {
+      final selected = pending.signal;
+      if (selected.groupId != signal.groupId ||
+          selected.channelId != signal.channelId) {
+        _recordRoom(signal);
+        return;
+      }
+      final order = signal.callId.compareTo(selected.callId);
+      if (!suppressed &&
+          (order < 0 ||
+              (order == 0 && signal.sentAtMs >= selected.sentAtMs) ||
+              _isEndedCall(selected.groupId, selected.callId) ||
+              _now().difference(pending.receivedAt) >= kGroupCallRingTimeout)) {
+        _pendingRoomSwitch = (signal: signal, receivedAt: _now());
+        _recordRoom(signal);
+      }
+      return;
+    }
+
+    final call = _current;
+    if (call == null || !call.isLive) {
+      _recordRoom(signal);
+      if (!suppressed) _ringIncoming(signal);
+      return;
+    }
+    if (call.groupId != signal.groupId || call.channelId != signal.channelId) {
+      _recordRoom(signal);
+      return;
+    }
+    if (call.callId != signal.callId) {
+      // Simultaneous rooms converge on the lexicographically smaller id.
+      if (!suppressed && signal.callId.compareTo(call.callId) < 0) {
+        await _switchRooms(call, signal);
+      }
+      return;
+    }
+    _recordRoom(signal);
+    // Keep an existing participant's mute state. Announce carries room
+    // capabilities, while updates to capture travel in heartbeat frames.
+    _touchParticipant(signal, joinedIfMissing: true, foldExistingMedia: false);
+  }
+
+  Future<void> _switchRooms(GroupCall old, GroupCallSignal signal) async {
+    _pendingRoomSwitch = (signal: signal, receivedAt: _now());
+    _leave(old, CallEndReason.cancelled);
+    if (_disposed || _pendingRoomSwitch == null) return;
+    final attempt = _callAttemptEpoch;
+    _recordRoom(signal);
+    // The old call still owns the slot until capture finishes closing.
+    await _mediaStop?.stopped;
+    if (_disposed || attempt != _callAttemptEpoch) return;
+    final admission = await _tryReadCallAdmission(
+      signal.groupId,
+      signal.channelId,
+    );
+    if (_disposed || attempt != _callAttemptEpoch) return;
+    final pending = _pendingRoomSwitch;
+    _pendingRoomSwitch = null;
+    if (pending == null) return;
+    final winner = pending.signal;
+    final remaining =
+        kGroupCallRingTimeout - _now().difference(pending.receivedAt);
+    if (remaining <= Duration.zero ||
+        _isEndedCall(winner.groupId, winner.callId) ||
+        _ringSuppressedCallIds.contains(winner.callId) ||
+        admission == null ||
+        admission.membershipEpoch != winner.membershipEpoch ||
+        admission.channelEpoch != winner.channelEpoch ||
+        !admission.recipients.contains(_groups.selfId) ||
+        !admission.recipients.contains(winner.author)) {
+      return;
+    }
+    _ringIncoming(winner, timeout: remaining);
+  }
+
+  void _ringIncoming(
+    GroupCallSignal signal, {
+    Duration timeout = kGroupCallRingTimeout,
+  }) {
+    if ((_current?.isLive ?? false) || _otherCallBusy() || !_takeSlot()) return;
+    final at = DateTime.fromMillisecondsSinceEpoch(signal.sentAtMs);
+    final media = signal.media!;
+    _set(
+      GroupCall(
+        groupId: signal.groupId,
+        channelId: signal.channelId,
+        channelEpoch: signal.channelEpoch,
+        callId: signal.callId,
+        initiator: signal.author,
+        membershipEpoch: signal.membershipEpoch,
+        media: media,
+        status: GroupCallStatus.ringing,
+        startedAt: at,
+        micOn: media.audio,
+        cameraOn: media.video && !media.screen,
+        screenOn: media.screen,
+        participants: {
+          signal.author.hex: GroupCallParticipant(
+            nodeId: signal.author,
+            media: media,
+            joinedAt: at,
+            lastSeenAt: _now(),
+            mediaUpdatedAtMs: signal.sentAtMs,
+          ),
+        },
+      ),
+    );
+    _armRingTimer(timeout);
+  }
+
+  Future<void> _onRoomEnd(GroupCallSignal signal) async {
+    final GroupState? state;
+    try {
+      state = await _groups.stateOf(signal.groupId);
+    } catch (error) {
+      devLog(
+        () => 'xVeil[group-call]: room end check failed (${error.runtimeType})',
+      );
+      return;
+    }
+    final role = state?.roleOf(signal.author);
+    if (_disposed || role == null || role.rank < GroupRole.admin.rank) return;
+    // An authenticated end applies to the whole room, including a ring that
+    // was still being handed off when the role lookup started.
+    final call = _current;
+    if (call != null &&
+        call.isLive &&
+        call.groupId == signal.groupId &&
+        call.channelId == signal.channelId &&
+        call.callId == signal.callId) {
+      _end(signal.reason ?? CallEndReason.hangup, roomOver: true);
+    } else {
+      _rememberEndedCall(signal.groupId, signal.callId);
+      _forgetRoom(signal.groupId, signal.channelId, signal.callId);
     }
   }
 
@@ -1102,9 +1167,9 @@ class GroupCallService {
     _channelEpochReannounceTimers.clear();
   }
 
-  void _armRingTimer() {
+  void _armRingTimer([Duration timeout = kGroupCallRingTimeout]) {
     _cancelRingTimer();
-    _ringTimer = Timer(kGroupCallRingTimeout, () {
+    _ringTimer = Timer(timeout, () {
       final call = _current;
       if (call != null && call.status == GroupCallStatus.ringing) {
         _end(CallEndReason.timeout);
@@ -1208,7 +1273,7 @@ class GroupCallService {
         endReason: reason,
       ),
     );
-    if (roomOver) _forgetRoom(call.groupId, call.channelId);
+    if (roomOver) _forgetRoom(call.groupId, call.channelId, call.callId);
     if (_media == null) {
       _releaseSlot();
     } else {
@@ -1236,10 +1301,11 @@ class GroupCallService {
   String _roomKey(NodeId groupId, NodeId? channelId) =>
       '${groupId.hex}:${channelId?.hex ?? "legacy"}';
 
-  void _forgetRoom(NodeId groupId, NodeId? channelId) {
-    if (_knownRooms.remove(_roomKey(groupId, channelId)) != null) {
-      roomsRevision.value++;
-    }
+  void _forgetRoom(NodeId groupId, NodeId? channelId, String callId) {
+    final key = _roomKey(groupId, channelId);
+    if (_knownRooms[key]?.callId != callId) return;
+    _knownRooms.remove(key);
+    roomsRevision.value++;
   }
 
   void _pruneRooms() {
@@ -1324,6 +1390,7 @@ class GroupCallService {
       _slotLease = lease;
     }
     ++_callAttemptEpoch;
+    _pendingRoomSwitch = null;
     return true;
   }
 
@@ -1346,6 +1413,7 @@ class GroupCallService {
 
   Future<void> _dispose() async {
     _disposed = true;
+    _pendingRoomSwitch = null;
     _settlePendingSetup();
     _current = null;
     _groups.changes.removeListener(_onGroupChanged);
