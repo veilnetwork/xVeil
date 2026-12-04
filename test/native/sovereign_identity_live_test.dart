@@ -63,6 +63,12 @@ class _MemStorage implements Storage {
       files[fileId];
 
   @override
+  Future<int?> fileSize(String fileId) async => files[fileId]?.length;
+
+  @override
+  Future<bool> hasFile(String fileId) async => files.containsKey(fileId);
+
+  @override
   Future<void> deleteStoredFile(String fileId) async {
     files.remove(fileId);
   }
