@@ -78,6 +78,59 @@ void main() {
     }
   });
 
+  test('a stop before the first bind closes the pending source once', () async {
+    final server = LocalMediaServer();
+    addTearDown(server.stop);
+    var closes = 0;
+    final serving = server.serve(
+      RangeSource(
+        size: 1,
+        read: (_, _) async => Uint8List(1),
+        close: () async => closes++,
+      ),
+    );
+    final cancelled = expectLater(serving, throwsStateError);
+    await server.stop();
+    await cancelled;
+    expect(closes, 1);
+  });
+
+  test('an overlapping restart keeps only the last requested source', () async {
+    final server = LocalMediaServer();
+    addTearDown(server.stop);
+    final oldClose = Completer<void>();
+    addTearDown(() {
+      if (!oldClose.isCompleted) oldClose.complete();
+    });
+    await server.serve(
+      RangeSource(
+        size: 1,
+        read: (_, _) async => Uint8List(1),
+        close: () => oldClose.future,
+      ),
+    );
+    var unusedCloses = 0;
+    final superseded = server.serve(
+      RangeSource(
+        size: 1,
+        read: (_, _) async => Uint8List(1),
+        close: () async => unusedCloses++,
+      ),
+    );
+    final retired = expectLater(superseded, throwsStateError);
+    final current = await server.serve(
+      bytesRangeSource(Uint8List.fromList([42])),
+    );
+    oldClose.complete();
+    await retired;
+    expect(unusedCloses, 1);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final response = await (await client.getUrl(current)).close();
+    expect(await response.expand((bytes) => bytes).toList(), [42]);
+  });
+
   test(
     'serves full body, honors ranges, 416s past-the-end, guards token',
     () async {

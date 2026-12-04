@@ -95,28 +95,51 @@ class LocalMediaServer {
   /// Takes ownership: [stop] disposes the source, so the container handle it
   /// holds is released when the player closes rather than at the next GC.
   Future<Uri> serve(RangeSource source, {String? name}) async {
-    await stop();
     final generation = ++_generation;
+    final previous = _detach();
+    // Own the incoming source before any await. A stop during retirement of
+    // the previous source can now revoke this pending start too.
     _source = source;
-    _mime = mediaMimeFor(name);
-    _token = _randomToken();
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    final gate = debugBindGate;
-    if (gate != null) {
-      debugBindGate = null;
-      await gate;
+    HttpServer? binding;
+    void requireCurrent() {
+      if (generation != _generation) {
+        throw StateError('serving was stopped before the server was ready');
+      }
     }
-    if (generation != _generation) {
-      // Stopped — or replaced by another serve — while this was binding. The
-      // socket is ours and nobody else can reach it, so close it here; the
-      // source is NOT disposed, because whoever bumped the generation ran
-      // `stop` and already took it.
-      await server.close(force: true);
-      throw StateError('serving was stopped while the server was binding');
+
+    try {
+      await _close(previous);
+      requireCurrent();
+      final server = binding = await HttpServer.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      final gate = debugBindGate;
+      if (gate != null) {
+        debugBindGate = null;
+        await gate;
+      }
+      requireCurrent();
+      _mime = mediaMimeFor(name);
+      _token = _randomToken();
+      server.listen(_handle, onError: (_) {});
+      _server = server;
+      return Uri.parse('http://127.0.0.1:${server.port}/m/$_token');
+    } catch (_) {
+      try {
+        await binding?.close(force: true);
+      } catch (_) {
+        // Preserve the startup failure.
+      }
+      if (generation == _generation) {
+        try {
+          await stop();
+        } catch (_) {
+          // Preserve the startup failure after attempting to release the source.
+        }
+      }
+      rethrow;
     }
-    _server = server;
-    server.listen(_handle, onError: (_) {});
-    return Uri.parse('http://127.0.0.1:${server.port}/m/$_token');
   }
 
   Future<void> _handle(HttpRequest req) async {
@@ -181,15 +204,27 @@ class LocalMediaServer {
   }
 
   /// Stop serving, release the source and its handle.
-  Future<void> stop() async {
+  Future<void> stop() {
     _generation++;
-    final s = _server;
-    final source = _source;
+    return _close(_detach());
+  }
+
+  ({HttpServer? server, RangeSource? source}) _detach() {
+    final stopped = (server: _server, source: _source);
     _server = null;
     _source = null;
     _token = '';
-    if (s != null) await s.close(force: true);
-    await source?.dispose();
+    return stopped;
+  }
+
+  Future<void> _close(
+    ({HttpServer? server, RangeSource? source}) stopped,
+  ) async {
+    try {
+      await stopped.server?.close(force: true);
+    } finally {
+      await stopped.source?.dispose();
+    }
   }
 
   static String _randomToken() {

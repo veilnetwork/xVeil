@@ -397,12 +397,18 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
   }
 
   Future<void> _openOrFetch(bool held, bool Function() current) async {
+    final storage = ref.read(storageProvider);
+    final cid = _cid;
+    final name = widget.media.name ?? '';
     if (held) {
       if (widget.media.kind == 'video') {
         await Navigator.of(context).push(
           MaterialPageRoute<void>(
-            builder: (_) =>
-                VideoPlayerScreen(fileKey: _cid, name: widget.media.name ?? ''),
+            builder: (_) => VideoPlayerScreen(
+              fileKey: cid,
+              name: name,
+              ownerStorage: storage,
+            ),
           ),
         );
       } else if (widget.media.kind == 'image') {
@@ -411,7 +417,6 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
         // `Image.memory` decodes on top of that, at a size whoever sent it
         // chose. Over the ceiling `loadFile` returns null, and the null arm
         // below already offers to save the file instead of showing it.
-        final storage = ref.read(storageProvider);
         final preview = identical(_imageStorage, storage) ? _image : null;
         final bytes =
             preview ??
@@ -440,7 +445,8 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
           MaterialPageRoute<void>(
             builder: (_) => VideoPlayerScreen(
               sourcePath: sourcePath,
-              name: widget.media.name ?? '',
+              name: name,
+              ownerStorage: storage,
             ),
           ),
         );

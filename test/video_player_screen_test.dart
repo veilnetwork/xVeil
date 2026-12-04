@@ -4,12 +4,15 @@
 // (play/pause + scrubber) are asserted, plus the honest unsupported-format
 // message for what the codec-stripped native layer cannot decode.
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:veil_media/veil_media.dart' show VeilVideoFrame;
+import 'package:xveil/data/storage/storage.dart';
+import 'package:xveil/domain/range_source.dart';
 import 'package:xveil/features/chat/video_player_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/providers.dart';
@@ -32,6 +35,48 @@ class _FakeFrames implements VnoteFramePlayer {
   void dispose() => disposed = true;
 }
 
+class _MemoryVideo implements Storage {
+  _MemoryVideo(this.bytes, {this.firstRead});
+
+  final Uint8List? bytes;
+  final Future<void>? firstRead;
+  int reads = 0;
+  int sizeQueries = 0;
+
+  @override
+  Future<int?> fileSize(String fileId) async {
+    sizeQueries++;
+    return bytes?.length;
+  }
+
+  @override
+  Future<Uint8List?> readFileRange(
+    String fileId,
+    int offset,
+    int length,
+  ) async {
+    if (++reads == 1) await firstRead;
+    return Uint8List.sublistView(bytes!, offset, offset + length);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+Widget _videoRoute(ProviderContainer providers, Storage owner) =>
+    UncontrolledProviderScope(
+      container: providers,
+      child: MaterialApp(
+        localizationsDelegates: AppL10n.localizationsDelegates,
+        supportedLocales: AppL10n.supportedLocales,
+        home: VideoPlayerScreen(
+          fileKey: 'vid',
+          name: 'clip.webm',
+          ownerStorage: owner,
+        ),
+      ),
+    );
+
 Future<Widget> _host(Uint8List blob) async {
   final storage = FakeHvContainer().storage();
   await storage.open(password: 'pw', createIfMissing: true);
@@ -42,10 +87,14 @@ Future<Widget> _host(Uint8List blob) async {
       vnoteFramePlayerFactoryProvider.overrideWithValue((_) => _FakeFrames()),
       voicePlayerFactoryProvider.overrideWithValue((_) async => null),
     ],
-    child: const MaterialApp(
+    child: MaterialApp(
       localizationsDelegates: AppL10n.localizationsDelegates,
       supportedLocales: AppL10n.supportedLocales,
-      home: VideoPlayerScreen(fileKey: 'vid', name: 'clip.webm'),
+      home: VideoPlayerScreen(
+        fileKey: 'vid',
+        name: 'clip.webm',
+        ownerStorage: storage,
+      ),
     ),
   );
 }
@@ -107,6 +156,123 @@ void main() {
     await tester.pump(const Duration(milliseconds: 60));
     expect(find.byIcon(Icons.replay), findsOneWidget);
     expect(find.byIcon(Icons.play_arrow), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('switching identity retires a video that is already playing', (
+    tester,
+  ) async {
+    final a = _MemoryVideo(
+      buildStandardWebm(frameCount: 6, keyEvery: 3, durationTicks: 60000),
+    );
+    var active = a;
+    final frames = <_FakeFrames>[];
+    final providers = ProviderContainer(
+      overrides: [
+        storageProvider.overrideWith((_) => active),
+        vnoteFramePlayerFactoryProvider.overrideWithValue((_) {
+          final player = _FakeFrames();
+          frames.add(player);
+          return player;
+        }),
+        voicePlayerFactoryProvider.overrideWithValue((_) async => null),
+      ],
+    );
+    addTearDown(providers.dispose);
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: providers,
+        child: MaterialApp(
+          navigatorKey: navigator,
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+          home: const Scaffold(body: Text('Conversation')),
+        ),
+      ),
+    );
+    unawaited(
+      navigator.currentState!.push(
+        MaterialPageRoute<void>(
+          builder: (_) => VideoPlayerScreen(
+            fileKey: 'vid',
+            name: 'clip.webm',
+            ownerStorage: a,
+          ),
+        ),
+      ),
+    );
+    await _settle(tester);
+    expect(find.byKey(const ValueKey('native-video-surface')), findsOneWidget);
+    expect(find.byIcon(Icons.pause), findsOneWidget);
+
+    active = _MemoryVideo(null);
+    providers.invalidate(storageProvider);
+    await _settle(tester);
+    final surfaceRetired = find
+        .byKey(const ValueKey('native-video-surface'))
+        .evaluate()
+        .isEmpty;
+    final enginesDisposed = frames.every((frame) => frame.disposed);
+    final titleRetired = find.text('clip.webm').evaluate().isEmpty;
+    final viewerClosed = !navigator.currentState!.canPop();
+
+    active = a;
+    providers.invalidate(storageProvider);
+    await _settle(tester);
+    final reopened = find
+        .byKey(const ValueKey('native-video-surface'))
+        .evaluate()
+        .isNotEmpty;
+    await tester.pumpWidget(const SizedBox());
+
+    expect(surfaceRetired, isTrue);
+    expect(enginesDisposed, isTrue);
+    expect(titleRetired, isTrue);
+    expect(viewerClosed, isTrue);
+    expect(reopened, isFalse);
+  });
+
+  testWidgets('a retired video requests no more ranges from storage', (
+    tester,
+  ) async {
+    final release = Completer<void>();
+    final a = _MemoryVideo(
+      Uint8List(kRangeChunkBytes + 1),
+      firstRead: release.future,
+    );
+    var active = a;
+    final providers = ProviderContainer(
+      overrides: [storageProvider.overrideWith((_) => active)],
+    );
+    addTearDown(providers.dispose);
+    await tester.pumpWidget(_videoRoute(providers, a));
+    await _settle(tester);
+    expect(a.reads, 1);
+
+    active = _MemoryVideo(null);
+    providers.invalidate(storageProvider);
+    await tester.pump();
+    release.complete();
+    await _settle(tester);
+    await tester.pumpWidget(const SizedBox());
+    expect(a.reads, 1);
+  });
+
+  testWidgets('a late viewer does not read the new identity’s storage', (
+    tester,
+  ) async {
+    final owner = _MemoryVideo(Uint8List(20));
+    final active = _MemoryVideo(Uint8List(20));
+    final providers = ProviderContainer(
+      overrides: [storageProvider.overrideWithValue(active)],
+    );
+    addTearDown(providers.dispose);
+    await tester.pumpWidget(_videoRoute(providers, owner));
+    await _settle(tester);
+    expect(find.text('clip.webm'), findsNothing);
+    expect(active.sizeQueries, 0);
+    expect(owner.sizeQueries, 0);
     await tester.pumpWidget(const SizedBox());
   });
 

@@ -22,6 +22,7 @@ import 'package:video_player/video_player.dart';
 import '../../core/log.dart';
 import '../../l10n/app_localizations.dart';
 import '../../data/range_sources.dart';
+import '../../data/storage/storage.dart';
 import '../../domain/range_source.dart';
 import '../../state/media_stream_server.dart';
 import '../../state/native_video_player.dart';
@@ -35,6 +36,7 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
   const VideoPlayerScreen({
     super.key,
     required this.name,
+    required this.ownerStorage,
     this.fileKey,
     this.sourcePath,
   }) : assert(
@@ -50,6 +52,10 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
   /// layer re-hashes the file against the signed content id.
   final String? sourcePath;
   final String name;
+
+  /// The storage captured when the user requested the route, before the
+  /// navigator gets a chance to build it under another identity.
+  final Storage ownerStorage;
 
   /// Overrides the platform pick of the playback engine (tests exercise the
   /// native path off-Linux and the plugin path everywhere).
@@ -81,6 +87,9 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
 
 class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   final _server = LocalMediaServer();
+  final _retired = Completer<void>();
+  late final Storage _storage;
+  VideoPlayerController? _opening;
   VideoPlayerController? _controller;
   NativeVideoPlayer? _native;
   Object? _error;
@@ -96,14 +105,31 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   @override
   void initState() {
     super.initState();
-    unawaited(_load());
+    _storage = widget.ownerStorage;
+    ref.listenManual(storageProvider, (_, next) {
+      if (identical(next, _storage) || _retired.isCompleted) return;
+      _retirePlayback();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final route = ModalRoute.of(context);
+        if (route != null && route.isActive && !route.isFirst) {
+          route.navigator?.removeRoute(route);
+        }
+      });
+    }, fireImmediately: true);
+    if (!_retired.isCompleted) unawaited(_load());
   }
+
+  bool get _isCurrent =>
+      mounted &&
+      !_retired.isCompleted &&
+      identical(ref.read(storageProvider), _storage);
 
   /// Open the item as a range source. Never reads it whole: a stored video is
   /// pulled out of the container range by range as the player seeks.
   Future<RangeSource?> _openSource() async {
     if (widget.sourcePath != null) return fileRangeSource(widget.sourcePath!);
-    return storageRangeSource(ref.read(storageProvider), widget.fileKey!);
+    return storageRangeSource(_storage, widget.fileKey!);
   }
 
   Future<void> _load() async {
@@ -117,7 +143,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         controller = VideoPlayerController.file(File(widget.sourcePath!));
       } else {
         final source = await _openSource();
-        if (!mounted) {
+        if (!_isCurrent) {
           await source?.dispose();
           return;
         }
@@ -127,18 +153,23 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         }
         // The server takes ownership and disposes it on stop().
         final url = await _server.serve(source, name: widget.name);
+        if (!_isCurrent) return;
         controller = VideoPlayerController.networkUrl(url);
       }
-      await controller.initialize();
-      if (!mounted) {
-        await controller.dispose();
-        return;
-      }
-      setState(() => _controller = controller);
+      _opening = controller;
+      await Future.any<void>([controller.initialize(), _retired.future]);
+      if (!_isCurrent) return;
+      setState(() {
+        _opening = null;
+        _controller = controller;
+      });
       await controller.play();
     } catch (e) {
-      devLog(() => 'xVeil[video]: playback failed (${widget.name}): $e');
-      if (mounted) setState(() => _error = e);
+      if (_isCurrent) {
+        devLog(() => 'xVeil[video]: playback failed (${widget.name}): $e');
+        setState(() => _error = e);
+      }
+      _releasePlayback();
     }
   }
 
@@ -148,7 +179,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     // here is the same availability hole the rest of this work removed, and a
     // clear message beats being killed by the OOM reaper.
     final source = await _openSource();
-    if (!mounted) {
+    if (!_isCurrent) {
       await source?.dispose();
       return;
     }
@@ -158,14 +189,19 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     }
     final Uint8List? bytes;
     try {
-      bytes = await drainRangeSource(source, limit: kNativeVideoMaxBytes);
+      final guarded = RangeSource(
+        size: source.size,
+        read: (offset, length) async =>
+            _isCurrent ? await source.read(offset, length) : null,
+      );
+      bytes = await drainRangeSource(guarded, limit: kNativeVideoMaxBytes);
     } on RangeSourceTooLarge catch (e) {
-      if (mounted) setState(() => _error = e);
+      if (_isCurrent) setState(() => _error = e);
       return;
     } finally {
       await source.dispose();
     }
-    if (!mounted) return;
+    if (!_isCurrent) return;
     if (bytes == null) {
       setState(() => _error = StateError('blob missing'));
       return;
@@ -175,7 +211,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       frameFactory: ref.read(vnoteFramePlayerFactoryProvider),
       audioFactory: ref.read(voicePlayerFactoryProvider),
     );
-    if (!mounted) {
+    if (!_isCurrent) {
       native?.dispose();
       return;
     }
@@ -189,16 +225,47 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     await native.play();
   }
 
+  void _retirePlayback() {
+    if (_retired.isCompleted) return;
+    _retired.complete();
+    _releasePlayback();
+  }
+
+  void _releasePlayback() {
+    // Close the source even if the native widget is still initializing or
+    // its platform dispose call never returns.
+    unawaited(_release(_server.stop));
+    final controller = _opening ?? _controller;
+    _opening = null;
+    _controller = null;
+    if (controller != null) unawaited(_release(controller.dispose));
+    final native = _native;
+    _native = null;
+    native?.dispose();
+  }
+
+  Future<void> _release(Future<void> Function() close) async {
+    try {
+      await close();
+    } catch (error) {
+      devLog(
+        () => 'xVeil[video]: playback cleanup failed (${error.runtimeType})',
+      );
+    }
+  }
+
   @override
   void dispose() {
-    _controller?.dispose();
-    _native?.dispose();
-    unawaited(_server.stop());
+    _retirePlayback();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    if (!identical(ref.watch(storageProvider), _storage) ||
+        _retired.isCompleted) {
+      return Scaffold(appBar: AppBar());
+    }
     final l = AppL10n.of(context);
     return Scaffold(
       backgroundColor: Colors.black,

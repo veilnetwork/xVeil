@@ -1085,10 +1085,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// over the loopback media server — plaintext never touches disk).
   void _openVideoPlayer(Message m) {
     final key = m.fileId ?? m.fileContentId;
-    if (key == null) return;
+    if (key == null || !_stillOurs()) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => VideoPlayerScreen(fileKey: key, name: m.fileName ?? ''),
+        builder: (_) => VideoPlayerScreen(
+          fileKey: key,
+          name: m.fileName ?? '',
+          ownerStorage: _storage,
+        ),
       ),
     );
   }

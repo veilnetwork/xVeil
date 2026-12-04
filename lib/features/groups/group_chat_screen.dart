@@ -2305,6 +2305,7 @@ class _GroupFileAttachment extends ConsumerWidget {
     void cancel() => _cancelGroupContentDownload(context, ref, cid);
     final service = ref.read(messagingServiceProvider);
     void resume() => service.resumePausedContentDownload(cid);
+    final storage = ref.watch(storageProvider);
     final isVideo = attachment.kind == 'video';
     Uint8List? thumb;
     if (isVideo && attachment.dataB64 != 'QQ==') {
@@ -2313,7 +2314,8 @@ class _GroupFileAttachment extends ConsumerWidget {
       } catch (_) {}
     }
     return FutureBuilder<bool>(
-      future: ref.read(storageProvider).hasFile(cid).catchError((_) => false),
+      key: ObjectKey(storage),
+      future: storage.hasFile(cid).catchError((_) => false),
       builder: (context, snapshot) {
         final held = snapshot.data ?? false;
         final scheme = Theme.of(context).colorScheme;
@@ -2331,6 +2333,7 @@ class _GroupFileAttachment extends ConsumerWidget {
                         builder: (_) => VideoPlayerScreen(
                           fileKey: cid,
                           name: attachment.name ?? '',
+                          ownerStorage: storage,
                         ),
                       ),
                     )
@@ -2401,6 +2404,7 @@ class _GroupFileAttachment extends ConsumerWidget {
                     builder: (_) => VideoPlayerScreen(
                       fileKey: cid,
                       name: attachment.name ?? '',
+                      ownerStorage: storage,
                     ),
                   ),
                 )
