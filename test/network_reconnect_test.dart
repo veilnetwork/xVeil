@@ -493,6 +493,75 @@ void main() {
     });
   });
 
+  test('initial network query retries while the OS sends no events', () {
+    fakeAsync((clock) {
+      final changes = StreamController<NetworkObservation>(sync: true);
+      final reads = <int>[];
+      final attachments = <NetworkAttachment>[];
+      final policy = <bool>[];
+      final observer = NetworkReconnect.observations(
+        current: () async {
+          reads.add(clock.elapsed.inSeconds);
+          if (reads.length < 3) throw StateError('network service unavailable');
+          return const NetworkObservation(
+            NetworkAttachment.cellular,
+            revision: 1,
+            metered: true,
+          );
+        },
+        changes: changes.stream,
+        notify: (attachment, _) async => attachments.add(attachment),
+        resolveDiscoveryEconomy: (observation) => observation.metered,
+        setDiscoveryEconomy: (enabled) async => policy.add(enabled),
+      );
+      unawaited(observer.start());
+      clock.flushMicrotasks();
+      expect(reads, [0]);
+      clock.elapse(const Duration(minutes: 1));
+      expect(reads, [0, 1, 3]);
+      expect(attachments, [NetworkAttachment.cellular]);
+      expect(policy, [true]);
+      unawaited(observer.dispose());
+      unawaited(changes.close());
+      clock.flushMicrotasks();
+      expect(clock.pendingTimers, isEmpty);
+    });
+  });
+
+  test('an OS observation or disposal cancels the startup query retry', () {
+    fakeAsync((clock) {
+      for (final receiveEvent in [true, false]) {
+        final changes = StreamController<List<ConnectivityResult>>(sync: true);
+        final attachments = <NetworkAttachment>[];
+        var reads = 0;
+        final observer = NetworkReconnect(
+          current: () async {
+            reads++;
+            throw StateError('network service unavailable');
+          },
+          changes: changes.stream,
+          notify: (attachment, _) async => attachments.add(attachment),
+        );
+        unawaited(observer.start());
+        clock.flushMicrotasks();
+        expect(clock.pendingTimers, hasLength(1));
+        if (receiveEvent) {
+          changes.add([ConnectivityResult.wifi]);
+        } else {
+          unawaited(observer.dispose());
+        }
+        clock.flushMicrotasks();
+        expect(clock.pendingTimers, isEmpty);
+        clock.elapse(const Duration(minutes: 1));
+        expect(reads, 1);
+        expect(attachments, [if (receiveEvent) NetworkAttachment.wifi]);
+        unawaited(observer.dispose());
+        unawaited(changes.close());
+        clock.flushMicrotasks();
+      }
+    });
+  });
+
   test('failed handover backs off, and disposal cancels its retry', () {
     fakeAsync((clock) {
       final changes = StreamController<List<ConnectivityResult>>(sync: true);

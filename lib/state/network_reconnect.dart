@@ -69,7 +69,7 @@ class NetworkReconnect {
   bool _notifying = false;
   bool _applyingEconomy = false;
   bool _disposed = false;
-  int _observations = 0;
+  final _initialObservationRetry = _NetworkRetry();
   final _notificationRetry = _NetworkRetry();
   final _economyRetry = _NetworkRetry();
 
@@ -78,18 +78,24 @@ class NetworkReconnect {
     // Listen first: an old checkConnectivity answer must not overwrite a
     // newer handover event delivered while the platform query was pending.
     _subscription = changes.listen(_observe, onError: (Object _) {});
-    final before = _observations;
+    await _readInitialObservation();
+  }
+
+  Future<void> _readInitialObservation() async {
+    if (_disposed || _desired != null) return;
     try {
       final initial = await current();
-      if (!_disposed && _observations == before) _observe(initial);
+      if (!_disposed && _desired == null) _observe(initial);
     } catch (_) {
-      // A later platform event can still restore the observation.
+      if (!_disposed && _desired == null) {
+        _initialObservationRetry.schedule(_readInitialObservation);
+      }
     }
   }
 
   void _observe(NetworkObservation observation) {
     if (_disposed) return;
-    _observations++;
+    if (_desired == null) _initialObservationRetry.reset();
     final attachmentChanged =
         observation.attachment != _desired?.attachment ||
         observation.revision != _desired?.revision;
@@ -198,6 +204,7 @@ class NetworkReconnect {
 
   Future<void> dispose() async {
     _disposed = true;
+    _initialObservationRetry.reset();
     _notificationRetry.reset();
     _economyRetry.reset();
     await _subscription?.cancel();
