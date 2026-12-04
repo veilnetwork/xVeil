@@ -2865,10 +2865,6 @@ class VeilCallMediaController implements CallMediaController {
         _reportCameraStartOutcome(engine, false);
       }
       devLog(() => 'xVeil[call-media]: startVideo=$videoOk');
-      if (videoOk) {
-        if (_androidVideoChannel != null) await _startAndroidVideoRenderer(engine);
-        if (!currentStartupEngine()) return false;
-      }
       // Drive the send stream from the real camera for a video call (screen
       // capture is a separate path). Apple platforms capture natively inside
       // the engine. Android uses an app-owned Camera2 SurfaceTexture + direct
@@ -2910,7 +2906,11 @@ class VeilCallMediaController implements CallMediaController {
           );
         }
       }
-      _startFramePump(engine);
+      if (videoOk) {
+        _startVideoFrames(engine);
+      } else {
+        _startFramePump(engine);
+      }
     }
     if (videoOk &&
         _activeCall?.callId == call.callId &&
@@ -3031,6 +3031,22 @@ class VeilCallMediaController implements CallMediaController {
     return applied != false;
   }
 
+  void _startVideoFrames(VeilMediaEngine engine) {
+    if (_engine != engine) return;
+    _startFramePump(engine);
+    if (_androidVideoChannel != null) {
+      // The decoder can already supply RGBA. The native texture's setup and
+      // detach replies must not hold audio startup or a mid-call video mount.
+      unawaited(
+        _startAndroidVideoRenderer(engine).catchError((Object error) {
+          devLog(
+            () => 'xVeil[call-media]: texture failed (${error.runtimeType})',
+          );
+        }),
+      );
+    }
+  }
+
   /// Pump the latest decoded frames into the shared notifier for the UI.
   void _startFramePump(VeilMediaEngine engine, {bool resetCadence = true}) {
     _frameTimer?.cancel();
@@ -3052,7 +3068,7 @@ class VeilCallMediaController implements CallMediaController {
       _maxLocalGapUs = 0;
       _localHoldsOver75Ms = 0;
     }
-    final nativeRemote = _androidVideoRenderer?.isRunning ?? false;
+    final nativeRemote = _androidVideoRenderer?.hasFrame ?? false;
     final needsDartLocalFrames =
         Platform.isAndroid && (_androidScreen != null || _androidCam != null);
     // Camera2 preview and decoded remote video are both native textures on the
@@ -3189,17 +3205,13 @@ class VeilCallMediaController implements CallMediaController {
           );
         }
         if (!isCurrent()) return false;
-        if (_androidVideoChannel != null) {
-          await _startAndroidVideoRenderer(engine);
-        }
-        if (!isCurrent()) return false;
         // Keep newer mic/camera/screen intent and a committed route instead of
         // restoring the snapshot taken before permission or platform awaits.
         final current = _activeCall!;
         _activeCall = current.copyWith(
           media: current.media.copyWith(video: true),
         );
-        if (_frameTimer == null) _startFramePump(engine);
+        _startVideoFrames(engine);
         return true;
       },
     );
@@ -4426,11 +4438,8 @@ class VeilCallMediaController implements CallMediaController {
     late final AndroidNativeCallVideoRenderer renderer;
     renderer = AndroidNativeCallVideoRenderer(
       channel: _androidVideoChannel,
-      onTextureLost: () {
+      onFrameAvailabilityChanged: () {
         if (_engine != engine || _androidVideoRenderer != renderer) return;
-        devLog(
-          () => 'xVeil[call-media]: native decoded texture lost; RGBA fallback',
-        );
         _startFramePump(engine, resetCadence: false);
       },
     );

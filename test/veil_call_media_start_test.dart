@@ -1088,6 +1088,98 @@ void main() {
     diagnosticJournal.clear();
   });
 
+  for (final midCall in [false, true]) {
+    test(
+      'Android video works while its texture is pending (upgrade=$midCall)',
+      () async {
+        const channel = MethodChannel('xveil/test_pending_call_texture');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        final clearingOldTexture = Completer<void>();
+        final oldTextureCleared = Completer<void>();
+        final firstPoll = Completer<void>();
+        final textureReady = Completer<void>();
+        var stops = 0;
+        var displayedFrames = 0;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'stop':
+              if (++stops == 1) {
+                clearingOldTexture.complete();
+                await oldTextureCleared.future;
+              }
+              return true;
+            case 'start':
+              return {'textureId': 7};
+            case 'stats':
+              if (!firstPoll.isCompleted) firstPoll.complete();
+              return {
+                'video_texture_running': true,
+                'video_texture_frames': displayedFrames,
+                'video_texture_width': 2,
+                'video_texture_height': 2,
+              };
+          }
+          return null;
+        });
+        final engine = _PreviewReadEngine(
+          remoteFails: false,
+          localFails: false,
+        );
+        final controller = VeilCallMediaController(
+          _Transport(),
+          androidVideoChannel: channel,
+          engineFactory:
+              ({required veilChan, required localId, required peerId}) =>
+                  engine,
+        );
+        void onTexture() {
+          if (androidNativeCallVideoTexture.value?.hasFrame == true &&
+              !textureReady.isCompleted) {
+            textureReady.complete();
+          }
+        }
+
+        androidNativeCallVideoTexture.addListener(onTexture);
+        addTearDown(() async {
+          if (!oldTextureCleared.isCompleted) oldTextureCleared.complete();
+          await controller.stop();
+          androidNativeCallVideoTexture.removeListener(onTexture);
+          messenger.setMockMethodCallHandler(channel, null);
+        });
+        final call = _call(video: !midCall).copyWith(cameraOn: false);
+        if (midCall) expect(await controller.start(call), isTrue);
+        var ready = false;
+        final starting =
+            (midCall ? controller.mountPeerVideo() : controller.start(call))
+                .then((value) {
+                  ready = value;
+                  return value;
+                });
+        await clearingOldTexture.future;
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(
+          ready,
+          isTrue,
+          reason: 'optional texture cannot hold call startup',
+        );
+        expect(remoteVideoFrame.value, same(engine.remoteFrame));
+        oldTextureCleared.complete();
+        expect(await starting, isTrue);
+        await firstPoll.future;
+        final beforeEmptyTexture = engine.remoteReads;
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(engine.remoteReads, greaterThan(beforeEmptyTexture));
+
+        displayedFrames = 1;
+        await textureReady.future.timeout(const Duration(seconds: 2));
+        final beforeUsableTexture = engine.remoteReads;
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(engine.remoteReads, beforeUsableTexture);
+      },
+    );
+  }
+
   test(
     'Android remote video resumes through RGBA when its texture disappears',
     () async {

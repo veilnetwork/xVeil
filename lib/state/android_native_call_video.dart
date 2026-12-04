@@ -43,11 +43,13 @@ class AndroidNativeCallVideoRenderer {
   static const platformChannel = MethodChannel('xveil/native_call_video');
   static const _platformReplyTimeout = Duration(seconds: 2);
 
-  AndroidNativeCallVideoRenderer({MethodChannel? channel, this.onTextureLost})
-    : _channel = channel ?? platformChannel;
+  AndroidNativeCallVideoRenderer({
+    MethodChannel? channel,
+    this.onFrameAvailabilityChanged,
+  }) : _channel = channel ?? platformChannel;
 
   final MethodChannel _channel;
-  final VoidCallback? onTextureLost;
+  final VoidCallback? onFrameAvailabilityChanged;
 
   // MainActivity owns one remote-video surface across bridge instances.
   // Claim it before the first await; ordered commands need not have ordered
@@ -60,9 +62,11 @@ class AndroidNativeCallVideoRenderer {
   int? _textureId;
   int _lastFrames = 0;
   DateTime? _lastFrameAt;
+  bool _hasFrame = false;
   Map<String, Object?> _diagnostics = const {};
 
   bool get isRunning => _textureId != null;
+  bool get hasFrame => _hasFrame;
   Map<String, Object?> get diagnostics => _diagnostics;
 
   Future<bool> start({required int engineAddress}) async {
@@ -146,8 +150,9 @@ class AndroidNativeCallVideoRenderer {
       if (diagnostics['video_texture_running'] == false) {
         // Retire the Flutter texture immediately. Decoded frames remain
         // readable while the native stop fences the old window.
+        final hadFrame = _hasFrame;
         final stopped = stop();
-        onTextureLost?.call();
+        if (hadFrame) onFrameAvailabilityChanged?.call();
         await stopped;
         return;
       }
@@ -165,12 +170,17 @@ class AndroidNativeCallVideoRenderer {
         frames: frames,
         lastFrameAt: _lastFrameAt,
       );
+      final availabilityChanged = _hasFrame != next.hasFrame;
+      _hasFrame = next.hasFrame;
       final previous = androidNativeCallVideoTexture.value;
       if (previous?.textureId != next.textureId ||
           previous?.width != next.width ||
           previous?.height != next.height ||
           previous?.frames != next.frames) {
         androidNativeCallVideoTexture.value = next;
+      }
+      if (availabilityChanged && _owns(request)) {
+        onFrameAvailabilityChanged?.call();
       }
     } catch (_) {
       // A diagnostics poll is advisory and cannot disturb a running renderer.
@@ -197,6 +207,7 @@ class AndroidNativeCallVideoRenderer {
     _textureId = null;
     _lastFrames = 0;
     _lastFrameAt = null;
+    _hasFrame = false;
     _diagnostics = const {};
   }
 
