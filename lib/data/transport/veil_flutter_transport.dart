@@ -230,6 +230,67 @@ Stream<InboundMessage> mergeInboundStreams(
   return out.stream;
 }
 
+/// Retry native receive-handler registration for one bound inbox. Other
+/// inboxes can deliver while this handler is being registered.
+@visibleForTesting
+Stream<InboundMessage> observeInboundInbox(
+  Stream<InboundMessage> Function() open, {
+  required Stream<void> retirement,
+  required void Function() onRegistrationFailure,
+}) => Stream.multi((output) {
+  StreamSubscription<InboundMessage>? inbound;
+  late final StreamSubscription<void> shutdown;
+  Future<void>? stopping;
+  Timer? retry;
+  var stopped = false;
+  var retrySeconds = 1;
+
+  Future<void> cancel() {
+    stopped = true;
+    retry?.cancel();
+    return stopping ??= Future.wait<void>([
+      shutdown.cancel(),
+      ?inbound?.cancel(),
+    ]).then<void>((_) {}, onError: (Object error, StackTrace _) {
+      devLog(() => 'xVeil[recv]: inbox cleanup failed (${error.runtimeType})');
+    });
+  }
+
+  void finish() {
+    // A paused consumer may defer its done event. Release the native inbox
+    // subscription now so endpoint shutdown can still finish.
+    unawaited(cancel());
+    unawaited(output.close());
+  }
+
+  void register() {
+    if (stopped) return;
+    try {
+      final subscription = open().listen(
+        (message) {
+          if (!stopped) output.add(message);
+        },
+        onError: (Object error, StackTrace stack) {
+          if (!stopped) output.addError(error, stack);
+        },
+        onDone: finish,
+      );
+      inbound = subscription;
+      if (output.isPaused) subscription.pause();
+    } catch (_) {
+      onRegistrationFailure();
+      retry = Timer(Duration(seconds: retrySeconds), register);
+      retrySeconds = (retrySeconds * 2).clamp(1, 30);
+    }
+  }
+
+  shutdown = retirement.listen(null, onDone: finish);
+  output.onCancel = cancel;
+  output.onPause = () => inbound?.pause();
+  output.onResume = () => inbound?.resume();
+  register();
+}, isBroadcast: true);
+
 /// Which node id a peer knows this endpoint by, given what the boot found.
 ///
 /// Extracted so the CHOICE can be tested without a live node: the defect it
@@ -400,6 +461,7 @@ class VeilFlutterTransport
   final _callControlSenders =
       <bool, Future<({VeilClient client, AppHandle app})>>{};
   bool _disposing = false;
+  final _inboxRetirement = StreamController<void>.broadcast();
   final _configuredControlChannels = <int>{};
   bool hasCallControl(int chan) =>
       !_disposing && _configuredControlChannels.contains(chan);
@@ -1698,18 +1760,37 @@ class VeilFlutterTransport
   /// use for the answer.
   @override
   Stream<InboundMessage> messages() {
-    final identity = _app.messages().map(_toInbound);
-    final sibling = _siblingApp?.messages();
+    final identity = _receiveFrom(
+      _app,
+      InboundStreamFailure.identityRegistration,
+    );
+    final sibling = _siblingApp;
     if (sibling == null) return identity;
-    return mergeInboundStreams(identity, sibling.map(_toInbound));
+    return mergeInboundStreams(
+      identity,
+      _receiveFrom(sibling, InboundStreamFailure.siblingRegistration),
+    );
   }
 
   @override
   Stream<InboundMessage> realtimeMessages() =>
-      _realtimeApp.messages().map((message) {
+      _receiveFrom(
+        _realtimeApp,
+        InboundStreamFailure.realtimeRegistration,
+      ).map((message) {
         _debugRealtimeRxCount += 1;
-        return _toInbound(message);
+        return message;
       });
+
+  Stream<InboundMessage> _receiveFrom(
+    AppHandle app,
+    InboundStreamFailure failure,
+  ) => observeInboundInbox(
+    () => _disposing ? const Stream.empty() : app.messages().map(_toInbound),
+    retirement: _inboxRetirement.stream,
+    onRegistrationFailure: () =>
+        diagnosticJournal.recordInboundStreamFailure(failure),
+  );
 
   @override
   Stream<int> sessionCount() => observeOverlaySessionCount(
@@ -1774,6 +1855,7 @@ class VeilFlutterTransport
 
   Future<void> _dispose() async {
     _disposing = true;
+    unawaited(_inboxRetirement.close());
     unawaited(_networkAttachments.close());
     unawaited(_networkChangeStarts.close());
     _configuredControlChannels.clear();

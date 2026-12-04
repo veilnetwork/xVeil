@@ -2119,6 +2119,35 @@ void main() {
     expect(actual.type, answer.type);
   });
 
+  test('inbound stream errors leave both signaling lanes listening', () async {
+    final messaging = MessagingService(transport, storage)..start();
+    addTearDown(messaging.dispose);
+    final received = <String>[];
+    messaging.onCallSignal = (_, signal) => received.add(signal.callId);
+    final lanes = {
+      'ordinary': transport.inbound,
+      'realtime': transport.realtimeInbound,
+    };
+    for (final entry in lanes.entries) {
+      entry.value.addError(StateError('receive failed /private/fixture'));
+      final signal = CallSignal(callId: entry.key, type: CallSignalType.answer);
+      entry.value.add(
+        InboundMessage(
+          src: peer,
+          payload: WireEnvelope.callSignal(signal.encode()).encode(),
+        ),
+      );
+    }
+    await pumpEventQueue();
+    expect(received, unorderedEquals(lanes.keys));
+    if (kDiagnosticReportEnabled) {
+      final report = diagnosticJournal.toJson();
+      final counts = report['counts'] as Map;
+      expect(counts['inboundStreamFailed'], 2);
+      expect(jsonEncode(report), isNot(contains('/private/fixture')));
+    }
+  });
+
   test(
     'dedicated realtime inbound stream reaches P2P endpoint handler once',
     () async {

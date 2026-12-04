@@ -1853,19 +1853,29 @@ class MessagingService {
     }
 
     unawaited(retryPendingMessageDeletions());
-    _sub ??= _transport.messages().listen(receive);
+    _sub ??= _transport.messages().listen(
+      receive,
+      onError: (Object _) => diagnosticJournal.recordInboundStreamFailure(
+        InboundStreamFailure.ordinaryStream,
+      ),
+    );
     final transport = _transport;
     if (_realtimeSub == null && transport is RealtimeInboundTransport) {
       _realtimeSub = (transport as RealtimeInboundTransport)
           .realtimeMessages()
-          .listen((message) {
-            final admitted = _realtimeControl.admission.admit(
-              message,
-              known: _senderIsKnown(message),
-              handle: _onRealtimeInbound,
-            );
-            if (admitted != null) unawaited(admitted);
-          });
+          .listen(
+            (message) {
+              final admitted = _realtimeControl.admission.admit(
+                message,
+                known: _senderIsKnown(message),
+                handle: _onRealtimeInbound,
+              );
+              if (admitted != null) unawaited(admitted);
+            },
+            onError: (Object _) => diagnosticJournal.recordInboundStreamFailure(
+              InboundStreamFailure.realtimeStream,
+            ),
+          );
     }
     _retryTimer ??= Timer.periodic(
       _messageDelivery.retryInterval,

@@ -18,6 +18,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
@@ -87,6 +88,101 @@ void main() {
     await pumpEventQueue();
     expect(closed, isTrue, reason: 'both ended — now the lane may close');
     await sub.cancel();
+  });
+
+  test('identity messages flow while sibling registration retries', () {
+    fakeAsync((async) {
+      final retirement = StreamController<void>.broadcast();
+      final identity = StreamController<InboundMessage>.broadcast();
+      final sibling = StreamController<InboundMessage>.broadcast();
+      var attempts = 0;
+      var failures = 0;
+      final received = <int>[];
+      final observed = observeInboundInbox(
+        () {
+          if (++attempts < 3) throw StateError('receive handler unavailable');
+          return sibling.stream;
+        },
+        retirement: retirement.stream,
+        onRegistrationFailure: () => failures++,
+      );
+      final sub = mergeInboundStreams(
+        identity.stream,
+        observed,
+      ).listen((message) => received.add(_tagOf(message)));
+
+      identity.add(_msg(1));
+      async.flushMicrotasks();
+      expect(received, [1]);
+      expect((attempts, failures), (1, 1));
+      async.elapse(const Duration(seconds: 1));
+      expect((attempts, failures), (2, 2));
+      async.elapse(const Duration(seconds: 2));
+      expect((attempts, failures), (3, 2));
+      sibling.add(_msg(2));
+      identity.add(_msg(3));
+      async.flushMicrotasks();
+      expect(received, unorderedEquals([1, 2, 3]));
+
+      unawaited(sub.cancel());
+      unawaited(retirement.close());
+      unawaited(identity.close());
+      unawaited(sibling.close());
+      async.flushMicrotasks();
+      expect(async.nonPeriodicTimerCount, 0);
+    });
+  });
+
+  for (final retireTransport in [false, true]) {
+    test('inbox registration retry cancels (transport=$retireTransport)', () {
+      fakeAsync((async) {
+        final retirement = StreamController<void>.broadcast();
+        var attempts = 0;
+        final sub = observeInboundInbox(
+          () {
+            attempts++;
+            throw StateError('receive handler unavailable');
+          },
+          retirement: retirement.stream,
+          onRegistrationFailure: () {},
+        ).listen((_) {});
+        expect(attempts, 1);
+
+        if (retireTransport) {
+          unawaited(retirement.close());
+        } else {
+          unawaited(sub.cancel());
+        }
+        async.elapse(const Duration(minutes: 1));
+        expect(attempts, 1);
+        expect(async.nonPeriodicTimerCount, 0);
+        if (!retirement.isClosed) unawaited(retirement.close());
+        async.flushMicrotasks();
+      });
+    });
+  }
+
+  test('retiring the transport releases a paused inbox subscription', () async {
+    final retirement = StreamController<void>.broadcast();
+    var inboundCanceled = false;
+    final done = Completer<void>();
+    final inbox = StreamController<InboundMessage>.broadcast(
+      onCancel: () => inboundCanceled = true,
+    );
+    final sub = observeInboundInbox(
+      () => inbox.stream,
+      retirement: retirement.stream,
+      onRegistrationFailure: () => fail('registration should succeed'),
+    ).listen((_) {}, onDone: done.complete);
+    addTearDown(sub.cancel);
+    sub.pause();
+    await retirement.close();
+    expect(inboundCanceled, isTrue);
+    expect(done.isCompleted, isFalse);
+
+    sub.resume();
+    await inbox.close();
+    await done.future.timeout(const Duration(seconds: 1));
   });
 
   _sourceGuards();
