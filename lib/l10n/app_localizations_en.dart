@@ -7995,6 +7995,17 @@ class AppL10nEn extends AppL10n {
   }
 
   @override
+  String transferExportFilesSkipped(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'The archive is missing the contents of $count files.',
+      one: 'The archive is missing the contents of 1 file.',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String get transferImportTitle => 'Import';
 
   @override

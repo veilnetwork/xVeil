@@ -5,11 +5,13 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hidden_volume/hidden_volume.dart' as hv;
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/storage/file_store.dart' show kMaxStoredFileBytes;
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hv_kv_log_store.dart';
 import 'package:xveil/data/storage/hv_native.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/domain/data_transfer.dart';
 import 'package:xveil/state/data_export.dart';
 import 'package:xveil/state/data_import.dart';
@@ -97,5 +99,174 @@ void main() {
     expect(await target.open(password: 'fixture-password'), isTrue);
     expect(await target.loadRoster(), isNull);
     expect(await target.hasFile('master:roster.v2'), isFalse);
+  }, skip: !enabled);
+
+  test(
+    'large archived file completes a partial download and survives reopen',
+    () async {
+      final source = await create('large-source');
+      final target = await create('large-target');
+      source.useOnDiskTier(Directory('${dir.path}/large-source-blobs'));
+      target.useOnDiskTier(Directory('${dir.path}/large-target-blobs'));
+      final bytes = Uint8List(kExportFileByteCeiling);
+      for (var i = 0; i < bytes.length; i++) {
+        bytes[i] = i % 251;
+      }
+      final manifest = ContentManifest.fromBytes('large.bin', bytes);
+      final id = manifest.contentId;
+      final manifestId = '$kContentManifestFilePrefix$id';
+      await source.storeFile(
+        manifestId,
+        utf8.encode(jsonEncode(manifest.toJson())),
+      );
+      Future<void> putPiece(HiddenVolumeStorage storage, int i) =>
+          storage.storeFilePiece(
+            id,
+            i,
+            manifest.pieceCount,
+            manifest.pieceSize,
+            bytes.length,
+            Uint8List.sublistView(
+              bytes,
+              i * manifest.pieceSize,
+              i * manifest.pieceSize + manifest.pieceLength(i),
+            ),
+            name: manifest.name,
+          );
+      for (var i = 0; i < manifest.pieceCount; i++) {
+        await putPiece(source, i);
+      }
+      await putPiece(target, 0);
+      expect(await target.hasFile(id), isFalse);
+
+      final out = BytesBuilder();
+      final exported = await DataExporter(
+        storage: source,
+        nodeIdHex: self,
+        syncedSettingKeys: {},
+      ).run(sink: (b) async => out.add(b));
+      expect(exported.files, 1);
+      expect(exported.skippedFiles, isEmpty);
+      final archive = out.takeBytes();
+      final importer = DataImporter(
+        storage: target,
+        appliers: appliers(),
+        selfNodeIdHex: self,
+      );
+      final imported = await importer.run(bytes: Stream.value(archive));
+      expect(imported.filesAdded, 2);
+      await target.close();
+      expect(await target.open(password: 'fixture-password'), isTrue);
+      expect(await target.hasFile(id), isTrue);
+      expect(manifest.verifyWhole((await target.loadFile(id))!), isTrue);
+      final retry = await importer.run(bytes: Stream.value(archive));
+      expect(retry.filesAdded, 0);
+      expect(retry.filesAlreadyHere, 2);
+    },
+    skip: !enabled,
+  );
+
+  test(
+    'export keeps the manifest and skips an incomplete on-disk payload',
+    () async {
+      final source = await create('partial-source');
+      source.useOnDiskTier(
+        Directory('${dir.path}/partial-source-blobs'),
+        minBytes: 1,
+      );
+      final bytes = Uint8List.fromList([1, 2, 3, 4]);
+      final manifest = ContentManifest.fromBytes(
+        'partial.bin',
+        bytes,
+        pieceSize: 2,
+      );
+      final id = manifest.contentId;
+      final manifestId = '$kContentManifestFilePrefix$id';
+      final rawManifest = utf8.encode(jsonEncode(manifest.toJson()));
+      await source.storeFile(manifestId, rawManifest);
+      await source.storeFilePiece(
+        id,
+        0,
+        2,
+        2,
+        4,
+        Uint8List.sublistView(bytes, 0, 2),
+        name: manifest.name,
+      );
+      expect(await source.fileSize(id), bytes.length);
+      expect(await source.hasFile(id), isFalse);
+
+      final exporter = DataExporter(
+        storage: source,
+        nodeIdHex: self,
+        syncedSettingKeys: {},
+      );
+      expect((await exporter.plan()).files, 0);
+      final out = BytesBuilder();
+      final exported = await exporter.run(sink: (b) async => out.add(b));
+      expect(exported.contentManifests, 1);
+      expect(exported.skippedFiles, [id]);
+      final target = await create('partial-target');
+      await DataImporter(
+        storage: target,
+        appliers: appliers(),
+        selfNodeIdHex: self,
+      ).run(bytes: Stream.value(out.takeBytes()));
+      expect(await target.loadFile(manifestId), rawManifest);
+      expect(await target.hasFile(id), isFalse);
+    },
+    skip: !enabled,
+  );
+
+  test('damaged archive does not publish any pieces of a large file', () async {
+    final target = await create('damaged-target');
+    target.useOnDiskTier(Directory('${dir.path}/damaged-blobs'));
+    final bytes = Uint8List(kMaxStoredFileBytes + 1);
+    final manifest = ContentManifest.fromBytes('damaged.bin', bytes);
+    final id = manifest.contentId;
+    bytes[bytes.length - 1] = 1;
+
+    final out = BytesBuilder();
+    final writer = await DataTransferWriter.open(
+      sink: (b) async => out.add(b),
+      header: TransferHeader(
+        createdMs: 1,
+        nodeIdHex: self,
+        includesIdentity: false,
+        includesFiles: true,
+      ),
+    );
+    await writer.add(
+      TransferRecord(
+        kind: TransferRecordKind.file,
+        meta: {'id': '$kContentManifestFilePrefix$id'},
+        payload: utf8.encode(jsonEncode(manifest.toJson())),
+      ),
+    );
+    await writer.add(
+      TransferRecord(
+        kind: TransferRecordKind.file,
+        meta: {'id': id},
+        payload: bytes,
+      ),
+    );
+    await writer.close();
+
+    await expectLater(
+      DataImporter(
+        storage: target,
+        appliers: appliers(),
+        selfNodeIdHex: self,
+      ).run(bytes: Stream.value(out.takeBytes())),
+      throwsA(
+        isA<ImportInterrupted>().having(
+          (e) => (e.cause as TransferException).failure,
+          'failure',
+          TransferFailure.corrupt,
+        ),
+      ),
+    );
+    expect(await target.fileSize(id), isNull);
+    expect(await target.hasFile(id), isFalse);
   }, skip: !enabled);
 }

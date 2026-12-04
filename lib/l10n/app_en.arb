@@ -3643,6 +3643,14 @@
       }
     }
   },
+  "transferExportFilesSkipped": "{count, plural, one{The archive is missing the contents of 1 file.} other{The archive is missing the contents of {count} files.}}",
+  "@transferExportFilesSkipped": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "transferImportTitle": "Import",
   "transferImportBody": "Pick an archive written by this identity on another device. Nothing is applied until you confirm what is inside it.",
   "transferImportPick": "Choose a file",

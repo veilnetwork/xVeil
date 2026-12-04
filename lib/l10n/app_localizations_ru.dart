@@ -8066,6 +8066,19 @@ class AppL10nRu extends AppL10n {
   }
 
   @override
+  String transferExportFilesSkipped(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'В архив не попало содержимое $count файла.',
+      many: 'В архив не попало содержимое $count файлов.',
+      few: 'В архив не попало содержимое $count файлов.',
+      one: 'В архив не попало содержимое $count файла.',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String get transferImportTitle => 'Импорт';
 
   @override

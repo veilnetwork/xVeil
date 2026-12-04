@@ -14,6 +14,7 @@ import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/loopback_transport.dart';
+import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/domain/identity.dart';
 import 'package:xveil/domain/data_transfer.dart';
 import 'package:xveil/domain/device_sync.dart';
@@ -364,6 +365,35 @@ void main() {
         findsOneWidget,
       );
       expect(document.aborts, 0);
+      await tester.pumpWidget(const SizedBox());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    'export reports omitted file contents after publishing the archive',
+    (tester) async {
+      final document = _Document()..release.complete();
+      await mount(tester, (_) async => document);
+      final manifest = ContentManifest.fromBytes(
+        'not-downloaded.bin',
+        Uint8List.fromList([1, 2, 3]),
+      );
+      await container.read(storageProvider).storeFile(
+        '$kContentManifestFilePrefix${manifest.contentId}',
+        utf8.encode(jsonEncode(manifest.toJson())),
+      );
+
+      await tester.tap(find.text(l.transferExportOpen));
+      await tester.pumpAndSettle();
+      expect(document.finishing.isCompleted, isTrue);
+      expect(
+        find.descendant(
+          of: find.byType(SnackBar),
+          matching: find.textContaining(l.transferExportFilesSkipped(1)),
+        ),
+        findsOneWidget,
+      );
       await tester.pumpWidget(const SizedBox());
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),

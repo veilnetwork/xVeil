@@ -31,6 +31,7 @@ import 'dart:typed_data';
 
 import '../data/node/sovereign_identity_material.dart'
     show readSovereignCredential;
+import '../data/storage/file_store.dart' show kMaxStoredFileBytes;
 import '../data/storage/storage.dart';
 import '../domain/chat.dart';
 import '../domain/content_manifest.dart';
@@ -41,13 +42,8 @@ import 'transferable_settings.dart';
 import 'transferable_files.dart';
 import '../domain/contact_preferences.dart';
 
-/// Files larger than this are named in the archive but their bytes are not
-/// carried.
-///
-/// The archive streams, so size alone is not the problem; the IMPORT side is,
-/// because putting a file back means handing the store one buffer. Rather than
-/// half-support a piece protocol in the first version, the limit is stated,
-/// reported per file, and the person is told which files stayed behind.
+/// Files above this limit keep their manifest but omit their payload. Export
+/// streams the bytes, but the importer still holds one archive record in RAM.
 const int kExportFileByteCeiling = 64 * 1024 * 1024;
 
 /// What an export would contain — answered before it runs, so the person can
@@ -240,10 +236,14 @@ class DataExporter {
       ...attachments,
     }.where(isTransferableFileId)) {
       final size = await _storage.fileSize(id);
-      if (size == null) continue;
+      if (size == null || !await _storage.hasFile(id)) continue;
       if (size > _fileCeiling) {
         oversize++;
         continue;
+      }
+      if (size > kMaxStoredFileBytes) {
+        final bytes = await _storage.loadFile('$kContentManifestFilePrefix$id');
+        if (archivedFileManifest(id, bytes)?.size != size) continue;
       }
       files++;
       fileBytes += size;
@@ -596,7 +596,11 @@ class DataExporter {
         continue;
       }
       final size = await _storage.fileSize(id);
-      if (size == null || size > _fileCeiling) {
+      if (size == null ||
+          size > _fileCeiling ||
+          !await _storage.hasFile(id) ||
+          (size > kMaxStoredFileBytes &&
+              archivedFileManifest(id, manifest)?.size != size)) {
         skipped.add(id);
         continue;
       }

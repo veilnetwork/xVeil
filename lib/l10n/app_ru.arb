@@ -3200,6 +3200,7 @@
   "transferIdentitySwitched": "Вы сменили личность, поэтому действие не выполнено — оно относится к той личности, из которой было начато.",
   "transferProgress": "{done} из {total}",
   "transferExportDone": "Записано: записей {records}, файлов {files}, {mb} МБ.",
+  "transferExportFilesSkipped": "{count, plural, one{В архив не попало содержимое {count} файла.} few{В архив не попало содержимое {count} файлов.} many{В архив не попало содержимое {count} файлов.} other{В архив не попало содержимое {count} файла.}}",
   "transferImportTitle": "Импорт",
   "transferImportBody": "Выберите архив, записанный этой же личностью на другом устройстве. Ничего не применится, пока вы не подтвердите содержимое.",
   "transferImportPick": "Выбрать файл",

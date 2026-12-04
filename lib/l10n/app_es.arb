@@ -3218,6 +3218,7 @@
   "transferIdentitySwitched": "Cambiaste de identidad, así que no se realizó: pertenece a la identidad desde la que se inició.",
   "transferProgress": "{done} de {total}",
   "transferExportDone": "Escrito: {records} registros, {files} archivos, {mb} MB.",
+  "transferExportFilesSkipped": "{count, plural, one{Falta el contenido de 1 archivo en la copia.} other{Falta el contenido de {count} archivos en la copia.}}",
   "transferImportTitle": "Importar",
   "transferImportBody": "Elige un archivo escrito por esta misma identidad en otro dispositivo. No se aplica nada hasta que confirmes su contenido.",
   "transferImportPick": "Elegir archivo",

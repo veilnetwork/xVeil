@@ -13856,6 +13856,12 @@ abstract class AppL10n {
   /// **'Written: {records} records, {files} files, {mb} MB.'**
   String transferExportDone(int records, int files, String mb);
 
+  /// No description provided for @transferExportFilesSkipped.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{The archive is missing the contents of 1 file.} other{The archive is missing the contents of {count} files.}}'**
+  String transferExportFilesSkipped(int count);
+
   /// No description provided for @transferImportTitle.
   ///
   /// In en, this message translates to:

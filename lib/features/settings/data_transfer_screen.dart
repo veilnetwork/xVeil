@@ -245,13 +245,17 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
         },
       );
       if (!mounted || !_stillOurs(owner.lease, l) || report == null) return;
-      setState(
-        () => _result = l.transferExportDone(
-          report.records,
-          report.files,
-          _mb(report.bytes),
-        ),
+      final written = l.transferExportDone(
+        report.records,
+        report.files,
+        _mb(report.bytes),
       );
+      final skipped = report.skippedFiles.length;
+      setState(() {
+        _result = skipped == 0
+            ? written
+            : '$written\n${l.transferExportFilesSkipped(skipped)}';
+      });
       _announce(_result!);
     } catch (e) {
       // Platform document errors may contain account-bearing provider URIs.
