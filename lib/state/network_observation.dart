@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/transport/veil_transport.dart';
+import 'network_retry.dart';
 
 NetworkAttachment networkAttachmentOf(List<ConnectivityResult> results) {
   if (results.isEmpty || results.every((r) => r == ConnectivityResult.none)) {
@@ -103,6 +104,8 @@ class NetworkObservationSource {
   final _events = StreamController<NetworkObservation>.broadcast(sync: true);
   StreamSubscription<Object?>? _native;
   StreamSubscription<List<ConnectivityResult>>? _legacy;
+  Future<NetworkObservation>? _legacyRead;
+  final _fallbackRetry = NetworkRetry();
   bool _fallback = false;
   bool _disposed = false;
   int _observations = 0;
@@ -120,11 +123,23 @@ class NetworkObservationSource {
         _useFallback();
       }
     }
-    return NetworkObservation.types(await connectivity.checkConnectivity());
+    return _currentLegacy();
+  }
+
+  Future<NetworkObservation> _currentLegacy() async {
+    final reading = _legacyRead ??= Future.sync(
+      connectivity.checkConnectivity,
+    ).then(NetworkObservation.types);
+    try {
+      return await reading;
+    } finally {
+      if (identical(_legacyRead, reading)) _legacyRead = null;
+    }
   }
 
   void _publish(NetworkObservation observation) {
     if (!_disposed) {
+      _fallbackRetry.reset();
       _observations++;
       _events.add(observation);
     }
@@ -140,21 +155,24 @@ class NetworkObservationSource {
     );
     // A native stream may fail after its initial snapshot has been applied.
     // Seed its replacement even if the legacy source emits no immediate event.
+    if (reseed) unawaited(_seedFallback());
+  }
+
+  Future<void> _seedFallback() async {
     final before = _observations;
-    if (reseed) {
-      unawaited(() async {
-        try {
-          final snapshot = await connectivity.checkConnectivity();
-          if (_observations == before) {
-            _publish(NetworkObservation.types(snapshot));
-          }
-        } catch (_) {}
-      }());
+    try {
+      final snapshot = await _currentLegacy();
+      if (_observations == before) _publish(snapshot);
+    } catch (_) {
+      if (!_disposed && _observations == before) {
+        _fallbackRetry.schedule(_seedFallback);
+      }
     }
   }
 
   Future<void> dispose() async {
     _disposed = true;
+    _fallbackRetry.reset();
     await _native?.cancel();
     await _legacy?.cancel();
     await _events.close();

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
@@ -43,6 +44,14 @@ void main() {
     );
     await flush();
   }
+
+  Future<void> failNativeStream() => messenger.handlePlatformMessage(
+    '$channel/events',
+    const StandardMethodCodec().encodeErrorEnvelope(
+      code: 'network_observation',
+    ),
+    (_) {},
+  );
 
   setUp(() {
     connectivity = _Connectivity();
@@ -171,6 +180,11 @@ void main() {
     () async {
       current = () async =>
           throw PlatformException(code: 'network_observation');
+      var reads = 0;
+      connectivity.read = () async {
+        reads++;
+        return [ConnectivityResult.wifi];
+      };
       final observed = <NetworkAttachment>[];
       final observer = NetworkReconnect.observations(
         current: source.current,
@@ -179,6 +193,7 @@ void main() {
       );
       await observer.start();
       await flush();
+      expect(reads, 1);
       connectivity.events.add([ConnectivityResult.mobile]);
       await flush();
       expect(observed, [NetworkAttachment.wifi, NetworkAttachment.cellular]);
@@ -210,19 +225,90 @@ void main() {
     await source.current();
     final query = Completer<List<ConnectivityResult>>();
     connectivity.read = () => query.future;
-    await messenger.handlePlatformMessage(
-      '$channel/events',
-      const StandardMethodCodec().encodeErrorEnvelope(
-        code: 'network_observation',
-      ),
-      (_) {},
-    );
+    await failNativeStream();
     await flush();
     connectivity.events.add([ConnectivityResult.mobile]);
     query.complete([ConnectivityResult.wifi]);
     await flush();
     expect(received, [NetworkAttachment.cellular]);
     await subscription.cancel();
+  });
+
+  test(
+    'fallback retries a failed snapshot without a new network event',
+    () async {
+      await source.dispose();
+      fakeAsync((clock) {
+        final fallback = NetworkObservationSource(
+          connectivity,
+          isAndroid: true,
+        );
+        final notified = <NetworkAttachment>[];
+        final reads = <int>[];
+        final observer = NetworkReconnect.observations(
+          current: fallback.current,
+          changes: fallback.changes,
+          notify: (attachment, _) async => notified.add(attachment),
+        );
+        unawaited(observer.start());
+        clock.flushMicrotasks();
+        expect(notified, [NetworkAttachment.wifi]);
+
+        connectivity.read = () async {
+          reads.add(clock.elapsed.inSeconds);
+          if (reads.length < 3) throw StateError('connectivity unavailable');
+          return [ConnectivityResult.mobile];
+        };
+        unawaited(failNativeStream());
+        clock.flushMicrotasks();
+        expect(reads, [0]);
+        clock.elapse(const Duration(minutes: 1));
+        expect(reads, [0, 1, 3]);
+        expect(notified, [NetworkAttachment.wifi, NetworkAttachment.cellular]);
+        unawaited(observer.dispose());
+        unawaited(fallback.dispose());
+        clock.flushMicrotasks();
+        expect(clock.pendingTimers, isEmpty);
+      });
+    },
+  );
+
+  test('legacy events and disposal cancel pending fallback reads', () async {
+    await source.dispose();
+    fakeAsync((clock) {
+      for (final receiveEvent in [true, false]) {
+        final fallback = NetworkObservationSource(
+          connectivity,
+          isAndroid: true,
+        );
+        final observed = <NetworkAttachment>[];
+        final subscription = fallback.changes.listen(
+          (value) => observed.add(value.attachment),
+        );
+        var reads = 0;
+        connectivity.read = () async {
+          reads++;
+          throw StateError('connectivity unavailable');
+        };
+        unawaited(failNativeStream());
+        clock.flushMicrotasks();
+        expect(reads, 1);
+        expect(clock.pendingTimers, hasLength(1));
+        if (receiveEvent) {
+          connectivity.events.add([ConnectivityResult.mobile]);
+        } else {
+          unawaited(fallback.dispose());
+        }
+        clock.flushMicrotasks();
+        clock.elapse(const Duration(minutes: 1));
+        expect(reads, 1);
+        expect(observed, [if (receiveEvent) NetworkAttachment.cellular]);
+        expect(clock.pendingTimers, isEmpty);
+        unawaited(subscription.cancel());
+        unawaited(fallback.dispose());
+        clock.flushMicrotasks();
+      }
+    });
   });
 
   test('the wire validates the category, revision and metering flag', () {

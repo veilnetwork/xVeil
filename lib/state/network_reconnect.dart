@@ -11,6 +11,7 @@ import '../data/node/embedded_node.dart';
 import '../data/veil_stack.dart' show RealVeilStack;
 import '../data/transport/veil_transport.dart';
 import 'network_observation.dart';
+import 'network_retry.dart';
 import 'providers.dart';
 
 export 'network_observation.dart'
@@ -69,9 +70,9 @@ class NetworkReconnect {
   bool _notifying = false;
   bool _applyingEconomy = false;
   bool _disposed = false;
-  final _initialObservationRetry = _NetworkRetry();
-  final _notificationRetry = _NetworkRetry();
-  final _economyRetry = _NetworkRetry();
+  final _initialObservationRetry = NetworkRetry();
+  final _notificationRetry = NetworkRetry();
+  final _economyRetry = NetworkRetry();
 
   Future<void> start() async {
     if (_disposed || _subscription != null) return;
@@ -208,26 +209,6 @@ class NetworkReconnect {
     _notificationRetry.reset();
     _economyRetry.reset();
     await _subscription?.cancel();
-  }
-}
-
-class _NetworkRetry {
-  Timer? _timer;
-  int _seconds = 1;
-
-  void reset() {
-    _timer?.cancel();
-    _timer = null;
-    _seconds = 1;
-  }
-
-  void schedule(Future<void> Function() retry) {
-    if (_timer != null) return;
-    _timer = Timer(Duration(seconds: _seconds), () {
-      _timer = null;
-      unawaited(retry());
-    });
-    _seconds = (_seconds * 2).clamp(1, 30);
   }
 }
 
