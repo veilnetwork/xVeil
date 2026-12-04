@@ -390,7 +390,7 @@ class MailboxBlobTooLarge implements Exception {
       'fan-out narrower)';
 }
 
-class VeilNetworkMailboxRelay implements VeilMailboxRelay {
+class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
   VeilNetworkMailboxRelay({
     required veil.VeilClient client,
     required veil.AppHandle fetchApp,
@@ -458,6 +458,13 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay {
   /// short windows.
   static const int _maxSliceRounds = kMailboxBlobMaxBytes ~/ 1024 + 8;
   final RelayKeyCache? _relayKeyCache;
+
+  final _fetchSubmissions = <NodeId>{};
+  final _ackSubmissions = <(NodeId, NodeId)>{};
+  final _sliceClock = Stopwatch()..start();
+  final _sliceRetryAt = <String, Duration>{};
+  static const _sliceRetryDelay = Duration(seconds: 30);
+  static const _maxDeferredSlices = 256;
 
   /// Last logged known-relay count — the steady-state drain plan is logged
   /// only when this changes, not on every pass (log-noise budget).
@@ -700,10 +707,31 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay {
     List<Uint8List> skip = const [],
     Set<String> neverCollect = const {},
   }) async {
-    // Built once for the whole pass: every relay is asked the same question,
-    // and an empty list encodes to an empty body — byte-for-byte what this
-    // send carried before the field existed.
-    final requestBody = encodeFetchRequest(skip);
+    return [
+      await for (final batch in fetchBatches(
+        me: me,
+        knownRelays: knownRelays,
+        skip: skip,
+        neverCollect: neverCollect,
+      ))
+        ...batch.blobs,
+    ];
+  }
+
+  @override
+  Stream<MailboxFetchBatch> fetchBatches({
+    required NodeId me,
+    required List<NodeId> knownRelays,
+    required List<Uint8List> skip,
+    required Set<String> neverCollect,
+  }) async* {
+    final elapsed = Stopwatch()..start();
+    _sliceRetryAt.removeWhere((_, retryAt) => retryAt <= _sliceClock.elapsed);
+    final requestBody = encodeFetchRequest([
+      for (final id in _sliceRetryAt.keys.take(2 * _maxAnnouncedPerFetch))
+        Uint8List.fromList(NodeId.fromHex(id).bytes),
+      ...skip,
+    ]);
     // Prefer the relay(s) we already REGISTERED with: we know them, so go
     // STRAIGHT to them instead of re-resolving our own rendezvous ad over the
     // DHT every poll. That DHT lookup transiently times out (especially on
@@ -731,408 +759,209 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay {
         );
       }
     } else {
-      // Cold path (not yet registered): resolve our own ad to find a relay.
-      final List<veil.RendezvousReplica> replicas;
       try {
-        replicas = await _client.mailbox.lookupRendezvousReplicas(me.bytes);
-      } catch (e) {
-        devLog(() => 'xVeil[drain]: own-ad DHT resolve FAILED: $e');
-        return const [];
-      }
-      if (replicas.isEmpty) {
-        devLog(
-          () => 'xVeil[drain]: own-ad resolved 0 replicas — nothing to fetch',
-        );
-        return const [];
-      }
-      relayIds = replicas.map((r) => r.relayNodeId).toList();
-      // Capture each replica's KEM key — this is exactly what makes the deposit
-      // reliable, so reuse it for the fetch instead of depending on the cache
-      // having been warmed by a prior registration.
-      for (final r in replicas) {
-        if (r.rendezvousKemPk.length == 32) {
-          kemByRelay[NodeId(r.relayNodeId).hex] = Uint8List.fromList(
-            r.rendezvousKemPk,
-          );
+        final replicas = await _client.mailbox
+            .lookupRendezvousReplicas(me.bytes)
+            .timeout(_fetchTimeout);
+        if (replicas.isEmpty) return;
+        relayIds = replicas
+            .map((replica) => Uint8List.fromList(replica.relayNodeId))
+            .toList();
+        for (final replica in replicas) {
+          if (replica.rendezvousKemPk.length == 32) {
+            kemByRelay[NodeId(replica.relayNodeId).hex] = Uint8List.fromList(
+              replica.rendezvousKemPk,
+            );
+          }
         }
+      } catch (error) {
+        throw MailboxDrainUnreachable(0, error);
       }
     }
-    // Drain the UNION across every known relay. Offline mail can land on ANY
-    // relay our rendezvous ad advertises — a stale slot from a prior session, the
-    // node's built-in receiver task's relay, or simply a relay the SENDER
-    // resolved that differs from the one relay we registered+drained. We used to
-    // fetch only the FIRST relay that answered and return, stranding deposits made
-    // to the others (the exact desktop->phone offline-edit black hole).
-    //
-    // The relays are queried in PARALLEL. Sequentially each relay cost a full
-    // onion RTT (send + reply through the anonymous path), so a 3-relay drain
-    // was ~3×RTT even when all relays answered instantly — the dominant term of
-    // the post-restart backlog latency (one ~4 KB blob per FETCH reply × several
-    // sequential rounds). Replies arrive on the shared reply endpoint with
-    // src_node_id zeroed (anonymous path), so they are NOT attributable to a
-    // relay — but each relay sends EXACTLY ONE reply per FETCH, so counting
-    // replies is enough: collect until every sent fetch answered or the window
-    // closes. Blob attribution is unnecessary — the union dedups by content_id.
-    // WHICH relay answered is checked, and it used to not be. The comment
-    // above said replies were unattributable on the anonymous path; they are
-    // not — they arrive authenticated, carrying the daemon's verified id of
-    // the relay that sent them. Believing otherwise, the drain counted any
-    // decodable frame as "a relay answered" and unioned blobs by the
-    // relay-supplied content id alone, first copy winning. So one relay of the
-    // receiver's own set could answer first with a genuine content id and
-    // substituted bytes, and the honest copy was then discarded as a duplicate
-    // of it (report22 XV-MBX1). The content id is the message uuid — it says
-    // nothing about the bytes — so the union is keyed by the id AND a digest
-    // of the blob, and every variant survives to be tried.
-    Object? lastErr;
-    var anyAttempted = false;
-    final seen = <String>{};
-    final aggregated = <StoredMailboxBlob>[];
-    // WHICH RELAY ANNOUNCED EACH OVERSIZED BLOB.
-    //
-    // An announcement is a relay saying "I have this, come and get it", and
-    // the collector below used to ignore who said it: it walked the relay list
-    // from the top, spending a round trip on every replica that does not hold
-    // the blob. Measured across a four-device stand, the reasons those walks
-    // gave: 196 × `holds nothing under this id` against 27 timeouts. The one
-    // relay guaranteed to have it is the one that offered it.
-    final announcedBy = <String, String>{};
-    // The relays this drain asked, and the ones that have answered. A relay
-    // answers at most once: a second frame from the same one cannot close the
-    // window early on the others' behalf.
-    final asked = <String>{};
-    final answered = <String>{};
-    var replies = 0;
-    FormatException? malformed;
-    var expected = 0;
-    var allSent = false;
-    final window = Completer<void>();
-    // Straggler grace. The window used to close only when EVERY relay had
-    // answered, or on the flat [_fetchTimeout] — so one habitually slow relay
-    // out of three cost the full timeout on EVERY pass, mail or no mail. That
-    // is the drain's whole duration (measured: ~6s per pass against ~0.5s when
-    // all three answered in time), and because the poll loop waits for the pass
-    // to finish, it also stretched the cadence from 3s to ~9.3s. A message
-    // therefore waited most of a cadence plus a whole timeout: the 6-20s
-    // observed end-to-end on 2026-08-06.
-    //
-    // Waiting that long buys almost nothing. The union is already declared
-    // authoritative on ONE answer below ("At least one relay ANSWERED"), the
-    // deposit fans out to several replicas so a blob is rarely on one relay
-    // alone, and anything genuinely missed is picked up by the next pass one
-    // cadence later. So once a relay has answered, the others get a short grace
-    // rather than the full window.
-    Timer? graceTimer;
-    void armGrace() {
-      if (!allSent ||
-          replies == 0 ||
-          window.isCompleted ||
-          graceTimer != null) {
-        return;
-      }
-      graceTimer = Timer(_stragglerGrace, () {
-        if (!window.isCompleted) window.complete();
-      });
+    final remaining = _fetchTimeout - elapsed.elapsed;
+    if (remaining <= Duration.zero) {
+      throw MailboxDrainUnreachable(
+        relayIds.length,
+        TimeoutException('mailbox lookup', _fetchTimeout),
+      );
     }
 
-    final sub = _fetchApp.messages().listen((m) {
-      // Only a relay this drain actually asked, and only when the daemon
-      // verified who sent it. An unauthenticated frame, or one from a node we
-      // did not ask, is not an answer — counting it closed the window on
-      // relays that had not spoken yet.
-      final from = NodeId(m.srcNodeId).hex;
-      if (m.provenance != veil.SenderProvenance.signed ||
-          !asked.contains(from) ||
-          !answered.add(from)) {
-        return;
+    Object? lastErr;
+    final seen = <String>{};
+    final aggregated = <StoredMailboxBlob>[];
+    final announcedBy = <String, String>{};
+    final asked = <String>{};
+    final answered = <String>{};
+    var validReplies = 0;
+    var unresolvedSends = relayIds.length;
+    final window = Completer<void>();
+    Timer? grace;
+    void finish() {
+      if (!window.isCompleted) window.complete();
+    }
+
+    void finishIfSettled() {
+      if (window.isCompleted) return;
+      if (unresolvedSends == 0 && asked.every(answered.contains)) {
+        finish();
+      } else if (validReplies > 0 &&
+          (aggregated.isNotEmpty || unresolvedSends == 0)) {
+        // An early empty answer cannot cut off a submission that may carry
+        // the only copy. Once there is mail, a stalled send cannot hold it.
+        grace ??= Timer(_stragglerGrace, finish);
       }
-      try {
-        final blobs = decodeMailboxFetchResp(m.data);
-        // Union by (content id, blob digest). The deposit fans out to several
-        // replicas, so the same blob really does sit on more than one relay
-        // and still dedups; what no longer happens is a DIFFERENT blob under
-        // the same id displacing the honest one.
-        var fresh = 0;
-        for (final b in blobs) {
-          if (seen.add(mailboxVariantKey(b.contentId, b.blob))) {
-            aggregated.add(b);
-            if (b.blob.isEmpty) {
-              announcedBy[NodeId(b.contentId).hex] = from;
-            }
-            fresh++;
-          }
+    }
+
+    final sub = _fetchApp.messages().listen(
+      (message) {
+        final from = NodeId(message.srcNodeId).hex;
+        if (window.isCompleted ||
+            message.provenance != veil.SenderProvenance.signed ||
+            !asked.contains(from) ||
+            answered.contains(from)) {
+          return;
         }
-        replies++;
-        // An EMPTY reply is the idle steady state (one per relay per pass) —
-        // silent. Log only replies that actually carried mail; `fresh` still
-        // distinguishes new blobs from cross-relay duplicates of the fan-out.
-        if (blobs.isNotEmpty) {
+        try {
+          final blobs = decodeMailboxFetchResp(message.data);
+          answered.add(from);
+          validReplies++;
+          for (final blob in blobs) {
+            if (seen.add(mailboxVariantKey(blob.contentId, blob.blob))) {
+              aggregated.add(blob);
+              if (blob.blob.isEmpty) {
+                announcedBy[NodeId(blob.contentId).hex] = from;
+              }
+            }
+          }
+        } on FormatException catch (error) {
+          lastErr = error;
           devLog(
             () =>
-                'xVeil[drain]: fetch reply $replies/$expected — ${blobs.length} '
-                'blob(s) ($fresh new)',
+                'xVeil[drain]: malformed fetch reply from relay ${NodeId(message.srcNodeId).short}',
           );
         }
-      } on FormatException catch (e) {
-        // A malformed reply is that RELAY's fault and nobody else's. It used
-        // to be remembered and then thrown after the window closed, which
-        // discarded the whole union — every honest relay's mail with it
-        // (report22 XV-MBX1). Recorded against its source, and the drain goes
-        // on with what the others sent.
-        malformed = e;
-        replies++;
-        devLog(
-          () =>
-              'xVeil[drain]: malformed fetch reply from relay '
-              '${NodeId(m.srcNodeId).short} — ignoring that relay this pass',
-        );
-      }
-      if (allSent && replies >= expected && !window.isCompleted) {
-        window.complete();
-      } else {
-        armGrace();
-      }
-    });
-    try {
-      // Fire every relay's FETCH concurrently; count successful sends.
-      await Future.wait(
-        relayIds.map((relayId) async {
-          anyAttempted = true;
-          // Prefer the relay's KNOWN KEM key (no flaky self-resolve): the resolved
-          // replica carries it (deposit-equivalent), else the relay-key cache. The
-          // key is a public, network-published value, so holding it leaks nothing —
-          // it just lets the onion route straight to the relay.
-          Uint8List? relayKemPk = kemByRelay[NodeId(relayId).hex];
-          if (relayKemPk == null) {
-            try {
-              relayKemPk = await _relayKeyCache?.get(NodeId(relayId));
-            } catch (_) {
-              relayKemPk =
-                  null; // cache is best-effort; miss → self-resolve below
-            }
-          }
-          final viaKeyGiven = relayKemPk != null && relayKemPk.length == 32;
-          // DIRECT(key-given) is the routine happy path (one line per relay per
-          // pass — pure noise). The FALLBACK is the anomaly worth seeing: a
-          // relay's own ad can't self-resolve, so this send will likely fail.
-          if (!viaKeyGiven) {
-            devLog(
-              () =>
-                  'xVeil[drain]: relay ${NodeId(relayId).short} fetch '
-                  'via self-resolve(fallback) — no KEM key',
-            );
-          }
-          // MARKED BEFORE THE SEND, not after it.
-          //
-          // `asked` is what the reply handler checks before accepting an
-          // answer, and it was filled once the send RETURNED. The send is a
-          // real await — the request goes out inside it — so a relay that
-          // answers quickly could have its reply delivered while this drain
-          // had not yet written the relay down, and the handler dropped it as
-          // unsolicited. The pass then waited out its timeout for an answer it
-          // had already been given (report27 X34).
-          //
-          // Removed again if the send throws, so a relay that never heard the
-          // question is not counted as one that did.
-          final askedHex = NodeId(relayId).hex;
-          final wasAsked = asked.add(askedHex);
+        finishIfSettled();
+      },
+      onError: (Object error) {
+        lastErr = error;
+        finish();
+      },
+      onDone: finish,
+    );
+    final deadline = Timer(remaining, finish);
+    Future<void> ask(Uint8List relayId) async {
+      final relay = NodeId(relayId);
+      final acquired = _fetchSubmissions.add(relay);
+      try {
+        if (!acquired) return;
+        Uint8List? kem = kemByRelay[relay.hex];
+        if (kem == null) {
           try {
-            if (viaKeyGiven) {
-              // KEM-key-given mailbox FETCH: straight to (relayId, relayKemPk).
-              await _fetchApp.sendAnonymousAuthenticatedDirectWithReply(
-                dstNodeId: relayId,
-                dstX25519Pk: relayKemPk,
-                dstAppId: kMailboxAppId,
-                dstEndpointId: kMailboxFetchEndpointId,
-                replyEndpointId: _replyEndpointId,
-                data: requestBody,
-              );
-            } else {
-              // No known key — fall back to the self-resolving authenticated send.
-              await _fetchApp.sendAnonymousAuthenticatedWithReply(
-                dstNodeId: relayId,
-                dstAppId: kMailboxAppId,
-                dstEndpointId: kMailboxFetchEndpointId,
-                replyEndpointId: _replyEndpointId,
-                data: requestBody,
-              );
-            }
-            expected++;
-          } catch (e) {
-            if (wasAsked) asked.remove(askedHex);
-            // Send itself failed — that relay contributes no reply this drain.
-            // Do NOT evict the relay's KEM key here: a fetch failure is a
-            // TRANSPORT hiccup (session churn, a busy relay, a lost onion cell),
-            // NOT evidence the key is stale — and an always-on relay's key is
-            // long-lived (identity-derived, not rotated). Evicting on a transient
-            // dropped the valid key after a single timeout and stranded the drain
-            // on the self-resolving fallback (which can't resolve a relay's own
-            // ad), so the drain never recovered. Registration re-resolves fresh
-            // if the relay ever genuinely rotates.
-            lastErr = e;
-            devLog(
-              () =>
-                  'xVeil[drain]: relay ${NodeId(relayId).short} send '
-                  'failed ($e)',
-            );
+            kem = await _relayKeyCache?.get(relay).timeout(_fetchTimeout);
+          } catch (_) {
+            // A cache miss can still use the self-resolving path.
           }
-        }),
-      );
-      allSent = true;
-      // A reply may have landed before the last send returned, in which case
-      // the listener could not arm the grace yet (it waits for `allSent` so a
-      // pass cannot close before every relay was even asked).
-      armGrace();
-      if (expected > 0 && replies < expected) {
-        // Shared window: the whole drain costs ~1 RTT instead of relays×RTT.
-        // [_fetchTimeout] is now only the backstop for the case where NOTHING
-        // answers at all — once anything does, `armGrace` closes the window.
-        try {
-          await window.future.timeout(_fetchTimeout);
-        } on TimeoutException {
-          // Nothing answered within the backstop.
         }
-      }
-      // Reported here rather than in the catch above, so an EARLY close with a
-      // shortfall is as visible as a timed-out one. It was only ever logged on
-      // timeout, and the grace makes the early close the common path — the
-      // shortfall would otherwise have gone silent exactly when it started
-      // happening on every pass.
-      if (expected > 0) {
-        final outcome = '$replies/$expected';
-        if (replies >= expected) {
-          if (_lastReplyOutcome != null) {
-            _lastReplyOutcome = null;
-            devLog(() => 'xVeil[drain]: reply window recovered ($outcome)');
-          }
-        } else if (outcome != _lastReplyOutcome) {
-          _lastReplyOutcome = outcome;
-          devLog(
-            () => 'xVeil[drain]: reply window closed with $outcome replies',
+        if (window.isCompleted) return;
+        asked.add(relay.hex);
+        if (kem != null && kem.length == 32) {
+          await _fetchApp.sendAnonymousAuthenticatedDirectWithReply(
+            dstNodeId: relayId,
+            dstX25519Pk: kem,
+            dstAppId: kMailboxAppId,
+            dstEndpointId: kMailboxFetchEndpointId,
+            replyEndpointId: _replyEndpointId,
+            data: requestBody,
+          );
+        } else {
+          await _fetchApp.sendAnonymousAuthenticatedWithReply(
+            dstNodeId: relayId,
+            dstAppId: kMailboxAppId,
+            dstEndpointId: kMailboxFetchEndpointId,
+            replyEndpointId: _replyEndpointId,
+            data: requestBody,
           );
         }
+      } catch (error) {
+        if (!window.isCompleted) {
+          asked.remove(relay.hex);
+          lastErr = error;
+        }
+      } finally {
+        if (acquired) _fetchSubmissions.remove(relay);
+        unresolvedSends--;
+        finishIfSettled();
       }
+    }
+
+    try {
+      for (final relayId in relayIds) {
+        unawaited(ask(relayId));
+      }
+      await window.future;
     } finally {
-      graceTimer?.cancel();
+      deadline.cancel();
+      grace?.cancel();
       await sub.cancel();
     }
-    if (malformed != null) throw malformed!;
-    // ANNOUNCED BLOBS. An entry with no bytes is not an empty deposit — the
-    // relay refuses those at the door — it is a blob too heavy for one reply,
-    // and the relay is telling us to come and get it. Collect each one window
-    // by window before the drain reports what it found.
-    if (aggregated.any((b) => b.blob.isEmpty)) {
-      final filled = <StoredMailboxBlob>[];
-      // A BUDGET, because this runs BEFORE anything is handed up.
-      //
-      // Every announced blob in the batch used to be walked window by window
-      // before the drain returned a single message, so the first message of a
-      // batch waited out the collection of every heavy blob behind it — and
-      // nothing else could start, because a pass in flight blocks the next one
-      // and relay wakes queue "for its end".
-      //
-      // Measured on the stand (2026-09-21): after a restart the first pass had
-      // collected 174 announced blobs and had still not finished eleven
-      // minutes later, while an ordinary message sent in that window had not
-      // been delivered at all.
-      //
-      // Leaving the rest costs nothing that was not already accepted: an
-      // uncollected blob is left UNACKED and the next pass asks again — which
-      // is exactly what this loop already does for one that fails to assemble.
-      // COUNTED, not narrated. One line per skipped blob per pass is hundreds
-      // of lines a minute against a backlog — the log then costs more than the
-      // work it describes, and buries the pass that matters.
-      // COUNTED APART, because the two reasons ask for opposite things.
-      //
-      // One line used to say "already known unopenable, or past this pass's
-      // budget" and let the reader pick. On the stand that number sat at 72 for
-      // three minutes, and nothing in it said whether the queue was stuck or
-      // simply full of blobs that will never open — which is the difference
-      // between "raise the budget" and "there is nothing to raise it for".
-      // A counter that cannot tell those apart is not a measurement.
-      var hopeless = 0;
-      var overBudget = 0;
-      final collect = announcedToCollect(
-        [
-          for (final b in aggregated)
-            if (b.blob.isEmpty) b.contentId,
-        ],
-        neverCollect: neverCollect,
-        budget: _maxAnnouncedPerFetch,
-      );
-      for (final b in aggregated) {
-        if (b.blob.isNotEmpty) {
-          filled.add(b);
-          continue;
-        }
-        if (!collect.contains(NodeId(b.contentId).hex)) {
-          if (neverCollect.contains(NodeId(b.contentId).hex)) {
-            hopeless++;
-          } else {
-            overBudget++;
-          }
-          continue;
-        }
-        final why = <String>[];
-        final bytes = await _collectAnnounced(
-          contentId: b.contentId,
-          relayIds: relayIds,
-          kemByRelay: kemByRelay,
-          announcer: announcedBy[NodeId(b.contentId).hex],
-          why: why,
-        );
-        if (bytes == null) {
-          // Left out rather than passed on empty: an empty blob decrypts to
-          // nothing and would be acked as processed, which is how a message
-          // gets dropped and called delivered. Next drain tries again.
-          //
-          // WITH THE CLASS, not just the verdict: every replica said something
-          // different and this line used to say the same word for all of them.
-          devLog(
-            () =>
-                'xVeil[drain]: announced blob '
-                '${NodeId(b.contentId).short} not collected this pass — '
-                '${why.isEmpty ? "no replica was asked" : why.join("; ")}',
-          );
-          continue;
-        }
-        filled.add(
-          StoredMailboxBlob(
-            senderId: b.senderId,
-            contentId: b.contentId,
-            blob: bytes,
-          ),
-        );
-      }
-      if (hopeless > 0 || overBudget > 0) {
-        devLog(
-          () =>
-              'xVeil[drain]: announced blobs left — $overBudget waiting for a '
-              'later pass (budget $_maxAnnouncedPerFetch), '
-              '$hopeless already known unopenable',
-        );
-      }
-      aggregated
-        ..clear()
-        ..addAll(filled);
-    }
-    final anyAnswered = replies > 0;
-    // At least one relay ANSWERED (even if every answer was an empty mailbox) —
-    // the union is authoritative for this drain.
-    if (anyAnswered) return aggregated;
-    // Reaching here means NO relay ANSWERED. That is fundamentally different from
-    // "the mailbox is empty": we don't actually know whether mail is waiting,
-    // only that every relay we tried failed to reply. Surface it as an error so
-    // the drain loop retries at a bounded cadence instead of mistaking it for an
-    // idle/empty mailbox and entering the long exponential back-off — which would
-    // strand pending mail at the relay for minutes after a single transient (DHT
-    // self-resolve / circuit hiccup).
-    if (anyAttempted) {
+    if (validReplies == 0) {
       throw MailboxDrainUnreachable(relayIds.length, lastErr);
     }
-    // No relay to even try (not yet registered, own-ad resolved nothing) — that
-    // genuinely is "nothing to fetch", so report empty and let the caller idle.
-    return const [];
+    final outcome = '$validReplies/${relayIds.length}';
+    if (validReplies < relayIds.length && outcome != _lastReplyOutcome) {
+      devLog(
+        () => 'xVeil[drain]: reply window closed with $outcome valid replies',
+      );
+      _lastReplyOutcome = outcome;
+    } else if (validReplies == relayIds.length) {
+      _lastReplyOutcome = null;
+    }
+    final inline = aggregated.where((blob) => blob.blob.isNotEmpty).toList();
+    if (inline.isNotEmpty) {
+      yield MailboxFetchBatch(
+        inline,
+        pendingAnnouncedIds: announcedBy.keys.toSet(),
+      );
+    }
+
+    final collect = announcedToCollect(
+      [
+        for (final blob in aggregated)
+          if (blob.blob.isEmpty) blob.contentId,
+      ],
+      neverCollect: {...neverCollect, ..._sliceRetryAt.keys},
+      budget: _maxAnnouncedPerFetch,
+    );
+    for (final blob in aggregated) {
+      if (blob.blob.isNotEmpty) continue;
+      final id = NodeId(blob.contentId).hex;
+      if (!collect.contains(id)) continue;
+      final why = <String>[];
+      final bytes = await _collectAnnounced(
+        contentId: blob.contentId,
+        relayIds: relayIds,
+        kemByRelay: kemByRelay,
+        announcer: announcedBy[id],
+        why: why,
+      );
+      if (bytes == null) {
+        if (_sliceRetryAt.length >= _maxDeferredSlices) {
+          _sliceRetryAt.remove(_sliceRetryAt.keys.first);
+        }
+        _sliceRetryAt[id] = _sliceClock.elapsed + _sliceRetryDelay;
+        devLog(
+          () => 'xVeil[drain]: announced blob not collected: ${why.join("; ")}',
+        );
+        continue;
+      }
+      yield MailboxFetchBatch([
+        StoredMailboxBlob(
+          senderId: blob.senderId,
+          contentId: blob.contentId,
+          blob: bytes,
+        ),
+      ]);
+    }
   }
 
   /// Collect one ANNOUNCED blob: ask a relay for window after window until we
@@ -1172,10 +1001,8 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay {
   ///    that cap was announced again and collected again on every pass — 626
   ///    collections of 464 blobs on the stand, one of them 66 times in an
   ///    hour.
-  ///  * and at most [budget] of the rest, because this runs BEFORE anything is
-  ///    handed up: the first message of a batch used to wait out the window-by-
-  ///    window walk of every heavy blob behind it, and a pass in flight blocks
-  ///    the next one.
+  ///  * and at most [budget] of the rest, because a pass in flight holds the
+  ///    next poll even after the inline messages have been delivered.
   ///
   /// Order is preserved, so the oldest announced blob is the one that gets the
   /// budget — the relay serves oldest-first and that is the one holding up the
@@ -1196,13 +1023,8 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay {
     return out;
   }
 
-  /// How many ANNOUNCED blobs one fetch will walk before leaving the rest to
-  /// the next pass.
-  ///
-  /// Small on purpose: this work happens before the drain hands up anything at
-  /// all, so it is latency the person feels on every message that shares a
-  /// batch with a heavy blob. Two keeps a genuine oversized message moving
-  /// while bounding what a backlog can cost.
+  /// Limit slice work per fetch so a large backlog does not occupy the drain
+  /// indefinitely. Inline blobs are emitted before this part of the pass.
   ///
   /// RAISING IT DOES NOT HELP, and that is measured rather than assumed. On
   /// the device-sync path every row is an announced blob — a blob carries one
@@ -1237,7 +1059,7 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay {
       Uint8List? kem = kemByRelay[relay.hex];
       if (kem == null || kem.length != 32) {
         try {
-          kem = await _relayKeyCache?.get(relay);
+          kem = await _relayKeyCache?.get(relay).timeout(_sliceTimeout);
         } catch (_) {
           kem = null;
         }
@@ -1327,52 +1149,61 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay {
     required int offset,
   }) async {
     final want = Completer<MailboxSlice?>();
-    final sub = _fetchApp.messages().listen((m) {
-      if (want.isCompleted) return;
-      // FROM THE RELAY THIS SLICE WAS ASKED OF, and signed.
-      //
-      // The FETCH listener a few hundred lines up checks both; this one
-      // checked neither. Every retry reuses the same reply endpoint and the
-      // same content id, and cancelling a subscription does not recall an
-      // answer already in flight — so a straggler from a relay asked EARLIER
-      // satisfied the listener waiting on a LATER one, and its bytes went into
-      // the body being assembled. No forged identity is needed for that; the
-      // reply-block TTL is five minutes (report27 X35).
-      if (m.provenance != veil.SenderProvenance.signed) return;
-      if (NodeId(m.srcNodeId) != NodeId(relayId)) return;
-      final MailboxSlice slice;
-      try {
-        slice = decodeMailboxSliceResp(m.data);
-      } on FormatException {
-        return; // not a slice reply (a straggler FETCH answer, say)
-      }
-      if (slice.offset != offset) return;
-      for (var i = 0; i < 32; i++) {
-        if (slice.contentId[i] != contentId[i]) return;
-      }
-      want.complete(slice);
-    });
+    final sub = _fetchApp.messages().listen(
+      (m) {
+        if (want.isCompleted) return;
+        // FROM THE RELAY THIS SLICE WAS ASKED OF, and signed.
+        //
+        // The FETCH listener a few hundred lines up checks both; this one
+        // checked neither. Every retry reuses the same reply endpoint and the
+        // same content id, and cancelling a subscription does not recall an
+        // answer already in flight — so a straggler from a relay asked EARLIER
+        // satisfied the listener waiting on a LATER one, and its bytes went into
+        // the body being assembled. No forged identity is needed for that; the
+        // reply-block TTL is five minutes (report27 X35).
+        if (m.provenance != veil.SenderProvenance.signed) return;
+        if (NodeId(m.srcNodeId) != NodeId(relayId)) return;
+        final MailboxSlice slice;
+        try {
+          slice = decodeMailboxSliceResp(m.data);
+        } on FormatException {
+          return; // not a slice reply (a straggler FETCH answer, say)
+        }
+        if (slice.offset != offset) return;
+        for (var i = 0; i < 32; i++) {
+          if (slice.contentId[i] != contentId[i]) return;
+        }
+        want.complete(slice);
+      },
+      onError: (Object _) {
+        if (!want.isCompleted) want.complete(null);
+      },
+      onDone: () {
+        if (!want.isCompleted) want.complete(null);
+      },
+    );
     try {
       final req = encodeMailboxSliceReq(contentId, offset);
-      if (relayKemPk != null) {
-        await _fetchApp.sendAnonymousAuthenticatedDirectWithReply(
-          dstNodeId: relayId,
-          dstX25519Pk: relayKemPk,
-          dstAppId: kMailboxAppId,
-          dstEndpointId: kMailboxSliceEndpointId,
-          replyEndpointId: _replyEndpointId,
-          data: req,
-        );
-      } else {
-        await _fetchApp.sendAnonymousAuthenticatedWithReply(
-          dstNodeId: relayId,
-          dstAppId: kMailboxAppId,
-          dstEndpointId: kMailboxSliceEndpointId,
-          replyEndpointId: _replyEndpointId,
-          data: req,
-        );
-      }
-      return await want.future.timeout(_sliceTimeout, onTimeout: () => null);
+      final send = relayKemPk != null
+          ? _fetchApp.sendAnonymousAuthenticatedDirectWithReply(
+              dstNodeId: relayId,
+              dstX25519Pk: relayKemPk,
+              dstAppId: kMailboxAppId,
+              dstEndpointId: kMailboxSliceEndpointId,
+              replyEndpointId: _replyEndpointId,
+              data: req,
+            )
+          : _fetchApp.sendAnonymousAuthenticatedWithReply(
+              dstNodeId: relayId,
+              dstAppId: kMailboxAppId,
+              dstEndpointId: kMailboxSliceEndpointId,
+              replyEndpointId: _replyEndpointId,
+              data: req,
+            );
+      return await Future.any<MailboxSlice?>([
+        want.future,
+        send.then((_) => want.future),
+      ]).timeout(_sliceTimeout, onTimeout: () => null);
     } catch (e) {
       devLog(() => 'xVeil[drain]: slice request failed: $e');
       return null;
@@ -1396,10 +1227,13 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay {
     // just ages out via its 7-day TTL as before; the receiver-side dedup /
     // poisoned-blob quarantine keeps the drain correct either way.
     if (contentId.length != 32) return;
-    for (final relay in knownRelays) {
+    final content = NodeId(contentId);
+    Future<void> sendAck(NodeId relay) async {
+      final key = (relay, content);
+      if (!_ackSubmissions.add(key)) return;
       Uint8List? relayKemPk;
       try {
-        relayKemPk = await _relayKeyCache?.get(relay);
+        relayKemPk = await _relayKeyCache?.get(relay).timeout(_fetchTimeout);
       } catch (_) {
         relayKemPk = null;
       }
@@ -1431,7 +1265,14 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay {
         devLog(
           () => 'xVeil[drain]: ack to ${relay.short} failed (non-fatal): $e',
         );
+      } finally {
+        _ackSubmissions.remove(key);
       }
     }
+
+    await Future.wait<void>([
+      for (final relay in knownRelays.toSet())
+        sendAck(relay).timeout(_fetchTimeout, onTimeout: () {}),
+    ]);
   }
 }

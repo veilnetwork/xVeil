@@ -302,14 +302,17 @@ class _CallEgressFixture {
     }
   }
 
-  Future<GroupCallSignal?> broadcast(String id, {bool Function()? canPublish}) =>
-      groups.broadcastGroupCallSignal(
-        gid,
-        channelId: channel,
-        callId: id,
-        type: GroupCallSignalType.heartbeat,
-        canPublish: canPublish,
-      );
+  Future<GroupCallSignal?> broadcast(
+    String id, {
+    bool Function()? canPublish,
+  }) => groups.broadcastGroupCallSignal(
+    gid,
+    channelId: channel,
+    callId: id,
+    type: GroupCallSignalType.join,
+    media: const CallMedia(audio: true),
+    canPublish: canPublish,
+  );
 
   Future<void> close() async {
     if (!release.isCompleted) release.complete();
@@ -323,6 +326,110 @@ void main() {
   final bob = _id(2);
   final carol = _id(3);
   final stranger = _id(9);
+
+  test(
+    'a held group heartbeat leaves roster expiry and other recipients available',
+    () async {
+      final ownerStorage = FakeHvContainer().storage();
+      final bobStorage = FakeHvContainer().storage();
+      await ownerStorage.open(password: 'pw', createIfMissing: true);
+      await bobStorage.open(password: 'pw', createIfMissing: true);
+      var now = DateTime.now();
+      var hold = false;
+      final entered = Completer<void>();
+      final released = Completer<void>();
+      final otherRecipient = Completer<void>();
+      late GroupService ownerGroups;
+      late GroupService bobGroups;
+      ownerGroups = GroupService(
+        ownerStorage,
+        _Signer(owner),
+        epochService: GroupEpochService(
+          LoopbackMailboxCrypto(senderForOpen: owner),
+        ),
+        sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
+          if (hold && signal.type == GroupCallSignalType.heartbeat) {
+            if (peer == bob) {
+              if (!entered.isCompleted) entered.complete();
+              await released.future;
+            } else if (peer == carol && !otherRecipient.isCompleted) {
+              otherRecipient.complete();
+            }
+          }
+          if (peer == bob) await bobGroups.ingestGroupCallFrame(owner, json);
+        },
+      );
+      final groupId = await ownerGroups.createGroup('Heartbeat audit');
+      for (final peer in [bob, carol]) {
+        await ownerGroups.addControlOp(
+          groupId,
+          ControlOp.addMember,
+          target: peer,
+          role: GroupRole.member,
+        );
+      }
+      bobGroups = GroupService(
+        bobStorage,
+        _Signer(bob),
+        epochService: GroupEpochService(
+          LoopbackMailboxCrypto(senderForOpen: owner),
+        ),
+        sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
+          if (peer == owner) await ownerGroups.ingestGroupCallFrame(bob, json);
+        },
+      );
+      expect(
+        await bobGroups.ingestSnapshot(
+          ownerGroups.snapshotJson(
+            (await ownerGroups.load(groupId))!,
+            recipient: bob,
+          ),
+        ),
+        isTrue,
+      );
+      final ownerCalls = GroupCallService(
+        ownerGroups,
+        media: _Media(),
+        now: () => now,
+        heartbeatInterval: const Duration(milliseconds: 40),
+      )..start();
+      final bobCalls = GroupCallService(
+        bobGroups,
+        media: _Media(),
+        now: () => now,
+        heartbeatInterval: const Duration(hours: 1),
+      )..start();
+      try {
+        expect(
+          await ownerCalls.startCall(groupId, const CallMedia(audio: true)),
+          isTrue,
+        );
+        await pumpEventQueue();
+        expect(await bobCalls.join(), isTrue);
+        await pumpEventQueue();
+        expect(ownerCalls.current?.participants, contains(bob.hex));
+
+        hold = true;
+        await entered.future.timeout(const Duration(seconds: 2));
+        await otherRecipient.future.timeout(const Duration(seconds: 2));
+        now = now.add(kGroupCallLivenessTimeout + const Duration(seconds: 1));
+        await Future<void>.delayed(const Duration(milliseconds: 180));
+        expect(ownerCalls.current?.participants, isNot(contains(bob.hex)));
+        hold = false;
+        released.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(ownerCalls.current?.participants, isNot(contains(bob.hex)));
+      } finally {
+        if (!released.isCompleted) released.complete();
+        await ownerCalls.dispose();
+        await bobCalls.dispose();
+        await ownerGroups.dispose();
+        await bobGroups.dispose();
+        await ownerStorage.close();
+        await bobStorage.close();
+      }
+    },
+  );
 
   test(
     'a held call sender leaves incoming group validation available',
@@ -684,14 +791,16 @@ void main() {
             stand.gid,
             channelId: stand.channel,
             callId: 'first',
-            type: GroupCallSignalType.heartbeat,
+            type: GroupCallSignalType.join,
+            media: const CallMedia(audio: true),
           );
           await entered.future;
           second = peer.broadcastGroupCallSignal(
             stand.gid,
             channelId: stand.channel,
             callId: 'second',
-            type: GroupCallSignalType.heartbeat,
+            type: GroupCallSignalType.join,
+            media: const CallMedia(audio: true),
           );
           if (restriction == 'membership') {
             expect(

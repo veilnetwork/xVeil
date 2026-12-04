@@ -3805,7 +3805,11 @@ class GroupService implements ArchiveGroups {
   ) => _abuseReports.receiveSpaceAbuseReportDecision(peer, decisionJson);
 
   final Map<String, Future<void>> _mutationTails = <String, Future<void>>{};
-  final Map<String, Future<void>> _groupCallSendTails = <String, Future<void>>{};
+  final Map<String, Future<void>> _groupCallSendTails =
+      <String, Future<void>>{};
+  final _groupHeartbeatTails = <String, Future<void>>{};
+  final _groupHeartbeatRecipients = <(String, NodeId)>{};
+  static const _groupHeartbeatSendDeadline = Duration(seconds: 5);
 
   // Overlay deltas are flooded transitively across each node's sparse XOR
   // links. This bounded RAM set makes the flood exactly-once per live process;
@@ -4088,9 +4092,12 @@ class GroupService implements ArchiveGroups {
     final sender = sendGroupCallFrame;
     bool publishing() => !_disposed && canPublish?.call() != false;
     if (sender == null || !publishing()) return Future.value(null);
-    // Keep outgoing FIFO and one active fanout per group, while incoming
-    // validation and local control changes retain their independent lane.
-    return _serializedOn(_groupCallSendTails, groupId.hex, () async {
+    final heartbeat = type == GroupCallSignalType.heartbeat;
+    final tails = heartbeat ? _groupHeartbeatTails : _groupCallSendTails;
+    if (heartbeat && tails.containsKey(groupId.hex)) return Future.value(null);
+    // Lifecycle updates remain ordered. Heartbeats have an independent turn
+    // and may submit to every participant while one transport is still busy.
+    return _serializedOn(tails, groupId.hex, () async {
       if (!publishing()) return null;
       final prepared = await _serialized(
         groupId,
@@ -4105,7 +4112,9 @@ class GroupService implements ArchiveGroups {
       );
       if (prepared == null || !publishing()) return null;
       try {
+        final inFlight = <Future<bool>>[];
         for (final recipient in prepared.recipients) {
+          final heartbeatKey = (groupId.hex, recipient);
           Future<bool>? delivery;
           final admitted = await _serialized(groupId, () async {
             if (!publishing()) return false;
@@ -4121,27 +4130,43 @@ class GroupService implements ArchiveGroups {
             // Start the callback under the authorization turn, but never join
             // its transport future there. Observe failure immediately so an
             // early rejected future cannot become an unhandled async error.
-            try {
-              delivery =
-                  sender(
-                    recipient,
-                    prepared.signal,
-                    prepared.frameJson,
-                    canPublish: canPublish == null ? null : publishing,
-                  )
-                  .then<bool>(
-                    (_) => true,
-                    onError: (Object _, StackTrace _) => false,
-                  );
-            } catch (_) {
-              return false;
+            if (heartbeat && !_groupHeartbeatRecipients.add(heartbeatKey)) {
+              return true; // Other recipients can use this heartbeat.
             }
+            delivery =
+                Future<void>.sync(
+                      () => sender(
+                        recipient,
+                        prepared.signal,
+                        prepared.frameJson,
+                        canPublish: canPublish == null ? null : publishing,
+                      ),
+                    )
+                    .then<bool>(
+                      (_) => true,
+                      onError: (Object _, StackTrace _) => false,
+                    )
+                    .whenComplete(() {
+                      if (heartbeat) {
+                        _groupHeartbeatRecipients.remove(heartbeatKey);
+                      }
+                    });
             return true;
           });
           if (!admitted) return null;
-          // Already admitted sends are not retractable. Their completion does
-          // not hold incoming validation or subsequent control mutations.
-          if (!await delivery!) return null;
+          final send = delivery;
+          if (send == null) continue;
+          if (heartbeat) {
+            inFlight.add(
+              send.timeout(_groupHeartbeatSendDeadline, onTimeout: () => false),
+            );
+          } else if (!await send) {
+            return null;
+          }
+        }
+        if (heartbeat && prepared.recipients.isNotEmpty) {
+          final delivered = await Future.wait(inFlight);
+          if (!delivered.contains(true)) return null;
         }
         return publishing() ? prepared.signal : null;
       } catch (_) {
@@ -24011,6 +24036,7 @@ class GroupService implements ArchiveGroups {
         ?_devicePublicationPending,
         ..._mutationTails.values,
         ..._groupCallSendTails.values,
+        ..._groupHeartbeatTails.values,
         ..._bundleWrites.values,
         _backgroundTasks.close(),
       ]);

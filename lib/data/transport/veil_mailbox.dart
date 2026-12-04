@@ -264,6 +264,25 @@ abstract interface class VeilMailboxRelay {
   });
 }
 
+/// A network relay can yield complete records before collecting larger ones.
+abstract interface class BatchedMailboxFetch {
+  Stream<MailboxFetchBatch> fetchBatches({
+    required NodeId me,
+    required List<NodeId> knownRelays,
+    required List<Uint8List> skip,
+    required Set<String> neverCollect,
+  });
+}
+
+class MailboxFetchBatch {
+  const MailboxFetchBatch(this.blobs, {this.pendingAnnouncedIds = const {}});
+
+  final List<StoredMailboxBlob> blobs;
+
+  /// Other copies of these IDs may still arrive from the slice collector.
+  final Set<String> pendingAnnouncedIds;
+}
+
 /// Production adapter over `veil_flutter`'s mailbox put/fetch/ack.
 class VeilFlutterMailboxRelay implements VeilMailboxRelay {
   VeilFlutterMailboxRelay(this._mailbox);

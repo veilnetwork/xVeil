@@ -668,6 +668,7 @@ class VeilCallMediaController implements CallMediaController {
         signal.callId != call.callId ||
         !signal.isEphemeralCallControl ||
         signal.mediaRepairRequested ||
+        signal.videoRepairRequested ||
         (call.peerProtocolVersion ?? 1) < kCallCompactHealthMinVersion ||
         _chanTransport == CallTransportKind.onion ||
         _routeRepairing) {
@@ -829,6 +830,9 @@ class VeilCallMediaController implements CallMediaController {
       StreamController<({String callId, int epoch})>.broadcast();
   Timer? _statsTimer; // polls rx_pkts for the call-liveness signal
   final _mediaReceiveActivity = CallMediaReceiveActivity();
+  final _videoReceiveActivity = CallMediaReceiveActivity(
+    counter: 'video_rx_arrival_frames',
+  );
   int _lastRxPkts = 0;
   CallAudioReceiveActivity _audioReceiveActivity = CallAudioReceiveActivity();
   CallPeerAudioPlayout _peerAudioPlayout = CallPeerAudioPlayout();
@@ -1032,6 +1036,15 @@ class VeilCallMediaController implements CallMediaController {
 
   @override
   DateTime? get lastMediaRxAt => _mediaReceiveActivity.lastRxAt;
+
+  @override
+  bool get hasVideoReceiveTelemetry => _videoReceiveActivity.supported;
+
+  @override
+  DateTime? get lastVideoRxAt => _videoReceiveActivity.lastRxAt;
+
+  @override
+  bool get videoSendingPaused => callVideoSendPausedForAudio.value;
 
   @override
   Future<DateTime?> readLatestMediaRxAt() async {
@@ -2358,6 +2371,7 @@ class VeilCallMediaController implements CallMediaController {
     // media is still arriving even when the durable signaling heartbeat lags.
     _statsTimer?.cancel();
     _mediaReceiveActivity.reset(preserveLastRxAt: preserveReceiveHistory);
+    _videoReceiveActivity.reset(preserveLastRxAt: preserveReceiveHistory);
     _lastRxPkts = 0;
     _audioReceiveActivity.reset(freshEngine: true);
     _receiveSessionStartedAt = _statsNow();
@@ -2376,6 +2390,7 @@ class VeilCallMediaController implements CallMediaController {
         final stats = engine.getStats();
         final now = _statsNow();
         _mediaReceiveActivity.observe(stats, now);
+        _videoReceiveActivity.observe(stats, now);
         if (!_androidCameraCapture) _observeCameraCapture(engine, stats);
         diagnosticJournal.recordMediaStats(stats);
         if (diagnosticJournal.enabled && !Platform.isAndroid) {
@@ -3392,7 +3407,10 @@ class VeilCallMediaController implements CallMediaController {
     // Retain the last real receipt across an internal rebuild. Rebase the
     // counter only after the replacement engine exists in start(): an old
     // engine still finishing teardown must not replay its count as new life.
-    if (clearActiveCall) _mediaReceiveActivity.reset();
+    if (clearActiveCall) {
+      _mediaReceiveActivity.reset();
+      _videoReceiveActivity.reset();
+    }
     _lastRxPkts = 0;
     _lastNativeRxCount = 0;
     _audioReceiveActivity.reset();

@@ -526,50 +526,65 @@ class MailboxOrchestrator {
     for (var round = 0; round < _maxDrainRounds; round++) {
       if (shouldContinue?.call() == false) break;
       cost.rounds++;
+      final skip = await _setAsideContentIds();
+      final neverCollect = await _neverCollectContentIds();
+      final relay = _relay;
       final fetchSw = Stopwatch()..start();
-      // Told to the relay, not just remembered here.
-      //
-      // A relay serves oldest-first under a reply budget, so a blob we have
-      // set aside sits at the FRONT and is served again on every fetch —
-      // spending the slots and bytes everything behind it is waiting for. The
-      // back-off above bounds how long that lasts; saying so removes the wait
-      // entirely, on any relay new enough to read the field (report14
-      // X14-M4). One that is not serves exactly as it did.
-      final blobs = await _relay.fetch(
-        me: me,
-        authCookie: authCookie,
-        knownRelays: knownRelays,
-        skip: await _setAsideContentIds(),
-        // THE SAME KNOWLEDGE, UNCAPPED, for the decision that is ours alone.
-        //
-        // The hint above is what the relay is TOLD, and the wire caps it at
-        // [_maxSkipPerFetch]. Everything past that cap is announced again on
-        // every pass — and an ANNOUNCED blob is fetched window by window before
-        // anything can look at it, so the drain paid seconds of network to
-        // reach a failure it had already predicted. Measured on the stand
-        // (2026-09-21): 272 unopenable ids against a 64-slot hint, 626
-        // collections of 464 blobs, one of them 66 times in an hour, inside a
-        // single drain pass that ran fourteen minutes and blocked every
-        // arrival behind it.
-        neverCollect: await _neverCollectContentIds(),
-      );
+      final batches = relay is BatchedMailboxFetch
+          ? (relay as BatchedMailboxFetch).fetchBatches(
+              me: me,
+              knownRelays: knownRelays,
+              skip: skip,
+              neverCollect: neverCollect,
+            )
+          : Stream.fromFuture(
+              relay
+                  .fetch(
+                    me: me,
+                    authCookie: authCookie,
+                    knownRelays: knownRelays,
+                    skip: skip,
+                    neverCollect: neverCollect,
+                  )
+                  .then(MailboxFetchBatch.new),
+            );
+      var gotBlobs = false;
+      var gotFresh = false;
+      await for (final batch in batches) {
+        fetchSw.stop();
+        if (shouldContinue?.call() == false) break;
+        final blobs = batch.blobs;
+        gotBlobs |= blobs.isNotEmpty;
+        // Replicas may carry different bodies under one content id. Process
+        // each distinct body and let verification decide which one to accept.
+        final fresh = blobs
+            .where(
+              (blob) => seenThisDrain.add(
+                mailboxVariantKey(blob.contentId, blob.blob),
+              ),
+            )
+            .toList();
+        if (fresh.isNotEmpty) {
+          gotFresh = true;
+          await _drainRound(
+            fresh,
+            me: me,
+            authCookie: authCookie,
+            ourCertVersion: ourCertVersion,
+            alreadyHave: alreadyHave,
+            knownRelays: knownRelays,
+            delivered: delivered,
+            shouldContinue: shouldContinue,
+            onMessage: onMessage,
+            cost: cost,
+            pendingAnnouncedIds: batch.pendingAnnouncedIds,
+          );
+        }
+        fetchSw.start();
+      }
       cost.fetchMs += fetchSw.elapsedMilliseconds;
-      // A call may have started while the native FETCH was in flight. Leave
-      // the returned blobs unacked at the relay and stop before decrypt/ack;
-      // the first post-call drain will recover them normally.
-      if (shouldContinue?.call() == false) break;
-      if (blobs.isEmpty) break; // relays truly empty — done
-      // By (id, body), not by id. Keyed on the id alone this dropped every
-      // body after the first under that id — so a replica answering with a
-      // genuine id and substituted bytes kept the honest copy from ever
-      // reaching the open below (report22 XV-MBX1). Re-serves of the SAME
-      // body across rounds still collapse, which is what this is for.
-      final fresh = blobs
-          .where(
-            (b) => seenThisDrain.add(mailboxVariantKey(b.contentId, b.blob)),
-          )
-          .toList();
-      if (fresh.isEmpty) {
+      if (shouldContinue?.call() == false || !gotBlobs) break;
+      if (!gotFresh) {
         // Relays re-serving only blobs we've handled — their ack removal is
         // still in flight. Wait briefly and retry rather than deferring the
         // backlog to the next tick. Bounded so a relay that never removes
@@ -589,19 +604,7 @@ class MailboxOrchestrator {
         cost.settleMs += settleSw.elapsedMilliseconds;
         continue;
       }
-      ackSettleRetries = 0; // progress made — reset the settle budget
-      await _drainRound(
-        fresh,
-        me: me,
-        authCookie: authCookie,
-        ourCertVersion: ourCertVersion,
-        alreadyHave: alreadyHave,
-        knownRelays: knownRelays,
-        delivered: delivered,
-        shouldContinue: shouldContinue,
-        onMessage: onMessage,
-        cost: cost,
-      );
+      ackSettleRetries = 0;
     }
     // Only when something happened worth explaining: an idle single-round pass
     // is the steady state and its one number already says everything.
@@ -634,6 +637,7 @@ class MailboxOrchestrator {
     bool Function()? shouldContinue,
     Future<bool> Function(DrainedMessage message)? onMessage,
     required _DrainCost cost,
+    required Set<String> pendingAnnouncedIds,
   }) async {
     // How many blobs in THIS batch still carry each content id.
     //
@@ -788,11 +792,11 @@ class MailboxOrchestrator {
         // acked yet: an ack deletes the relay's copy, and the copy that
         // deserves deleting is the one that failed, which the relay cannot be
         // told apart from the other.
-        if (variantsLeft > 0) {
+        if (variantsLeft > 0 || pendingAnnouncedIds.contains(cidHex)) {
           devLog(
             () =>
                 'xVeil[drain]: OPEN FAILED contentId=${_shortHex(b.contentId)} '
-                '— $variantsLeft other body(ies) under that id still to try',
+                '— other replicas under that id still to try',
           );
           continue;
         }

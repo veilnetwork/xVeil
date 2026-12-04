@@ -15,7 +15,8 @@ import 'package:crypto/crypto.dart' as crypto;
 ///
 /// Wire form is compact JSON with short keys so re-sends stay cheap:
 ///   {c:callId, k:type, m:{a,v,s}, p:posture, t:{k,r,e}, mk:mediaKey, r:reason,
-///    mr:mediaRepairRequested, cm:{a,v,s} capture, ap:{n,d,cd,bd,td,g,i} audio playout,
+///    mr:mediaRepairRequested, vr:videoRepairRequested, cm:{a,v,s} capture,
+///    ap:{n,d,cd,bd,td,g,i} audio playout,
 ///    v:protocolVersion, ts:sentAtMs}
 /// Unknown keys are ignored on decode, and an unknown [type]/[posture]/[kind]
 /// enum index decodes to its `.unknown` sentinel so a newer peer's additions
@@ -464,6 +465,7 @@ class CallSignal {
     this.reason,
     this.capture,
     this.mediaRepairRequested = false,
+    this.videoRepairRequested = false,
     this.relayRecoverySuggested = false,
     this.audioPlayout,
     this.p2pUpgradeAllowed,
@@ -522,6 +524,9 @@ class CallSignal {
   /// this receiver for the repair grace period. The sender should refresh its
   /// anonymous outbound route; older peers ignore this additive key.
   final bool mediaRepairRequested;
+
+  /// Asks the peer to recover stalled visual media during a live audio call.
+  final bool videoRepairRequested;
 
   /// Direct-call health sent after this endpoint loses its direct sender
   /// during a network change and is admitted again on the overlay. The peer
@@ -589,6 +594,7 @@ class CallSignal {
         selectedEndpoint == null &&
         capture == null &&
         !mediaRepairRequested &&
+        !videoRepairRequested &&
         audioPlayout == null &&
         compactHealthReady == null &&
         replyDevice == null;
@@ -608,6 +614,7 @@ class CallSignal {
     CallEndReason? reason,
     CallMedia? capture,
     bool? mediaRepairRequested,
+    bool? videoRepairRequested,
     bool? relayRecoverySuggested,
     CallAudioPlayoutFeedback? audioPlayout,
     bool? p2pUpgradeAllowed,
@@ -626,6 +633,7 @@ class CallSignal {
     reason: reason ?? this.reason,
     capture: capture ?? this.capture,
     mediaRepairRequested: mediaRepairRequested ?? this.mediaRepairRequested,
+    videoRepairRequested: videoRepairRequested ?? this.videoRepairRequested,
     relayRecoverySuggested:
         relayRecoverySuggested ?? this.relayRecoverySuggested,
     audioPlayout: audioPlayout ?? this.audioPlayout,
@@ -651,6 +659,7 @@ class CallSignal {
     // `{}` would silently delete the one posture the peer most needs to see.
     if (capture != null) 'cm': capture!.toJson(),
     if (mediaRepairRequested) 'mr': true,
+    if (videoRepairRequested) 'vr': true,
     if (relayRecoverySuggested) 'rh': true,
     if (audioPlayout != null) 'ap': audioPlayout!.toJson(),
     if (p2pUpgradeAllowed != null) 'pu': p2pUpgradeAllowed,
@@ -701,6 +710,7 @@ class CallSignal {
             ? null
             : CallMedia.fromJson((j['cm'] as Map).cast<String, dynamic>()),
         mediaRepairRequested: j['mr'] == true,
+        videoRepairRequested: j['vr'] == true,
         relayRecoverySuggested: j['rh'] == true,
         audioPlayout: CallAudioPlayoutFeedback.fromJson(j['ap']),
         p2pUpgradeAllowed: j['pu'] is bool ? j['pu'] as bool : null,

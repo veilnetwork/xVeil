@@ -1173,27 +1173,26 @@ class GroupCallService {
     final call = _current;
     if (call == null || !call.isLive || !call.isJoined(_groups.selfId)) return;
     final attempt = _callAttemptEpoch;
-    await _groups.broadcastGroupCallSignal(
-      call.groupId,
-      channelId: call.channelId,
-      callId: call.callId,
-      type: GroupCallSignalType.heartbeat,
-      // A renegotiation is a live frame and can be lost. Every heartbeat
-      // repeats the current posture so peers converge within one liveness tick
-      // instead of retaining a stale mic/camera state indefinitely.
-      media: _localMedia(call),
+    // Outbound notification and local receive deadlines are independent.
+    // The group service coalesces overlapping best-effort heartbeats.
+    unawaited(
+      _groups.broadcastGroupCallSignal(
+        call.groupId,
+        channelId: call.channelId,
+        callId: call.callId,
+        type: GroupCallSignalType.heartbeat,
+        // Repeat capture posture even if the last renegotiation was lost.
+        media: _localMedia(call),
+        canPublish: () => _stillCurrent(call, attempt) != null,
+      ),
     );
-    // The broadcast above is awaited, so the liveness verdict below has to be
-    // computed against — and written back onto — the call as it stands now.
-    final live = _stillCurrent(call, attempt);
-    if (live == null) return;
-    _maybeRequestMediaRepair(live);
+    _maybeRequestMediaRepair(call);
     final now = _now();
     final participants = Map<String, GroupCallParticipant>.from(
-      live.participants,
+      call.participants,
     );
     var changed = false;
-    for (final participant in live.participants.values) {
+    for (final participant in call.participants.values) {
       if (participant.nodeId == _groups.selfId) continue;
       final mediaAt = _media?.lastMediaRxAt(participant.nodeId);
       final aliveAt = mediaAt != null && mediaAt.isAfter(participant.lastSeenAt)
@@ -1205,7 +1204,7 @@ class GroupCallService {
       }
     }
     if (changed) {
-      _set(live.copyWith(participants: participants));
+      _set(call.copyWith(participants: participants));
       await _syncMedia();
     }
   }

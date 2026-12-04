@@ -273,6 +273,10 @@ abstract class CallMediaController {
   /// delayed — signaling silence alone must not drop a call that's clearly up.
   DateTime? get lastMediaRxAt => null;
 
+  bool get hasVideoReceiveTelemetry => false;
+  DateTime? get lastVideoRxAt => null;
+  bool get videoSendingPaused => false;
+
   /// Recheck this call's accepted media independently of its periodic cache.
   /// Null means unavailable; callers still apply the normal liveness deadline.
   Future<DateTime?> readLatestMediaRxAt() async => null;
@@ -637,6 +641,8 @@ class CallService {
   int? _lastPeerHealthAtMs;
   int? _lastAppliedPeerRepairAtMs;
   DateTime? _peerAudioExpectedSince;
+  DateTime? _peerVideoExpectedSince;
+  DateTime? _lastVideoRepairAt;
   DateTime? _peerMediaResumedAt;
   bool _peerConfirmedAfterConnect = false;
   bool _started = false;
@@ -1879,8 +1885,8 @@ class CallService {
   /// "on" in an audio-only call does not claim to be sending video.
   CallMedia _localCapture(Call c) => CallMedia(
     audio: c.micOn,
-    video: c.media.video && c.cameraOn,
-    screen: c.media.video && c.screenOn,
+    video: c.media.video && c.cameraOn && _media?.videoSendingPaused != true,
+    screen: c.media.video && c.screenOn && _media?.videoSendingPaused != true,
   );
 
   /// Push the local capture posture to the peer out of the heartbeat's cycle,
@@ -2334,6 +2340,17 @@ class CallService {
         // evidence that OUR outbound media is black-holed after its first hop.
         if (sig.mediaRepairRequested) {
           unawaited(_repairMediaRoute(peer, sig.callId, peerRequestAtMs: at));
+        } else if (sig.videoRepairRequested &&
+            live != null &&
+            (_localCapture(live).video || _localCapture(live).screen)) {
+          unawaited(
+            _repairMediaRoute(
+              peer,
+              sig.callId,
+              peerRequestAtMs: at,
+              visualOnly: true,
+            ),
+          );
         }
         break;
       case CallSignalType.renegotiate:
@@ -2627,6 +2644,7 @@ class CallService {
     String callId, {
     int? peerRequestAtMs,
     Future<bool> Function()? localRebuild,
+    bool visualOnly = false,
   }) async {
     final media = _media;
     final before = _current;
@@ -2733,6 +2751,7 @@ class CallService {
       }
       return;
     }
+    if (!repaired && visualOnly) return;
     if (!repaired && actual == null) {
       // The OS may already have switched networks while the notification
       // to the node is still queued. A failed rebuild can finish in that gap.
@@ -2965,6 +2984,7 @@ class CallService {
     if (signal.transport?.kind != CallTransportKind.p2p ||
         signal.onBehalfOf != null ||
         signal.mediaRepairRequested ||
+        signal.videoRepairRequested ||
         at == null ||
         at <= _lastTransportInfoAtMs ||
         at < _lastPeerRouteHealthAtMs) {
@@ -4336,6 +4356,7 @@ class CallService {
         signal.onBehalfOf == null &&
         signal.compactHealthReady == true &&
         !signal.mediaRepairRequested &&
+        !signal.videoRepairRequested &&
         _signalProtocolVersion >= kCallCompactHealthMinVersion &&
         (call.peerProtocolVersion ?? 1) >= kCallCompactHealthMinVersion &&
         !_mediaReceiveNeedsRepair(call) &&
@@ -4525,6 +4546,10 @@ class CallService {
       }
       final receiveNeedsRepair =
           c.status == CallStatus.active && _mediaReceiveNeedsRepair(c);
+      final videoNeedsRepair = !receiveNeedsRepair && _takeVideoRepair(c, now);
+      if (videoNeedsRepair) {
+        unawaited(_repairMediaRoute(c.peer, c.callId, visualOnly: true));
+      }
       if (receiveNeedsRepair) {
         if (c.transport == CallTransportKind.relay) {
           // The peer repair request uses the same live network as media. If
@@ -4550,6 +4575,7 @@ class CallService {
       // An urgent report/capture announcement already carries this health
       // state. Keep liveness checks and route repair, coalesce its duplicate.
       if (!receiveNeedsRepair &&
+          !videoNeedsRepair &&
           _audioFeedbackSchedule.attemptedRecently(_now())) {
         return;
       }
@@ -4566,6 +4592,7 @@ class CallService {
                 ? _lateP2PConsent
                 : null,
             mediaRepairRequested: receiveNeedsRepair,
+            videoRepairRequested: videoNeedsRepair,
             capture: _localCapture(c),
             audioPlayout: _media?.audioPlayoutFeedback,
             sentAtMs: _now().millisecondsSinceEpoch,
@@ -4733,6 +4760,37 @@ class CallService {
     _peerConfirmedAfterConnect = false;
   }
 
+  bool _takeVideoRepair(Call call, DateTime now) {
+    final media = _media;
+    final expected = _peerVideoExpectedSince;
+    if (expected == null ||
+        call.status != CallStatus.active ||
+        !(call.media.video || call.media.screen) ||
+        _networkOffline ||
+        _relayRebuildInProgress ||
+        _mediaRepair?.epoch == _mediaOperationEpoch ||
+        media == null ||
+        !media.hasVideoReceiveTelemetry ||
+        media.isRepairingReceiveSession) {
+      return false;
+    }
+    final session = media.receiveSessionStartedAt;
+    var since = session != null && session.isAfter(expected)
+        ? session
+        : expected;
+    final latest = media.lastVideoRxAt;
+    if (latest != null && latest.isAfter(since)) since = latest;
+    final previous = _lastVideoRepairAt;
+    // A single advisory per outage. New video or a new capture posture
+    // rearms it; audio continues through an intentional or prolonged pause.
+    if (now.difference(since) < kCallMediaRepairAfter * 2 ||
+        (previous != null && (latest == null || !latest.isAfter(previous)))) {
+      return false;
+    }
+    _lastVideoRepairAt = now;
+    return true;
+  }
+
   bool _mediaReceiveNeedsRepair(
     Call call, {
     Duration after = kCallMediaRepairAfter,
@@ -4804,6 +4862,8 @@ class CallService {
     if (_current?.callId != call.callId) {
       _resetLateP2P();
       _peerAudioExpectedSince = null;
+      _peerVideoExpectedSince = null;
+      _lastVideoRepairAt = null;
       _peerMediaResumedAt = null;
       _peerHealthTimestamps.clear();
       _lastPeerHealthAtMs = null;
@@ -4817,6 +4877,18 @@ class CallService {
       _pendingRelayAtMs = null;
       _outgoingProposal = null;
       _directSessionUnavailable = false;
+    }
+    if (call.peerCapture?.video == true || call.peerCapture?.screen == true) {
+      final previous = _current?.peerCapture;
+      if (_peerVideoExpectedSince == null ||
+          previous?.video != call.peerCapture?.video ||
+          previous?.screen != call.peerCapture?.screen) {
+        _peerVideoExpectedSince = _now();
+        _lastVideoRepairAt = null;
+      }
+    } else {
+      _peerVideoExpectedSince = null;
+      _lastVideoRepairAt = null;
     }
     // A repeated "mic on" heartbeat must not restart the audio outage clock.
     // A real unmute gets a full startup grace before requesting route repair.

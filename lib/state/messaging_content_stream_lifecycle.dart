@@ -375,6 +375,9 @@ class _TrackedPullStream implements ConnectionAwareReliableStream {
   final bool direct;
   final void Function() _onDone;
   bool _done = false;
+  Future<void>? _closing;
+  Future<void>? _aborting;
+  final _abortFinished = Completer<void>();
 
   @override
   bool get isConnected {
@@ -391,18 +394,40 @@ class _TrackedPullStream implements ConnectionAwareReliableStream {
       _inner.read(maxBytes: maxBytes);
 
   @override
-  Future<void> close() => _finish(_inner.close);
+  Future<void> close() {
+    if (_done) return Future<void>.value();
+    return _closing ??= _close();
+  }
 
   @override
-  Future<void> abort() => _finish(_inner.abort);
+  Future<void> abort() {
+    if (_done) return Future<void>.value();
+    return _aborting ??= _abort();
+  }
 
-  Future<void> _finish(Future<void> Function() action) async {
+  Future<void> _close() async {
+    try {
+      await Future.any<void>([
+        Future<void>.sync(_inner.close),
+        _abortFinished.future,
+      ]);
+    } finally {
+      if (_aborting == null) _finish();
+    }
+  }
+
+  Future<void> _abort() async {
+    try {
+      await _inner.abort();
+    } finally {
+      _finish();
+      _abortFinished.complete();
+    }
+  }
+
+  void _finish() {
     if (_done) return;
     _done = true;
-    try {
-      await action();
-    } finally {
-      _onDone();
-    }
+    _onDone();
   }
 }

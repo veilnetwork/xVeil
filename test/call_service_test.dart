@@ -4845,6 +4845,57 @@ void main() {
       });
     }
 
+    test('silent video requests one recovery while audio flows on relay', () {
+      fakeAsync((async) {
+        final wire = _FakeMessaging();
+        final media = _FakeMedia()
+          ..openedTransport = CallTransportKind.relay
+          ..audioTelemetry = true
+          ..videoTelemetry = true;
+        final svc = CallService(wire, now: () => clock.now(), media: media)
+          ..start();
+        const id = 'audit-video-path';
+        wire.onCallSignal!(
+          peer,
+          const CallSignal(
+            callId: id,
+            type: CallSignalType.offer,
+            posture: CallPosture.direct,
+            media: CallMedia(audio: true, video: true),
+          ),
+        );
+        svc.accept();
+        async.flushMicrotasks();
+        expect(svc.current?.transport, CallTransportKind.relay);
+        for (var i = 0; i < 12; i++) {
+          media.rxAt = media.audioRxAt = clock.now();
+          wire.onCallSignal!(
+            peer,
+            CallSignal(
+              callId: id,
+              type: CallSignalType.health,
+              capture: const CallMedia(audio: true, video: true),
+              sentAtMs: clock.now().millisecondsSinceEpoch,
+            ),
+          );
+          async.elapse(kCallHeartbeatInterval);
+          async.flushMicrotasks();
+        }
+        expect(svc.current?.status, CallStatus.active);
+        expect(media.repairs, 1);
+        expect(
+          wire.sent.where((signal) => signal.videoRepairRequested),
+          hasLength(1),
+        );
+        expect(
+          wire.sent.where((signal) => signal.mediaRepairRequested),
+          isEmpty,
+        );
+        svc.dispose();
+        async.flushMicrotasks();
+      });
+    });
+
     test('silent relay repairs locally without a peer heartbeat', () {
       fakeAsync((async) {
         final fake = _FakeMessaging();
@@ -14109,6 +14160,11 @@ class _FakeMedia extends CallMediaController {
 
   @override
   bool get hasAudioReceiveTelemetry => audioTelemetry;
+
+  bool videoTelemetry = false;
+
+  @override
+  bool get hasVideoReceiveTelemetry => videoTelemetry;
 
   @override
   DateTime? get lastAudioRxAt => audioRxAt;

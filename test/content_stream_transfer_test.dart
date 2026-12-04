@@ -385,6 +385,35 @@ class _OnCloseStream implements ReliableStream {
   }
 }
 
+class _HeldCloseStream implements ReliableStream {
+  _HeldCloseStream(this._inner);
+
+  final ReliableStream _inner;
+  final closing = Completer<void>();
+  final release = Completer<void>();
+  int aborts = 0;
+
+  @override
+  Future<void> write(Uint8List data) => _inner.write(data);
+
+  @override
+  Future<Uint8List> read({int maxBytes = 65536}) =>
+      _inner.read(maxBytes: maxBytes);
+
+  @override
+  Future<void> close() async {
+    closing.complete();
+    await release.future;
+    await _inner.close();
+  }
+
+  @override
+  Future<void> abort() async {
+    aborts++;
+    await _inner.abort();
+  }
+}
+
 class _GateWriteStream implements ReliableStream {
   _GateWriteStream(
     this._inner, {
@@ -2891,6 +2920,25 @@ void main() {
       expect(await sB.loadFile(cid), data);
     },
   );
+
+  test('dispose aborts a pull while its graceful close is pending', () async {
+    final cid = await advertiseFromA(_rnd(90000, 703), name: 'close.bin');
+    final stream = Completer<_HeldCloseStream>();
+    tB.openStreamWrappers.add((inner) {
+      final held = _HeldCloseStream(inner);
+      stream.complete(held);
+      return held;
+    });
+    expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+    final held = await stream.future.timeout(const Duration(seconds: 5));
+    try {
+      await held.closing.future.timeout(const Duration(seconds: 5));
+      await mB.dispose().timeout(const Duration(milliseconds: 500));
+      expect(held.aborts, 1);
+    } finally {
+      held.release.complete();
+    }
+  });
 
   test(
     'always-online session serves a proven contact device over P2P',

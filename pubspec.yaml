@@ -122,6 +122,8 @@ dependencies:
     path: third_party/veil/flutter/veil_flutter
   # OS network changes must wake the running node even while the UI stays open.
   connectivity_plus: ^6.1.5
+  connectivity_plus_platform_interface: ^2.1.0
+  nm: ^0.5.0
   # Call media engine (audio/video/screen over veil): Dart control surface for
   # libveil_media.dylib (codec-stripped libwebrtc), loaded via process().
   veil_media:

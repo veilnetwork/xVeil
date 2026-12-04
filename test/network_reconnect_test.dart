@@ -144,6 +144,36 @@ void main() {
     },
   );
 
+  test('fallback Wi-Fi events trigger a new attachment notification', () async {
+    final connectivity = _Connectivity();
+    final source = NetworkObservationSource(connectivity, isAndroid: false);
+    final attempts = <NetworkAttachment>[];
+    final observer = NetworkReconnect.observations(
+      current: source.current,
+      changes: source.changes,
+      notify: (attachment, _) async {
+        attempts.add(attachment);
+      },
+    );
+    try {
+      await observer.start();
+      connectivity.changes.add([ConnectivityResult.wifi]);
+      await _flush();
+      expect(attempts, [NetworkAttachment.wifi, NetworkAttachment.wifi]);
+      connectivity.changes.add([ConnectivityResult.none]);
+      await _flush();
+      expect(attempts, [
+        NetworkAttachment.wifi,
+        NetworkAttachment.wifi,
+        NetworkAttachment.offline,
+      ]);
+    } finally {
+      await observer.dispose();
+      await source.dispose();
+      await connectivity.changes.close();
+    }
+  });
+
   test('a discovery economy error does not prevent the handover', () {
     fakeAsync((clock) {
       final actions = <Object>[];
@@ -912,7 +942,6 @@ void main() {
       clock.flushMicrotasks();
       expect(b.observed, [NetworkAttachment.cellular]);
       container.read(realStackProvider.notifier).state = stackB;
-      connectivity.changes.add([ConnectivityResult.mobile]);
       clock.flushMicrotasks();
       expect(b.observed, [NetworkAttachment.cellular]);
       expect(a.observed, [NetworkAttachment.wifi, NetworkAttachment.cellular]);

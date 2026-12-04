@@ -2,9 +2,12 @@ import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:connectivity_plus_platform_interface/connectivity_plus_platform_interface.dart'
+    show ConnectivityPlatform;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:nm/nm.dart';
 
 import '../data/transport/veil_transport.dart';
 import 'network_retry.dart';
@@ -61,8 +64,38 @@ class NetworkObservation {
   }
 }
 
+class _RawConnectivity implements Connectivity {
+  @override
+  Future<List<ConnectivityResult>> checkConnectivity() =>
+      ConnectivityPlatform.instance.checkConnectivity();
+
+  @override
+  Stream<List<ConnectivityResult>> get onConnectivityChanged =>
+      !kIsWeb && Platform.isLinux
+      ? _watchLinuxDefaultConnection()
+      : ConnectivityPlatform.instance.onConnectivityChanged;
+
+  Stream<List<ConnectivityResult>> _watchLinuxDefaultConnection() async* {
+    final client = NetworkManagerClient();
+    try {
+      await client.connect();
+      await for (final changes in client.propertiesChanged) {
+        // connectivity_plus only observes Connectivity on Linux. A new
+        // default connection can keep both that value and the link type.
+        if (changes.contains('PrimaryConnection') ||
+            changes.contains('PrimaryConnectionType') ||
+            changes.contains('Connectivity')) {
+          yield await checkConnectivity();
+        }
+      }
+    } finally {
+      await client.close();
+    }
+  }
+}
+
 final networkConnectivityProvider = Provider<Connectivity>(
-  (_) => Connectivity(),
+  (_) => _RawConnectivity(),
 );
 
 final networkObservationSourceProvider = Provider<NetworkObservationSource>((
@@ -109,6 +142,9 @@ class NetworkObservationSource {
   bool _fallback = false;
   bool _disposed = false;
   int _observations = 0;
+  // Negative revisions belong to the fallback observer and never collide
+  // with Android's native generations.
+  int _legacyRevision = -1;
 
   Stream<NetworkObservation> get changes => _events.stream;
 
@@ -127,9 +163,13 @@ class NetworkObservationSource {
   }
 
   Future<NetworkObservation> _currentLegacy() async {
-    final reading = _legacyRead ??= Future.sync(
-      connectivity.checkConnectivity,
-    ).then(NetworkObservation.types);
+    final reading = _legacyRead ??= Future.sync(connectivity.checkConnectivity)
+        .then(
+          (results) => NetworkObservation(
+            networkAttachmentOf(results),
+            revision: _legacyRevision,
+          ),
+        );
     try {
       return await reading;
     } finally {
@@ -149,10 +189,13 @@ class NetworkObservationSource {
     if (_fallback || _disposed) return;
     _fallback = true;
     unawaited(_native?.cancel());
-    _legacy = connectivity.onConnectivityChanged.listen(
-      (results) => _publish(NetworkObservation.types(results)),
-      onError: (Object _) {},
-    );
+    _legacy = connectivity.onConnectivityChanged.listen((results) {
+      final attachment = networkAttachmentOf(results);
+      // While offline there is no route to hand over. Keep its revision
+      // stable even when several interfaces report their disconnection.
+      if (attachment != NetworkAttachment.offline) _legacyRevision--;
+      _publish(NetworkObservation(attachment, revision: _legacyRevision));
+    }, onError: (Object _) {});
     // A native stream may fail after its initial snapshot has been applied.
     // Seed its replacement even if the legacy source emits no immediate event.
     if (reseed) unawaited(_seedFallback());
