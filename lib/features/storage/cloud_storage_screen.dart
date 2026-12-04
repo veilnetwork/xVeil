@@ -2341,6 +2341,7 @@ class _SharedDocumentSection extends StatefulWidget {
 class _SharedDocumentSectionState extends State<_SharedDocumentSection> {
   StreamSubscription<void>? _subscription;
   List<CloudDocumentView> _documents = const [];
+  int _readTicket = 0;
 
   @override
   void initState() {
@@ -2351,25 +2352,47 @@ class _SharedDocumentSectionState extends State<_SharedDocumentSection> {
   @override
   void didUpdateWidget(covariant _SharedDocumentSection oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.service, widget.service)) _listen();
+    if (!identical(oldWidget.service, widget.service)) {
+      _documents = const [];
+      _listen();
+    }
   }
 
   void _listen() {
+    final service = widget.service;
     unawaited(_subscription?.cancel());
-    _subscription = widget.service.changes.listen((_) => _reload());
+    _subscription = service.changes.listen((_) {
+      if (mounted && identical(service, widget.service)) unawaited(_reload());
+    });
     unawaited(_reload());
   }
 
   Future<void> _reload() async {
-    final documents = await widget.service.listDocuments();
-    if (mounted) setState(() => _documents = documents);
+    final service = widget.service;
+    final ticket = ++_readTicket;
+    try {
+      final documents = await service.listDocuments();
+      if (mounted &&
+          ticket == _readTicket &&
+          identical(service, widget.service)) {
+        setState(() => _documents = documents);
+      }
+    } catch (_) {
+      // The store can be closing during an identity switch. Keep the last
+      // confirmed list for this service until another refresh succeeds.
+    }
   }
 
   Future<void> _open(CloudDocumentView document) async {
+    final service = widget.service;
+    final cloud = widget.cloud;
     var manage = false;
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (pageContext) {
+          if (!mounted || !identical(service, widget.service)) {
+            return Scaffold(appBar: AppBar());
+          }
           void close() => Navigator.pop(pageContext);
           void openManage() {
             manage = true;
@@ -2378,21 +2401,21 @@ class _SharedDocumentSectionState extends State<_SharedDocumentSection> {
 
           final editor = switch (document.root.kind) {
             CloudDocumentKind.note => CloudSharedDocumentEditor(
-              service: widget.service,
+              service: service,
               documentId: document.root.documentId.hex,
               onClose: close,
               onManage: openManage,
             ),
             CloudDocumentKind.taskList ||
             CloudDocumentKind.calendar => CloudCollectionEditor(
-              service: widget.service,
+              service: service,
               documentId: document.root.documentId.hex,
               onClose: close,
               onManage: openManage,
             ),
             CloudDocumentKind.fileCollection => _SharedFolderScreen(
-              service: widget.service,
-              cloud: widget.cloud,
+              service: service,
+              cloud: cloud,
               documentId: document.root.documentId.hex,
               onClose: close,
               onManage: openManage,
@@ -2402,21 +2425,29 @@ class _SharedDocumentSectionState extends State<_SharedDocumentSection> {
         },
       ),
     );
-    if (manage && mounted) await _manage(document);
-    if (mounted) await _reload();
+    if (!mounted || !identical(service, widget.service)) return;
+    if (manage) await _manage(document);
+    if (mounted && identical(service, widget.service)) await _reload();
   }
 
   Future<void> _manage(CloudDocumentView document) async {
+    final service = widget.service;
+    final cloud = widget.cloud;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (context) => _DocumentAclSheet(
-        service: widget.service,
-        cloud: widget.cloud,
-        documentId: document.root.documentId.hex,
-      ),
+      builder: (context) {
+        if (!mounted || !identical(service, widget.service)) {
+          return const SizedBox.shrink();
+        }
+        return _DocumentAclSheet(
+          service: service,
+          cloud: cloud,
+          documentId: document.root.documentId.hex,
+        );
+      },
     );
   }
 

@@ -34,13 +34,47 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
   bool _busy = false;
   bool _dirty = false;
   bool _remoteChanged = false;
+  bool _readFailed = false;
+  bool _requiresRefresh = false;
+  int _binding = 0;
+  int _readTicket = 0;
+  int _remoteRevision = 0;
+
+  bool _stillOpen(int binding) => mounted && binding == _binding;
+  bool get _canEdit => _state?.canEdit == true && !_busy && !_requiresRefresh;
 
   @override
   void initState() {
     super.initState();
+    _bind();
+  }
+
+  @override
+  void didUpdateWidget(covariant CloudSharedDocumentEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.service, widget.service) ||
+        oldWidget.documentId != widget.documentId) {
+      _bind();
+    }
+  }
+
+  void _bind() {
+    final binding = ++_binding;
+    unawaited(_subscription?.cancel());
+    _replaceController(null);
+    _state = null;
+    _typingStyle = const CloudRichTextStyle();
+    _loading = true;
+    _busy = false;
+    _dirty = false;
+    _remoteChanged = false;
+    _readFailed = false;
+    _requiresRefresh = false;
     _subscription = widget.service.changes.listen((_) {
+      if (!_stillOpen(binding)) return;
+      _remoteRevision++;
       if (_dirty || _busy) {
-        if (mounted) setState(() => _remoteChanged = true);
+        setState(() => _remoteChanged = true);
       } else {
         unawaited(_load());
       }
@@ -49,26 +83,56 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
   }
 
   Future<void> _load() async {
-    final state = await widget.service.loadRichText(widget.documentId);
-    if (!mounted) return;
+    final binding = _binding;
+    final ticket = ++_readTicket;
+    final revision = _remoteRevision;
+    CloudRichTextDocumentState? state;
+    var failed = false;
+    try {
+      state = await widget.service.loadRichText(widget.documentId);
+    } catch (_) {
+      failed = true;
+    }
+    if (!_stillOpen(binding) || ticket != _readTicket) return;
+    // The change listener can begin a read before the first local edit.
+    // Recheck the draft before replacing the controller or its CRDT base.
+    if (_dirty) {
+      setState(() => _remoteChanged = true);
+      return;
+    }
+    if (failed || (state == null && _requiresRefresh)) {
+      setState(() {
+        _loading = false;
+        _readFailed = true;
+      });
+      return;
+    }
     final next = state == null
         ? null
         : _CloudRichTextController(state.snapshot);
-    final prior = _controller;
     setState(() {
       _state = state;
-      _controller = next;
+      _replaceController(next);
       _typingStyle = const CloudRichTextStyle();
       _loading = false;
-      _dirty = false;
-      _remoteChanged = false;
+      _remoteChanged = revision != _remoteRevision;
+      _readFailed = false;
+      _requiresRefresh = false;
     });
-    prior?.dispose();
+  }
+
+  void _replaceController(_CloudRichTextController? next) {
+    final prior = _controller;
+    _controller = next;
+    if (prior != null) {
+      // The old EditableText still owns the controller until this frame ends.
+      WidgetsBinding.instance.addPostFrameCallback((_) => prior.dispose());
+    }
   }
 
   void _changed(String _) {
     final controller = _controller;
-    if (controller == null) return;
+    if (controller == null || !_canEdit) return;
     controller.reconcile(_typingStyle);
     setState(() => _dirty = true);
   }
@@ -82,35 +146,30 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
   Future<void> _save() async {
     final state = _state;
     final controller = _controller;
-    if (state == null || controller == null || !state.canEdit || _busy) return;
+    if (state == null || controller == null || !_canEdit) return;
+    final binding = _binding;
+    final text = controller.text;
+    final styles = List<CloudRichTextStyle>.of(controller.styles);
     setState(() => _busy = true);
+    _readTicket++;
     CloudDocumentMutationResult? result;
     try {
       result = await widget.service.saveRichText(
         widget.documentId,
         base: state.snapshot,
-        text: controller.text,
-        styles: controller.styles,
+        text: text,
+        styles: styles,
       );
     } catch (_) {
       result = null;
     }
-    if (!mounted) return;
-    final l = AppL10n.of(context);
-    _notice(
-      result == null
-          ? l.cloudRichFailed
-          : result.fullyQueued
-          ? l.cloudRichSaved
-          : l.cloudSharedPartial,
-    );
-    setState(() => _busy = false);
-    if (result != null) await _load();
+    await _finishMutation(binding, result);
   }
 
   Future<void> _deleteVisible() async {
     final state = _state;
-    if (state == null || !state.canEdit || _busy) return;
+    if (state == null || !_canEdit) return;
+    final binding = _binding;
     final l = AppL10n.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
@@ -129,8 +188,9 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !_stillOpen(binding) || !_canEdit) return;
     setState(() => _busy = true);
+    _readTicket++;
     CloudDocumentMutationResult? result;
     try {
       result = await widget.service.deleteRichTextDocument(
@@ -140,15 +200,40 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
     } catch (_) {
       result = null;
     }
-    if (!mounted) return;
-    _notice(result == null ? l.cloudRichFailed : l.cloudRichDeleted);
+    await _finishMutation(binding, result, deleting: true);
+  }
+
+  Future<void> _finishMutation(
+    int binding,
+    CloudDocumentMutationResult? result, {
+    bool deleting = false,
+  }) async {
+    if (!_stillOpen(binding)) return;
+    if (result != null) {
+      // Edits are durable. Keep the saved text visible and block further edits
+      // until the operation's new CRDT base can be read.
+      _dirty = false;
+      _requiresRefresh = true;
+      await _load();
+    }
+    if (!mounted || !_stillOpen(binding)) return;
     setState(() => _busy = false);
-    if (result != null) await _load();
+    final l = AppL10n.of(context);
+    _notice(
+      result == null
+          ? l.cloudRichFailed
+          : !result.fullyQueued
+          ? l.cloudSharedPartial
+          : deleting
+          ? l.cloudRichDeleted
+          : l.cloudRichSaved,
+    );
+    if (result != null && _remoteChanged && !_readFailed) unawaited(_load());
   }
 
   void _toggle(CloudRichTextStyle Function(CloudRichTextStyle) transform) {
     final controller = _controller;
-    if (controller == null || _state?.canEdit != true) return;
+    if (controller == null || !_canEdit) return;
     final range = controller.graphemeSelection;
     if (range.$1 == range.$2) {
       setState(() => _typingStyle = transform(_typingStyle));
@@ -160,7 +245,7 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
 
   void _setBlock(CloudRichTextBlock block) {
     final controller = _controller;
-    if (controller == null || _state?.canEdit != true) return;
+    if (controller == null || !_canEdit) return;
     final range = controller.lineGraphemeSelection;
     if (range.$1 == range.$2) {
       setState(() => _typingStyle = _typingStyle.copyWith(block: block));
@@ -184,6 +269,12 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
     super.dispose();
   }
 
+  Widget _retryButton(AppL10n l) => TextButton(
+    key: const ValueKey('cloud-rich-retry'),
+    onPressed: _busy || _dirty ? null : _load,
+    child: Text(l.startupRetry),
+  );
+
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
@@ -193,7 +284,14 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
       return const SafeArea(child: Center(child: CircularProgressIndicator()));
     }
     if (state == null || controller == null) {
-      return SafeArea(child: Center(child: Text(l.cloudRichFailed)));
+      return SafeArea(
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [Text(l.cloudRichFailed), _retryButton(l)],
+          ),
+        ),
+      );
     }
     final editable = state.canEdit;
     return SafeArea(
@@ -242,7 +340,7 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
                         IconButton(
                           key: const ValueKey('cloud-rich-save'),
                           tooltip: l.cloudRichSave,
-                          onPressed: _dirty ? _save : null,
+                          onPressed: _canEdit && _dirty ? _save : null,
                           icon: const Icon(Icons.save_outlined),
                         ),
                     ],
@@ -257,6 +355,13 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
                 ],
               ),
             ),
+            if (_readFailed)
+              _NoticeBanner(
+                icon: Icons.sync_problem_outlined,
+                text: l.cloudRichFailed,
+                color: Theme.of(context).colorScheme.errorContainer,
+                action: _retryButton(l),
+              ),
             if (state.snapshot.hasConcurrentRecovery)
               _NoticeBanner(
                 icon: Icons.call_split_outlined,
@@ -282,7 +387,7 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
                 child: TextField(
                   key: const ValueKey('cloud-rich-editor'),
                   controller: controller,
-                  readOnly: !editable,
+                  readOnly: !_canEdit,
                   expands: true,
                   minLines: null,
                   maxLines: null,
@@ -307,12 +412,12 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
                     IconButton(
                       key: const ValueKey('cloud-rich-delete'),
                       tooltip: l.cloudRichDelete,
-                      onPressed: _busy ? null : _deleteVisible,
+                      onPressed: _canEdit ? _deleteVisible : null,
                       icon: const Icon(Icons.delete_sweep_outlined),
                     ),
                     const Spacer(),
                     FilledButton.icon(
-                      onPressed: _busy || !_dirty ? null : _save,
+                      onPressed: _canEdit && _dirty ? _save : null,
                       icon: const Icon(Icons.save_outlined),
                       label: Text(l.cloudRichSave),
                     ),
@@ -370,9 +475,11 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
           key: const ValueKey('cloud-rich-block'),
           value: _typingStyle.block,
           underline: const SizedBox.shrink(),
-          onChanged: (value) {
-            if (value != null) _setBlock(value);
-          },
+          onChanged: !_canEdit
+              ? null
+              : (value) {
+                  if (value != null) _setBlock(value);
+                },
           items: [
             DropdownMenuItem(
               value: CloudRichTextBlock.paragraph,
@@ -412,7 +519,7 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
   }) => IconButton(
     key: ValueKey('cloud-rich-$key'),
     tooltip: tooltip,
-    onPressed: onPressed,
+    onPressed: _canEdit ? onPressed : null,
     icon: Icon(icon),
   );
 }
@@ -422,11 +529,13 @@ class _NoticeBanner extends StatelessWidget {
     required this.icon,
     required this.text,
     required this.color,
+    this.action,
   });
 
   final IconData icon;
   final String text;
   final Color color;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) => ColoredBox(
@@ -438,6 +547,7 @@ class _NoticeBanner extends StatelessWidget {
           Icon(icon, size: 18),
           const SizedBox(width: 8),
           Expanded(child: Text(text)),
+          ?action,
         ],
       ),
     ),

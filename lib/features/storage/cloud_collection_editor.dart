@@ -30,37 +30,61 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
   CloudCollectionDocumentState? _state;
   bool _loading = true;
   bool _busy = false;
+  bool _readFailed = false;
+  bool _requiresRefresh = false;
+  int _binding = 0;
+  int _readTicket = 0;
+
+  bool _stillOpen(int binding) => mounted && binding == _binding;
+  bool get _canEdit => _state?.canEdit == true && !_busy && !_requiresRefresh;
 
   @override
   void initState() {
     super.initState();
-    _listen();
-    unawaited(_load());
+    _bind();
   }
 
   @override
   void didUpdateWidget(covariant CloudCollectionEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.service, widget.service)) _listen();
     if (!identical(oldWidget.service, widget.service) ||
         oldWidget.documentId != widget.documentId) {
-      _loading = true;
-      _state = null;
-      unawaited(_load());
+      _bind();
     }
   }
 
-  void _listen() {
+  void _bind() {
+    final binding = ++_binding;
+    _loading = true;
+    _state = null;
+    _busy = false;
+    _readFailed = false;
+    _requiresRefresh = false;
     unawaited(_subscription?.cancel());
-    _subscription = widget.service.changes.listen((_) => _load());
+    _subscription = widget.service.changes.listen((_) {
+      if (_stillOpen(binding)) unawaited(_load());
+    });
+    unawaited(_load());
   }
 
   Future<void> _load() async {
-    final state = await widget.service.loadCollection(widget.documentId);
-    if (!mounted) return;
+    final binding = _binding;
+    final ticket = ++_readTicket;
+    CloudCollectionDocumentState? state;
+    var failed = false;
+    try {
+      state = await widget.service.loadCollection(widget.documentId);
+    } catch (_) {
+      failed = true;
+    }
+    if (!_stillOpen(binding) || ticket != _readTicket) return;
     setState(() {
-      _state = state;
       _loading = false;
+      _readFailed = failed || (state == null && _requiresRefresh);
+      if (!_readFailed) {
+        _state = state;
+        _requiresRefresh = false;
+      }
     });
   }
 
@@ -73,7 +97,8 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
   Future<bool> _mutate(
     Future<CloudDocumentMutationResult?> Function() mutation,
   ) async {
-    if (_busy) return false;
+    if (!_canEdit) return false;
+    final binding = _binding;
     setState(() => _busy = true);
     CloudDocumentMutationResult? result;
     try {
@@ -81,7 +106,12 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
     } catch (_) {
       result = null;
     }
-    if (!mounted) return false;
+    if (!_stillOpen(binding)) return false;
+    if (result != null) {
+      _requiresRefresh = true;
+      await _load();
+    }
+    if (!mounted || !_stillOpen(binding)) return false;
     final l = AppL10n.of(context);
     _notice(
       result == null
@@ -91,13 +121,12 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
           : l.cloudSharedPartial,
     );
     setState(() => _busy = false);
-    if (result != null) await _load();
     return result != null;
   }
 
   Future<void> _toggleTask(CloudTask task, bool completed) async {
     final state = _state;
-    if (state == null || !state.canEdit) return;
+    if (state == null || !_canEdit) return;
     await _mutate(
       () => widget.service.appendCollectionEdits(widget.documentId, [
         CloudCollectionEdit.patch(task.id, {'completed': completed}),
@@ -107,14 +136,15 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
 
   Future<void> _editTask([CloudTask? task]) async {
     final state = _state;
-    if (state == null || !state.canEdit || _busy) return;
+    if (state == null || !_canEdit) return;
+    final binding = _binding;
     final l = AppL10n.of(context);
     final submitted =
         await showDialog<({String title, String notes, int? due})>(
           context: context,
           builder: (context) => _TaskDialog(l: l, task: task),
         );
-    if (submitted == null || !mounted) return;
+    if (submitted == null || !_stillOpen(binding) || !_canEdit) return;
     final CloudCollectionEdit edit;
     if (task == null) {
       final id = widget.service.newCollectionEntityId();
@@ -148,7 +178,8 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
 
   Future<void> _editEvent([CloudCalendarEvent? event]) async {
     final state = _state;
-    if (state == null || !state.canEdit || _busy) return;
+    if (state == null || !_canEdit) return;
+    final binding = _binding;
     final l = AppL10n.of(context);
     final submitted =
         await showDialog<
@@ -164,7 +195,7 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
           context: context,
           builder: (context) => _EventDialog(l: l, event: event),
         );
-    if (submitted == null || !mounted) return;
+    if (submitted == null || !_stillOpen(binding) || !_canEdit) return;
     final CloudCollectionEdit edit;
     if (event == null) {
       final id = widget.service.newCollectionEntityId();
@@ -203,7 +234,8 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
 
   Future<void> _delete(String id, String title) async {
     final state = _state;
-    if (state == null || !state.canEdit || _busy) return;
+    if (state == null || !_canEdit) return;
+    final binding = _binding;
     final l = AppL10n.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
@@ -221,7 +253,7 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !_stillOpen(binding) || !_canEdit) return;
     await _mutate(
       () => widget.service.appendCollectionEdits(widget.documentId, [
         CloudCollectionEdit.delete(id),
@@ -235,6 +267,9 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
     super.dispose();
   }
 
+  Widget _retryButton(AppL10n l) =>
+      TextButton(onPressed: _busy ? null : _load, child: Text(l.startupRetry));
+
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
@@ -243,7 +278,14 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
       return const SafeArea(child: Center(child: CircularProgressIndicator()));
     }
     if (state == null) {
-      return SafeArea(child: Center(child: Text(l.cloudCollectionFailed)));
+      return SafeArea(
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [Text(l.cloudCollectionFailed), _retryButton(l)],
+          ),
+        ),
+      );
     }
     final tasks = [...state.tasks]
       ..sort((a, b) {
@@ -293,6 +335,12 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
               ],
             ),
           ),
+          if (_readFailed)
+            MaterialBanner(
+              content: Text(l.cloudCollectionFailed),
+              leading: const Icon(Icons.sync_problem_outlined),
+              actions: [_retryButton(l)],
+            ),
           if (state.snapshot.invalidOperationIds.isNotEmpty)
             MaterialBanner(
               content: Text(l.cloudCollectionInvalid),
@@ -313,14 +361,14 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
             child: isTasks
                 ? _TaskList(
                     tasks: tasks,
-                    editable: state.canEdit && !_busy,
+                    editable: _canEdit,
                     onToggle: _toggleTask,
                     onEdit: _editTask,
                     onDelete: (task) => _delete(task.id, task.title),
                   )
                 : _EventList(
                     events: events,
-                    editable: state.canEdit && !_busy,
+                    editable: _canEdit,
                     onEdit: _editEvent,
                     onDelete: (event) => _delete(event.id, event.title),
                   ),
@@ -332,7 +380,7 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
                 width: double.infinity,
                 child: FilledButton.icon(
                   key: ValueKey(isTasks ? 'cloud-task-add' : 'cloud-event-add'),
-                  onPressed: _busy
+                  onPressed: !_canEdit
                       ? null
                       : isTasks
                       ? _editTask
