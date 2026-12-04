@@ -463,6 +463,8 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
   Timer? _statsTimer;
   Timer? _frameTimer;
   AndroidCameraCapture? _androidCamera;
+  final _androidCameraCloses = AndroidCameraCloseTracker();
+  int _cameraIntentEpoch = 0;
   // Camera and screen commands can detach a source outside the lifecycle lane.
   // Keep known stop replies with their engine, including late cleanup.
   final _captureRetirements =
@@ -1582,6 +1584,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
 
   @override
   void updateCameraIntent(bool enabled) {
+    _cameraIntentEpoch++;
     _cameraState.setEnabled(enabled);
     // An old queued failure cannot undo a newer successful capture attempt.
     if (enabled) _startedWithoutCamera = false;
@@ -1658,6 +1661,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
   @override
   Future<void> setCameraEnabled(bool enabled) async {
     updateCameraIntent(enabled);
+    final intent = _cameraIntentEpoch;
     final engine = _engine;
     if (engine == null ||
         _engineRequest != _sessionRequestEpoch ||
@@ -1678,7 +1682,9 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
             await _retireCamera(engine, camera);
           } catch (_) {}
         }
-        localVideoFrame.value = null;
+        if (intent == _cameraIntentEpoch && _engine == engine) {
+          localVideoFrame.value = null;
+        }
       }
       return;
     }
@@ -1923,7 +1929,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
   Future<void> _retireCamera(
     GroupAudioEngine? engine,
     AndroidCameraCapture camera,
-  ) => _retireCapture(engine, camera.stop);
+  ) => _retireCapture(engine, () => _androidCameraCloses.close(camera));
 
   Future<void> _retireScreen(
     GroupAudioEngine? engine,
@@ -2088,25 +2094,31 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     GroupAudioEngine engine, {
     CameraStartOrigin origin = CameraStartOrigin.toggle,
   }) async {
-    if (_engine != engine ||
-        _engineRequest != _sessionRequestEpoch ||
-        !_videoRunning ||
-        !_cameraEnabled ||
-        _screenSharing ||
-        _androidCamera != null) {
-      return;
-    }
     final epoch = _mediaEpoch;
-    final camera = _createAndroidCamera();
-    _androidCamera = camera;
-    bool current() =>
+    final intent = _cameraIntentEpoch;
+    final screenRequest = _screenStarting;
+    bool mayCapture() =>
         _engine == engine &&
         _engineRequest == _sessionRequestEpoch &&
         epoch == _mediaEpoch &&
         _videoRunning &&
         _cameraEnabled &&
-        !_screenSharing &&
-        _androidCamera == camera;
+        !_screenSharing;
+    bool stillStarting() =>
+        mayCapture() &&
+        intent == _cameraIntentEpoch &&
+        identical(_screenStarting, screenRequest) &&
+        _androidCamera == null;
+    if (!stillStarting()) return;
+    var closing = _androidCameraCloses.waitForCurrentCloses();
+    while (closing != null) {
+      await closing;
+      if (!stillStarting()) return;
+      closing = _androidCameraCloses.waitForCurrentCloses();
+    }
+    final camera = _createAndroidCamera();
+    _androidCamera = camera;
+    bool current() => mayCapture() && _androidCamera == camera;
     var started = false;
     try {
       started = await camera.start((y, u, v, width, height) {

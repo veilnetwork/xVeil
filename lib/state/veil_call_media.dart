@@ -774,6 +774,7 @@ class VeilCallMediaController implements CallMediaController {
   // Retain Camera2/JNI and plugin platform-stop replies under the engine after
   // the field is null, so session teardown cannot release the call slot early.
   final _nativeRetirements = Map<VeilMediaEngine, Set<Future<void>>>.identity();
+  final _androidCameraCloses = AndroidCameraCloseTracker();
   final _microphoneForeground = AndroidCallForegroundService.bind();
   final _cameraLifetime = CaptureResourceLifetime.current();
   final _networkActivity = CallNetworkActivity.shared;
@@ -3233,6 +3234,11 @@ class VeilCallMediaController implements CallMediaController {
     }
   }
 
+  Future<void> _retireAndroidPluginCamera(
+    VeilMediaEngine? engine,
+    AndroidCameraCapture camera,
+  ) => _retireNativeSource(engine, () => _androidCameraCloses.close(camera));
+
   Future<void> _stopSession({
     required bool clearActiveCall,
     bool clearMicrophoneState = true,
@@ -3373,7 +3379,7 @@ class VeilCallMediaController implements CallMediaController {
         settle(() => _retireNativeSource(e, nativeCam.stop)),
     ];
     final closing = <Future<void>>[
-      if (cam != null) settle(cam.stop),
+      if (cam != null) settle(() => _retireAndroidPluginCamera(null, cam)),
       if (!keepScreenCapture && screen != null) settle(screen.stop),
     ];
     // Stop physical audio immediately. Only freeing the engine/video requires
@@ -3929,7 +3935,7 @@ class VeilCallMediaController implements CallMediaController {
         if (!current()) return false;
         final fallback = _androidCam;
         _androidCam = null;
-        if (fallback != null) await _retireNativeSource(engine, fallback.stop);
+        if (fallback != null) await _retireAndroidPluginCamera(engine, fallback);
         return current();
       }
 
@@ -4046,7 +4052,7 @@ class VeilCallMediaController implements CallMediaController {
       if (plugin != null && plugin.captureFailed) {
         _androidCam = null;
         unawaited(
-          _retireNativeSource(engine, plugin.stop).catchError((Object _) {}),
+          _retireAndroidPluginCamera(engine, plugin).catchError((Object _) {}),
         );
       } else if (_androidNativeCam?.diagnostics['camera_running'] != false) {
         // Only the Android source can confirm that its capture stopped.
@@ -4127,7 +4133,7 @@ class VeilCallMediaController implements CallMediaController {
         _androidCam = null;
         if (cam != null) {
           try {
-            await _retireNativeSource(engine, cam.stop);
+            await _retireAndroidPluginCamera(engine, cam);
           } catch (_) {}
         }
         if (!current()) return;
@@ -4203,7 +4209,7 @@ class VeilCallMediaController implements CallMediaController {
         // This source is no longer visible to teardown. Retain its platform
         // stop with the engine so hangup cannot release the call slot while
         // the fallback camera is still retiring.
-        if (cam != null) await _retireNativeSource(engine, cam.stop);
+        if (cam != null) await _retireAndroidPluginCamera(engine, cam);
         if (epoch != _mediaEpoch) return false;
         if (_chan != chan ||
             _transport.setMediaScreenSharing(chan, true) != 0) {
@@ -4410,6 +4416,7 @@ class VeilCallMediaController implements CallMediaController {
     bool reportOutcome = true,
   }) async {
     final cameraId = requestedCameraId ?? _selectedCameraId;
+    final operation = _cameraOperationEpoch;
     bool mayCapture() =>
         (isCurrent?.call() ?? true) &&
         _engine == engine &&
@@ -4425,8 +4432,15 @@ class VeilCallMediaController implements CallMediaController {
       _androidNativeCam = null;
       await _retireNativeSource(engine, existingNative.stop);
     }
-    if (!mayCapture()) return;
-    if (_androidCam != null) return;
+    bool stillStarting() => operation == _cameraOperationEpoch && mayCapture();
+    if (!stillStarting()) return;
+    var closing = _androidCameraCloses.waitForCurrentCloses();
+    while (closing != null) {
+      await closing;
+      if (!stillStarting()) return;
+      closing = _androidCameraCloses.waitForCurrentCloses();
+    }
+    if (_androidNativeCam != null || _androidCam != null) return;
     final profile = highQuality ? _directVideoProfile : _anonymousVideoProfile;
     final nativeCam = _nativeCameraFactory();
     _androidNativeCam = nativeCam;
@@ -4507,7 +4521,7 @@ class VeilCallMediaController implements CallMediaController {
     if (!ok || !owned) {
       if (_androidCam == cam) _androidCam = null;
       try {
-        await _retireNativeSource(engine, cam.stop);
+        await _retireAndroidPluginCamera(engine, cam);
       } catch (_) {
         // The source lifetime retains any failed backend retirement.
       }

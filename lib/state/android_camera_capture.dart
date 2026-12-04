@@ -38,6 +38,26 @@ typedef Android420FrameSink =
 final ValueNotifier<CameraController?> androidCallCameraPreviewController =
     ValueNotifier(null);
 
+/// A retired CameraX preview can still own the device while its close drains.
+/// Register the close before notifying listeners that the preview is gone.
+class AndroidCameraCloseTracker {
+  final _pending = <Future<void>>{};
+
+  Future<void> close(AndroidCameraCapture camera) async {
+    final closing = Completer<void>();
+    _pending.add(closing.future);
+    try {
+      await camera.stop();
+    } finally {
+      _pending.remove(closing.future);
+      closing.complete();
+    }
+  }
+
+  Future<void>? waitForCurrentCloses() =>
+      _pending.isEmpty ? null : Future.wait(_pending);
+}
+
 const MethodChannel _cameraCapabilitiesChannel = MethodChannel(
   'xveil/camera_capabilities',
 );
