@@ -143,8 +143,7 @@ class _MessagingMessageDelivery {
   /// re-sending every un-acked message on every tick becomes an onion/FFI storm
   /// under persistent loss. The first retry remains immediate; later retries
   /// back off 3s, 6s, 12s, 24s and stay capped there.
-  final Map<String, ({int count, DateTime nextAt, String peer})> _retryBackoff =
-      {};
+  final _retryBackoff = <(String, String), ({int count, DateTime nextAt})>{};
 
   /// Bounds inbound-triggered retry rewinds to one per peer per retry interval.
   final Map<String, DateTime> _lastNudgeAt = {};
@@ -181,9 +180,7 @@ class _MessagingMessageDelivery {
   void noteMirroredDelivery(String peerHex, String messageId) {
     _mirroredDelivery.remember(peerHex, messageId);
     _callFileOffers.remove((peerHex, messageId));
-    if (_retryBackoff[messageId]?.peer == peerHex) {
-      _retryBackoff.remove(messageId);
-    }
+    _retryBackoff.remove((peerHex, messageId));
     _lastReconnectAt.remove(peerHex);
   }
 
@@ -209,9 +206,7 @@ class _MessagingMessageDelivery {
   /// whether this ACK is absent from the bounded session receipt window.
   bool noteAck(String peerHex, String messageId) {
     _callFileOffers.remove((peerHex, messageId));
-    if (_retryBackoff[messageId]?.peer == peerHex) {
-      _retryBackoff.remove(messageId);
-    }
+    _retryBackoff.remove((peerHex, messageId));
     _lastReconnectAt.remove(peerHex);
     final first = _delivered.remember(peerHex, messageId);
     if (first) diagnosticJournal.record(DiagnosticEvent.messageAcknowledged);
@@ -423,15 +418,11 @@ class _MessagingMessageDelivery {
     var pending = false;
     for (final entry in _retryBackoff.entries) {
       final backoff = entry.value;
-      if (backoff.peer != peerHex) continue;
+      if (entry.key.$1 != peerHex) continue;
       // A retry already due still needs a wake when the route returns.
       pending = true;
       if (!backoff.nextAt.isAfter(now)) continue;
-      _retryBackoff[entry.key] = (
-        count: backoff.count,
-        nextAt: now,
-        peer: backoff.peer,
-      );
+      _retryBackoff[entry.key] = (count: backoff.count, nextAt: now);
     }
     return pending;
   }
@@ -451,14 +442,11 @@ class _MessagingMessageDelivery {
     final peers = _activeMessageSends.keys.where(canNudge).toSet();
     for (final entry in _retryBackoff.entries) {
       final backoff = entry.value;
-      if (!canNudge(backoff.peer)) continue;
-      peers.add(backoff.peer);
+      final peer = entry.key.$1;
+      if (!canNudge(peer)) continue;
+      peers.add(peer);
       if (backoff.nextAt.isAfter(now)) {
-        _retryBackoff[entry.key] = (
-          count: backoff.count,
-          nextAt: now,
-          peer: backoff.peer,
-        );
+        _retryBackoff[entry.key] = (count: backoff.count, nextAt: now);
       }
     }
     if (peers.isEmpty) return;
@@ -534,7 +522,7 @@ class _MessagingMessageDelivery {
         if (conversation.peer.status == ContactStatus.accepted)
           conversation.peer.nodeId.hex,
     };
-    _retryBackoff.removeWhere((_, value) => !accepted.contains(value.peer));
+    _retryBackoff.removeWhere((key, _) => !accepted.contains(key.$1));
     _lastNudgeAt.removeWhere((peer, _) => !accepted.contains(peer));
     _lastRecoveryNudgeAt.removeWhere((peer, _) => !accepted.contains(peer));
     _lastHeardAt.removeWhere((peer, _) => !accepted.contains(peer));
@@ -589,7 +577,7 @@ class _MessagingMessageDelivery {
       }
       if (now.isBefore(pending.firstRetryAt) ||
           _activeMessageSends.containsKey(peerHex) ||
-          (_retryBackoff[id]?.nextAt.isAfter(now) ?? false)) {
+          (_retryBackoff[entry.key]?.nextAt.isAfter(now) ?? false)) {
         continue;
       }
       final message = await _owner._storage.loadMessageById(peerHex, id);
@@ -627,29 +615,39 @@ class _MessagingMessageDelivery {
     ];
     if (!isCurrent()) return;
     // Runs before unresolved-peer backoff so dead identities still terminate.
-    final failed = await _maybeReconnect(peer, messages, isCurrent: isCurrent);
-    if (!isCurrent()) return;
-    final retryable = {
-      for (final message in messages)
-        if (message.direction == MessageDirection.outgoing &&
-            !message.reflectedEdit &&
-            message.status == MessageStatus.sent &&
-            !failed.contains(message.id) &&
-            !_hasDeliveryReceipt(peer.hex, message.id))
-          message.id,
-    };
-    // A deleted or terminal message no longer owns retry state. Keep the
-    // cleanup scoped to this conversation: other peer lanes run concurrently.
-    _retryBackoff.removeWhere(
-      (id, value) => value.peer == peer.hex && !retryable.contains(id),
+    final (expired, maintenanceError) = await _maybeReconnect(
+      peer,
+      messages,
+      isCurrent: isCurrent,
     );
-    await _retryMessages(peer, messages, failed, isCurrent);
+    if (isCurrent()) {
+      final retryable = {
+        for (final message in messages)
+          if (message.direction == MessageDirection.outgoing &&
+              !message.reflectedEdit &&
+              message.status == MessageStatus.sent &&
+              !expired.contains(message.id) &&
+              !_hasDeliveryReceipt(peer.hex, message.id))
+            message.id,
+      };
+      // Other peer lanes are running and own their backoff entries.
+      _retryBackoff.removeWhere(
+        (key, _) => key.$1 == peer.hex && !retryable.contains(key.$2),
+      );
+      await _retryMessages(peer, messages, expired, isCurrent);
+    }
+    if (maintenanceError != null) {
+      Error.throwWithStackTrace(
+        maintenanceError.error,
+        maintenanceError.stackTrace,
+      );
+    }
   }
 
   Future<void> _retryMessages(
     NodeId peer,
     Iterable<Message> messages,
-    Set<String> failed,
+    Set<String> expired,
     bool Function() isCurrent,
   ) async {
     if (_activeMessageSends.containsKey(peer.hex)) return;
@@ -658,13 +656,14 @@ class _MessagingMessageDelivery {
       if (message.direction != MessageDirection.outgoing ||
           message.reflectedEdit ||
           message.status != MessageStatus.sent ||
-          failed.contains(message.id) ||
+          expired.contains(message.id) ||
           _hasDeliveryReceipt(peer.hex, message.id)) {
         continue;
       }
 
       final now = _owner._retryNow();
-      final backoff = _retryBackoff[message.id];
+      final retryKey = (peer.hex, message.id);
+      final backoff = _retryBackoff[retryKey];
       if (backoff != null && now.isBefore(backoff.nextAt)) continue;
 
       // The conversation row becomes visible before its required device-log
@@ -757,10 +756,9 @@ class _MessagingMessageDelivery {
                               (1 << (count - 1).clamp(0, 10)))
                           .clamp(0, _maxRetryBackoff.inMilliseconds),
                 );
-          _retryBackoff[message.id] = (
+          _retryBackoff[retryKey] = (
             count: count,
             nextAt: _owner._retryNow().add(delay),
-            peer: peer.hex,
           );
           diagnosticJournal.record(
             DiagnosticEvent.messageRetry,
@@ -825,14 +823,15 @@ class _MessagingMessageDelivery {
 
   /// Re-introduce a peer that may have forgotten us, and give each old message
   /// its own terminal deadline so new traffic cannot keep stale work alive.
-  Future<Set<String>> _maybeReconnect(
+  Future<(Set<String>, AsyncError?)> _maybeReconnect(
     NodeId peer,
     List<Message> messages, {
     required bool Function() isCurrent,
   }) async {
     final now = _owner._now();
-    var failedAny = false;
-    final failed = <String>{};
+    var statusChanged = false;
+    final expired = <String>{};
+    AsyncError? maintenanceError;
     var anyTrying = false;
     for (final message in messages) {
       if (!isCurrent()) break;
@@ -844,19 +843,25 @@ class _MessagingMessageDelivery {
         continue;
       }
       if (now.difference(message.timestamp) > _reconnectGiveUpAge) {
-        await _owner._storage.markMessageStatus(
-          peer.hex,
-          message.id,
-          MessageStatus.failed,
-        );
-        failed.add(message.id);
-        failedAny = true;
+        expired.add(message.id);
+        try {
+          final moved = await _owner._storage.markMessageStatus(
+            peer.hex,
+            message.id,
+            MessageStatus.failed,
+          );
+          statusChanged = statusChanged || moved;
+        } catch (error, stack) {
+          // Keep this row for the next maintenance pass without retrying its
+          // delivery or skipping the other messages in the conversation.
+          maintenanceError ??= AsyncError(error, stack);
+        }
       } else {
         anyTrying = true;
       }
     }
-    if (failedAny) _owner._signal();
-    if (!isCurrent()) return failed;
+    if (statusChanged) _owner._signal();
+    if (!isCurrent()) return (expired, maintenanceError);
 
     final reconnectFrameId = 'reconnect:${peer.hex}';
     if (!anyTrying) {
@@ -864,22 +869,27 @@ class _MessagingMessageDelivery {
           _owner._outbox.hasLiveEntry(peer.hex, reconnectFrameId)) {
         _owner._retireOutboxFrame(peer.hex, reconnectFrameId);
       }
-      return failed;
+      return (expired, maintenanceError);
     }
     final last = _lastReconnectAt[peer.hex];
     final retryNow = _owner._retryNow();
     if (last != null && retryNow.difference(last) < _reconnectInterval) {
-      return failed;
+      return (expired, maintenanceError);
     }
     _lastReconnectAt[peer.hex] = retryNow;
     _owner._mailboxDelivery.removeStashed(peer.hex, reconnectFrameId);
-    await _owner.sendDurable(
-      peer,
-      reconnectFrameId,
-      const WireEnvelope.reconnect(''),
-      liveSender: (wire) => _owner._send(peer, wire, admitTransport: isCurrent),
-    );
-    devLog(() => 'xVeil[reconnect]: -> ${peer.short}');
-    return failed;
+    try {
+      await _owner.sendDurable(
+        peer,
+        reconnectFrameId,
+        const WireEnvelope.reconnect(''),
+        liveSender: (wire) =>
+            _owner._send(peer, wire, admitTransport: isCurrent),
+      );
+      devLog(() => 'xVeil[reconnect]: -> ${peer.short}');
+    } catch (error, stack) {
+      maintenanceError ??= AsyncError(error, stack);
+    }
+    return (expired, maintenanceError);
   }
 }

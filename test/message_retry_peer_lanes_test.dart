@@ -21,6 +21,7 @@ class _Storage extends HiddenVolumeStorage {
   _Storage()
     : super(({required password, required create}) => FakeKvLogStore());
   final failedReads = <String>{};
+  Object? reconnectWriteFailure;
   Future<void> Function(String id)? beforeFailureWrite;
   Future<void> Function(String id)? beforeDeletedRead;
   Future<void> Function(String id, bool deleted)? afterDeletedRead;
@@ -65,6 +66,17 @@ class _Storage extends HiddenVolumeStorage {
       await beforeFailureWrite?.call(messageId);
     }
     return super.markMessageStatus(conversationId, messageId, status);
+  }
+
+  @override
+  Future<void> enqueueOutboxFrame(
+    String frameId,
+    String peerHex,
+    Uint8List wire,
+  ) async {
+    final failure = reconnectWriteFailure;
+    if (failure != null && frameId.startsWith('reconnect:')) throw failure;
+    await super.enqueueOutboxFrame(frameId, peerHex, wire);
   }
 
   @override
@@ -1286,6 +1298,76 @@ void main() {
     )).singleWhere((m) => m.id == 'expired');
     expect(expired.status, MessageStatus.failed);
     expect(ids(2), ['first']);
+  });
+
+  test(
+    'a refused expiry write does not stop the rest of the same chat',
+    () async {
+      final now = DateTime.now();
+      testNow = now;
+      final old = now.subtract(const Duration(hours: 2));
+      await queue(2, 'refused-expiry', timestamp: old);
+      await queue(
+        2,
+        'other-expiry',
+        seq: 2,
+        timestamp: old.add(const Duration(seconds: 1)),
+      );
+      await queue(2, 'new-message', seq: 3, timestamp: now);
+      final refusal = StateError('fixture expiry write refusal');
+      storage.beforeFailureWrite = (id) async {
+        if (id == 'refused-expiry') throw refusal;
+      };
+
+      await expectLater(service.flushOutbox(), throwsA(same(refusal)));
+      expect(ids(2), ['new-message']);
+      final peer = _id(2).hex;
+      expect(
+        (await storage.loadMessageById(peer, 'refused-expiry'))?.status,
+        MessageStatus.sent,
+      );
+      expect(
+        (await storage.loadMessageById(peer, 'other-expiry'))?.status,
+        MessageStatus.failed,
+      );
+
+      storage.beforeFailureWrite = null;
+      await flush();
+      expect(
+        (await storage.loadMessageById(peer, 'refused-expiry'))?.status,
+        MessageStatus.failed,
+      );
+      expect(ids(2), ['new-message']);
+    },
+  );
+
+  test('a retry backoff only applies to its own conversation', () async {
+    testNow = DateTime.now();
+    await queue(2, 'shared-id');
+    await flush();
+    expect(ids(2), ['shared-id']);
+
+    await queue(3, 'shared-id');
+    await flush();
+    expect(ids(2), ['shared-id']);
+    expect(ids(3), ['shared-id']);
+  });
+
+  test('a refused reconnect write leaves ordinary retries available', () async {
+    final now = DateTime.now();
+    testNow = now;
+    await queue(
+      2,
+      'pending',
+      timestamp: now.subtract(const Duration(minutes: 3)),
+    );
+    await queue(2, 'new-message', seq: 2, timestamp: now);
+    final refusal = StateError('fixture reconnect write refusal');
+    storage.reconnectWriteFailure = refusal;
+
+    await expectLater(service.flushOutbox(), throwsA(same(refusal)));
+    expect(ids(2), ['pending', 'new-message']);
+    expect(await storage.pendingOutboxFrames(), isEmpty);
   });
 
   test('concurrent callers keep the four-contact bound', () async {
