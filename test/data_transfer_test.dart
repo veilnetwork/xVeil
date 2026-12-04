@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/domain/data_transfer.dart';
+import 'package:xveil/domain/sovereign_secret.dart';
 
 /// A KDF cost nobody would ship, so the tests do not pay for the real one.
 /// The archive carries its own parameters, which is exactly what lets this
@@ -126,6 +127,75 @@ void main() {
       final records = await read(bytes.takeBytes());
       expect(records.single.meta['displayName'], 'Me');
     });
+
+    test('a truncated excluded payload still fails the read', () async {
+      final bytes = BytesBuilder()
+        ..add(
+          body('$kDataTransferMagic\n${jsonEncode(headerFor().toJson())}\n'),
+        )
+        ..add(body('{"k":"profile","displayName":"Me"}\n'))
+        ..add(body('{"k":"file","n":8}\n123'));
+      final reader = await DataTransferReader.open(
+        Stream.value(bytes.takeBytes()),
+      );
+      await expectLater(
+        reader.records(onlyKinds: const {TransferRecordKind.profile}).toList(),
+        throwsA(
+          isA<TransferException>().having(
+            (e) => e.failure,
+            'failure',
+            TransferFailure.truncated,
+          ),
+        ),
+      );
+    });
+
+    test(
+      'a credential over its limit is refused before pulling payload',
+      () async {
+        final length = kMaxSovereignCredentialBytes + 1;
+        var payloadRequested = false;
+        Stream<List<int>> source() async* {
+          yield body(
+            '$kDataTransferMagic\n${jsonEncode(headerFor(keys: true).toJson())}\n',
+          );
+          yield body('{"k":"credential","n":$length}\n');
+          payloadRequested = true;
+          yield Uint8List(length);
+        }
+
+        final reader = await DataTransferReader.open(source());
+        await expectLater(
+          reader
+              .records(onlyKinds: const {TransferRecordKind.credential})
+              .toList(),
+          throwsA(
+            isA<TransferException>().having(
+              (e) => e.failure,
+              'failure',
+              TransferFailure.recordTooLarge,
+            ),
+          ),
+        );
+        expect(payloadRequested, isFalse);
+
+        await expectLater(
+          write([
+            TransferRecord(
+              kind: TransferRecordKind.credential,
+              payload: Uint8List(length),
+            ),
+          ]),
+          throwsA(
+            isA<TransferException>().having(
+              (e) => e.failure,
+              'failure',
+              TransferFailure.recordTooLarge,
+            ),
+          ),
+        );
+      },
+    );
 
     test(
       'record metadata cannot override the kind or payload length',
@@ -335,6 +405,61 @@ void main() {
   });
 
   group('sealed archive', () {
+    test('a selective read still authenticates excluded chunks', () async {
+      const password = 'fixture password';
+      final archive = await write([
+        TransferRecord(
+          kind: TransferRecordKind.file,
+          payload: Uint8List(180000),
+        ),
+        const TransferRecord(
+          kind: TransferRecordKind.profile,
+          meta: {'displayName': 'Me'},
+        ),
+      ], password: password);
+      Stream<List<int>> split() async* {
+        const step = 5119;
+        for (var offset = 0; offset < archive.length; offset += step) {
+          yield Uint8List.sublistView(
+            archive,
+            offset,
+            (offset + step).clamp(0, archive.length),
+          );
+        }
+      }
+
+      final reader = await DataTransferReader.open(split());
+      final records = await reader
+          .records(
+            password: password,
+            onlyKinds: const {TransferRecordKind.profile},
+          )
+          .toList();
+      expect(records.single.meta['displayName'], 'Me');
+
+      final firstFrame = archive.indexOf(0x0a, archive.indexOf(0x0a) + 1) + 1;
+      final firstLength = ByteData.sublistView(
+        archive,
+      ).getUint32(firstFrame, Endian.little);
+      archive[firstFrame + 4 + firstLength + 4] ^= 0x80;
+      final damaged = await DataTransferReader.open(split());
+      await expectLater(
+        damaged
+            .records(
+              password: password,
+              onlyKinds: const {TransferRecordKind.profile},
+            )
+            .toList(),
+        throwsA(
+          isA<TransferException>().having(
+            (e) => e.failure,
+            'failure',
+            TransferFailure.corrupt,
+          ),
+        ),
+      );
+    });
+
     test('the right password gives the records back', () async {
       final archive = await write([
         TransferRecord(

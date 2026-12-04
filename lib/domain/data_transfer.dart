@@ -46,6 +46,7 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 
 import 'device_sync.dart';
+import 'sovereign_secret.dart' show kMaxSovereignCredentialBytes;
 
 /// First line of every archive. The digit is the format generation: a reader
 /// that does not know it refuses the file whole rather than guessing.
@@ -119,6 +120,11 @@ const int kTransferMaxLineBytes = 1024 * 1024;
 /// policy: anything this side of it is a file we would have written, anything
 /// past it is a file describing something we never write.
 const int kTransferMaxRecordBytes = 80 * 1024 * 1024;
+
+int _transferPayloadLimit(TransferRecordKind? kind) =>
+    kind == TransferRecordKind.credential
+        ? kMaxSovereignCredentialBytes
+        : kTransferMaxRecordBytes;
 
 /// What a record in the body is.
 enum TransferRecordKind {
@@ -629,7 +635,7 @@ class DataTransferWriter {
     if (length != null && length < 0) {
       throw const TransferException(TransferFailure.corrupt, 'payload length');
     }
-    if (length != null && length > kTransferMaxRecordBytes) {
+    if (length != null && length > _transferPayloadLimit(kind)) {
       throw const TransferException(TransferFailure.recordTooLarge);
     }
     final head = <String, dynamic>{
@@ -777,9 +783,15 @@ class DataTransferReader {
 
   /// The records, in the order they were written.
   ///
+  /// [onlyKinds] selects which records to return. Other payloads are read
+  /// without assembling them. Sealed chunks are still authenticated.
+  ///
   /// Throws [TransferException] with [TransferFailure.badPassword] when the
   /// first chunk cannot be authenticated with the password and header.
-  Stream<TransferRecord> records({String? password}) async* {
+  Stream<TransferRecord> records({
+    String? password,
+    Set<TransferRecordKind>? onlyKinds,
+  }) async* {
     final seal = header.seal;
     _ByteFeed body = _feed;
     if (seal != null) {
@@ -829,33 +841,28 @@ class DataTransferReader {
             'record header',
           );
         }
-        if (n is int && n > kTransferMaxRecordBytes) {
+        final kind = TransferRecordKind.fromName(name);
+        if (n is int && n > _transferPayloadLimit(kind)) {
           throw const TransferException(TransferFailure.recordTooLarge);
         }
-        final kind = TransferRecordKind.fromName(name);
+        if (kind == null ||
+            kind == TransferRecordKind.end ||
+            (onlyKinds != null && !onlyKinds.contains(kind))) {
+          if (n is int && !await body.skip(n)) {
+            throw const TransferException(TransferFailure.truncated, 'payload');
+          }
+          if (kind == TransferRecordKind.end) {
+            sawEnd = true;
+            break;
+          }
+          continue;
+        }
         // `n` present at all is what says this record carries a payload; its
         // value is how long. Zero is an empty payload, not a missing one.
-        final declared = n is int ? n : 0;
-        final Uint8List? payload;
-        if (n is! int) {
-          payload = null;
-        } else if (declared == 0) {
-          payload = Uint8List(0);
-        } else {
-          payload = await body.take(declared);
-        }
-        final length = declared;
-        if (length > 0 && payload == null) {
+        final payload = n is int ? await body.take(n) : null;
+        if (n is int && payload == null) {
           throw const TransferException(TransferFailure.truncated, 'payload');
         }
-        if (kind == TransferRecordKind.end) {
-          sawEnd = true;
-          break;
-        }
-        // An unknown kind is skipped, not fatal: an archive from a later build
-        // should still give up everything this one understands. Its payload was
-        // consumed above, so the stream stays aligned.
-        if (kind == null) continue;
         final meta = <String, dynamic>{};
         decoded.forEach((k, v) {
           if (k is String && k != 'k' && k != 'n') meta[k] = v;
@@ -1027,15 +1034,19 @@ class _ByteFeed {
   /// there.
   Uint8List _consume(int n) {
     final out = Uint8List(n);
-    var written = 0;
-    while (written < n) {
+    _advance(n, into: out);
+    return out;
+  }
+
+  /// Advance over [n] queued bytes, optionally copying them into [into].
+  void _advance(int n, {Uint8List? into}) {
+    var consumed = 0;
+    while (consumed < n) {
       final chunk = _chunks.first;
       final from = _offset;
-      final take = chunk.length - from < n - written
-          ? chunk.length - from
-          : n - written;
-      out.setRange(written, written + take, chunk, from);
-      written += take;
+      final take = (n - consumed).clamp(0, chunk.length - from);
+      into?.setRange(consumed, consumed + take, chunk, from);
+      consumed += take;
       _offset += take;
       if (_offset >= chunk.length) {
         _chunks.removeFirst();
@@ -1043,7 +1054,6 @@ class _ByteFeed {
       }
     }
     _available -= n;
-    return out;
   }
 
   /// Up to the next `\n`, decoded as UTF-8; null at end of stream.
@@ -1069,7 +1079,7 @@ class _ByteFeed {
       throw TransferException(overflow, 'metadata line');
     }
     final bytes = _consume(length);
-    if (newline >= 0) _consume(1);
+    if (newline >= 0) _advance(1);
     try {
       return utf8.decode(bytes);
     } on FormatException {
@@ -1086,6 +1096,17 @@ class _ByteFeed {
       if (!await _pull()) return null;
     }
     return _consume(n);
+  }
+
+  /// Discard each available chunk before pulling the next one.
+  Future<bool> skip(int n) async {
+    while (n > 0) {
+      if (_available == 0 && !await _pull()) return false;
+      final count = n.clamp(0, _available);
+      _advance(count);
+      n -= count;
+    }
+    return true;
   }
 }
 

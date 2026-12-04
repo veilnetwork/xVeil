@@ -22,6 +22,10 @@
 /// phrase.
 const int kSovereignPhraseWords = 24;
 
+/// Upper bound for an encrypted sovereign bundle or recovery certificate.
+/// A hybrid bundle currently takes about 2.3 KiB before base64 encoding.
+const int kMaxSovereignCredentialBytes = 16 * 1024;
+
 /// How the secret was typed, versus what it has to be to open the credential.
 ///
 /// A BIP-39 phrase is words: case carries no meaning, and the separator

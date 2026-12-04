@@ -310,8 +310,10 @@ class DataImporter {
     final reader = await DataTransferReader.open(bytes);
     try {
       if (!reader.header.includesIdentity) return null;
-      await for (final record in reader.records(password: password)) {
-        if (record.kind != TransferRecordKind.identity) continue;
+      await for (final record in reader.records(
+        password: password,
+        onlyKinds: const {TransferRecordKind.identity},
+      )) {
         return _decodeArchivedIdentity(record.payload);
       }
       // The header said one was coming and none arrived. A file that lied is
@@ -340,8 +342,10 @@ class DataImporter {
     final reader = await DataTransferReader.open(bytes);
     try {
       if (!reader.header.includesIdentity) return null;
-      await for (final record in reader.records(password: password)) {
-        if (record.kind != TransferRecordKind.credential) continue;
+      await for (final record in reader.records(
+        password: password,
+        onlyKinds: const {TransferRecordKind.credential},
+      )) {
         return _readArchivedCredential(record);
       }
       // Absent is ordinary: every archive written before this record existed,
@@ -363,7 +367,13 @@ class DataImporter {
     }
     TransferRecord? identity;
     TransferRecord? credential;
-    await for (final record in reader.records(password: password)) {
+    await for (final record in reader.records(
+      password: password,
+      onlyKinds: const {
+        TransferRecordKind.identity,
+        TransferRecordKind.credential,
+      },
+    )) {
       switch (record.kind) {
         case TransferRecordKind.identity:
           identity ??= record;

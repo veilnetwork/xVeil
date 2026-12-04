@@ -2199,6 +2199,61 @@ void main() {
       },
     );
 
+    test(
+      'onboarding scans legacy attachments through the end marker',
+      () async {
+        final out = BytesBuilder();
+        const config = '[identity]\nkey = "fixture"';
+        final writer = await DataTransferWriter.open(
+          sink: (chunk) async => out.add(chunk),
+          header: TransferHeader(
+            createdMs: 1,
+            nodeIdHex: hexOf(1),
+            includesIdentity: true,
+            includesFiles: true,
+          ),
+        );
+        await writer.add(
+          TransferRecord(
+            kind: TransferRecordKind.identity,
+            payload: utf8.encode(config),
+          ),
+        );
+        final attachment = Uint8List(256 * 1024);
+        await writer.add(
+          TransferRecord(kind: TransferRecordKind.file, payload: attachment),
+        );
+        await writer.close();
+
+        final archive = out.takeBytes();
+        final reader = await DataTransferReader.open(Stream.value(archive));
+        try {
+          final material = await DataImporter.readIdentityMaterial(reader);
+          expect(material.config, config);
+          expect(material.credential, isNull);
+        } finally {
+          await reader.close();
+        }
+
+        final cut = Uint8List.sublistView(archive, 0, archive.length - 32);
+        final truncated = await DataTransferReader.open(Stream.value(cut));
+        try {
+          await expectLater(
+            DataImporter.readIdentityMaterial(truncated),
+            throwsA(
+              isA<TransferException>().having(
+                (e) => e.failure,
+                'failure',
+                TransferFailure.truncated,
+              ),
+            ),
+          );
+        } finally {
+          await truncated.close();
+        }
+      },
+    );
+
     test('another identity credential is refused, not adopted over', () async {
       final archive = await _exportOf(
         deviceWithCredential(),

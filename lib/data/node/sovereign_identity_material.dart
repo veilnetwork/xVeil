@@ -4,6 +4,9 @@ import 'dart:typed_data';
 
 import 'package:xveil/core/posix_file_facts.dart' show posixChmod;
 import 'package:xveil/data/storage/storage.dart';
+import 'package:xveil/domain/sovereign_secret.dart' show kMaxSovereignCredentialBytes;
+
+export 'package:xveil/domain/sovereign_secret.dart' show kMaxSovereignCredentialBytes;
 
 /// The per-device sovereign identity material: what `identity restore` writes
 /// into a node directory, and what has to survive a restart.
@@ -275,11 +278,6 @@ class SovereignRestoreRefused implements Exception {
   @override
   String toString() => 'SovereignRestoreRefused: $message';
 }
-
-/// A sovereign credential past this is not one. A hybrid bundle is ~2.3 KiB
-/// raw; the margin is for a format that grows, not for a file that is really
-/// something else.
-const int kMaxSovereignCredentialBytes = 16 * 1024;
 
 /// A basic envelope check before carrying a credential into or out of an
 /// archive. The native opener still authenticates it with the recovery secret.
