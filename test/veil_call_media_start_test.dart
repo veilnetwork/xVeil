@@ -17,8 +17,10 @@ import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/domain/call.dart';
 import 'package:xveil/domain/call_signal.dart';
 import 'package:xveil/state/veil_call_media.dart';
+import 'package:xveil/state/android_camera_capture.dart' show I420FrameSink;
 import 'package:xveil/state/android_native_call_camera.dart';
 import 'package:xveil/state/android_native_call_video.dart';
+import 'package:xveil/state/android_screen_capture.dart';
 import 'package:xveil/state/call_audio_route.dart';
 import 'package:xveil/state/call_microphone_state.dart';
 import 'package:xveil/state/call_service.dart';
@@ -113,6 +115,50 @@ class _CameraAdmissionTransport extends _Transport {
     if (throwOnRefusal) throw StateError('synthetic screen mode refusal');
     return -1;
   }
+}
+
+class _ScreenAdmissionTransport extends _Transport {
+  bool refuseScreen = false;
+  bool throwOnSelection = false;
+  bool failReset = false;
+  final selections = <bool>[];
+
+  @override
+  int setMediaScreenSharing(int channel, bool enabled) {
+    selections.add(enabled);
+    if (!enabled && failReset || enabled && refuseScreen && throwOnSelection) {
+      throw StateError('synthetic capture source selection error');
+    }
+    return enabled && refuseScreen ? -1 : 0;
+  }
+}
+
+class _PendingScreen implements AndroidScreenCaptureSource {
+  final entered = Completer<void>();
+  final result = Completer<bool>();
+  int stops = 0;
+  I420FrameSink? _sink;
+
+  @override
+  Future<bool> start(I420FrameSink sink) {
+    _sink = sink;
+    entered.complete();
+    return result.future;
+  }
+
+  @override
+  Future<void> stop() async {
+    stops++;
+  }
+
+  @override
+  bool rebindFrameSink(I420FrameSink? sink) {
+    _sink = sink;
+    return true;
+  }
+
+  void emitFrame() =>
+      _sink?.call(Uint8List(4), Uint8List(1), Uint8List(1), 2, 2);
 }
 
 class _Engine implements VeilMediaEngine {
@@ -462,6 +508,41 @@ class _HandoverEngine extends _Engine {
 
   @override
   bool setMaxRtpPacketSize(int bytes) => true;
+}
+
+class _ScreenHandoverTransport extends _HandoverTransport {
+  final captureSources = <(int, bool)>[];
+  int? refusedChannel;
+
+  @override
+  int setMediaScreenSharing(int channel, bool enabled) {
+    captureSources.add((channel, enabled));
+    return channel == refusedChannel ? -1 : 0;
+  }
+}
+
+class _ScreenHandoverEngine extends _HandoverEngine {
+  int screenFrames = 0;
+
+  @override
+  bool startVideo({
+    bool send = true,
+    bool recv = true,
+    int maxBitrateKbps = 150,
+    num maxFps = 15,
+  }) => true;
+
+  @override
+  bool pushVideoFrame(
+    Uint8List y,
+    Uint8List u,
+    Uint8List v,
+    int width,
+    int height,
+  ) {
+    screenFrames++;
+    return true;
+  }
 }
 
 class _CameraChoiceEngine extends _UpgradeEngine {
@@ -1994,6 +2075,191 @@ void main() {
       } finally {
         await controller.stop();
       }
+    });
+  }
+
+  test('Android screen share joins pending consent', () async {
+    final screen = _PendingScreen();
+    final engine = _UpgradeEngine();
+    final controller = VeilCallMediaController(
+      _Transport(),
+      engineFactory: ({required veilChan, required localId, required peerId}) =>
+          engine,
+      screenCaptureFactory: (_) => screen,
+    );
+    addTearDown(controller.stop);
+    expect(
+      await controller.start(_call(video: true).copyWith(cameraOn: false)),
+      isTrue,
+    );
+    final first = controller.setScreenShareEnabled(true);
+    await screen.entered.future;
+    var secondSettled = false;
+    final second = controller.setScreenShareEnabled(true).then((value) {
+      secondSettled = true;
+      return value;
+    });
+    await pumpEventQueue();
+    final settledBeforeConsent = secondSettled;
+    screen.result.complete(false);
+    expect(await Future.wait([first, second]), [false, false]);
+    expect(settledBeforeConsent, isFalse);
+  });
+
+  test('Android hangup during camera close prevents starting projection', () async {
+    final transport = _ScreenAdmissionTransport();
+    final engine = _AudioChoiceCameraEngine();
+    final camera = _ClosingCamera();
+    var screenRequests = 0;
+    final controller = VeilCallMediaController(
+      transport,
+      engineFactory: ({required veilChan, required localId, required peerId}) =>
+          engine,
+      androidCameraCapture: true,
+      nativeCameraFactory: () => camera,
+      screenCaptureFactory: (_) {
+        screenRequests++;
+        return _PendingScreen()..result.complete(false);
+      },
+    );
+    addTearDown(() async {
+      if (!camera.released.isCompleted) camera.released.complete();
+      await controller.stop();
+    });
+    expect(
+      await controller.start(_call(video: true).copyWith(cameraOn: false)),
+      isTrue,
+    );
+    await controller.setCameraEnabled(true);
+    expect(camera.isRunning, isTrue);
+    final switching = controller.setScreenShareEnabled(true);
+    await camera.stopping.future;
+    final ending = controller.stop();
+    expect(engine.disposed, isFalse, reason: 'hangup waits for camera close');
+    camera.released.complete();
+    expect(await switching, isFalse);
+    await ending;
+    expect(engine.disposed, isTrue);
+    expect(screenRequests, 0);
+    expect(transport.selections, [false]);
+  });
+
+  for (final failure in ['refused', 'selection error', 'source error']) {
+    test('Android restores camera and allows retry after $failure', () async {
+      final transport = _ScreenAdmissionTransport();
+      final engine = _AudioChoiceCameraEngine();
+      final camera = _ClosingCamera()..released.complete();
+      final screen = _PendingScreen();
+      final nextScreen = _PendingScreen()..result.complete(true);
+      var sourceRequests = 0;
+      final controller = VeilCallMediaController(
+        transport,
+        engineFactory:
+            ({required veilChan, required localId, required peerId}) => engine,
+        androidCameraCapture: true,
+        nativeCameraFactory: () => camera,
+        screenCaptureFactory: (_) {
+          sourceRequests++;
+          return failure == 'source error' && sourceRequests == 1
+              ? screen
+              : nextScreen;
+        },
+      );
+      addTearDown(controller.stop);
+      expect(
+        await controller.start(_call(video: true).copyWith(cameraOn: false)),
+        isTrue,
+      );
+      await controller.setCameraEnabled(true);
+      expect(camera.isRunning, isTrue);
+      transport.refuseScreen = failure != 'source error';
+      transport.throwOnSelection = failure == 'selection error';
+      final sharing = controller.setScreenShareEnabled(true);
+      if (failure == 'source error') {
+        await screen.entered.future;
+        screen.result.completeError(StateError('projection startup failed'));
+      }
+      expect(await sharing, isFalse);
+      expect(camera.isRunning, isTrue);
+      expect(transport.selections.last, isFalse);
+      if (failure == 'source error') expect(screen.stops, 1);
+
+      transport.refuseScreen = false;
+      expect(await controller.setScreenShareEnabled(true), isTrue);
+      expect(nextScreen.entered.isCompleted, isTrue);
+      expect(camera.isRunning, isFalse);
+      expect(await controller.setScreenShareEnabled(false), isTrue);
+    });
+  }
+
+  test(
+    'Android screen stops even when the channel rejects its reset',
+    () async {
+      final transport = _ScreenAdmissionTransport();
+      final screen = _PendingScreen()..result.complete(true);
+      final engine = _UpgradeEngine();
+      final controller = VeilCallMediaController(
+        transport,
+        engineFactory:
+            ({required veilChan, required localId, required peerId}) => engine,
+        screenCaptureFactory: (_) => screen,
+      );
+      addTearDown(controller.stop);
+      expect(
+        await controller.start(_call(video: true).copyWith(cameraOn: false)),
+        isTrue,
+      );
+      expect(await controller.setScreenShareEnabled(true), isTrue);
+      transport.failReset = true;
+      expect(await controller.setScreenShareEnabled(false), isTrue);
+      expect(screen.stops, 1);
+    },
+  );
+
+  for (final relayAdmitsScreen in [true, false]) {
+    test('Android screen consent survives relay handover '
+        '(relay admits screen=$relayAdmitsScreen)', () async {
+      final transport = _ScreenHandoverTransport()..proofAvailable = true;
+      if (!relayAdmitsScreen) transport.refusedChannel = 43;
+      final engine = _ScreenHandoverEngine();
+      final screen = _PendingScreen();
+      final controller = VeilCallMediaController(
+        transport,
+        engineFactory:
+            ({required veilChan, required localId, required peerId}) => engine,
+        screenCaptureFactory: (_) => screen,
+      );
+      addTearDown(() async {
+        if (!screen.result.isCompleted) screen.result.complete(false);
+        await controller.stop();
+        await transport.networkDispatches.close();
+      });
+      expect(
+        await controller.start(
+          _call(video: true, direct: true).copyWith(cameraOn: false),
+        ),
+        isTrue,
+      );
+      final pending = controller.setScreenShareEnabled(true);
+      await screen.entered.future;
+      screen.emitFrame();
+      expect(engine.screenFrames, 0);
+      expect(
+        await controller.switchRoute(CallTransportKind.relay),
+        relayAdmitsScreen,
+      );
+      screen.result.complete(true);
+      expect(await pending, isTrue);
+      screen.emitFrame();
+      expect(engine.screenFrames, 1);
+      expect(await controller.setScreenShareEnabled(false), isTrue);
+      screen.emitFrame();
+      expect(engine.screenFrames, 1);
+      expect(transport.captureSources, [
+        (42, true),
+        (43, true),
+        (relayAdmitsScreen ? 43 : 42, false),
+      ]);
     });
   }
 

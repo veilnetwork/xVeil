@@ -142,28 +142,8 @@ void main() {
     expect(decodeAndroidScreenFrame(oversized), isNull);
   });
 
-  test('enabling screen share cannot outlive the media session', () {
-    // Host structural coverage for both controllers' Platform.isAndroid branch.
-    // The direct controller also has behavioural qualification in the separate
-    // android_media_lifetime_headless probe, without a real MediaProjection.
-    //
-    // What it asserts is the ordering the defect was made of. Enabling share
-    // stops the camera FIRST: it nulls `_androidNativeCam` and `_androidCam`
-    // and awaits their stops, and in that window all three source fields are
-    // null. A hangup landing there finds nothing to stop, tears the engine
-    // down and finishes — and the continuation then creates and starts a
-    // foreground capture on the far side of the boundary the hangup drew
-    // (report18 XV18-H3). So the session epoch has to be taken before those
-    // awaits and re-checked before the source is created.
-    for (final file in const [
-      'lib/state/veil_call_media.dart',
-      // The group controller is the same code and had none of this until
-      // report19 XV19-H3 — fixing one and not the other is how this class of
-      // defect survives a fix.
-      'lib/state/veil_group_call_media.dart',
-    ]) {
-      _screenShareIsBoundToItsSession(file);
-    }
+  test('enabling group screen share cannot outlive the media session', () {
+    _screenShareIsBoundToItsSession('lib/state/veil_group_call_media.dart');
   });
 }
 
@@ -184,14 +164,9 @@ void _screenShareIsBoundToItsSession(String file) {
   final tookEpoch = body.indexOf('final epoch = _mediaEpoch;');
   // Group capture now retires the owned camera through a drain helper; the
   // session predicate includes both engine ownership and the media epoch.
-  final grouped = file.endsWith('veil_group_call_media.dart');
-  final stopsCamera = body.indexOf(
-    grouped ? 'await _retireCamera(engine, camera);' : '.stop();',
-  );
+  final stopsCamera = body.indexOf('await _retireCamera(engine, camera);');
   final createsSource = body.indexOf(RegExp(r'_startAndroidScreen\(\s*engine'));
-  final checksEpoch = grouped
-      ? body.indexOf('if (!current()) return false;', stopsCamera)
-      : body.indexOf('if (epoch != _mediaEpoch) return false;');
+  final checksEpoch = body.indexOf('if (!current()) return false;', stopsCamera);
   // The SHAPE, not the identifier: a check for the name alone stayed green
   // when the guard around it was deleted and the field left behind, which is
   // the same "contains means present" mistake this file is here to catch.
@@ -228,9 +203,7 @@ void _screenShareIsBoundToItsSession(String file) {
         '$file: the screen source is created before anything asks whether '
         'the call is still the one that asked for it',
   );
-  if (grouped) {
-    expect(body, contains('_mediaEpoch == epoch'));
-    expect(stopsCamera, greaterThan(tookEpoch));
-    expect(checksEpoch, greaterThan(stopsCamera));
-  }
+  expect(body, contains('_mediaEpoch == epoch'));
+  expect(stopsCamera, greaterThan(tookEpoch));
+  expect(checksEpoch, greaterThan(stopsCamera));
 }

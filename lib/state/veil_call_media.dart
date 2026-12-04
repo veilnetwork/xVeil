@@ -460,6 +460,7 @@ class VeilCallMediaController implements CallMediaController {
     @visibleForTesting
     AndroidCameraCapture Function(bool highQuality, String? cameraId)?
     cameraCaptureFactory,
+    @visibleForTesting AndroidScreenCaptureFactory? screenCaptureFactory,
   }) : // Public constructor parameter, private stored readiness gate.
        // ignore: prefer_initializing_formals
        _audioProcessingReady = audioProcessingReady,
@@ -484,6 +485,7 @@ class VeilCallMediaController implements CallMediaController {
        _androidCameraCapture = androidCameraCapture ?? Platform.isAndroid,
        _nativeCameraFactory = nativeCameraFactory ?? AndroidNativeCallCamera.new,
        _injectedCameraFactory = cameraCaptureFactory,
+       _injectedScreenFactory = screenCaptureFactory,
        _microphonePermissionFactory =
            microphonePermissionFactory ?? _platformMicrophonePermission;
 
@@ -498,6 +500,7 @@ class VeilCallMediaController implements CallMediaController {
   final AndroidNativeCallCamera Function() _nativeCameraFactory;
   final AndroidCameraCapture Function(bool highQuality, String? cameraId)?
   _injectedCameraFactory;
+  final AndroidScreenCaptureFactory? _injectedScreenFactory;
   final CallMicrophonePermission? Function(Future<bool>)
   _microphonePermissionFactory;
 
@@ -779,12 +782,16 @@ class VeilCallMediaController implements CallMediaController {
   final _networkActivity = CallNetworkActivity.shared;
   AndroidScreenCaptureSource? _androidScreen;
   bool _androidScreenPushLogged = false;
+  bool get _androidScreenCapture =>
+      Platform.isAndroid || _injectedScreenFactory != null;
   AndroidScreenCaptureSource _screenCaptureFactory(
     VoidCallback onUnexpectedStop,
-  ) => createAndroidScreenCapture(
-    onUnexpectedStop,
-    captureLifetime: _cameraLifetime,
-  );
+  ) =>
+      _injectedScreenFactory?.call(onUnexpectedStop) ??
+      createAndroidScreenCapture(
+        onUnexpectedStop,
+        captureLifetime: _cameraLifetime,
+      );
   final _screenShareStops =
       StreamController<({String callId, int epoch})>.broadcast();
   Timer? _statsTimer; // polls rx_pkts for the call-liveness signal
@@ -1586,6 +1593,10 @@ class VeilCallMediaController implements CallMediaController {
       if (relay &&
           _transport.setRelayMediaBatching(candidate, true, compact: true) !=
               0) {
+        return false;
+      }
+      if ((_screenSharing || _androidScreen != null) &&
+          !_selectCaptureSource(candidate, screen: true)) {
         return false;
       }
       final keepReceiver = engine.supportsReceiveChannelOverlap;
@@ -2904,12 +2915,12 @@ class VeilCallMediaController implements CallMediaController {
     if (videoOk &&
         _activeCall?.callId == call.callId &&
         _activeCall?.screenOn == true) {
-      if (Platform.isAndroid) {
+      if (_androidScreenCapture) {
         final screen = _androidScreen;
         final restored =
             _screenSharing &&
             screen != null &&
-            _transport.setMediaScreenSharing(chan, true) == 0 &&
+            _selectCaptureSource(chan, screen: true) &&
             screen.rebindFrameSink(_androidScreenSink(engine, screen));
         if (!restored) {
           // An expired grant must not silently start another projection.
@@ -4117,12 +4128,7 @@ class VeilCallMediaController implements CallMediaController {
     if (enabled && (_screenSharing || _screenStarting != null)) return;
     final chan = _chan;
     if (enabled) {
-      var admitted = false;
-      try {
-        admitted =
-            chan != null && _transport.setMediaScreenSharing(chan, false) == 0;
-      } catch (_) {}
-      if (!admitted) {
+      if (chan == null || !_selectCaptureSource(chan, screen: false)) {
         // The camera never starts if channel preparation refuses it. Report
         // the same failed posture as a capture refusal, without claiming a
         // driver failure or leaving the call UI waiting for nonexistent video.
@@ -4171,12 +4177,21 @@ class VeilCallMediaController implements CallMediaController {
     }
   }
 
+  bool _selectCaptureSource(int channel, {required bool screen}) {
+    try {
+      if (_transport.setMediaScreenSharing(channel, screen) == 0) return true;
+    } catch (_) {}
+    devLog(() => 'xVeil[call-media]: capture source refused screen=$screen');
+    return false;
+  }
+
   @override
   Future<bool> setScreenShareEnabled(bool enabled) async {
     final engine = _engine;
     final chan = _chan;
-    if (Platform.isAndroid) {
+    if (_androidScreenCapture) {
       if (!enabled) {
+        final epoch = _mediaEpoch;
         final screen = _androidScreen;
         if (screen != null) {
           try {
@@ -4186,79 +4201,31 @@ class VeilCallMediaController implements CallMediaController {
             return false;
           }
         }
-        if (_chan != chan || _engine != engine || _androidScreen != screen) {
+        if (_mediaEpoch != epoch ||
+            _engine != engine ||
+            (_androidScreen != null && _androidScreen != screen)) {
           return false;
         }
         _androidScreen = null;
         _screenSharing = false;
         _rememberScreenSharing(false);
-        if (chan != null) _transport.setMediaScreenSharing(chan, false);
+        final activeChannel = _chan;
+        if (activeChannel != null) {
+          _selectCaptureSource(activeChannel, screen: false);
+        }
         if (engine != null) _startFramePump(engine);
         return true;
       }
       if (engine == null || chan == null) return false;
-      if (_androidScreen != null) return true;
-      // One start at a time. Two enables in flight both stop the camera,
-      // then both create a source into the same field and the same platform
-      // handler: the second overwrites the first, whose source is then held
-      // by nobody — and teardown cannot stop what it cannot see (report19
-      // XV19-H3). A second caller waits for the first answer, which is what
-      // it was asking for anyway.
       final inFlight = _screenStarting;
       if (inFlight != null) return inFlight;
-      final starting = () async {
-        // The session this request belongs to. Enabling share stops the camera
-        // FIRST, and between nulling those fields and creating the screen source
-        // there is nothing for `_stopSession` to find: it sees camera and screen
-        // both null, tears the engine down and finishes — and the continuation
-        // then creates and starts a foreground MediaProjection capture on the
-        // far side of the privacy boundary the hangup drew (report18 XV18-H3).
-        final epoch = _mediaEpoch;
-        final cameraWasRunning =
-            _androidNativeCam != null || _androidCam != null;
-        final nativeCam = _androidNativeCam;
-        _androidNativeCam = null;
-        final cam = _androidCam;
-        _androidCam = null;
-        if (nativeCam != null) {
-          await _retireNativeSource(engine, nativeCam.stop);
-        }
-        // This source is no longer visible to teardown. Retain its platform
-        // stop with the engine so hangup cannot release the call slot while
-        // the fallback camera is still retiring.
-        if (cam != null) await _retireAndroidPluginCamera(engine, cam);
-        if (epoch != _mediaEpoch) return false;
-        if (_chan != chan ||
-            _transport.setMediaScreenSharing(chan, true) != 0) {
-          return false;
-        }
-        final bool started;
-        try {
-          started = await _startAndroidScreen(engine, epoch: epoch);
-        } catch (_) {
-          if (epoch == _mediaEpoch && _chan == chan) {
-            _transport.setMediaScreenSharing(chan, false);
-          }
-          rethrow;
-        }
-        // The helper retires only the source this request created. Never read
-        // the successor's shared source or reset its sharing state here.
-        if (epoch != _mediaEpoch) return false;
-        if (!started) _transport.setMediaScreenSharing(chan, false);
-        _screenSharing = started;
-        if (started) _rememberScreenSharing(true);
-        if (started) _startFramePump(engine);
-        if (!started && cameraWasRunning) {
-          await _startAndroidCam(
-            engine,
-            highQuality: _highQualityRoute,
-            restoringAfterScreenFailure: true,
-            origin: CameraStartOrigin.recovery,
-          );
-        }
-        return started;
-      }();
+      if (_androidScreen != null) return _screenSharing;
+      // The source exists while Android is still asking for consent. All
+      // callers must wait for the same result, including reentrant callbacks.
+      final completion = Completer<bool>();
+      final starting = completion.future;
       _screenStarting = starting;
+      completion.complete(_enableAndroidScreenShare(engine, _mediaEpoch));
       try {
         return await starting;
       } finally {
@@ -4312,6 +4279,58 @@ class VeilCallMediaController implements CallMediaController {
   /// One screen start, from the camera stop to the source that replaces it.
   Future<bool>? _screenStarting;
 
+  Future<bool> _enableAndroidScreenShare(
+    VeilMediaEngine engine,
+    int epoch,
+  ) async {
+    bool current() => _mediaEpoch == epoch && _engine == engine;
+    final nativeCam = _androidNativeCam;
+    final cam = _androidCam;
+    _androidNativeCam = null;
+    _androidCam = null;
+    var started = false;
+    try {
+      // Hangup joins these closes even though it can no longer see the camera.
+      await Future.wait([
+        if (nativeCam != null) _retireNativeSource(engine, nativeCam.stop),
+        if (cam != null) _retireAndroidPluginCamera(engine, cam),
+      ]);
+      final channel = _chan;
+      if (current() &&
+          channel != null &&
+          _selectCaptureSource(channel, screen: true)) {
+        started = await _startAndroidScreen(engine, epoch: epoch);
+      }
+    } catch (error) {
+      devLog(
+        () => 'xVeil[call-media]: screen start failed (${error.runtimeType})',
+      );
+    }
+    if (!current()) return false;
+    if (started && _androidScreen != null) {
+      _screenSharing = true;
+      _rememberScreenSharing(true);
+      _startFramePump(engine);
+      return true;
+    }
+    final channel = _chan;
+    if (channel != null) _selectCaptureSource(channel, screen: false);
+    if (nativeCam != null || cam != null) {
+      // Camera recovery uses the current camera intent and its close fence.
+      try {
+        await _startAndroidCam(
+          engine,
+          highQuality: _highQualityRoute,
+          restoringAfterScreenFailure: true,
+          origin: CameraStartOrigin.recovery,
+        );
+      } catch (_) {
+        if (current()) _reportCameraStartOutcome(engine, false);
+      }
+    }
+    return false;
+  }
+
   void _rememberScreenSharing(bool enabled) {
     final call = _activeCall;
     if (call != null) {
@@ -4330,6 +4349,7 @@ class VeilCallMediaController implements CallMediaController {
     return (y, u, v, w, h) {
       if (_engine != engine ||
           _androidScreen != screen ||
+          !_screenSharing ||
           _activeCall?.callId != callId) {
         return;
       }
@@ -4359,7 +4379,7 @@ class VeilCallMediaController implements CallMediaController {
       _androidScreen = null;
       final chan = _chan;
       if (chan != null) {
-        _transport.setMediaScreenSharing(chan, false);
+        _selectCaptureSource(chan, screen: false);
       }
       _screenSharing = false;
       _rememberScreenSharing(false);
@@ -4367,8 +4387,18 @@ class VeilCallMediaController implements CallMediaController {
       _reportScreenShareStopped(callId, _mediaEpoch);
     });
     _androidScreen = screen;
-    final started = await screen.start(_androidScreenSink(engine, screen));
-    if (_mediaEpoch != epoch ||
+    var started = false;
+    var startFailed = false;
+    try {
+      started = await screen.start(_androidScreenSink(engine, screen));
+    } catch (error) {
+      startFailed = true;
+      devLog(
+        () => 'xVeil[call-media]: projection failed (${error.runtimeType})',
+      );
+    }
+    if (startFailed ||
+        _mediaEpoch != epoch ||
         _engine != engine ||
         _androidScreen != screen) {
       if (_androidScreen == screen) _androidScreen = null;
