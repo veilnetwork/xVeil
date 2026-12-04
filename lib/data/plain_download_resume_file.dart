@@ -189,8 +189,9 @@ void _writeToBoundFile(
   String path,
   _DownloadFileIo io,
   int offset,
-  Uint8List bytes,
-) {
+  Uint8List bytes, {
+  void Function(int count)? onProgress,
+}) {
   if (bytes.isEmpty) return;
   using((arena) {
     final buffer = arena<Uint8>(bytes.length);
@@ -206,6 +207,7 @@ void _writeToBoundFile(
         throw FileSystemException('Could not write the file', path, io.error());
       }
       written += count;
+      onProgress?.call(count);
     }
   });
 }

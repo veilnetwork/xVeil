@@ -43,11 +43,8 @@ Future<bool> writeStreamedFile({
   (Object, StackTrace)? interrupted;
   try {
     final stage = staging = await PrivateExportFile.open(sibling.path);
-    bool canContinue() {
-      if (stillOurs?.call() == false) return false;
-      stage.verifyIdentity();
-      return true;
-    }
+    stage.verifyVersion();
+    bool canContinue() => stillOurs?.call() != false;
 
     if (!canContinue()) return false;
     final boundWrites = (
@@ -82,6 +79,7 @@ Future<bool> writeStreamedFile({
     }
     // Test wrappers can refuse I/O, but only the creation owner releases it.
     await stage.close();
+    stage.verifyVersion();
     if (!canContinue() ||
         sibling.lengthSync() != size ||
         !fs.requirePrivateFile(sibling.path).sameObject(stage.witness)) {
@@ -90,11 +88,13 @@ Future<bool> writeStreamedFile({
     try {
       if (replaceExisting) {
         if (!canContinue()) return false;
+        stage.verifyVersion();
         sibling.renameSync(file.path);
         return published = true;
       }
       var destination = file;
       for (var attempt = 0; attempt < 16 && canContinue(); attempt++) {
+        stage.verifyVersion();
         if (fs.publishFileNoReplace(sibling.path, destination.path)) {
           return published = true;
         }

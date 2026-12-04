@@ -438,6 +438,67 @@ void main() {
     expect(replacement.readAsStringSync(), 'other file');
   });
 
+  test('editing a staged export in place protects the new bytes', () async {
+    final oldTarget = target()..writeAsStringSync('prior');
+    final edited = <int>[8, 9];
+    late File staging;
+    await expectLater(
+      writeStreamedFile(
+        file: oldTarget,
+        size: 4,
+        chunk: 2,
+        read: (offset, _) async {
+          if (offset == 0) return [1, 2];
+          staging = dir.listSync().whereType<File>().singleWhere(
+            (entry) => entry.path != oldTarget.path,
+          );
+          staging.writeAsBytesSync(edited);
+          staging.setLastModifiedSync(DateTime.utc(2020));
+          return [3, 4];
+        },
+      ),
+      throwsA(
+        isA<DocumentExportException>()
+            .having((error) => error.stage, 'stage', 'destination-changed')
+            .having((error) => error.partialMayRemain, 'partial output', true),
+      ),
+    );
+    expect(oldTarget.readAsStringSync(), 'prior');
+    expect(staging.readAsBytesSync(), edited);
+  });
+
+  test('editing after closing the staging handle blocks publication', () async {
+    final oldTarget = target()..writeAsStringSync('prior');
+    final edited = <int>[8, 9];
+    late File staging;
+    await expectLater(
+      writeStreamedFile(
+        file: oldTarget,
+        size: 2,
+        read: source(2),
+        wrapWrites: (writes) => (
+          write: writes.write,
+          flush: writes.flush,
+          close: () async {
+            await writes.close();
+            staging = dir.listSync().whereType<File>().singleWhere(
+              (entry) => entry.path != oldTarget.path,
+            );
+            staging.writeAsBytesSync(edited);
+            staging.setLastModifiedSync(DateTime.utc(2020));
+          },
+        ),
+      ),
+      throwsA(
+        isA<DocumentExportException>()
+            .having((error) => error.stage, 'stage', 'destination-changed')
+            .having((error) => error.partialMayRemain, 'partial output', true),
+      ),
+    );
+    expect(oldTarget.readAsStringSync(), 'prior');
+    expect(staging.readAsBytesSync(), edited);
+  });
+
   test('a close that fails is a failure, and still cleans up', () async {
     // Fail after closing the real handle to simulate a late filesystem error.
     final file = target();

@@ -901,6 +901,38 @@ void main() {
     skip: !Platform.isMacOS && !Platform.isLinux,
   );
 
+  test('desktop export preserves a staged file edited before finish', () async {
+    debugDefaultTargetPlatformOverride = Platform.isMacOS
+        ? TargetPlatform.macOS
+        : TargetPlatform.linux;
+    final dir = Directory.systemTemp.createTempSync('xveil-export-edited-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final target = File('${dir.path}/$filename')..writeAsStringSync('prior');
+    FilePickerPlatform.instance = _LocalPicker(target.path);
+    final document = (await openExportDocument(filename))!;
+    await document.write([1, 2, 3]);
+    final staged = dir.listSync().whereType<File>().singleWhere(
+      (file) => file.path != target.path,
+    );
+    staged.writeAsBytesSync([4, 5, 6]);
+    staged.setLastModifiedSync(DateTime.utc(2020));
+
+    Object? observed;
+    try {
+      await document.finish();
+    } catch (error) {
+      observed = await abortFailedDocument(document, error);
+    }
+    expect(
+      observed,
+      isA<DocumentExportException>()
+          .having((error) => error.stage, 'stage', 'destination-changed')
+          .having((error) => error.partialMayRemain, 'partial output', true),
+    );
+    expect(target.readAsStringSync(), 'prior');
+    expect(staged.readAsBytesSync(), [4, 5, 6]);
+  });
+
   test(
     'iOS preserves the changed destination and partial output reason',
     () async {

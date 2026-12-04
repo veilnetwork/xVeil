@@ -361,7 +361,7 @@ class _FileExportDocument extends _SequentialDocument {
     PrivateExportFile? staging;
     try {
       staging = await PrivateExportFile.open(sibling.path);
-      staging.verifyIdentity();
+      staging.verifyVersion();
       parentAccess.verify();
       return _FileExportDocument(
         target,
@@ -453,7 +453,7 @@ class _FileExportDocument extends _SequentialDocument {
       }
       final writingFile = File(staging.path);
       parentAccess.verify();
-      staging.verifyIdentity();
+      staging.verifyVersion();
       if (!const ManagedFsPlatform()
           .requirePrivateFile(writingFile.path)
           .sameObject(staging.witness)) {
@@ -462,11 +462,13 @@ class _FileExportDocument extends _SequentialDocument {
       final replacing = access?.witness != null;
       if (replacing) {
         try {
-          access!.prepareReplacement(
-            target,
-            writingFile,
-            expectedStagingIdentity: staging.witness.identity,
-          );
+          staging.applyAccessPolicy(() {
+            access!.prepareReplacement(
+              target,
+              writingFile,
+              expectedStagingIdentity: staging.witness.identity,
+            );
+          });
           access!.checkDestination(target);
         } on ManagedFsFailure catch (error) {
           if (error.accessDenied ||
@@ -480,7 +482,7 @@ class _FileExportDocument extends _SequentialDocument {
           );
         }
       }
-      staging.verifyIdentity();
+      staging.verifyVersion();
       if (replacing) {
         final original = originalTarget!;
         final current = target.statSync();
