@@ -9,11 +9,13 @@ import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:xveil/core/document_export.dart';
 import 'package:xveil/core/posix_file_facts.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
+import 'package:xveil/data/storage/managed_fs_platform.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/chat_file_export.dart';
 import 'package:xveil/domain/content_manifest.dart';
@@ -42,6 +44,26 @@ class _LocalPicker extends FilePickerPlatform {
     bool lockParentWindow = false,
   }) async => path;
 }
+
+File _existingExport(Directory folder, String name, String contents) {
+  final file = File(p.join(folder.path, name));
+  if (Platform.isWindows) const ManagedFsPlatform().reserveNewFile(file.path);
+  return file..writeAsStringSync(contents);
+}
+
+Future<ExportDocument?> _openTestExport(
+  String name, {
+  bool Function()? stillCurrent,
+}) => openExportDocument(
+  name,
+  stillCurrent: stillCurrent,
+  // The actual picker lets users review inherited directory access.
+  reviewAccess: Platform.isWindows
+      ? (failure) async =>
+          failure.aclWarnings.isNotEmpty &&
+          failure.aclWarnings.every((warning) => warning.directory)
+      : null,
+);
 
 class _HeldStorage extends HiddenVolumeStorage {
   _HeldStorage() : super.fromStore(FakeKvLogStore());
@@ -546,16 +568,15 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
       final dir = await Directory.systemTemp.createTemp('xveil-export-');
       addTearDown(() => dir.delete(recursive: true));
-      final target = File('${dir.path}/archive.xveilbk');
-      await target.writeAsString('existing');
+      final target = _existingExport(dir, 'archive.xveilbk', 'existing');
       FilePickerPlatform.instance = _LocalPicker(target.path);
-      var doc = (await openExportDocument(filename))!;
+      var doc = (await _openTestExport(filename))!;
       await doc.write([1, 2, 3]);
       expect(await target.readAsString(), 'existing');
       await doc.abort();
       expect(await target.readAsString(), 'existing');
       expect(await dir.list().length, 1);
-      doc = (await openExportDocument(filename))!;
+      doc = (await _openTestExport(filename))!;
       await doc.write([4, 5]);
       await doc.write([6]);
       await doc.finish();
@@ -568,12 +589,12 @@ void main() {
     debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
     final dir = Directory.systemTemp.createTempSync('xveil-export-edited-');
     addTearDown(() => dir.deleteSync(recursive: true));
-    final target = File('${dir.path}/$filename')..writeAsStringSync('prior');
+    final target = _existingExport(dir, filename, 'prior');
     if (posixFactsAvailable) expect(posixChmod(target.path, 0x180), 0);
     final initial = posixLstat(target.path);
     FilePickerPlatform.instance = _LocalPicker(target.path);
 
-    final doc = (await openExportDocument(filename))!;
+    final doc = (await _openTestExport(filename))!;
     try {
       await doc.write([1, 2, 3]);
       target.writeAsStringSync('other');
@@ -608,8 +629,7 @@ void main() {
         'xveil-export-integrity-',
       );
       addTearDown(() => dir.deleteSync(recursive: true));
-      final target = File('${dir.path}/attachment.bin')
-        ..writeAsStringSync('previous document');
+      final target = _existingExport(dir, 'attachment.bin', 'previous document');
       FilePickerPlatform.instance = _LocalPicker(target.path);
       final storage = HiddenVolumeStorage.fromStore(FakeKvLogStore());
       addTearDown(storage.close);
@@ -630,6 +650,7 @@ void main() {
         storage: storage,
         fileId: id,
         stillOurs: () => true,
+        pick: _openTestExport,
       );
       await expectLater(
         save(),
@@ -657,10 +678,10 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
       final dir = Directory.systemTemp.createTempSync('xveil-export-owner-');
       addTearDown(() => dir.deleteSync(recursive: true));
-      final target = File('${dir.path}/$filename')..writeAsStringSync('prior');
+      final target = _existingExport(dir, filename, 'prior');
       FilePickerPlatform.instance = _LocalPicker(target.path);
       var current = true;
-      final doc = (await openExportDocument(
+      final doc = (await _openTestExport(
         filename,
         stillCurrent: () => current,
       ))!;
@@ -907,9 +928,9 @@ void main() {
         : TargetPlatform.linux;
     final dir = Directory.systemTemp.createTempSync('xveil-export-edited-');
     addTearDown(() => dir.deleteSync(recursive: true));
-    final target = File('${dir.path}/$filename')..writeAsStringSync('prior');
+    final target = _existingExport(dir, filename, 'prior');
     FilePickerPlatform.instance = _LocalPicker(target.path);
-    final document = (await openExportDocument(filename))!;
+    final document = (await _openTestExport(filename))!;
     await document.write([1, 2, 3]);
     final staged = dir.listSync().whereType<File>().singleWhere(
       (file) => file.path != target.path,

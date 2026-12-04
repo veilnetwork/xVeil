@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:xveil/core/document_export.dart';
 import 'package:xveil/core/posix_file_facts.dart';
 import 'package:xveil/domain/chat_file_export.dart';
@@ -26,7 +27,7 @@ void main() {
     addTearDown(() => dir.deleteSync(recursive: true));
   });
 
-  File target([String name = 'out.bin']) => File('${dir.path}/$name');
+  File target([String name = 'out.bin']) => File(p.join(dir.path, name));
 
   Future<List<int>?> Function(int, int) source(int total, {int? stopAt}) {
     return (offset, want) async {
@@ -549,7 +550,7 @@ void main() {
     final file = target();
     await writeStreamedFile(file: file, size: 64, read: source(64));
 
-    final left = dir.listSync().map((e) => e.path.split('/').last).toList();
+    final left = dir.listSync().map((entry) => p.basename(entry.path)).toList();
     expect(left, ['out.bin']);
   });
 
@@ -646,7 +647,7 @@ void main() {
             'first rename moves the file out from under the second',
       );
       expect(
-        dir.listSync().map((e) => e.path.split('/').last).toList(),
+        dir.listSync().map((entry) => p.basename(entry.path)).toList(),
         ['notes.txt'],
         reason: 'a temporary was left behind',
       );
