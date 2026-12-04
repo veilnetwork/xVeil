@@ -120,7 +120,10 @@ internal class NativeCallMediaPlugin : FlutterPlugin, ActivityAware {
                         result.error("video_renderer_start", "Video renderer is unavailable", null)
                         return
                     }
-                    val renderer = video ?: NativeCallVideoRenderer(binding.textureRegistry).also { video = it }
+                    val renderer = video ?: NativeCallVideoRenderer(
+                        binding.applicationContext,
+                        binding.textureRegistry,
+                    ).also { video = it }
                     renderer.start(call.argument<Number>("engine")?.toLong() ?: 0L) { value, error ->
                         if (error == null) result.success(value)
                         else result.error("video_renderer_start", error, null)

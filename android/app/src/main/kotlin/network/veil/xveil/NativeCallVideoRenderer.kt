@@ -1,8 +1,8 @@
 package network.veil.xveil
 
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import android.view.Surface
 import io.flutter.view.TextureRegistry
 import java.util.concurrent.CompletableFuture
@@ -15,7 +15,10 @@ import java.util.concurrent.Executors
  * its render worker. Dart only polls small cadence counters; no video
  * pixels or per-frame platform-channel messages cross the Flutter isolate.
  */
-class NativeCallVideoRenderer(private val textures: TextureRegistry) {
+class NativeCallVideoRenderer(
+    private val context: Context,
+    private val textures: TextureRegistry,
+) {
     private class Output(
         val engineAddress: Long,
         val entry: TextureRegistry.SurfaceTextureEntry,
@@ -98,9 +101,9 @@ class NativeCallVideoRenderer(private val textures: TextureRegistry) {
                 try {
                     if (stopped.attached) nativeDetachRemoteSurface(stopped.engineAddress)
                 } catch (error: LinkageError) {
-                    Log.w("xveil", "Native video renderer could not detach the surface", error)
+                    logDetachFailure(error)
                 } catch (error: Exception) {
-                    Log.w("xveil", "Native video renderer could not detach the surface", error)
+                    logDetachFailure(error)
                 } finally {
                     main.post {
                         releaseOutput(stopped.surface, stopped.entry)
@@ -116,6 +119,12 @@ class NativeCallVideoRenderer(private val textures: TextureRegistry) {
     fun dispose() {
         stop()
         worker.shutdown()
+    }
+
+    private fun logDetachFailure(error: Throwable) {
+        XVeilLog.w(context, "xveil-call-video") {
+            "Native video renderer could not detach the surface: ${error.javaClass.simpleName}"
+        }
     }
 
     private fun releaseOutput(target: Surface?, entry: TextureRegistry.SurfaceTextureEntry?) {
