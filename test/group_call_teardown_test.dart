@@ -739,6 +739,7 @@ void main() {
     'winner',
     'selection',
     'ended',
+    'departed',
     'late-end',
     'expired',
     'excluded',
@@ -808,6 +809,11 @@ void main() {
         push('0-b', GroupCallSignalType.end);
         await pumpEventQueue();
         expect(groups.stateOnceGate, isNull);
+      }
+      if (scenario == 'departed') {
+        push('0-b', GroupCallSignalType.leave);
+        await pumpEventQueue();
+        expect(service.activeRoomFor(groupId), isNull);
       }
       if (scenario == 'expired') now = now.add(kGroupCallRingTimeout);
       if (scenario == 'excluded') groups.voicePeers.clear();

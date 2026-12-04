@@ -110,6 +110,110 @@ GroupCallSignal _signal(
 );
 
 void main() {
+  for (final leaveFirst in [false, true]) {
+    test('a withdrawn group ring stays quiet (leaveFirst=$leaveFirst)', () async {
+      final groups = _FakeGroups();
+      final calls = GroupCallService(groups)..start();
+      addTearDown(groups.close);
+      addTearDown(calls.dispose);
+      final invitation = _signal(
+        GroupCallSignalType.announce,
+        callId: 'withdrawn',
+        author: _initiator,
+        media: const CallMedia(audio: true),
+        sentAtMs: 1000,
+      );
+      final leave = _signal(
+        GroupCallSignalType.leave,
+        callId: 'withdrawn',
+        author: _initiator,
+        sentAtMs: 1001,
+      );
+      if (leaveFirst) {
+        groups.push(leave);
+        groups.push(invitation);
+      } else {
+        groups.push(invitation);
+        await pumpEventQueue();
+        expect(calls.current?.status, GroupCallStatus.ringing);
+        groups.push(leave);
+        groups.push(invitation);
+      }
+      await pumpEventQueue();
+      expect(calls.current?.isLive, isNot(true));
+      expect(calls.activeRoomFor(_groupId), isNull);
+
+      groups.push(_signal(
+        GroupCallSignalType.announce,
+        callId: 'withdrawn',
+        author: _initiator,
+        media: const CallMedia(audio: true),
+        sentAtMs: 1002,
+      ));
+      await pumpEventQueue();
+      if (leaveFirst) {
+        expect(calls.current?.status, GroupCallStatus.ringing);
+      } else {
+        expect(calls.current?.status, GroupCallStatus.ended);
+        expect(calls.activeRoomFor(_groupId)?.callId, 'withdrawn');
+      }
+    });
+  }
+
+  test('an old leave cannot dismiss a newer group invitation', () async {
+    final groups = _FakeGroups();
+    final calls = GroupCallService(groups)..start();
+    addTearDown(groups.close);
+    addTearDown(calls.dispose);
+    groups.push(_signal(
+      GroupCallSignalType.announce,
+      callId: 'room-with-newer-presence',
+      author: _initiator,
+      media: const CallMedia(audio: true),
+      sentAtMs: 1100,
+    ));
+    groups.push(_signal(
+      GroupCallSignalType.leave,
+      callId: 'room-with-newer-presence',
+      author: _initiator,
+      sentAtMs: 1000,
+    ));
+    await pumpEventQueue();
+    expect(calls.current?.status, GroupCallStatus.ringing);
+    expect(calls.current?.participants.keys, [_initiator.hex]);
+  });
+
+  test('a room with another participant keeps ringing after a leave', () async {
+    final other = NodeId.fromHex('d' * 64);
+    final groups = _FakeGroups();
+    final calls = GroupCallService(groups)..start();
+    addTearDown(groups.close);
+    addTearDown(calls.dispose);
+    groups.push(_signal(
+      GroupCallSignalType.announce,
+      callId: 'ongoing',
+      author: _initiator,
+      media: const CallMedia(audio: true),
+      sentAtMs: 1000,
+    ));
+    groups.push(_signal(
+      GroupCallSignalType.join,
+      callId: 'ongoing',
+      author: other,
+      media: const CallMedia(audio: true),
+      sentAtMs: 1001,
+    ));
+    groups.push(_signal(
+      GroupCallSignalType.leave,
+      callId: 'ongoing',
+      author: _initiator,
+      sentAtMs: 1002,
+    ));
+    await pumpEventQueue();
+    expect(calls.current?.status, GroupCallStatus.ringing);
+    expect(calls.current?.participants.keys, [other.hex]);
+  });
+
   test('a declined ring leaves a joinable room and never re-rings', () async {
     final fake = _FakeGroups();
     var now = DateTime(2026, 1, 1, 12);

@@ -68,6 +68,14 @@ class ActiveGroupRoom {
   final DateTime lastAnnounceAt;
 }
 
+typedef _RoomMember = (NodeId, NodeId?, String, NodeId);
+
+typedef _RoomMemberTimes = ({
+  int presenceMs,
+  int leaveMs,
+  DateTime receivedAt,
+});
+
 /// Local capture failure belongs to a room, including its group/channel scope.
 /// It does not contain a driver error or any caller presentation metadata.
 class GroupCallCameraFailure {
@@ -192,6 +200,11 @@ class GroupCallService {
   /// banner but never ring again — re-ringing every tombstone expiry was the
   /// old behavior and it reads as harassment, not as an invitation.
   final Set<String> _ringSuppressedCallIds = <String>{};
+
+  // Signed timestamps order announcements and departures from one member.
+  // Keep the record across packet reordering, even before a room is visible.
+  static const _roomMemberHistoryLimit = 2048;
+  final _roomMemberTimes = <_RoomMember, _RoomMemberTimes>{};
 
   /// Ongoing rooms learned from periodic announces, keyed by group hex —
   /// feeds the chat-header "group call in progress" banner. Purely passive.
@@ -737,12 +750,17 @@ class GroupCallService {
 
   Future<void> _onSignal(GroupCallSignal signal) async {
     if (_disposed) return;
-    if (signal.type == GroupCallSignalType.announce) {
-      await _onAnnounce(signal);
-      return;
-    }
     if (signal.type == GroupCallSignalType.end) {
       await _onRoomEnd(signal);
+      return;
+    }
+    if (!_acceptMemberSignal(signal)) return;
+    if (signal.type == GroupCallSignalType.leave) {
+      _onLeave(signal);
+      return;
+    }
+    if (signal.type == GroupCallSignalType.announce) {
+      await _onAnnounce(signal);
       return;
     }
     final call = _current;
@@ -763,8 +781,6 @@ class GroupCallService {
           await _media?.invalidatePeerChannel(signal.author);
         }
         await _syncMedia();
-      case GroupCallSignalType.leave:
-        _removeParticipant(signal.author);
       case GroupCallSignalType.heartbeat:
         _touchParticipant(signal, joinedIfMissing: false);
       case GroupCallSignalType.renegotiate:
@@ -775,9 +791,88 @@ class GroupCallService {
         break;
       case GroupCallSignalType.announce:
       case GroupCallSignalType.end:
+      case GroupCallSignalType.leave:
       case GroupCallSignalType.unknown:
         break;
     }
+  }
+
+  _RoomMember _memberOf(GroupCallSignal signal) => (
+    signal.groupId,
+    signal.channelId,
+    signal.callId,
+    signal.author,
+  );
+
+  _RoomMemberTimes? _memberTimes(_RoomMember member, DateTime now) {
+    final times = _roomMemberTimes[member];
+    if (times != null &&
+        now.difference(times.receivedAt) <= kGroupCallTombstoneTtl) {
+      return times;
+    }
+    _roomMemberTimes.remove(member);
+    return null;
+  }
+
+  bool _predatesMemberDeparture(GroupCallSignal signal) =>
+      signal.sentAtMs <= (_memberTimes(_memberOf(signal), _now())?.leaveMs ?? -1);
+
+  bool _acceptMemberSignal(GroupCallSignal signal) {
+    final now = _now();
+    final member = _memberOf(signal);
+    final previous = _memberTimes(member, now);
+    final presenceMs = previous?.presenceMs ?? -1;
+    final leaveMs = previous?.leaveMs ?? -1;
+    final leaving = signal.type == GroupCallSignalType.leave;
+    final stamp = signal.sentAtMs;
+    if (!leaving) {
+      if (stamp <= leaveMs) return false;
+      if (signal.type != GroupCallSignalType.announce &&
+          signal.type != GroupCallSignalType.join) {
+        return true;
+      }
+    }
+    if (stamp > (leaving ? leaveMs : presenceMs)) {
+      _roomMemberTimes.remove(member);
+      _roomMemberTimes[member] = (
+        presenceMs: leaving ? presenceMs : stamp,
+        leaveMs: leaving ? stamp : leaveMs,
+        receivedAt: now,
+      );
+      while (_roomMemberTimes.length > _roomMemberHistoryLimit) {
+        _roomMemberTimes.remove(_roomMemberTimes.keys.first);
+      }
+    }
+    return !leaving || (stamp > leaveMs && stamp >= presenceMs);
+  }
+
+  void _onLeave(GroupCallSignal signal) {
+    final room = _knownRooms[_roomKey(signal.groupId, signal.channelId)];
+    if (room?.initiator == signal.author) {
+      _forgetRoom(signal.groupId, signal.channelId, signal.callId);
+    }
+    final call = _current;
+    if (call == null ||
+        !call.isLive ||
+        call.groupId != signal.groupId ||
+        call.channelId != signal.channelId ||
+        call.callId != signal.callId ||
+        !call.participants.containsKey(signal.author.hex)) {
+      return;
+    }
+
+    final participants = Map<String, GroupCallParticipant>.from(
+      call.participants,
+    )..remove(signal.author.hex);
+    _audioExpectedSince.remove(signal.author.hex);
+    if (call.status == GroupCallStatus.ringing && participants.isEmpty) {
+      // Other participants may still announce this room, so withdraw this
+      // ring and leave any later passive invitation available.
+      _end(CallEndReason.cancelled);
+      return;
+    }
+    _set(call.copyWith(participants: participants));
+    unawaited(_syncMedia());
   }
 
   Future<void> _onAnnounce(GroupCallSignal signal) async {
@@ -796,6 +891,7 @@ class GroupCallService {
           (order < 0 ||
               (order == 0 && signal.sentAtMs >= selected.sentAtMs) ||
               _isEndedCall(selected.groupId, selected.callId) ||
+              _predatesMemberDeparture(selected) ||
               _now().difference(pending.receivedAt) >= kGroupCallRingTimeout)) {
         _pendingRoomSwitch = (signal: signal, receivedAt: _now());
         _recordRoom(signal);
@@ -848,6 +944,7 @@ class GroupCallService {
         kGroupCallRingTimeout - _now().difference(pending.receivedAt);
     if (remaining <= Duration.zero ||
         _isEndedCall(winner.groupId, winner.callId) ||
+        _predatesMemberDeparture(winner) ||
         _ringSuppressedCallIds.contains(winner.callId) ||
         admission == null ||
         admission.membershipEpoch != winner.membershipEpoch ||
@@ -959,17 +1056,6 @@ class GroupCallService {
             mediaUpdatedAtMs: applyMedia ? signal.sentAtMs : null,
           );
     _set(call.copyWith(participants: participants));
-  }
-
-  void _removeParticipant(NodeId peer) {
-    final call = _current;
-    if (call == null) return;
-    _audioExpectedSince.remove(peer.hex);
-    final participants = Map<String, GroupCallParticipant>.from(
-      call.participants,
-    )..remove(peer.hex);
-    _set(call.copyWith(participants: participants));
-    unawaited(_syncMedia());
   }
 
   Future<void> _startMedia(String callId) async {
@@ -1414,6 +1500,7 @@ class GroupCallService {
   Future<void> _dispose() async {
     _disposed = true;
     _pendingRoomSwitch = null;
+    _roomMemberTimes.clear();
     _settlePendingSetup();
     _current = null;
     _groups.changes.removeListener(_onGroupChanged);
