@@ -1672,6 +1672,7 @@ class _MessagingOutbox {
 
   /// Peers whose stored silence has been read this process.
   final Set<String> _silenceLoaded = {};
+  final _silenceReads = <String, Future<void>>{};
 
   /// The probe interval each silent peer was last logged at.
   final Map<String, Duration> _silenceNoted = {};
@@ -1747,43 +1748,68 @@ class _MessagingOutbox {
     Iterable<String> peers, {
     Map<String, int> oldestQueued = const {},
   }) async {
-    for (final peerHex in peers.toList()) {
-      if (!_silenceLoaded.add(peerHex)) continue;
-      DateTime? seen;
-      try {
-        seen = await _owner.lastSeen(NodeId.fromHex(peerHex));
-      } catch (_) {}
-      String? raw;
-      try {
-        raw = await _owner._storage.getSetting(_probeKey(peerHex));
-      } catch (_) {}
-      final parts = (raw ?? '').split(',');
-      DateTime? at(int i) {
-        final ms = parts.length > i ? int.tryParse(parts[i]) : null;
-        return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
-      }
+    final waiting = <Future<void>>[];
+    for (final peerHex in peers) {
+      if (_silenceLoaded.contains(peerHex)) continue;
+      waiting.add(
+        _silenceReads.putIfAbsent(
+          peerHex,
+          () => _loadSilence(peerHex, oldestQueued[peerHex]).whenComplete(() {
+            _silenceReads.remove(peerHex);
+          }),
+        ),
+      );
+    }
+    // A cold presence read is advisory. Once this local budget elapses,
+    // start sending using what is known; late reads still warm the cache.
+    await Future.wait(waiting).timeout(
+      const Duration(milliseconds: 150),
+      onTimeout: () => <void>[],
+    );
+  }
 
-      var quiet = at(0);
-      final contact = at(1);
-      final queuedMs = oldestQueued[peerHex];
-      // Stamped by the wall clock when queued; one from the future (a clock
-      // that moved back) says nothing about how long the peer has been away.
-      if (seen == null &&
-          quiet == null &&
-          queuedMs != null &&
-          queuedMs <= _owner._now().millisecondsSinceEpoch) {
-        quiet = DateTime.fromMillisecondsSinceEpoch(queuedMs);
+  Future<void> _loadSilence(String peerHex, int? queuedMs) async {
+    DateTime? seen;
+    try {
+      seen = await _owner.lastSeen(NodeId.fromHex(peerHex));
+    } catch (_) {}
+    String? raw;
+    try {
+      raw = await _owner._storage.getSetting(_probeKey(peerHex));
+    } catch (_) {}
+    if (_owner._disposed) return;
+    _silenceLoaded.add(peerHex);
+    final parts = (raw ?? '').split(',');
+    DateTime? at(int i) {
+      final ms = parts.length > i ? int.tryParse(parts[i]) : null;
+      return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+    }
+
+    var quiet = at(0);
+    final contact = at(1);
+    // Stamped by the wall clock when queued; one from the future (a clock
+    // that moved back) says nothing about how long the peer has been away.
+    if (seen == null &&
+        quiet == null &&
+        queuedMs != null &&
+        queuedMs <= _owner._now().millisecondsSinceEpoch) {
+      quiet = DateTime.fromMillisecondsSinceEpoch(queuedMs);
+      if (!_quietSince.containsKey(peerHex) && !_lastHeard.containsKey(peerHex)) {
         _quietSince[peerHex] = quiet;
         _storeSilence(peerHex);
       }
-      final stored = quiet;
-      if (stored != null) _quietSince.putIfAbsent(peerHex, () => stored);
-      if (contact != null) _lastContact.putIfAbsent(peerHex, () => contact);
-      final heard = seen ?? quiet;
-      final current = _lastHeard[peerHex];
-      if (heard != null && (current == null || heard.isAfter(current))) {
-        _lastHeard[peerHex] = heard;
-      }
+    }
+    final current = _lastHeard[peerHex];
+    final stored = quiet;
+    if (stored != null && (current == null || !stored.isBefore(current))) {
+      _quietSince.putIfAbsent(peerHex, () => stored);
+    }
+    if (contact != null && (current == null || contact.isAfter(current))) {
+      _lastContact.putIfAbsent(peerHex, () => contact);
+    }
+    final heard = seen ?? quiet;
+    if (heard != null && (current == null || heard.isAfter(current))) {
+      _lastHeard[peerHex] = heard;
     }
   }
 

@@ -22,6 +22,7 @@ import 'veil_group_call_media.dart';
 const _uuid = Uuid();
 const Duration _groupCallAdmissionTimeout = Duration(seconds: 5);
 const Duration _groupCallSetupTimeout = Duration(seconds: 15);
+const Duration _groupMediaStartTimeout = Duration(seconds: 30);
 const Duration kGroupCallRingTimeout = Duration(seconds: 45);
 const Duration kGroupCallHeartbeatInterval = Duration(seconds: 5);
 const Duration kGroupCallLivenessTimeout = Duration(seconds: 20);
@@ -803,7 +804,16 @@ class GroupCallService {
           if (_stillOn(call)) await _syncMedia();
         }
       case GroupCallSignalType.heartbeat:
+        final previous = call.participants[signal.author.hex]?.media;
         _touchParticipant(signal, joinedIfMissing: false);
+        final actual = _current?.participants[signal.author.hex]?.media;
+        if (previous != null &&
+            actual != null &&
+            (previous.audio != actual.audio ||
+                previous.video != actual.video ||
+                previous.screen != actual.screen)) {
+          await _syncMedia();
+        }
       case GroupCallSignalType.renegotiate:
         _touchParticipant(signal, joinedIfMissing: false);
         await _syncMedia();
@@ -1106,7 +1116,13 @@ class GroupCallService {
     final attempt = _callAttemptEpoch;
     bool ready;
     try {
-      ready = await controller.start(call);
+      ready = await controller.start(call).timeout(
+        _groupMediaStartTimeout,
+        onTimeout: () {
+          devLog(() => 'xVeil[group-call]: media startup timed out');
+          return false;
+        },
+      );
     } catch (_) {
       ready = false;
     }

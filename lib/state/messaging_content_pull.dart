@@ -2961,14 +2961,21 @@ extension _MessagingContentPull on MessagingService {
 
     try {
       if (isCurrent() && (sink.read != null || verifiedOnDisk)) {
-        await _verifyPlainFileEndAt(
-          sink,
-          manifest.size,
-          requireVerifiedEnd: verifiedOnDisk,
-        );
+        if (!await _contentStreams.waitForDestination(
+          _verifyPlainFileEndAt(
+            sink,
+            manifest.size,
+            requireVerifiedEnd: verifiedOnDisk,
+          ),
+        )) {
+          await sink.close();
+          return false;
+        }
       }
       if (isCurrent()) {
-        if (sink.flush case final flush?) await flush();
+        if (sink.flush case final flush?) {
+          await _contentStreams.waitForDestination(flush());
+        }
       }
       await sink.close();
     } catch (error) {

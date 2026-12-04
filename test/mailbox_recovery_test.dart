@@ -175,87 +175,91 @@ void main() {
     expect(slowRequests, 2);
   });
 
-  test(
-    'a targeted wake interrupts unrelated mailbox slice collection',
-    () async {
-      final client = _ServiceClient();
-      final app = FakeApp();
-      final crypto = LoopbackMailboxCrypto(senderForOpen: b);
-      final urgent = await crypto.seal(
-        recipient: me,
-        appId: id(39),
-        endpointId: 7,
-        data: Uint8List.fromList([42]),
-      );
-      final held = List.generate(2, (_) => Completer<void>());
-      final requested = List.generate(3, (_) => Completer<void>());
-      final delivered = <int>[];
-      final deliveredUrgent = Completer<void>();
-      final allFetches = <int>[];
-      var sliceRequests = 0;
-      var haveUrgent = false;
-      var urgentAcked = false;
-      app.onSend = (origin, endpoint, request) async {
-        switch (endpoint) {
-          case kMailboxFetchEndpointId:
-            allFetches.add(origin);
-            app.reply(
-              origin,
-              response(
-                origin == 12 && sliceRequests == 0
-                    ? [(30, [])]
-                    : origin == 11 && haveUrgent && !urgentAcked
-                    ? [(31, urgent)]
-                    : [],
-              ),
-            );
-          case kMailboxSliceEndpointId:
-            final round = sliceRequests++;
-            if (round >= requested.length) return;
-            final offset = request.buffer
-                .asByteData(request.offsetInBytes)
-                .getUint32(32);
-            requested[round].complete();
-            if (round < held.length) await held[round].future;
-            final payload = slice(id(30), [round]);
-            payload.buffer.asByteData()
-              ..setUint32(32, offset)
-              ..setUint32(36, 3);
-            app.reply(origin, payload);
-          case kMailboxAckEndpointId:
-            if (request.first == 31) urgentAcked = true;
+  for (final sameRelay in [false, true]) {
+    test(
+      'a targeted wake interrupts mailbox slice collection (sameRelay=$sameRelay)',
+      () async {
+        final client = _ServiceClient();
+        final urgentlyNotified = sameRelay ? b : a;
+        final urgentOrigin = urgentlyNotified.bytes.first;
+        final app = FakeApp();
+        final crypto = LoopbackMailboxCrypto(senderForOpen: b);
+        final urgent = await crypto.seal(
+          recipient: me,
+          appId: id(39),
+          endpointId: 7,
+          data: Uint8List.fromList([42]),
+        );
+        final held = List.generate(2, (_) => Completer<void>());
+        final requested = List.generate(3, (_) => Completer<void>());
+        final delivered = <int>[];
+        final deliveredUrgent = Completer<void>();
+        final allFetches = <int>[];
+        var sliceRequests = 0;
+        var haveUrgent = false;
+        var urgentAcked = false;
+        app.onSend = (origin, endpoint, request) async {
+          switch (endpoint) {
+            case kMailboxFetchEndpointId:
+              allFetches.add(origin);
+              app.reply(
+                origin,
+                response(
+                  origin == 12 && sliceRequests == 0
+                      ? [(30, [])]
+                      : origin == urgentOrigin && haveUrgent && !urgentAcked
+                      ? [(31, urgent)]
+                      : [],
+                ),
+              );
+            case kMailboxSliceEndpointId:
+              final round = sliceRequests++;
+              if (round >= requested.length) return;
+              final offset = request.buffer
+                  .asByteData(request.offsetInBytes)
+                  .getUint32(32);
+              requested[round].complete();
+              if (round < held.length) await held[round].future;
+              final payload = slice(id(30), [round]);
+              payload.buffer.asByteData()
+                ..setUint32(32, offset)
+                ..setUint32(36, 3);
+              app.reply(origin, payload);
+            case kMailboxAckEndpointId:
+              if (request.first == 31) urgentAcked = true;
+          }
+        };
+        final service = MailboxService(
+          client: client,
+          me: me,
+          orchestrator: MailboxOrchestrator(crypto, makeRelay(app)),
+          drainInterval: const Duration(minutes: 5),
+          deliver: (msg) async {
+            delivered.add(msg.payload.single);
+            deliveredUrgent.complete();
+          },
+        )..hotDrainInterval = const Duration(minutes: 5);
+        try {
+          await service.start(relays: [a, b]);
+          await requested[0].future.timeout(const Duration(seconds: 3));
+          final baseline = allFetches.length;
+          haveUrgent = true;
+          service.onDepositWake(relay: urgentlyNotified);
+          await deliveredUrgent.future.timeout(const Duration(seconds: 1));
+          expect(held.first.isCompleted, isFalse);
+          expect(delivered, [42]);
+          expect(allFetches.skip(baseline), contains(urgentOrigin));
+        } finally {
+          for (final gate in held) {
+            if (!gate.isCompleted) gate.complete();
+          }
+          await service.dispose();
+          await app.incoming.close();
+          await client.events_.close();
         }
-      };
-      final service = MailboxService(
-        client: client,
-        me: me,
-        orchestrator: MailboxOrchestrator(crypto, makeRelay(app)),
-        drainInterval: const Duration(minutes: 5),
-        deliver: (msg) async {
-          delivered.add(msg.payload.single);
-          deliveredUrgent.complete();
-        },
-      )..hotDrainInterval = const Duration(minutes: 5);
-      try {
-        await service.start(relays: [a, b]);
-        await requested[0].future.timeout(const Duration(seconds: 3));
-        final baseline = allFetches.length;
-        haveUrgent = true;
-        service.onDepositWake(relay: a);
-        await deliveredUrgent.future.timeout(const Duration(seconds: 1));
-        expect(held.first.isCompleted, isFalse);
-        expect(delivered, [42]);
-        expect(allFetches.skip(baseline), contains(11));
-      } finally {
-        for (final gate in held) {
-          if (!gate.isCompleted) gate.complete();
-        }
-        await service.dispose();
-        await app.incoming.close();
-        await client.events_.close();
-      }
-    },
-  );
+      },
+    );
+  }
 
   test('FETCH accepts a reply delivered before send returns', () async {
     final app = FakeApp();
@@ -513,6 +517,98 @@ void main() {
     try {
       await ackEntered.future.timeout(const Duration(seconds: 2));
       await Future<void>.delayed(const Duration(milliseconds: 70));
+      expect(delivered, [1, 2]);
+    } finally {
+      releaseAck.complete();
+      await result.timeout(const Duration(seconds: 3));
+    }
+    expect(delivered, [1, 2]);
+  });
+
+  test('a signed publisher response wins over a late send receipt', () async {
+    final app = FakeApp();
+    addTearDown(app.incoming.close);
+    final relay = makeRelay(
+      app,
+      fetchTimeout: const Duration(milliseconds: 80),
+    );
+    final release = Completer<void>();
+    app.onSend = (origin, endpoint, _) async {
+      expect(endpoint, kMailboxFetchEndpointId);
+      app.reply(origin, response([]));
+      await release.future;
+    };
+    try {
+      expect(await relay.confirmMailboxRelay(a, id(10)), isTrue);
+      expect(release.isCompleted, isFalse);
+    } finally {
+      release.complete();
+    }
+    expect(await relay.confirmMailboxRelay(a, id(10)), isTrue);
+  });
+
+  test('a pending ACK to one replica leaves the next FETCH available', () async {
+    final app = FakeApp();
+    addTearDown(app.incoming.close);
+    final ackEntered = Completer<void>();
+    final healthyAcked = Completer<void>();
+    final releaseAck = Completer<void>();
+    final crypto = LoopbackMailboxCrypto(senderForOpen: b);
+    Future<Uint8List> seal(int value) => crypto.seal(
+      recipient: me,
+      appId: id(39),
+      endpointId: 7,
+      data: Uint8List.fromList([value]),
+    );
+    final first = await seal(1);
+    final second = await seal(2);
+    var healthyFetches = 0;
+    app.onSend = (origin, endpoint, request) async {
+      switch (endpoint) {
+        case kMailboxFetchEndpointId:
+          if (origin == 11) {
+            app.reply(origin, response([]));
+          } else {
+            app.reply(
+              origin,
+              response(switch (healthyFetches++) {
+                0 => [(30, first)],
+                1 => [(31, second)],
+                _ => [],
+              }),
+            );
+          }
+        case kMailboxAckEndpointId:
+          if (request.first == 30) {
+            if (origin == 11) {
+              ackEntered.complete();
+              await releaseAck.future;
+            } else {
+              healthyAcked.complete();
+            }
+          }
+      }
+    };
+    final delivered = <int>[];
+    final secondDelivered = Completer<void>();
+    final result = MailboxOrchestrator(crypto, makeRelay(app)).drain(
+      me: me,
+      authCookie: Uint8List(0),
+      ourCertVersion: 1,
+      alreadyHave: (_) async => false,
+      knownRelays: [a, b],
+      onMessage: (message) async {
+        delivered.add(message.data.single);
+        if (message.data.single == 2) secondDelivered.complete();
+        return true;
+      },
+    );
+    try {
+      await ackEntered.future.timeout(const Duration(seconds: 2));
+      await healthyAcked.future.timeout(const Duration(seconds: 2));
+      await secondDelivered.future.timeout(const Duration(seconds: 1));
+      expect(releaseAck.isCompleted, isFalse);
+      expect(healthyFetches, greaterThan(1));
       expect(delivered, [1, 2]);
     } finally {
       releaseAck.complete();

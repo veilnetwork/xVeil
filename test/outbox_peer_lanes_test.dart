@@ -19,6 +19,19 @@ class _Storage extends HiddenVolumeStorage {
 
   Future<void> Function()? afterOutboxRead;
 
+  String? stallKey;
+  final readEntered = Completer<void>();
+  final releaseRead = Completer<void>();
+
+  @override
+  Future<String?> getSetting(String key) async {
+    if (key == stallKey) {
+      if (!readEntered.isCompleted) readEntered.complete();
+      await releaseRead.future;
+    }
+    return super.getSetting(key);
+  }
+
   @override
   Future<List<OutboxFrame>> pendingOutboxFrames() async {
     final rows = await super.pendingOutboxFrames();
@@ -439,6 +452,31 @@ void main() {
       expect(transport.sent, hasLength(16));
       expect(transport.sent.where((f) => f.peer == _id(2)), hasLength(15));
       expect(await storage.pendingOutboxFrames(), hasLength(25));
+    },
+  );
+
+  test(
+    'one stalled presence read does not hold a healthy outbox recipient',
+    () async {
+      final slow = _id(2), healthy = _id(3);
+      await queue(slow, 'edit:slow');
+      await queue(healthy, 'edit:healthy');
+      storage.stallKey = 'peer_seen:${slow.hex}';
+      flush();
+      try {
+        await storage.readEntered.future.timeout(const Duration(seconds: 2));
+        await _until(
+          () => transport.sent.any((frame) => frame.id == 'edit:healthy'),
+        );
+        expect(storage.releaseRead.isCompleted, isFalse);
+      } finally {
+        storage.releaseRead.complete();
+        await Future.wait(runs);
+      }
+      expect(
+        transport.sent.map((frame) => frame.id),
+        unorderedEquals(['edit:slow', 'edit:healthy']),
+      );
     },
   );
 

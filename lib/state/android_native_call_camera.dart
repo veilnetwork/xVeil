@@ -161,7 +161,16 @@ class AndroidNativeCallCamera {
     _activeRequest = request;
     final stopped = _stopPlatform(retiringOwner: previous?.owner);
     androidNativeCallCameraPreview.value = null;
-    await stopped;
+    if (!await stopped.then((_) => true).timeout(
+      _platformReplyTimeout,
+      onTimeout: () => false,
+    )) {
+      if (_owns(request)) {
+        _retireLocal(request);
+        _activeRequest = null;
+      }
+      return false;
+    }
     if (!_owns(request)) return _finishSupersededStart();
     try {
       final result = await _channel

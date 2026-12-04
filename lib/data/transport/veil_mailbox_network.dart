@@ -515,7 +515,10 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
         replyEndpointId: _replyEndpointId,
         data: Uint8List(0),
       );
-      await sent.then((_) => confirmed.future).timeout(_fetchTimeout);
+      await Future.any<void>([
+        confirmed.future,
+        sent.then((_) => confirmed.future),
+      ]).timeout(_fetchTimeout);
       return true;
     } on TimeoutException {
       return false;

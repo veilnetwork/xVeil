@@ -472,11 +472,8 @@ class MailboxService implements MailboxSink {
   }
 
   void _yieldSliceCollection() {
-    final active = _collectingFromRelay;
-    if (active != null &&
-        _pendingWakeRelays.whereType<NodeId>().any(
-          (relay) => relay != active,
-        )) {
+    if (_collectingFromRelay != null &&
+        _pendingWakeRelays.whereType<NodeId>().isNotEmpty) {
       _cancelDrain();
     }
   }
@@ -963,7 +960,11 @@ class MailboxService implements MailboxSink {
     try {
       await _drainRelays(relays);
       if (_drainCancellation?.isCompleted == true) {
-        if (!_disposed && !_handleDead) _interruptedWakeRelays.addAll(relays);
+        if (!_disposed && !_handleDead) {
+          _interruptedWakeRelays.addAll(
+            relays.where((relay) => !_pendingWakeRelays.contains(relay)),
+          );
+        }
         return;
       }
       _unpolledRelays.removeAll(relays);

@@ -264,6 +264,13 @@ class _MessagingContentStreamLifecycle {
     _pullOperations.remove(contentId)?.retired.complete();
   }
 
+  /// The destination is an external file. A late filesystem completion owns
+  /// only its captured handle and must not keep the profile open.
+  Future<bool> waitForDestination(Future<void> operation) => Future.any([
+    operation.then((_) => true),
+    _closingSignal.future.then((_) => false),
+  ]);
+
   Future<void> abortPulls(String contentId) async {
     retirePull(contentId);
     final streams = _pullStreams[contentId]?.toList(growable: false);

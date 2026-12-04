@@ -1221,7 +1221,7 @@ void main() {
   }
 
   test(
-    'Android remote video resumes through RGBA when its texture disappears',
+    'Android video uses RGBA during detach and frees the call before a late reply',
     () async {
       const channel = MethodChannel('xveil/test_call_texture_loss');
       final messenger =
@@ -1294,9 +1294,12 @@ void main() {
 
         final hangingUp = controller.stop();
         await pumpEventQueue();
+        expect(engine.disposed, isFalse, reason: 'native detach still owns the engine');
+        await hangingUp.timeout(const Duration(seconds: 3));
         expect(engine.disposed, isFalse, reason: 'still draining native stop');
+        expect(androidNativeCallVideoTexture.value, isNull);
         detached.complete();
-        await hangingUp;
+        await pumpEventQueue();
         expect(engine.disposed, isTrue);
         expect(remoteVideoFrame.value, isNull);
         expect(stops, 2);

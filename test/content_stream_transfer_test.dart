@@ -4790,6 +4790,59 @@ void main() {
     },
   );
 
+  test(
+    'profile shutdown retires a download even while its flush is pending',
+    () async {
+      final bytes = _rnd(400000, 61);
+      const name = 'held-finish.bin';
+      final cid = ContentManifest.fromBytes(name, bytes).contentId;
+      await mB.setFileDownloadPolicy(
+        mB.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
+      );
+      await mA.sendFileStreaming(
+        b,
+        name,
+        bytes.length,
+        (o, l) async => Uint8List.sublistView(bytes, o, o + l),
+        close: () async {},
+      );
+      final flushing = Completer<void>();
+      final release = Completer<void>();
+      final closeStarted = Completer<void>();
+      var wrote = 0;
+      final downloading = mB.downloadContentToFile(
+        a,
+        cid,
+        '/virtual/held-finish.bin',
+        write: (_, piece) async {
+          wrote += piece.length;
+        },
+        flush: () async {
+          flushing.complete();
+          await release.future;
+        },
+        close: () async {
+          closeStarted.complete();
+          await release.future;
+        },
+      );
+      Future<void>? disposal;
+      try {
+        await flushing.future.timeout(const Duration(seconds: 5));
+        expect(wrote, bytes.length);
+        disposal = mB.dispose();
+        await closeStarted.future.timeout(const Duration(seconds: 2));
+        await disposal.timeout(const Duration(seconds: 2));
+        expect(release.isCompleted, isFalse);
+      } finally {
+        if (!release.isCompleted) release.complete();
+        await disposal;
+        await downloading;
+        await pumpEventQueue();
+      }
+    },
+  );
+
   test('PLAIN-FILE download resumes byte-level: pieces already on disk are '
       'hash-verified via the sink reader and NOT re-fetched', () async {
     final data = _rnd(700000, 61); // 3 pieces at the default 256 KiB.

@@ -3487,11 +3487,10 @@ class VeilCallMediaController implements CallMediaController {
         _transport.closeMediaChannel(ch);
       } catch (_) {}
     }
-    if (nativeClosing.isNotEmpty) await Future.wait(nativeClosing);
-    if (e != null && (_nativeRetirements[e]?.isNotEmpty ?? false)) {
+    Future<void> retireEngine() async {
+      if (nativeClosing.isNotEmpty) await Future.wait(nativeClosing);
+      if (e == null) return;
       await _joinNativeRetirements(e);
-    }
-    if (e != null) {
       try {
         e.stopVideo();
       } catch (_) {}
@@ -3499,9 +3498,14 @@ class VeilCallMediaController implements CallMediaController {
         e.dispose();
       } catch (_) {}
     }
-    // Now that the audio, the engine and the channel are gone, wait for the
-    // capture teardowns — they are bounded by their own grace, and nothing
-    // downstream depends on them any more.
+
+    // Audio and networking have stopped. If Android is still holding a JNI
+    // pointer, keep that engine alive in this cleanup only. A late reply can
+    // free it without holding the shared call slot or touching its successor.
+    await retireEngine().timeout(const Duration(seconds: 2), onTimeout: () {
+      devLog(() => 'xVeil[call-media]: native video teardown still pending');
+    });
+    // The remaining capture teardowns have their own bounded grace.
     if (closing.isNotEmpty) {
       try {
         await Future.wait(closing);

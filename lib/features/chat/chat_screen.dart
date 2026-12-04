@@ -1216,7 +1216,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (saved != null &&
         await _savedFileLooksComplete(saved.path, expectedSize: m.fileSize)) {
       if (!mounted || !_stillOurs()) return;
-      if (plainDownloadDestinationIdentity(saved.path) != saved.identity) {
+      final actual = await inspectPlainDownloadDestination(saved.path);
+      if (!mounted || !_stillOurs()) return;
+      if (actual != saved.identity) {
         _snack(AppL10n.of(context).plainDownloadChooseDestinationAgain);
         return;
       }
@@ -1508,8 +1510,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     try {
       source = await File(savedFile.path).open();
       if (!_stillOurs()) return;
-      if (plainDownloadDestinationIdentity(savedFile.path) !=
-          savedFile.identity) {
+      final actual = await inspectPlainDownloadDestination(savedFile.path);
+      if (!_stillOurs()) return;
+      if (actual != savedFile.identity) {
         _snack(l.plainDownloadChooseDestinationAgain);
         return;
       }

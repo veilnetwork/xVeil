@@ -2809,9 +2809,12 @@ class MessagingService {
     try {
       final raw = await _storage.getSetting(_lastSeenKey(peer.hex));
       final ms = int.tryParse(raw ?? '');
-      if (ms == null) return null;
+      final live = _lastSeenMs[peer.hex];
+      if (live != null) return DateTime.fromMillisecondsSinceEpoch(live);
+      if (_disposed || ms == null) return null;
+      final seen = DateTime.fromMillisecondsSinceEpoch(ms);
       _lastSeenMs[peer.hex] = ms;
-      return DateTime.fromMillisecondsSinceEpoch(ms);
+      return seen;
     } catch (_) {
       return null;
     }
@@ -4055,7 +4058,11 @@ class MessagingService {
   }) async {
     destinationIdentity ??= plainDownloadDestinationIdentity(savedPath);
     Future<void>? closing;
-    Future<void> closeSink() => closing ??= Future<void>.sync(close);
+    Future<void> closeSink() async {
+      await _contentStreams.waitForDestination(
+        closing ??= Future<void>.sync(close),
+      );
+    }
 
     final preparation = _downloadResume.prepare(contentId, userInitiated: true);
     if (preparation == null) {
@@ -4240,8 +4247,11 @@ class MessagingService {
     void Function()? discardOnIntentWriteFailure,
   }) async {
     Future<void>? closing;
-    Future<void> closeSink() =>
-        closing ??= Future<void>.sync(destination.close);
+    Future<void> closeSink() async {
+      await _contentStreams.waitForDestination(
+        closing ??= Future<void>.sync(destination.close),
+      );
+    }
 
     final preparation = _downloadResume.prepare(
       contentId,
@@ -4667,12 +4677,14 @@ class MessagingService {
   /// content verification through [verifiedContentSavedFile].
   Future<String?> contentSavedPath(String contentId) async {
     final saved = await _savedContentRecord(contentId);
-    if (saved == null) return null;
+    if (_disposed || saved == null) return null;
     final identity = saved.identity;
-    return identity == null ||
-            plainDownloadDestinationIdentity(saved.path) == identity
-        ? saved.path
-        : null;
+    if (identity == null) return saved.path;
+    final actual = await inspectPlainDownloadDestination(saved.path).timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => null,
+    );
+    return !_disposed && actual == identity ? saved.path : null;
   }
 
   Future<({String path, String identity})?> verifiedContentSavedFile(
@@ -4682,8 +4694,8 @@ class MessagingService {
     final saved = await _savedContentRecord(contentId);
     if (_disposed || saved == null) return null;
     final path = saved.path;
-    final identity = plainDownloadDestinationIdentity(path);
-    if (identity == null) return null;
+    final identity = await inspectPlainDownloadDestination(path);
+    if (_disposed || identity == null) return null;
     if (saved.identity != null) {
       return identity == saved.identity
           ? (path: path, identity: identity)
@@ -4697,13 +4709,16 @@ class MessagingService {
       return null;
     }
     final stamp = await veilSourceStamp(path);
-    if (stamp == null || plainDownloadDestinationIdentity(path) != identity) {
+    if (stamp == null ||
+        await inspectPlainDownloadDestination(path) != identity ||
+        _disposed) {
       return null;
     }
     final source = await veilOpenSourceForSend(path);
     if (source == null) return null;
     try {
-      if (plainDownloadDestinationIdentity(path) != identity) {
+      if (await inspectPlainDownloadDestination(path) != identity ||
+          _disposed) {
         return null;
       }
       if (manifest == null) {
@@ -4743,7 +4758,8 @@ class MessagingService {
     final latest = await _savedContentRecord(contentId);
     if (_disposed ||
         latest != saved ||
-        plainDownloadDestinationIdentity(path) != identity) {
+        await inspectPlainDownloadDestination(path) != identity ||
+        _disposed) {
       return null;
     }
     return (path: path, identity: identity);
@@ -4887,7 +4903,7 @@ class MessagingService {
       }
 
       if (sink.flush case final flush?) {
-        await flush();
+        await _contentStreams.waitForDestination(flush());
         checkOwner();
       }
       await sink.close();

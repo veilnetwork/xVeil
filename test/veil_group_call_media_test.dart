@@ -285,6 +285,116 @@ void main() {
     }
   });
 
+  test('a camera heartbeat mounts video when renegotiation was lost', () async {
+    final self = _id(1), peer = _id(2);
+    final transport = _FakeTransport(self);
+    final engine = _FakeEngine();
+    final groups = _RetryPeerGroups(self, peer);
+    final controller = VeilGroupCallMediaController(
+      transport,
+      roomMediaSecret: _room(),
+      engineFactory: (_) => engine,
+      networkActivity: CallNetworkActivity(setActive: (_) async => false),
+      requestMicrophone: () async => true,
+    );
+    final calls = GroupCallService(
+      groups,
+      media: controller,
+      heartbeatInterval: const Duration(milliseconds: 60),
+      reannounceInterval: const Duration(milliseconds: 20),
+    )..start();
+    Future<void> signal(GroupCallSignalType type, {bool video = false}) async {
+      final current = calls.current!;
+      groups._incoming.add(
+        GroupCallSignal(
+          groupId: current.groupId,
+          callId: current.callId,
+          author: peer,
+          membershipEpoch: 0,
+          type: type,
+          sentAtMs: DateTime.now().millisecondsSinceEpoch,
+          nonce: 'probe-${type.name}',
+          signature: Uint8List(64),
+          authorPubKey: Uint8List(32),
+          media: CallMedia(audio: false, video: video),
+        ),
+      );
+      await pumpEventQueue();
+    }
+
+    try {
+      final active = calls.changes.firstWhere(
+        (call) => call?.status == GroupCallStatus.active,
+      );
+      expect(
+        await calls.startCall(_id(9), const CallMedia(audio: true)),
+        isTrue,
+      );
+      await active;
+      await signal(GroupCallSignalType.join);
+      expect(calls.current?.participants, contains(peer.hex));
+      expect(engine.added, [peer]);
+      expect(engine.videoStarted, 0);
+      for (var i = 0; i < 4; i++) {
+        await signal(GroupCallSignalType.heartbeat, video: true);
+        await Future<void>.delayed(const Duration(milliseconds: 70));
+      }
+      expect(calls.current?.participants[peer.hex]?.media.video, isTrue);
+      expect(calls.current?.status, GroupCallStatus.active);
+      expect(transport.opened, [peer]);
+      expect(engine.videoStarted, 1);
+      await signal(GroupCallSignalType.renegotiate, video: true);
+      expect(engine.videoStarted, 1);
+    } finally {
+      await calls.dispose();
+      await groups.close();
+    }
+  });
+
+  test('a stalled audio setting cannot hold a group call in connecting', () {
+    fakeAsync((time) {
+      final self = _id(1);
+      final groups = _CameraOutcomeGroups(self);
+      final storage = _PendingAudioSetting();
+      final audio = CallNoiseSuppressionSettings(storage);
+      final engine = _FakeEngine();
+      final media = VeilGroupCallMediaController(
+        _FakeTransport(self),
+        roomMediaSecret: _room(),
+        engineFactory: (_) => engine,
+        networkActivity: CallNetworkActivity(setActive: (_) async => false),
+        requestMicrophone: () async => true,
+        audioProcessingReady: audio.ready,
+      );
+      final calls = GroupCallService(groups, media: media)..start();
+      bool? admitted;
+      try {
+        unawaited(
+          calls
+              .startCall(_id(9), const CallMedia(audio: true))
+              .then((value) => admitted = value),
+        );
+        time.flushMicrotasks();
+        expect(admitted, isTrue);
+        expect(calls.current?.status, GroupCallStatus.connecting);
+        time.elapse(const Duration(minutes: 2));
+        expect(calls.current?.status, GroupCallStatus.ended);
+        expect(engine.started, 0);
+        storage.pending.complete('0');
+        time.flushMicrotasks();
+        expect(calls.current?.status, GroupCallStatus.ended);
+        expect(engine.started, 0);
+      } finally {
+        if (!storage.pending.isCompleted) storage.pending.complete('0');
+        unawaited(calls.dispose().then((_) => groups.close()));
+        time.flushMicrotasks();
+        audio.dispose();
+        unawaited(storage.close());
+        time.flushMicrotasks();
+      }
+    });
+  });
+
   for (final stage in [
     'permission',
     'identity',

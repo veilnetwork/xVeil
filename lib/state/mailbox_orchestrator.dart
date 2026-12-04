@@ -531,6 +531,7 @@ class MailboxOrchestrator {
     // which of the three to touch.
     final cost = _DrainCost();
     final drainSw = Stopwatch()..start();
+    final acknowledgements = <Future<void>>[];
     for (var round = 0; round < _maxDrainRounds; round++) {
       if (shouldContinue?.call() == false) break;
       cost.rounds++;
@@ -559,7 +560,6 @@ class MailboxOrchestrator {
                   )
                   .then(MailboxFetchBatch.new),
             );
-      final acknowledgements = <Future<void>>[];
       var gotBlobs = false;
       var gotFresh = false;
       await for (final batch in batches) {
@@ -596,12 +596,6 @@ class MailboxOrchestrator {
         fetchSw.start();
       }
       cost.fetchMs += fetchSw.elapsedMilliseconds;
-      final waitingForAcks = Stopwatch()..start();
-      await Future.any<void>([
-        Future.wait(acknowledgements).then<void>((_) {}),
-        ?cancelled,
-      ]);
-      cost.ackWaitMs += waitingForAcks.elapsedMilliseconds;
       if (shouldContinue?.call() == false || !gotBlobs) break;
       if (!gotFresh) {
         // Relays re-serving only blobs we've handled — their ack removal is
@@ -615,7 +609,7 @@ class MailboxOrchestrator {
         // so the relay keeps it. Waiting cannot change that, and paying the
         // whole settle budget on every drain for it would put back, as latency,
         // the cost the cap exists to remove.
-        if (cost.acks == 0) break;
+        if (acknowledgements.isEmpty) break;
         if (ackSettleRetries++ >= _maxAckSettleRetries) break;
         cost.settles++;
         final settleSw = Stopwatch()..start();
@@ -625,6 +619,14 @@ class MailboxOrchestrator {
       }
       ackSettleRetries = 0;
     }
+    // Let an ACK that is already accepted at one replica expose the next
+    // record there. Join all admitted ACKs only after the fetch loop ends.
+    final waitingForAcks = Stopwatch()..start();
+    await Future.any<void>([
+      Future.wait(acknowledgements).then<void>((_) {}),
+      ?cancelled,
+    ]);
+    cost.ackWaitMs += waitingForAcks.elapsedMilliseconds;
     // Only when something happened worth explaining: an idle single-round pass
     // is the steady state and its one number already says everything.
     // One container commit for whatever this pass quarantined, rather than
