@@ -2863,12 +2863,13 @@ class HiddenVolumeStorage
       final shared = _sharedContentIdPattern.hasMatch(fileId);
       final blobs = _blobs;
       final known = blobs == null ? null : await _odMeta(fileId);
-      final onDisk =
+      var onDisk =
           blobs != null && (known != null || totalSize > _onDiskMinBytes);
+      if (onDisk && known == null && shared) {
+        if (await inVolume.hasFile(fileId)) return;
+        onDisk = await inVolume.fileSize(fileId) == null;
+      }
       if (onDisk) {
-        if (known == null && shared && await inVolume.hasFile(fileId)) {
-          return;
-        }
         return _storeFilePieceOnDisk(
           fileId,
           pieceIndex,

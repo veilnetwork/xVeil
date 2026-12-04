@@ -3226,7 +3226,7 @@
   "transferImportConfirmTitle": "¿Fusionar este archivo?",
   "transferImportConfirmBody": "Identidad {id}…, escrito el {when}. Contiene {messages} mensajes y {files} archivos. Lo existente se conserva; solo se añade lo que falta.",
   "transferImportAction": "Fusionar",
-  "transferImportDone": "Fusionado: {events} entradas, {files} archivos añadidos, {settings} ajustes completados.",
+  "transferImportDone": "Fusionado: {events} entradas, {files} archivos restaurados, {settings} ajustes completados.",
   "transferImportPartial": "Fusionado: {events} entradas, {files} archivos añadidos, {settings} ajustes completados, pero {failed} no se pudieron escribir. Inténtalo de nuevo; lo que sí se guardó se conserva.",
   "transferImportInterrupted": "Se interrumpió la importación. {reason} Entradas enviadas para combinar: {events}. Archivos guardados: {files}. Ajustes guardados: {settings}.",
   "transferImportProfileSaved": "Se guardaron los datos del perfil.",

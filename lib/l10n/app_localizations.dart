@@ -13912,7 +13912,7 @@ abstract class AppL10n {
   /// No description provided for @transferImportDone.
   ///
   /// In en, this message translates to:
-  /// **'Merged: {events} entries, {files} files added, {settings} settings filled in.'**
+  /// **'Merged: {events} entries, {files} files restored, {settings} settings filled in.'**
   String transferImportDone(int events, int files, int settings);
 
   /// No description provided for @transferImportPartial.

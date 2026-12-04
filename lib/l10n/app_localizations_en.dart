@@ -8036,7 +8036,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String transferImportDone(int events, int files, int settings) {
-    return 'Merged: $events entries, $files files added, $settings settings filled in.';
+    return 'Merged: $events entries, $files files restored, $settings settings filled in.';
   }
 
   @override

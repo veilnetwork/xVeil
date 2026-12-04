@@ -3208,7 +3208,7 @@
   "transferImportConfirmTitle": "Объединить с этим архивом?",
   "transferImportConfirmBody": "Личность {id}…, записан {when}. Внутри сообщений: {messages}, файлов: {files}. Имеющееся сохранится, добавится только недостающее.",
   "transferImportAction": "Объединить",
-  "transferImportDone": "Объединено: записей {events}, добавлено файлов {files}, восполнено настроек {settings}.",
+  "transferImportDone": "Объединено: записей {events}, восстановлено файлов {files}, восполнено настроек {settings}.",
   "transferImportPartial": "Объединено: {events} записей, файлов добавлено {files}, настроек заполнено {settings} — но {failed} записать не удалось. Повторите; то, что уже легло, сохранено.",
   "transferImportInterrupted": "Импорт прерван. {reason} Передано на объединение записей: {events}. Сохранено файлов: {files}, настроек: {settings}.",
   "transferImportProfileSaved": "Данные профиля сохранены.",

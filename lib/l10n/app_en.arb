@@ -3674,7 +3674,7 @@
     }
   },
   "transferImportAction": "Merge",
-  "transferImportDone": "Merged: {events} entries, {files} files added, {settings} settings filled in.",
+  "transferImportDone": "Merged: {events} entries, {files} files restored, {settings} settings filled in.",
   "@transferImportDone": {
     "placeholders": {
       "events": {

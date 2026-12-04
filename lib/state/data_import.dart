@@ -23,8 +23,8 @@
 //   * the profile and the settings the device group does not sync: they FILL
 //     GAPS. An archive is a photograph of another moment, and a photograph
 //     does not get to overwrite a name this device is using now.
-//   * files: written when absent, left alone when present. Large files use
-//     their verified manifest to resume any pieces already in storage.
+//   * files: fill gaps and repair damaged content when a manifest proves
+//     which bytes belong to that file.
 
 import 'dart:async';
 import 'dart:convert';
@@ -33,7 +33,8 @@ import 'dart:typed_data';
 import '../core/error_journal.dart';
 import '../data/node/sovereign_identity_material.dart'
     show kSovereignBundleSetting, readSovereignCredential;
-import '../data/storage/file_store.dart' show kMaxStoredFileBytes;
+import '../data/storage/file_store.dart'
+    show VerifiedFilePieceWrites, kMaxStoredFileBytes;
 import '../data/storage/storage.dart';
 import '../domain/content_manifest.dart';
 import '../domain/data_transfer.dart';
@@ -113,6 +114,7 @@ class DataImportReport {
   /// something already here changes nothing, which is the point of a merge.
   final int syncEvents;
 
+  /// New and repaired file records.
   final int filesAdded;
   final int filesAlreadyHere;
 
@@ -175,7 +177,8 @@ class DataImportReport {
   final bool stoppedForIdentityChange;
 }
 
-/// Reads an archive into an open space.
+enum _FileImport { restored, alreadyHere, ownerChanged }
+
 bool _sameBytes(List<int> a, List<int> b) {
   if (a.length != b.length) return false;
   for (var i = 0; i < a.length; i++) {
@@ -192,6 +195,7 @@ String _decodeArchivedIdentity(Uint8List bytes) {
   }
 }
 
+/// Reads an archive into an open space.
 class DataImporter {
   DataImporter({
     required Storage storage,
@@ -733,49 +737,14 @@ class DataImporter {
               TransferFailure.corrupt, 'reserved file namespace',
             );
           }
-          final alreadyHere = await _storage.hasFile(id);
-          if (!mayApply()) break records;
-          if (alreadyHere) {
-            filesHere++;
-            break;
+          switch (await _restoreFile(id, payload, mayApply)) {
+            case _FileImport.restored:
+              filesAdded++;
+            case _FileImport.alreadyHere:
+              filesHere++;
+            case _FileImport.ownerChanged:
+              break records;
           }
-          if (payload.length <= kMaxStoredFileBytes) {
-            await _storage.storeFile(id, payload);
-          } else {
-            final raw = await _storage.loadFile(
-              '$kContentManifestFilePrefix$id',
-              maxBytes: kMaxStoredFileBytes,
-            );
-            if (!mayApply()) break records;
-            final manifest = archivedFileManifest(id, raw);
-            if (manifest == null || !manifest.verifyWhole(payload)) {
-              throw const TransferException(
-                TransferFailure.corrupt,
-                'large file does not match its stored manifest',
-              );
-            }
-            for (var index = 0; index < manifest.pieceCount; index++) {
-              if (!mayApply()) break records;
-              final start = index * manifest.pieceSize;
-              await _storage.storeFilePiece(
-                id,
-                index,
-                manifest.pieceCount,
-                manifest.pieceSize,
-                manifest.size,
-                Uint8List.sublistView(
-                  payload,
-                  start,
-                  start + manifest.pieceLength(index),
-                ),
-                name: manifest.name,
-              );
-            }
-            if (!await _storage.hasFile(id)) {
-              throw StateError('large archived file is incomplete after saving');
-            }
-          }
-          filesAdded++;
 
         case TransferRecordKind.end:
           break;
@@ -827,5 +796,88 @@ class DataImporter {
       Error.throwWithStackTrace(ImportInterrupted(report, error), stack);
     }
     return report;
+  }
+
+  static final _contentAddress = RegExp(r'^[0-9a-f]{64}$');
+
+  Future<_FileImport> _restoreFile(
+    String id,
+    Uint8List payload,
+    bool Function() mayApply,
+  ) async {
+    final alreadyHere = await _storage.hasFile(id);
+    if (!mayApply()) return _FileImport.ownerChanged;
+    if (id.startsWith(kContentManifestFilePrefix)) {
+      if (payload.length > kMaxStoredFileBytes) {
+        throw const TransferException(
+          TransferFailure.recordTooLarge,
+          'manifest',
+        );
+      }
+      if (alreadyHere) {
+        final cid = id.substring(kContentManifestFilePrefix.length);
+        if (archivedFileManifest(cid, payload) == null) {
+          return _FileImport.alreadyHere;
+        }
+        final previous = await _storage.loadFile(
+          id,
+          maxBytes: kMaxStoredFileBytes,
+        );
+        if (!mayApply()) return _FileImport.ownerChanged;
+        if (archivedFileManifest(cid, previous) != null) {
+          return _FileImport.alreadyHere;
+        }
+      }
+      await _storage.storeFile(id, payload);
+      return _FileImport.restored;
+    }
+
+    final large = payload.length > kMaxStoredFileBytes;
+    final raw = large || _contentAddress.hasMatch(id)
+        ? await _storage.loadFile(
+            '$kContentManifestFilePrefix$id',
+            maxBytes: kMaxStoredFileBytes,
+          )
+        : null;
+    if (!mayApply()) return _FileImport.ownerChanged;
+    final manifest = archivedFileManifest(id, raw);
+    if ((manifest != null && !manifest.verifyWhole(payload)) ||
+        (large && manifest == null)) {
+      throw const TransferException(
+        TransferFailure.corrupt,
+        'archived file does not match its stored manifest',
+      );
+    }
+    if (!large) {
+      if (alreadyHere) {
+        if (manifest == null) return _FileImport.alreadyHere;
+        final previous = await _storage.loadFile(id, maxBytes: payload.length);
+        if (!mayApply()) return _FileImport.ownerChanged;
+        if (previous != null && _sameBytes(previous, payload)) {
+          return _FileImport.alreadyHere;
+        }
+      }
+      await _storage.storeFile(id, payload, name: manifest?.name);
+      return _FileImport.restored;
+    }
+
+    final verified = manifest!;
+    var changed = false;
+    for (var index = 0; index < verified.pieceCount; index++) {
+      final start = index * verified.pieceSize;
+      final length = verified.pieceLength(index);
+      final piece = Uint8List.sublistView(payload, start, start + length);
+      final previous = await _storage.readFileRange(id, start, length);
+      if (!mayApply()) return _FileImport.ownerChanged;
+      if (previous != null && _sameBytes(previous, piece)) continue;
+      await _storage.storeVerifiedFilePiece(verified, index, piece);
+      changed = true;
+      if (!mayApply()) return _FileImport.ownerChanged;
+    }
+    if (await _storage.fileSize(id) != verified.size ||
+        !await _storage.hasFile(id)) {
+      throw StateError('large archived file is incomplete after saving');
+    }
+    return changed ? _FileImport.restored : _FileImport.alreadyHere;
   }
 }

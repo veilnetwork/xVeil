@@ -269,4 +269,94 @@ void main() {
     expect(await target.fileSize(id), isNull);
     expect(await target.hasFile(id), isFalse);
   }, skip: !enabled);
+
+  for (final (label, large, onDisk) in [
+    ('inline', false, false),
+    ('on-disk', true, true),
+    ('partially stored in an older container', true, false),
+  ]) {
+    test('archive repairs a damaged file ($label)', () async {
+      final source = await create('repair-source');
+      final target = await create('repair-target');
+      final targetBlobs = Directory('${dir.path}/repair-target-blobs');
+      source.useOnDiskTier(Directory('${dir.path}/repair-source-blobs'));
+      if (onDisk) target.useOnDiskTier(targetBlobs);
+      final bytes = Uint8List(large ? kMaxStoredFileBytes + 1 : 70000)
+        ..[0] = 45;
+      final manifest = ContentManifest.fromBytes('repair.bin', bytes);
+      final id = manifest.contentId;
+      final manifestId = '$kContentManifestFilePrefix$id';
+      final rawManifest = utf8.encode(jsonEncode(manifest.toJson()));
+      File? intactPiece;
+      List<int>? intactCiphertext;
+      await source.storeFile(manifestId, rawManifest);
+      await target.storeFile(manifestId, Uint8List.fromList([0]));
+      if (large) {
+        Future<void> putPiece(
+          HiddenVolumeStorage storage,
+          int index,
+          Uint8List piece,
+        ) => storage.storeFilePiece(
+          id,
+          index,
+          manifest.pieceCount,
+          manifest.pieceSize,
+          bytes.length,
+          piece,
+          name: manifest.name,
+        );
+        for (var index = 0; index < manifest.pieceCount; index++) {
+          final start = index * manifest.pieceSize;
+          final piece = Uint8List.sublistView(
+            bytes,
+            start,
+            start + manifest.pieceLength(index),
+          );
+          await putPiece(source, index, piece);
+          if (onDisk) await putPiece(target, index, piece);
+        }
+        if (onDisk) {
+          final blob = targetBlobs.listSync().whereType<Directory>().single;
+          File('${blob.path}/p0').writeAsBytesSync([0]);
+          intactPiece = File('${blob.path}/p1');
+          intactCiphertext = intactPiece.readAsBytesSync();
+        } else {
+          await putPiece(target, 0, Uint8List(manifest.pieceLength(0)));
+          target.useOnDiskTier(targetBlobs);
+        }
+      } else {
+        await source.storeFile(id, bytes);
+        await target.storeFile(id, Uint8List.fromList(bytes)..[0] = 0);
+      }
+      expect(await target.hasFile(id), onDisk || !large);
+
+      final out = BytesBuilder();
+      await DataExporter(
+        storage: source,
+        nodeIdHex: self,
+        syncedSettingKeys: {},
+      ).run(sink: (chunk) async => out.add(chunk));
+      final archive = out.takeBytes();
+      final importer = DataImporter(
+        storage: target,
+        appliers: appliers(),
+        selfNodeIdHex: self,
+      );
+      final result = await importer.run(bytes: Stream.value(archive));
+      expect(result.filesAdded, 2);
+      await target.close();
+      expect(await target.open(password: 'fixture-password'), isTrue);
+      expect(await target.loadFile(manifestId), rawManifest);
+      expect(manifest.verifyWhole((await target.loadFile(id))!), isTrue);
+      if (intactPiece != null) {
+        expect(intactPiece.readAsBytesSync(), intactCiphertext);
+      }
+      if (large && !onDisk) {
+        expect(targetBlobs.existsSync(), isFalse);
+      }
+      final repeat = await importer.run(bytes: Stream.value(archive));
+      expect(repeat.filesAdded, 0);
+      expect(repeat.filesAlreadyHere, 2);
+    }, skip: !enabled);
+  }
 }

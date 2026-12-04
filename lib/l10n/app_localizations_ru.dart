@@ -8109,7 +8109,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String transferImportDone(int events, int files, int settings) {
-    return 'Объединено: записей $events, добавлено файлов $files, восполнено настроек $settings.';
+    return 'Объединено: записей $events, восстановлено файлов $files, восполнено настроек $settings.';
   }
 
   @override

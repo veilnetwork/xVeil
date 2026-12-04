@@ -8136,7 +8136,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String transferImportDone(int events, int files, int settings) {
-    return 'Fusionado: $events entradas, $files archivos añadidos, $settings ajustes completados.';
+    return 'Fusionado: $events entradas, $files archivos restaurados, $settings ajustes completados.';
   }
 
   @override
