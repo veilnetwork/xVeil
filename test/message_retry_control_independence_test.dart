@@ -18,8 +18,10 @@ class _Storage extends HiddenVolumeStorage {
     : super(({required password, required create}) => FakeKvLogStore());
   Completer<void>? holdControlRead, controlReadEntered;
   Future<void> Function()? beforeConversations;
+  int controlReads = 0;
   @override
   Future<List<OutboxFrame>> pendingOutboxFrames() async {
+    controlReads++;
     controlReadEntered?.complete();
     controlReadEntered = null;
     await holdControlRead?.future;
@@ -174,5 +176,110 @@ void main() {
       );
       expect(finished, isFalse, reason: 'flush still joins its control work');
     });
+  }
+
+  for (final blocked in ['control', 'conversation']) {
+    test(
+      'later retry ticks still run while a $blocked read is pending',
+      () async {
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        var conversationReads = 0;
+        late void Function() tick;
+        await runZoned(
+          () async {
+            transport.releaseControl.complete();
+            service.start();
+            await pumpEventQueue();
+            transport.sent.clear();
+            if (blocked == 'control') {
+              storage.holdControlRead = release;
+              storage.controlReadEntered = entered;
+            } else {
+              storage.beforeConversations = () async {
+                conversationReads++;
+                if (!entered.isCompleted) entered.complete();
+                await release.future;
+              };
+            }
+
+            try {
+              tick();
+              await entered.future;
+              await pumpEventQueue();
+              final readsAfterFirstTick = storage.controlReads;
+
+              final nextId = blocked == 'control'
+                  ? 'queued-during-retry'
+                  : 'edit:next';
+              if (blocked == 'control') {
+                await storage.appendMessage(
+                  Message(
+                    id: nextId,
+                    conversationId: _id(3).hex,
+                    direction: MessageDirection.outgoing,
+                    body: 'queued while the other lane waits',
+                    timestamp: DateTime.now(),
+                    author: _id(1).hex,
+                    seq: 2,
+                  ),
+                );
+              } else {
+                await storage.enqueueOutboxFrame(
+                  nextId,
+                  _id(2).hex,
+                  WireEnvelope.edit(
+                    'other-message',
+                    'changed',
+                    seq: 2,
+                  ).withFrameId(nextId).encode(),
+                );
+              }
+              expect(
+                transport.sent.where(
+                  (frame) => frame.id == nextId || frame.frameId == nextId,
+                ),
+                isEmpty,
+              );
+
+              tick();
+              await pumpEventQueue();
+              expect(
+                transport.sent.where(
+                  (frame) => frame.id == nextId || frame.frameId == nextId,
+                ),
+                hasLength(1),
+              );
+              if (blocked == 'control') {
+                expect(
+                  storage.controlReads,
+                  readsAfterFirstTick,
+                  reason: 'repeat ticks must not duplicate the held read',
+                );
+              } else {
+                expect(
+                  conversationReads,
+                  1,
+                  reason: 'repeat ticks must not duplicate the held read',
+                );
+              }
+            } finally {
+              release.complete();
+              await pumpEventQueue();
+            }
+          },
+          zoneSpecification: ZoneSpecification(
+            createPeriodicTimer: (self, parent, zone, interval, callback) {
+              if (interval != const Duration(seconds: 3)) {
+                return parent.createPeriodicTimer(zone, interval, callback);
+              }
+              final timer = parent.createPeriodicTimer(zone, interval, (_) {});
+              tick = () => zone.runUnary(callback, timer);
+              return timer;
+            },
+          ),
+        );
+      },
+    );
   }
 }

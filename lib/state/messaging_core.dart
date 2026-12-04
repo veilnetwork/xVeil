@@ -1578,8 +1578,6 @@ class MessagingService {
     return removed;
   }
 
-  bool _flushing = false;
-
   /// Frames the mailbox subsystem still holds per-frame bookkeeping for.
   /// Test seam for the bound on it.
   int get mailboxTrackedFrames => _mailboxDelivery.trackedFrameCount;
@@ -1744,17 +1742,14 @@ class MessagingService {
   /// node busy dialling — the e2e stand logs that dial as
   /// `peer.connect.failure … connection timed out after 10s` on a ladder that
   /// keeps re-arming. Whatever share of that the send actually waits out, this
-  /// side must not wait indefinitely for it: `_retryFlush` runs one pass at a
-  /// time behind `_flushing`, so a live leg that never returns is not a slow
-  /// pass — it is the last pass this process ever runs, and every mailbox
-  /// deposit to every peer stops with it. A hung native call is not
-  /// hypothetical in this stack; it is why the deposit slot has a deadline.
+  /// side must not wait indefinitely for it. Each delivery queue runs one
+  /// pass at a time, so a live leg that never returns would prevent that
+  /// queue from starting another pass. A hung native call is also why the
+  /// deposit slot has a deadline.
   ///
-  /// Abandoning the WAIT abandons nothing else. The frame is already durable
-  /// and already deposited (both flush loops now stash before they dial), the
-  /// send is fire-and-forget by contract — `VEIL_OK` means "handed to the
-  /// first hop", never delivered — and the relay dedups by contentId, so a
-  /// send that lands after we stopped waiting is harmless.
+  /// The deadline bounds the wait. The durable copy stays eligible for retry,
+  /// and a late submission carries the same identifier for deduplication.
+  /// `VEIL_OK` only confirms handoff to the first hop.
   ///
   /// An instance field, not a const, for the same reason as
   /// [mailboxStashDeadline]: the test that proves a pass cannot wedge must not
@@ -1952,15 +1947,14 @@ class MessagingService {
   }
 
   Future<void> _retryFlush() async {
-    if (_flushing) return; // don't stack overlapping flushes
-    _flushing = true;
+    if (_disposed) return;
+    // Each queue coalesces its own work. A pending storage or transport
+    // operation in one queue must not block later ticks in the other.
     unawaited(retryPendingMessageDeletions());
     try {
       await _messageDelivery.flush(waitForAckStatus: false);
     } catch (_) {
       // Transport hiccup — the next tick retries.
-    } finally {
-      _flushing = false;
     }
   }
 

@@ -463,9 +463,6 @@ class _MessagingMessageDelivery {
     if (_owner._disposed) return;
     _conversationRetryPending = true;
     unawaited(_owner._retryFlush());
-    // The timer's pass may still be waiting on an independent outbox leg.
-    // An idle conversation pass can handle recovery without waiting for it.
-    if (_conversationPass == null) unawaited(_flushRecoveredConversations());
   }
 
   Future<void> _flushRecoveredConversations() async {
