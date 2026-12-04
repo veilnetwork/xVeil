@@ -429,7 +429,17 @@ class _MessagingDownloadResume {
     var readingStorage = true;
     try {
       final stored = await _owner._storage.loadFile(_pendingDownloadsFile);
-      final legacy = await _owner._storage.getSetting(_pendingDownloadsKey);
+      String? legacy;
+      try {
+        legacy = await _owner._storage.getSetting(_pendingDownloadsKey);
+      } catch (error, stack) {
+        if (stored == null) rethrow;
+        // The file is authoritative once committed. Its legacy marker can
+        // be repaired on the next write, even if its old value is unreadable.
+        if (_canResume) {
+          _report('download-resume-layout-read', cause: error, stack: stack);
+        }
+      }
       _layoutMarked = legacy == _fileLayout;
       if (stored == null &&
           (_layoutMarked ||

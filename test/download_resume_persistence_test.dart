@@ -1445,6 +1445,41 @@ void main() {
     },
   );
 
+  test(
+    'cold resume uses the committed queue with a damaged layout marker',
+    () async {
+      final bytes = Uint8List.fromList(List.generate(2048, (i) => i % 251));
+      final manifest = ContentManifest.fromBytes('complete.bin', bytes);
+      final id = manifest.contentId;
+      await service.downloadContent(peer, id);
+      await s.storeFile(id, bytes, name: manifest.name);
+      await s.storeFile('mf:$id', utf8.encode(jsonEncode(manifest.toJson())));
+      kv.commit([
+        PutOp(
+          Ns.settings,
+          utf8.encode('set:pending_downloads'),
+          Uint8List.fromList([0xff]),
+        ),
+      ]);
+      await restart();
+
+      expect(await service.pendingAutoResumeContentIds(), [id]);
+      final sentBeforeStart = transport.sends;
+      final received = service.contentReceived.firstWhere(
+        (e) => e.contentId == id,
+      );
+      service.downloadResumeStartDelay = Duration.zero;
+      service.start();
+      await received.timeout(const Duration(seconds: 5));
+      expect(transport.sends, sentBeforeStart);
+
+      await restart();
+      expect(await service.pendingAutoResumeContentIds(), isEmpty);
+      expect(await s.getSetting('pending_downloads'), 'file:v1');
+      expect(await s.loadFile(id), bytes);
+    },
+  );
+
   for (final missing in [false, true]) {
     test(
       'an unreadable current registry is not replaced by a new request missing=$missing',
