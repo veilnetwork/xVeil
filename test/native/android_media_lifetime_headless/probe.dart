@@ -26,6 +26,10 @@ class _Transport implements VeilFlutterTransport {
   final opened = <int>[];
   final closed = <int>[];
   @override
+  int get networkChangeGeneration => 0;
+  @override
+  Stream<void> get networkChangeStarts => const Stream.empty();
+  @override
   Future<NodeId> peerFacingNodeId({
     Duration timeout = const Duration(seconds: 2),
   }) async => _id(1);

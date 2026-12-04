@@ -18,6 +18,7 @@ import 'package:xveil/domain/call.dart';
 import 'package:xveil/domain/call_signal.dart';
 import 'package:xveil/state/veil_call_media.dart';
 import 'package:xveil/state/android_native_call_camera.dart';
+import 'package:xveil/state/android_native_call_video.dart';
 import 'package:xveil/state/call_audio_route.dart';
 import 'package:xveil/state/call_microphone_state.dart';
 import 'package:xveil/state/call_service.dart';
@@ -670,6 +671,9 @@ class _PreviewReadEngine extends _CaptureStateEngine {
   final remoteFrame = VeilVideoFrame(rgba: Uint8List(16), width: 2, height: 2);
 
   @override
+  int get nativeAddress => 1;
+
+  @override
   VeilVideoFrame? getVideoFrame() {
     remoteReads++;
     if (remoteFails) throw StateError('synthetic remote frame refusal');
@@ -1002,6 +1006,96 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     diagnosticJournal.clear();
   });
+
+  test(
+    'Android remote video resumes through RGBA when its texture disappears',
+    () async {
+      const channel = MethodChannel('xveil/test_call_texture_loss');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final detaching = Completer<void>();
+      final detached = Completer<void>();
+      final textureReady = Completer<void>();
+      final frameReady = Completer<VeilVideoFrame>();
+      var windowAttached = false;
+      var stops = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'start':
+            windowAttached = true;
+            return {'textureId': 7};
+          case 'stop':
+            if (++stops == 2) {
+              detaching.complete();
+              await detached.future;
+            }
+            return true;
+          case 'stats':
+            return {
+              'video_texture_running': windowAttached,
+              'video_texture_frames': 1,
+              'video_texture_width': 2,
+              'video_texture_height': 2,
+            };
+        }
+        return null;
+      });
+      final engine = _PreviewReadEngine(remoteFails: false, localFails: false);
+      final controller = VeilCallMediaController(
+        _Transport(),
+        androidVideoChannel: channel,
+        engineFactory:
+            ({required veilChan, required localId, required peerId}) => engine,
+      );
+      void onTexture() {
+        if (androidNativeCallVideoTexture.value?.hasFrame == true &&
+            !textureReady.isCompleted) {
+          textureReady.complete();
+        }
+      }
+
+      void onFrame() {
+        final frame = remoteVideoFrame.value;
+        if (frame != null && !frameReady.isCompleted) {
+          frameReady.complete(frame);
+        }
+      }
+
+      androidNativeCallVideoTexture.addListener(onTexture);
+      remoteVideoFrame.addListener(onFrame);
+      try {
+        expect(await controller.start(_call(video: true)), isTrue);
+        await textureReady.future.timeout(const Duration(seconds: 2));
+        expect(engine.remoteReads, 0);
+        expect(remoteVideoFrame.value, isNull);
+
+        windowAttached = false;
+        await detaching.future.timeout(const Duration(seconds: 2));
+        expect(androidNativeCallVideoTexture.value, isNull);
+        expect(
+          await frameReady.future.timeout(const Duration(seconds: 1)),
+          same(engine.remoteFrame),
+          reason: 'video must keep playing on the same engine during detach',
+        );
+        expect(engine.disposed, isFalse);
+
+        final hangingUp = controller.stop();
+        await pumpEventQueue();
+        expect(engine.disposed, isFalse, reason: 'still draining native stop');
+        detached.complete();
+        await hangingUp;
+        expect(engine.disposed, isTrue);
+        expect(remoteVideoFrame.value, isNull);
+        expect(stops, 2);
+      } finally {
+        if (!detached.isCompleted) detached.complete();
+        await controller.stop();
+        androidNativeCallVideoTexture.removeListener(onTexture);
+        remoteVideoFrame.removeListener(onFrame);
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    },
+  );
 
   test('failed desktop camera keeps numeric source evidence at startup', () async {
     final engine = _CaptureStateEngine()

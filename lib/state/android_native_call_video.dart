@@ -40,12 +40,14 @@ class _VideoRequest {
 
 /// Control-only bridge for Android's native decoded-video texture.
 class AndroidNativeCallVideoRenderer {
+  static const platformChannel = MethodChannel('xveil/native_call_video');
   static const _platformReplyTimeout = Duration(seconds: 2);
 
-  AndroidNativeCallVideoRenderer({MethodChannel? channel})
-    : _channel = channel ?? const MethodChannel('xveil/native_call_video');
+  AndroidNativeCallVideoRenderer({MethodChannel? channel, this.onTextureLost})
+    : _channel = channel ?? platformChannel;
 
   final MethodChannel _channel;
+  final VoidCallback? onTextureLost;
 
   // MainActivity owns one remote-video surface across bridge instances.
   // Claim it before the first await; ordered commands need not have ordered
@@ -142,7 +144,11 @@ class AndroidNativeCallVideoRenderer {
       )..remove('');
       _diagnostics = diagnostics;
       if (diagnostics['video_texture_running'] == false) {
-        await stop();
+        // Retire the Flutter texture immediately. Decoded frames remain
+        // readable while the native stop fences the old window.
+        final stopped = stop();
+        onTextureLost?.call();
+        await stopped;
         return;
       }
       final frames =

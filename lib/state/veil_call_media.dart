@@ -452,6 +452,7 @@ class VeilCallMediaController implements CallMediaController {
     CallMicrophonePermission? Function(Future<bool>)? microphonePermissionFactory,
     @visibleForTesting CallAudioRouter? audioRouter,
     @visibleForTesting MethodChannel? androidAudioDevices,
+    @visibleForTesting MethodChannel? androidVideoChannel,
     @visibleForTesting DateTime Function()? statsNow,
     @visibleForTesting bool? androidCameraCapture,
     @visibleForTesting
@@ -464,6 +465,11 @@ class VeilCallMediaController implements CallMediaController {
        _audioProcessingReady = audioProcessingReady,
        _engineFactory = engineFactory ?? VeilMediaEngine.create,
        _audioRouter = audioRouter ?? callAudioRouter,
+       _androidVideoChannel =
+           androidVideoChannel ??
+           (Platform.isAndroid
+               ? AndroidNativeCallVideoRenderer.platformChannel
+               : null),
        _androidAudioDevices =
            androidAudioDevices ??
            (Platform.isAndroid
@@ -484,6 +490,7 @@ class VeilCallMediaController implements CallMediaController {
   final CallMediaEngineFactory _engineFactory;
   final CallAudioRouter _audioRouter;
   final MethodChannel? _androidAudioDevices;
+  final MethodChannel? _androidVideoChannel;
   final Future<MediaPermissionStatus> Function() _requestCamera;
   final DateTime Function() _statsNow;
   final Future<void>? _audioProcessingReady;
@@ -2848,7 +2855,7 @@ class VeilCallMediaController implements CallMediaController {
       }
       devLog(() => 'xVeil[call-media]: startVideo=$videoOk');
       if (videoOk) {
-        if (Platform.isAndroid) await _startAndroidVideoRenderer(engine);
+        if (_androidVideoChannel != null) await _startAndroidVideoRenderer(engine);
         if (!currentStartupEngine()) return false;
       }
       // Drive the send stream from the real camera for a video call (screen
@@ -3014,26 +3021,27 @@ class VeilCallMediaController implements CallMediaController {
   }
 
   /// Pump the latest decoded frames into the shared notifier for the UI.
-  void _startFramePump(VeilMediaEngine engine) {
+  void _startFramePump(VeilMediaEngine engine, {bool resetCadence = true}) {
     _frameTimer?.cancel();
     _frameTimer = null;
-    _frameCadenceClock
-      ..reset()
-      ..start();
-    _remoteFrames = 0;
-    _localFrames = 0;
-    _localPreviewReadErrors = 0;
-    _remotePreviewReadErrors = 0;
-    _firstRemoteFrameUs = null;
-    _lastRemoteFrameUs = null;
-    _maxRemoteGapUs = 0;
-    _remoteHoldsOver75Ms = 0;
-    _firstLocalFrameUs = null;
-    _lastLocalFrameUs = null;
-    _maxLocalGapUs = 0;
-    _localHoldsOver75Ms = 0;
-    final nativeRemote =
-        Platform.isAndroid && (_androidVideoRenderer?.isRunning ?? false);
+    if (resetCadence) {
+      _frameCadenceClock
+        ..reset()
+        ..start();
+      _remoteFrames = 0;
+      _localFrames = 0;
+      _localPreviewReadErrors = 0;
+      _remotePreviewReadErrors = 0;
+      _firstRemoteFrameUs = null;
+      _lastRemoteFrameUs = null;
+      _maxRemoteGapUs = 0;
+      _remoteHoldsOver75Ms = 0;
+      _firstLocalFrameUs = null;
+      _lastLocalFrameUs = null;
+      _maxLocalGapUs = 0;
+      _localHoldsOver75Ms = 0;
+    }
+    final nativeRemote = _androidVideoRenderer?.isRunning ?? false;
     final needsDartLocalFrames =
         Platform.isAndroid && (_androidScreen != null || _androidCam != null);
     // Camera2 preview and decoded remote video are both native textures on the
@@ -3157,7 +3165,7 @@ class VeilCallMediaController implements CallMediaController {
           currentCall.media.copyWith(video: true),
         );
         if (!isCurrent()) return false;
-        if (Platform.isAndroid) await _startAndroidVideoRenderer(engine);
+        if (_androidVideoChannel != null) await _startAndroidVideoRenderer(engine);
         if (!isCurrent()) return false;
         // Keep newer mic/camera/screen intent and a committed route instead of
         // restoring the snapshot taken before permission or platform awaits.
@@ -4362,7 +4370,17 @@ class VeilCallMediaController implements CallMediaController {
       // Teardown or another start can take ownership while native stop drains.
       if (_engine != engine || _androidVideoRenderer != null) return;
     }
-    final renderer = AndroidNativeCallVideoRenderer();
+    late final AndroidNativeCallVideoRenderer renderer;
+    renderer = AndroidNativeCallVideoRenderer(
+      channel: _androidVideoChannel,
+      onTextureLost: () {
+        if (_engine != engine || _androidVideoRenderer != renderer) return;
+        devLog(
+          () => 'xVeil[call-media]: native decoded texture lost; RGBA fallback',
+        );
+        _startFramePump(engine, resetCadence: false);
+      },
+    );
     _androidVideoRenderer = renderer;
     final ok = await renderer.start(engineAddress: engine.nativeAddress);
     if (_engine != engine || _androidVideoRenderer != renderer) {
