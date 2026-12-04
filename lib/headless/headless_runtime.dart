@@ -432,20 +432,7 @@ class HeadlessRuntime {
       nodeStatus = stack.controller.status().listen((next) {
         if (next.phase == NodePhase.connected) {
           unawaited(messaging!.reconcileOnConnect());
-          final m = mailbox;
-          final t = stack!.transport;
-          // The reconnect is one moment discovery may have an answer it did
-          // not have at boot; the retry above covers the rest.
-          if (m != null &&
-              !m.isRegistered &&
-              !mailboxDiscoveryStopped.isCompleted) {
-            discoverMailbox(() async {
-              final relays = await liveRelays(t);
-              if (!mailboxDiscoveryStopped.isCompleted) {
-                await m.start(relays: relays);
-              }
-            });
-          }
+          mailbox?.nudgeDrain();
         }
       });
 

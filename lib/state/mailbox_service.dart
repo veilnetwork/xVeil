@@ -249,10 +249,23 @@ class MailboxService implements MailboxSink {
   @override
   bool get isRegistered {
     if (_disposed || _handleDead) return false;
+    return _relays.any(_hasCurrentPublisher);
+  }
+
+  bool _hasCurrentPublisher(NodeId relay) {
     final nowUnix = _now().millisecondsSinceEpoch ~/ 1000;
-    return _publisherRegistrations.values.any(
-      (entry) => entry.validUntilUnix == 0 || entry.validUntilUnix > nowUnix,
-    );
+    final expiry = _publisherRegistrations[relay]?.validUntilUnix;
+    return expiry != null && (expiry == 0 || expiry > nowUnix);
+  }
+
+  void _updateRegisteredRelay() {
+    final current = _registeredRelay;
+    if (current != null &&
+        _relays.contains(current) &&
+        _hasCurrentPublisher(current)) {
+      return;
+    }
+    _registeredRelay = _relays.where(_hasCurrentPublisher).firstOrNull;
   }
 
   /// Advertise mailbox hosts from [relays] and begin draining. The network
@@ -298,6 +311,7 @@ class MailboxService implements MailboxSink {
     // Keep the mailbox candidates in a stable order across restarts.
     _relays = relaysByXorDistance(_me, relays);
     _relayProbeRetryAfter.removeWhere((id, _) => !candidateIds.contains(id));
+    _updateRegisteredRelay();
     // Prefer the relay we registered at LAST session (persisted) so we re-pick
     // the SAME relay first instead of drifting to another resolvable candidate —
     // drift leaves a stale ad slot at the old relay that a sender can still
@@ -351,7 +365,9 @@ class MailboxService implements MailboxSink {
     const backoffSecs = [0, 4, 8, 16];
     for (
       var attempt = 0;
-      attempt < backoffSecs.length && _registeredRelay == null;
+      attempt < backoffSecs.length &&
+          _registeredRelay == null &&
+          _relays.isNotEmpty;
       attempt++
     ) {
       if (backoffSecs[attempt] > 0) {
@@ -485,7 +501,7 @@ class MailboxService implements MailboxSink {
   Future<void> _tryRegister() async {
     for (final relay in _relays) {
       if (_disposed || _handleDead || _pendingWakeRelays.isNotEmpty) return;
-      if (!_publisherRegistrations.containsKey(relay)) await _register(relay);
+      if (!_hasCurrentPublisher(relay)) await _register(relay);
     }
   }
 
@@ -951,6 +967,7 @@ class MailboxService implements MailboxSink {
     // Expiry is independent of whether recent inbox polls found mail.
     await _renewDuePublisher();
     if (_shouldYieldScheduledDrain) return;
+    _updateRegisteredRelay();
     final hadPublisher = _registeredRelay != null;
     if (!hadPublisher && _startInFlight == null) {
       // A missed inbox poll and an unpublished inbox have separate schedules.
@@ -1005,7 +1022,7 @@ class MailboxService implements MailboxSink {
     if (fullSweep &&
         hadPublisher &&
         _registerAttempts < _maxRegisterAttempts &&
-        _relays.any((relay) => !_publisherRegistrations.containsKey(relay))) {
+        _relays.any((relay) => !_hasCurrentPublisher(relay))) {
       _registerAttempts++;
       await _tryRegister();
       if (_shouldYieldScheduledDrain) return;
@@ -1023,6 +1040,9 @@ class MailboxService implements MailboxSink {
 
     var gotMail = false;
     var unreachable = false;
+    final publisherKeys = {
+      for (final relay in drainRelays) relay: _publisherRegistrations[relay]?.key,
+    };
     try {
       // Deduped union: the relay we registered at + the candidate relays whose
       // KEM key we have warmed. The deposit lands on whichever relay our freshest
@@ -1056,6 +1076,12 @@ class MailboxService implements MailboxSink {
       // reply-circuit hiccup) suppress draining for minutes while a sender kept
       // depositing. Retry at a bounded, near-cadence interval instead.
       unreachable = true;
+      for (final MapEntry(key: relay, value: key) in publisherKeys.entries) {
+        if (key != null && identical(_publisherRegistrations[relay]?.key, key)) {
+          _publisherRegistrations.remove(relay);
+        }
+      }
+      _updateRegisteredRelay();
     } catch (_) {
       // Other unexpected drain fault — treat like an unreachable transient (keep
       // polling), never like a confirmed-empty inbox.

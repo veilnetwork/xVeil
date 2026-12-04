@@ -139,13 +139,13 @@ final messagingServiceProvider = Provider<MessagingService>((ref) {
   Future<void> startWithLiveRelays(MailboxService m) {
     final activeWatch = mailboxCarrierWatch;
     if (activeWatch != null) return activeWatch;
+    var found = const <PeerInfo>[];
     final watch = startMailboxWhenCarriersExist(
-      candidates: () async {
-        var found = const <PeerInfo>[];
-        final relays = await liveMailboxRelayCandidates(
-          peers: () async => found = await transport.peers(),
-          configured: configuredRelays,
-        );
+      candidates: () => liveMailboxRelayCandidates(
+        peers: () async => found = await transport.peers(),
+        configured: configuredRelays,
+      ),
+      start: (relays) {
         devLog(() {
           final active = found.where((p) => p.isActive);
           int count(bool? flag) =>
@@ -155,9 +155,8 @@ final messagingServiceProvider = Provider<MessagingService>((ref) {
               'discovered (active peers relay=${count(true)} '
               'not=${count(false)} unknown=${count(null)})';
         });
-        return relays;
+        return m.start(relays: relays);
       },
-      start: (relays) => m.start(relays: relays),
       stopped: providerDisposed,
     );
     final tracked = watch.whenComplete(() {

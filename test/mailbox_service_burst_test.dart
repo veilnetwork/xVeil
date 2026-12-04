@@ -9,6 +9,8 @@ import 'package:veil_flutter/veil_flutter.dart' hide SenderProvenance;
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/transport/relay_key_cache.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
+import 'package:xveil/data/transport/veil_mailbox_network.dart'
+    show MailboxDrainUnreachable;
 import 'package:xveil/state/mailbox_orchestrator.dart';
 import 'package:xveil/state/mailbox_service.dart';
 
@@ -147,6 +149,72 @@ void main() {
           ..hotWindow = const Duration(milliseconds: 250);
   });
   tearDown(() => svc.dispose());
+
+  test('a removed mailbox relay stops counting toward reachability', () {
+    fakeAsync((time) {
+      final client = _FakeClient();
+      final oldRelay = _id(7);
+      final replacement = _id(8);
+      final service = MailboxService(
+        client: client,
+        me: _id(1),
+        orchestrator: orch,
+        deliver: (_) async {},
+      );
+      try {
+        unawaited(service.start(relays: [oldRelay]));
+        time.flushMicrotasks();
+        expect(service.isRegistered, isTrue);
+
+        final key = client.resolved;
+        client.resolved = null;
+        unawaited(service.start(relays: [replacement]));
+        time.flushMicrotasks();
+        expect(service.isRegistered, isFalse);
+
+        client.resolved = key;
+        time.elapse(const Duration(seconds: 30));
+        expect(service.isRegistered, isTrue);
+        expect(client.registeredRelays, [oldRelay.hex, replacement.hex]);
+      } finally {
+        unawaited(service.dispose());
+        unawaited(client.events_.close());
+        time.flushMicrotasks();
+      }
+    });
+  });
+
+  test('an unreachable configured relay must be confirmed again', () {
+    fakeAsync((time) {
+      final client = _FakeClient();
+      final relay = _id(7);
+      final service = MailboxService(
+        client: client,
+        me: _id(1),
+        orchestrator: orch,
+        deliver: (_) async {},
+        drainInterval: const Duration(seconds: 1),
+      );
+      try {
+        unawaited(service.start(relays: [relay]));
+        time.flushMicrotasks();
+        expect(service.isRegistered, isTrue);
+
+        orch.nextDrainError = MailboxDrainUnreachable(1, StateError('offline'));
+        service.nudgeDrain();
+        time.flushMicrotasks();
+        expect(service.isRegistered, isFalse);
+
+        time.elapse(const Duration(seconds: 2));
+        expect(service.isRegistered, isTrue);
+        expect(client.registeredRelays, [relay.hex, relay.hex]);
+      } finally {
+        unawaited(service.dispose());
+        unawaited(client.events_.close());
+        time.flushMicrotasks();
+      }
+    });
+  });
 
   test('mailbox starts polling while native wake registration retries', () {
     fakeAsync((time) {

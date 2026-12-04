@@ -115,34 +115,40 @@ Future<List<NodeId>> liveMailboxRelayCandidates({
 /// over the peer set, not over whichever subset happened to be connected in the
 /// first seconds.
 ///
-/// Pass new candidates to the mailbox once. Its own timer retries registration
-/// for those candidates, including while the first registration is pending.
-/// Completing [stopped] cancels the discovery timer. An in-flight
-/// lookup is allowed to settle, and its result cannot start registration.
+/// Keep the mailbox's candidate set current until the transport shuts down.
+/// Its own timer retries registration. [attempts] bounds a probe when needed.
 Future<void> startMailboxWhenCarriersExist({
   required Future<List<NodeId>> Function() candidates,
   required Future<void> Function(List<NodeId>) start,
   required Completer<void> stopped,
   Duration interval = const Duration(seconds: 10),
-  int attempts = 30,
+  int? attempts,
 }) async {
-  final handed = <String>{};
-  for (var attempt = 0; attempt < attempts; attempt++) {
+  var handed = <NodeId>{};
+  if (stopped.isCompleted) return;
+  Completer<void>? pendingPoll;
+  unawaited(stopped.future.then((_) {
+    final poll = pendingPoll;
+    if (poll != null && !poll.isCompleted) poll.complete();
+  }));
+  for (var attempt = 0; attempts == null || attempt < attempts; attempt++) {
     if (stopped.isCompleted) return;
     final relays = await candidates();
     if (stopped.isCompleted) return;
-    final fresh = relays.where((r) => !handed.contains(r.hex)).isNotEmpty;
-    if (fresh) {
-      handed.addAll(relays.map((r) => r.hex));
+    final current = relays.toSet();
+    if (current.length != handed.length || !handed.containsAll(current)) {
       await start(relays);
+      handed = current;
     }
     if (attempt + 1 == attempts || stopped.isCompleted) return;
     final retry = Completer<void>();
+    pendingPoll = retry;
     final timer = Timer(interval, retry.complete);
     try {
-      await Future.any([retry.future, stopped.future]);
+      await retry.future;
     } finally {
       timer.cancel();
+      pendingPoll = null;
     }
   }
 }

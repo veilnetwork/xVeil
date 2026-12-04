@@ -232,6 +232,36 @@ void main() {
       expect(started, 0);
     });
 
+    test('forwards removals and continues discovering later replacements', () {
+      fakeAsync((clock) {
+        final stopped = Completer<void>();
+        final original = id(1);
+        final replacement = id(2);
+        var candidates = [original];
+        final handed = <List<NodeId>>[];
+        unawaited(
+          startMailboxWhenCarriersExist(
+            candidates: () async => candidates,
+            start: (relays) async => handed.add(relays),
+            stopped: stopped,
+          ),
+        );
+        clock.flushMicrotasks();
+        candidates = [];
+        clock.elapse(const Duration(minutes: 6));
+        candidates = [replacement];
+        clock.elapse(const Duration(seconds: 10));
+        expect(handed, [
+          [original],
+          <NodeId>[],
+          [replacement],
+        ]);
+        stopped.complete();
+        clock.flushMicrotasks();
+        expect(clock.nonPeriodicTimerCount, 0);
+      });
+    });
+
     test(
       'leaves repeated registration of existing candidates to the mailbox',
       () async {
