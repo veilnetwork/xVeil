@@ -4751,15 +4751,19 @@ class MessagingService {
     _FetchSink sink,
   ) async {
     final identity = sink.destinationIdentity;
+    _requirePlainDownloadDestination(path, identity);
+    await _storage.putSetting(
+      'saved:$contentId',
+      identity == null ? path : '$_savedPathPrefix$identity\n$path',
+    );
+  }
+
+  void _requirePlainDownloadDestination(String path, String? identity) {
     if (identity != null &&
         plainDownloadDestinationIdentity(path, reportFailure: true) !=
             identity) {
       throw FileSystemException('Download destination changed', path);
     }
-    await _storage.putSetting(
-      'saved:$contentId',
-      identity == null ? path : '$_savedPathPrefix$identity\n$path',
-    );
   }
 
   /// A source failure can leave the destination open for a network pull to
@@ -4880,6 +4884,7 @@ class MessagingService {
       checkOwner();
       await _recordSavedContentPath(contentId, savedPath, sink);
       checkOwner();
+      _requirePlainDownloadDestination(savedPath, sink.destinationIdentity);
       _publishContentReceived(
         contentId,
         name,

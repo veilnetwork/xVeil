@@ -41,11 +41,19 @@ class _HeldStorage extends HiddenVolumeStorage {
   Completer<void>? lookupEntered, lookupRelease;
   Completer<void>? readEntered, readRelease;
   Future<void> Function(String id)? beforePayloadRead;
+  Future<void> Function(String key)? beforeSettingWrite;
   int registryReads = 0;
   Object? readFailure;
   StackTrace? readFailureStack;
   String? refuseNextFile;
   String? refuseFileLookup;
+  @override
+  Future<void> putSetting(String key, String value) async {
+    final before = beforeSettingWrite;
+    if (before != null) await before(key);
+    await super.putSetting(key, value);
+  }
+
   @override
   Future<Uint8List?> loadFile(String id, {int? maxBytes}) async {
     await beforePayloadRead?.call(id);
@@ -686,6 +694,93 @@ void main() {
     expect(await service.verifiedContentSavedFile(id), isNull);
     expect(await file.readAsBytes(), replacement);
   });
+
+  for (final fromContainer in [true, false]) {
+    test('a destination replaced during finalization is not reported saved '
+        '(stored copy=$fromContainer)', () async {
+      final dir = Directory.systemTemp.createTempSync('xveil-finish-dest-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final file = File('${dir.path}/completed.bin');
+      final original = File('${dir.path}/original.bin');
+      final bytes = Uint8List.fromList([1, 3, 5, 7]);
+      final manifest = ContentManifest.fromBytes('completed.bin', bytes);
+      final id = manifest.contentId;
+      final download = NewPlainDownload.open(file.path);
+      addTearDown(download.close);
+      Future<ContentDownloadResult> save() => service.downloadContentToFile(
+        peer,
+        id,
+        file.path,
+        write: download.write,
+        flush: download.flush,
+        close: download.close,
+        destinationIdentity: download.identity,
+      );
+      if (fromContainer) {
+        await s.storeFile(id, bytes);
+      } else {
+        await download.write(0, bytes);
+        expect(await save(), ContentDownloadResult.requestedReoffer);
+        await s.storeFile(
+          'mf:$id',
+          Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+        );
+        await s.upsertContact(
+          Contact(nodeId: peer, status: ContactStatus.blocked),
+        );
+        await restart();
+      }
+
+      final writing = Completer<void>();
+      final release = Completer<void>();
+      s.beforeSettingWrite = (key) async {
+        if (key != (fromContainer ? 'saved:$id' : 'served:$id')) return;
+        writing.complete();
+        await release.future;
+      };
+      final outcome = Completer<bool>();
+      final saved = service.contentReceived.listen((event) {
+        if (event.contentId == id) outcome.complete(true);
+      });
+      final failed = service.contentDownloadFailed.listen((contentId) {
+        if (contentId == id) outcome.complete(false);
+      });
+      addTearDown(saved.cancel);
+      addTearDown(failed.cancel);
+      service
+        ..downloadResumeStartDelay = Duration.zero
+        ..downloadResumeBackoffBase = const Duration(milliseconds: 100);
+      final liveChoice = fromContainer
+          ? null
+          : service.contentDownloadDestinationNeedsSelection.first;
+      final saving = fromContainer ? save() : null;
+      if (!fromContainer) service.start();
+      try {
+        await writing.future.timeout(const Duration(seconds: 5));
+        file.renameSync(original.path);
+        file.writeAsStringSync('keep this replacement');
+      } finally {
+        s.beforeSettingWrite = null;
+        release.complete();
+      }
+      await saving;
+      expect(await outcome.future.timeout(const Duration(seconds: 5)), isFalse);
+      expect(await service.contentSavedPath(id), isNull);
+
+      if (liveChoice == null) {
+        expect(await service.pendingAutoResumeContentIds(), [id]);
+        await restart();
+        service.downloadResumeStartDelay = Duration.zero;
+        final choice = service.contentDownloadDestinationNeedsSelection.first;
+        service.start();
+        expect(await choice.timeout(const Duration(seconds: 5)), id);
+      } else {
+        expect(await liveChoice.timeout(const Duration(seconds: 5)), id);
+      }
+      expect(file.readAsStringSync(), 'keep this replacement');
+      expect(original.readAsBytesSync(), bytes);
+    });
+  }
 
   test(
     'opening a legacy saved path checks the original content manifest',
