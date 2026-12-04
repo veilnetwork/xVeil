@@ -124,6 +124,9 @@ const Duration kCallP2PSetupTimeout = Duration(seconds: 5);
 /// Local metadata reads must finish well before the peer stops ringing.
 const Duration kCallSetupLookupTimeout = Duration(seconds: 5);
 
+/// How long call startup waits for the persisted replay cache.
+const Duration _callHistoryRestoreTimeout = Duration(seconds: 5);
+
 /// Submission of an offer or answer can finish after the dialog changed.
 enum CallSetupResult { ignored, submitted, failed }
 
@@ -1317,8 +1320,8 @@ class CallService {
     if (_loadFinishedCalls == null) {
       _attachWireHandler();
     } else {
-      // Leave the consumer unattached until its retained replay floor is
-      // loaded. Messaging keeps early copies available for durable retry.
+      // Try to load the replay cache before receiving offers. Messaging
+      // keeps early signals available for retry while no handler is attached.
       _historyReady = _restoreHistoryAndAttach();
     }
     _localReceiveRepairSub = _media?.localReceiveRepairRequests.listen((request) {
@@ -1402,7 +1405,9 @@ class CallService {
 
   Future<void> _restoreHistoryAndAttach() async {
     try {
-      final rows = await _loadFinishedCalls!();
+      final rows = await _loadFinishedCalls!().timeout(
+        _callHistoryRestoreTimeout,
+      );
       if (_disposed) return;
       var restored = 0;
       // Storage returns newest first. Insert oldest first so hot evictions
@@ -1424,14 +1429,19 @@ class CallService {
           DiagnosticMetric.sources: restored,
         },
       );
-    } catch (_) {
+    } catch (error) {
       // Journal availability is not permission to silence all fresh calls.
       // Keep this distinguishable from a successful empty journal, without
       // exporting a peer, call id, path, or exception text.
       if (!_disposed) {
         diagnosticJournal.record(
           DiagnosticEvent.callHistoryRestore,
-          values: {DiagnosticMetric.success: 0, DiagnosticMetric.sources: 0},
+          values: {
+            DiagnosticMetric.success: 0,
+            DiagnosticMetric.sources: 0,
+            if (error is TimeoutException)
+              DiagnosticMetric.durationMs: error.duration?.inMilliseconds ?? 0,
+          },
         );
       }
     }

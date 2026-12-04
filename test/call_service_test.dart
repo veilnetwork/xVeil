@@ -313,6 +313,57 @@ void main() {
     expect(jsonEncode(report), isNot(contains('PRIVATE_HISTORY_PATH')));
   });
 
+  test('a stalled call history cannot block outgoing or incoming calls', () {
+    fakeAsync((async) {
+      diagnosticJournal.clear();
+      final peer = NodeId.fromHex('a' * 64);
+      final wire = _FakeMessaging();
+      final history = Completer<List<CallLogEntry>>();
+      final service = CallService(wire, loadFinishedCalls: () => history.future)
+        ..start();
+      try {
+        CallSetupResult? result;
+        unawaited(
+          service.placeCall(peer, const CallMedia(audio: true)).then((value) {
+            result = value;
+          }),
+        );
+        async.flushMicrotasks();
+        expect(wire.onCallSignal, isNull);
+        expect(wire.sent, isEmpty);
+
+        async.elapse(const Duration(seconds: 5));
+        expect(result, CallSetupResult.submitted);
+        expect(service.current?.status, CallStatus.dialing);
+        expect(wire.sent.single.type, CallSignalType.offer);
+
+        unawaited(service.cancel());
+        async.flushMicrotasks();
+        wire.onCallSignal!(peer, _diagnosticOffer());
+        expect(service.current?.status, CallStatus.ringing);
+
+        history.completeError(StateError('PRIVATE_LATE_HISTORY_FAILURE'));
+        async.flushMicrotasks();
+        expect(service.current?.status, CallStatus.ringing);
+        if (kDiagnosticReportEnabled) {
+          final report = diagnosticJournal.toJson();
+          final evidence = report['last_evidence'] as Map;
+          expect((evidence['callHistoryRestore'] as Map)['values'], {
+            'success': 0,
+            'sources': 0,
+            'durationMs': 5000,
+          });
+          expect(
+            jsonEncode(report),
+            isNot(contains('PRIVATE_LATE_HISTORY_FAILURE')),
+          );
+        }
+      } finally {
+        service.dispose();
+      }
+    });
+  });
+
   test('all retained journal calls restore before the wire consumer attaches', () async {
     diagnosticJournal.clear();
     final wire = _FakeMessaging(), peer = NodeId.fromHex('a' * 64);
