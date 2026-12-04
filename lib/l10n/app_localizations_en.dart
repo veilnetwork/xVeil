@@ -3072,6 +3072,16 @@ class AppL10nEn extends AppL10n {
   String get cloudNoteSave => 'Save';
 
   @override
+  String get cloudNoteDiscardTitle => 'Discard changes?';
+
+  @override
+  String get cloudNoteDiscardBody =>
+      'Your unsaved changes to this note will be lost.';
+
+  @override
+  String get cloudNoteDiscard => 'Discard changes';
+
+  @override
   String get cloudNoteLoadFailed => 'Could not load or verify the note';
 
   @override

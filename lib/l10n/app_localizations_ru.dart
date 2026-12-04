@@ -3106,6 +3106,16 @@ class AppL10nRu extends AppL10n {
   String get cloudNoteSave => 'Сохранить';
 
   @override
+  String get cloudNoteDiscardTitle => 'Отменить изменения?';
+
+  @override
+  String get cloudNoteDiscardBody =>
+      'Несохранённые изменения в этой заметке будут потеряны.';
+
+  @override
+  String get cloudNoteDiscard => 'Отменить изменения';
+
+  @override
   String get cloudNoteLoadFailed =>
       'Не удалось загрузить или проверить заметку';
 

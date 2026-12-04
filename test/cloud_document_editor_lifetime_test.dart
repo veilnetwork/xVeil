@@ -115,6 +115,72 @@ String _text(WidgetTester tester) =>
     tester.widget<TextField>(_field).controller!.text;
 
 void main() {
+  testWidgets('a shared draft survives Back and access management', (
+    tester,
+  ) async {
+    final documents = _Documents((_) async => _note('Initial'));
+    addTearDown(() => unawaited(documents.notices.close()));
+    final navKey = GlobalKey<NavigatorState>();
+    var managing = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navKey,
+        localizationsDelegates: AppL10n.localizationsDelegates,
+        supportedLocales: AppL10n.supportedLocales,
+        home: const Scaffold(body: Text('Documents')),
+      ),
+    );
+    unawaited(
+      navKey.currentState!.push<void>(
+        MaterialPageRoute(
+          builder: (context) => Scaffold(
+            body: CloudSharedDocumentEditor(
+              service: documents,
+              documentId: 'a',
+              onClose: () => Navigator.pop(context),
+              onManage: () {
+                managing = true;
+                Navigator.pop(context);
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(_field, 'Unsaved draft');
+    await tester.pump();
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    expect(dialog, findsOneWidget);
+    await tester.tap(
+      find.descendant(of: dialog, matching: find.text('Cancel')),
+    );
+    await tester.pumpAndSettle();
+    expect(_text(tester), 'Unsaved draft');
+
+    await tester.tap(find.byKey(const ValueKey('cloud-rich-close')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: dialog, matching: find.text('Cancel')),
+    );
+    await tester.pumpAndSettle();
+    expect(_text(tester), 'Unsaved draft');
+
+    await tester.tap(find.byKey(const ValueKey('cloud-rich-manage')));
+    await tester.pumpAndSettle();
+    expect(managing, isFalse);
+    await tester.tap(
+      find.descendant(of: dialog, matching: find.text('Discard changes')),
+    );
+    await tester.pumpAndSettle();
+    expect(managing, isTrue);
+    expect(find.text('Documents'), findsOneWidget);
+    expect(documents.saved, isEmpty);
+  });
+
   testWidgets('a late task list response cannot replace the current calendar', (
     tester,
   ) async {

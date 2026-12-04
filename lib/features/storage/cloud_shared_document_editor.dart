@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../domain/cloud_rich_text_crdt.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/cloud_document_replication_service.dart';
+import 'cloud_note_discard_dialog.dart';
 
 class CloudSharedDocumentEditor extends StatefulWidget {
   const CloudSharedDocumentEditor({
@@ -33,6 +34,7 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
   bool _loading = true;
   bool _busy = false;
   bool _dirty = false;
+  bool _confirmingLeave = false;
   bool _remoteChanged = false;
   bool _readFailed = false;
   bool _requiresRefresh = false;
@@ -275,8 +277,34 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
     child: Text(l.startupRetry),
   );
 
+  Future<void> _leave(VoidCallback action) async {
+    if (_busy || _confirmingLeave) return;
+    if (_dirty) {
+      final binding = _binding;
+      final route = ModalRoute.of(context);
+      _confirmingLeave = true;
+      final discard = await confirmDiscardCloudNote(context);
+      _confirmingLeave = false;
+      if (!discard || !_stillOpen(binding) || route?.isCurrent == false) {
+        return;
+      }
+    }
+    action();
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_dirty && !_busy,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop && _dirty) {
+        final navigator = Navigator.of(context);
+        unawaited(_leave(() => navigator.pop()));
+      }
+    },
+    child: _buildEditor(context),
+  );
+
+  Widget _buildEditor(BuildContext context) {
     final l = AppL10n.of(context);
     final state = _state;
     final controller = _controller;
@@ -313,7 +341,9 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
                           tooltip: MaterialLocalizations.of(
                             context,
                           ).backButtonTooltip,
-                          onPressed: _busy ? null : widget.onClose,
+                          onPressed: _busy
+                              ? null
+                              : () => _leave(widget.onClose!),
                           icon: const Icon(Icons.arrow_back),
                         )
                       else ...[
@@ -325,7 +355,9 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
                         IconButton(
                           key: const ValueKey('cloud-rich-manage'),
                           tooltip: l.cloudRichManage,
-                          onPressed: _busy ? null : widget.onManage,
+                          onPressed: _busy
+                              ? null
+                              : () => _leave(widget.onManage!),
                           icon: const Icon(Icons.group_outlined),
                         ),
                       if (_busy)

@@ -15,6 +15,24 @@ import 'package:xveil/state/cloud_service.dart';
 
 import 'support/fake_hv_container.dart';
 
+class _PendingNoteSave implements CloudService {
+  final saved = Completer<CloudItem>();
+
+  @override
+  Future<CloudItem> saveTextNote({
+    String? itemId,
+    int? expectedRevision,
+    String? expectedContentId,
+    required String title,
+    required String body,
+    Iterable<String>? mergeParentContentIds,
+    String? folderId,
+  }) => saved.future;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _Sync implements CloudSyncPort {
   final _changes = StreamController<void>.broadcast();
   final rows = <DeviceSyncRecord>[];
@@ -91,6 +109,62 @@ Future<void> _settle(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('a private note keeps its draft on Back or a failed save', (
+    tester,
+  ) async {
+    final service = _PendingNoteSave();
+    final navKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navKey,
+        localizationsDelegates: AppL10n.localizationsDelegates,
+        supportedLocales: AppL10n.supportedLocales,
+        home: const Scaffold(body: Text('Documents')),
+      ),
+    );
+    unawaited(
+      navKey.currentState!.push<CloudItem>(
+        MaterialPageRoute(
+          builder: (context) => CloudNoteEditorScreen(service: service),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final title = find.byType(TextField).first;
+    final body = find.byType(TextField).last;
+    await tester.enterText(title, 'Note title');
+    await tester.enterText(body, 'Unsaved body');
+    await tester.pump();
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    await tester.tap(
+      find.descendant(of: dialog, matching: find.text('Cancel')),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(body).controller!.text, 'Unsaved body');
+
+    await tester.tap(find.byType(TextButton).first);
+    await tester.pump();
+    expect(tester.widget<TextField>(title).readOnly, isTrue);
+    expect(tester.widget<TextField>(body).readOnly, isTrue);
+    service.saved.completeError(
+      StateError('fixture storage temporarily unavailable'),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(body).readOnly, isFalse);
+    expect(tester.widget<TextField>(body).controller!.text, 'Unsaved body');
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: dialog, matching: find.text('Discard changes')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Documents'), findsOneWidget);
+  });
+
   group('reference parsing', () {
     test('a veil-cloud reference is its own token carrying the bare id', () {
       expect(parseFormatted('see veil-cloud:abc now'), const [

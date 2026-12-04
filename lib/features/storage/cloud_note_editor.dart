@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import '../../l10n/app_localizations.dart';
 import '../../state/cloud_service.dart';
 import '../chat/message_markdown.dart';
 import 'cloud_attachment.dart';
+import 'cloud_note_discard_dialog.dart';
 
 class CloudNoteEditorScreen extends StatefulWidget {
   const CloudNoteEditorScreen({
@@ -33,6 +35,9 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
   CloudItem? _item;
   bool _loading = false;
   bool _saving = false;
+  bool _confirmingLeave = false;
+  String _savedTitle = '';
+  String _savedBody = '';
   String? _loadError;
   List<CloudItem> _heads = const [];
   /// Read mode. A note is written once and read many times, and the marks
@@ -40,12 +45,17 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
   bool _preview = false;
   Set<String>? _mergeParents;
 
+  bool get _hasDraft =>
+      _title.text != _savedTitle ||
+      _body.text != _savedBody ||
+      _mergeParents != null;
+
   @override
   void initState() {
     super.initState();
     _item = widget.item;
     if (_item != null) {
-      _title.text = _item!.name;
+      _title.text = _savedTitle = _item!.name;
       _loading = true;
       _load();
     }
@@ -55,7 +65,7 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
     try {
       final body = await widget.service.loadTextNote(_item!);
       if (!mounted) return;
-      _body.text = body;
+      _body.text = _savedBody = body;
       _heads = widget.service.noteHeads(_item!);
     } catch (_) {
       if (!mounted) return;
@@ -192,8 +202,8 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
           );
           if (!mounted || resolution == null) return;
           if (resolution.useRemote) {
-            _title.text = conflict.current.name;
-            _body.text = remoteBody;
+            _title.text = _savedTitle = conflict.current.name;
+            _body.text = _savedBody = remoteBody;
             _mergeParents = null;
             return;
           }
@@ -248,6 +258,16 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Future<void> _confirmLeave() async {
+    if (_saving || _confirmingLeave || !_hasDraft) return;
+    final navigator = Navigator.of(context);
+    final route = ModalRoute.of(context);
+    _confirmingLeave = true;
+    final discard = await confirmDiscardCloudNote(context);
+    _confirmingLeave = false;
+    if (discard && mounted && route?.isCurrent == true) navigator.pop();
+  }
+
   @override
   void dispose() {
     _title.dispose();
@@ -259,7 +279,10 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
     return PopScope(
-      canPop: !_saving,
+      canPop: !_saving && !_hasDraft,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(_confirmLeave());
+      },
       child: Scaffold(
         appBar: AppBar(
           title: Text(_item == null ? l.cloudNoteNew : l.cloudNoteEdit),
@@ -326,6 +349,8 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
                       ],
                       TextField(
                         controller: _title,
+                        readOnly: _saving,
+                        onChanged: (_) => setState(() {}),
                         autofocus: _item == null,
                         maxLength: 512,
                         // Show the count only when it starts to matter. A
@@ -380,6 +405,8 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
                               )
                             : TextField(
                                 controller: _body,
+                                readOnly: _saving,
+                                onChanged: (_) => setState(() {}),
                                 expands: true,
                                 minLines: null,
                                 maxLines: null,

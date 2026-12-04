@@ -2391,7 +2391,9 @@ class _SharedDocumentSectionState extends State<_SharedDocumentSection> {
       MaterialPageRoute(
         builder: (pageContext) {
           if (!mounted || !identical(service, widget.service)) {
-            return Scaffold(appBar: AppBar());
+            return Scaffold(
+              appBar: AppBar(leading: const RootedBackButton()),
+            );
           }
           void close() => Navigator.pop(pageContext);
           void openManage() {

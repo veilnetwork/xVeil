@@ -5294,6 +5294,24 @@ abstract class AppL10n {
   /// **'Save'**
   String get cloudNoteSave;
 
+  /// No description provided for @cloudNoteDiscardTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Discard changes?'**
+  String get cloudNoteDiscardTitle;
+
+  /// No description provided for @cloudNoteDiscardBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Your unsaved changes to this note will be lost.'**
+  String get cloudNoteDiscardBody;
+
+  /// No description provided for @cloudNoteDiscard.
+  ///
+  /// In en, this message translates to:
+  /// **'Discard changes'**
+  String get cloudNoteDiscard;
+
   /// No description provided for @cloudNoteLoadFailed.
   ///
   /// In en, this message translates to:

@@ -3105,6 +3105,16 @@ class AppL10nEs extends AppL10n {
   String get cloudNoteSave => 'Guardar';
 
   @override
+  String get cloudNoteDiscardTitle => '¿Descartar los cambios?';
+
+  @override
+  String get cloudNoteDiscardBody =>
+      'Se perderán los cambios que no hayas guardado en esta nota.';
+
+  @override
+  String get cloudNoteDiscard => 'Descartar los cambios';
+
+  @override
   String get cloudNoteLoadFailed => 'No se pudo cargar ni verificar la nota';
 
   @override
