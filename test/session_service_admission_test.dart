@@ -231,6 +231,53 @@ void main() {
     },
   );
 
+  test('a stalled notification clear cannot keep the storage unlocked', () {
+    fakeAsync((time) {
+      final storage = HiddenVolumeStorage(
+        ({required password, required create}) => FakeKvLogStore(),
+      );
+      final notifications = _Notifications();
+      final c = ProviderContainer(
+        overrides: [
+          appControllerProvider.overrideWith(_Application.new),
+          singleSpaceStorageProvider.overrideWithValue(storage),
+          notificationServiceProvider.overrideWithValue(notifications),
+          vpnBackendProvider.overrideWithValue(_Vpn()),
+        ],
+      );
+      try {
+        unawaited(storage.open(password: 'synthetic'));
+        time.flushMicrotasks();
+        expect(storage.isOpen, isTrue);
+        final controller = c.read(appControllerProvider.notifier);
+        var locked = false;
+        unawaited(controller.lock().then((_) => locked = true));
+        time.flushMicrotasks();
+        expect(notifications.entered.isCompleted, isTrue);
+        expect(locked, isFalse);
+
+        time.elapse(const Duration(seconds: 4));
+        expect(locked, isTrue);
+        expect(c.read(appControllerProvider).phase, AppPhase.locked);
+        expect(storage.isOpen, isFalse);
+        expect(controller.lastTeardown.incomplete, contains('notifications'));
+
+        unawaited(storage.open(password: 'synthetic'));
+        time.flushMicrotasks();
+        expect(storage.isOpen, isTrue);
+        notifications.release.complete();
+        time.flushMicrotasks();
+        expect(storage.isOpen, isTrue);
+      } finally {
+        if (!notifications.release.isCompleted) notifications.release.complete();
+        time.flushMicrotasks();
+        unawaited(storage.close());
+        time.flushMicrotasks();
+        c.dispose();
+      }
+    });
+  });
+
   test('failed provider cleanup does not skip lock resource cleanup', () async {
     final storage = HiddenVolumeStorage(
       ({required password, required create}) => FakeKvLogStore(),

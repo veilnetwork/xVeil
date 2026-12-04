@@ -437,6 +437,10 @@ class AppL10nRu extends AppL10n {
       'Блокировка завершилась не полностью: узел или VPN-туннель могут работать, пока приложение не закрыто целиком. Закройте и откройте приложение заново.';
 
   @override
+  String get lockNotificationClearIncomplete =>
+      'Некоторые системные уведомления xVeil могли остаться на экране. Их можно закрыть вручную.';
+
+  @override
   String get lockStartOver => 'Начать заново';
 
   @override

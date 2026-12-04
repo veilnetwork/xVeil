@@ -45,12 +45,15 @@ class _RewriteWipeReport extends WipeReportController {
   );
 }
 
-class _PendingNodeTeardown extends AppController {
+class _PendingTeardown extends AppController {
+  _PendingTeardown(this.code);
+  final String code;
+
   @override
   AppState build() => const AppState(AppPhase.locked);
 
   @override
-  TeardownOutcome get lastTeardown => const TeardownOutcome(['node']);
+  TeardownOutcome get lastTeardown => TeardownOutcome([code]);
 }
 
 void main() {
@@ -71,18 +74,31 @@ void main() {
         );
   });
 
-  testWidgets('a pending node stop is shown on the lock screen', (tester) async {
-    errorJournal.clear();
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [appControllerProvider.overrideWith(_PendingNodeTeardown.new)],
-        child: _appAround(const LockScreen()),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final l = AppL10n.of(tester.element(find.byType(LockScreen)));
-    expect(find.text(l.lockTeardownIncomplete), findsOneWidget);
-  });
+  for (final code in ['node', 'notifications']) {
+    testWidgets('pending $code cleanup is shown on the lock screen', (
+      tester,
+    ) async {
+      errorJournal.clear();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appControllerProvider.overrideWith(() => _PendingTeardown(code)),
+          ],
+          child: _appAround(const LockScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final l = AppL10n.of(tester.element(find.byType(LockScreen)));
+      expect(
+        find.text(l.lockTeardownIncomplete),
+        findsNWidgets(code == 'node' ? 1 : 0),
+      );
+      expect(
+        find.text(l.lockNotificationClearIncomplete),
+        findsNWidgets(code == 'notifications' ? 1 : 0),
+      );
+    });
+  }
 
   for (final error in [
     hv.HvException('Busy', 'fixture close still in progress'),

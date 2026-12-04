@@ -435,6 +435,10 @@ class AppL10nEn extends AppL10n {
       'This lock did not finish: a node or VPN tunnel may still be running until the app is fully closed. Quit and reopen the app to be sure.';
 
   @override
+  String get lockNotificationClearIncomplete =>
+      'Some system notifications may still be visible. You can dismiss any remaining notifications from xVeil manually.';
+
+  @override
   String get lockStartOver => 'Start over';
 
   @override

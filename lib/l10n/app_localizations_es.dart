@@ -437,6 +437,10 @@ class AppL10nEs extends AppL10n {
       'El bloqueo no se completó: un nodo o túnel VPN puede seguir activo hasta cerrar la app por completo. Ciérrala y vuelve a abrirla para asegurarte.';
 
   @override
+  String get lockNotificationClearIncomplete =>
+      'Puede que algunas notificaciones del sistema sigan visibles. Puedes descartar manualmente las notificaciones de xVeil que queden.';
+
+  @override
   String get lockStartOver => 'Empezar de cero';
 
   @override

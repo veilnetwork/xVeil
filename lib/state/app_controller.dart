@@ -6866,9 +6866,25 @@ class AppController extends Notifier<AppState> {
     // token map: a token that resolved after lock would point at a chat this
     // process can no longer open.
     try {
-      await ref.read(notificationServiceProvider).cancelAll();
-    } catch (_) {
-      // A notification backend that is not up cannot be holding anything.
+      // The service still owns any late native clear and orders new posts
+      // behind it. The OS response must not hold the container open.
+      await ref
+          .read(notificationServiceProvider)
+          .cancelAll()
+          .timeout(const Duration(seconds: 3));
+    } catch (error, stack) {
+      _incomplete.add('notifications');
+      errorJournal.record(
+        kind: 'notification-clear-incomplete',
+        error: error is TimeoutException
+            ? TimeoutException(
+                'Notification cleanup did not finish',
+                error.duration,
+              )
+            : StateError('Notification cleanup failed'),
+        stack: stack,
+        atMs: DateTime.now().millisecondsSinceEpoch,
+      );
     }
     ref.read(opaqueNotificationPayloadsProvider).clear();
     // And what attributes an alert to an identity. Kept in memory only and by

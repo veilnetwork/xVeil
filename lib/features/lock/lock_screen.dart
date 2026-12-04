@@ -227,11 +227,17 @@ class _LockScreenState extends ConsumerState<LockScreen> {
       UnlockFailure.wrongPassword || null => null,
     };
     final canCopyReport = failure != null || errorJournal.entries.isNotEmpty;
-    final nodeTeardownIncomplete = ref
+    final incomplete = ref
         .read(appControllerProvider.notifier)
         .lastTeardown
-        .incomplete
-        .contains('node');
+        .incomplete;
+    final teardownWarnings = [
+      if (incomplete.contains('node') ||
+          errorJournal.teardownLeftSomethingRunning)
+        l.lockTeardownIncomplete,
+      if (incomplete.contains('notifications'))
+        l.lockNotificationClearIncomplete,
+    ];
     return Scaffold(
       body: SafeArea(
         child: LayoutBuilder(
@@ -358,8 +364,7 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                     // still be routing. Both were recorded and neither was ever
                     // shown; the person read "locked" and had no way to learn
                     // otherwise (reported 2026-08-18).
-                    if (nodeTeardownIncomplete ||
-                        errorJournal.teardownLeftSomethingRunning)
+                    for (final warning in teardownWarnings)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 12),
                         child: Row(
@@ -373,7 +378,7 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                l.lockTeardownIncomplete,
+                                warning,
                                 style: TextStyle(
                                   fontSize: 12,
                                   color: Theme.of(context).colorScheme.error,

@@ -807,6 +807,12 @@ abstract class AppL10n {
   /// **'This lock did not finish: a node or VPN tunnel may still be running until the app is fully closed. Quit and reopen the app to be sure.'**
   String get lockTeardownIncomplete;
 
+  /// No description provided for @lockNotificationClearIncomplete.
+  ///
+  /// In en, this message translates to:
+  /// **'Some system notifications may still be visible. You can dismiss any remaining notifications from xVeil manually.'**
+  String get lockNotificationClearIncomplete;
+
   /// No description provided for @lockStartOver.
   ///
   /// In en, this message translates to:
