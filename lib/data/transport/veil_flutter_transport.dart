@@ -16,6 +16,7 @@ import '../../core/log.dart';
 import '../../core/diagnostic_journal.dart';
 import '../../state/mailbox_orchestrator.dart';
 import '../../state/mailbox_service.dart';
+import 'native_stream.dart';
 import 'relay_key_cache.dart';
 import 'veil_addressing.dart';
 import 'veil_mailbox.dart';
@@ -47,63 +48,84 @@ bool mediaSenderUsesIdentity({
 Stream<int> observeOverlaySessionCount({
   required Stream<VeilEvent> Function() changes,
   required Future<int> Function() snapshot,
+  Stream<void>? retirement,
 }) => Stream.multi((output) {
   var observedCount = false;
+  var watching = false;
   var retired = false;
   Timer? retry;
   var retrySeconds = 1;
+  var snapshotEpoch = 0;
+  int? lastCount;
 
   void retire() {
     retired = true;
     retry?.cancel();
   }
 
-  Future<void> readSnapshot() async {
-    if (retired || observedCount) return;
-    try {
-      final count = await snapshot();
-      if (!retired && !observedCount) output.add(count);
-    } catch (_) {
-      if (retired || observedCount) return;
-      // Session events only report changes. A healthy, steady node may never
-      // emit one after a transient failure reading its first snapshot.
-      retry = Timer(
-        Duration(seconds: retrySeconds),
-        () => unawaited(readSnapshot()),
-      );
-      retrySeconds = (retrySeconds * 2).clamp(1, 30);
-    }
+  void publish(int count) {
+    if (lastCount == count) return;
+    lastCount = count;
+    output.add(count);
   }
 
-  // Subscribe before reading the IPC snapshot. A handover can start and
-  // finish during that read, and the broadcast cannot replay its events.
-  try {
-    final subscription = changes().listen(
-      (event) {
-        final count = event.sessionCount;
-        if (count == null) return;
-        observedCount = true;
-        retry?.cancel();
-        output.add(count);
-      },
-      onError: output.addError,
-      onDone: () {
-        retire();
-        output.close();
-      },
+  Future<void> readSnapshot(int epoch) async {
+    bool current() => !retired && !observedCount && snapshotEpoch == epoch;
+    if (!current()) return;
+    try {
+      final count = await snapshot();
+      if (!current()) return;
+      publish(count);
+      if (watching) return;
+    } catch (_) {
+      if (!current()) return;
+    }
+    // Poll while registration is unavailable. With an attached observer,
+    // retry only the initial read, since a steady node emits no count events.
+    retry = Timer(
+      Duration(seconds: retrySeconds),
+      () => unawaited(readSnapshot(epoch)),
     );
-    output.onCancel = () {
-      retire();
-      return subscription.cancel();
-    };
-  } catch (error, stack) {
-    output.addError(error, stack);
-    output.close();
-    return;
+    retrySeconds = (retrySeconds * 2).clamp(1, 30);
   }
+
+  final subscription = observeNativeStream(
+    changes,
+    retirement: retirement,
+    onRegistrationFailure: _recordEventRegistrationFailure,
+    onSourceClosed: retire,
+    onRegistered: () {
+      // Take a fresh baseline after subscribing, including after a failed
+      // registration. An outstanding fallback read belongs to the old view.
+      watching = true;
+      retry?.cancel();
+      retrySeconds = 1;
+      unawaited(readSnapshot(++snapshotEpoch));
+    },
+  ).listen(
+    (event) {
+      final count = event.sessionCount;
+      if (count == null) return;
+      observedCount = true;
+      retry?.cancel();
+      publish(count);
+    },
+    onError: output.addError,
+    onDone: () {
+      retire();
+      unawaited(output.close());
+    },
+  );
+  output.onCancel = () {
+    retire();
+    return subscription.cancel();
+  };
   // Joining the event subscription's shutdown must not join an IPC read.
-  unawaited(readSnapshot());
+  if (!watching) unawaited(readSnapshot(snapshotEpoch));
 });
+
+void _recordEventRegistrationFailure() => diagnosticJournal
+    .recordTransportEventRegistrationFailure(TransportEventSource.runtime);
 
 /// Decide the path BEFORE anonymity does.
 ///
@@ -229,67 +251,6 @@ Stream<InboundMessage> mergeInboundStreams(
   );
   return out.stream;
 }
-
-/// Retry native receive-handler registration for one bound inbox. Other
-/// inboxes can deliver while this handler is being registered.
-@visibleForTesting
-Stream<InboundMessage> observeInboundInbox(
-  Stream<InboundMessage> Function() open, {
-  required Stream<void> retirement,
-  required void Function() onRegistrationFailure,
-}) => Stream.multi((output) {
-  StreamSubscription<InboundMessage>? inbound;
-  late final StreamSubscription<void> shutdown;
-  Future<void>? stopping;
-  Timer? retry;
-  var stopped = false;
-  var retrySeconds = 1;
-
-  Future<void> cancel() {
-    stopped = true;
-    retry?.cancel();
-    return stopping ??= Future.wait<void>([
-      shutdown.cancel(),
-      ?inbound?.cancel(),
-    ]).then<void>((_) {}, onError: (Object error, StackTrace _) {
-      devLog(() => 'xVeil[recv]: inbox cleanup failed (${error.runtimeType})');
-    });
-  }
-
-  void finish() {
-    // A paused consumer may defer its done event. Release the native inbox
-    // subscription now so endpoint shutdown can still finish.
-    unawaited(cancel());
-    unawaited(output.close());
-  }
-
-  void register() {
-    if (stopped) return;
-    try {
-      final subscription = open().listen(
-        (message) {
-          if (!stopped) output.add(message);
-        },
-        onError: (Object error, StackTrace stack) {
-          if (!stopped) output.addError(error, stack);
-        },
-        onDone: finish,
-      );
-      inbound = subscription;
-      if (output.isPaused) subscription.pause();
-    } catch (_) {
-      onRegistrationFailure();
-      retry = Timer(Duration(seconds: retrySeconds), register);
-      retrySeconds = (retrySeconds * 2).clamp(1, 30);
-    }
-  }
-
-  shutdown = retirement.listen(null, onDone: finish);
-  output.onCancel = cancel;
-  output.onPause = () => inbound?.pause();
-  output.onResume = () => inbound?.resume();
-  register();
-}, isBroadcast: true);
 
 /// Which node id a peer knows this endpoint by, given what the boot found.
 ///
@@ -461,7 +422,7 @@ class VeilFlutterTransport
   final _callControlSenders =
       <bool, Future<({VeilClient client, AppHandle app})>>{};
   bool _disposing = false;
-  final _inboxRetirement = StreamController<void>.broadcast();
+  final _streamRetirement = StreamController<void>.broadcast();
   final _configuredControlChannels = <int>{};
   bool hasCallControl(int chan) =>
       !_disposing && _configuredControlChannels.contains(chan);
@@ -1785,22 +1746,34 @@ class VeilFlutterTransport
   Stream<InboundMessage> _receiveFrom(
     AppHandle app,
     InboundStreamFailure failure,
-  ) => observeInboundInbox(
+  ) => observeNativeStream(
     () => _disposing ? const Stream.empty() : app.messages().map(_toInbound),
-    retirement: _inboxRetirement.stream,
+    retirement: _streamRetirement.stream,
     onRegistrationFailure: () =>
         diagnosticJournal.recordInboundStreamFailure(failure),
   );
 
   @override
   Stream<int> sessionCount() => observeOverlaySessionCount(
-    changes: _client.events,
-    snapshot: () async => (await peers()).where((peer) => peer.isActive).length,
+    changes: _openEvents,
+    snapshot: () async {
+      if (_disposing) throw StateError('transport is closing');
+      return (await peers()).where((peer) => peer.isActive).length;
+    },
+    retirement: _streamRetirement.stream,
+  );
+
+  Stream<VeilEvent> _openEvents() =>
+      _disposing ? const Stream.empty() : _client.events();
+
+  Stream<VeilEvent> _observeEvents() => observeNativeStream(
+    _openEvents,
+    retirement: _streamRetirement.stream,
+    onRegistrationFailure: _recordEventRegistrationFailure,
   );
 
   @override
-  Stream<void> get overlaySessionAdmissions => _client
-      .events()
+  Stream<void> get overlaySessionAdmissions => _observeEvents()
       .where(
         (event) =>
             event.kind == VeilEventKind.sessionAdmitted &&
@@ -1810,8 +1783,7 @@ class VeilFlutterTransport
 
   /// Empty, process-local checkpoint wake hints from this runtime. A malformed
   /// hint is ignored; a missed one is covered by the owner's periodic backstop.
-  Stream<void> get peerAuthorizationChanges => _client
-      .events()
+  Stream<void> get peerAuthorizationChanges => _observeEvents()
       .where(
         (e) =>
             e.kind == VeilEventKind.peerAuthorizationChanged &&
@@ -1855,7 +1827,7 @@ class VeilFlutterTransport
 
   Future<void> _dispose() async {
     _disposing = true;
-    unawaited(_inboxRetirement.close());
+    unawaited(_streamRetirement.close());
     unawaited(_networkAttachments.close());
     unawaited(_networkChangeStarts.close());
     _configuredControlChannels.clear();

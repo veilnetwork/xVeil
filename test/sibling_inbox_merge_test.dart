@@ -21,6 +21,7 @@ import 'dart:typed_data';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/transport/native_stream.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 
@@ -98,7 +99,7 @@ void main() {
       var attempts = 0;
       var failures = 0;
       final received = <int>[];
-      final observed = observeInboundInbox(
+      final observed = observeNativeStream(
         () {
           if (++attempts < 3) throw StateError('receive handler unavailable');
           return sibling.stream;
@@ -138,7 +139,7 @@ void main() {
       fakeAsync((async) {
         final retirement = StreamController<void>.broadcast();
         var attempts = 0;
-        final sub = observeInboundInbox(
+        final sub = observeNativeStream(
           () {
             attempts++;
             throw StateError('receive handler unavailable');
@@ -169,7 +170,7 @@ void main() {
     final inbox = StreamController<InboundMessage>.broadcast(
       onCancel: () => inboundCanceled = true,
     );
-    final sub = observeInboundInbox(
+    final sub = observeNativeStream(
       () => inbox.stream,
       retirement: retirement.stream,
       onRegistrationFailure: () => fail('registration should succeed'),

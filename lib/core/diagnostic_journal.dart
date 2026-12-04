@@ -88,6 +88,7 @@ enum DiagnosticEvent {
   groupCallSetupTimeout,
   callMediaControlFailed,
   inboundStreamFailed,
+  transportEventRegistrationFailed,
 }
 
 enum InboundStreamFailure {
@@ -97,6 +98,8 @@ enum InboundStreamFailure {
   ordinaryStream,
   realtimeStream,
 }
+
+enum TransportEventSource { runtime, mailbox }
 
 /// Stages on the optional call-key-authenticated media control lane.
 enum CallMediaControlOperation { readiness, send, probe, receive }
@@ -474,6 +477,13 @@ class DiagnosticJournal {
     values: {DiagnosticMetric.code: failure.index},
     minInterval: const Duration(seconds: 1),
   );
+
+  void recordTransportEventRegistrationFailure(TransportEventSource source) =>
+      record(
+        DiagnosticEvent.transportEventRegistrationFailed,
+        values: {DiagnosticMetric.code: source.index},
+        minInterval: const Duration(seconds: 1),
+      );
 
   /// Native JSON can contain peer-keyed maps. Never copy it wholesale, recurse,
   /// stringify values or infer that an unknown numeric field is safe to export.
@@ -865,6 +875,7 @@ class DiagnosticJournal {
     DiagnosticEvent.callRelayRecovery,
     DiagnosticEvent.callMediaControlFailed,
     DiagnosticEvent.inboundStreamFailed,
+    DiagnosticEvent.transportEventRegistrationFailed,
     DiagnosticEvent.callP2PUpgrade,
     DiagnosticEvent.mediaSample,
     DiagnosticEvent.videoDelivery,

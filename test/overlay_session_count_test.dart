@@ -76,6 +76,102 @@ void main() {
     expect(actual, [1]);
   });
 
+  test('a failed event subscription takes a new snapshot when it recovers', () {
+    fakeAsync((clock) {
+      final events = StreamController<VeilEvent>.broadcast();
+      var attempts = 0;
+      var reads = 0;
+      var nativeCount = 0;
+      final actual = <int>[];
+      final errors = <Object>[];
+      final sub = observeOverlaySessionCount(
+        changes: () {
+          if (++attempts < 3) throw StateError('event handler unavailable');
+          return events.stream;
+        },
+        snapshot: () async {
+          reads++;
+          return nativeCount;
+        },
+      ).listen(actual.add, onError: (Object error) => errors.add(error));
+
+      clock.flushMicrotasks();
+      expect(actual, [0]);
+      nativeCount = 1;
+      clock.elapse(const Duration(seconds: 1));
+      expect(attempts, 2);
+      expect(actual, [0, 1]);
+      nativeCount = 2;
+      clock.elapse(const Duration(seconds: 2));
+      expect(attempts, 3);
+      expect(actual, [0, 1, 2]);
+      events.add(_sessions([0, 3]));
+      clock.flushMicrotasks();
+      expect(actual, [0, 1, 2, 3]);
+      expect(errors, isEmpty);
+      clock.elapse(const Duration(minutes: 1));
+      expect(reads, 3);
+
+      unawaited(sub.cancel());
+      unawaited(events.close());
+      clock.flushMicrotasks();
+    });
+  });
+
+  test('attaching the watcher invalidates a stalled fallback snapshot', () {
+    fakeAsync((clock) {
+      final events = StreamController<VeilEvent>.broadcast();
+      final initial = Completer<int>();
+      final reattached = Completer<int>();
+      final counts = <int>[];
+      var attempts = 0;
+      var reads = 0;
+      final sub = observeOverlaySessionCount(
+        changes: () {
+          if (++attempts == 1) throw StateError('event handler unavailable');
+          return events.stream;
+        },
+        snapshot: () => ++reads == 1 ? initial.future : reattached.future,
+      ).listen(counts.add, onError: (Object _) {});
+
+      clock.elapse(const Duration(seconds: 1));
+      expect(reads, 2);
+      events.add(_sessions([0, 1]));
+      reattached.complete(0);
+      initial.complete(5);
+      clock.flushMicrotasks();
+      expect(counts, [1]);
+
+      unawaited(sub.cancel());
+      unawaited(events.close());
+      clock.flushMicrotasks();
+    });
+  });
+
+  test('cancel stops pending registration and snapshot retries', () {
+    fakeAsync((clock) {
+      var attempts = 0;
+      var reads = 0;
+      final subscription = observeOverlaySessionCount(
+        changes: () {
+          attempts++;
+          throw StateError('event handler unavailable');
+        },
+        snapshot: () async {
+          reads++;
+          throw StateError('peer count unavailable');
+        },
+      ).listen((_) => fail('no count was obtained'));
+
+      clock.flushMicrotasks();
+      expect((attempts, reads), (1, 1));
+      unawaited(subscription.cancel());
+      clock.elapse(const Duration(minutes: 1));
+      expect((attempts, reads), (1, 1));
+      expect(clock.nonPeriodicTimerCount, 0);
+    });
+  });
+
   test('a failed snapshot recovers even when the session count stays stable', () {
     fakeAsync((clock) {
       var attempts = 0;

@@ -9,7 +9,9 @@ import 'package:cryptography/helpers.dart' show constantTimeBytesEquality;
 import 'package:veil_flutter/veil_ffi.dart'
     show VeilClient, VeilEvent, VeilEventKind;
 
+import '../core/diagnostic_journal.dart';
 import '../core/ids.dart';
+import '../data/transport/native_stream.dart';
 import '../data/transport/relay_key_cache.dart';
 import '../data/transport/veil_addressing.dart';
 import '../data/transport/veil_mailbox_network.dart'
@@ -306,18 +308,27 @@ class MailboxService implements MailboxSink {
     if (preferred != null && _relays.any((r) => r.hex == preferred.hex)) {
       _relays = [preferred, ..._relays.where((r) => r.hex != preferred.hex)];
     }
-    _eventSub ??= _client.events().listen((event) {
-      if (event.kind == VeilEventKind.sessionAdmitted && event.payload.isEmpty) {
-        final admission = _registrationAdmission;
-        if (admission != null && !admission.isCompleted) admission.complete();
-      } else if (event.kind == VeilEventKind.mailboxWake) {
-        if (event.payload.isEmpty) {
-          onDepositWake();
-        } else if (event.payload.length == 32) {
-          onDepositWake(relay: NodeId(event.payload));
+    _eventSub ??= observeNativeStream<VeilEvent>(
+      () => _disposed || _handleDead ? const Stream.empty() : _client.events(),
+      onRegistrationFailure: () => diagnosticJournal
+          .recordTransportEventRegistrationFailure(TransportEventSource.mailbox),
+    ).listen(
+      (event) {
+        if (event.kind == VeilEventKind.sessionAdmitted && event.payload.isEmpty) {
+          final admission = _registrationAdmission;
+          if (admission != null && !admission.isCompleted) admission.complete();
+        } else if (event.kind == VeilEventKind.mailboxWake) {
+          if (event.payload.isEmpty) {
+            onDepositWake();
+          } else if (event.payload.length == 32) {
+            onDepositWake(relay: NodeId(event.payload));
+          }
         }
-      }
-    });
+      },
+      onError: (Object error) {
+        devLog(() => 'xVeil[mailbox]: event stream failed (${error.runtimeType})');
+      },
+    );
     devLog(
       () =>
           'xVeil[mailbox]: start — ${relays.length} relay candidate(s), '

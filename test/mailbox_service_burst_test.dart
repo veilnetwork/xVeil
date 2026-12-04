@@ -26,6 +26,8 @@ class _FakeClient implements VeilClient {
   );
   final registeredKeyExpiries = <int>[];
   int lookups = 0;
+  int eventAttempts = 0;
+  int eventFailures = 0;
   @override
   dynamic noSuchMethod(Invocation i) {
     final name = i.memberName.toString();
@@ -49,7 +51,12 @@ class _FakeClient implements VeilClient {
       }
       return Future<void>.value();
     }
-    if (name.contains('events')) return events_.stream;
+    if (name.contains('events')) {
+      if (++eventAttempts <= eventFailures) {
+        throw StateError('event handler unavailable');
+      }
+      return events_.stream;
+    }
     return super.noSuchMethod(i);
   }
 }
@@ -140,6 +147,40 @@ void main() {
           ..hotWindow = const Duration(milliseconds: 250);
   });
   tearDown(() => svc.dispose());
+
+  test('mailbox starts polling while native wake registration retries', () {
+    fakeAsync((time) {
+      final client = _FakeClient()..eventFailures = 1;
+      final service = MailboxService(
+        client: client,
+        me: _id(1),
+        orchestrator: orch,
+        deliver: (_) async {},
+      );
+      final failures = <Object>[];
+      try {
+        unawaited(service.start(relays: [_id(7)]).catchError(failures.add));
+        time.flushMicrotasks();
+        expect(failures, isEmpty);
+        expect(service.isRegistered, isTrue);
+        expect(orch.drains, 1);
+
+        time.elapse(const Duration(seconds: 1));
+        expect(client.eventAttempts, 2);
+        client.events_.add(VeilEvent(
+          kind: VeilEventKind.mailboxWake,
+          rawKind: VeilEventKind.mailboxWake.wireByte,
+          payload: Uint8List(0),
+        ));
+        time.flushMicrotasks();
+        expect(orch.drains, 2);
+      } finally {
+        unawaited(service.dispose());
+        unawaited(client.events_.close());
+        time.flushMicrotasks();
+      }
+    });
+  });
 
   test('idle drains back off exponentially, noteActivity opens a fast burst '
       'window, and expiry returns to the idle cadence', () async {

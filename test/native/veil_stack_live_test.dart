@@ -112,22 +112,35 @@ void main() {
 
       final b = await start(1);
       addTearDown(b.dispose);
+      final peerCounts = <int>[];
+      final peerObservation = b.transport.sessionCount().listen(peerCounts.add);
+      addTearDown(peerObservation.cancel);
+      Future<void> waitForCount(int count) => waitUntil(
+        () async => peerCounts.lastOrNull == count,
+        what: 'the session stream reports $count connected peers',
+        timeout: const Duration(seconds: 10),
+      );
+
+      await waitForCount(0);
       final a = await start(0);
       try {
         expect(await a.transport.nodeId(), a.myInvite.nodeId);
         expect(await b.transport.nodeId(), b.myInvite.nodeId);
         await a.addContact(b.myInvite);
         await waitForPeer(a, b);
+        await waitForCount(1);
         await checkMessage(a, b, 'first');
         await checkMessage(b, a, 'reply');
       } finally {
         await a.dispose();
       }
+      await waitForCount(0);
 
       final reopened = await start(0);
       addTearDown(reopened.dispose);
       expect(reopened.myInvite.nodeId, a.myInvite.nodeId);
       await waitForPeer(reopened, b);
+      await waitForCount(1);
 
       Future<(MessagingService, HiddenVolumeStorage)> messenger(
         RealVeilStack host,
