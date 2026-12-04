@@ -58,6 +58,8 @@ class _FakeCloud implements FolderSyncCloud {
     required String? existingItemId,
     required int size,
     required Future<Uint8List> Function(int offset, int length) readRange,
+    void Function()? checkCurrent,
+    void Function()? beforePublish,
   }) async {
     calls.add('upload:$path:${existingItemId ?? "new"}');
     await uploadGate?.call();
@@ -70,6 +72,7 @@ class _FakeCloud implements FolderSyncCloud {
     // fake exercises the engine's streaming contract instead of a byte path
     // that no longer exists.
     final bytes = await _drain(size, readRange);
+    beforePublish?.call();
     final id = existingItemId ?? 'item-$path';
     final stored = RemoteFile(
       path: path,
@@ -228,6 +231,43 @@ void main() {
     engine = FolderSyncEngine(cloud, disk, store, () => 7);
   });
   tearDown(() => storage.close());
+
+  test(
+    'a timed out upload leaves the next file available and cannot publish late',
+    () async {
+      engine = FolderSyncEngine(
+        cloud,
+        disk,
+        store,
+        () => 7,
+        fileIdleTimeout: const Duration(milliseconds: 100),
+      );
+      disk.files['a.txt'] = 'paused';
+      disk.files['b.txt'] = 'ready';
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      cloud.uploadGate = () async {
+        if (!entered.isCompleted) {
+          entered.complete();
+          await release.future;
+        }
+      };
+      final pass = engine.runOnce(pair);
+      try {
+        await entered.future.timeout(const Duration(seconds: 2));
+        final report = await pass.timeout(const Duration(seconds: 2));
+        expect(report.failed.map((entry) => entry.$1.path), ['a.txt']);
+        expect(report.applied.map((entry) => entry.path), ['b.txt']);
+        expect(release.isCompleted, isFalse);
+        release.complete();
+        await pumpEventQueue();
+        expect(cloud.files.keys, ['b.txt']);
+      } finally {
+        if (!release.isCompleted) release.complete();
+        await pass;
+      }
+    },
+  );
 
   test(
     'a refused root is reported without advancing or changing the sync base',

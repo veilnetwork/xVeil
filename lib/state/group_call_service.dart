@@ -1625,7 +1625,7 @@ class GroupCallService {
     await _screenShareStoppedSubscription?.cancel();
     await _cameraUnavailableSubscription?.cancel();
     await _stopMediaAndReleaseSlot();
-    await _changes.close();
+    unawaited(_changes.close());
   }
 }
 

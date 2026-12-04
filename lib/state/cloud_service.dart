@@ -303,7 +303,8 @@ class CloudService implements ArchiveCloud {
   Timer? _integrityTimer;
   Future<void>? _started, _closing;
   Future<void> _mutationChain = Future.value();
-  Completer<Uint8List>? _importRead;
+  final _importReads = <Completer<Uint8List>>{};
+  final _importWork = <Future<void>>{};
   bool _closed = false;
 
   CloudReplicationProfile get profile => _profile;
@@ -902,7 +903,8 @@ class CloudService implements ArchiveCloud {
   /// which advances an existing one. Keeping the two endings apart matters:
   /// minting a fresh item for every edit would break the replica claims, the
   /// version history and any share link pointing at the file.
-  Future<({ContentManifest manifest, String? thumbId})> _ingestBlob({
+  Future<T> _ingestBlob<T>({
+    required Future<T> Function(ContentManifest, String?) publish,
     required String name,
     required int size,
     required Future<Uint8List> Function(int offset, int length) readRange,
@@ -913,7 +915,7 @@ class CloudService implements ArchiveCloud {
     Future<Uint8List> readSource(int offset, int length) async {
       if (_closed) throw const CloudServiceClosed();
       final pending = Completer<Uint8List>();
-      _importRead = pending;
+      _importReads.add(pending);
       unawaited(
         Future.sync(() => readRange(offset, length)).then<void>(
           (bytes) {
@@ -925,11 +927,11 @@ class CloudService implements ArchiveCloud {
         ),
       );
       try {
-        final bytes = await pending.future;
+        final bytes = await pending.future.timeout(const Duration(seconds: 30));
         if (_closed) throw const CloudServiceClosed();
         return bytes;
       } finally {
-        if (identical(_importRead, pending)) _importRead = null;
+        _importReads.remove(pending);
       }
     }
 
@@ -941,73 +943,74 @@ class CloudService implements ArchiveCloud {
       chunkBytes: _wireChunkBytes,
     );
     if (_closed) throw const CloudServiceClosed();
-    final manifestId = '$_manifestPrefix${manifest.contentId}';
-    if (!await _storage.hasFile(manifest.contentId)) {
-      // The in-volume streamed layout spends one settings-index key per
-      // piece. On an aged store even a small file can then hit IndexFull.
-      // Below the existing atomically-deletable whole-blob ceiling, one
-      // bounded read (<= 3.8 MB) is both cheaper and more index-efficient.
-      // Larger objects stay piecewise and route to the encrypted on-disk
-      // tier, preserving the TB-scale RAM bound.
-      if (size <= kMaxStoredFileBytes) {
-        final bytes = await readSource(0, size);
-        if (!manifest.verifyWhole(bytes)) {
-          throw StateError('source changed while importing');
-        }
-        await _storage.storeFile(manifest.contentId, bytes, name: name);
-      } else {
-        for (var piece = 0; piece < manifest.pieceCount; piece++) {
-          final offset = piece * manifest.pieceSize;
-          final bytes = await readSource(offset, manifest.pieceLength(piece));
-          if (!manifest.verifyPiece(piece, bytes)) {
-            throw StateError('source changed while importing piece $piece');
+    final preview =
+        thumbnail != null &&
+            thumbnail.isNotEmpty &&
+            thumbnail.length <= maxThumbnailBytes
+        ? ContentManifest.fromBytes('thumb', thumbnail)
+        : null;
+    return withSharedContentWrite(_storage, manifest.contentId, () async {
+      if (_closed) throw const CloudServiceClosed();
+      final manifestId = '$_manifestPrefix${manifest.contentId}';
+      if (!await _storage.hasFile(manifest.contentId)) {
+        // The in-volume streamed layout spends one settings-index key per
+        // piece. On an aged store even a small file can then hit IndexFull.
+        // Below the existing atomically-deletable whole-blob ceiling, one
+        // bounded read (<= 3.8 MB) is both cheaper and more index-efficient.
+        // Larger objects stay piecewise and route to the encrypted on-disk
+        // tier, preserving the TB-scale RAM bound.
+        if (size <= kMaxStoredFileBytes) {
+          final bytes = await readSource(0, size);
+          if (!manifest.verifyWhole(bytes)) {
+            throw StateError('source changed while importing');
           }
-          await _storage.storeFilePiece(
-            manifest.contentId,
-            piece,
-            manifest.pieceCount,
-            manifest.pieceSize,
-            manifest.size,
-            bytes,
-            name: name,
-          );
+          await _storage.storeFile(manifest.contentId, bytes, name: name);
+        } else {
+          for (var piece = 0; piece < manifest.pieceCount; piece++) {
+            final offset = piece * manifest.pieceSize;
+            final bytes = await readSource(offset, manifest.pieceLength(piece));
+            if (!manifest.verifyPiece(piece, bytes)) {
+              throw StateError('source changed while importing piece $piece');
+            }
+            await _storage.storeFilePiece(
+              manifest.contentId,
+              piece,
+              manifest.pieceCount,
+              manifest.pieceSize,
+              manifest.size,
+              bytes,
+              name: name,
+            );
+          }
         }
       }
-    }
-    await _storage.storeFile(
-      manifestId,
-      Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
-      name: 'cloud-manifest',
-    );
-    // Stored as its own content object, addressed by its own hash: two
-    // imports of the same picture then share one preview, and it travels
-    // by the same path as any other content instead of needing one of its
-    // own. Oversized input is dropped rather than stored — a "preview"
-    // that rivals the file it previews is not one.
-    String? thumbId;
-    if (thumbnail != null && thumbnail.isNotEmpty) {
-      if (thumbnail.length <= maxThumbnailBytes) {
-        final thumbManifest = ContentManifest.fromBytes('thumb', thumbnail);
-        if (!await _storage.hasFile(thumbManifest.contentId)) {
+      await _storage.storeFile(
+        manifestId,
+        Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+        name: 'cloud-manifest',
+      );
+      // Stored as its own content object, addressed by its own hash: two
+      // imports of the same picture then share one preview, and it travels
+      // by the same path as any other content instead of needing one of its
+      // own. Oversized input is dropped rather than stored — a "preview"
+      // that rivals the file it previews is not one.
+      if (preview != null && thumbnail != null) {
+        if (!await _storage.hasFile(preview.contentId)) {
           await _storage.storeFile(
-            thumbManifest.contentId,
+            preview.contentId,
             thumbnail,
             name: 'cloud-thumb',
           );
         }
-        // The manifest is not bookkeeping: the serving side refuses to hand
-        // out bytes it has no manifest for, so without this the preview is
-        // held here and silently never given to anyone — which is every
-        // device except the one that made it.
+        // Serving the preview after a restart also requires its manifest.
         await _storage.storeFile(
-          '$_manifestPrefix${thumbManifest.contentId}',
-          Uint8List.fromList(utf8.encode(jsonEncode(thumbManifest.toJson()))),
+          '$_manifestPrefix${preview.contentId}',
+          Uint8List.fromList(utf8.encode(jsonEncode(preview.toJson()))),
           name: 'cloud-manifest',
         );
-        thumbId = thumbManifest.contentId;
       }
-    }
-    return (manifest: manifest, thumbId: thumbId);
+      return publish(manifest, preview?.contentId);
+    }, previewId: preview?.contentId);
   }
 
   Future<CloudItem> importContent({
@@ -1017,41 +1020,45 @@ class CloudService implements ArchiveCloud {
     String? mime,
     String? folderId,
     Uint8List? thumbnail,
+    void Function()? beforePublish,
   }) async {
     await start();
     if (name.isEmpty || name.length > 512 || size < 0 || size > (1 << 50)) {
       throw ArgumentError('invalid cloud object name/size');
     }
-    return _serialized(() async {
-      final ingest = await _ingestBlob(
+    return _trackImport(
+      _ingestBlob(
         name: name,
         size: size,
         readRange: readRange,
         thumbnail: thumbnail,
-      );
-      final now = _nextTimestamp();
-      final item = CloudItem(
-        id: _newId().replaceAll(RegExp('[^A-Za-z0-9_-]'), '_'),
-        kind: CloudItemKind.file,
-        name: name,
-        contentId: ingest.manifest.contentId,
-        size: size,
-        mime: mime,
-        createdAtMs: now,
-        modifiedAtMs: now,
-        revision: 1,
-        deleted: false,
-        folderId: _liveFolderOrNull(folderId),
-        thumbContentId: ingest.thumbId,
-      );
-      // Only shared GC may release the ingested content if publication fails.
-      // A chat or group may already own the same bytes and manifest.
-      await _commitItem(item);
-      await _postLocalItem(item);
-      await _claimLocalContentBestEffort(item);
-      _emit();
-      return item;
-    });
+        publish: (manifest, thumbId) => _serialized(() async {
+          beforePublish?.call();
+          final now = _nextTimestamp();
+          final item = CloudItem(
+            id: _newId().replaceAll(RegExp('[^A-Za-z0-9_-]'), '_'),
+            kind: CloudItemKind.file,
+            name: name,
+            contentId: manifest.contentId,
+            size: size,
+            mime: mime,
+            createdAtMs: now,
+            modifiedAtMs: now,
+            revision: 1,
+            deleted: false,
+            folderId: _liveFolderOrNull(folderId),
+            thumbContentId: thumbId,
+          );
+          // Only shared GC may release the ingested content if publication fails.
+          // A chat or group may already own the same bytes and manifest.
+          await _commitItem(item);
+          await _postLocalItem(item);
+          await _claimLocalContentBestEffort(item);
+          _emit();
+          return item;
+        }),
+      ),
+    );
   }
 
   /// Replace the CONTENT of an existing file, keeping the row.
@@ -1071,12 +1078,13 @@ class CloudService implements ArchiveCloud {
     required Future<Uint8List> Function(int offset, int length) readRange,
     String? mime,
     Uint8List? thumbnail,
+    void Function()? beforePublish,
   }) async {
     await start();
     if (size < 0 || size > (1 << 50)) {
       throw ArgumentError('invalid cloud object size');
     }
-    return _serialized(() async {
+    CloudItem currentFile() {
       final current = _items[itemId];
       if (current == null || current.deleted) {
         throw StateError('no such cloud item: $itemId');
@@ -1084,39 +1092,51 @@ class CloudService implements ArchiveCloud {
       if (current.kind != CloudItemKind.file) {
         throw StateError('replaceContent is for files; use saveTextNote');
       }
-      final ingest = await _ingestBlob(
-        name: current.name,
+      return current;
+    }
+
+    final original = currentFile();
+    return _trackImport(
+      _ingestBlob(
+        name: original.name,
         size: size,
         readRange: readRange,
         thumbnail: thumbnail,
-      );
-      final manifest = ingest.manifest;
-      final now = _nextTimestamp();
-      final updated = CloudItem(
-        id: current.id,
-        kind: CloudItemKind.file,
-        name: current.name,
-        contentId: manifest.contentId,
-        size: size,
-        mime: mime ?? current.mime,
-        createdAtMs: current.createdAtMs,
-        modifiedAtMs: now,
-        revision: current.revision + 1,
-        deleted: false,
-        folderId: current.folderId,
-        thumbContentId: ingest.thumbId ?? current.thumbContentId,
-      );
-      await _commitItem(updated);
-      await _postLocalItem(updated);
-      await _claimLocalContentBestEffort(updated);
-      // Withdraw this item's claim for the superseded revision. Its bytes may
-      // still be shared with another item or a chat.
-      if (current.contentId != manifest.contentId) {
-        await _retireLocalClaimBestEffort(current);
-      }
-      _emit();
-      return updated;
-    });
+        publish: (manifest, thumbId) => _serialized(() async {
+          final current = currentFile();
+          if (current.contentId != original.contentId &&
+              current.contentId != manifest.contentId) {
+            throw CloudEditConflict(current);
+          }
+          beforePublish?.call();
+          final now = _nextTimestamp();
+          final updated = CloudItem(
+            id: current.id,
+            kind: CloudItemKind.file,
+            name: current.name,
+            contentId: manifest.contentId,
+            size: size,
+            mime: mime ?? current.mime,
+            createdAtMs: current.createdAtMs,
+            modifiedAtMs: now,
+            revision: current.revision + 1,
+            deleted: false,
+            folderId: current.folderId,
+            thumbContentId: thumbId ?? current.thumbContentId,
+          );
+          await _commitItem(updated);
+          await _postLocalItem(updated);
+          await _claimLocalContentBestEffort(updated);
+          // Withdraw this item's claim for the superseded revision. Its bytes may
+          // still be shared with another item or a chat.
+          if (current.contentId != manifest.contentId) {
+            await _retireLocalClaimBestEffort(current);
+          }
+          _emit();
+          return updated;
+        }),
+      ),
+    );
   }
 
   /// Create or replace one private text note. The body is an immutable
@@ -2519,6 +2539,20 @@ class CloudService implements ArchiveCloud {
   /// Whether this service has been closed and no longer accepts changes.
   bool get isClosed => _closed;
 
+  Future<T> _trackImport<T>(Future<T> import) {
+    final settled = import.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    _importWork.add(settled);
+    unawaited(
+      settled.whenComplete(() {
+        _importWork.remove(settled);
+      }),
+    );
+    return import;
+  }
+
   Future<T> _serialized<T>(Future<T> Function() body) {
     // FAIL CLOSED. `close()` is what an identity switch does to the service it
     // is leaving, and a screen that captured this object BEFORE the switch —
@@ -2542,8 +2576,8 @@ class CloudService implements ArchiveCloud {
 
   Future<void> close() {
     _closed = true;
-    if (_importRead case final pending? when !pending.isCompleted) {
-      pending.completeError(const CloudServiceClosed());
+    for (final pending in _importReads) {
+      if (!pending.isCompleted) pending.completeError(const CloudServiceClosed());
     }
     for (final download in _fileDownloads.values) {
       download.finish(false);
@@ -2568,6 +2602,7 @@ class CloudService implements ArchiveCloud {
     // Queued mutations decline on entry. Work already writing owns the vault
     // until it settles. Import source reads are interrupted by close().
     await _mutationChain;
+    await Future.wait(_importWork);
     await _sync.close();
     // A Riverpod StreamProvider may briefly keep its broadcast subscription
     // paused while its own container is being disposed. Awaiting close here

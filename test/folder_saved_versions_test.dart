@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -57,7 +58,7 @@ class _Access implements FolderSavedVersionAccess {
     String root, {
     String? after,
     bool Function()? stillCurrent,
-    void Function()? verifyRoot,
+    FutureOr<void> Function()? verifyRoot,
   }) => inner.list(
     root,
     after: after,
@@ -68,7 +69,7 @@ class _Access implements FolderSavedVersionAccess {
   Future<SavedFolderFile> open(
     String root,
     FolderSavedVersion version, {
-    void Function()? verifyRoot,
+    FutureOr<void> Function()? verifyRoot,
   }) async {
     final file = await inner.open(root, version, verifyRoot: verifyRoot);
     opened.add(file);
@@ -81,7 +82,7 @@ class _Access implements FolderSavedVersionAccess {
     FolderSavedVersion version, {
     required Future<bool> Function() confirm,
     required bool Function() stillCurrent,
-    void Function()? verifyRoot,
+    FutureOr<void> Function()? verifyRoot,
   }) => inner.discard(
     root,
     version,

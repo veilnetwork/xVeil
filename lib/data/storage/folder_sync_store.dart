@@ -109,10 +109,12 @@ class FolderSyncStore {
   }
 
   Future<void> updatePairs(
-    List<FolderSyncPair>? Function(List<FolderSyncPair>) update,
-  ) => _serialized(_pairsKey, () async {
-    final next = update(await pairs());
-    if (next != null) await savePairs(next);
+    FutureOr<List<FolderSyncPair>?> Function(List<FolderSyncPair>) update, {
+    bool Function()? canCommit,
+  }) => _serialized(_pairsKey, () async {
+    final pending = update(await pairs());
+    final next = pending is Future<List<FolderSyncPair>?> ? await pending : pending;
+    if (next != null && canCommit?.call() != false) await savePairs(next);
   });
 
   Future<void> savePairs(List<FolderSyncPair> pairs) => _write(

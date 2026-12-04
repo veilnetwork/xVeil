@@ -3502,15 +3502,13 @@ class VeilCallMediaController implements CallMediaController {
     // Audio and networking have stopped. If Android is still holding a JNI
     // pointer, keep that engine alive in this cleanup only. A late reply can
     // free it without holding the shared call slot or touching its successor.
-    await retireEngine().timeout(const Duration(seconds: 2), onTimeout: () {
-      devLog(() => 'xVeil[call-media]: native video teardown still pending');
-    });
-    // The remaining capture teardowns have their own bounded grace.
-    if (closing.isNotEmpty) {
-      try {
-        await Future.wait(closing);
-      } catch (_) {}
-    }
+    await Future.wait<void>([retireEngine(), ...closing]).timeout(
+      const Duration(seconds: 2),
+      onTimeout: () {
+        devLog(() => 'xVeil[call-media]: video teardown still pending');
+        return <void>[];
+      },
+    );
     // A route repair tears down and recreates only the media session. Keep the
     // radio in low-latency mode and the microphone foreground grant across
     // that internal gap; release them only when the call itself ends.

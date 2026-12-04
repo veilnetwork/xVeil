@@ -49,6 +49,8 @@ class _ObservedDrain extends MailboxOrchestrator {
     List<NodeId> knownRelays = const [],
     bool Function()? shouldContinue,
     Future<void>? cancelled,
+    Future<void>? yieldAcknowledgements,
+    void Function(NodeId?)? onSliceCollection,
     Future<bool> Function(DrainedMessage)? onMessage,
   }) async {
     try {
@@ -59,6 +61,9 @@ class _ObservedDrain extends MailboxOrchestrator {
         alreadyHave: alreadyHave,
         knownRelays: knownRelays,
         shouldContinue: shouldContinue,
+        cancelled: cancelled,
+        yieldAcknowledgements: yieldAcknowledgements,
+        onSliceCollection: onSliceCollection,
         onMessage: onMessage,
       );
     } finally {

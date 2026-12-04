@@ -12,6 +12,8 @@ import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/features/storage/folder_sync_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/providers.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xveil/state/folder_sync_controller.dart';
 
 /// A Storage that only remembers files — everything else a caller reaches for
 /// hits noSuchMethod and fails loudly rather than returning a quiet default.
@@ -42,6 +44,7 @@ const _mode0755 = 0x1ED;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
 
   Directory tempRoot(String prefix) {
     final dir = Directory.systemTemp.createTempSync(prefix);
@@ -61,15 +64,15 @@ void main() {
 
   /// Mounts the screen with the picker answering [path].
   ///
-  /// Everything the add path touches from here is SYNCHRONOUS — the store is
-  /// in memory and `folderSyncRootRefusal` stats with `lstat` — which is what
-  /// makes this drivable in a widget test at all. Real async file work inside
-  /// `testWidgets` does not complete under the fake clock: it does not fail
-  /// either, it just never lands, and the assertion then measures nothing.
+  /// The widget tests run the same root inspection inline on the test clock.
+  /// The production controller runs it in a worker isolate.
   Future<AppL10n> pumpScreen(WidgetTester tester, String path) async {
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [storageProvider.overrideWith((ref) => _FileOnlyStorage())],
+        overrides: [
+          storageProvider.overrideWith((ref) => _FileOnlyStorage()),
+          folderSyncRootInspectorProvider.overrideWithValue(inspectFolderSyncRootNow),
+        ],
         child: MaterialApp(
           localizationsDelegates: AppL10n.localizationsDelegates,
           supportedLocales: AppL10n.supportedLocales,
@@ -148,7 +151,10 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [storageProvider.overrideWith((ref) => _FileOnlyStorage())],
+        overrides: [
+          storageProvider.overrideWith((ref) => _FileOnlyStorage()),
+          folderSyncRootInspectorProvider.overrideWithValue(inspectFolderSyncRootNow),
+        ],
         child: MaterialApp(
           locale: const Locale('ru'),
           localizationsDelegates: AppL10n.localizationsDelegates,
@@ -241,7 +247,10 @@ void main() {
     late String picked;
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [storageProvider.overrideWith((ref) => _FileOnlyStorage())],
+        overrides: [
+          storageProvider.overrideWith((ref) => _FileOnlyStorage()),
+          folderSyncRootInspectorProvider.overrideWithValue(inspectFolderSyncRootNow),
+        ],
         child: MaterialApp(
           localizationsDelegates: AppL10n.localizationsDelegates,
           supportedLocales: AppL10n.supportedLocales,

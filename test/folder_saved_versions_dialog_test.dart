@@ -101,9 +101,9 @@ class _Access implements FolderSavedVersionAccess {
     String root, {
     String? after,
     bool Function()? stillCurrent,
-    void Function()? verifyRoot,
+    FutureOr<void> Function()? verifyRoot,
   }) async {
-    verifyRoot?.call();
+    await verifyRoot?.call();
     cursors.add(after);
     if (fail) throw StateError('PRIVATE_CANARY');
     if (pending != null) return pending!.future;
@@ -116,9 +116,9 @@ class _Access implements FolderSavedVersionAccess {
   Future<SavedFolderFile> open(
     String root,
     FolderSavedVersion version, {
-    void Function()? verifyRoot,
+    FutureOr<void> Function()? verifyRoot,
   }) async {
-    verifyRoot?.call();
+    await verifyRoot?.call();
     return source;
   }
 
@@ -128,13 +128,13 @@ class _Access implements FolderSavedVersionAccess {
     FolderSavedVersion version, {
     required Future<bool> Function() confirm,
     required bool Function() stillCurrent,
-    void Function()? verifyRoot,
+    FutureOr<void> Function()? verifyRoot,
   }) async {
     try {
       if (!stillCurrent()) throw const FolderSavedOperationCancelled();
       if (!await confirm()) return false;
       if (!stillCurrent()) throw const FolderSavedOperationCancelled();
-      verifyRoot?.call();
+      await verifyRoot?.call();
       if (failDiscard) throw const FolderFsFailure(FolderFsFailureKind.cleanup);
       removals++;
       return true;
@@ -199,6 +199,7 @@ void main() {
           pick ?? (_) async => document,
         ),
         folderSyncControllerProvider.overrideWith(() => _Pairs(pair)),
+        folderSyncRootInspectorProvider.overrideWithValue(inspectFolderSyncRootNow),
       ],
     );
     await tester.pumpWidget(

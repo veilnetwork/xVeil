@@ -193,6 +193,7 @@ class MessagingService {
     bool? streamRangeEnabled,
     Duration? streamOpenWriteGrace,
     Duration? streamRequestTimeout,
+    Duration destinationIoTimeout = const Duration(seconds: 15),
     Future<bool> Function(NodeId peer)? p2pStreamAllowed,
     Future<String?> Function(String path)? videoThumbMaker,
     Future<String?> Function(Uint8List bytes)? imageThumbMaker,
@@ -234,6 +235,7 @@ class MessagingService {
            streamOpenWriteGrace ?? _configuredStreamOpenWriteGrace(),
        _streamRequestTimeout =
            streamRequestTimeout ?? _configuredStreamRequestTimeout(),
+       _contentStreams = _MessagingContentStreamLifecycle(destinationIoTimeout),
        _p2pStreamsEnabled = p2pStreamAllowed != null,
        _p2pStreamAllowed = p2pStreamAllowed ?? _denyP2PStream,
        _videoThumbMaker = videoThumbMaker ?? _noVideoThumb,
@@ -373,8 +375,7 @@ class MessagingService {
       _MessagingContentServing(this);
   late final _MessagingContentFetching _contentFetching =
       _MessagingContentFetching(this);
-  final _MessagingContentStreamLifecycle _contentStreams =
-      _MessagingContentStreamLifecycle();
+  final _MessagingContentStreamLifecycle _contentStreams;
 
   /// Whether this identity routes over the onion rendezvous (sender-location
   /// hidden). Fixed per identity at boot from its roster `anonymous` flag — an
@@ -4060,7 +4061,7 @@ class MessagingService {
     Future<void>? closing;
     Future<void> closeSink() async {
       await _contentStreams.waitForDestination(
-        closing ??= Future<void>.sync(close),
+        closing ??= Future<void>.sync(close).timeout(const Duration(seconds: 5)),
       );
     }
 
@@ -4073,7 +4074,9 @@ class MessagingService {
       final _FetchSink sink = (
         saveOwner: preparation.token,
         destinationIdentity: destinationIdentity,
-        write: write,
+        write: (offset, bytes) => _contentStreams.destinationIo(
+          savedPath, 'write', () => write(offset, bytes),
+        ),
         flush: flush,
         close: closeSink,
         read: null,
@@ -4249,7 +4252,9 @@ class MessagingService {
     Future<void>? closing;
     Future<void> closeSink() async {
       await _contentStreams.waitForDestination(
-        closing ??= Future<void>.sync(destination.close),
+        closing ??= Future<void>.sync(destination.close).timeout(
+          const Duration(seconds: 5),
+        ),
       );
     }
 
@@ -4262,13 +4267,19 @@ class MessagingService {
       return ContentDownloadResult.noOffer;
     }
     try {
-      final sink = (
+      final read = destination.read;
+      final _FetchSink sink = (
         saveOwner: preparation.token,
         destinationIdentity: destinationIdentity,
-        write: destination.write,
+        write: (offset, bytes) => _contentStreams.destinationIo(
+          savedPath, 'write', () => destination.write(offset, bytes),
+        ),
         flush: flush,
         close: closeSink,
-        read: destination.read,
+        read: read == null ? null : (offset, length) =>
+            _contentStreams.destinationIo(
+              savedPath, 'read', () => read(offset, length),
+            ),
       );
       _fetchSavePath[contentId] = (path: savedPath, sink: sink);
       bool ownsDestination() =>
@@ -5462,14 +5473,16 @@ class MessagingService {
     _groupContent.clear();
     await _contentFetching.clear();
     await _contentAvailability.clearSession();
-    await _contactStatusChanges.close();
-    await _changes.close();
-    await _incoming.close();
+    // UI consumers may pause their subscriptions during identity teardown.
+    // Stop producing events without waiting for those consumers to resume.
+    unawaited(_contactStatusChanges.close());
+    unawaited(_changes.close());
+    unawaited(_incoming.close());
     await _attestation.dispose();
-    await _contentReceived.close();
-    await _contentProgress.close();
-    await _contentFailed.close();
-    await _contentCancelled.close();
+    unawaited(_contentReceived.close());
+    unawaited(_contentProgress.close());
+    unawaited(_contentFailed.close());
+    unawaited(_contentCancelled.close());
     if (shutdownError != null) {
       Error.throwWithStackTrace(shutdownError, shutdownTrace!);
     }

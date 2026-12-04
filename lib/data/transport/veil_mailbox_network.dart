@@ -1314,13 +1314,13 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
     Future<void> sendAck(NodeId relay) async {
       final key = (relay, content);
       if (!_ackSubmissions.add(key)) return;
-      Uint8List? relayKemPk;
-      try {
-        relayKemPk = await _relayKeyCache?.get(relay).timeout(_fetchTimeout);
-      } catch (_) {
-        relayKemPk = null;
-      }
-      try {
+      var current = true;
+      Future<void> submit() async {
+        Uint8List? relayKemPk;
+        try {
+          relayKemPk = await _relayKeyCache?.get(relay);
+        } catch (_) {}
+        if (!current) return;
         if (relayKemPk != null && relayKemPk.length == 32) {
           // KEM-key-given (the same routing that makes FETCH reliable), with
           // replyEndpointId 0 = NO reply block. The ack handler never answers,
@@ -1343,19 +1343,23 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
             data: contentId,
           );
         }
+      }
+
+      try {
+        await submit().timeout(_fetchTimeout);
       } catch (e) {
         // Best-effort: a lost ack only delays the drop to the blob's TTL.
         devLog(
           () => 'xVeil[drain]: ack to ${relay.short} failed (non-fatal): $e',
         );
       } finally {
+        current = false;
         _ackSubmissions.remove(key);
       }
     }
 
     await Future.wait<void>([
-      for (final relay in knownRelays.toSet())
-        sendAck(relay).timeout(_fetchTimeout, onTimeout: () {}),
+      for (final relay in knownRelays.toSet()) sendAck(relay),
     ]);
   }
 }

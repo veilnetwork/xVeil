@@ -269,7 +269,7 @@ class _CountingEngine implements FolderSyncEngine {
   @override
   Future<FolderSyncReport> runOnce(
     FolderSyncPair pair, {
-    void Function()? verifyRoot,
+    FutureOr<void> Function()? verifyRoot,
   }) async {
     runs++;
     return const FolderSyncReport(

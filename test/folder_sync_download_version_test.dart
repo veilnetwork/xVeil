@@ -38,6 +38,8 @@ class _Cloud implements FolderSyncCloud {
     required String? existingItemId,
     required int size,
     required Future<Uint8List> Function(int, int) readRange,
+    void Function()? checkCurrent,
+    void Function()? beforePublish,
   }) async {
     final bytes = BytesBuilder();
     while (bytes.length < size) {
@@ -45,6 +47,7 @@ class _Cloud implements FolderSyncCloud {
       if (next.isEmpty) throw StateError('fixture source unreadable');
       bytes.add(next);
     }
+    beforePublish?.call();
     body = utf8.decode(bytes.takeBytes());
     available = true;
     uploads++;

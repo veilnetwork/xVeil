@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -190,8 +191,9 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
     FolderSyncRootApproval? rootApproval,
   }) async {
     final store = _store;
+    final inspectRoot = ref.read(folderSyncRootInspectorProvider);
     FolderSyncRefusal? refusal;
-    await store.updatePairs((pairs) {
+    await store.updatePairs((pairs) async {
       if (!_holdsPairStore(store, owner)) {
         refusal = const FolderSyncRefusal(
           FolderSyncRefusalCode.identityChanged,
@@ -204,12 +206,14 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
         );
         return null;
       }
-      String? identity;
-      refusal = folderSyncRootRefusal(
-        localPath,
-        approval: rootApproval,
-        onVerifiedIdentity: (value) => identity = value,
-      );
+      final checked = await inspectRoot(localPath, approval: rootApproval);
+      if (!_holdsPairStore(store, owner)) {
+        refusal = const FolderSyncRefusal(
+          FolderSyncRefusalCode.identityChanged,
+        );
+        return null;
+      }
+      refusal = checked.refusal;
       if (refusal != null) return null;
       return [
         ...pairs,
@@ -217,11 +221,14 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
           id: id,
           localPath: localPath,
           cloudFolderId: cloudFolderId,
-          rootIdentity: identity,
+          rootIdentity: checked.identity,
           rootApproval: rootApproval,
         ),
       ];
-    });
+    }, canCommit: () => _holdsPairStore(store, owner));
+    if (!_holdsPairStore(store, owner)) {
+      return const FolderSyncRefusal(FolderSyncRefusalCode.identityChanged);
+    }
     if (refusal == null) await reload();
     return refusal;
   }
@@ -245,8 +252,9 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
     FolderSyncRootApproval? approval,
   }) async {
     final store = _store;
+    final inspectRoot = ref.read(folderSyncRootInspectorProvider);
     FolderSyncRefusal? refusal;
-    await store.updatePairs((pairs) {
+    await store.updatePairs((pairs) async {
       if (!_holdsPairStore(store, owner)) {
         refusal = const FolderSyncRefusal(
           FolderSyncRefusalCode.identityChanged,
@@ -269,11 +277,18 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
         );
         return null;
       }
-      refusal = folderSyncRootRefusal(
+      final checked = await inspectRoot(
         pair.localPath,
         approval: approval,
         expectedIdentity: identity,
       );
+      if (!_holdsPairStore(store, owner)) {
+        refusal = const FolderSyncRefusal(
+          FolderSyncRefusalCode.identityChanged,
+        );
+        return null;
+      }
+      refusal = checked.refusal;
       if (refusal != null) return null;
       return [...pairs]
         ..[index] = FolderSyncPair(
@@ -284,8 +299,11 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
           rootIdentity: identity,
           rootApproval: approval,
         );
-    });
-    if (refusal == null && identical(_store, store)) {
+    }, canCommit: () => _holdsPairStore(store, owner));
+    if (!_holdsPairStore(store, owner)) {
+      return const FolderSyncRefusal(FolderSyncRefusalCode.identityChanged);
+    }
+    if (refusal == null) {
       _rootRefusals.remove(id);
       await reload();
     }
@@ -336,6 +354,7 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
 
   Future<FolderSyncReport?> runOnce(FolderSyncPair pair) async {
     final engine = _engine;
+    final inspectRoot = ref.read(folderSyncRootInspectorProvider);
     if (!_running.add(pair.id)) return null;
     // The store this pass belongs to, taken before the first await. A pass in
     // flight when the identity changes must not finish against the next
@@ -343,37 +362,38 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
     // running.
     final store = _store;
     try {
-      // Reload the pair after taking the per-pair lane. A scheduled pass may
-      // have captured its old permissions or a pair that was since removed.
-      FolderSyncPair? configured;
-      FolderSyncRootApproval? activeApproval;
-      FolderSyncRefusal? refusal;
-      await store.updatePairs((pairs) {
-        if (!identical(_store, store)) return null;
-        final index = pairs.indexWhere((item) => item.id == pair.id);
-        if (index < 0) return null;
-        final current = configured = pairs[index];
-        String? identity;
-        refusal = folderSyncRootRefusal(
-          current.localPath,
-          approval: current.rootApproval,
-          expectedIdentity: current.rootIdentity,
-          onVerifiedIdentity: (value) => identity = value,
-          onVerifiedApproval: (value) => activeApproval = value,
-        );
-        if (refusal == null &&
-            current.rootIdentity == null &&
-            current.rootApproval == null) {
-          refusal = FolderSyncRefusal(
-            FolderSyncRefusalCode.confirmationRequired,
-            path: current.localPath,
-            rootIdentity: identity,
-          );
-        }
-        return null;
-      });
+      // Read the current configuration without holding the pair store while
+      // the operating system examines a potentially unavailable volume.
+      Future<FolderSyncPair?> currentPair() async =>
+          (await store.pairs()).where((item) => item.id == pair.id).firstOrNull;
+      final configured = await currentPair();
       if (configured == null || !identical(_store, store)) return null;
-      pair = configured!;
+      final checked = await inspectRoot(
+        configured.localPath,
+        approval: configured.rootApproval,
+        expectedIdentity: configured.rootIdentity,
+      );
+      final latest = await currentPair();
+      if (!identical(_store, store) ||
+          latest == null ||
+          latest.localPath != configured.localPath ||
+          latest.rootIdentity != configured.rootIdentity ||
+          latest.rootApproval != configured.rootApproval ||
+          latest.cloudFolderId != configured.cloudFolderId ||
+          latest.deletePropagates != configured.deletePropagates) {
+        return null;
+      }
+      pair = latest;
+      final activeApproval = checked.approval;
+      final refusal =
+          checked.refusal ??
+          (pair.rootIdentity == null && pair.rootApproval == null
+              ? FolderSyncRefusal(
+                  FolderSyncRefusalCode.confirmationRequired,
+                  path: pair.localPath,
+                  rootIdentity: checked.identity,
+                )
+              : null);
       if (refusal case final unsafe?) {
         _rootRefusals[pair.id] = unsafe;
         final reason = unsafe.code.name;
@@ -418,12 +438,12 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
           rootIdentity: pair.rootIdentity,
           rootApproval: activeApproval,
         ),
-        verifyRoot: () {
-          final issue = folderSyncRootRefusal(
+        verifyRoot: () async {
+          final issue = (await inspectRoot(
             pair.localPath,
             approval: activeApproval,
             expectedIdentity: pair.rootIdentity ?? pair.rootApproval?.identity,
-          );
+          )).refusal;
           if (!identical(_store, store) || issue != null) {
             if (issue != null && identical(_store, store)) {
               _rootRefusals[pair.id] = issue;
@@ -451,6 +471,79 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
 /// Only access to the selected directory's contents is reviewable. Every
 /// directory above it must protect its name, including the literal path of any
 /// symlink step. Consent is scoped to the observed directory and its ACL.
+typedef FolderSyncRootInspection = ({
+  FolderSyncRefusal? refusal,
+  String? identity,
+  FolderSyncRootApproval? approval,
+});
+
+typedef FolderSyncRootInspector =
+    FutureOr<FolderSyncRootInspection> Function(
+      String path, {
+      FolderSyncRootApproval? approval,
+      String? expectedIdentity,
+    });
+
+final folderSyncRootInspectorProvider = Provider<FolderSyncRootInspector>(
+  (_) => inspectFolderSyncRoot,
+);
+
+FolderSyncRootInspection inspectFolderSyncRootNow(
+  String path, {
+  FolderSyncRootApproval? approval,
+  String? expectedIdentity,
+}) {
+  String? identity;
+  FolderSyncRootApproval? accepted;
+  final refusal = folderSyncRootRefusal(
+    path,
+    approval: approval,
+    expectedIdentity: expectedIdentity,
+    onVerifiedIdentity: (value) => identity = value,
+    onVerifiedApproval: (value) => accepted = value,
+  );
+  return (refusal: refusal, identity: identity, approval: accepted);
+}
+
+final _rootInspections =
+    <
+      (String, FolderSyncRootApproval?, String?),
+      Future<FolderSyncRootInspection>
+    >{};
+
+Future<FolderSyncRootInspection> inspectFolderSyncRoot(
+  String path, {
+  FolderSyncRootApproval? approval,
+  String? expectedIdentity,
+}) {
+  final key = (path, approval, expectedIdentity);
+  final pending = _rootInspections.putIfAbsent(
+    key,
+    () =>
+        Isolate.run(
+          () => inspectFolderSyncRootNow(
+            path,
+            approval: approval,
+            expectedIdentity: expectedIdentity,
+          ),
+          debugName: 'Folder sync access check',
+        ).whenComplete(() {
+          _rootInspections.remove(key);
+        }),
+  );
+  return pending.timeout(
+    const Duration(seconds: 4),
+    onTimeout: () => (
+      refusal: FolderSyncRefusal(
+        FolderSyncRefusalCode.permissionsUnreadable,
+        path: path,
+      ),
+      identity: null,
+      approval: null,
+    ),
+  );
+}
+
 FolderSyncRefusal? folderSyncRootRefusal(
   String path, {
   FolderSyncRootApproval? approval,

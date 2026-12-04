@@ -432,7 +432,9 @@ class _PairCard extends ConsumerWidget {
                   onPressed: () async {
                     var pair = view.pair;
                     final lease = ref.leaseIdentity();
-                    FolderSyncRefusal? inspect() {
+                    final inspectRoot = ref.read(folderSyncRootInspectorProvider);
+                    FolderSyncRefusal? latestRefusal;
+                    Future<FolderSyncRefusal?> inspect() async {
                       final identity =
                           pair.rootIdentity ?? pair.rootApproval?.identity;
                       if (identity == null) {
@@ -441,26 +443,27 @@ class _PairCard extends ConsumerWidget {
                           path: pair.localPath,
                         );
                       }
-                      return folderSyncRootRefusal(
+                      final inspection = await inspectRoot(
                         pair.localPath,
                         approval: pair.rootApproval,
                         expectedIdentity: identity,
                       );
+                      return latestRefusal = inspection.refusal;
                     }
 
                     await showDialog<void>(
                       context: context,
                       builder: (_) => FolderSavedVersionsDialog(
                         root: pair.localPath,
-                        rootRefusal: () {
-                          final refusal = inspect();
+                        rootRefusal: () async {
+                          final refusal = await inspect();
                           return refusal == null
                               ? null
                               : folderSyncRefusalText(l, refusal);
                         },
                         reviewRoot: (dialog) async {
-                          final refusal = inspect();
-                          if (refusal?.aclWarning == null) return;
+                          final refusal = await inspect();
+                          if (!dialog.mounted || refusal?.aclWarning == null) return;
                           await _reviewRoot(dialog, refusal!, (approval) async {
                             final next = await controller.approvePair(
                               pair.id,
@@ -483,7 +486,7 @@ class _PairCard extends ConsumerWidget {
                             return next;
                           });
                         },
-                        canReviewRoot: () => inspect()?.aclWarning != null,
+                        canReviewRoot: () => latestRefusal?.aclWarning != null,
                       ),
                     );
                   },

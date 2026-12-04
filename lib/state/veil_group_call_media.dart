@@ -908,6 +908,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
       _prepareVideoCapture(engine);
       if (!_selectScreenSource(true)) return false;
       if (_androidCapture) {
+        final superseded = _sessionSuperseded.future;
         final start = _startAndroidScreen(
           engine,
           request: request,
@@ -915,7 +916,12 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
         );
         _screenStarting = start;
         try {
-          _screenSharing = await start;
+          final started = await Future.any<bool>([
+            start,
+            superseded.then((_) => false),
+          ]);
+          if (request != _sessionRequestEpoch || _engine != engine) return false;
+          _screenSharing = started;
         } finally {
           if (identical(_screenStarting, start)) _screenStarting = null;
         }
@@ -2004,8 +2010,8 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     final screen = _androidScreen;
     _androidScreen = null;
     // Initial screen consent can itself own the lane. Cancel it now: native
-    // stop resolves that start request, letting serialized cleanup proceed.
-    // Its registered reply still holds the engine/slot until stop answers.
+    // Stop can resolve that start request. Keep the retiring engine alive
+    // until the capture reply while the call waits only for its teardown grace.
     if (screen != null) {
       unawaited(_retireScreen(engine, screen).catchError((Object _) {}));
     }
@@ -2178,52 +2184,48 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     _screenStarting = null;
     final androidCamera = _androidCamera;
     _androidCamera = null;
-    if (androidCamera != null) {
-      try {
-        await _retireCamera(engine, androidCamera);
-      } catch (_) {}
-    }
     final androidScreen = _androidScreen;
     _androidScreen = null;
-    if (androidScreen != null) {
-      try {
-        await _retireScreen(engine, androidScreen);
-      } catch (_) {}
-    }
-    if (engine != null) await _joinCaptureRetirements(engine);
+    final peers = _peers.values.toList(growable: false);
+    _peers.clear();
+    final videoWasRunning = _videoRunning;
+    _videoRunning = false;
+    _engine = null;
+    _engineRequest = null;
     localVideoFrame.value = null;
     for (final frame in _peerVideoFrames.values) {
       frame.value = null;
     }
-    _engine = null;
-    _engineRequest = null;
-    if (engine != null) {
-      if (_videoRunning) {
+    for (final peer in peers) {
+      try {
+        _transport.close(peer.channel);
+      } catch (_) {}
+    }
+
+    Future<void> retireEngine() async {
+      await Future.wait<void>([
+        if (androidCamera != null)
+          _retireCamera(engine, androidCamera).catchError((Object _) {}),
+        if (androidScreen != null)
+          _retireScreen(engine, androidScreen).catchError((Object _) {}),
+      ]);
+      if (engine == null) return;
+      await _joinCaptureRetirements(engine);
+      if (videoWasRunning) {
         try {
           engine.stopVideo();
         } catch (_) {}
       }
-      _videoRunning = false;
-      for (final peer in _peers.values) {
+      for (final peer in peers) {
         try {
           engine.removePeer(peer.nodeId);
-        } catch (_) {}
-        try {
-          _transport.close(peer.channel);
         } catch (_) {}
       }
       try {
         engine.dispose();
       } catch (_) {}
-    } else {
-      for (final peer in _peers.values) {
-        try {
-          _transport.close(peer.channel);
-        } catch (_) {}
-      }
     }
-    _videoRunning = false;
-    _peers.clear();
+
     _lastRxPackets.clear();
     _lastRxAt.clear();
     _lastVideoRxAt.clear();
@@ -2233,6 +2235,11 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     _localIdHex = null;
     _localNode = null;
     if (identical(_audioStoppedEngine, engine)) _audioStoppedEngine = null;
+    // A native stop may still refer to the retiring engine. Keep it alive
+    // until those acknowledgements arrive, within a bounded wait for callers.
+    await retireEngine().timeout(const Duration(seconds: 2), onTimeout: () {
+      devLog(() => 'xVeil[group-call]: capture teardown still pending');
+    });
     try {
       await callAudioRouter.release();
     } finally {

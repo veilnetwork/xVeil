@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:ffi';
@@ -42,19 +43,19 @@ abstract interface class FolderSavedVersionAccess {
     String root, {
     String? after,
     bool Function()? stillCurrent,
-    void Function()? verifyRoot,
+    FutureOr<void> Function()? verifyRoot,
   });
   Future<SavedFolderFile> open(
     String root,
     FolderSavedVersion version, {
-    void Function()? verifyRoot,
+    FutureOr<void> Function()? verifyRoot,
   });
   Future<bool> discard(
     String root,
     FolderSavedVersion version, {
     required Future<bool> Function() confirm,
     required bool Function() stillCurrent,
-    void Function()? verifyRoot,
+    FutureOr<void> Function()? verifyRoot,
   });
 }
 
@@ -67,11 +68,14 @@ class NativeFolderSavedVersions implements FolderSavedVersionAccess {
   final int pageSize;
   static final _copy = RegExp(r'^\.xveil-[0-9a-f]{32}\.(previous|incoming)$');
 
-  NativeFolderSession _openRoot(String root, void Function()? verifyRoot) {
-    verifyRoot?.call();
+  Future<NativeFolderSession> _openRoot(
+    String root,
+    FutureOr<void> Function()? verifyRoot,
+  ) async {
+    await verifyRoot?.call();
     final scope = NativeFolderSession.open(root, lib: library);
     try {
-      verifyRoot?.call();
+      await verifyRoot?.call();
       scope.checkRoot();
       return scope;
     } catch (_) {
@@ -85,7 +89,7 @@ class NativeFolderSavedVersions implements FolderSavedVersionAccess {
     String root, {
     String? after,
     bool Function()? stillCurrent,
-    void Function()? verifyRoot,
+    FutureOr<void> Function()? verifyRoot,
   }) async {
     if (pageSize < 1 || pageSize > 200) {
       throw ArgumentError('Invalid page size');
@@ -97,7 +101,7 @@ class NativeFolderSavedVersions implements FolderSavedVersionAccess {
     }
 
     check();
-    final scope = _openRoot(root, verifyRoot);
+    final scope = await _openRoot(root, verifyRoot);
     try {
       // Keep only the next page (+ one witness for pagination). Enumeration
       // streams; neither a huge directory nor a long history becomes a list
@@ -159,7 +163,7 @@ class NativeFolderSavedVersions implements FolderSavedVersionAccess {
         }
       }
       check();
-      verifyRoot?.call();
+      await verifyRoot?.call();
       scope.checkRoot();
       return FolderSavedVersionPage(
         List.unmodifiable(entries),
@@ -221,13 +225,13 @@ class NativeFolderSavedVersions implements FolderSavedVersionAccess {
   Future<SavedFolderFile> open(
     String root,
     FolderSavedVersion version, {
-    void Function()? verifyRoot,
+    FutureOr<void> Function()? verifyRoot,
   }) async {
     if (version.version == null ||
         !_copy.hasMatch(version.relativePath.split('/').last)) {
       throw const FolderSavedVersionChanged();
     }
-    final scope = _openRoot(root, verifyRoot);
+    final scope = await _openRoot(root, verifyRoot);
     SavedFolderFile? file;
     var handedOff = false;
     try {
@@ -256,7 +260,7 @@ class NativeFolderSavedVersions implements FolderSavedVersionAccess {
     FolderSavedVersion version, {
     required Future<bool> Function() confirm,
     required bool Function() stillCurrent,
-    void Function()? verifyRoot,
+    FutureOr<void> Function()? verifyRoot,
   }) async {
     void check() {
       if (!stillCurrent()) throw const FolderSavedOperationCancelled();
@@ -280,7 +284,7 @@ class NativeFolderSavedVersions implements FolderSavedVersionAccess {
       final prefix = separator < 0
           ? ''
           : version.relativePath.substring(0, separator + 1);
-      final scope = _openRoot(root, verifyRoot);
+      final scope = await _openRoot(root, verifyRoot);
       try {
         check();
         if (!selected.discard(

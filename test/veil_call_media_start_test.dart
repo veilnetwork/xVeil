@@ -17,7 +17,7 @@ import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/domain/call.dart';
 import 'package:xveil/domain/call_signal.dart';
 import 'package:xveil/state/veil_call_media.dart';
-import 'package:xveil/state/android_camera_capture.dart' show I420FrameSink;
+import 'package:xveil/state/android_camera_capture.dart' show I420FrameSink, Android420FrameSink, AndroidCameraCapture;
 import 'package:xveil/state/android_native_call_camera.dart';
 import 'package:xveil/state/android_native_call_video.dart';
 import 'package:xveil/state/android_screen_capture.dart';
@@ -959,6 +959,31 @@ class _AudioChoiceCameraEngine extends _RestoreStageEngine {
     int maxBitrateKbps = 150,
     num maxFps = 15,
   }) => true;
+}
+
+class _HeldPluginCamera extends AndroidCameraCapture {
+  final stopping = Completer<void>(), released = Completer<void>();
+  bool started = false;
+
+  @override
+  Future<bool> startAndroid420(Android420FrameSink sink) async => started = true;
+
+  @override
+  Future<void> stop() async {
+    if (!stopping.isCompleted) stopping.complete();
+    await released.future;
+  }
+}
+
+class _UnavailableNativeCamera extends AndroidNativeCallCamera {
+  @override
+  Future<bool> start({
+    required int engineAddress,
+    required int width,
+    required int height,
+    required int fps,
+    String? cameraId,
+  }) async => false;
 }
 
 class _ClosingCamera extends AndroidNativeCallCamera {
@@ -2240,6 +2265,42 @@ void main() {
     expect(await Future.wait([first, second]), [false, false]);
     expect(settledBeforeConsent, isFalse);
   });
+
+  test(
+    'Android hangup finishes while the fallback camera is still closing',
+    () async {
+      final transport = _ScreenAdmissionTransport();
+      final engine = _AudioChoiceCameraEngine();
+      final camera = _HeldPluginCamera();
+      final controller = VeilCallMediaController(
+        transport,
+        engineFactory:
+            ({required veilChan, required localId, required peerId}) => engine,
+        androidCameraCapture: true,
+        nativeCameraFactory: _UnavailableNativeCamera.new,
+        cameraCaptureFactory: (_, _) => camera,
+      );
+      Future<void>? stopping;
+      try {
+        expect(
+          await controller.start(_call(video: true).copyWith(cameraOn: false)),
+          isTrue,
+        );
+        await controller.setCameraEnabled(true);
+        expect(camera.started, isTrue);
+        stopping = controller.stop();
+        await camera.stopping.future.timeout(const Duration(seconds: 2));
+        await stopping.timeout(const Duration(seconds: 3));
+        expect(camera.released.isCompleted, isFalse);
+        expect(transport.closed, isNotEmpty);
+        expect(engine.disposed, isTrue);
+      } finally {
+        camera.released.complete();
+        await stopping;
+        await controller.stop();
+      }
+    },
+  );
 
   test('Android hangup during camera close prevents starting projection', () async {
     final transport = _ScreenAdmissionTransport();

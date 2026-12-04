@@ -7984,6 +7984,7 @@ class GroupService implements ArchiveGroups {
     // A second independent snapshot closes long sweep windows and catches a
     // reference added after quarantine. New storage still observes the full
     // grace period even if it was created from a formerly orphaned CID.
+    final writeEpoch = sharedContentWriteEpoch(_storage);
     final recheckStorage = await _storage.sharedContentReferenceSnapshot();
     final recheckGroups = recheckStorage.complete
         ? await _groupContentReferencesForGc()
@@ -8013,10 +8014,13 @@ class GroupService implements ArchiveGroups {
         continue;
       }
       try {
-        await _storage.deleteStoredFile(contentId);
-        await _storage.deleteStoredFile('mf:$contentId');
-        marks.remove(contentId);
-        purged++;
+        if (await tryPurgeSharedContent(_storage, contentId, writeEpoch, () async {
+          await _storage.deleteStoredFile(contentId);
+          await _storage.deleteStoredFile('mf:$contentId');
+        })) {
+          marks.remove(contentId);
+          purged++;
+        }
       } catch (_) {
         failed++;
       }

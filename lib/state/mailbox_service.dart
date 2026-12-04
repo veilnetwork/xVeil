@@ -211,6 +211,7 @@ class MailboxService implements MailboxSink {
   Completer<void>? _registrationAdmission;
   Completer<void>? _drainCompletion;
   Completer<void>? _drainCancellation;
+  Completer<void>? _yieldAcknowledgements;
   // Relay candidates kept so the periodic tick can KEEP retrying registration
   // until one resolves (a relay's published key can appear minutes after we
   // first look — e.g. a just-restarted relay), not just during start()'s window.
@@ -467,6 +468,10 @@ class MailboxService implements MailboxSink {
 
   void _queueWakeDrain(NodeId? relay) {
     _pendingWakeRelays.add(relay);
+    final ackWait = _yieldAcknowledgements;
+    if (relay != null && ackWait != null && !ackWait.isCompleted) {
+      ackWait.complete();
+    }
     _yieldSliceCollection();
     unawaited(_drainTick());
   }
@@ -918,6 +923,7 @@ class MailboxService implements MailboxSink {
     final completion = Completer<void>();
     _drainCompletion = completion;
     _drainCancellation = Completer<void>();
+    _yieldAcknowledgements = Completer<void>();
     final wakeRelays = _pendingWakeRelays.whereType<NodeId>().toList();
     final hasWake = _pendingWakeRelays.isNotEmpty;
     final targetedWake =
@@ -935,6 +941,7 @@ class MailboxService implements MailboxSink {
     return drain.whenComplete(() {
       _cancelDrain();
       _drainCancellation = null;
+      _yieldAcknowledgements = null;
       _draining = false;
       if (identical(_drainCompletion, completion)) _drainCompletion = null;
       if (!completion.isCompleted) completion.complete();
@@ -985,6 +992,7 @@ class MailboxService implements MailboxSink {
         ourCertVersion: _ourCertVersion,
         knownRelays: relays,
         cancelled: _drainCancellation?.future,
+        yieldAcknowledgements: _yieldAcknowledgements?.future,
         onSliceCollection: (relay) {
           _collectingFromRelay = relay;
           if (relay != null) _yieldSliceCollection();

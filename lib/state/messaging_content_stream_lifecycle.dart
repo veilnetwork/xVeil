@@ -169,9 +169,13 @@ class _InboundContentStreamLease {
 /// Detaching the broker lease is synchronous; aborting and joining native
 /// streams is asynchronous and completed by [dispose].
 class _MessagingContentStreamLifecycle {
+  _MessagingContentStreamLifecycle(this._destinationIoTimeout);
+
+  final Duration _destinationIoTimeout;
   _InboundContentStreamLease? _lease;
   bool _closing = false;
   final Completer<void> _closingSignal = Completer<void>();
+  final _destinationWaiters = <void Function()>{};
 
   final _serveStreams = <_ContentStreamShutdown>{};
   final Set<Future<void>> _serveJobs = <Future<void>>{};
@@ -271,6 +275,43 @@ class _MessagingContentStreamLifecycle {
     _closingSignal.future.then((_) => false),
   ]);
 
+  Future<T> destinationIo<T>(
+    String path,
+    String operation,
+    Future<T> Function() run,
+  ) async {
+    if (_closing) throw const _DownloadPreparationRetired();
+    final result = Completer<T>();
+    void retire() {
+      if (!result.isCompleted) {
+        result.completeError(const _DownloadPreparationRetired());
+      }
+    }
+
+    _destinationWaiters.add(retire);
+    try {
+      unawaited(
+        Future<T>.sync(run).then<void>(
+          (value) {
+            if (!result.isCompleted) result.complete(value);
+          },
+          onError: (Object error, StackTrace stack) {
+            if (!result.isCompleted) result.completeError(error, stack);
+          },
+        ),
+      );
+      return await result.future.timeout(
+        _destinationIoTimeout,
+        onTimeout: () => throw FileSystemException(
+          'Download destination did not respond to $operation',
+          path,
+        ),
+      );
+    } finally {
+      _destinationWaiters.remove(retire);
+    }
+  }
+
   Future<void> abortPulls(String contentId) async {
     retirePull(contentId);
     final streams = _pullStreams[contentId]?.toList(growable: false);
@@ -324,6 +365,9 @@ class _MessagingContentStreamLifecycle {
     if (_closing) return;
     _closing = true;
     _closingSignal.complete();
+    for (final retire in _destinationWaiters) {
+      retire();
+    }
     for (final contentId in _pullOperations.keys.toList(growable: false)) {
       retirePull(contentId);
     }

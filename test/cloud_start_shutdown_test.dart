@@ -4,9 +4,12 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
+import 'package:xveil/data/storage/storage.dart' show sharedContentWriteEpoch, tryPurgeSharedContent;
 import 'package:xveil/state/cloud_capability_service.dart';
 import 'package:xveil/state/cloud_service.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/domain/cloud.dart' show CloudFolder;
+import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/domain/device_sync.dart';
 
 class _ReadGate extends HiddenVolumeStorage {
@@ -218,6 +221,63 @@ void main() {
       ]);
     },
   );
+
+  test('a stalled import lets an independent cloud folder commit', () async {
+    final storage = _WriteGate(armed: false);
+    await storage.open(password: 'synthetic', createIfMissing: true);
+    final cloud = CloudService(
+      storage,
+      _LocalSync(),
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    final source = Completer<Uint8List>();
+    final reading = Completer<void>();
+    final bytes = Uint8List(4);
+    final contentId = ContentManifest.fromBytes('slow.bin', bytes).contentId;
+    var reads = 0;
+    final importing = cloud.importContent(
+      name: 'slow.bin',
+      size: 4,
+      readRange: (offset, length) async {
+        if (reads++ == 0) return bytes;
+        if (!reading.isCompleted) reading.complete();
+        return source.future;
+      },
+    );
+    Future<CloudFolder>? creating;
+    try {
+      await reading.future.timeout(const Duration(seconds: 2));
+      creating = cloud.createFolder('Independent folder');
+      expect(
+        (await creating.timeout(const Duration(seconds: 2))).name,
+        'Independent folder',
+      );
+      expect(source.isCompleted, isFalse);
+      final observedEpoch = sharedContentWriteEpoch(storage);
+      expect(
+        await tryPurgeSharedContent(storage, contentId, observedEpoch, () async {
+          fail('collection must leave an import being staged in place');
+        }),
+        isFalse,
+      );
+      source.complete(bytes);
+      expect((await importing).name, 'slow.bin');
+      expect(
+        await tryPurgeSharedContent(storage, contentId, observedEpoch, () async {
+          fail('collection must recheck after the cloud item was published');
+        }),
+        isFalse,
+      );
+      expect(await storage.hasFile(contentId), isTrue);
+    } finally {
+      if (!source.isCompleted) source.complete(Uint8List(4));
+      await importing;
+      await creating;
+      await cloud.close();
+      await storage.close();
+    }
+  });
 
   test('cloud close interrupts a stalled import source', () async {
     final storage = _WriteGate(armed: false);

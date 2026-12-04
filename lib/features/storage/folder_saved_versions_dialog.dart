@@ -32,7 +32,7 @@ class FolderSavedVersionsDialog extends ConsumerStatefulWidget {
     this.canReviewRoot,
   });
   final String root;
-  final String? Function()? rootRefusal;
+  final FutureOr<String?> Function()? rootRefusal;
   final Future<void> Function(BuildContext)? reviewRoot;
   final bool Function()? canReviewRoot;
 
@@ -62,8 +62,10 @@ class _FolderSavedVersionsDialogState
   bool _current() =>
       mounted && widget.root == _root && ref.holdsIdentity(_lease);
 
-  void _verifyRoot() {
-    if (widget.rootRefusal?.call() case final String message) {
+  Future<void> _verifyRoot() async {
+    final refusal = await widget.rootRefusal?.call();
+    if (!_current()) throw const FolderSavedOperationCancelled();
+    if (refusal case final String message) {
       throw _SavedRootRefused(message);
     }
   }
@@ -131,7 +133,7 @@ class _FolderSavedVersionsDialogState
       _rootRefusal = null;
     });
     try {
-      _verifyRoot();
+      await _verifyRoot();
       final page = await _access.list(
         widget.root,
         after: after,
@@ -166,7 +168,7 @@ class _FolderSavedVersionsDialogState
     setState(() => _exporting = version.relativePath);
     String? message;
     try {
-      _verifyRoot();
+      await _verifyRoot();
       final saved = await exportFolderSavedVersion(
         access: _access,
         root: widget.root,
@@ -219,7 +221,7 @@ class _FolderSavedVersionsDialogState
     setState(() => _exporting = version.relativePath);
     String? message;
     try {
-      _verifyRoot();
+      await _verifyRoot();
       final removed = await _access.discard(
         _root,
         version,

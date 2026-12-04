@@ -490,6 +490,7 @@ class MailboxOrchestrator {
     List<NodeId> knownRelays = const [],
     bool Function()? shouldContinue,
     Future<void>? cancelled,
+    Future<void>? yieldAcknowledgements,
     void Function(NodeId?)? onSliceCollection,
 
     /// Invoked the moment a blob is opened and verified, BEFORE the loop goes
@@ -625,6 +626,7 @@ class MailboxOrchestrator {
     await Future.any<void>([
       Future.wait(acknowledgements).then<void>((_) {}),
       ?cancelled,
+      ?yieldAcknowledgements,
     ]);
     cost.ackWaitMs += waitingForAcks.elapsedMilliseconds;
     // Only when something happened worth explaining: an idle single-round pass

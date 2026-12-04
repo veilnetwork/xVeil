@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:math';
@@ -137,10 +138,14 @@ class CloudServiceFolderSync implements FolderSyncCloud {
     required String? existingItemId,
     required int size,
     required Future<Uint8List> Function(int offset, int length) readRange,
+    void Function()? checkCurrent,
+    void Function()? beforePublish,
   }) async {
     final segments = path.split('/');
     final name = segments.removeLast();
-    final parent = await _ensureFolderChain(folderId, segments);
+    checkCurrent?.call();
+    final parent = await _ensureFolderChain(folderId, segments, checkCurrent);
+    checkCurrent?.call();
 
     // The reader is passed straight through: the cloud has always chunked its
     // own writes, and the adapter used to defeat that by materialising the
@@ -151,11 +156,13 @@ class CloudServiceFolderSync implements FolderSyncCloud {
             size: size,
             readRange: readRange,
             folderId: parent,
+            beforePublish: beforePublish,
           )
         : await _cloud.replaceContent(
             itemId: existingItemId,
             size: size,
             readRange: readRange,
+            beforePublish: beforePublish,
           );
     return RemoteFile(
       path: path,
@@ -238,10 +245,12 @@ class CloudServiceFolderSync implements FolderSyncCloud {
 
   Future<String?> _ensureFolderChain(
     String? root,
-    List<String> segments,
-  ) async {
+    List<String> segments, [
+    void Function()? checkCurrent,
+  ]) async {
     var parent = root;
     for (final segment in segments) {
+      checkCurrent?.call();
       if (segment.isEmpty) continue;
       final existing = _cloud
           .childFolders(parent)
@@ -262,17 +271,17 @@ const int kFolderSyncChunkBytes = 256 * 1024;
 class LocalFolderSyncDisk implements FolderSyncDisk, FolderSyncRootBoundDisk {
   const LocalFolderSyncDisk({this.library, this.verifyRoot});
 
-  final void Function()? verifyRoot;
+  final FutureOr<void> Function()? verifyRoot;
 
   @override
-  FolderSyncDisk bindRoot(void Function() verifyRoot) =>
+  FolderSyncDisk bindRoot(FutureOr<void> Function() verifyRoot) =>
       LocalFolderSyncDisk(library: library, verifyRoot: verifyRoot);
 
-  NativeFolderSession _openScope(String root) {
-    verifyRoot?.call();
+  Future<NativeFolderSession> _openScope(String root) async {
+    await verifyRoot?.call();
     final scope = NativeFolderSession.open(root, lib: library);
     try {
-      verifyRoot?.call();
+      await verifyRoot?.call();
       scope.checkRoot();
       return scope;
     } catch (_) {
@@ -286,16 +295,16 @@ class LocalFolderSyncDisk implements FolderSyncDisk, FolderSyncRootBoundDisk {
 
   @override
   Future<FolderScan> scan(String root) async {
-    verifyRoot?.call();
+    await verifyRoot?.call();
     if (!Directory(root).existsSync() && verifyRoot == null) {
       return scanFolder(Directory(root));
     }
-    final scope = _openScope(root);
+    final scope = await _openScope(root);
     try {
       await scope.recoverBeforeScan();
       final result = await scanFolder(Directory(root));
       scope.checkRoot();
-      verifyRoot?.call();
+      await verifyRoot?.call();
       return result;
     } finally {
       scope.close();
@@ -316,10 +325,10 @@ class LocalFolderSyncDisk implements FolderSyncDisk, FolderSyncRootBoundDisk {
     //
     // Shared roots may contain entries changed by other accounts. Reads
     // require the native walk even when the SDK cannot perform it.
-    verifyRoot?.call();
+    await verifyRoot?.call();
     final beneath = await veilOpenBeneath(root, path, lib: library);
     try {
-      verifyRoot?.call();
+      await verifyRoot?.call();
     } catch (_) {
       await beneath.source?.close();
       rethrow;
@@ -399,7 +408,7 @@ class LocalFolderSyncDisk implements FolderSyncDisk, FolderSyncRootBoundDisk {
         await output.close();
       }
       if (written != source.size) return null;
-      final scope = _openScope(root);
+      final scope = await _openScope(root);
       try {
         await scope.recoverBeforePublish(path);
         await _requireVersion(root, path, expected);
@@ -459,7 +468,7 @@ class LocalFolderSyncDisk implements FolderSyncDisk, FolderSyncRootBoundDisk {
 
   @override
   Future<void> remove(String root, String path) async {
-    verifyRoot?.call();
+    await verifyRoot?.call();
     final resolved = mirrorPathWithin(root, path);
     if (resolved == null) return;
     final file = File(resolved);
@@ -477,7 +486,7 @@ class LocalFolderSyncDisk implements FolderSyncDisk, FolderSyncRootBoundDisk {
 
   @override
   Future<LocalFile?> stat(String root, String path) async {
-    verifyRoot?.call();
+    await verifyRoot?.call();
     // SAME RESOLVER as write and remove (audit XV-12). This built the path by
     // concatenation, so a name the writer would refuse still had its metadata
     // read — `..` segments and absolute paths included. One resolver for every

@@ -24,13 +24,16 @@ class _Cloud implements FolderSyncCloud {
   @override
   Future<RemoteFile> upload({required String path, required String? folderId,
       required String? existingItemId, required int size,
-      required Future<Uint8List> Function(int, int) readRange}) async {
+      required Future<Uint8List> Function(int, int) readRange,
+      void Function()? checkCurrent,
+      void Function()? beforePublish}) async {
     final data = BytesBuilder();
     while (data.length < size) {
       final chunk = await readRange(data.length, size - data.length);
       if (chunk.isEmpty) throw StateError('fixture source ended early');
       data.add(chunk);
     }
+    beforePublish?.call();
     uploads.add(data.takeBytes());
     final row = RemoteFile(path: path, itemId: 'fixture-item',
       contentId: base64Encode(uploads.last), size: size, modifiedAtMs: 1);

@@ -285,6 +285,21 @@ void main() {
     }
   });
 
+  test('a paused UI subscriber cannot hold group-service disposal', () async {
+    final groups = _CameraOutcomeGroups(_id(1));
+    final calls = GroupCallService(groups)..start();
+    final subscription = calls.changes.listen((_) {});
+    subscription.pause();
+    final stopping = calls.dispose();
+    try {
+      await stopping.timeout(const Duration(seconds: 1));
+    } finally {
+      await subscription.cancel();
+      await stopping;
+      await groups.close();
+    }
+  });
+
   test('a camera heartbeat mounts video when renegotiation was lost', () async {
     final self = _id(1), peer = _id(2);
     final transport = _FakeTransport(self);
@@ -4987,6 +5002,58 @@ void main() {
       });
     }
   }
+
+  test('group releases its slot while the camera remains pending', () async {
+    final groups = _CameraOutcomeGroups(_id(1));
+    final slot = CallSlot();
+    final engine = _HeldGroupEngine();
+    final camera = _HeldGroupCamera();
+    final controller = VeilGroupCallMediaController(
+      _FakeTransport(_id(1)),
+      roomMediaSecret: _room(),
+      engineFactory: (_) => engine,
+      androidCapture: true,
+      cameraCaptureFactory: () => camera,
+      requestMicrophone: () async => true,
+      requestCamera: () async => true,
+      networkActivity: CallNetworkActivity(setActive: (_) async => false),
+    );
+    final service = GroupCallService(groups, media: controller, callSlot: slot)
+      ..start();
+    Future<void>? disposing;
+    try {
+      final active = service.changes.firstWhere(
+        (call) => call?.status == GroupCallStatus.active,
+      );
+      expect(
+        await service.startCall(
+          _id(9),
+          const CallMedia(audio: true, video: true),
+        ),
+        isTrue,
+      );
+      await active;
+      await camera.opened.future;
+      expect(slot.owner, CallSlotOwner.group);
+      await service.leave();
+      await camera.stopping.future;
+      disposing = service.dispose();
+      await disposing.timeout(const Duration(seconds: 3));
+      expect(slot.owner, isNull);
+      expect(engine.audioStops, greaterThan(0));
+      expect(engine.disposals, 0);
+      final pushed = engine.videoPushed;
+      camera.frame();
+      expect(engine.videoPushed, pushed);
+      camera.release.complete();
+      await pumpEventQueue();
+      expect(engine.disposals, 1);
+    } finally {
+      if (!camera.release.isCompleted) camera.release.complete();
+      await (disposing ?? service.dispose());
+      await groups.close();
+    }
+  });
 
   for (final reentrant in [false, true]) {
     test('group startup camera cleanup holds slot: $reentrant', () async {

@@ -1,6 +1,7 @@
 @TestOn('!windows')
 library;
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -50,7 +51,7 @@ class _CountingEngine extends FolderSyncEngine {
   @override
   Future<FolderSyncReport> runOnce(
     FolderSyncPair pair, {
-    void Function()? verifyRoot,
+    FutureOr<void> Function()? verifyRoot,
   }) async {
     runs++;
     return const FolderSyncReport(applied: [], failed: [], conflicts: {});

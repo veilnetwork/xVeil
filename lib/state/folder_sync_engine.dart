@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -47,6 +48,8 @@ abstract class FolderSyncCloud {
     required String? existingItemId,
     required int size,
     required Future<Uint8List> Function(int offset, int length) readRange,
+    void Function()? checkCurrent,
+    void Function()? beforePublish,
   });
 
   /// Open the cloud copy for reading in ranges, or null when the content is
@@ -100,7 +103,7 @@ abstract class FolderSyncDisk {
 }
 
 abstract interface class FolderSyncRootBoundDisk {
-  FolderSyncDisk bindRoot(void Function() verifyRoot);
+  FolderSyncDisk bindRoot(FutureOr<void> Function() verifyRoot);
 }
 
 /// The outcome of one pass, for the UI and the logs.
@@ -136,16 +139,110 @@ class FolderSyncReport {
 class FolderSyncEngine {
   /// Positional because Dart forbids a private NAMED parameter, and these
   /// fields are internal: (cloud, disk, store, clock).
-  FolderSyncEngine(this._cloud, this._disk, this._store, this._now);
+  FolderSyncEngine(
+    this._cloud,
+    this._disk,
+    this._store,
+    this._now, {
+    this.fileIdleTimeout = const Duration(seconds: 15),
+  });
 
   final FolderSyncCloud _cloud;
   final FolderSyncDisk _disk;
   final FolderSyncStore _store;
   final int Function() _now;
+  final Duration fileIdleTimeout;
+
+  void _closeSource(RangeSource source) {
+    unawaited(Future<void>.sync(source.dispose).catchError((Object _) {}));
+  }
+
+  Future<RangeSource?> _openSource(Future<RangeSource?> opening) {
+    var expired = false;
+    return opening
+        .then((source) {
+          if (expired && source != null) _closeSource(source);
+          return expired ? null : source;
+        })
+        .timeout(
+          fileIdleTimeout,
+          onTimeout: () {
+            expired = true;
+            throw TimeoutException(
+              'Sync file could not be opened',
+              fileIdleTimeout,
+            );
+          },
+        );
+  }
+
+  Future<RemoteFile> _upload(
+    FolderSyncPair pair,
+    SyncAction action,
+    RangeSource source,
+    String? existingItemId,
+  ) {
+    final result = Completer<RemoteFile>();
+    final stalled = TimeoutException(
+      'No progress preparing ${action.path}',
+      fileIdleTimeout,
+    );
+    Timer? idle;
+    void armDeadline() {
+      idle?.cancel();
+      idle = Timer(fileIdleTimeout, () => result.completeError(stalled));
+    }
+
+    void checkCurrent() {
+      if (result.isCompleted) throw stalled;
+    }
+
+    armDeadline();
+    unawaited(
+      Future<RemoteFile>.sync(
+            () => _cloud.upload(
+              path: action.path,
+              folderId: pair.cloudFolderId,
+              existingItemId: existingItemId,
+              size: source.size,
+              checkCurrent: checkCurrent,
+              beforePublish: () {
+                checkCurrent();
+                // An admitted publication must return its actual row so a later
+                // pass never retries an already-published upload as a new item.
+                idle?.cancel();
+              },
+              readRange: (offset, length) async {
+                checkCurrent();
+                final chunk = await source.read(offset, length);
+                checkCurrent();
+                if (chunk == null) {
+                  throw StateError('local file became unreadable mid-upload');
+                }
+                armDeadline();
+                return chunk;
+              },
+            ),
+          )
+          .then<void>(
+            (row) {
+              if (!result.isCompleted) result.complete(row);
+            },
+            onError: (Object error, StackTrace stack) {
+              if (!result.isCompleted) result.completeError(error, stack);
+            },
+          )
+          .whenComplete(() {
+            idle?.cancel();
+            _closeSource(source);
+          }),
+    );
+    return result.future;
+  }
 
   Future<FolderSyncReport> runOnce(
     FolderSyncPair pair, {
-    void Function()? verifyRoot,
+    FutureOr<void> Function()? verifyRoot,
   }) async {
     final disk = switch (_disk) {
       FolderSyncRootBoundDisk bound when verifyRoot != null => bound.bindRoot(
@@ -156,7 +253,7 @@ class FolderSyncEngine {
     final state = await _store.state(pair.id);
     final FolderScan scan;
     try {
-      verifyRoot?.call();
+      await verifyRoot?.call();
       scan = await disk.scan(pair.localPath);
     } on FolderFsFailure catch (error) {
       final refusal = switch (error) {
@@ -291,41 +388,27 @@ class FolderSyncEngine {
     String? rootRefusal;
     for (final action in plan.actions) {
       try {
-        verifyRoot?.call();
+        await verifyRoot?.call();
         switch (action.kind) {
           case SyncActionKind.conflict:
             // Recorded, never resolved here. The user picks a side; until then
             // the differ leaves this path alone.
             conflicts.add(action.path);
           case SyncActionKind.upload:
-            final version = await disk.stat(pair.localPath, action.path);
-            final source = await disk.openRead(pair.localPath, action.path);
-            if (source == null) {
-              continue; // vanished mid-pass: next pass sees it
-            }
-            final RemoteFile stored;
-            try {
-              if (version == null) continue;
-              stored = await _cloud.upload(
-                path: action.path,
-                folderId: pair.cloudFolderId,
-                existingItemId:
-                    action.itemId ?? remoteByPath[action.path]?.itemId,
-                size: source.size,
-                // The cloud pulls the file range by range straight off disk;
-                // a null read means it changed under us, and failing the pass
-                // is better than uploading a half-old file.
-                readRange: (offset, length) async {
-                  final chunk = await source.read(offset, length);
-                  if (chunk == null) {
-                    throw StateError('local file became unreadable mid-upload');
-                  }
-                  return chunk;
-                },
-              );
-            } finally {
-              await source.dispose();
-            }
+            final version = await disk
+                .stat(pair.localPath, action.path)
+                .timeout(fileIdleTimeout);
+            if (version == null) continue;
+            final source = await _openSource(
+              disk.openRead(pair.localPath, action.path),
+            );
+            if (source == null) continue;
+            final stored = await _upload(
+              pair,
+              action,
+              source,
+              action.itemId ?? remoteByPath[action.path]?.itemId,
+            );
             // Never certify a later local edit with the content id of bytes
             // read earlier. If the file changed during upload (or between
             // this pre-read stamp and open), it stays dirty for the next pass.
@@ -339,18 +422,22 @@ class FolderSyncEngine {
           case SyncActionKind.download:
             final id = action.itemId;
             if (id == null) continue;
-            final source = await _cloud.openDownload(id);
+            final source = await _openSource(_cloud.openDownload(id));
             if (source == null) continue; // content not here yet; try next pass
             LocalFile? published;
             try {
               published = await disk.writeChecked(
                 pair.localPath,
                 action.path,
-                source,
+                RangeSource(
+                  size: source.size,
+                  read: (offset, length) =>
+                      source.read(offset, length).timeout(fileIdleTimeout),
+                ),
                 expected: localByPath[action.path],
               );
             } finally {
-              await source.dispose();
+              _closeSource(source);
             }
             // The writer's own verdict comes first: a refusal or a dead remote
             // copy leaves the old file in place, and an old file of the same

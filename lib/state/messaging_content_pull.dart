@@ -2214,10 +2214,7 @@ extension _MessagingContentPull on MessagingService {
     final useP2P =
         !anonymousOnly &&
         t is P2PStreamTransport &&
-        ((await isOwnDevice?.call(peer) ?? false) ||
-            (_p2pStreamsEnabled &&
-                !_anonymous &&
-                await _p2pStreamAllowed(peer)));
+        await _directPullAllowed(peer, retire, budget);
     if (!canOpen()) return null;
     // A p2p open needs a SESSION, and nothing on the pull path used to ask
     // for one: prepareDirectRoute fires in _send, which a pull never calls.
@@ -2785,6 +2782,32 @@ extension _MessagingContentPull on MessagingService {
     return ok;
   }
 
+  Future<bool> _directPullAllowed(
+    NodeId peer,
+    Future<void> retired,
+    Duration budget,
+  ) {
+    var pending = true;
+    Future<bool> checkPolicy() async {
+      final ownDevice = await isOwnDevice?.call(peer) ?? false;
+      return pending &&
+          (ownDevice ||
+              (_p2pStreamsEnabled &&
+                  !_anonymous &&
+                  await _p2pStreamAllowed(peer)));
+    }
+
+    const policyBudget = Duration(seconds: 2);
+    return Future.any<bool>([checkPolicy(), retired.then((_) => false)])
+        .timeout(
+          budget < policyBudget ? budget : policyBudget,
+          onTimeout: () => false,
+        )
+        .whenComplete(() {
+          pending = false;
+        });
+  }
+
   Future<_TrackedPullStream?> _openRetryStream(
     NodeId peer,
     String cid,
@@ -2831,13 +2854,9 @@ extension _MessagingContentPull on MessagingService {
       }
       if (!canOpen()) return null;
     }
-    final ownDevice = await isOwnDevice?.call(peer) ?? false;
     final useP2P =
         t is P2PStreamTransport &&
-        (ownDevice ||
-            (_p2pStreamsEnabled &&
-                !_anonymous &&
-                await _p2pStreamAllowed(peer)));
+        await _directPullAllowed(peer, retire, timeout ?? _streamRequestTimeout);
     if (!canOpen()) return null;
     // See _openInitialPullStream: retries are exactly where the warmed-up
     // ladder pays off, so keep asking (the warm self-throttles).

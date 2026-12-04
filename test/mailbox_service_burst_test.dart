@@ -88,6 +88,7 @@ class _FakeOrchestrator implements MailboxOrchestrator {
     List<NodeId> knownRelays = const [],
     bool Function()? shouldContinue,
     Future<void>? cancelled,
+    Future<void>? yieldAcknowledgements,
     void Function(NodeId?)? onSliceCollection,
     Future<bool> Function(DrainedMessage message)? onMessage,
   }) async {

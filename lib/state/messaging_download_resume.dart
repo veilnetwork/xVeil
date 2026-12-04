@@ -1893,8 +1893,8 @@ class _MessagingDownloadResume {
     // entries. Failed writes cannot schedule another retry after disposal.
     await _writeChain;
     _completions.clear();
-    await _resumeChanges.close();
-    await _destinationNeedsSelection.close();
-    await _destinationAccessDenied.close();
+    unawaited(_resumeChanges.close());
+    unawaited(_destinationNeedsSelection.close());
+    unawaited(_destinationAccessDenied.close());
   }
 }

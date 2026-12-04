@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 import '../../domain/peer_authorization.dart';
 
@@ -14,6 +15,69 @@ import '../../domain/roster.dart';
 import '../transport/wire_envelope.dart';
 
 export '../../domain/message_deletion.dart';
+
+final _sharedContentWrites = Expando<Map<String, Future<void>>>();
+final _sharedContentWriteEpochs = Expando<int>();
+
+int sharedContentWriteEpoch(Storage storage) =>
+    _sharedContentWriteEpochs[storage] ?? 0;
+
+/// Keep content-addressed staging and publication together for the collector.
+/// Distinct content IDs can make progress independently.
+Future<T> withSharedContentWrite<T>(
+  Storage storage,
+  String contentId,
+  Future<T> Function() write, {
+  String? previewId,
+}) => _withSharedContentLanes(
+  storage,
+  {contentId, ?previewId},
+  write,
+  publishing: true,
+);
+
+Future<T> _withSharedContentLanes<T>(
+  Storage storage,
+  Set<String> contentIds,
+  Future<T> Function() write, {
+  bool publishing = false,
+}) async {
+  final lanes = _sharedContentWrites[storage] ??= {};
+  final previous = <Future<void>>{for (final id in contentIds) ?lanes[id]};
+  final done = Completer<void>();
+  if (publishing) {
+    _sharedContentWriteEpochs[storage] = sharedContentWriteEpoch(storage) + 1;
+  }
+  for (final id in contentIds) {
+    lanes[id] = done.future;
+  }
+  try {
+    await Future.wait(previous);
+    return await write();
+  } finally {
+    if (publishing) {
+      _sharedContentWriteEpochs[storage] = sharedContentWriteEpoch(storage) + 1;
+    }
+    for (final id in contentIds) {
+      if (identical(lanes[id], done.future)) lanes.remove(id);
+    }
+    done.complete();
+  }
+}
+
+Future<bool> tryPurgeSharedContent(
+  Storage storage,
+  String contentId,
+  int observedWriteEpoch,
+  Future<void> Function() purge,
+) async {
+  if (sharedContentWriteEpoch(storage) != observedWriteEpoch ||
+      _sharedContentWrites[storage]?.containsKey(contentId) == true) {
+    return false;
+  }
+  await _withSharedContentLanes(storage, {contentId}, purge);
+  return true;
+}
 
 /// Settings key recording HOW this space's node identity came to be:
 /// `'phrase'` — derived from the onboarding recovery phrase (P2), so the

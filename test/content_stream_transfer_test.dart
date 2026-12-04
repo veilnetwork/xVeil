@@ -4843,6 +4843,209 @@ void main() {
     },
   );
 
+  test('profile closes during a stalled stream piece write', () async {
+    final bytes = _rnd(400000, 61);
+    const name = 'held-finish.bin';
+    final cid = ContentManifest.fromBytes(name, bytes).contentId;
+    await mB.setFileDownloadPolicy(
+      mB.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
+    );
+    await mA.sendFileStreaming(
+      b,
+      name,
+      bytes.length,
+      (o, l) async => Uint8List.sublistView(bytes, o, o + l),
+      close: () async {},
+    );
+    final writing = Completer<void>();
+    final release = Completer<void>();
+    final closeStarted = Completer<void>();
+    var wrote = 0;
+    final downloading = mB.downloadContentToFile(
+      a,
+      cid,
+      '/virtual/held-finish.bin',
+      write: (_, piece) async {
+        if (!writing.isCompleted) writing.complete();
+        await release.future;
+        wrote += piece.length;
+      },
+      close: () async {
+        closeStarted.complete();
+        await release.future;
+      },
+    );
+    Future<void>? disposal;
+    try {
+      await writing.future.timeout(const Duration(seconds: 5));
+      expect(wrote, 0);
+      disposal = mB.dispose();
+      await disposal.timeout(const Duration(seconds: 2));
+      expect(closeStarted.isCompleted, isTrue);
+      expect(release.isCompleted, isFalse);
+    } finally {
+      if (!release.isCompleted) release.complete();
+      await disposal;
+      await downloading;
+      await pumpEventQueue();
+    }
+  });
+
+  test('profile closes during a stalled datagram piece write', () async {
+    await mB.dispose();
+    mB = MessagingService(
+      tB,
+      sB,
+      contentPacing: Duration.zero,
+      plainFileStream: true,
+      streamRangeParallelism: 2,
+      streamPullMaxAttempts: 1,
+      streamRequestTimeout: const Duration(milliseconds: 150),
+    )..start();
+    tB.openStreamFailures = 100;
+    final bytes = _rnd(400000, 61);
+    const name = 'held-finish.bin';
+    final cid = ContentManifest.fromBytes(name, bytes).contentId;
+    await mB.setFileDownloadPolicy(
+      mB.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
+    );
+    await mA.sendFileStreaming(
+      b,
+      name,
+      bytes.length,
+      (o, l) async => Uint8List.sublistView(bytes, o, o + l),
+      close: () async {},
+    );
+    final writing = Completer<void>();
+    final release = Completer<void>();
+    final closeStarted = Completer<void>();
+    var wrote = 0;
+    final downloading = mB.downloadContentToFile(
+      a,
+      cid,
+      '/virtual/held-finish.bin',
+      write: (_, piece) async {
+        if (!writing.isCompleted) writing.complete();
+        await release.future;
+        wrote += piece.length;
+      },
+      close: () async {
+        closeStarted.complete();
+        await release.future;
+      },
+    );
+    Future<void>? disposal;
+    try {
+      await writing.future.timeout(const Duration(seconds: 9));
+      expect(wrote, 0);
+      disposal = mB.dispose();
+      await disposal.timeout(const Duration(seconds: 2));
+      expect(tB.openedStreamCount, 0);
+      expect(release.isCompleted, isFalse);
+    } finally {
+      if (!release.isCompleted) release.complete();
+      await disposal;
+      await downloading;
+      await pumpEventQueue();
+    }
+  });
+
+  test('a stalled direct policy still allows the anonymous route', () async {
+    await mB.dispose();
+    final entered = Completer<void>();
+    final allow = Completer<bool>();
+    mB = MessagingService(
+      tB,
+      sB,
+      contentPacing: Duration.zero,
+      plainFileStream: true,
+      streamRequestTimeout: const Duration(milliseconds: 150),
+      p2pStreamAllowed: (peer) {
+        if (!entered.isCompleted) entered.complete();
+        return allow.future;
+      },
+    )..start();
+    final bytes = _rnd(400000, 61);
+    final cid = await advertiseFromA(bytes, name: 'route-check.bin');
+    final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+    received.ignore();
+    final downloading = mB.downloadContentToFile(
+      a,
+      cid,
+      '/virtual/route-check.bin',
+      write: (_, _) async {},
+      close: () async {},
+    );
+    try {
+      await entered.future.timeout(const Duration(seconds: 5));
+      expect(await downloading, ContentDownloadResult.started);
+      await received.timeout(const Duration(seconds: 5));
+      expect(allow.isCompleted, isFalse);
+      expect(tB.openedStreamCount, greaterThan(0));
+    } finally {
+      if (!allow.isCompleted) allow.complete(false);
+      await downloading;
+    }
+  });
+
+  test(
+    'a stalled destination read expires without publishing a saved file',
+    () async {
+      await mB.dispose();
+      mB = MessagingService(
+        tB,
+        sB,
+        plainFileStream: true,
+        destinationIoTimeout: const Duration(milliseconds: 350),
+        contentPacing: Duration.zero,
+      )..start();
+      final cid = await advertiseFromA(
+        _rnd(400000, 61),
+        name: 'resume-read.bin',
+      );
+      final entered = Completer<void>();
+      final release = Completer<Uint8List>();
+      final failure = mB.contentDownloadFailed.firstWhere((id) => id == cid);
+      failure.ignore();
+      final downloading = mB.downloadContentToFileFromAny(
+        [a],
+        cid,
+        '/virtual/resume-read.bin',
+        read: (offset, length) {
+          if (!entered.isCompleted) entered.complete();
+          return release.future;
+        },
+        write: (_, _) async =>
+            fail('a stalled destination must not be written'),
+        close: () async {},
+      );
+      try {
+        await entered.future.timeout(const Duration(seconds: 4));
+        await failure.timeout(const Duration(seconds: 3));
+        expect(release.isCompleted, isFalse);
+        expect(await mB.contentSavedPath(cid), isNull);
+      } finally {
+        release.complete(Uint8List(0));
+        await downloading;
+      }
+    },
+  );
+
+  test(
+    'a paused notification subscriber cannot hold profile shutdown',
+    () async {
+      final subscriber = mB.changes.listen((_) {});
+      subscriber.pause();
+      final cleanup = mB.dispose();
+      try {
+        await cleanup.timeout(const Duration(seconds: 1));
+      } finally {
+        await subscriber.cancel();
+        await cleanup;
+      }
+    },
+  );
+
   test('PLAIN-FILE download resumes byte-level: pieces already on disk are '
       'hash-verified via the sink reader and NOT re-fetched', () async {
     final data = _rnd(700000, 61); // 3 pieces at the default 256 KiB.

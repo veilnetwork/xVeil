@@ -261,6 +261,125 @@ void main() {
     );
   }
 
+  test(
+    'targeted wake starts while an ACK from the previous drain is held',
+    () async {
+      final client = _ServiceClient();
+      final app = FakeApp();
+      final crypto = LoopbackMailboxCrypto(senderForOpen: b);
+      Future<Uint8List> seal(int value) => crypto.seal(
+        recipient: me,
+        appId: id(39),
+        endpointId: 7,
+        data: Uint8List.fromList([value]),
+      );
+      final first = await seal(1), second = await seal(2);
+      final ackEntered = Completer<void>(), releaseAck = Completer<void>();
+      final emptyPolled = Completer<void>(),
+          secondDelivered = Completer<void>();
+      var haveFirst = false,
+          gaveFirst = false,
+          haveSecond = false,
+          gaveSecond = false;
+      app.onSend = (origin, endpoint, request) async {
+        switch (endpoint) {
+          case kMailboxFetchEndpointId:
+            if (origin == 11 && haveFirst && !gaveFirst) {
+              gaveFirst = true;
+              app.reply(origin, response([(30, first)]));
+            } else if (origin == 12 && haveSecond && !gaveSecond) {
+              gaveSecond = true;
+              app.reply(origin, response([(31, second)]));
+            } else {
+              if (origin == 11 && gaveFirst && !emptyPolled.isCompleted) {
+                emptyPolled.complete();
+              }
+              app.reply(origin, response([]));
+            }
+          case kMailboxAckEndpointId:
+            if (origin == 11 && request.first == 30) {
+              if (!ackEntered.isCompleted) ackEntered.complete();
+              await releaseAck.future;
+            }
+        }
+      };
+      final service = MailboxService(
+        client: client,
+        me: me,
+        orchestrator: MailboxOrchestrator(
+          crypto,
+          makeRelay(app, fetchTimeout: const Duration(seconds: 4)),
+        ),
+        drainInterval: const Duration(minutes: 5),
+        deliver: (msg) async {
+          if (msg.payload.single == 2 && !secondDelivered.isCompleted) {
+            secondDelivered.complete();
+          }
+        },
+      )..hotDrainInterval = const Duration(minutes: 5);
+      try {
+        await service.start(relays: [a, b]);
+        haveFirst = true;
+        service.onDepositWake(relay: a);
+        await ackEntered.future.timeout(
+          const Duration(seconds: 3),
+          onTimeout: () => fail("first ACK was never sent"),
+        );
+        await emptyPolled.future.timeout(
+          const Duration(seconds: 3),
+          onTimeout: () => fail("first drain never polled empty"),
+        );
+        await pumpEventQueue();
+        haveSecond = true;
+        service.onDepositWake(relay: b);
+        await secondDelivered.future.timeout(const Duration(seconds: 2));
+        expect(gaveSecond, isTrue);
+        expect(releaseAck.isCompleted, isFalse);
+      } finally {
+        releaseAck.complete();
+        await service.dispose();
+        await app.incoming.close();
+        await client.events_.close();
+      }
+    },
+  );
+
+  test(
+    'a timed out ACK can be retried while the old send is pending',
+    () async {
+      final app = FakeApp();
+      addTearDown(app.incoming.close);
+      final relay = makeRelay(
+        app,
+        fetchTimeout: const Duration(milliseconds: 80),
+      );
+      final release = Completer<void>();
+      var submissions = 0;
+      app.onSend = (_, endpoint, _) async {
+        expect(endpoint, kMailboxAckEndpointId);
+        if (++submissions == 1) await release.future;
+      };
+      Future<void> ack() => relay.ack(
+        me: me,
+        contentId: id(42),
+        authCookie: Uint8List(0),
+        knownRelays: [a],
+      );
+      try {
+        await ack().timeout(const Duration(seconds: 2));
+        await ack().timeout(const Duration(seconds: 2));
+        expect(submissions, 2);
+        expect(release.isCompleted, isFalse);
+        release.complete();
+        await pumpEventQueue();
+        await ack();
+        expect(submissions, 3);
+      } finally {
+        if (!release.isCompleted) release.complete();
+      }
+    },
+  );
+
   test('FETCH accepts a reply delivered before send returns', () async {
     final app = FakeApp();
     addTearDown(app.incoming.close);
