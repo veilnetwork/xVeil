@@ -212,35 +212,134 @@ void main() {
     },
   );
 
-  test('a policy update in flight cannot apply an obsolete handover', () async {
-    final events = StreamController<NetworkObservation>(sync: true);
-    final firstPolicy = Completer<void>();
-    final actions = <Object>[];
-    final observer = NetworkReconnect.observations(
-      current: () async =>
-          const NetworkObservation(NetworkAttachment.wifi, metered: false),
-      changes: events.stream,
-      resolveDiscoveryEconomy: (state) => state.metered,
-      setDiscoveryEconomy: (enabled) async {
-        actions.add(enabled);
-        if (!enabled) await firstPolicy.future;
-      },
-      notify: (attachment, _) async => actions.add(attachment),
-    );
-    try {
-      await observer.start();
-      events.add(
-        const NetworkObservation(NetworkAttachment.cellular, metered: true),
+  test(
+    'a pending discovery policy leaves network handovers available',
+    () async {
+      final events = StreamController<NetworkObservation>(sync: true);
+      final firstPolicy = Completer<void>();
+      final actions = <Object>[];
+      final observer = NetworkReconnect.observations(
+        current: () async =>
+            const NetworkObservation(NetworkAttachment.wifi, metered: false),
+        changes: events.stream,
+        resolveDiscoveryEconomy: (state) => state.metered,
+        setDiscoveryEconomy: (enabled) async {
+          actions.add(enabled);
+          if (!enabled) await firstPolicy.future;
+        },
+        notify: (attachment, _) async => actions.add(attachment),
       );
-      expect(actions, [false]);
-      firstPolicy.complete();
-      await _flush();
-      expect(actions, [false, true, NetworkAttachment.cellular]);
-    } finally {
-      await observer.dispose();
-      await events.close();
-    }
-  });
+      try {
+        await observer.start();
+        await _flush();
+        expect(actions, [false, NetworkAttachment.wifi]);
+        events.add(
+          const NetworkObservation(NetworkAttachment.cellular, metered: true),
+        );
+        await _flush();
+        expect(actions, [
+          false,
+          NetworkAttachment.wifi,
+          NetworkAttachment.cellular,
+        ]);
+        firstPolicy.complete();
+        await _flush();
+        expect(actions, [
+          false,
+          NetworkAttachment.wifi,
+          NetworkAttachment.cellular,
+          true,
+        ]);
+      } finally {
+        if (!firstPolicy.isCompleted) firstPolicy.complete();
+        await observer.dispose();
+        await events.close();
+      }
+    },
+  );
+
+  test(
+    'a pending handover leaves discovery policy updates available',
+    () async {
+      final events = StreamController<NetworkObservation>(sync: true);
+      final firstNotification = Completer<void>();
+      final actions = <Object>[];
+      final observer = NetworkReconnect.observations(
+        current: () async =>
+            const NetworkObservation(NetworkAttachment.wifi, metered: false),
+        changes: events.stream,
+        resolveDiscoveryEconomy: (state) => state.metered,
+        setDiscoveryEconomy: (enabled) async => actions.add(enabled),
+        notify: (attachment, _) async {
+          actions.add(attachment);
+          if (attachment == NetworkAttachment.wifi) {
+            await firstNotification.future;
+          }
+        },
+      );
+      try {
+        await observer.start();
+        await _flush();
+        expect(actions, [false, NetworkAttachment.wifi]);
+        events.add(
+          const NetworkObservation(NetworkAttachment.cellular, metered: true),
+        );
+        await _flush();
+        expect(actions, [false, NetworkAttachment.wifi, true]);
+        firstNotification.complete();
+        await _flush();
+        expect(actions, [
+          false,
+          NetworkAttachment.wifi,
+          true,
+          NetworkAttachment.cellular,
+        ]);
+      } finally {
+        if (!firstNotification.isCompleted) firstNotification.complete();
+        await observer.dispose();
+        await events.close();
+      }
+    },
+  );
+
+  test(
+    'a returning observer waits only for its retired policy update',
+    () async {
+      final events = StreamController<NetworkObservation>(sync: true);
+      final retiredPolicy = Completer<void>();
+      final actions = <Object>[];
+      final observer = NetworkReconnect.observations(
+        current: () async =>
+            const NetworkObservation(NetworkAttachment.wifi, metered: false),
+        changes: events.stream,
+        pendingDiscoveryEconomy: () =>
+            retiredPolicy.isCompleted ? null : retiredPolicy.future,
+        resolveDiscoveryEconomy: (state) => state.metered,
+        setDiscoveryEconomy: (enabled) async => actions.add(enabled),
+        notify: (attachment, _) async => actions.add(attachment),
+      );
+      try {
+        await observer.start();
+        events.add(
+          const NetworkObservation(NetworkAttachment.cellular, metered: true),
+        );
+        await _flush();
+        expect(actions, [NetworkAttachment.wifi, NetworkAttachment.cellular]);
+
+        retiredPolicy.complete();
+        await _flush();
+        expect(actions, [
+          NetworkAttachment.wifi,
+          NetworkAttachment.cellular,
+          true,
+        ]);
+      } finally {
+        if (!retiredPolicy.isCompleted) retiredPolicy.complete();
+        await observer.dispose();
+        await events.close();
+      }
+    },
+  );
 
   test(
     'Android replaces a default Wi-Fi network even when its type is unchanged',
