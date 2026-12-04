@@ -116,14 +116,17 @@ DocumentExportException _failure(
       ),
     _ => null,
   };
+  final reportedStage = switch ((platform?.code, filesystem)) {
+    ('document_export_destination-changed', _) => 'destination-changed',
+    (_, ManagedFsFailure(accessDenied: true)) => stage,
+    (_, ManagedFsFailure(kind: ManagedFsFailureKind.changed)) =>
+      'destination-changed',
+    (_, ManagedFsFailure(:final aclWarnings)) when aclWarnings.isNotEmpty =>
+      'access-policy',
+    _ => stage,
+  };
   return DocumentExportException(
-    filesystem == null || filesystem.accessDenied
-        ? stage
-        : filesystem.kind == ManagedFsFailureKind.changed
-        ? 'destination-changed'
-        : filesystem.aclWarnings.isNotEmpty
-        ? 'access-policy'
-        : stage,
+    reportedStage,
     permissionDenied:
         platform?.code == 'document_export_permission' ||
         filesystem?.accessDenied == true ||

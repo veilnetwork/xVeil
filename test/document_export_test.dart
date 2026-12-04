@@ -855,6 +855,38 @@ void main() {
   );
 
   test(
+    'iOS preserves the changed destination and partial output reason',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      messenger.setMockMethodCallHandler(documentExportChannel, (call) async {
+        if (call.method == 'open') return {'id': 'opaque'};
+        if (call.method == 'finish') {
+          throw PlatformException(
+            code: 'document_export_destination-changed',
+            details: 'partial_may_remain',
+          );
+        }
+        return null;
+      });
+      final doc = (await openExportDocument(filename))!;
+      await doc.write([1, 2, 3]);
+      await expectLater(
+        doc.finish(),
+        throwsA(
+          isA<DocumentExportException>()
+              .having((error) => error.stage, 'stage', 'destination-changed')
+              .having(
+                (error) => error.partialMayRemain,
+                'partial output',
+                true,
+              ),
+        ),
+      );
+      await doc.abort();
+    },
+  );
+
+  test(
     'a file-only grant preserves the old target and asks for a writable folder',
     () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.macOS;

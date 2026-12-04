@@ -7,20 +7,41 @@ import Darwin
 final class CoordinatedExportSession {
   enum Failure: Error {
     case open, write, finish, busy, closed, permission, partial, permissionPartial
+    case destinationChanged, destinationChangedPartial
 
     var stage: String {
       switch self {
       case .permissionPartial: return "permission"
       case .partial: return "abort"
+      case .destinationChanged, .destinationChangedPartial: return "destination-changed"
       default: return String(describing: self)
       }
     }
 
-    var partialMayRemain: Bool { self == .partial || self == .permissionPartial }
+    var partialMayRemain: Bool {
+      self == .partial || self == .permissionPartial || self == .destinationChangedPartial
+    }
   }
 
   private static func ioFailure(_ code: Int32, fallback: Failure) -> Failure {
     code == EACCES || code == EPERM ? .permission : fallback
+  }
+
+  private static func sameVersion(_ a: stat, _ b: stat) -> Bool {
+    a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_mode == b.st_mode &&
+      a.st_size == b.st_size &&
+      a.st_mtimespec.tv_sec == b.st_mtimespec.tv_sec &&
+      a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec &&
+      a.st_ctimespec.tv_sec == b.st_ctimespec.tv_sec &&
+      a.st_ctimespec.tv_nsec == b.st_ctimespec.tv_nsec
+  }
+
+  private static func destinationFailure(_ url: URL, _ expected: stat) -> Failure? {
+    var current = stat()
+    if Darwin.lstat(url.path, &current) != 0 {
+      return ioFailure(errno, fallback: .destinationChanged)
+    }
+    return sameVersion(current, expected) ? nil : .destinationChanged
   }
   typealias Reply = (Failure?) -> Void
   static let maxChunk = 256 * 1024
@@ -109,25 +130,36 @@ final class CoordinatedExportSession {
           failure = Self.ioFailure(code, fallback: .open)
           return
         }
-        var created = stat()
-        let knownFile = Darwin.fstat(fd, &created) == 0
-        didOpen = true
-        failure = nil
-        opened(nil)
+        var expected = stat()
+        let inspected = Darwin.fstat(fd, &expected) == 0
+        let inspectionError = errno
         defer {
+          var current = stat()
+          let unlinked = !finished && fd >= 0 &&
+            Darwin.fstat(fd, &current) == 0 && current.st_nlink == 0
           if fd >= 0 { _ = Darwin.close(fd); fd = -1 }
           if !finished {
-            var current = stat()
-            if Darwin.lstat(url.path, &current) != 0 {
-              removed = errno == ENOENT
-            } else if knownFile && current.st_dev == created.st_dev &&
-                current.st_ino == created.st_ino {
+            if inspected && Self.destinationFailure(url, expected) == nil {
               removed = Darwin.unlink(url.path) == 0 || errno == ENOENT
             } else {
-              removed = false
+              // The path can now identify a different file, or the opened
+              // file may have moved. Only a descriptor with no links proves
+              // the original output is no longer reachable.
+              removed = unlinked
             }
           }
         }
+        guard inspected else {
+          failure = Self.ioFailure(inspectionError, fallback: .open)
+          return
+        }
+        if let problem = Self.destinationFailure(url, expected) {
+          failure = problem
+          return
+        }
+        didOpen = true
+        failure = nil
+        opened(nil)
         stream: while true {
           self.condition.lock()
           while self.command == nil && !self.aborting { self.condition.wait() }
@@ -137,9 +169,14 @@ final class CoordinatedExportSession {
           self.condition.unlock()
           switch next {
           case .write(let data, let reply):
+            if let problem = Self.destinationFailure(url, expected) {
+              failure = problem
+              endReply = reply
+              break stream
+            }
             var writeFailure: Failure?
+            var offset = 0
             data.withUnsafeBytes { raw in
-              var offset = 0
               while offset < raw.count {
                 let count = Darwin.write(fd, raw.baseAddress!.advanced(by: offset), raw.count - offset)
                 if count < 0 && errno == EINTR { continue }
@@ -150,6 +187,15 @@ final class CoordinatedExportSession {
                 offset += count
               }
             }
+            var updated = stat()
+            if Darwin.fstat(fd, &updated) != 0 {
+              writeFailure = writeFailure ?? Self.ioFailure(errno, fallback: .write)
+            } else if updated.st_size != expected.st_size + off_t(offset) {
+              writeFailure = .destinationChanged
+            } else {
+              expected = updated
+              writeFailure = writeFailure ?? Self.destinationFailure(url, expected)
+            }
             if writeFailure != nil || self.isAborting() {
               failure = writeFailure ?? .closed
               endReply = reply
@@ -158,6 +204,10 @@ final class CoordinatedExportSession {
             reply(nil)
           case .finish(let reply):
             endReply = reply
+            if let problem = Self.destinationFailure(url, expected) {
+              failure = problem
+              break stream
+            }
             if Darwin.fsync(fd) != 0 {
               failure = Self.ioFailure(errno, fallback: .finish)
               break stream
@@ -165,6 +215,10 @@ final class CoordinatedExportSession {
             let closing = fd; fd = -1
             if Darwin.close(closing) != 0 {
               failure = Self.ioFailure(errno, fallback: .finish)
+              break stream
+            }
+            if let problem = Self.destinationFailure(url, expected) {
+              failure = problem
               break stream
             }
             if self.isAborting() { failure = .closed; break stream }
@@ -193,14 +247,18 @@ final class CoordinatedExportSession {
     let abortCompletion = abortReply
     abortReply = nil
     condition.unlock()
-    if !didOpen { opened(failure ?? .open) }
     if let pending {
       switch pending { case .write(_, let reply), .finish(let reply): reply(.closed) }
     }
     // Acknowledge completion and failure only after coordination and cleanup.
-    let outcome: Failure? = removed
-      ? (finished ? failure : failure ?? .finish)
-      : (failure == .permission ? .permissionPartial : .partial)
+    let outcome: Failure?
+    switch (removed, failure) {
+    case (true, let failure): outcome = finished ? failure : failure ?? .finish
+    case (false, .permission): outcome = .permissionPartial
+    case (false, .destinationChanged): outcome = .destinationChangedPartial
+    default: outcome = .partial
+    }
+    if !didOpen { opened(outcome ?? .open) }
     endReply?(outcome)
     abortCompletion?(removed ? nil : .partial)
     closed()

@@ -60,6 +60,51 @@ struct DocumentExportCoreTests {
       passed += 1
     }
 
+    // Test rejection of the next write or finish after a move and name reuse.
+    for finish in [false, true] {
+      let url = root.appendingPathComponent("replaced-\(finish).xveilbk")
+      let moved = root.appendingPathComponent("moved-\(finish).xveilbk")
+      let first = Data([1, 2, 3])
+      let replacement = Data([4, 5, 6])
+      let closed = DispatchSemaphore(value: 0)
+      let session = CoordinatedExportSession(destination: url, closed: { closed.signal() })
+      try require(try reply { session.start(opened: $0) } == nil)
+      try require(try reply { session.write(first, reply: $0) } == nil)
+      try FileManager.default.moveItem(at: url, to: moved)
+      try replacement.write(to: url)
+      let failure = try reply {
+        if finish { session.finish(reply: $0) }
+        else { session.write(Data([99]), reply: $0) }
+      }
+      // On the old implementation a successful write leaves the stream open.
+      if failure == nil && !finish { _ = try reply { session.abort(reply: $0) } }
+      try wait(closed)
+      try require(failure?.stage == "destination-changed")
+      try require(failure?.partialMayRemain == true)
+      try require(try Data(contentsOf: url) == replacement)
+      try require(try Data(contentsOf: moved) == first)
+      passed += 1
+    }
+
+    // A provider or file manager may also edit the same file in place.
+    // Even abort must keep bytes this writer no longer owns.
+    do {
+      let url = root.appendingPathComponent("edited-in-place.xveilbk")
+      let edited = Data([9, 8, 7, 6])
+      let closed = DispatchSemaphore(value: 0)
+      let session = CoordinatedExportSession(destination: url, closed: { closed.signal() })
+      try require(try reply { session.start(opened: $0) } == nil)
+      try require(try reply { session.write(Data([1, 2, 3]), reply: $0) } == nil)
+      let other = try FileHandle(forWritingTo: url)
+      try other.write(contentsOf: edited)
+      try other.close()
+      let failure = try reply { session.abort(reply: $0) }
+      try wait(closed)
+      try require(failure?.partialMayRemain == true)
+      try require(try Data(contentsOf: url) == edited)
+      passed += 1
+    }
+
     // The default name already exists: it must survive byte-for-byte, and a
     // collision must not leave a stale "open failed" error on the fresh file.
     do {
