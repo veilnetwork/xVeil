@@ -35,6 +35,7 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
   CloudItem? _item;
   bool _loading = false;
   bool _saving = false;
+  bool _reviewingBranches = false;
   bool _confirmingLeave = false;
   String _savedTitle = '';
   String _savedBody = '';
@@ -44,6 +45,8 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
   /// that make it readable are noise until they are rendered.
   bool _preview = false;
   Set<String>? _mergeParents;
+
+  bool get _busy => _saving || _reviewingBranches;
 
   bool get _hasDraft =>
       _title.text != _savedTitle ||
@@ -76,34 +79,55 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
   }
 
   Future<void> _reviewBranches() async {
-    if (_item == null || _heads.length < 2 || _saving) return;
+    final item = _item;
+    if (item == null || _heads.length < 2 || _busy) return;
     final l = AppL10n.of(context);
-    final currentRows = (await widget.service.listItems())
-        .where((item) => item.id == _item!.id)
-        .toList();
-    if (!mounted || currentRows.isEmpty) return;
-    final current = currentRows.first;
-    final selectedHeads = [
-      for (final head in _heads)
-        if (head.contentId == current.contentId) head,
-      for (final head in _heads)
-        if (head.contentId != current.contentId) head,
-    ].take(CloudItem.maxNoteParents).toList();
-    final versions = <_LoadedBranch>[];
-    for (final head in selectedHeads) {
-      try {
-        final body = head.contentId == _item!.contentId
-            ? _body.text
-            : await widget.service.loadTextNote(head);
-        versions.add(_LoadedBranch(head, body));
-      } catch (_) {
-        if (mounted) _notice(l.cloudNoteBranchesUnavailable);
+    setState(() => _reviewingBranches = true);
+    try {
+      final rows = await widget.service.listItems();
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      final current = rows.where((row) => row.id == item.id).firstOrNull;
+      if (current == null) {
+        _notice(l.cloudNoteBranchesUnavailable);
         return;
       }
+      final review = await _chooseResolution(current);
+      if (!mounted || review == null) return;
+      setState(() {
+        _applyResolution(review);
+        _mergeParents = review.parents;
+      });
+      _notice(l.cloudNoteMergeReady);
+    } catch (_) {
+      if (mounted) _notice(l.cloudNoteBranchesUnavailable);
+    } finally {
+      if (mounted) setState(() => _reviewingBranches = false);
     }
-    if (!mounted) return;
+  }
+
+  Future<_NoteReview?> _chooseResolution(CloudItem current) async {
+    final l = AppL10n.of(context);
+    final service = widget.service;
+    final heads = service.noteHeads(current);
+    final versions = <_LoadedBranch>[];
+    try {
+      final ordered = [
+        current,
+        for (final head in heads)
+          if (head.contentId != current.contentId) head,
+      ];
+      for (final head in ordered.take(CloudItem.maxNoteParents)) {
+        versions.add(_LoadedBranch(head, await service.loadTextNote(head)));
+        if (!mounted || ModalRoute.of(context)?.isCurrent != true) return null;
+      }
+    } catch (_) {
+      if (mounted) _notice(l.cloudNoteBranchesUnavailable);
+      return null;
+    }
+    if (!mounted) return null;
     final resolution = await showDialog<_ConflictResolution>(
       context: context,
+      useRootNavigator: false,
       barrierDismissible: false,
       builder: (context) => _ConflictDialog(
         versions: versions,
@@ -111,26 +135,32 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
         draftBody: _body.text,
       ),
     );
-    if (!mounted || resolution == null) return;
-    _item = current;
-    if (resolution.useRemote) {
-      final currentVersion = versions
-          .where((version) => version.item.contentId == _item!.contentId)
-          .first;
-      _title.text = currentVersion.item.name;
-      _body.text = currentVersion.body;
-    } else {
-      _title.text = resolution.title;
-      _body.text = resolution.body;
+    if (!mounted ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        resolution == null) {
+      return null;
     }
-    setState(() {
-      _mergeParents = {for (final head in selectedHeads) head.contentId!};
-    });
-    _notice(l.cloudNoteMergeReady);
+    return _NoteReview(
+      cloudVersion: versions.first,
+      heads: heads,
+      parents: {for (final version in versions) version.item.contentId!},
+      resolution: resolution,
+    );
+  }
+
+  void _applyResolution(_NoteReview review) {
+    final cloud = review.cloudVersion;
+    _item = cloud.item;
+    _heads = review.heads;
+    _savedTitle = cloud.item.name;
+    _savedBody = cloud.body;
+    final resolution = review.resolution;
+    _title.text = resolution.useRemote ? _savedTitle : resolution.title;
+    _body.text = resolution.useRemote ? _savedBody : resolution.body;
   }
 
   Future<void> _save() async {
-    if (_loading || _saving) return;
+    if (_loading || _busy) return;
     final l = AppL10n.of(context);
     if (_title.text.trim().isEmpty) {
       _notice(l.cloudNoteTitleRequired);
@@ -157,59 +187,11 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
           Navigator.pop(context, saved);
           return;
         } on CloudEditConflict catch (conflict) {
-          final remoteBody = await widget.service.loadTextNote(
-            conflict.current,
-          );
-          if (!mounted) return;
-          _item = conflict.current;
-          _heads = widget.service.noteHeads(conflict.current);
-          final selectedHeads = [
-            for (final head in _heads)
-              if (head.contentId == conflict.current.contentId) head,
-            for (final head in _heads)
-              if (head.contentId != conflict.current.contentId) head,
-          ].take(CloudItem.maxNoteParents).toList();
-          final versions = <_LoadedBranch>[];
-          var allLoaded = true;
-          for (final head in selectedHeads) {
-            try {
-              versions.add(
-                _LoadedBranch(
-                  head,
-                  head.contentId == conflict.current.contentId
-                      ? remoteBody
-                      : await widget.service.loadTextNote(head),
-                ),
-              );
-            } catch (_) {
-              allLoaded = false;
-              break;
-            }
-          }
-          if (!mounted) return;
-          if (!allLoaded) {
-            _notice(l.cloudNoteBranchesUnavailable);
-            return;
-          }
-          final resolution = await showDialog<_ConflictResolution>(
-            context: context,
-            barrierDismissible: false,
-            builder: (context) => _ConflictDialog(
-              versions: versions,
-              draftTitle: _title.text,
-              draftBody: _body.text,
-            ),
-          );
-          if (!mounted || resolution == null) return;
-          if (resolution.useRemote) {
-            _title.text = _savedTitle = conflict.current.name;
-            _body.text = _savedBody = remoteBody;
-            _mergeParents = null;
-            return;
-          }
-          _title.text = resolution.title;
-          _body.text = resolution.body;
-          _mergeParents = {for (final head in selectedHeads) head.contentId!};
+          final review = await _chooseResolution(conflict.current);
+          if (!mounted || review == null) return;
+          _applyResolution(review);
+          _mergeParents = review.resolution.useRemote ? null : review.parents;
+          if (review.resolution.useRemote) return;
           if (_title.text.trim().isEmpty) {
             _notice(l.cloudNoteTitleRequired);
             return;
@@ -233,13 +215,13 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
   /// whole mechanism. The reference can therefore outlive the object it names,
   /// which the preview answers for by drawing a dead one as unavailable.
   Future<void> _attach() async {
-    if (_loading || _saving) return;
+    if (_loading || _busy) return;
     final picked = await pickCloudAttachment(
       context,
       widget.service,
       excludeItemId: _item?.id,
     );
-    if (picked == null || !mounted) return;
+    if (picked == null || !mounted || _busy) return;
     final edit = insertCloudAttachment(
       _body.text,
       _body.selection,
@@ -293,7 +275,7 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
               icon: const Icon(Icons.attach_file),
               // Insertion targets the body's caret, and in read mode there is
               // no caret to target.
-              onPressed: _loading || _saving || _loadError != null || _preview
+              onPressed: _loading || _busy || _loadError != null || _preview
                   ? null
                   : _attach,
             ),
@@ -306,10 +288,10 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
                   : () => setState(() => _preview = !_preview),
             ),
             TextButton.icon(
-              onPressed: _loading || _saving || _loadError != null
+              onPressed: _loading || _busy || _loadError != null
                   ? null
                   : _save,
-              icon: _saving
+              icon: _busy
                   ? const SizedBox.square(
                       dimension: 16,
                       child: CircularProgressIndicator(strokeWidth: 2),
@@ -340,7 +322,7 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
                                 ? null
                                 : Text(l.cloudNoteMergeReady),
                             trailing: TextButton(
-                              onPressed: _reviewBranches,
+                              onPressed: _busy ? null : _reviewBranches,
                               child: Text(l.cloudNoteReviewBranches),
                             ),
                           ),
@@ -349,7 +331,7 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
                       ],
                       TextField(
                         controller: _title,
-                        readOnly: _saving,
+                        readOnly: _busy,
                         onChanged: (_) => setState(() {}),
                         autofocus: _item == null,
                         maxLength: 512,
@@ -405,7 +387,7 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
                               )
                             : TextField(
                                 controller: _body,
-                                readOnly: _saving,
+                                readOnly: _busy,
                                 onChanged: (_) => setState(() {}),
                                 expands: true,
                                 minLines: null,
@@ -426,6 +408,20 @@ class _CloudNoteEditorScreenState extends State<CloudNoteEditorScreen> {
       ),
     );
   }
+}
+
+class _NoteReview {
+  const _NoteReview({
+    required this.cloudVersion,
+    required this.heads,
+    required this.parents,
+    required this.resolution,
+  });
+
+  final _LoadedBranch cloudVersion;
+  final List<CloudItem> heads;
+  final Set<String> parents;
+  final _ConflictResolution resolution;
 }
 
 class _ConflictResolution {
@@ -540,6 +536,10 @@ class _ConflictDialogState extends State<_ConflictDialog> {
         ),
       ),
       actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(l.actionCancel),
+        ),
         TextButton(
           onPressed: () =>
               Navigator.pop(context, const _ConflictResolution.remote()),

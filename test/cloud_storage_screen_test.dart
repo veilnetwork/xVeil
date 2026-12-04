@@ -864,7 +864,7 @@ void main() {
     expect(await service.loadTextNote(updated), 'second body');
   });
 
-  testWidgets('note editor exposes a merge choice on a stale revision', (
+  testWidgets('cancelling a note conflict keeps the merge choice on retry', (
     tester,
   ) async {
     final storage = FakeHvContainer().storage();
@@ -901,7 +901,7 @@ void main() {
     await tester.tap(find.text('Conflict note'));
     await _pumpTransition(tester);
 
-    await service.saveTextNote(
+    final remote = await service.saveTextNote(
       itemId: original.id,
       expectedRevision: original.revision,
       expectedContentId: original.contentId,
@@ -915,11 +915,37 @@ void main() {
     expect(find.text('This note changed on another device'), findsOneWidget);
     expect(find.textContaining('remote v2'), findsOneWidget);
     expect(find.text('local draft'), findsWidgets);
+
+    await tester.binding.handlePopRoute();
+    await _pumpTransition(tester);
+    expect(
+      await service.loadTextNote((await service.listItems()).single),
+      'remote v2',
+    );
+    expect(find.text('local draft'), findsOneWidget);
+    await tester.tap(find.text('Save'));
+    await _pumpTransition(tester);
+    expect(find.textContaining('remote v2'), findsOneWidget);
+
+    await service.saveTextNote(
+      itemId: remote.id,
+      expectedRevision: remote.revision,
+      expectedContentId: remote.contentId,
+      title: 'Conflict note',
+      body: 'remote v3',
+    );
+    await tester.tap(find.text('Save merged version'));
+    await _pumpTransition(tester);
+    expect(find.textContaining('remote v3'), findsOneWidget);
+    expect(
+      await service.loadTextNote((await service.listItems()).single),
+      'remote v3',
+    );
     await tester.tap(find.text('Save merged version'));
     await _pumpTransition(tester);
 
     final merged = (await service.listItems()).single;
-    expect(merged.revision, 3);
+    expect(merged.revision, 4);
     expect(await service.loadTextNote(merged), 'local draft');
   });
 
@@ -992,10 +1018,44 @@ void main() {
     await tester.tap(find.text('Branch UI'));
     await _pumpTransition(tester);
     expect(find.text('Review versions'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, 'unpublished draft');
+    final draftInVersionPreview = find.byWidgetPredicate(
+      (widget) =>
+          widget is SelectableText &&
+          (widget.data?.contains('unpublished draft') ?? false),
+    );
+    await tester.tap(find.text('Review versions'));
+    await _pumpTransition(tester);
+    final originalCloudVersion = find.textContaining('right branch');
+    final showedOriginalCloudVersion =
+        originalCloudVersion.evaluate().isNotEmpty;
+    final showedDraftAsCloudVersion = draftInVersionPreview.evaluate().isNotEmpty;
+    await tester.binding.handlePopRoute();
+    await _pumpTransition(tester);
+
+    final beforeRemoteEdit = (await service.listItems()).single;
+    await service.saveTextNote(
+      itemId: beforeRemoteEdit.id,
+      expectedRevision: beforeRemoteEdit.revision,
+      expectedContentId: beforeRemoteEdit.contentId,
+      title: 'Branch UI',
+      body: 'updated right branch',
+    );
     await tester.tap(find.text('Review versions'));
     await _pumpTransition(tester);
     expect(find.textContaining('left branch'), findsOneWidget);
-    expect(find.textContaining('right branch'), findsWidgets);
+    expect(find.textContaining('updated right branch'), findsOneWidget);
+    expect(find.text('unpublished draft'), findsWidgets);
+    expect(draftInVersionPreview, findsNothing);
+    expect(showedOriginalCloudVersion, isTrue);
+    expect(showedDraftAsCloudVersion, isFalse);
+    await tester.tap(find.text('Use cloud version'));
+    await _pumpTransition(tester);
+    expect(find.text('updated right branch'), findsOneWidget);
+    expect(find.textContaining('Merge prepared'), findsWidgets);
+
+    await tester.tap(find.text('Review versions'));
+    await _pumpTransition(tester);
     await tester.enterText(find.byType(TextField).last, 'merged in UI');
     await tester.tap(find.text('Save merged version'));
     await _pumpTransition(tester);
@@ -1004,7 +1064,7 @@ void main() {
     await _pumpTransition(tester);
 
     final merged = (await service.listItems()).single;
-    expect(merged.revision, 3);
+    expect(merged.revision, 4);
     expect(service.noteHeads(merged), hasLength(1));
     expect(await service.loadTextNote(merged), 'merged in UI');
   });
