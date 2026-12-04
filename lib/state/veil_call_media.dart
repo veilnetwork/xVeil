@@ -774,7 +774,6 @@ class VeilCallMediaController implements CallMediaController {
   // Retain Camera2/JNI and plugin platform-stop replies under the engine after
   // the field is null, so session teardown cannot release the call slot early.
   final _nativeRetirements = Map<VeilMediaEngine, Set<Future<void>>>.identity();
-  final _androidCameraCloses = AndroidCameraCloseTracker();
   final _microphoneForeground = AndroidCallForegroundService.bind();
   final _cameraLifetime = CaptureResourceLifetime.current();
   final _networkActivity = CallNetworkActivity.shared;
@@ -3237,7 +3236,10 @@ class VeilCallMediaController implements CallMediaController {
   Future<void> _retireAndroidPluginCamera(
     VeilMediaEngine? engine,
     AndroidCameraCapture camera,
-  ) => _retireNativeSource(engine, () => _androidCameraCloses.close(camera));
+  ) => _retireNativeSource(
+    engine,
+    () => AndroidCameraCloseTracker.forBackend(camera).close(camera),
+  );
 
   Future<void> _stopSession({
     required bool clearActiveCall,
@@ -4434,7 +4436,8 @@ class VeilCallMediaController implements CallMediaController {
     }
     bool stillStarting() => operation == _cameraOperationEpoch && mayCapture();
     if (!stillStarting()) return;
-    var closing = _androidCameraCloses.prepareToOpen();
+    final cameraCloses = AndroidCameraCloseTracker.forBackend();
+    var closing = cameraCloses.prepareToOpen();
     while (closing != null) {
       final closed = await closing;
       if (!stillStarting()) return;
@@ -4446,7 +4449,7 @@ class VeilCallMediaController implements CallMediaController {
         if (reportOutcome) _reportCameraStartOutcome(engine, false);
         return;
       }
-      closing = _androidCameraCloses.prepareToOpen();
+      closing = cameraCloses.prepareToOpen();
     }
     if (_androidNativeCam != null || _androidCam != null) return;
     final profile = highQuality ? _directVideoProfile : _anonymousVideoProfile;

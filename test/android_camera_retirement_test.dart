@@ -89,6 +89,23 @@ void main() {
     });
   });
 
+  test('profile retirement clears a previously refused camera close', () async {
+    expect(
+      await capture.startAndroid420((_, _, _, _, _, _, _, _, _, _) => true),
+      isTrue,
+    );
+    final tracker = AndroidCameraCloseTracker.forBackend(capture);
+    platform.refuseDispose = true;
+    await expectLater(tracker.close(capture), throwsA(isA<Exception>()));
+    platform.refuseDispose = false;
+    await capture.retire();
+    expect(platform.disposals, 2);
+
+    final remaining = tracker.prepareToOpen();
+    await remaining;
+    expect(remaining, isNull, reason: 'retirement already released this camera');
+  });
+
   test(
     'a recovered camera can still report a later terminal failure',
     () async {

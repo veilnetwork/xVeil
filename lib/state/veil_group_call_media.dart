@@ -463,7 +463,6 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
   Timer? _statsTimer;
   Timer? _frameTimer;
   AndroidCameraCapture? _androidCamera;
-  final _androidCameraCloses = AndroidCameraCloseTracker();
   int _cameraIntentEpoch = 0;
   // Camera and screen commands can detach a source outside the lifecycle lane.
   // Keep known stop replies with their engine, including late cleanup.
@@ -1929,7 +1928,10 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
   Future<void> _retireCamera(
     GroupAudioEngine? engine,
     AndroidCameraCapture camera,
-  ) => _retireCapture(engine, () => _androidCameraCloses.close(camera));
+  ) => _retireCapture(
+    engine,
+    () => AndroidCameraCloseTracker.forBackend(camera).close(camera),
+  );
 
   Future<void> _retireScreen(
     GroupAudioEngine? engine,
@@ -2110,7 +2112,8 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
         identical(_screenStarting, screenRequest) &&
         _androidCamera == null;
     if (!stillStarting()) return;
-    var closing = _androidCameraCloses.prepareToOpen();
+    final cameraCloses = AndroidCameraCloseTracker.forBackend();
+    var closing = cameraCloses.prepareToOpen();
     while (closing != null) {
       final closed = await closing;
       if (!stillStarting()) return;
@@ -2122,7 +2125,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
         );
         return;
       }
-      closing = _androidCameraCloses.prepareToOpen();
+      closing = cameraCloses.prepareToOpen();
     }
     final camera = _createAndroidCamera();
     _androidCamera = camera;

@@ -819,6 +819,68 @@ void main() {
     );
   }
 
+  test(
+    'the next call can recover a CameraX close refused by the old call',
+    () async {
+      final previous = CameraPlatform.instance;
+      final platform = RetirementCameraPlatform();
+      CameraPlatform.instance = platform;
+      final slot = CallSlot();
+      final oldCamera = _ObservedPluginCamera();
+      final nextCamera = _ObservedPluginCamera();
+      final oldWire = _Wire(), nextWire = _Wire();
+
+      VeilCallMediaController media(_ObservedPluginCamera camera) {
+        final engine = _Engine();
+        return VeilCallMediaController(
+          _Transport(),
+          engineFactory:
+              ({required veilChan, required localId, required peerId}) =>
+                  engine,
+          androidCameraCapture: true,
+          nativeCameraFactory: () => _NativeCamera(false),
+          cameraCaptureFactory: (_, _) => camera,
+        );
+      }
+
+      final oldMedia = media(oldCamera), nextMedia = media(nextCamera);
+      final oldCall = CallService(oldWire, media: oldMedia, callSlot: slot)
+        ..start();
+      final nextCall = CallService(nextWire, media: nextMedia, callSlot: slot);
+      try {
+        await _connect(oldCall, oldWire);
+        expect(await oldCamera.opened.future, isTrue);
+        final oldId = platform.errors.keys.single;
+        platform.refuseDispose = true;
+        await oldCall.setCameraEnabled(false);
+        expect(platform.disposals, 1);
+        expect(platform.errors, contains(oldId));
+        await oldCall.hangup();
+        await pumpEventQueue();
+        expect(slot.owner, isNull);
+
+        platform.refuseDispose = false;
+        nextCall.start();
+        await _connect(nextCall, nextWire);
+        expect(await nextCamera.opened.future, isTrue);
+        expect(platform.errors, isNot(contains(oldId)));
+        expect(platform.disposals, 2);
+        expect(nextCall.current?.micOn, isTrue);
+        expect(nextCall.current?.cameraOn, isTrue);
+      } finally {
+        platform.refuseDispose = false;
+        oldCall.dispose();
+        nextCall.dispose();
+        await oldMedia.stop();
+        await nextMedia.stop();
+        await oldCamera.stop();
+        await nextCamera.stop();
+        await pumpEventQueue();
+        CameraPlatform.instance = previous;
+      }
+    },
+  );
+
   for (final fail in [false, true]) {
     test(
       'reentrant media teardown shares call slot release: fail=$fail',

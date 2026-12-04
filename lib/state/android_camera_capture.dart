@@ -3,7 +3,7 @@ import 'dart:isolate';
 
 import 'package:camera/camera.dart';
 import 'package:camera_platform_interface/camera_platform_interface.dart'
-    show CameraErrorEvent;
+    show CameraErrorEvent, CameraPlatform;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -42,6 +42,27 @@ final ValueNotifier<CameraController?> androidCallCameraPreviewController =
 /// Register the close before notifying listeners that the preview is gone.
 class AndroidCameraCloseTracker {
   static const restartWait = Duration(seconds: 5);
+  static final _trackers = Expando<AndroidCameraCloseTracker>();
+
+  // The backend owns the camera across calls and their controllers. When
+  // stopping a capture, use the backend it actually opened.
+  static AndroidCameraCloseTracker forBackend([AndroidCameraCapture? camera]) {
+    final platform =
+        camera?._controllers.values.firstOrNull?.platform ??
+        CameraPlatform.instance;
+    return _trackers[platform] ??= AndroidCameraCloseTracker();
+  }
+
+  static void _forgetReleased(
+    AndroidCameraCapture camera,
+    CameraPlatform platform,
+  ) {
+    final closing = _trackers[platform]?._closing;
+    // Profile retirement can complete an earlier failed close independently.
+    // Leave an in-flight close registered until its own reply settles.
+    if (closing != null && closing[camera] == null) closing.remove(camera);
+  }
+
   // Null records a returned error. The same source still owns its backend
   // and a later attempt must retry its close before opening another camera.
   final _closing = Map<AndroidCameraCapture, Future<void>?>.identity();
@@ -58,7 +79,11 @@ class AndroidCameraCloseTracker {
           closing.complete();
         },
         onError: (Object error, StackTrace stack) {
-          _closing[camera] = null;
+          if (camera._controllers.isEmpty) {
+            _closing.remove(camera);
+          } else {
+            _closing[camera] = null;
+          }
           closing.completeError(error, stack);
         },
       ),
@@ -687,6 +712,7 @@ class AndroidCameraCapture implements CaptureResource {
     if (owner == null) return;
     await owner.close();
     _controllers.remove(controller);
+    AndroidCameraCloseTracker._forgetReleased(this, owner.platform);
   }
 
   Future<void> _teardown() {
