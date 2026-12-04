@@ -48,6 +48,7 @@ class _ObservedDrain extends MailboxOrchestrator {
     required Future<bool> Function(Uint8List) alreadyHave,
     List<NodeId> knownRelays = const [],
     bool Function()? shouldContinue,
+    Future<void>? cancelled,
     Future<bool> Function(DrainedMessage)? onMessage,
   }) async {
     try {

@@ -210,6 +210,7 @@ class MailboxService implements MailboxSink {
   Future<void>? _startInFlight;
   Completer<void>? _registrationAdmission;
   Completer<void>? _drainCompletion;
+  Completer<void>? _drainCancellation;
   // Relay candidates kept so the periodic tick can KEEP retrying registration
   // until one resolves (a relay's published key can appear minutes after we
   // first look — e.g. a just-restarted relay), not just during start()'s window.
@@ -667,6 +668,7 @@ class MailboxService implements MailboxSink {
       // when the stack comes back up.
       if (e.toString().contains('handle already closed')) {
         _handleDead = true;
+        _cancelDrain();
         _drainTimer?.cancel();
         _drainTimer = null;
         devLog(
@@ -882,12 +884,21 @@ class MailboxService implements MailboxSink {
   set backgroundDrainPaused(bool value) {
     if (_backgroundDrainPaused == value) return;
     _backgroundDrainPaused = value;
+    if (value) _cancelDrain();
     if (!value && !_disposed && !_handleDead && _drainTimer != null) {
       // A call can last longer than the idle backoff. Once media releases the
       // gate, look for mail promptly instead of waiting several more minutes.
       _drainSkips = 0;
       _emptyDrainStreak = 0;
+      if (_draining) _pendingDrainNudge = true;
       unawaited(_drainTick());
+    }
+  }
+
+  void _cancelDrain() {
+    final cancellation = _drainCancellation;
+    if (cancellation != null && !cancellation.isCompleted) {
+      cancellation.complete();
     }
   }
 
@@ -897,6 +908,7 @@ class MailboxService implements MailboxSink {
     _draining = true;
     final completion = Completer<void>();
     _drainCompletion = completion;
+    _drainCancellation = Completer<void>();
     final wakeRelays = _pendingWakeRelays.whereType<NodeId>().toList();
     final hasWake = _pendingWakeRelays.isNotEmpty;
     final targetedWake =
@@ -912,6 +924,8 @@ class MailboxService implements MailboxSink {
         ? _runWakeDrain(wakeRelays)
         : _runDrainTick(discoveryOnly: discoveryOnly && !hasWake && !nudged);
     return drain.whenComplete(() {
+      _cancelDrain();
+      _drainCancellation = null;
       _draining = false;
       if (identical(_drainCompletion, completion)) _drainCompletion = null;
       if (!completion.isCompleted) completion.complete();
@@ -932,6 +946,10 @@ class MailboxService implements MailboxSink {
     // in place for any missed wake and keep its idle back-off independent.
     try {
       await _drainRelays(relays);
+      if (_drainCancellation?.isCompleted == true) {
+        if (!_disposed && !_handleDead) _pendingWakeRelays.addAll(relays);
+        return;
+      }
       _unpolledRelays.removeAll(relays);
     } catch (_) {
       for (final relay in relays) {
@@ -947,6 +965,7 @@ class MailboxService implements MailboxSink {
         authCookie: Uint8List(0), // ignored on the network path
         ourCertVersion: _ourCertVersion,
         knownRelays: relays,
+        cancelled: _drainCancellation?.future,
         shouldContinue: () =>
             !backgroundDrainPaused && !_disposed && !_handleDead,
         // The messaging layer deduplicates by content ID. Deliver each blob
@@ -1131,6 +1150,7 @@ class MailboxService implements MailboxSink {
     if (_disposed) return;
     _disposed = true;
     _handleDead = true;
+    _cancelDrain();
     if (!_disposeSignal.isCompleted) _disposeSignal.complete();
     _drainTimer?.cancel();
     _drainTimer = null;

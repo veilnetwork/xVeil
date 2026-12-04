@@ -122,6 +122,9 @@ abstract class GroupCallMediaController {
   DateTime? lastMediaRxAt(NodeId peer) => null;
   bool get supportsAudioReceiveStats => false;
   DateTime? lastAudioRxAt(NodeId peer) => null;
+  bool get supportsVideoReceiveStats => false;
+  DateTime? lastVideoRxAt(NodeId peer) => null;
+  bool get videoSendingPaused => false;
 
   /// Drop any cached media channel toward [peer] so the next roster sync
   /// dials a fresh one. A JOIN signal from an already-known participant means
@@ -183,6 +186,9 @@ class GroupCallService {
   Timer? _reannounceTimer;
   DateTime? _lastMediaRepairJoinAt;
   final Map<String, DateTime> _audioExpectedSince = {};
+  final _videoExpectedSince = <String, DateTime>{};
+  final _videoRepairAt = <String, DateTime>{};
+  final _incomingVideoRepairAt = <String, DateTime>{};
   final List<Timer> _channelEpochReannounceTimers = [];
   GroupCall? _current;
   bool _started = false;
@@ -781,6 +787,20 @@ class GroupCallService {
           await _media?.invalidatePeerChannel(signal.author);
         }
         await _syncMedia();
+      case GroupCallSignalType.repairVideo:
+        final capture = _localMedia(call);
+        final now = _now();
+        final previous = _incomingVideoRepairAt[signal.author.hex];
+        if (call.status == GroupCallStatus.active &&
+            call.isJoined(_groups.selfId) &&
+            call.participants.containsKey(signal.author.hex) &&
+            (capture.video || capture.screen) &&
+            (previous == null ||
+                now.difference(previous) >= kGroupCallMediaRepairMinInterval)) {
+          _incomingVideoRepairAt[signal.author.hex] = now;
+          await _media?.invalidatePeerChannel(signal.author);
+          if (_stillOn(call)) await _syncMedia();
+        }
       case GroupCallSignalType.heartbeat:
         _touchParticipant(signal, joinedIfMissing: false);
       case GroupCallSignalType.renegotiate:
@@ -865,6 +885,8 @@ class GroupCallService {
       call.participants,
     )..remove(signal.author.hex);
     _audioExpectedSince.remove(signal.author.hex);
+    _videoExpectedSince.remove(signal.author.hex);
+    _videoRepairAt.remove(signal.author.hex);
     if (call.status == GroupCallStatus.ringing && participants.isEmpty) {
       // Other participants may still announce this room, so withdraw this
       // ring and leave any later passive invitation available.
@@ -1042,6 +1064,19 @@ class GroupCallService {
         (applyMedia && incomingMedia.audio && !existing.media.audio)) {
       _audioExpectedSince[signal.author.hex] = now;
     }
+    if (applyMedia) {
+      final was = existing?.media;
+      final visual = incomingMedia.video || incomingMedia.screen;
+      if (!visual) {
+        _videoExpectedSince.remove(signal.author.hex);
+        _videoRepairAt.remove(signal.author.hex);
+      } else if (was?.video != incomingMedia.video ||
+          was?.screen != incomingMedia.screen ||
+          signal.type == GroupCallSignalType.join) {
+        _videoExpectedSince[signal.author.hex] = now;
+        _videoRepairAt.remove(signal.author.hex);
+      }
+    }
     participants[signal.author.hex] = existing == null
         ? GroupCallParticipant(
             nodeId: signal.author,
@@ -1110,8 +1145,12 @@ class GroupCallService {
 
   CallMedia _localMedia(GroupCall call) => CallMedia(
     audio: call.micOn,
-    video: call.media.video && call.cameraOn,
-    screen: call.media.video && call.screenOn,
+    video:
+        call.media.video && call.cameraOn && _media?.videoSendingPaused != true,
+    screen:
+        (call.media.video || call.media.screen) &&
+        call.screenOn &&
+        _media?.videoSendingPaused != true,
   );
 
   /// A media circuit can silently black-hole: the sender's channel resolved a
@@ -1169,6 +1208,45 @@ class GroupCallService {
     );
   }
 
+  Future<void> _maybeRequestVideoRepair(GroupCall call) async {
+    final media = _media;
+    if (media == null ||
+        !media.supportsVideoReceiveStats ||
+        call.status != GroupCallStatus.active) {
+      return;
+    }
+    final now = _now();
+    for (final participant in call.participants.values) {
+      final peer = participant.nodeId;
+      if (peer == _groups.selfId ||
+          !(participant.media.video || participant.media.screen)) {
+        continue;
+      }
+      final expected = _videoExpectedSince[peer.hex] ?? participant.joinedAt;
+      final video = media.lastVideoRxAt(peer);
+      final since = video != null && video.isAfter(expected) ? video : expected;
+      final previous = _videoRepairAt[peer.hex];
+      if (now.difference(since) < kGroupCallMediaRepairSilence * 2 ||
+          (previous != null && (video == null || !video.isAfter(previous)))) {
+        continue;
+      }
+      _videoRepairAt[peer.hex] = now;
+      final attempt = _callAttemptEpoch;
+      final sent = await _groups.broadcastGroupCallSignal(
+        call.groupId,
+        channelId: call.channelId,
+        callId: call.callId,
+        type: GroupCallSignalType.repairVideo,
+        target: peer,
+        canPublish: () => _stillCurrent(call, attempt) != null,
+      );
+      if (sent == null && _videoRepairAt[peer.hex] == now) {
+        _videoRepairAt.remove(peer.hex);
+      }
+      return;
+    }
+  }
+
   Future<void> _heartbeat() async {
     final call = _current;
     if (call == null || !call.isLive || !call.isJoined(_groups.selfId)) return;
@@ -1187,6 +1265,7 @@ class GroupCallService {
       ),
     );
     _maybeRequestMediaRepair(call);
+    unawaited(_maybeRequestVideoRepair(call));
     final now = _now();
     final participants = Map<String, GroupCallParticipant>.from(
       call.participants,
@@ -1200,6 +1279,10 @@ class GroupCallService {
           : participant.lastSeenAt;
       if (now.difference(aliveAt) > kGroupCallLivenessTimeout) {
         participants.remove(participant.nodeId.hex);
+        _audioExpectedSince.remove(participant.nodeId.hex);
+        _videoExpectedSince.remove(participant.nodeId.hex);
+        _videoRepairAt.remove(participant.nodeId.hex);
+        _incomingVideoRepairAt.remove(participant.nodeId.hex);
         changed = true;
       }
     }
@@ -1334,6 +1417,9 @@ class GroupCallService {
     ++_callAttemptEpoch;
     _settlePendingSetup();
     _audioExpectedSince.clear();
+    _videoExpectedSince.clear();
+    _videoRepairAt.clear();
+    _incomingVideoRepairAt.clear();
     _lastMediaRepairJoinAt = null;
     if (roomOver) {
       // The room itself is finished (admin end / membership lost): bury the

@@ -25,6 +25,7 @@ enum GroupCallSignalType {
   renegotiate,
   busy,
   unknown,
+  repairVideo,
 }
 
 T _enumFromIndex<T>(List<T> values, Object? raw, T fallback) {

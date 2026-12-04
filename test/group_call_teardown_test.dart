@@ -125,6 +125,7 @@ class _FakeGroups implements GroupService {
     CallMedia? media,
     CallEndReason? reason,
     bool Function()? canPublish,
+    NodeId? target,
   }) async {
     _maybeFail(type.name);
     final refusal = refuseNextSend;

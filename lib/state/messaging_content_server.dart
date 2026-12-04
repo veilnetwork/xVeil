@@ -445,7 +445,10 @@ extension _MessagingContentServer on MessagingService {
           'xVeil[content]: stream-accept anon <- ${peer.short} '
           '(${provenance.name})',
     );
-    _contentStreams.runServe(stream, () => _serveStream(peer, stream));
+    _contentStreams.runServe(
+      stream,
+      (shutdown) => _serveStream(peer, stream, shutdown),
+    );
   }
 
   /// The DIRECT serve lane, where the opposite is true: veil reads the
@@ -462,7 +465,7 @@ extension _MessagingContentServer on MessagingService {
     SenderProvenance provenance,
     ReliableStream stream,
   ) {
-    _contentStreams.runServe(stream, () async {
+    _contentStreams.runServe(stream, (shutdown) async {
       if (!provenance.isAuthenticated) {
         devLog(
           () =>
@@ -471,7 +474,7 @@ extension _MessagingContentServer on MessagingService {
               'is a claim, not a contact',
         );
         try {
-          await stream.close();
+          await shutdown.close();
         } catch (_) {}
         return;
       }
@@ -485,12 +488,12 @@ extension _MessagingContentServer on MessagingService {
               'xVeil[content]: stream-accept p2p <- ${peer.short} '
               '(${provenance.name})',
         );
-        await _serveStream(peer, stream);
+        await _serveStream(peer, stream, shutdown);
         return;
       }
       devLog(() => 'xVeil[content]: stream-accept p2p DENIED <- ${peer.short}');
       try {
-        await stream.close();
+        await shutdown.close();
       } catch (_) {}
     });
   }
@@ -498,7 +501,11 @@ extension _MessagingContentServer on MessagingService {
   /// Serve one inbound bulk stream: read the 32-byte contentId, then write the
   /// manifest + the file bytes from our source (live serve-from-source, or a
   /// durable re-open). Closes the stream (EOF) when done / on any failure.
-  Future<void> _serveStream(NodeId peer, ReliableStream stream) async {
+  Future<void> _serveStream(
+    NodeId peer,
+    ReliableStream stream,
+    _ContentStreamShutdown shutdown,
+  ) async {
     ServeSource? durable; // opened just for this serve (closed in finally)
     String? activeCid;
     var failed = false;
@@ -783,9 +790,9 @@ extension _MessagingContentServer on MessagingService {
       }
       try {
         if (failed) {
-          await stream.abort();
+          await shutdown.abort();
         } else {
-          await stream.close();
+          await shutdown.close();
         }
       } catch (e) {
         if (!failed) {

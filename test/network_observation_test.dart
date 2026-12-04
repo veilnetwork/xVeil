@@ -79,6 +79,55 @@ void main() {
     );
   });
 
+  test('a lost fallback subscription attaches to its replacement', () async {
+    final streams = _RestartableConnectivity();
+    final fallback = NetworkObservationSource(streams, isAndroid: false);
+    final observations = <NetworkAttachment>[];
+    final subscription = fallback.changes.listen((value) {
+      observations.add(value.attachment);
+    });
+    try {
+      streams.first.add([ConnectivityResult.wifi]);
+      await flush();
+      streams.streamsExposed = 1;
+      await streams.first.close();
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      expect(streams.second.hasListener, isTrue);
+      streams.second.add([ConnectivityResult.ethernet]);
+      expect(observations.last, NetworkAttachment.ethernet);
+    } finally {
+      await subscription.cancel();
+      await fallback.dispose();
+      await streams.second.close();
+    }
+  });
+
+  test('a parked fallback snapshot expires and permits another snapshot', () {
+    fakeAsync((clock) {
+      final streams = _RestartableConnectivity();
+      final fallback = NetworkObservationSource(streams, isAndroid: false);
+      final gate = Completer<List<ConnectivityResult>>();
+      streams.read = () => gate.future;
+      Object? failure;
+      NetworkObservation? recovered;
+      unawaited(fallback.current().then<void>((_) {}, onError: (Object error) {
+        failure = error;
+      }));
+      clock.elapse(const Duration(seconds: 4));
+      expect(failure, isA<TimeoutException>());
+      streams.read = () async => [ConnectivityResult.ethernet];
+      unawaited(fallback.current().then((value) => recovered = value));
+      clock.flushMicrotasks();
+      expect(recovered?.attachment, NetworkAttachment.ethernet);
+      expect(streams.readCalls, 2);
+      gate.complete([ConnectivityResult.wifi]);
+      unawaited(fallback.dispose());
+      unawaited(streams.first.close());
+      unawaited(streams.second.close());
+      clock.flushMicrotasks();
+    });
+  });
+
   test(
     'replacement during IPC retains newest revision without overlapping notifications',
     () async {
@@ -328,4 +377,20 @@ void main() {
     expect(value.revision, 2);
     expect(value.metered, isNull);
   });
+}
+
+class _RestartableConnectivity implements Connectivity {
+  final first = StreamController<List<ConnectivityResult>>.broadcast(sync: true);
+  final second = StreamController<List<ConnectivityResult>>.broadcast(sync: true);
+  int streamsExposed = 0;
+  int readCalls = 0;
+  Future<List<ConnectivityResult>> Function() read = () async => [ConnectivityResult.wifi];
+  @override
+  Future<List<ConnectivityResult>> checkConnectivity() {
+    readCalls++;
+    return read();
+  }
+  @override
+  Stream<List<ConnectivityResult>> get onConnectivityChanged =>
+    streamsExposed == 0 ? first.stream : second.stream;
 }

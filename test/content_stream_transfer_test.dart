@@ -2921,6 +2921,26 @@ void main() {
     },
   );
 
+  test('dispose interrupts graceful close of a serving stream', () async {
+    final cid = await advertiseFromA(_rnd(90000, 703), name: 'close-serve.bin');
+    final stream = Completer<_HeldCloseStream>();
+    tA.acceptStreamWrappers.add((inner) {
+      final held = _HeldCloseStream(inner);
+      stream.complete(held);
+      return held;
+    });
+    expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+    final held = await stream.future.timeout(const Duration(seconds: 5));
+    try {
+      await held.closing.future.timeout(const Duration(seconds: 5));
+      await mA.dispose().timeout(const Duration(milliseconds: 500));
+      expect(held.aborts, 1);
+    } finally {
+      held.release.complete();
+      await mA.dispose().timeout(const Duration(seconds: 2));
+    }
+  });
+
   test('dispose aborts a pull while its graceful close is pending', () async {
     final cid = await advertiseFromA(_rnd(90000, 703), name: 'close.bin');
     final stream = Completer<_HeldCloseStream>();

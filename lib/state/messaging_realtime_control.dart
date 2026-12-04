@@ -776,7 +776,8 @@ class _MessagingRealtimeControl {
     // contact identity lane. Transport acceptance on an admitted realtime
     // session does not prove the other endpoint can decrypt its ratchet frame.
     // The signed group event and durable id still deduplicate accepted copies.
-    if (signal.type == GroupCallSignalType.heartbeat) {
+    if (signal.type == GroupCallSignalType.heartbeat ||
+        signal.type == GroupCallSignalType.repairVideo) {
       await _sendCallLive(
         peer,
         envelope.encode(),

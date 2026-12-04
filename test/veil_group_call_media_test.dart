@@ -135,6 +135,41 @@ class _CancelledStartEngine extends _FakeEngine {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('a pending peer cannot hold another channel or group shutdown', () async {
+    final self = _id(1), slow = _id(2), ready = _id(3);
+    final gate = _StartGate('channel');
+    final transport = _CancelledStartTransport(self, gate);
+    final engine = _FakeEngine();
+    final controller = VeilGroupCallMediaController(
+      transport, roomMediaSecret: _room(), engineFactory: (_) => engine,
+      networkActivity: CallNetworkActivity(setActive: (_) async => false),
+      requestMicrophone: () async => true,
+      requestCamera: () async => true,
+    );
+    final starting = controller.start(_call(self, [slow, ready]));
+    Future<void>? stopping;
+    try {
+      await gate.entered.future.timeout(const Duration(seconds: 2));
+      await pumpEventQueue();
+      expect(transport.opened, [slow, ready]);
+      expect(engine.added, [ready]);
+      expect(await starting.timeout(const Duration(milliseconds: 500)), isTrue);
+      expect(engine.started, 1);
+      stopping = controller.stop();
+      await stopping.timeout(const Duration(milliseconds: 500));
+      expect(transport.closed, [2]);
+    } finally {
+      gate.ready.complete();
+      await starting;
+      await stopping;
+      await controller.stop();
+      await pumpEventQueue();
+      expect(transport.closed, containsAll([1, 2]));
+    }
+  });
+
+
+
   for (final stage in [
     'permission',
     'identity',
@@ -145,7 +180,8 @@ void main() {
   ]) {
     for (final action in ['keep', 'stop', 'replace', 'queued-stop-replace']) {
       test('group start cancellation at $stage with $action', () async {
-        final self = _id(1), peers = [_id(2), _id(3)];
+        final self = _id(1);
+        final peers = stage == 'channel' ? [_id(2)] : [_id(2), _id(3)];
         final gate = _StartGate(stage);
         final transport = _CancelledStartTransport(self, gate);
         final engines = <_CancelledStartEngine>[];
@@ -4430,19 +4466,17 @@ void main() {
           stopping = controller.stop().then((_) {
             stopped = true;
           });
-          await pumpEventQueue();
           expect(
             engine.audioStops,
             1,
             reason: 'audio stop must not wait on the lifecycle lane',
           );
-          expect(
-            stopped,
-            isFalse,
-            reason: 'accepted channel creation is still owned',
-          );
-          expect(engine.disposals, 0);
+          await stopping.timeout(const Duration(milliseconds: 500));
+          expect(stopped, isTrue);
+          expect(engine.disposals, 1);
+          expect(transport.closed, isEmpty);
           transport.release.complete();
+          await pumpEventQueue();
           await updating;
           await stopping;
           await nestedStop;
@@ -4542,7 +4576,7 @@ void main() {
   }
 
   for (final ending in ['leave', 'dispose']) {
-    test('group $ending stops audio while peer open retains slot', () async {
+    test('group $ending releases the slot while a retired peer open is pending', () async {
       final self = _id(1), groups = _CameraOutcomeGroups(_id(1));
       final engine = _HeldGroupEngine(), slot = CallSlot();
       final transport = _BlockedGroupPeerOpen(self);
@@ -4582,10 +4616,11 @@ void main() {
         }
         await pumpEventQueue();
         expect(engine.audioStops, 1);
-        expect(engine.disposals, 0);
+        expect(engine.disposals, 1);
         final competing = slot.acquire(CallSlotOwner.direct);
-        if (competing != null) slot.release(competing);
-        expect(competing, isNull);
+        expect(competing, isNotNull);
+        slot.release(competing!);
+        expect(transport.closed, isEmpty);
         transport.release.complete();
         await updating;
         await pumpEventQueue();
@@ -6235,6 +6270,7 @@ class _CameraIntentGroups implements GroupService {
     CallMedia? media,
     CallEndReason? reason,
     bool Function()? canPublish,
+    NodeId? target,
   }) async => GroupCallSignal(
     groupId: groupId,
     channelId: channelId,
@@ -6637,6 +6673,7 @@ class _CameraOutcomeGroups extends _CameraIntentGroups {
     CallMedia? media,
     CallEndReason? reason,
     bool Function()? canPublish,
+    NodeId? target,
   }) async {
     final signal = await super.broadcastGroupCallSignal(
       groupId,

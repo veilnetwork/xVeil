@@ -3808,7 +3808,8 @@ class GroupService implements ArchiveGroups {
   final Map<String, Future<void>> _groupCallSendTails =
       <String, Future<void>>{};
   final _groupHeartbeatTails = <String, Future<void>>{};
-  final _groupHeartbeatRecipients = <(String, NodeId)>{};
+  final _groupHeartbeatRecipients = <(String, NodeId, GroupCallSignalType)>{};
+  final _groupVideoRepairTails = <String, Future<void>>{};
   static const _groupHeartbeatSendDeadline = Duration(seconds: 5);
 
   // Overlay deltas are flooded transitively across each node's sparse XOR
@@ -4050,6 +4051,7 @@ class GroupService implements ArchiveGroups {
       case GroupCallSignalType.leave:
       case GroupCallSignalType.end:
       case GroupCallSignalType.busy:
+      case GroupCallSignalType.repairVideo:
       case GroupCallSignalType.unknown:
         if (signal.media != null) return false;
         break;
@@ -4088,13 +4090,21 @@ class GroupService implements ArchiveGroups {
     CallMedia? media,
     CallEndReason? reason,
     bool Function()? canPublish,
+    NodeId? target,
   }) {
     final sender = sendGroupCallFrame;
     bool publishing() => !_disposed && canPublish?.call() != false;
     if (sender == null || !publishing()) return Future.value(null);
+    final repair = type == GroupCallSignalType.repairVideo;
+    if (repair && target == null) return Future.value(null);
     final heartbeat = type == GroupCallSignalType.heartbeat;
-    final tails = heartbeat ? _groupHeartbeatTails : _groupCallSendTails;
-    if (heartbeat && tails.containsKey(groupId.hex)) return Future.value(null);
+    final ephemeral = heartbeat || repair;
+    final tails = repair
+        ? _groupVideoRepairTails
+        : heartbeat
+        ? _groupHeartbeatTails
+        : _groupCallSendTails;
+    if (ephemeral && tails.containsKey(groupId.hex)) return Future.value(null);
     // Lifecycle updates remain ordered. Heartbeats have an independent turn
     // and may submit to every participant while one transport is still busy.
     return _serializedOn(tails, groupId.hex, () async {
@@ -4110,11 +4120,16 @@ class GroupService implements ArchiveGroups {
           reason: reason,
         ),
       );
-      if (prepared == null || !publishing()) return null;
+      if (prepared == null ||
+          !publishing() ||
+          (target != null && !prepared.recipients.contains(target))) {
+        return null;
+      }
       try {
         final inFlight = <Future<bool>>[];
         for (final recipient in prepared.recipients) {
-          final heartbeatKey = (groupId.hex, recipient);
+          if (target != null && target != recipient) continue;
+          final heartbeatKey = (groupId.hex, recipient, type);
           Future<bool>? delivery;
           final admitted = await _serialized(groupId, () async {
             if (!publishing()) return false;
@@ -4130,7 +4145,7 @@ class GroupService implements ArchiveGroups {
             // Start the callback under the authorization turn, but never join
             // its transport future there. Observe failure immediately so an
             // early rejected future cannot become an unhandled async error.
-            if (heartbeat && !_groupHeartbeatRecipients.add(heartbeatKey)) {
+            if (ephemeral && !_groupHeartbeatRecipients.add(heartbeatKey)) {
               return true; // Other recipients can use this heartbeat.
             }
             delivery =
@@ -4147,7 +4162,7 @@ class GroupService implements ArchiveGroups {
                       onError: (Object _, StackTrace _) => false,
                     )
                     .whenComplete(() {
-                      if (heartbeat) {
+                      if (ephemeral) {
                         _groupHeartbeatRecipients.remove(heartbeatKey);
                       }
                     });
@@ -4156,7 +4171,7 @@ class GroupService implements ArchiveGroups {
           if (!admitted) return null;
           final send = delivery;
           if (send == null) continue;
-          if (heartbeat) {
+          if (ephemeral) {
             inFlight.add(
               send.timeout(_groupHeartbeatSendDeadline, onTimeout: () => false),
             );
@@ -4164,7 +4179,7 @@ class GroupService implements ArchiveGroups {
             return null;
           }
         }
-        if (heartbeat && prepared.recipients.isNotEmpty) {
+        if (ephemeral && prepared.recipients.isNotEmpty) {
           final delivered = await Future.wait(inFlight);
           if (!delivered.contains(true)) return null;
         }
@@ -24037,6 +24052,7 @@ class GroupService implements ArchiveGroups {
         ..._mutationTails.values,
         ..._groupCallSendTails.values,
         ..._groupHeartbeatTails.values,
+        ..._groupVideoRepairTails.values,
         ..._bundleWrites.values,
         _backgroundTasks.close(),
       ]);

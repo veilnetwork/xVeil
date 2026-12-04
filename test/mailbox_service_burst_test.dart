@@ -87,6 +87,7 @@ class _FakeOrchestrator implements MailboxOrchestrator {
     required Future<bool> Function(Uint8List contentId) alreadyHave,
     List<NodeId> knownRelays = const [],
     bool Function()? shouldContinue,
+    Future<void>? cancelled,
     Future<bool> Function(DrainedMessage message)? onMessage,
   }) async {
     drains++;

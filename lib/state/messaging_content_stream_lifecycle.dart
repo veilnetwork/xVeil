@@ -173,7 +173,7 @@ class _MessagingContentStreamLifecycle {
   bool _closing = false;
   final Completer<void> _closingSignal = Completer<void>();
 
-  final Set<ReliableStream> _serveStreams = Set<ReliableStream>.identity();
+  final _serveStreams = <_ContentStreamShutdown>{};
   final Set<Future<void>> _serveJobs = <Future<void>>{};
   final Map<String, Set<_TrackedPullStream>> _pullStreams = {};
   final Map<String, _ContentPullOperation> _pullOperations = {};
@@ -193,15 +193,19 @@ class _MessagingContentStreamLifecycle {
     ).attach(acceptP2P: acceptP2P, onAnonymous: onAnonymous, onP2P: onP2P);
   }
 
-  void runServe(ReliableStream stream, Future<void> Function() body) {
+  void runServe(
+    ReliableStream stream,
+    Future<void> Function(_ContentStreamShutdown) body,
+  ) {
     if (_closing) {
       unawaited(_abort(stream));
       return;
     }
-    _serveStreams.add(stream);
+    final shutdown = _ContentStreamShutdown(stream);
+    _serveStreams.add(shutdown);
     late final Future<void> job;
-    job = Future<void>.sync(body).whenComplete(() {
-      _serveStreams.remove(stream);
+    job = Future<void>.sync(() => body(shutdown)).whenComplete(() {
+      _serveStreams.remove(shutdown);
       _serveJobs.remove(job);
     });
     _serveJobs.add(job);
@@ -320,8 +324,8 @@ class _MessagingContentStreamLifecycle {
     _lease = null;
 
     await Future.wait([
-      for (final stream in _serveStreams.toList(growable: false))
-        _abort(stream),
+      for (final shutdown in _serveStreams.toList(growable: false))
+        _settle(shutdown.abort()),
       for (final streams in _pullStreams.values)
         for (final stream in streams.toList(growable: false)) _abort(stream),
     ]);
@@ -369,15 +373,14 @@ class _ContentPullOperation {
 /// user cancellation a concrete native handle to interrupt even while Dart is
 /// blocked in [ReliableStream.read].
 class _TrackedPullStream implements ConnectionAwareReliableStream {
-  _TrackedPullStream(this._inner, this.direct, this._onDone);
+  _TrackedPullStream(this._inner, this.direct, this._onDone)
+    : _shutdown = _ContentStreamShutdown(_inner);
 
   final ReliableStream _inner;
   final bool direct;
   final void Function() _onDone;
   bool _done = false;
-  Future<void>? _closing;
-  Future<void>? _aborting;
-  final _abortFinished = Completer<void>();
+  final _ContentStreamShutdown _shutdown;
 
   @override
   bool get isConnected {
@@ -394,34 +397,22 @@ class _TrackedPullStream implements ConnectionAwareReliableStream {
       _inner.read(maxBytes: maxBytes);
 
   @override
-  Future<void> close() {
-    if (_done) return Future<void>.value();
-    return _closing ??= _close();
-  }
-
-  @override
-  Future<void> abort() {
-    if (_done) return Future<void>.value();
-    return _aborting ??= _abort();
-  }
-
-  Future<void> _close() async {
+  Future<void> close() async {
+    if (_done) return;
     try {
-      await Future.any<void>([
-        Future<void>.sync(_inner.close),
-        _abortFinished.future,
-      ]);
+      await _shutdown.close();
     } finally {
-      if (_aborting == null) _finish();
+      if (_shutdown._aborting == null) _finish();
     }
   }
 
-  Future<void> _abort() async {
+  @override
+  Future<void> abort() async {
+    if (_done) return;
     try {
-      await _inner.abort();
+      await _shutdown.abort();
     } finally {
       _finish();
-      _abortFinished.complete();
     }
   }
 
@@ -430,4 +421,28 @@ class _TrackedPullStream implements ConnectionAwareReliableStream {
     _done = true;
     _onDone();
   }
+}
+
+/// Allow an explicit abort to release a caller waiting for graceful FIN.
+/// Keep the underlying stream's read/write capabilities intact on both sides.
+class _ContentStreamShutdown {
+  _ContentStreamShutdown(this._stream);
+
+  final ReliableStream _stream;
+  final _aborted = Completer<void>();
+  Future<void>? _closing;
+  Future<void>? _aborting;
+
+  Future<void> close() {
+    final abort = _aborting;
+    if (abort != null) return abort;
+    return _closing ??= Future.any<void>([
+      Future<void>.sync(_stream.close),
+      _aborted.future,
+    ]);
+  }
+
+  Future<void> abort() => _aborting ??= Future<void>.sync(
+    _stream.abort,
+  ).whenComplete(_aborted.complete);
 }

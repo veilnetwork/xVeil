@@ -165,6 +165,9 @@ class _Media extends GroupCallMediaController {
   int stops = 0;
   final List<NodeId> invalidated = [];
   bool audioStatsSupported = false;
+  bool videoStatsSupported = false;
+  @override
+  bool get supportsVideoReceiveStats => videoStatsSupported;
   final Map<String, DateTime> audioRx = {};
   DateTime Function(NodeId)? mediaRx;
   @override
@@ -944,6 +947,124 @@ void main() {
       }
     },
   );
+
+  test('video recovery reaches the affected group peer even while audio is healthy', () async {
+    final ownerStorage = FakeHvContainer().storage();
+    final bobStorage = FakeHvContainer().storage();
+    await ownerStorage.open(password: 'pw', createIfMissing: true);
+    await bobStorage.open(password: 'pw', createIfMissing: true);
+    var now = DateTime.now();
+    final ownerSignals = <GroupCallSignal>[];
+    final recoveryTargets = <NodeId>[];
+    late GroupService ownerGroups;
+    late GroupService bobGroups;
+    ownerGroups = GroupService(
+      ownerStorage,
+      _Signer(owner),
+      epochService: GroupEpochService(
+        LoopbackMailboxCrypto(senderForOpen: owner),
+      ),
+      sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
+        ownerSignals.add(signal);
+        if (signal.type == GroupCallSignalType.repairVideo) recoveryTargets.add(peer);
+        if (peer == bob) await bobGroups.ingestGroupCallFrame(owner, json);
+      },
+    );
+    final groupId = await ownerGroups.createGroup('Video watchdog');
+    await ownerGroups.addControlOp(
+      groupId,
+      ControlOp.addMember,
+      target: bob,
+      role: GroupRole.member,
+    );
+    await ownerGroups.addControlOp(
+      groupId, ControlOp.addMember, target: carol, role: GroupRole.member,
+    );
+    bobGroups = GroupService(
+      bobStorage,
+      _Signer(bob),
+      epochService: GroupEpochService(
+        LoopbackMailboxCrypto(senderForOpen: owner),
+      ),
+      sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
+        if (peer == owner) {
+          await ownerGroups.ingestGroupCallFrame(bob, json);
+        }
+      },
+    );
+    expect(
+      await bobGroups.ingestSnapshot(
+        ownerGroups.snapshotJson(
+          (await ownerGroups.load(groupId))!,
+          recipient: bob,
+        ),
+      ),
+      isTrue,
+    );
+    final media = _Media()
+      ..audioStatsSupported = true
+      ..videoStatsSupported = true
+      ..mediaRx = (_) => now;
+    final ownerCalls = GroupCallService(
+      ownerGroups,
+      media: media,
+      now: () => now,
+      heartbeatInterval: const Duration(milliseconds: 10),
+    )..start();
+    final bobMedia = _Media();
+    final bobCalls = GroupCallService(
+      bobGroups,
+      media: bobMedia,
+      now: () => now,
+    )..start();
+    addTearDown(() async {
+      await ownerGroups.dispose();
+      await bobGroups.dispose();
+      await ownerStorage.close();
+      await bobStorage.close();
+    });
+    addTearDown(ownerCalls.dispose);
+    addTearDown(bobCalls.dispose);
+    expect(
+      await ownerCalls.startCall(
+        groupId,
+        const CallMedia(audio: true, video: true),
+      ),
+      isTrue,
+    );
+    await pumpEventQueue();
+    expect(await bobCalls.join(), isTrue);
+    await pumpEventQueue();
+    int repairs() => ownerSignals
+        .where((s) => s.type == GroupCallSignalType.repairVideo)
+        .length;
+    Future<void> tick() async {
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await pumpEventQueue();
+    }
+
+
+    expect(ownerCalls.current?.participants[bob.hex]?.media.video, isTrue);
+    now = now.add(const Duration(seconds: 45));
+    media.audioRx[bob.hex] = now;
+    await tick();
+    expect(repairs(), 1);
+    expect(ownerCalls.current?.participants, contains(bob.hex));
+    expect(bobMedia.invalidated, [owner]);
+    expect(recoveryTargets, [bob]);
+
+    await bobCalls.setMicEnabled(false);
+    await pumpEventQueue();
+    expect(ownerCalls.current?.participants[bob.hex]?.media.audio, isFalse);
+    expect(ownerCalls.current?.participants[bob.hex]?.media.video, isTrue);
+    now = now.add(const Duration(seconds: 45));
+    await tick();
+    expect(repairs(), 1);
+    expect(ownerCalls.current?.participants, contains(bob.hex));
+    expect(bobMedia.invalidated, [owner]);
+    expect(recoveryTargets, [bob]);
+  });
+
 
   for (final supported in [true, false]) {
     test(

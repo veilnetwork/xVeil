@@ -64,6 +64,8 @@ class NetworkObservation {
   }
 }
 
+const _networkSnapshotDeadline = Duration(seconds: 3);
+
 class _RawConnectivity implements Connectivity {
   @override
   Future<List<ConnectivityResult>> checkConnectivity() =>
@@ -78,18 +80,18 @@ class _RawConnectivity implements Connectivity {
   Stream<List<ConnectivityResult>> _watchLinuxDefaultConnection() async* {
     final client = NetworkManagerClient();
     try {
-      await client.connect();
+      await client.connect().timeout(_networkSnapshotDeadline);
       await for (final changes in client.propertiesChanged) {
         // connectivity_plus only observes Connectivity on Linux. A new
         // default connection can keep both that value and the link type.
         if (changes.contains('PrimaryConnection') ||
             changes.contains('PrimaryConnectionType') ||
             changes.contains('Connectivity')) {
-          yield await checkConnectivity();
+          yield await checkConnectivity().timeout(_networkSnapshotDeadline);
         }
       }
     } finally {
-      await client.close();
+      await client.close().timeout(_networkSnapshotDeadline);
     }
   }
 }
@@ -139,6 +141,8 @@ class NetworkObservationSource {
   StreamSubscription<List<ConnectivityResult>>? _legacy;
   Future<NetworkObservation>? _legacyRead;
   final _fallbackRetry = NetworkRetry();
+  final _legacySubscriptionRetry = NetworkRetry();
+  Object? _legacyOwner;
   bool _fallback = false;
   bool _disposed = false;
   int _observations = 0;
@@ -153,7 +157,7 @@ class NetworkObservationSource {
       try {
         final result = await const MethodChannel(
           'xveil/default_network',
-        ).invokeMethod<Object?>('current');
+        ).invokeMethod<Object?>('current').timeout(_networkSnapshotDeadline);
         if (!_fallback) return NetworkObservation.decode(result);
       } catch (_) {
         _useFallback();
@@ -164,6 +168,7 @@ class NetworkObservationSource {
 
   Future<NetworkObservation> _currentLegacy() async {
     final reading = _legacyRead ??= Future.sync(connectivity.checkConnectivity)
+        .timeout(_networkSnapshotDeadline)
         .then(
           (results) => NetworkObservation(
             networkAttachmentOf(results),
@@ -189,16 +194,49 @@ class NetworkObservationSource {
     if (_fallback || _disposed) return;
     _fallback = true;
     unawaited(_native?.cancel());
-    _legacy = connectivity.onConnectivityChanged.listen((results) {
-      final attachment = networkAttachmentOf(results);
-      // While offline there is no route to hand over. Keep its revision
-      // stable even when several interfaces report their disconnection.
-      if (attachment != NetworkAttachment.offline) _legacyRevision--;
-      _publish(NetworkObservation(attachment, revision: _legacyRevision));
-    }, onError: (Object _) {});
-    // A native stream may fail after its initial snapshot has been applied.
-    // Seed its replacement even if the legacy source emits no immediate event.
+    _listenLegacy();
     if (reseed) unawaited(_seedFallback());
+  }
+
+  void _listenLegacy() {
+    if (_disposed || _legacyOwner != null) return;
+    final owner = _legacyOwner = Object();
+    try {
+      _legacy = connectivity.onConnectivityChanged.listen(
+        (results) {
+          if (_legacyOwner != owner || _disposed) return;
+          _legacySubscriptionRetry.reset();
+          final attachment = networkAttachmentOf(results);
+          // Several interfaces can report going offline on the same handover.
+          if (attachment != NetworkAttachment.offline) _legacyRevision--;
+          _publish(NetworkObservation(attachment, revision: _legacyRevision));
+        },
+        onError: (Object _) => _replaceLegacy(owner),
+        onDone: () => _replaceLegacy(owner),
+      );
+    } catch (_) {
+      _replaceLegacy(owner);
+    }
+  }
+
+  void _replaceLegacy(Object owner) {
+    if (_disposed || _legacyOwner != owner) return;
+    _legacyOwner = null;
+    final retired = _legacy;
+    _legacy = null;
+    final closed = retired
+        ?.cancel()
+        .timeout(_networkSnapshotDeadline)
+        .catchError((Object _) {});
+    _legacySubscriptionRetry.schedule(() async {
+      await closed;
+      if (_disposed) return;
+      // The new subscription may be quiet. Reconcile with a fresh snapshot.
+      final before = _observations;
+      _legacyRevision--;
+      _listenLegacy();
+      if (_observations == before) await _seedFallback();
+    });
   }
 
   Future<void> _seedFallback() async {
@@ -216,6 +254,8 @@ class NetworkObservationSource {
   Future<void> dispose() async {
     _disposed = true;
     _fallbackRetry.reset();
+    _legacySubscriptionRetry.reset();
+    _legacyOwner = null;
     await _native?.cancel();
     await _legacy?.cancel();
     await _events.close();

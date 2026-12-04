@@ -203,7 +203,7 @@ class PoisonedBlobRegistry {
 class _DrainCost {
   int fetchMs = 0;
   int openMs = 0;
-  int ackMs = 0;
+  int ackWaitMs = 0;
   int settleMs = 0;
   int rounds = 0;
   int settles = 0;
@@ -489,6 +489,7 @@ class MailboxOrchestrator {
     required Future<bool> Function(Uint8List contentId) alreadyHave,
     List<NodeId> knownRelays = const [],
     bool Function()? shouldContinue,
+    Future<void>? cancelled,
 
     /// Invoked the moment a blob is opened and verified, BEFORE the loop goes
     /// looking for more. The returned list still carries everything, so a
@@ -503,6 +504,12 @@ class MailboxOrchestrator {
     /// refusing anything.
     Future<bool> Function(DrainedMessage message)? onMessage,
   }) async {
+    if (cancelled != null) {
+      final original = shouldContinue;
+      var stopped = false;
+      unawaited(cancelled.then((_) => stopped = true));
+      shouldContinue = () => !stopped && original?.call() != false;
+    }
     final delivered = <DrainedMessage>[];
     final seenThisDrain = <String>{};
     // A relay's FETCH reply fits only ~1 blob (a ~4 KB blob overflows the
@@ -536,6 +543,8 @@ class MailboxOrchestrator {
               knownRelays: knownRelays,
               skip: skip,
               neverCollect: neverCollect,
+              shouldContinue: shouldContinue,
+              cancelled: cancelled,
             )
           : Stream.fromFuture(
               relay
@@ -548,6 +557,7 @@ class MailboxOrchestrator {
                   )
                   .then(MailboxFetchBatch.new),
             );
+      final acknowledgements = <Future<void>>[];
       var gotBlobs = false;
       var gotFresh = false;
       await for (final batch in batches) {
@@ -577,12 +587,19 @@ class MailboxOrchestrator {
             shouldContinue: shouldContinue,
             onMessage: onMessage,
             cost: cost,
+            acknowledgements: acknowledgements,
             pendingAnnouncedIds: batch.pendingAnnouncedIds,
           );
         }
         fetchSw.start();
       }
       cost.fetchMs += fetchSw.elapsedMilliseconds;
+      final waitingForAcks = Stopwatch()..start();
+      await Future.any<void>([
+        Future.wait(acknowledgements).then<void>((_) {}),
+        ?cancelled,
+      ]);
+      cost.ackWaitMs += waitingForAcks.elapsedMilliseconds;
       if (shouldContinue?.call() == false || !gotBlobs) break;
       if (!gotFresh) {
         // Relays re-serving only blobs we've handled — their ack removal is
@@ -614,12 +631,12 @@ class MailboxOrchestrator {
     if (cost.rounds > 1 || delivered.isNotEmpty) {
       final total = drainSw.elapsedMilliseconds;
       final rest =
-          total - cost.fetchMs - cost.settleMs - cost.openMs - cost.ackMs;
+          total - cost.fetchMs - cost.settleMs - cost.openMs - cost.ackWaitMs;
       devLog(
         () =>
             'xVeil[drain]: rounds=${cost.rounds} settles=${cost.settles} '
             'fetch=${cost.fetchMs}ms settle=${cost.settleMs}ms '
-            'open=${cost.openMs}ms/${cost.opens} ack=${cost.ackMs}ms/${cost.acks} '
+            'open=${cost.openMs}ms/${cost.opens} ack_wait=${cost.ackWaitMs}ms/${cost.acks} '
             'rest=${rest}ms total=${total}ms recovered=${delivered.length}',
       );
     }
@@ -637,6 +654,7 @@ class MailboxOrchestrator {
     bool Function()? shouldContinue,
     Future<bool> Function(DrainedMessage message)? onMessage,
     required _DrainCost cost,
+    required List<Future<void>> acknowledgements,
     required Set<String> pendingAnnouncedIds,
   }) async {
     // How many blobs in THIS batch still carry each content id.
@@ -653,8 +671,21 @@ class MailboxOrchestrator {
       final cid = _cidHex(b.contentId);
       remainingForCid[cid] = (remainingForCid[cid] ?? 0) + 1;
     }
+    // Publish accepted records in order, while ACKs can travel independently.
+    void acknowledge(Uint8List contentId) {
+      acknowledgements.add(
+        _ack(cost, me, contentId, authCookie, knownRelays).catchError((
+          Object error,
+        ) {
+          devLog(
+            () => 'xVeil[drain]: acknowledgement failed: ${error.runtimeType}',
+          );
+        }),
+      );
+    }
+
     for (final b in blobs) {
-      if (shouldContinue?.call() == false) return;
+      if (shouldContinue?.call() == false) break;
       final variantsLeft = () {
         final cid = _cidHex(b.contentId);
         final left = (remainingForCid[cid] ?? 1) - 1;
@@ -701,7 +732,7 @@ class MailboxOrchestrator {
         _transientOpenFails.remove(cidHex);
       }
       if (await alreadyHave(b.contentId)) {
-        await _ack(cost, me, b.contentId, authCookie, knownRelays);
+        acknowledge(b.contentId);
         continue;
       }
       OpenedMailboxMessage opened;
@@ -872,7 +903,7 @@ class MailboxOrchestrator {
         continue;
       }
       delivered.add(message);
-      await _ack(cost, me, b.contentId, authCookie, knownRelays);
+      acknowledge(b.contentId);
     }
   }
 
@@ -900,14 +931,12 @@ class MailboxOrchestrator {
     Uint8List authCookie,
     List<NodeId> knownRelays,
   ) async {
-    final sw = Stopwatch()..start();
     await _relay.ack(
       me: me,
       contentId: contentId,
       authCookie: authCookie,
       knownRelays: knownRelays,
     );
-    cost.ackMs += sw.elapsedMilliseconds;
     cost.acks++;
   }
 }

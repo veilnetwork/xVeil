@@ -271,6 +271,8 @@ abstract interface class BatchedMailboxFetch {
     required List<NodeId> knownRelays,
     required List<Uint8List> skip,
     required Set<String> neverCollect,
+    bool Function()? shouldContinue,
+    Future<void>? cancelled,
   });
 }
 

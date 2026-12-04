@@ -415,6 +415,8 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
   bool _screenSourceSelected = false;
   final Map<String, int> _lastRxPackets = {};
   final Map<String, DateTime> _lastRxAt = {};
+  final Map<String, DateTime> _lastVideoRxAt = {};
+  bool _videoSendPaused = false;
   final Map<String, CallAudioReceiveActivity> _audioReceiveActivity = {};
   final _sourcePressure = CallAudioSourcePressure();
   final Set<String> _expectedMediaPeers = {};
@@ -495,6 +497,10 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
   int _screenSelectionEpoch = 0;
   Future<void> _tail = Future<void>.value();
   int _sessionRequestEpoch = 0;
+  Completer<void> _sessionSuperseded = Completer<void>();
+  final _openingPeers = <(int, NodeId)>{};
+  static const _peerOpenDeadline = Duration(seconds: 5);
+  static const _peerOpenConcurrency = 4;
   Completer<MediaPermissionStatus>? _startPermissionCancellation;
 
   MediaPermissionStatus? _microphonePermission;
@@ -542,6 +548,9 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
 
   int _supersedeSessionRequest() {
     final request = ++_sessionRequestEpoch;
+    final superseded = _sessionSuperseded;
+    _sessionSuperseded = Completer<void>();
+    superseded.complete();
     final cancellation = _startPermissionCancellation;
     _startPermissionCancellation = null;
     cancellation?.complete(MediaPermissionStatus.unavailable);
@@ -701,7 +710,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
         await _microphoneForeground.setActive(true);
         if (!isCurrent()) return false;
       }
-      await _syncPeersLocked(call);
+      await _syncPeersLocked(call, startWhenReady: true);
       if (!isCurrent()) return false;
       if (call.media.audio && engine.supportsAudioBudget) {
         _audioAdapter = GroupCallAudioAdapter();
@@ -900,7 +909,10 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     return true;
   }
 
-  Future<void> _syncPeersLocked(GroupCall call) async {
+  Future<void> _syncPeersLocked(
+    GroupCall call, {
+    bool startWhenReady = false,
+  }) async {
     final request = _sessionRequestEpoch;
     final engine = _engine;
     if (engine == null || _engineRequest != request) return;
@@ -956,6 +968,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
       final peer = _peers.remove(key)!;
       _lastRxPackets.remove(key);
       _lastRxAt.remove(key);
+      _lastVideoRxAt.remove(key);
       _audioReceiveActivity.remove(key);
       _peerVideoFrames[key]?.value = null;
       try {
@@ -972,7 +985,33 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     // Resolved BEFORE any open, exactly once per reconcile: the room secret is
     // what the mandatory per-pair keys are derived from, so a device that
     // cannot resolve it opens nothing rather than opening something unsealed.
-    final roomSecret = localNode == null ? null : await _roomMediaSecret(call);
+    final superseded = _sessionSuperseded.future;
+    var stoppedResolving = false;
+    Uint8List? unclaimedSecret;
+    final resolution = localNode == null
+        ? null
+        : Future<Uint8List?>.sync(() => _roomMediaSecret(call)).then((secret) {
+            if (stoppedResolving || !isCurrent()) {
+              secret?.fillRange(0, secret.length, 0);
+              return null;
+            }
+            return unclaimedSecret = secret;
+          });
+    Uint8List? roomSecret;
+    try {
+      if (resolution != null) {
+        roomSecret = await Future.any<Uint8List?>([
+          resolution,
+          superseded.then((_) => null),
+        ]).timeout(_peerOpenDeadline, onTimeout: () => null);
+      }
+    } finally {
+      stoppedResolving = true;
+      if (roomSecret == null) {
+        final late = unclaimedSecret;
+        late?.fillRange(0, late.length, 0);
+      }
+    }
     if (localNode == null || roomSecret == null) {
       devLog(
         () =>
@@ -981,49 +1020,91 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
       );
       return;
     }
-    try {
-      for (final entry in missing) {
-        if (!isCurrent()) return;
-        int? channel;
+    final secret = roomSecret;
+    final firstReady = Completer<void>();
+    var next = 0;
+    Future<void> worker() async {
+      while (isCurrent() && next < missing.length) {
+        final entry = missing[next++];
+        final peer = entry.value;
+        final key = (request, peer);
+        if (!_openingPeers.add(key)) continue;
         final keys = deriveGroupCallMediaKeys(
-          roomSecret: roomSecret,
+          roomSecret: secret,
           localNode: localNode,
-          peerNode: entry.value,
+          peerNode: peer,
         );
+        var retired = false;
+        int? channel;
+        int? unclaimedChannel;
+        // An IPC open can still return a handle after its owner stops or
+        // changes rooms. Reap it without admitting it to the new engine.
+        final opening =
+            Future<int>.sync(
+                  () => _transport.open(
+                    peer,
+                    txKey: keys.txKey,
+                    rxKey: keys.rxKey,
+                  ),
+                )
+                .then<int?>((opened) {
+                  if (retired || !isCurrent()) {
+                    _transport.close(opened);
+                    return null;
+                  }
+                  return unclaimedChannel = opened;
+                })
+                .whenComplete(() {
+                  _openingPeers.remove(key);
+                  keys.txKey.fillRange(0, keys.txKey.length, 0);
+                  keys.rxKey.fillRange(0, keys.rxKey.length, 0);
+                });
         try {
-          channel = await _transport.open(
-            entry.value,
-            txKey: keys.txKey,
-            rxKey: keys.rxKey,
-          );
-          if (!isCurrent()) {
-            final abandoned = channel;
-            channel = null;
-            _transport.close(abandoned);
-            return;
-          }
-          if ((_screenSourceSelected &&
+          channel = await Future.any<int?>([
+            opening,
+            superseded.then((_) => null),
+          ]).timeout(_peerOpenDeadline, onTimeout: () => null);
+          if (channel == null) continue;
+          unclaimedChannel = null;
+          if (!isCurrent() ||
+              !_expectedMediaPeers.contains(entry.key) ||
+              _peers.containsKey(entry.key) ||
+              (_screenSourceSelected &&
                   _transport.setScreenSharing(channel, true) != 0) ||
-              !engine.addPeer(channel: channel, peer: entry.value)) {
+              !engine.addPeer(channel: channel, peer: peer)) {
             _transport.close(channel);
             continue;
           }
-          _peers[entry.key] = _GroupPeerChannel(entry.value, channel);
+          _peers[entry.key] = _GroupPeerChannel(peer, channel);
           _peerVideoFrames.putIfAbsent(entry.key, () => ValueNotifier(null));
+          if (!firstReady.isCompleted) firstReady.complete();
         } catch (error) {
           if (channel != null) _transport.close(channel);
           devLog(
             () =>
-                'xVeil[group-call-media]: peer open failed '
-                '${entry.value.short}: $error',
+                'xVeil[group-call-media]: peer open failed ${peer.short}: $error',
           );
         } finally {
-          keys.txKey.fillRange(0, keys.txKey.length, 0);
-          keys.rxKey.fillRange(0, keys.rxKey.length, 0);
+          retired = true;
+          final late = unclaimedChannel;
+          if (late != null) _transport.close(late);
         }
       }
-    } finally {
-      roomSecret.fillRange(0, roomSecret.length, 0);
+    }
+
+    final openingBatch = Future.wait([
+      for (var i = 0; i < missing.length && i < _peerOpenConcurrency; i++)
+        worker(),
+    ]).whenComplete(() => secret.fillRange(0, secret.length, 0));
+    if (startWhenReady && missing.length > 1) {
+      // A playable channel is enough to start the engine. A late channel
+      // still has to belong to the current engine and the latest roster.
+      await Future.any<void>([
+        openingBatch.then<void>((_) {}),
+        firstReady.future,
+      ]);
+    } else {
+      await openingBatch;
     }
   }
 
@@ -1375,7 +1456,10 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
 
   bool _setVideoPaused(GroupAudioEngine engine, bool paused) {
     final ok = engine.setVideoSendPaused(paused);
-    if (ok) _sourcePriority.acknowledgePause(paused, _now());
+    if (ok) {
+      _sourcePriority.acknowledgePause(paused, _now());
+      _videoSendPaused = paused;
+    }
     return ok;
   }
 
@@ -1504,6 +1588,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
       try {
         final frame = expected.peerVideoFrame(entry.value.nodeId);
         if (frame != null) {
+          _lastVideoRxAt[entry.key] = _now();
           _peerVideoFrames
                   .putIfAbsent(entry.key, () => ValueNotifier(null))
                   .value =
@@ -1522,6 +1607,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     _sourcePressured = null;
     _lastRxPackets.remove(peer.hex);
     _lastRxAt.remove(peer.hex);
+    _lastVideoRxAt.remove(peer.hex);
     _audioReceiveActivity.remove(peer.hex);
     _peerVideoFrames[peer.hex]?.value = null;
     if (engine != null) {
@@ -1551,6 +1637,15 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
   @override
   DateTime? lastAudioRxAt(NodeId peer) =>
       _audioReceiveActivity[peer.hex]?.lastRxAt;
+
+  @override
+  bool get supportsVideoReceiveStats => _videoRunning;
+
+  @override
+  DateTime? lastVideoRxAt(NodeId peer) => _lastVideoRxAt[peer.hex];
+
+  @override
+  bool get videoSendingPaused => _videoSendPaused;
 
   @override
   Future<void> setMicMuted(bool muted) async {
@@ -2079,6 +2174,8 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     _peers.clear();
     _lastRxPackets.clear();
     _lastRxAt.clear();
+    _lastVideoRxAt.clear();
+    _videoSendPaused = false;
     _audioReceiveActivity.clear();
     _supportsAudioReceiveStats = false;
     _localIdHex = null;

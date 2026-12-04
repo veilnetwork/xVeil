@@ -460,6 +460,7 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
   final RelayKeyCache? _relayKeyCache;
 
   final _fetchSubmissions = <NodeId>{};
+  Set<String> _fetchStragglers = {};
   final _ackSubmissions = <(NodeId, NodeId)>{};
   final _sliceClock = Stopwatch()..start();
   final _sliceRetryAt = <String, Duration>{};
@@ -724,7 +725,13 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
     required List<NodeId> knownRelays,
     required List<Uint8List> skip,
     required Set<String> neverCollect,
+    bool Function()? shouldContinue,
+    Future<void>? cancelled,
   }) async* {
+    var stopped = false;
+    if (cancelled != null) unawaited(cancelled.then((_) => stopped = true));
+    bool active() => !stopped && shouldContinue?.call() != false;
+    if (!active()) return;
     final elapsed = Stopwatch()..start();
     _sliceRetryAt.removeWhere((_, retryAt) => retryAt <= _sliceClock.elapsed);
     final requestBody = encodeFetchRequest([
@@ -760,10 +767,12 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
       }
     } else {
       try {
-        final replicas = await _client.mailbox
-            .lookupRendezvousReplicas(me.bytes)
-            .timeout(_fetchTimeout);
-        if (replicas.isEmpty) return;
+        final lookup = _client.mailbox.lookupRendezvousReplicas(me.bytes);
+        final replicas = await Future.any([
+          lookup,
+          if (cancelled != null) cancelled.then((_) => null),
+        ]).timeout(_fetchTimeout);
+        if (replicas == null || replicas.isEmpty || !active()) return;
         relayIds = replicas
             .map((replica) => Uint8List.fromList(replica.relayNodeId))
             .toList();
@@ -792,6 +801,10 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
     final announcedBy = <String, String>{};
     final asked = <String>{};
     final answered = <String>{};
+    final submitted = <String>{};
+    final protectedRelays = _fetchStragglers;
+    final relayHex = relayIds.map((id) => NodeId(id).hex).toSet();
+    var graceExpired = false;
     var validReplies = 0;
     var unresolvedSends = relayIds.length;
     final window = Completer<void>();
@@ -805,10 +818,21 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
       if (unresolvedSends == 0 && asked.every(answered.contains)) {
         finish();
       } else if (validReplies > 0 &&
-          (aggregated.isNotEmpty || unresolvedSends == 0)) {
-        // An early empty answer cannot cut off a submission that may carry
-        // the only copy. Once there is mail, a stalled send cannot hold it.
-        grace ??= Timer(_stragglerGrace, finish);
+          (aggregated.isNotEmpty || unresolvedSends == 0) &&
+          submitted.every(answered.contains) &&
+          !relayHex.any(
+            (relay) =>
+                protectedRelays.contains(relay) && !answered.contains(relay),
+          )) {
+        // Keep listening for relays that accepted the request. Give relays
+        // cut short by an earlier poll one full window on the next pass.
+        grace ??= Timer(_stragglerGrace, () {
+          graceExpired = true;
+          finish();
+        });
+      } else {
+        grace?.cancel();
+        grace = null;
       }
     }
 
@@ -862,7 +886,7 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
             // A cache miss can still use the self-resolving path.
           }
         }
-        if (window.isCompleted) return;
+        if (window.isCompleted || !active()) return;
         asked.add(relay.hex);
         if (kem != null && kem.length == 32) {
           await _fetchApp.sendAnonymousAuthenticatedDirectWithReply(
@@ -882,6 +906,7 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
             data: requestBody,
           );
         }
+        submitted.add(relay.hex);
       } catch (error) {
         if (!window.isCompleted) {
           asked.remove(relay.hex);
@@ -894,6 +919,7 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
       }
     }
 
+    if (cancelled != null) unawaited(cancelled.then((_) => finish()));
     try {
       for (final relayId in relayIds) {
         unawaited(ask(relayId));
@@ -903,6 +929,12 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
       deadline.cancel();
       grace?.cancel();
       await sub.cancel();
+    }
+    if (!active()) return;
+    if (graceExpired) {
+      _fetchStragglers = asked.difference(answered);
+    } else {
+      _fetchStragglers = {};
     }
     if (validReplies == 0) {
       throw MailboxDrainUnreachable(relayIds.length, lastErr);
@@ -933,6 +965,7 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
       budget: _maxAnnouncedPerFetch,
     );
     for (final blob in aggregated) {
+      if (!active()) return;
       if (blob.blob.isNotEmpty) continue;
       final id = NodeId(blob.contentId).hex;
       if (!collect.contains(id)) continue;
@@ -943,7 +976,10 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
         kemByRelay: kemByRelay,
         announcer: announcedBy[id],
         why: why,
+        shouldContinue: active,
+        cancelled: cancelled,
       );
+      if (!active()) return;
       if (bytes == null) {
         if (_sliceRetryAt.length >= _maxDeferredSlices) {
           _sliceRetryAt.remove(_sliceRetryAt.keys.first);
@@ -1052,14 +1088,23 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
     required Map<String, Uint8List> kemByRelay,
     String? announcer,
     List<String>? why,
+    required bool Function() shouldContinue,
+    Future<void>? cancelled,
   }) async {
     for (final relayId in announcerFirst(relayIds, announcer)) {
+      if (!shouldContinue()) return null;
       final relay = NodeId(relayId);
       void stopped(String reason) => why?.add('${relay.short} $reason');
       Uint8List? kem = kemByRelay[relay.hex];
       if (kem == null || kem.length != 32) {
         try {
-          kem = await _relayKeyCache?.get(relay).timeout(_sliceTimeout);
+          final reading = _relayKeyCache?.get(relay);
+          if (reading != null) {
+            kem = await Future.any([
+              reading,
+              if (cancelled != null) cancelled.then((_) => null),
+            ]).timeout(_sliceTimeout);
+          }
         } catch (_) {
           kem = null;
         }
@@ -1069,13 +1114,14 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
       int? total;
       var rounds = 0;
       var ok = false;
-      while (rounds < _maxSliceRounds) {
+      while (rounds < _maxSliceRounds && shouldContinue()) {
         rounds++;
         final slice = await _requestSlice(
           relayId: relayId,
           relayKemPk: kem != null && kem.length == 32 ? kem : null,
           contentId: contentId,
           offset: offset,
+          cancelled: cancelled,
         );
         // No answer at all: this relay cannot serve it (or is older than the
         // endpoint). Move to the next replica rather than spending the pass.
@@ -1147,6 +1193,7 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
     required Uint8List? relayKemPk,
     required Uint8List contentId,
     required int offset,
+    Future<void>? cancelled,
   }) async {
     final want = Completer<MailboxSlice?>();
     final sub = _fetchApp.messages().listen(
@@ -1203,6 +1250,7 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
       return await Future.any<MailboxSlice?>([
         want.future,
         send.then((_) => want.future),
+        if (cancelled != null) cancelled.then((_) => null),
       ]).timeout(_sliceTimeout, onTimeout: () => null);
     } catch (e) {
       devLog(() => 'xVeil[drain]: slice request failed: $e');
