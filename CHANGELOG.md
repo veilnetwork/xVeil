@@ -8,6 +8,20 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+## [0.13.126] - 2026-12-05
+
+### Fixed
+
+- Recover stalled file routes and resume verified download pieces without
+  discarding the final bytes of a relayed stream. Keep cancellation responsive
+  and allow independent transfers to continue.
+- Keep background work and Android node retention state accurate, including
+  delivery and recovery after connectivity changes.
+- Retry private media routes, mailbox registration and pending delivery when
+  a previous route or shared request stalls.
+- Coalesce repeated history, cloud and peer recovery work so unrelated
+  operations remain responsive, and bound waits on storage and network I/O.
+
 ## [0.13.125] - 2026-12-04
 
 ### Fixed
