@@ -56,10 +56,14 @@ abstract class FolderSyncCloud {
   /// not here yet. The caller disposes it.
   Future<RangeSource?> openDownload(String itemId);
 
-  Future<void> delete(String itemId);
+  Future<void> delete(String itemId, {void Function()? beforeMutation});
 
   /// Move/rename an existing item to [path] within the pair's folder.
-  Future<void> rename(String itemId, String path);
+  Future<void> rename(
+    String itemId,
+    String path, {
+    void Function()? beforeMutation,
+  });
 }
 
 /// What one sync pass needs from the local folder.
@@ -95,7 +99,11 @@ abstract class FolderSyncDisk {
     required LocalFile? expected,
   });
 
-  Future<void> remove(String root, String path);
+  Future<void> remove(
+    String root,
+    String path, {
+    void Function()? beforeMutation,
+  });
 
   /// Current size and mtime. Upload captures this BEFORE opening its source:
   /// a stamp taken after a network await could certify an unuploaded edit.
@@ -145,6 +153,7 @@ class FolderSyncEngine {
     this._store,
     this._now, {
     this.fileIdleTimeout = const Duration(seconds: 15),
+    this.scanTimeout = const Duration(minutes: 2),
   });
 
   final FolderSyncCloud _cloud;
@@ -152,6 +161,53 @@ class FolderSyncEngine {
   final FolderSyncStore _store;
   final int Function() _now;
   final Duration fileIdleTimeout;
+  final Duration scanTimeout;
+  final _scanningRoots = <String>{};
+
+  Future<FolderScan> _scan(FolderSyncDisk disk, String root) async {
+    if (!_scanningRoots.add(root)) {
+      throw const FolderFsFailure(FolderFsFailureKind.busy);
+    }
+    // The native operation owns its folder admission until it actually exits.
+    // A timed-out pass must not start another worker on the same stuck root.
+    return Future<FolderScan>.sync(() => disk.scan(root))
+        .whenComplete(() {
+          _scanningRoots.remove(root);
+        })
+        .timeout(
+          scanTimeout,
+          onTimeout: () =>
+              throw const FolderFsFailure(FolderFsFailureKind.busy),
+        );
+  }
+
+  /// Bound preparation, retaining ownership once an irreversible write starts.
+  Future<void> _mutation(Future<void> Function(void Function()) operation) {
+    final result = Completer<void>();
+    final timeout = TimeoutException(
+      'Sync mutation preparation timed out',
+      fileIdleTimeout,
+    );
+    final timer = Timer(fileIdleTimeout, () => result.completeError(timeout));
+    void admit() {
+      if (result.isCompleted) throw timeout;
+      timer.cancel();
+    }
+
+    unawaited(
+      Future<void>.sync(() => operation(admit))
+          .then<void>(
+            (_) {
+              if (!result.isCompleted) result.complete();
+            },
+            onError: (Object error, StackTrace stack) {
+              if (!result.isCompleted) result.completeError(error, stack);
+            },
+          )
+          .whenComplete(timer.cancel),
+    );
+    return result.future;
+  }
 
   void _closeSource(RangeSource source) {
     unawaited(Future<void>.sync(source.dispose).catchError((Object _) {}));
@@ -253,8 +309,11 @@ class FolderSyncEngine {
     final state = await _store.state(pair.id);
     final FolderScan scan;
     try {
-      await verifyRoot?.call();
-      scan = await disk.scan(pair.localPath);
+      await Future<void>.sync(() async => await verifyRoot?.call()).timeout(
+        fileIdleTimeout,
+        onTimeout: () => throw const FolderFsFailure(FolderFsFailureKind.busy),
+      );
+      scan = await _scan(disk, pair.localPath);
     } on FolderFsFailure catch (error) {
       final refusal = switch (error) {
         FolderFsFailure(accessDenied: true) =>
@@ -271,6 +330,7 @@ class FolderSyncEngine {
         FolderSyncState(
           base: state.base,
           pendingConflicts: state.pendingConflicts,
+          resolutions: state.resolutions,
           lastPassAtMs: state.lastPassAtMs,
           lastRefusal: refusal.name,
         ),
@@ -313,7 +373,30 @@ class FolderSyncEngine {
       );
     }
     final trustworthy = !scan.truncated && scan.unreadable.isEmpty;
-    final remote = await _cloud.list(pair.cloudFolderId);
+    final List<RemoteFile> remote;
+    try {
+      remote = await _cloud.list(pair.cloudFolderId).timeout(fileIdleTimeout);
+    } on TimeoutException {
+      const reason = 'cloud listing did not respond';
+      final finished = await _finishPass(
+        pair.id,
+        state,
+        FolderSyncState(
+          base: state.base,
+          pendingConflicts: state.pendingConflicts,
+          resolutions: state.resolutions,
+          lastPassAtMs: state.lastPassAtMs,
+          lastRefusal: reason,
+        ),
+        consumeAnswers: false,
+      );
+      return FolderSyncReport(
+        applied: const [],
+        failed: const [],
+        conflicts: finished.pendingConflicts,
+        refusedReason: reason,
+      );
+    }
 
     // Apply any answer the user gave since the last pass. An answer is applied
     // by rewriting the BASE so that the losing side reads as unchanged: then
@@ -388,7 +471,11 @@ class FolderSyncEngine {
     String? rootRefusal;
     for (final action in plan.actions) {
       try {
-        await verifyRoot?.call();
+        await Future<void>.sync(() async => await verifyRoot?.call()).timeout(
+          fileIdleTimeout,
+          onTimeout: () =>
+              throw const FolderFsFailure(FolderFsFailureKind.busy),
+        );
         switch (action.kind) {
           case SyncActionKind.conflict:
             // Recorded, never resolved here. The user picks a side; until then
@@ -469,21 +556,33 @@ class FolderSyncEngine {
             );
             applied.add(action);
           case SyncActionKind.deleteLocal:
-            await disk.remove(pair.localPath, action.path);
+            await _mutation(
+              (admit) => disk.remove(
+                pair.localPath,
+                action.path,
+                beforeMutation: admit,
+              ),
+            );
             base.remove(action.path);
             applied.add(action);
           case SyncActionKind.deleteRemote:
             final id = action.itemId ?? remoteByPath[action.path]?.itemId;
-            if (id != null) await _cloud.delete(id);
+            if (id != null) {
+              await _mutation(
+                (admit) => _cloud.delete(id, beforeMutation: admit),
+              );
+            }
             base.remove(action.path);
             applied.add(action);
           case SyncActionKind.renameRemote:
             final id = action.itemId;
             if (id == null) continue;
-            await _cloud.rename(id, action.path);
+            await _mutation(
+              (admit) => _cloud.rename(id, action.path, beforeMutation: admit),
+            );
             final from = action.fromPath;
             final was = from == null ? null : base.remove(from);
-            final stat = await disk.stat(pair.localPath, action.path);
+            final stat = localByPath[action.path];
             base[action.path] = SyncedFile(
               path: action.path,
               contentId: was?.contentId ?? '',

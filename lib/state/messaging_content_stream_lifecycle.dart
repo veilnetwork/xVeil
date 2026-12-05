@@ -132,7 +132,7 @@ class _InboundContentStreamBroker {
 
   static Future<void> _abort(ReliableStream stream) async {
     try {
-      await stream.abort();
+      await stream.abort().timeout(const Duration(seconds: 2));
     } catch (_) {}
   }
 }
@@ -392,7 +392,7 @@ class _MessagingContentStreamLifecycle {
 
   static Future<void> _abort(ReliableStream stream) async {
     try {
-      await stream.abort();
+      await stream.abort().timeout(const Duration(seconds: 2));
     } catch (_) {}
   }
 
@@ -493,7 +493,12 @@ class _ContentStreamShutdown {
     ]);
   }
 
-  Future<void> abort() => _aborting ??= Future<void>.sync(
-    _stream.abort,
-  ).whenComplete(_aborted.complete);
+  Future<void> abort() => _aborting ??= Future<void>.sync(_stream.abort)
+      .timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {
+          devLog(() => 'xVeil[content]: stream abort deadline reached');
+        },
+      )
+      .whenComplete(_aborted.complete);
 }

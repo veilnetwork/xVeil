@@ -186,18 +186,17 @@ class CloudFileIntegrityFailure implements Exception {
 
 class _CloudFileDownload {
   final result = Completer<bool>();
-  bool _failed = false;
   Completer<void>? _attempt;
   Timer? _idle;
 
-  void beginAttempt() => _failed = false;
-
-  Future<void> waitForBytes() {
-    if (_failed || result.isCompleted) return Future.value();
+  Future<void> beginAttempt() {
+    _finishAttempt();
     final attempt = _attempt = Completer<void>();
     _resetTimeout();
     return attempt.future;
   }
+
+  void endAttempt() => _finishAttempt();
 
   void _resetTimeout() {
     _idle?.cancel();
@@ -213,12 +212,10 @@ class _CloudFileDownload {
   }
 
   void onProgress() {
-    _failed = false;
     if (_attempt != null) _resetTimeout();
   }
 
   void onFailure() {
-    _failed = true;
     _finishAttempt();
   }
 
@@ -949,22 +946,27 @@ class CloudService implements ArchiveCloud {
             thumbnail.length <= maxThumbnailBytes
         ? ContentManifest.fromBytes('thumb', thumbnail)
         : null;
-    return withSharedContentWrite(_storage, manifest.contentId, () async {
-      if (_closed) throw const CloudServiceClosed();
-      final manifestId = '$_manifestPrefix${manifest.contentId}';
-      if (!await _storage.hasFile(manifest.contentId)) {
-        // The in-volume streamed layout spends one settings-index key per
-        // piece. On an aged store even a small file can then hit IndexFull.
-        // Below the existing atomically-deletable whole-blob ceiling, one
-        // bounded read (<= 3.8 MB) is both cheaper and more index-efficient.
-        // Larger objects stay piecewise and route to the encrypted on-disk
-        // tier, preserving the TB-scale RAM bound.
+    return withSharedContentPin(_storage, manifest.contentId, () async {
+      final cid = manifest.contentId;
+      final exists = await withSharedContentWrite(
+        _storage,
+        cid,
+        () => _storage.hasFile(cid),
+      );
+      if (!exists) {
+        // Keep the small-file index compact and large-file memory bounded.
+        // Read outside the write lane, with the content pinned for collection.
         if (size <= kMaxStoredFileBytes) {
           final bytes = await readSource(0, size);
           if (!manifest.verifyWhole(bytes)) {
             throw StateError('source changed while importing');
           }
-          await _storage.storeFile(manifest.contentId, bytes, name: name);
+          await withSharedContentWrite(_storage, cid, () async {
+            if (_closed) throw const CloudServiceClosed();
+            if (!await _storage.hasFile(cid)) {
+              await _storage.storeFile(cid, bytes, name: name);
+            }
+          });
         } else {
           for (var piece = 0; piece < manifest.pieceCount; piece++) {
             final offset = piece * manifest.pieceSize;
@@ -972,45 +974,54 @@ class CloudService implements ArchiveCloud {
             if (!manifest.verifyPiece(piece, bytes)) {
               throw StateError('source changed while importing piece $piece');
             }
-            await _storage.storeFilePiece(
-              manifest.contentId,
-              piece,
-              manifest.pieceCount,
-              manifest.pieceSize,
-              manifest.size,
-              bytes,
-              name: name,
-            );
+            await withSharedContentWrite(_storage, cid, () async {
+              if (_closed) throw const CloudServiceClosed();
+              if (!await _storage.hasFile(cid)) {
+                await _storage.storeFilePiece(
+                  cid,
+                  piece,
+                  manifest.pieceCount,
+                  manifest.pieceSize,
+                  manifest.size,
+                  bytes,
+                  name: name,
+                );
+              }
+            });
           }
         }
       }
-      await _storage.storeFile(
-        manifestId,
-        Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
-        name: 'cloud-manifest',
-      );
-      // Stored as its own content object, addressed by its own hash: two
-      // imports of the same picture then share one preview, and it travels
-      // by the same path as any other content instead of needing one of its
-      // own. Oversized input is dropped rather than stored — a "preview"
-      // that rivals the file it previews is not one.
-      if (preview != null && thumbnail != null) {
-        if (!await _storage.hasFile(preview.contentId)) {
-          await _storage.storeFile(
-            preview.contentId,
-            thumbnail,
-            name: 'cloud-thumb',
-          );
-        }
-        // Serving the preview after a restart also requires its manifest.
+      return withSharedContentWrite(_storage, cid, () async {
+        if (_closed) throw const CloudServiceClosed();
+        final manifestId = '$_manifestPrefix$cid';
         await _storage.storeFile(
-          '$_manifestPrefix${preview.contentId}',
-          Uint8List.fromList(utf8.encode(jsonEncode(preview.toJson()))),
+          manifestId,
+          Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
           name: 'cloud-manifest',
         );
-      }
-      return publish(manifest, preview?.contentId);
-    }, previewId: preview?.contentId);
+        // Stored as its own content object, addressed by its own hash: two
+        // imports of the same picture then share one preview, and it travels
+        // by the same path as any other content instead of needing one of its
+        // own. Oversized input is dropped rather than stored — a "preview"
+        // that rivals the file it previews is not one.
+        if (preview != null && thumbnail != null) {
+          if (!await _storage.hasFile(preview.contentId)) {
+            await _storage.storeFile(
+              preview.contentId,
+              thumbnail,
+              name: 'cloud-thumb',
+            );
+          }
+          // Serving the preview after a restart also requires its manifest.
+          await _storage.storeFile(
+            '$_manifestPrefix${preview.contentId}',
+            Uint8List.fromList(utf8.encode(jsonEncode(preview.toJson()))),
+            name: 'cloud-manifest',
+          );
+        }
+        return publish(manifest, preview?.contentId);
+      }, previewId: preview?.contentId);
+    });
   }
 
   Future<CloudItem> importContent({
@@ -1319,9 +1330,13 @@ class CloudService implements ArchiveCloud {
   /// deletion immediately. Only the physical scrub is deferred: the bytes stay
   /// reachable through the trash entry until [purgeItem] or [emptyTrash]
   /// releases them, which is what makes [restoreItem] possible.
-  Future<void> deleteItem(String itemId) async {
+  Future<void> deleteItem(
+    String itemId, {
+    void Function()? beforeMutation,
+  }) async {
     await start();
     await _serialized(() async {
+      beforeMutation?.call();
       final current = _items[itemId];
       if (current == null || current.deleted) return;
       final heads = noteHeads(current);
@@ -1606,13 +1621,18 @@ class CloudService implements ArchiveCloud {
     return path.reversed.toList();
   }
 
-  Future<CloudFolder> createFolder(String name, {String? parentId}) async {
+  Future<CloudFolder> createFolder(
+    String name, {
+    String? parentId,
+    void Function()? beforeMutation,
+  }) async {
     await start();
     final normalized = name.trim();
     if (normalized.isEmpty || normalized.length > 512) {
       throw ArgumentError('invalid folder name');
     }
     return _serialized(() async {
+      beforeMutation?.call();
       if (listFolders().length >= _maxLiveFolders) {
         throw StateError('too many folders');
       }
@@ -1718,9 +1738,14 @@ class CloudService implements ArchiveCloud {
 
   /// Move one document into [folderId] (null = root). Metadata-only LWW
   /// rewrite: revision and content stay untouched.
-  Future<CloudItem> moveItemToFolder(String itemId, String? folderId) async {
+  Future<CloudItem> moveItemToFolder(
+    String itemId,
+    String? folderId, {
+    void Function()? beforeMutation,
+  }) async {
     await start();
     return _serialized(() async {
+      beforeMutation?.call();
       final current = _items[itemId];
       if (current == null || current.deleted) {
         throw StateError('cloud item no longer exists');
@@ -1750,13 +1775,18 @@ class CloudService implements ArchiveCloud {
   /// non-file kind. Like [moveItemToFolder] this is a metadata-only LWW
   /// rewrite: revision and content stay untouched, so an open viewer keeps
   /// its optimistic check and a concurrent edit can never be clobbered.
-  Future<CloudItem> renameItem(String itemId, String newName) async {
+  Future<CloudItem> renameItem(
+    String itemId,
+    String newName, {
+    void Function()? beforeMutation,
+  }) async {
     await start();
     final normalized = newName.trim();
     if (normalized.isEmpty || normalized.length > 512) {
       throw ArgumentError('invalid cloud item name');
     }
     return _serialized(() async {
+      beforeMutation?.call();
       final current = _items[itemId];
       if (current == null || current.deleted) {
         throw StateError('cloud item no longer exists');
@@ -2308,18 +2338,22 @@ class CloudService implements ArchiveCloud {
       final candidates = await _holdersFor(item);
       for (final holder in candidates) {
         if (download.result.isCompleted) return;
-        download.beginAttempt();
-        final requested = await _sync.fetch(cid, holder);
+        final attempt = download.beginAttempt();
+        final requested = await Future.any<bool?>([
+          _sync.fetch(cid, holder),
+          attempt.then<bool?>((_) => null),
+        ]);
         if (download.result.isCompleted) return;
         // The last piece can be visible while an accepted pull is still
         // committing its manifest. Let its receipt settle that window.
         if (await _storage.hasFile(cid) &&
-            (!requested || await _storage.hasFile('$_manifestPrefix$cid'))) {
+            (requested == false ||
+                await _storage.hasFile('$_manifestPrefix$cid'))) {
           download.finish(true);
           return;
         }
-        if (requested) {
-          await download.waitForBytes();
+        if (requested != false) {
+          await attempt;
           if (download.result.isCompleted) return;
           // A verified copy may have arrived just as the attempt expired.
           if (await _storage.hasFile(cid)) {
@@ -2327,6 +2361,7 @@ class CloudService implements ArchiveCloud {
             return;
           }
         }
+        download.endAttempt();
       }
       download.finish(false);
     } catch (error, stack) {
@@ -2577,7 +2612,9 @@ class CloudService implements ArchiveCloud {
   Future<void> close() {
     _closed = true;
     for (final pending in _importReads) {
-      if (!pending.isCompleted) pending.completeError(const CloudServiceClosed());
+      if (!pending.isCompleted) {
+        pending.completeError(const CloudServiceClosed());
+      }
     }
     for (final download in _fileDownloads.values) {
       download.finish(false);

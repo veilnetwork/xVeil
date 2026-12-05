@@ -47,9 +47,14 @@ class _FakeCloud implements FolderSyncCloud {
   final List<String> calls = [];
   Object? failNextUpload;
   Future<void> Function()? uploadGate;
+  Future<void> Function()? deleteGate;
+  Future<void> Function()? listGate;
 
   @override
-  Future<List<RemoteFile>> list(String? folderId) async => files.values.toList();
+  Future<List<RemoteFile>> list(String? folderId) async {
+    await listGate?.call();
+    return files.values.toList();
+  }
 
   @override
   Future<RemoteFile> upload({
@@ -95,14 +100,21 @@ class _FakeCloud implements FolderSyncCloud {
   }
 
   @override
-  Future<void> delete(String itemId) async {
+  Future<void> delete(String itemId, {void Function()? beforeMutation}) async {
+    await deleteGate?.call();
+    beforeMutation?.call();
     calls.add('delete:$itemId');
     files.removeWhere((_, f) => f.itemId == itemId);
     content.remove(itemId);
   }
 
   @override
-  Future<void> rename(String itemId, String path) async {
+  Future<void> rename(
+    String itemId,
+    String path, {
+    void Function()? beforeMutation,
+  }) async {
+    beforeMutation?.call();
     calls.add('rename:$itemId:$path');
     final old = files.entries.firstWhere((e) => e.value.itemId == itemId);
     files.remove(old.key);
@@ -142,23 +154,28 @@ class _FakeDisk implements FolderSyncDisk {
   Object? writeError;
 
   FolderFsFailure? scanFailure;
+  Future<void> Function()? scanGate;
+  int scanCalls = 0;
 
   @override
-  Future<FolderScan> scan(String root) async => scanFailure != null
-      ? throw scanFailure!
-      : FolderScan(
-          files: [
-            for (final entry in files.entries)
-              LocalFile(
-                path: entry.key,
-                size: entry.value.length,
-                modifiedAtMs: 100 + entry.value.length,
-              ),
-          ],
-          unreadable: unreadable,
-          truncated: truncated,
-          rootMissing: rootMissing,
-        );
+  Future<FolderScan> scan(String root) async {
+    scanCalls++;
+    await scanGate?.call();
+    if (scanFailure != null) throw scanFailure!;
+    return FolderScan(
+      files: [
+        for (final entry in files.entries)
+          LocalFile(
+            path: entry.key,
+            size: entry.value.length,
+            modifiedAtMs: 100 + entry.value.length,
+          ),
+      ],
+      unreadable: unreadable,
+      truncated: truncated,
+      rootMissing: rootMissing,
+    );
+  }
 
   @override
   Future<RangeSource?> openRead(String root, String path) async {
@@ -196,7 +213,12 @@ class _FakeDisk implements FolderSyncDisk {
   }
 
   @override
-  Future<void> remove(String root, String path) async {
+  Future<void> remove(
+    String root,
+    String path, {
+    void Function()? beforeMutation,
+  }) async {
+    beforeMutation?.call();
     calls.add('remove:$path');
     files.remove(path);
   }
@@ -231,6 +253,127 @@ void main() {
     engine = FolderSyncEngine(cloud, disk, store, () => 7);
   });
   tearDown(() => storage.close());
+
+  test(
+    'timed out scans keep one worker and recover when it releases',
+    () async {
+      engine = FolderSyncEngine(
+        cloud,
+        disk,
+        store,
+        () => 7,
+        scanTimeout: const Duration(milliseconds: 50),
+      );
+      disk.files['ready.txt'] = 'ready';
+      final release = Completer<void>();
+      disk.scanGate = () => release.future;
+      try {
+        final first = await engine
+            .runOnce(pair)
+            .timeout(const Duration(seconds: 2));
+        expect(first.refusedReason, FolderSyncScanRefusal.busy.name);
+        expect(
+          (await engine.runOnce(pair)).refusedReason,
+          FolderSyncScanRefusal.busy.name,
+        );
+        expect(disk.scanCalls, 1);
+        expect(cloud.calls, isEmpty);
+        release.complete();
+        await pumpEventQueue();
+        disk.scanGate = null;
+        expect(
+          (await engine.runOnce(pair)).applied.map((action) => action.path),
+          ['ready.txt'],
+        );
+        expect(disk.scanCalls, 2);
+      } finally {
+        if (!release.isCompleted) release.complete();
+        await pumpEventQueue();
+      }
+    },
+  );
+
+  test(
+    'stalled cloud listing refuses a pass without changing the base',
+    () async {
+      engine = FolderSyncEngine(
+        cloud,
+        disk,
+        store,
+        () => 7,
+        fileIdleTimeout: const Duration(milliseconds: 50),
+      );
+      disk.files['ready.txt'] = 'ready';
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      cloud.listGate = () async {
+        entered.complete();
+        await release.future;
+      };
+      final pass = engine.runOnce(pair);
+      try {
+        await entered.future.timeout(const Duration(seconds: 2));
+        final report = await pass.timeout(const Duration(seconds: 2));
+        expect(report.isRefused, isTrue);
+        expect(cloud.calls, isEmpty);
+        expect(release.isCompleted, isFalse);
+        release.complete();
+        cloud.listGate = null;
+        expect((await engine.runOnce(pair)).applied.map((a) => a.path), [
+          'ready.txt',
+        ]);
+      } finally {
+        if (!release.isCompleted) release.complete();
+        await pass;
+      }
+    },
+  );
+
+  test(
+    'a deferred deletion times out without blocking the next file or deleting late',
+    () async {
+      engine = FolderSyncEngine(
+        cloud,
+        disk,
+        store,
+        () => 7,
+        fileIdleTimeout: const Duration(milliseconds: 50),
+      );
+      const pair = FolderSyncPair(
+        id: 'p1',
+        localPath: '/local',
+        deletePropagates: true,
+      );
+      disk.files['a.txt'] = 'delete me';
+      await engine.runOnce(pair);
+      disk.files.remove('a.txt');
+      disk.files['z.txt'] = 'still ready';
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      cloud.deleteGate = () async {
+        entered.complete();
+        await release.future;
+      };
+      final pass = engine.runOnce(pair);
+      try {
+        await entered.future.timeout(const Duration(seconds: 2));
+        final report = await pass.timeout(const Duration(seconds: 2));
+        expect(report.applied.map((action) => action.path), ['z.txt']);
+        expect(report.failed.map((entry) => entry.$1.path), ['a.txt']);
+        expect(release.isCompleted, isFalse);
+        release.complete();
+        await pumpEventQueue();
+        expect(cloud.files, contains('a.txt'));
+        cloud.deleteGate = null;
+        expect((await engine.runOnce(pair)).applied.map((a) => a.path), [
+          'a.txt',
+        ]);
+      } finally {
+        if (!release.isCompleted) release.complete();
+        await pass;
+      }
+    },
+  );
 
   test(
     'a timed out upload leaves the next file available and cannot publish late',

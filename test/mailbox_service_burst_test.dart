@@ -872,7 +872,7 @@ void main() {
   );
 
   test(
-    'concurrent starts coalesce and dispose waits for the native lookup',
+    'concurrent starts coalesce and disposal retires the native lookup',
     () async {
       final client = _FakeClient();
       final lookup = Completer<({Uint8List key, int validUntilUnix})?>();
@@ -897,11 +897,12 @@ void main() {
 
       var disposed = false;
       final closing = svc2.dispose().then((_) => disposed = true);
-      await Future<void>.delayed(Duration.zero);
-      expect(disposed, isFalse);
+      await closing.timeout(const Duration(seconds: 2));
+      expect(disposed, isTrue);
+      expect(lookup.isCompleted, isFalse);
       lookup.complete((key: Uint8List(32), validUntilUnix: 0));
-      await closing;
       await first;
+      await pumpEventQueue();
       expect(
         client.registeredRelays,
         isEmpty,
@@ -1023,6 +1024,45 @@ void main() {
     });
   });
 
+  test('mailbox applies replacement relays queued during startup', () {
+    fakeAsync((time) {
+      final client = _FakeClient();
+      final service = MailboxService(
+        client: client,
+        me: _id(1),
+        orchestrator: orch,
+        deliver: (_) async {},
+        drainInterval: const Duration(minutes: 5),
+      );
+      final first = _id(7), next = _id(8);
+      final lookup = Completer<({Uint8List key, int validUntilUnix})?>();
+      client.lookupBlock = lookup;
+      try {
+        var oldFinished = false, newFinished = false;
+        unawaited(
+          service.start(relays: [first]).then((_) => oldFinished = true),
+        );
+        time.flushMicrotasks();
+        expect(client.lookups, 1);
+        unawaited(
+          service.start(relays: [next]).then((_) => newFinished = true),
+        );
+        time.flushMicrotasks();
+        expect(newFinished, isFalse);
+        client.lookupBlock = null;
+        lookup.complete(client.resolved);
+        time.elapse(const Duration(milliseconds: 100));
+        expect(oldFinished && newFinished, isTrue);
+        expect(client.registeredRelays, [first.hex, next.hex]);
+      } finally {
+        if (!lookup.isCompleted) lookup.complete(client.resolved);
+        unawaited(service.dispose());
+        unawaited(client.events_.close());
+        time.flushMicrotasks();
+      }
+    });
+  });
+
   test('a wake during publisher renewal precedes the scheduled sweep', () {
     fakeAsync((time) {
       var now = DateTime.utc(2026, 1, 1);
@@ -1051,8 +1091,11 @@ void main() {
         time.flushMicrotasks();
         expect(client.lookups, 3);
         service.onDepositWake(relay: second);
-        expect(orch.relayPolls, isEmpty);
-
+        time.flushMicrotasks();
+        expect(renewal.isCompleted, isFalse);
+        expect(orch.relayPolls, [
+          [second],
+        ]);
         renewal.complete(client.resolved);
         time.flushMicrotasks();
         expect(orch.relayPolls, [

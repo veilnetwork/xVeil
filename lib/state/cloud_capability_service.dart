@@ -374,6 +374,8 @@ class CloudCapabilityService implements ArchiveCloud {
   final Map<String, CloudFolderCapability> _folderCaps = {};
   final Map<String, DeviceSyncEvent> _events = {};
   final Map<int, Future<void>> _retiringEndpoints = {};
+  final Set<int> _creatingEndpoints = {};
+  final Set<int> _lateCreatingEndpoints = {};
   StreamSubscription<void>? _syncSubscription;
   Timer? _syncTimer;
   Future<void>? _started, _closing;
@@ -599,67 +601,75 @@ class CloudCapabilityService implements ArchiveCloud {
     Duration lifetime = defaultLifetime,
   }) async {
     await start();
-    return _serialized(() async {
-      if (_closed ||
-          item.deleted ||
-          item.contentId == null ||
-          lifetime <= Duration.zero) {
-        throw StateError('cloud item cannot be shared');
-      }
-      if (_rows.length + _folderRows.length >= maxActiveShares) {
-        throw StateError('public share limit reached');
-      }
-      if (_events.length >= maxShareHistory) {
-        throw StateError('public share history limit reached');
-      }
-      if (!await _storage.hasFile(item.contentId!)) {
-        throw StateError('cloud item is not stored locally');
-      }
-      final manifestRaw = await _storage.loadFile(
-        '$_manifestPrefix${item.contentId}',
-      );
-      if (manifestRaw == null) throw StateError('cloud manifest is missing');
-      final manifest = _decodeManifest(manifestRaw);
-      if (manifest == null || manifest.contentId != item.contentId) {
-        throw StateError('cloud manifest is invalid');
-      }
+    if (_closed ||
+        item.deleted ||
+        item.contentId == null ||
+        lifetime <= Duration.zero) {
+      throw StateError('cloud item cannot be shared');
+    }
+    if (_rows.length + _folderRows.length + _creatingEndpoints.length >=
+        maxActiveShares) {
+      throw StateError('public share limit reached');
+    }
+    if (_events.length >= maxShareHistory) {
+      throw StateError('public share history limit reached');
+    }
+    if (!await _storage.hasFile(item.contentId!)) {
+      throw StateError('cloud item is not stored locally');
+    }
+    final manifestRaw = await _storage.loadFile(
+      '$_manifestPrefix${item.contentId}',
+    );
+    if (manifestRaw == null) throw StateError('cloud manifest is missing');
+    final manifest = _decodeManifest(manifestRaw);
+    if (manifest == null || manifest.contentId != item.contentId) {
+      throw StateError('cloud manifest is invalid');
+    }
 
-      final seed = _randomBytes(32);
-      final storedSeed = Uint8List.fromList(seed);
-      final alias = _base64(_randomBytes(32));
-      final endpointId = _allocateProviderEndpoint();
-      CloudCapabilityEndpointPort? endpoint;
-      try {
-        final providerSlot = await _providerSlot();
-        endpoint = await _network.host(
-          identitySeed: seed,
-          alias: alias,
-          endpointId: endpointId,
-          providerSlot: providerSlot,
-        );
-        if (!seed.every((byte) => byte == 0)) {
-          throw StateError('native capability seed was not scrubbed');
+    final endpointId = _allocateProviderEndpoint();
+    final seed = _randomBytes(32);
+    final storedSeed = Uint8List.fromList(seed);
+    final alias = _base64(_randomBytes(32));
+    _creatingEndpoints.add(endpointId);
+    CloudCapabilityEndpointPort? endpoint;
+    try {
+      final providerSlot = await _providerSlot().timeout(
+        const Duration(seconds: 30),
+      );
+      if (_closed) throw StateError('cloud capability service is closed');
+      endpoint = await _hostNew(
+        identitySeed: seed,
+        alias: alias,
+        endpointId: endpointId,
+        providerSlot: providerSlot,
+      );
+      final expiresAtMs = _now().add(lifetime).millisecondsSinceEpoch;
+      final link = await CloudCapabilityCodec.create(
+        manifest: manifest,
+        revision: item.revision,
+        expiresAtMs: expiresAtMs,
+        servicePublicKey: endpoint.servicePublicKey,
+        appId: endpoint.appId,
+        endpointId: endpoint.endpointId,
+        mime: item.mime,
+        random: _random,
+      );
+      final capability = await CloudCapabilityCodec.parse(link);
+      final row = _RegistryRow(
+        itemId: item.id,
+        contentId: item.contentId!,
+        seed: _base64(storedSeed),
+        alias: alias,
+        link: link,
+      );
+      final hosted = _HostedShare(row, capability, endpoint, providerSlot);
+      return await _serialized(() async {
+        if (_closed || _rows.length + _folderRows.length >= maxActiveShares) {
+          throw StateError('cloud capability service is closed or full');
         }
-        final expiresAtMs = _now().add(lifetime).millisecondsSinceEpoch;
-        final link = await CloudCapabilityCodec.create(
-          manifest: manifest,
-          revision: item.revision,
-          expiresAtMs: expiresAtMs,
-          servicePublicKey: endpoint.servicePublicKey,
-          appId: endpoint.appId,
-          endpointId: endpoint.endpointId,
-          mime: item.mime,
-          random: _random,
-        );
-        final capability = await CloudCapabilityCodec.parse(link);
-        final row = _RegistryRow(
-          itemId: item.id,
-          contentId: item.contentId!,
-          seed: _base64(storedSeed),
-          alias: alias,
-          link: link,
-        );
-        final hosted = _HostedShare(row, capability, endpoint, providerSlot);
+        if (_events.length >= maxShareHistory) {
+          throw StateError('public share history limit reached');
+        }
         _listen(hosted);
         final shareKey = _shareKey(capability.shareId);
         await _install(shareKey, hosted);
@@ -676,14 +686,15 @@ class CloudCapabilityService implements ArchiveCloud {
           rethrow;
         }
         return hosted.public;
-      } catch (_) {
-        await endpoint?.close();
-        rethrow;
-      } finally {
-        seed.fillRange(0, seed.length, 0);
-        storedSeed.fillRange(0, storedSeed.length, 0);
-      }
-    });
+      });
+    } catch (_) {
+      await endpoint?.close();
+      rethrow;
+    } finally {
+      seed.fillRange(0, seed.length, 0);
+      storedSeed.fillRange(0, storedSeed.length, 0);
+      _creatingEndpoints.remove(endpointId);
+    }
   }
 
   Future<bool> revoke(String shareId) async {
@@ -740,74 +751,78 @@ class CloudCapabilityService implements ArchiveCloud {
     Duration lifetime = defaultLifetime,
   }) async {
     await start();
-    return _serialized(() async {
-      if (_closed || lifetime <= Duration.zero) {
-        throw StateError('folder cannot be shared');
-      }
-      if (_rows.length + _folderRows.length >= maxActiveShares) {
-        throw StateError('public share limit reached');
-      }
-      final listing = CloudFolderListing(
-        name: folderName,
-        revision: 1,
-        entries: entries,
+    if (_closed || lifetime <= Duration.zero) {
+      throw StateError('folder cannot be shared');
+    }
+    if (_rows.length + _folderRows.length + _creatingEndpoints.length >=
+        maxActiveShares) {
+      throw StateError('public share limit reached');
+    }
+    final listing = CloudFolderListing(
+      name: folderName,
+      revision: 1,
+      entries: entries,
+    );
+    if (CloudFolderListing.fromJson(listing.toJson()) == null) {
+      throw StateError('folder listing is invalid or too large');
+    }
+    final endpointId = _allocateProviderEndpoint();
+    final seed = _randomBytes(32);
+    final storedSeed = Uint8List.fromList(seed);
+    final alias = _base64(_randomBytes(32));
+    _creatingEndpoints.add(endpointId);
+    CloudCapabilityEndpointPort? endpoint;
+    try {
+      final providerSlot = await _providerSlot().timeout(
+        const Duration(seconds: 30),
       );
-      if (CloudFolderListing.fromJson(listing.toJson()) == null) {
-        throw StateError('folder listing is invalid or too large');
-      }
-      final seed = _randomBytes(32);
-      final storedSeed = Uint8List.fromList(seed);
-      final alias = _base64(_randomBytes(32));
-      final endpointId = _allocateProviderEndpoint();
-      CloudCapabilityEndpointPort? endpoint;
-      try {
-        final providerSlot = await _providerSlot();
-        endpoint = await _network.host(
-          identitySeed: seed,
-          alias: alias,
-          endpointId: endpointId,
-          providerSlot: providerSlot,
-        );
-        if (!seed.every((byte) => byte == 0)) {
-          throw StateError('native capability seed was not scrubbed');
+      if (_closed) throw StateError('cloud capability service is closed');
+      endpoint = await _hostNew(
+        identitySeed: seed,
+        alias: alias,
+        endpointId: endpointId,
+        providerSlot: providerSlot,
+      );
+      final expiresAtMs = _now().add(lifetime).millisecondsSinceEpoch;
+      final link = await CloudCapabilityCodec.createFolder(
+        folderName: folderName,
+        listingRevision: 1,
+        expiresAtMs: expiresAtMs,
+        servicePublicKey: endpoint.servicePublicKey,
+        appId: endpoint.appId,
+        endpointId: endpoint.endpointId,
+        random: _random,
+      );
+      final capability =
+          (await CloudCapabilityCodec.parseLink(link)) as ParsedCloudFolderLink;
+      final row = _FolderRegistryRow(
+        folderId: folderId,
+        folderName: folderName,
+        seed: _base64(storedSeed),
+        alias: alias,
+        link: link,
+        listingRevision: 1,
+        listingJson: listing.toJson(),
+      );
+      final host = CloudFolderShareHost(
+        capability: capability.capability,
+        storage: _FolderShareStorageAdapter(_storage),
+        listing: listing,
+        send: endpoint.sendAnonymous,
+        now: _now,
+      );
+      await host.ready;
+      final hosted = _HostedFolderShare(
+        row,
+        capability.capability,
+        endpoint,
+        host,
+        providerSlot,
+      );
+      return await _serialized(() async {
+        if (_closed || _rows.length + _folderRows.length >= maxActiveShares) {
+          throw StateError('cloud capability service is closed or full');
         }
-        final expiresAtMs = _now().add(lifetime).millisecondsSinceEpoch;
-        final link = await CloudCapabilityCodec.createFolder(
-          folderName: folderName,
-          listingRevision: 1,
-          expiresAtMs: expiresAtMs,
-          servicePublicKey: endpoint.servicePublicKey,
-          appId: endpoint.appId,
-          endpointId: endpoint.endpointId,
-          random: _random,
-        );
-        final capability =
-            (await CloudCapabilityCodec.parseLink(link))
-                as ParsedCloudFolderLink;
-        final row = _FolderRegistryRow(
-          folderId: folderId,
-          folderName: folderName,
-          seed: _base64(storedSeed),
-          alias: alias,
-          link: link,
-          listingRevision: 1,
-          listingJson: listing.toJson(),
-        );
-        final host = CloudFolderShareHost(
-          capability: capability.capability,
-          storage: _FolderShareStorageAdapter(_storage),
-          listing: listing,
-          send: endpoint.sendAnonymous,
-          now: _now,
-        );
-        await host.ready;
-        final hosted = _HostedFolderShare(
-          row,
-          capability.capability,
-          endpoint,
-          host,
-          providerSlot,
-        );
         hosted.listen();
         final shareKey = _shareKey(capability.capability.shareId);
         await _installFolder(shareKey, hosted);
@@ -823,14 +838,15 @@ class CloudCapabilityService implements ArchiveCloud {
           rethrow;
         }
         return hosted.public;
-      } catch (_) {
-        await endpoint?.close();
-        rethrow;
-      } finally {
-        seed.fillRange(0, seed.length, 0);
-        storedSeed.fillRange(0, storedSeed.length, 0);
-      }
-    });
+      });
+    } catch (_) {
+      await endpoint?.close();
+      rethrow;
+    } finally {
+      seed.fillRange(0, seed.length, 0);
+      storedSeed.fillRange(0, storedSeed.length, 0);
+      _creatingEndpoints.remove(endpointId);
+    }
   }
 
   /// Republish a folder share with a fresh listing tree (revision bumped). A
@@ -1408,7 +1424,8 @@ class CloudCapabilityService implements ArchiveCloud {
       return false;
     }
     try {
-      await _sync?.post(event);
+      final post = _sync?.post(event);
+      if (post != null) unawaited(post.catchError((Object _) => false));
     } catch (_) {}
     return true;
   }
@@ -1655,12 +1672,58 @@ class CloudCapabilityService implements ArchiveCloud {
       for (final capability in _capabilities.values) capability.endpointId,
       for (final capability in _folderCaps.values) capability.endpointId,
       ..._retiringEndpoints.keys,
+      ..._creatingEndpoints,
+      ..._lateCreatingEndpoints,
     };
     for (var offset = 0; offset < maxActiveShares; offset++) {
       final candidate = _providerEndpointBase + offset;
       if (!used.contains(candidate)) return candidate;
     }
     throw StateError('public share endpoint slots exhausted');
+  }
+
+  Future<CloudCapabilityEndpointPort> _hostNew({
+    required Uint8List identitySeed,
+    required String alias,
+    required int endpointId,
+    required int providerSlot,
+  }) async {
+    // The native operation can outlive the UI deadline, so give it its own
+    // seed and reserve its endpoint slot until a late registration is closed.
+    final seed = Uint8List.fromList(identitySeed);
+    var expired = false;
+    final launch =
+        Future<CloudCapabilityEndpointPort>.sync(
+              () => _network.host(
+                identitySeed: seed,
+                alias: alias,
+                endpointId: endpointId,
+                providerSlot: providerSlot,
+              ),
+            )
+            .then((endpoint) async {
+              if (expired || _closed || !seed.every((byte) => byte == 0)) {
+                await endpoint.close();
+                throw StateError(
+                  'public share host retired or seed was not scrubbed',
+                );
+              }
+              return endpoint;
+            })
+            .whenComplete(() => seed.fillRange(0, seed.length, 0));
+    return launch.timeout(
+      const Duration(seconds: 30),
+      onTimeout: () {
+        expired = true;
+        _lateCreatingEndpoints.add(endpointId);
+        unawaited(
+          launch
+              .then<void>((_) {}, onError: (Object _, StackTrace _) {})
+              .whenComplete(() => _lateCreatingEndpoints.remove(endpointId)),
+        );
+        throw TimeoutException('public share host did not respond');
+      },
+    );
   }
 
   bool _validProviderEndpoint(int endpointId) =>

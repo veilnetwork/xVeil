@@ -421,6 +421,111 @@ _publicDownloadFixture(bool folder, {_Network? recipientNetwork}) async {
 }
 
 void main() {
+  test(
+    'a timed out public host closes a late endpoint and reclaims its slot',
+    () async {
+      final fixture = await _publicDownloadFixture(false);
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      final deadline = Completer<void Function()>();
+      fixture.network
+        ..hostGate = release
+        ..enteredHost = entered;
+      try {
+        await runZoned(
+          () async {
+            final creating = fixture.owner.createFolderShare(
+              folderId: 'timed-out-folder',
+              folderName: 'Timed out',
+              entries: [
+                CloudFolderListingEntry.file(
+                  name: fixture.manifest.name,
+                  manifest: fixture.manifest,
+                ),
+              ],
+            );
+            final failed = expectLater(
+              creating,
+              throwsA(isA<TimeoutException>()),
+            );
+            await entered.future.timeout(const Duration(seconds: 2));
+            (await deadline.future)();
+            await failed;
+            expect(fixture.owner.listFolderShares(), isEmpty);
+            expect(release.isCompleted, isFalse);
+            release.complete();
+            await pumpEventQueue();
+            expect(fixture.network.endpoints.last.closed, isTrue);
+            fixture.network.hostGate = null;
+            final retry = await fixture.owner.createFolderShare(
+              folderId: 'retry',
+              folderName: 'Retry',
+              entries: [],
+            );
+            expect(retry.folderId, 'retry');
+            expect(
+              fixture.network.endpoints.last.endpointId,
+              fixture
+                  .network
+                  .endpoints[fixture.network.endpoints.length - 2]
+                  .endpointId,
+            );
+          },
+          zoneSpecification: ZoneSpecification(
+            createTimer: (_, parent, zone, delay, action) {
+              final timer = parent.createTimer(zone, delay, action);
+              if (delay == const Duration(seconds: 30) &&
+                  entered.isCompleted &&
+                  !deadline.isCompleted) {
+                deadline.complete(() {
+                  timer.cancel();
+                  action();
+                });
+              }
+              return timer;
+            },
+          ),
+        );
+      } finally {
+        if (!release.isCompleted) release.complete();
+      }
+    },
+  );
+
+  test('hosting a new public link leaves existing share revocable', () async {
+    final fixture = await _publicDownloadFixture(false);
+    final liveEndpoint = fixture.network.endpoints.single;
+    final started = Completer<void>();
+    final release = Completer<void>();
+    fixture.network
+      ..hostGate = release
+      ..enteredHost = started;
+    final creating = fixture.owner.createFolderShare(
+      folderId: 'independent-folder',
+      folderName: 'Independent',
+      entries: [
+        CloudFolderListingEntry.file(
+          name: fixture.manifest.name,
+          manifest: fixture.manifest,
+        ),
+      ],
+    );
+    Future<bool>? revoking;
+    try {
+      await started.future.timeout(const Duration(seconds: 2));
+      revoking = fixture.owner.revoke(fixture.shareId);
+      expect(await revoking.timeout(const Duration(seconds: 2)), isTrue);
+      expect(liveEndpoint.closed, isTrue);
+      expect(release.isCompleted, isFalse);
+      release.complete();
+      await creating.timeout(const Duration(seconds: 2));
+    } finally {
+      if (!release.isCompleted) release.complete();
+      await creating;
+      await revoking;
+    }
+  });
+
   for (final folder in [false, true]) {
     final linkType = folder ? 'folder' : 'file';
     test('$linkType link repairs one damaged inline piece', () async {

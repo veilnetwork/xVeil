@@ -1,5 +1,6 @@
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 
@@ -8,6 +9,7 @@ import '../domain/folder_sync.dart';
 import '../domain/range_source.dart';
 import 'fs_beneath.dart';
 import 'node/veil_library.dart';
+import 'native_libs.dart' show loadNativeLib;
 
 enum FolderFsFailureKind {
   unavailable,
@@ -211,10 +213,134 @@ class SavedFolderFile {
 /// bindings. The default path uses verifiedVeilLibrary's ABI gate;
 /// missing symbols or an old library never select a pathname-rename fallback.
 class NativeFolderSession {
-  NativeFolderSession._(this.root, this._api, this._handle);
+  NativeFolderSession._(
+    this.root,
+    this._api,
+    this._handle, [
+    this._workerLibrary,
+  ]);
+  final int? _workerLibrary;
   final String root;
   final _Api _api;
   Pointer<Void> _handle;
+
+  /// The worker uses the identical verified library image. Ownership of the
+  /// native admission remains with this object; every operation is joined
+  /// before the caller is allowed to close it.
+  static Future<NativeFolderSession> openAsync(
+    String root, {
+    DynamicLibrary? lib,
+  }) async {
+    if (lib != null) return open(root, lib: lib);
+    final _Api api;
+    final int image;
+    try {
+      final verified = verifiedVeilLibrary();
+      api = _Api(verified);
+      image = _folderLibraryAddress(verified);
+    } catch (_) {
+      throw const FolderFsFailure(FolderFsFailureKind.unavailable);
+    }
+    final address = await _openFolderWorker(root, image);
+    return NativeFolderSession._(
+      root,
+      api,
+      Pointer<Void>.fromAddress(address),
+      image,
+    );
+  }
+
+  Future<void> checkRootAsync() async {
+    final image = _workerLibrary;
+    if (image == null) return checkRoot();
+    await _checkFolderWorker(root, _live.address, image);
+  }
+
+  Future<void> recoverBeforeScanAsync() async {
+    final image = _workerLibrary;
+    if (image == null) return recoverBeforeScan();
+    await _recoverFolderWorker(root, _live.address, image, null);
+  }
+
+  Future<void> recoverBeforePublishAsync(String target) async {
+    final image = _workerLibrary;
+    if (image == null) return recoverBeforePublish(target);
+    await _recoverFolderWorker(root, _live.address, image, target);
+  }
+
+  Future<bool> prepareIncomingAsync(
+    String incoming,
+    String prepared,
+    int size,
+    int chunkBytes,
+  ) async {
+    final image = _workerLibrary;
+    if (image == null) {
+      return _copyIncoming(incoming, prepared, size, chunkBytes);
+    }
+    return _copyFolderWorker(
+      root,
+      _live.address,
+      image,
+      incoming,
+      prepared,
+      size,
+      chunkBytes,
+    );
+  }
+
+  Future<bool> _copyIncoming(
+    String incoming,
+    String prepared,
+    int size,
+    int chunkBytes,
+  ) async {
+    final sink = createIncoming(incoming);
+    RandomAccessFile? input;
+    try {
+      input = await File(prepared).open();
+      for (var offset = 0; offset < size;) {
+        final chunk = await input.read((size - offset).clamp(0, chunkBytes));
+        if (chunk.isEmpty) return false;
+        await sink.writeFrom(chunk);
+        offset += chunk.length;
+      }
+      await sink.flush();
+      return true;
+    } finally {
+      try {
+        await input?.close();
+      } finally {
+        await sink.close();
+      }
+    }
+  }
+
+  Future<void> closeAsync() async {
+    final image = _workerLibrary;
+    if (image == null) return close();
+    if (_handle == nullptr) return;
+    final address = _handle.address;
+    _handle = nullptr;
+    await _closeFolderWorker(root, address, image);
+  }
+
+  Future<LocalFile> publishAsync(
+    String path,
+    String incoming, {
+    required LocalFile? expected,
+  }) async {
+    final image = _workerLibrary;
+    if (image == null) return publish(path, incoming, expected: expected);
+    return _publishFolderWorker(
+      root,
+      _live.address,
+      image,
+      path,
+      incoming,
+      expected,
+    );
+  }
 
   static NativeFolderSession open(String root, {DynamicLibrary? lib}) {
     _validate(root);
@@ -519,3 +645,95 @@ class NativeFolderSession {
     _api.close(handle);
   }
 }
+
+int _folderLibraryAddress(DynamicLibrary library) =>
+    library.lookup<NativeFunction<_OpenNative>>('veil_fs_folder_open').address;
+
+DynamicLibrary _folderWorkerLibrary(int image) {
+  // Worker isolates have their own preload cache. Reuse the ordinary loader
+  // when the already-loaded image is not exposed by DynamicLibrary.process.
+  DynamicLibrary library;
+  try {
+    library = verifiedVeilLibrary();
+  } catch (_) {
+    if (!loadNativeLib('veilclient_ffi', envVar: 'VEIL_FFI_DYLIB')) {
+      throw const FolderFsFailure(FolderFsFailureKind.unavailable);
+    }
+    library = verifiedVeilLibrary();
+  }
+  if (_folderLibraryAddress(library) != image) {
+    throw const FolderFsFailure(FolderFsFailureKind.unavailable);
+  }
+  return library;
+}
+
+NativeFolderSession _borrowFolder(String root, int address, int image) =>
+    NativeFolderSession._(
+      root,
+      _Api(_folderWorkerLibrary(image)),
+      Pointer<Void>.fromAddress(address),
+    );
+
+Future<int> _openFolderWorker(String root, int image) => Isolate.run(() {
+  final scope = NativeFolderSession.open(
+    root,
+    lib: _folderWorkerLibrary(image),
+  );
+  final address = scope._live.address;
+  scope._handle = nullptr;
+  return address;
+});
+
+Future<void> _checkFolderWorker(String root, int address, int image) =>
+    Isolate.run(() {
+      _borrowFolder(root, address, image).checkRoot();
+    });
+
+Future<void> _recoverFolderWorker(
+  String root,
+  int address,
+  int image,
+  String? target,
+) => Isolate.run(() async {
+  final folder = _borrowFolder(root, address, image);
+  if (target == null) {
+    await folder.recoverBeforeScan();
+  } else {
+    await folder.recoverBeforePublish(target);
+  }
+});
+
+Future<LocalFile> _publishFolderWorker(
+  String root,
+  int address,
+  int image,
+  String path,
+  String incoming,
+  LocalFile? expected,
+) => Isolate.run(
+  () => _borrowFolder(
+    root,
+    address,
+    image,
+  ).publish(path, incoming, expected: expected),
+);
+
+Future<bool> _copyFolderWorker(
+  String root,
+  int address,
+  int image,
+  String incoming,
+  String prepared,
+  int size,
+  int chunkBytes,
+) => Isolate.run(
+  () => _borrowFolder(
+    root,
+    address,
+    image,
+  )._copyIncoming(incoming, prepared, size, chunkBytes),
+);
+Future<void> _closeFolderWorker(String root, int address, int image) =>
+    Isolate.run(() {
+      _borrowFolder(root, address, image).close();
+    });

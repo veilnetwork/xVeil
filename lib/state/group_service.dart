@@ -24066,14 +24066,15 @@ class GroupService implements ArchiveGroups {
     }
     changes.dispose();
     feedAccessChanges.dispose();
-    await _groupCallIncomingCtl.close();
-    await _deviceIncomingCtl.close();
-    await _deviceOutgoingCtl.close();
-    await _incomingCtl.close();
-    await _incomingCommentCtl.close();
-    await _incomingPostCtl.close();
-    await _incomingPublicPostCtl.close();
-    await _incomingPublicCommentCtl.close();
+    // Consumer pauses must not retain this identity's storage during shutdown.
+    unawaited(_groupCallIncomingCtl.close());
+    unawaited(_deviceIncomingCtl.close());
+    unawaited(_deviceOutgoingCtl.close());
+    unawaited(_incomingCtl.close());
+    unawaited(_incomingCommentCtl.close());
+    unawaited(_incomingPostCtl.close());
+    unawaited(_incomingPublicPostCtl.close());
+    unawaited(_incomingPublicCommentCtl.close());
     if (failure != null) Error.throwWithStackTrace(failure, failureStack!);
   }
 }

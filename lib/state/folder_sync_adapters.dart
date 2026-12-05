@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -189,20 +190,36 @@ class CloudServiceFolderSync implements FolderSyncCloud {
   }
 
   @override
-  Future<void> delete(String itemId) => _cloud.deleteItem(itemId);
+  Future<void> delete(String itemId, {void Function()? beforeMutation}) =>
+      _cloud.deleteItem(itemId, beforeMutation: beforeMutation);
 
   @override
-  Future<void> rename(String itemId, String path) async {
+  Future<void> rename(
+    String itemId,
+    String path, {
+    void Function()? beforeMutation,
+  }) async {
     final segments = path.split('/');
     final name = segments.removeLast();
     final items = (await _cloud.listItems()).where((i) => i.id == itemId);
     if (items.isEmpty) return;
     final current = items.first;
-    final parent = await _ensureFolderChain(_rootOf(current), segments);
+    final parent = await _ensureFolderChain(
+      _rootOf(current),
+      segments,
+      null,
+      beforeMutation,
+    );
     if (current.folderId != parent) {
-      await _cloud.moveItemToFolder(itemId, parent);
+      await _cloud.moveItemToFolder(
+        itemId,
+        parent,
+        beforeMutation: beforeMutation,
+      );
     }
-    if (current.name != name) await _cloud.renameItem(itemId, name);
+    if (current.name != name) {
+      await _cloud.renameItem(itemId, name, beforeMutation: beforeMutation);
+    }
   }
 
   /// The pair's root as seen from an item already inside it: walking up from
@@ -247,6 +264,7 @@ class CloudServiceFolderSync implements FolderSyncCloud {
     String? root,
     List<String> segments, [
     void Function()? checkCurrent,
+    void Function()? beforeCreate,
   ]) async {
     var parent = root;
     for (final segment in segments) {
@@ -257,7 +275,11 @@ class CloudServiceFolderSync implements FolderSyncCloud {
           .where((f) => !f.deleted && f.name == segment);
       parent = existing.isNotEmpty
           ? existing.first.id
-          : (await _cloud.createFolder(segment, parentId: parent)).id;
+          : (await _cloud.createFolder(
+              segment,
+              parentId: parent,
+              beforeMutation: beforeCreate ?? checkCurrent,
+            )).id;
     }
     return parent;
   }
@@ -279,13 +301,13 @@ class LocalFolderSyncDisk implements FolderSyncDisk, FolderSyncRootBoundDisk {
 
   Future<NativeFolderSession> _openScope(String root) async {
     await verifyRoot?.call();
-    final scope = NativeFolderSession.open(root, lib: library);
+    final scope = await NativeFolderSession.openAsync(root, lib: library);
     try {
       await verifyRoot?.call();
-      scope.checkRoot();
+      await scope.checkRootAsync();
       return scope;
     } catch (_) {
-      scope.close();
+      await scope.closeAsync();
       rethrow;
     }
   }
@@ -296,18 +318,18 @@ class LocalFolderSyncDisk implements FolderSyncDisk, FolderSyncRootBoundDisk {
   @override
   Future<FolderScan> scan(String root) async {
     await verifyRoot?.call();
-    if (!Directory(root).existsSync() && verifyRoot == null) {
-      return scanFolder(Directory(root));
+    if (!await Directory(root).exists() && verifyRoot == null) {
+      return _scanOnWorker(root);
     }
     final scope = await _openScope(root);
     try {
-      await scope.recoverBeforeScan();
-      final result = await scanFolder(Directory(root));
-      scope.checkRoot();
+      await scope.recoverBeforeScanAsync();
+      final result = await _scanOnWorker(root);
+      await scope.checkRootAsync();
       await verifyRoot?.call();
       return result;
     } finally {
-      scope.close();
+      await scope.closeAsync();
     }
   }
 
@@ -371,7 +393,7 @@ class LocalFolderSyncDisk implements FolderSyncDisk, FolderSyncRootBoundDisk {
     RangeSource source, {
     required LocalFile? expected,
   }) async {
-    if (mirrorPathWithin(root, path) == null) return null;
+    if (await _mirrorPathOnWorker(root, path) == null) return null;
     await _requireVersion(root, path, expected);
     // Private staging keeps slow/failed network reads out of the root-wide
     // admission. No user target or parent directory is touched during download.
@@ -410,7 +432,7 @@ class LocalFolderSyncDisk implements FolderSyncDisk, FolderSyncRootBoundDisk {
       if (written != source.size) return null;
       final scope = await _openScope(root);
       try {
-        await scope.recoverBeforePublish(path);
+        await scope.recoverBeforePublishAsync(path);
         await _requireVersion(root, path, expected);
         final random = Random.secure();
         final tag = List.generate(
@@ -422,34 +444,22 @@ class LocalFolderSyncDisk implements FolderSyncDisk, FolderSyncRootBoundDisk {
           ...parts.take(parts.length - 1),
           '.xveil-$tag.incoming',
         ].join('/');
-        final sink = scope.createIncoming(incoming);
-        RandomAccessFile? input;
-        try {
-          input = await prepared.open();
-          for (var offset = 0; offset < source.size;) {
-            final chunk = await input.read(
-              (source.size - offset).clamp(0, kFolderSyncChunkBytes),
-            );
-            if (chunk.isEmpty) return null;
-            await sink.writeFrom(chunk);
-            offset += chunk.length;
-          }
-          await sink.flush();
-        } finally {
-          try {
-            await input?.close();
-          } finally {
-            await sink.close();
-          }
+        if (!await scope.prepareIncomingAsync(
+          incoming,
+          prepared.path,
+          source.size,
+          kFolderSyncChunkBytes,
+        )) {
+          return null;
         }
-        scope.checkRoot();
+        await scope.checkRootAsync();
         await _requireVersion(root, path, expected);
         // Native compares the actual displaced object and installs with
         // destination exclusion. A last-window writer is never erased by a
         // pathname rename. The returned stamp belongs to the incoming file.
-        return scope.publish(path, incoming, expected: expected);
+        return await scope.publishAsync(path, incoming, expected: expected);
       } finally {
-        scope.close();
+        await scope.closeAsync();
       }
     } finally {
       await staging.delete(recursive: true);
@@ -467,21 +477,14 @@ class LocalFolderSyncDisk implements FolderSyncDisk, FolderSyncRootBoundDisk {
   }
 
   @override
-  Future<void> remove(String root, String path) async {
+  Future<void> remove(
+    String root,
+    String path, {
+    void Function()? beforeMutation,
+  }) async {
     await verifyRoot?.call();
-    final resolved = mirrorPathWithin(root, path);
-    if (resolved == null) return;
-    final file = File(resolved);
-    if (file.existsSync()) file.deleteSync();
-    // Prune the directories the file left behind, but never the pair's root:
-    // a mirror that removes the folder the user pointed at looks like the
-    // feature uninstalled itself.
-    var dir = file.parent;
-    while (dir.path.length > root.length && dir.existsSync()) {
-      if (dir.listSync().isNotEmpty) break;
-      dir.deleteSync();
-      dir = dir.parent;
-    }
+    beforeMutation?.call();
+    await _removeOnWorker(root, path);
   }
 
   @override
@@ -491,8 +494,37 @@ class LocalFolderSyncDisk implements FolderSyncDisk, FolderSyncRootBoundDisk {
     // concatenation, so a name the writer would refuse still had its metadata
     // read — `..` segments and absolute paths included. One resolver for every
     // operation, or the refusal is only as good as the least careful caller.
-    final resolved = mirrorPathWithin(root, path);
-    if (resolved == null) return null;
-    return readFolderFileMetadata(File(resolved), path);
+    // IOOverrides belongs to the calling isolate. Preserve an explicit
+    // override; ordinary filesystem access is dispatched to a worker.
+    if (IOOverrides.current != null) return _statFile(root, path);
+    return _statOnWorker(root, path);
   }
 }
+
+Future<FolderScan> _scanOnWorker(String root) =>
+    Isolate.run(() => scanFolder(Directory(root)));
+Future<String?> _mirrorPathOnWorker(String root, String path) =>
+    Isolate.run(() => mirrorPathWithin(root, path));
+Future<LocalFile?> _statOnWorker(String root, String path) =>
+    Isolate.run(() => _statFile(root, path));
+LocalFile? _statFile(String root, String path) {
+  final resolved = mirrorPathWithin(root, path);
+  if (resolved == null) return null;
+  return readFolderFileMetadata(File(resolved), path);
+}
+
+Future<void> _removeOnWorker(String root, String path) => Isolate.run(() {
+  final resolved = mirrorPathWithin(root, path);
+  if (resolved == null) return;
+  final file = File(resolved);
+  if (file.existsSync()) file.deleteSync();
+  // Prune the directories the file left behind, but never the pair's root:
+  // a mirror that removes the folder the user pointed at looks like the
+  // feature uninstalled itself.
+  var dir = file.parent;
+  while (dir.path.length > root.length && dir.existsSync()) {
+    if (dir.listSync().isNotEmpty) break;
+    dir.deleteSync();
+    dir = dir.parent;
+  }
+});

@@ -18,6 +18,29 @@ export '../../domain/message_deletion.dart';
 
 final _sharedContentWrites = Expando<Map<String, Future<void>>>();
 final _sharedContentWriteEpochs = Expando<int>();
+final _sharedContentPins = Expando<Map<String, int>>();
+
+/// Keep staged pieces alive between independent, short write transactions.
+Future<T> withSharedContentPin<T>(
+  Storage storage,
+  String contentId,
+  Future<T> Function() work,
+) async {
+  final pins = _sharedContentPins[storage] ??= {};
+  pins.update(contentId, (count) => count + 1, ifAbsent: () => 1);
+  _sharedContentWriteEpochs[storage] = sharedContentWriteEpoch(storage) + 1;
+  try {
+    return await work();
+  } finally {
+    final count = pins[contentId]!;
+    if (count == 1) {
+      pins.remove(contentId);
+    } else {
+      pins[contentId] = count - 1;
+    }
+    _sharedContentWriteEpochs[storage] = sharedContentWriteEpoch(storage) + 1;
+  }
+}
 
 int sharedContentWriteEpoch(Storage storage) =>
     _sharedContentWriteEpochs[storage] ?? 0;
@@ -72,7 +95,8 @@ Future<bool> tryPurgeSharedContent(
   Future<void> Function() purge,
 ) async {
   if (sharedContentWriteEpoch(storage) != observedWriteEpoch ||
-      _sharedContentWrites[storage]?.containsKey(contentId) == true) {
+      _sharedContentWrites[storage]?.containsKey(contentId) == true ||
+      _sharedContentPins[storage]?.containsKey(contentId) == true) {
     return false;
   }
   await _withSharedContentLanes(storage, {contentId}, purge);
@@ -1171,12 +1195,13 @@ class OutboxFrame {
 
   static bool mayWithdrawCallOffer(String frameId, String peerHex) =>
       frameId.startsWith('call:') &&
-      (frameId.endsWith(':cancel:$peerHex') || frameId.endsWith(':end:$peerHex'));
+      (frameId.endsWith(':cancel:$peerHex') ||
+          frameId.endsWith(':end:$peerHex'));
 
   static String? callOfferWithdrawnBy(CallSignal signal, String peerHex) =>
       switch (signal.type) {
-        CallSignalType.cancel || CallSignalType.end =>
-          'call:${signal.callId}:offer:$peerHex',
+        CallSignalType.cancel ||
+        CallSignalType.end => 'call:${signal.callId}:offer:$peerHex',
         _ => null,
       };
 

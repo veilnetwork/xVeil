@@ -414,6 +414,20 @@ class _HeldCloseStream implements ReliableStream {
   }
 }
 
+class _HeldAbortStream extends _HeldCloseStream {
+  _HeldAbortStream(super.inner);
+
+  final abortEntered = Completer<void>();
+  final releaseAbort = Completer<void>();
+
+  @override
+  Future<void> abort() async {
+    if (!abortEntered.isCompleted) abortEntered.complete();
+    await releaseAbort.future;
+    await super.abort();
+  }
+}
+
 class _GateWriteStream implements ReliableStream {
   _GateWriteStream(
     this._inner, {
@@ -2938,6 +2952,32 @@ void main() {
     } finally {
       held.release.complete();
       await mA.dispose().timeout(const Duration(seconds: 2));
+    }
+  });
+
+  test('blocked transport abort has a bounded messaging teardown', () async {
+    final cid = await advertiseFromA(_rnd(90000, 703), name: 'abort.bin');
+    final stream = Completer<_HeldAbortStream>();
+    tB.openStreamWrappers.add((inner) {
+      final held = _HeldAbortStream(inner);
+      stream.complete(held);
+      return held;
+    });
+    expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+    final held = await stream.future.timeout(const Duration(seconds: 5));
+    try {
+      await held.closing.future.timeout(const Duration(seconds: 5));
+      var released = false;
+      final disposal = mB.dispose().then((_) => released = true);
+      await held.abortEntered.future.timeout(const Duration(seconds: 2));
+      await disposal.timeout(const Duration(seconds: 4));
+      expect(released, isTrue);
+      expect(held.releaseAbort.isCompleted, isFalse);
+      held.releaseAbort.complete();
+      expect(held.release.isCompleted, isFalse);
+    } finally {
+      if (!held.releaseAbort.isCompleted) held.releaseAbort.complete();
+      held.release.complete();
     }
   });
 

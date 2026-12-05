@@ -208,6 +208,46 @@ class MailboxService implements MailboxSink {
   bool _disposed = false;
   final Completer<void> _disposeSignal = Completer<void>();
   Future<void>? _startInFlight;
+  List<NodeId>? _pendingStartRelays;
+  Completer<void>? _startChanged;
+  Completer<void>? _wakeMaintenance;
+  Future<void>? _maintenanceInFlight;
+  final _controlWaiters = <void Function()>{};
+
+  Future<T> _awaitControl<T>(Future<T> operation) async {
+    final stopped = Completer<T>();
+    void retire() {
+      if (!stopped.isCompleted) {
+        stopped.completeError(StateError('mailbox retired'));
+      }
+    }
+
+    _controlWaiters.add(retire);
+    try {
+      return await Future.any([
+        operation,
+        stopped.future,
+      ]).timeout(const Duration(seconds: 8));
+    } finally {
+      _controlWaiters.remove(retire);
+    }
+  }
+
+  Future<void> _scheduledMaintenance(Future<void> Function() work) async {
+    if (_maintenanceInFlight != null || _shouldYieldScheduledDrain) return;
+    final wake = _wakeMaintenance = Completer<void>();
+    late final Future<void> pending;
+    pending = Future<void>.sync(work).whenComplete(() {
+      if (identical(_maintenanceInFlight, pending)) _maintenanceInFlight = null;
+    });
+    _maintenanceInFlight = pending;
+    try {
+      await Future.any([pending, wake.future]);
+    } finally {
+      if (identical(_wakeMaintenance, wake)) _wakeMaintenance = null;
+    }
+  }
+
   Completer<void>? _registrationAdmission;
   Completer<void>? _drainCompletion;
   Completer<void>? _drainCancellation;
@@ -277,13 +317,38 @@ class MailboxService implements MailboxSink {
   Future<void> start({required List<NodeId> relays}) {
     if (_handleDead || _disposed) return Future<void>.value();
     final running = _startInFlight;
-    if (running != null) return running;
-    late final Future<void> run;
-    run = _start(relays).whenComplete(() {
-      if (identical(_startInFlight, run)) _startInFlight = null;
-    });
-    _startInFlight = run;
-    return run;
+    if (running != null) {
+      final requested = (_pendingStartRelays ?? _relays)
+          .map((r) => r.hex)
+          .toSet();
+      final next = relays.map((r) => r.hex).toSet();
+      if (requested.length != next.length || !requested.containsAll(next)) {
+        _pendingStartRelays = List.of(relays);
+        final changed = _startChanged;
+        if (changed != null && !changed.isCompleted) changed.complete();
+      }
+      return running;
+    }
+    _pendingStartRelays = List.of(relays);
+    final completion = Completer<void>();
+    _startInFlight = completion.future;
+    unawaited(_applyPendingStarts(completion));
+    return completion.future;
+  }
+
+  Future<void> _applyPendingStarts(Completer<void> completion) async {
+    try {
+      while (!_disposed && !_handleDead && _pendingStartRelays != null) {
+        final relays = _pendingStartRelays!;
+        _pendingStartRelays = null;
+        await _start(relays);
+      }
+      completion.complete();
+    } catch (error, stack) {
+      completion.completeError(error, stack);
+    } finally {
+      _startInFlight = null;
+    }
   }
 
   Future<void> _start(List<NodeId> relays) async {
@@ -319,32 +384,51 @@ class MailboxService implements MailboxSink {
     // drift leaves a stale ad slot at the old relay that a sender can still
     // deposit to. It still has to resolve; if the relay is gone we fall straight
     // through to the XOR order. No-op when there's no cache (loopback/dev).
-    final preferred = await _relayKeyCache?.getPreferredRelay();
+    NodeId? cachedPreferred;
+    try {
+      if (_relayKeyCache != null) {
+        cachedPreferred = await _awaitControl(
+          _relayKeyCache.getPreferredRelay(),
+        );
+      }
+    } catch (_) {}
     if (_disposed || _handleDead) return;
+    final preferred = cachedPreferred;
     if (preferred != null && _relays.any((r) => r.hex == preferred.hex)) {
       _relays = [preferred, ..._relays.where((r) => r.hex != preferred.hex)];
     }
-    _eventSub ??= observeNativeStream<VeilEvent>(
-      () => _disposed || _handleDead ? const Stream.empty() : _client.events(),
-      onRegistrationFailure: () => diagnosticJournal
-          .recordTransportEventRegistrationFailure(TransportEventSource.mailbox),
-    ).listen(
-      (event) {
-        if (event.kind == VeilEventKind.sessionAdmitted && event.payload.isEmpty) {
-          final admission = _registrationAdmission;
-          if (admission != null && !admission.isCompleted) admission.complete();
-        } else if (event.kind == VeilEventKind.mailboxWake) {
-          if (event.payload.isEmpty) {
-            onDepositWake();
-          } else if (event.payload.length == 32) {
-            onDepositWake(relay: NodeId(event.payload));
-          }
-        }
-      },
-      onError: (Object error) {
-        devLog(() => 'xVeil[mailbox]: event stream failed (${error.runtimeType})');
-      },
-    );
+    _eventSub ??=
+        observeNativeStream<VeilEvent>(
+          () => _disposed || _handleDead
+              ? const Stream.empty()
+              : _client.events(),
+          onRegistrationFailure: () =>
+              diagnosticJournal.recordTransportEventRegistrationFailure(
+                TransportEventSource.mailbox,
+              ),
+        ).listen(
+          (event) {
+            if (event.kind == VeilEventKind.sessionAdmitted &&
+                event.payload.isEmpty) {
+              final admission = _registrationAdmission;
+              if (admission != null && !admission.isCompleted) {
+                admission.complete();
+              }
+            } else if (event.kind == VeilEventKind.mailboxWake) {
+              if (event.payload.isEmpty) {
+                onDepositWake();
+              } else if (event.payload.length == 32) {
+                onDepositWake(relay: NodeId(event.payload));
+              }
+            }
+          },
+          onError: (Object error) {
+            devLog(
+              () =>
+                  'xVeil[mailbox]: event stream failed (${error.runtimeType})',
+            );
+          },
+        );
     devLog(
       () =>
           'xVeil[mailbox]: start — ${relays.length} relay candidate(s), '
@@ -378,7 +462,7 @@ class MailboxService implements MailboxSink {
           listenForAdmission: attempt == backoffSecs.length - 1,
         );
       }
-      if (_disposed || _handleDead) return;
+      if (_disposed || _handleDead || _pendingStartRelays != null) return;
       if (_registeredRelay != null) break;
       await _tryRegister();
     }
@@ -400,28 +484,40 @@ class MailboxService implements MailboxSink {
   }) async {
     final scheduled = Completer<void>();
     final timer = Timer(delay, scheduled.complete);
+    if (_pendingStartRelays != null) {
+      timer.cancel();
+      return;
+    }
     final admission = listenForAdmission ? Completer<void>() : null;
+    final changed = _startChanged = Completer<void>();
     _registrationAdmission = admission;
     try {
       await Future.any<void>([
         scheduled.future,
         _disposeSignal.future,
+        changed.future,
         if (admission != null) admission.future,
       ]);
       if (admission?.isCompleted == true &&
           !scheduled.isCompleted &&
           !_disposed &&
-          !_handleDead) {
+          !_handleDead &&
+          _pendingStartRelays == null) {
         // A just-admitted session can supply the missing anonymous reply
         // path. Try once early and keep the original retry if it fails.
         await _tryRegister();
         if (_registeredRelay == null && !_handleDead) {
-          await Future.any<void>([scheduled.future, _disposeSignal.future]);
+          await Future.any<void>([
+            scheduled.future,
+            _disposeSignal.future,
+            changed.future,
+          ]);
         }
       }
     } finally {
       timer.cancel();
       _registrationAdmission = null;
+      _startChanged = null;
     }
   }
 
@@ -468,6 +564,8 @@ class MailboxService implements MailboxSink {
 
   void _queueWakeDrain(NodeId? relay) {
     _pendingWakeRelays.add(relay);
+    final maintenance = _wakeMaintenance;
+    if (maintenance != null && !maintenance.isCompleted) maintenance.complete();
     final ackWait = _yieldAcknowledgements;
     if (relay != null && ackWait != null && !ackWait.isCompleted) {
       ackWait.complete();
@@ -559,7 +657,9 @@ class MailboxService implements MailboxSink {
     _registeringRelays.add(relay);
     var fromFresh = false;
     try {
-      final resolved = await _client.lookupRelayX25519(relay.bytes);
+      final resolved = await _awaitControl(
+        _client.lookupRelayX25519(relay.bytes),
+      );
       fromFresh = resolved != null;
       final kemValidUntil = resolved?.validUntilUnix ?? 0;
       if (previous != null) {
@@ -572,7 +672,12 @@ class MailboxService implements MailboxSink {
           return;
         }
       }
-      final kem = resolved?.key ?? await _relayKeyCache?.get(relay);
+      if (_disposed || _handleDead) return;
+      final kem =
+          resolved?.key ??
+          (_relayKeyCache == null
+              ? null
+              : await _awaitControl(_relayKeyCache.get(relay)));
       if (kem == null || _disposed || _handleDead) {
         // No fresh resolve and no usable cached key — a later start()/reconnect
         // retries.
@@ -591,7 +696,7 @@ class MailboxService implements MailboxSink {
           kemValidUntil <= _now().millisecondsSinceEpoch ~/ 1000) {
         return;
       }
-      if (confirm != null && !await confirm(relay, kem)) {
+      if (confirm != null && !await _awaitControl(confirm(relay, kem))) {
         if (previous == null) {
           _relayProbeRetryAfter[relay.hex] =
               _relayProbeClock.elapsed + _relayProbeRetryDelay;
@@ -610,22 +715,24 @@ class MailboxService implements MailboxSink {
         return;
       }
       _relayProbeRetryAfter.remove(relay.hex);
-      await _client.registerRendezvousPublisher(
-        rendezvousNodeId: relay.bytes,
-        authCookie: _cookie,
-        // 1h, matching veil's built-in receiver task (RENDEZVOUS_AD_VALIDITY_SECS
-        // =3600). The maintenance tick republishes our live entry well within the
-        // window, so reachability is unaffected — but a relay we STOP advertising
-        // (failover/relay change) now has its stale ad expire in ≤1h instead of
-        // lingering 24h, shrinking the window in which a sender can deposit to a
-        // relay we no longer drain. (Union-drain already collects such deposits;
-        // this just bounds how long the drift set stays large.)
-        validityWindowSecs: 3600,
-        relayKemAlgo: 0,
-        relayKemPk: kem,
-        // Clipped by the daemon: an ad must not go on advertising a key past
-        // the point that key stops being the relay's.
-        relayKemValidUntilUnix: kemValidUntil,
+      await _awaitControl(
+        _client.registerRendezvousPublisher(
+          rendezvousNodeId: relay.bytes,
+          authCookie: _cookie,
+          // 1h, matching veil's built-in receiver task (RENDEZVOUS_AD_VALIDITY_SECS
+          // =3600). The maintenance tick republishes our live entry well within the
+          // window, so reachability is unaffected — but a relay we STOP advertising
+          // (failover/relay change) now has its stale ad expire in ≤1h instead of
+          // lingering 24h, shrinking the window in which a sender can deposit to a
+          // relay we no longer drain. (Union-drain already collects such deposits;
+          // this just bounds how long the drift set stays large.)
+          validityWindowSecs: 3600,
+          relayKemAlgo: 0,
+          relayKemPk: kem,
+          // Clipped by the daemon: an ad must not go on advertising a key past
+          // the point that key stops being the relay's.
+          relayKemValidUntilUnix: kemValidUntil,
+        ),
       );
       if (_disposed || _handleDead || !_relays.contains(relay)) return;
       final earliestRefresh = _now().add(
@@ -661,7 +768,7 @@ class MailboxService implements MailboxSink {
         if (previous == null) {
           unawaited(write);
         } else {
-          await write;
+          if (write != null) await _awaitControl(write);
         }
       }
       devLog(
@@ -738,7 +845,7 @@ class MailboxService implements MailboxSink {
       if (registered != null) {
         Uint8List? cached;
         try {
-          cached = await cache.get(relay);
+          cached = await _awaitControl(cache.get(relay));
         } catch (_) {
           // A cache read failure still permits the ordinary network lookup.
         }
@@ -749,11 +856,16 @@ class MailboxService implements MailboxSink {
           return;
         }
       }
-      final resolved = await _client.lookupRelayX25519(relay.bytes);
+      final resolved = await _awaitControl(
+        _client.lookupRelayX25519(relay.bytes),
+      );
       final kem = resolved?.key;
       if (kem != null && kem.length == 32) {
-        await cache.put(relay, kem, validUntilUnix: resolved!.validUntilUnix);
-        _recordWarmedRelay(relay);
+        if (_disposed || _handleDead) return;
+        await _awaitControl(
+          cache.put(relay, kem, validUntilUnix: resolved!.validUntilUnix),
+        );
+        if (!_disposed && !_handleDead) _recordWarmedRelay(relay);
       }
     } catch (_) {
       // best-effort — fetch() skips a relay without a known key
@@ -1018,14 +1130,14 @@ class MailboxService implements MailboxSink {
 
   Future<void> _runDrainTick({required bool discoveryOnly}) async {
     // Expiry is independent of whether recent inbox polls found mail.
-    await _renewDuePublisher();
+    await _scheduledMaintenance(_renewDuePublisher);
     if (_shouldYieldScheduledDrain) return;
     _updateRegisteredRelay();
     final hadPublisher = _registeredRelay != null;
     if (!hadPublisher && _startInFlight == null) {
       // A missed inbox poll and an unpublished inbox have separate schedules.
       // Try to establish the first publisher even during inbox backoff.
-      await _tryRegister();
+      await _scheduledMaintenance(_tryRegister);
       if (_shouldYieldScheduledDrain) return;
       if (_registeredRelay != null) {
         _drainSkips = 0;
@@ -1057,7 +1169,7 @@ class MailboxService implements MailboxSink {
       for (var left = unwarmed; left > 0; left--) {
         if (_shouldYieldScheduledDrain) return;
         final before = _warmedRelays.length;
-        await _warmNextCandidate();
+        await _scheduledMaintenance(_warmNextCandidate);
         if (_shouldYieldScheduledDrain) return;
         if (_relays.every((relay) => _warmedRelays.contains(relay.hex))) break;
         if (_warmedRelays.length == before) {
@@ -1077,7 +1189,7 @@ class MailboxService implements MailboxSink {
         _registerAttempts < _maxRegisterAttempts &&
         _relays.any((relay) => !_hasCurrentPublisher(relay))) {
       _registerAttempts++;
-      await _tryRegister();
+      await _scheduledMaintenance(_tryRegister);
       if (_shouldYieldScheduledDrain) return;
     }
     final drainSet = <NodeId>{
@@ -1210,10 +1322,15 @@ class MailboxService implements MailboxSink {
     _pendingWakeRelays.clear();
     _interruptedWakeRelays.clear();
     _pendingDrainNudge = false;
+    _pendingStartRelays = null;
+    for (final retire in _controlWaiters.toList()) {
+      retire();
+    }
     await _eventSub?.cancel();
     _eventSub = null;
     await _startInFlight;
     await _drainCompletion?.future;
+    await _maintenanceInFlight;
   }
 
   /// Stable per-identity rendezvous cookie: the two halves of the 32-byte

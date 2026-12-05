@@ -11,6 +11,8 @@ import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/file_store.dart' show kMaxStoredFileBytes;
 import 'package:xveil/data/storage/materialized_view.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
+import 'package:xveil/data/storage/storage.dart'
+    show tryPurgeSharedContent, sharedContentWriteEpoch;
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/cloud.dart';
 import 'package:xveil/domain/cloud_capability.dart';
@@ -2243,6 +2245,141 @@ void main() {
     },
   );
 
+  test(
+    'a failed cloud fetch can try its backup before the first reply',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final received = StreamController<String>.broadcast();
+      final failed = StreamController<String>.broadcast();
+      final bytes = _bytes(24);
+      final manifest = ContentManifest.fromBytes('backup.bin', bytes);
+      final item = CloudItem(
+        id: 'replicated',
+        kind: CloudItemKind.file,
+        name: manifest.name,
+        contentId: manifest.contentId,
+        size: bytes.length,
+        createdAtMs: 1,
+        modifiedAtMs: 1,
+        revision: 1,
+        deleted: false,
+      );
+      final self = _id(1), slow = _id(2), backup = _id(3);
+      final entered = Completer<void>();
+      final release = Completer<bool>();
+      final sync = _FakeSync(self)..memberList = [self, slow, backup];
+      sync.onFetch = (_) async {
+        if (sync.fetches.last.$2 == slow) {
+          entered.complete();
+          return release.future;
+        }
+        await storage.storeFile(manifest.contentId, bytes);
+        received.add(manifest.contentId);
+        return true;
+      };
+      final service = CloudService(
+        storage,
+        sync,
+        contentReceived: received.stream,
+        contentFailed: failed.stream,
+        integrityChecks: false,
+      );
+      try {
+        final downloading = service.ensureLocal(item);
+        await entered.future.timeout(const Duration(seconds: 2));
+        final joining = service.ensureLocal(item);
+        failed.add(manifest.contentId);
+        expect(await downloading.timeout(const Duration(seconds: 3)), isTrue);
+        expect(await joining, isTrue);
+        expect(sync.fetches.last, (manifest.contentId, backup));
+        expect(release.isCompleted, isFalse);
+      } finally {
+        if (!release.isCompleted) release.complete(false);
+        await service.close();
+        await received.close();
+        await failed.close();
+        await storage.close();
+      }
+    },
+  );
+
+  for (final sharedPreview in [false, true]) {
+    test(
+      'stalled second read leaves concurrent import available (sharedPreview=$sharedPreview)',
+      () async {
+        final storage = FakeHvContainer().storage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        final received = StreamController<String>.broadcast();
+        final service = CloudService(
+          storage,
+          _FakeSync(_id(1)),
+          contentReceived: received.stream,
+          integrityChecks: false,
+        );
+        final bytes = _bytes(128);
+        final other = sharedPreview
+            ? (Uint8List.fromList(bytes)..[0] ^= 0xff)
+            : bytes;
+        final thumbnail = sharedPreview ? Uint8List.fromList([20, 1, 4]) : null;
+        final entered = Completer<void>();
+        final release = Completer<Uint8List>();
+        var reads = 0;
+        final first = service.importContent(
+          name: 'slow.bin',
+          size: bytes.length,
+          thumbnail: thumbnail,
+          readRange: (offset, length) async {
+            if (++reads == 1) return bytes;
+            if (!entered.isCompleted) entered.complete();
+            return release.future;
+          },
+        );
+        Future<CloudItem>? second;
+        try {
+          await entered.future.timeout(const Duration(seconds: 3));
+          final cid = ContentManifest.fromBytes('slow.bin', bytes).contentId;
+          expect(
+            await tryPurgeSharedContent(
+              storage,
+              cid,
+              sharedContentWriteEpoch(storage),
+              () async {
+                fail('staged content must stay pinned');
+              },
+            ),
+            isFalse,
+          );
+          final independentHashed = Completer<void>();
+          second = service.importContent(
+            name: sharedPreview ? 'ready.bin' : 'slow.bin',
+            size: other.length,
+            thumbnail: thumbnail,
+            readRange: (offset, length) async {
+              if (!independentHashed.isCompleted) independentHashed.complete();
+              return other;
+            },
+          );
+          await independentHashed.future.timeout(const Duration(seconds: 3));
+          expect(
+            (await second.timeout(const Duration(seconds: 3))).name,
+            sharedPreview ? 'ready.bin' : 'slow.bin',
+          );
+          expect(release.isCompleted, isFalse);
+          release.complete(bytes);
+          expect((await first).name, 'slow.bin');
+        } finally {
+          if (!release.isCompleted) release.complete(bytes);
+          await first;
+          await second;
+          await service.close();
+          await received.close();
+          await storage.close();
+        }
+      },
+    );
+  }
+
   for (final timeout in [false, true]) {
     test(
       'a stalled cloud download tries the next holder (timeout: $timeout)',
@@ -2272,11 +2409,17 @@ void main() {
             );
             final self = _id(1), slow = _id(2), backup = _id(3);
             final primaryAsked = Completer<void>();
+            final primaryReply = Completer<bool>();
+            addTearDown(() {
+              if (!primaryReply.isCompleted) primaryReply.complete(false);
+            });
             final backupAsked = Completer<void>();
             final sync = _FakeSync(self)..memberList = [self, slow, backup];
             sync.onFetch = (_) async {
               if (sync.fetches.last.$2 == slow) {
                 primaryAsked.complete();
+                // Timeout must run while the request itself is still pending.
+                if (timeout) return primaryReply.future;
               } else {
                 backupAsked.complete();
                 await storage.storeFile(manifest.contentId, bytes);
@@ -2308,6 +2451,7 @@ void main() {
               (manifest.contentId, backup),
             ]);
             expect(await storage.loadFile(manifest.contentId), bytes);
+            if (timeout) expect(primaryReply.isCompleted, isFalse);
           },
           zoneSpecification: ZoneSpecification(
             createTimer: (_, parent, zone, delay, callback) {

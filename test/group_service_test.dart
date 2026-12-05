@@ -1349,6 +1349,27 @@ void main() {
     return (member(owner), member);
   }
 
+  test(
+    'a paused Community subscription cannot hold service disposal',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final svc = GroupService(storage, _FakeSigner(owner));
+      final subscription = svc.incomingPublicPosts.listen((_) {})..pause();
+      var closed = false;
+      final dispose = svc.dispose().then((_) => closed = true);
+      try {
+        await dispose.timeout(const Duration(seconds: 2));
+        expect(closed, isTrue);
+        subscription.resume();
+      } finally {
+        await subscription.cancel();
+        await dispose;
+        await storage.close();
+      }
+    },
+  );
+
   test('create -> owner is sole member, group persists + lists', () async {
     final (svc, _) = await setup();
     final ticks = <int>[];
