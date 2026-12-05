@@ -527,11 +527,14 @@ class _ContentStreamShutdown {
   Future<void>? _closing;
   Future<void>? _aborting;
 
-  Future<void> close() {
+  /// Graceful close must follow the negotiated wrapper, which may own
+  /// outstanding protocol acknowledgements. Abort still targets the original
+  /// transport so disposal can retire a blocked graceful close immediately.
+  Future<void> close([ReliableStream? negotiated]) {
     final abort = _aborting;
     if (abort != null) return abort;
     return _closing ??= Future.any<void>([
-      Future<void>.sync(_stream.close),
+      Future<void>.sync((negotiated ?? _stream).close),
       _aborted.future,
     ]);
   }

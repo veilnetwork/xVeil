@@ -805,7 +805,7 @@ extension _MessagingContentServer on MessagingService {
         if (failed) {
           await shutdown.abort();
         } else {
-          await shutdown.close();
+          await shutdown.close(stream);
         }
       } catch (e) {
         if (!failed) {

@@ -2718,6 +2718,54 @@ void main() {
     },
   );
 
+  test('credit-negotiated serve waits for the final acknowledgement', () async {
+    // The entire response fits within the initial credit window. The raw
+    // transport must not close merely because the last write was admitted.
+    // In particular, a native relay stream can lose its unread tail on close.
+    final data = _rnd(32 * 1024 + 19, 912);
+    final cid = await advertiseFromA(data);
+    final closed = Completer<void>();
+    tA.acceptStreamWrappers.add(
+      (stream) => _OnCloseStream(stream, onClose: () => closed.complete()),
+    );
+    final raw = (await tB.openStream(a))!;
+    final request = Uint8List(48);
+    for (var i = 0; i < 32; i++) {
+      request[i] = int.parse(cid.substring(i * 2, i * 2 + 2), radix: 16);
+    }
+    request.buffer.asByteData().setUint64(32, ContentStreamCredit.offsetFlag);
+    await raw.write(request);
+    Future<Uint8List> readExactly(ReliableStream stream, int count) async {
+      final result = BytesBuilder(copy: false);
+      while (result.length < count) {
+        final bytes = await stream.read(maxBytes: count - result.length);
+        expect(bytes, isNotEmpty);
+        result.add(bytes);
+      }
+      return result.takeBytes();
+    }
+
+    final prefix = await readExactly(
+      raw,
+      4,
+    ).timeout(const Duration(seconds: 3));
+    final header = prefix.buffer.asByteData().getUint32(0);
+    expect(header & ContentStreamCredit.manifestFlag, isNonZero);
+    final receiver = ContentStreamCreditReceiver(
+      raw,
+      ackTimeout: const Duration(seconds: 2),
+    );
+    try {
+      await readExactly(receiver, header & ~ContentStreamCredit.manifestFlag);
+      expect(await readExactly(receiver, data.length), data);
+      await pumpEventQueue();
+      expect(closed.isCompleted, isFalse, reason: 'final credit still owed');
+    } finally {
+      await receiver.close();
+    }
+    await closed.future.timeout(const Duration(seconds: 2));
+  });
+
   for (final openingStalled in [true, false]) {
     test('a late compact offer probe cannot consume a replacement save '
         '(native open stalled=$openingStalled)', () async {
