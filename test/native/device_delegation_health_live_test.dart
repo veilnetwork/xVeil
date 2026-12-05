@@ -8,6 +8,7 @@ import 'package:xveil/data/node/sovereign_identity_material.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/veil_stack.dart';
+import 'package:xveil/data/transport/veil_flutter_transport.dart';
 
 import '../e2e/e2e_env.dart' show freePort;
 
@@ -44,6 +45,11 @@ void main() {
         meetingPoints: const [],
       );
       addTearDown(stack.dispose);
+      final transport = stack.transport as VeilFlutterTransport;
+      expect(await transport.peerFacingNodeId(), stack.myInvite.nodeId);
+      expect(transport.identityAddress, stack.receiveIdentityAddress);
+      expect(transport.debugChatBindingMatches, isTrue);
+      expect(transport.debugRealtimeBindingMatches, isTrue);
       final health = stack.ownDeviceDelegationHealth(lib: lib);
       expect(health.state, DeviceDelegationState.current);
       final expiry = health.validUntilUnix!;

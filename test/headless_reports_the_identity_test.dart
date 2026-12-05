@@ -36,7 +36,7 @@ void main() {
     );
     expect(
       line,
-      contains('sovereignReceiveAddress'),
+      contains('receiveIdentityAddress'),
       reason:
           'the identity has to come from where the mailbox is registered, or '
           'it is a second answer to the same question',

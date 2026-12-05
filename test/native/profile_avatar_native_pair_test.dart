@@ -183,7 +183,6 @@ class _Peer {
       ),
       id.bytes,
     );
-    transport.identityAddress = id.bytes;
     expect(await transport.peerFacingNodeId(), id);
     expect(stack!.peerAuthorization, isNotNull);
     final ratchet = ratchetPersistenceFor(stack, storage!);

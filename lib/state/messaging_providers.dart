@@ -27,7 +27,6 @@ import 'ratchet_persistence.dart';
 import 'signature_policy_controller.dart';
 import 'thumbnail.dart';
 import 'video_thumb.dart';
-import '../data/veil_stack.dart';
 
 /// Saved Messages uses the local device's conversation bucket, just like
 /// saveNote/saveFileNote and local reactions. The public identity address may
@@ -178,32 +177,9 @@ final messagingServiceProvider = Provider<MessagingService>((ref) {
   // If we attached then, the orphaned mailbox's retry timer would run forever on
   // a dead veil handle ("handle already closed" spam). Track disposal and drop a
   // late-arriving mailbox instead of leaking it.
-  // WHICH ADDRESS IS OURS is not a mailbox question, and it used to be asked
-  // inside the mailbox's `if`. A build with no relay candidates therefore left
-  // the transport not knowing the identity's address at all — and the transport
-  // needs it for the opposite direction: a send addressed HERE is a sync to our
-  // other devices, and only the transport can tell the node so. Without it every
-  // such send is an ordinary self-addressed one, which the node answers by
-  // handing it straight back to the sender. Two unrelated things behind one
-  // condition, and the one that decides routing lost.
-  if (transport is VeilFlutterTransport) {
-    unawaited(
-      RealVeilStack.sovereignReceiveAddress(storage).then((receiveAddress) {
-        if (!providerDisposed.isCompleted) {
-          // Assigned even when it is null. "This identity has no document" is
-          // an ANSWER, and withholding it left the transport unable to tell it
-          // apart from "the boot has not looked yet" — which is the state
-          // call-media key derivation must never guess at.
-          transport.identityAddress = receiveAddress;
-        }
-      }).catchError((Object e) {
-        devLog(() => 'xVeil[identity]: transport receive address FAILED: $e');
-        // A failure is also an answer for this purpose: no address we can
-        // trust. Unblock the waiters rather than making them time out.
-        if (!providerDisposed.isCompleted) transport.identityAddress = null;
-      }),
-    );
-  }
+  // The transport gets its verified identity address during boot, before
+  // any service can use it. Mailbox creation must not independently re-read
+  // storage or guess a different address on a failed read.
   if (transport is VeilFlutterTransport) {
     // Persist verified relay keys INSIDE the active deniable space so a cold
     // restart can stay reachable through a transient resolve failure (the fresh
@@ -219,15 +195,11 @@ final messagingServiceProvider = Provider<MessagingService>((ref) {
     // between reachable and silently unreachable for one that has. Chained
     // rather than awaited: this provider body is synchronous, and the mailbox
     // has always been built off a future it does not block on.
-    RealVeilStack.sovereignReceiveAddress(storage)
-        .then((receiveAddress) {
-          return transport.buildMailboxService(
+    transport
+        .buildMailboxService(
             deliver: (message) =>
                 service.deliverInbound(message, waitForReceipts: false),
             relayKeyCache: relayKeyCache,
-            receiveAddress: receiveAddress == null
-                ? null
-                : NodeId(receiveAddress),
             // Durable quarantine for permanently-undecryptable deposits —
             // without it one poisoned blob kept the drain at max cadence for
             // its whole 7-day relay TTL (re-fetch + re-fail + backoff reset
@@ -239,8 +211,7 @@ final messagingServiceProvider = Provider<MessagingService>((ref) {
               storeFile: (id, bytes) =>
                   storage.storeFile(id, bytes, name: 'poisoned'),
             ),
-          );
-        })
+          )
         .then((m) {
           if (providerDisposed.isCompleted) {
             // This stack/transport is already gone — don't start a timer on it.

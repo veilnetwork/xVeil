@@ -705,25 +705,27 @@ void main() {
       );
     });
 
-    test('a corrupt entry falls back rather than guessing', () async {
+    test('a corrupt entry fails rather than guessing', () async {
       final storage = FakeSettingStorage();
       await writeSovereignMaterial(storage, 'not json at all');
-      expect(await RealVeilStack.sovereignReceiveAddress(storage), isNull);
+      await expectLater(
+        RealVeilStack.sovereignReceiveAddress(storage),
+        throwsA(isA<IdentityMaterialUnavailable>()),
+      );
     });
 
-    // A document that will not read must not take the identity off the air:
-    // the caller falls back to the config id, which is what every identity
-    // without a document uses anyway.
-    test('a document that cannot be read falls back', () async {
+    test('a document that cannot be read reports the cause', () async {
       final storage = FakeSettingStorage();
       await writeSovereignMaterial(storage, encodeSovereignIdentity(
         _material(),
       ));
-      final addr = await RealVeilStack.sovereignReceiveAddress(
-        storage,
-        readNodeId: (doc) => throw StateError('decode failed'),
+      await expectLater(
+        RealVeilStack.sovereignReceiveAddress(
+          storage,
+          readNodeId: (doc) => throw StateError('decode failed'),
+        ),
+        throwsA(isA<IdentityMaterialUnavailable>()),
       );
-      expect(addr, isNull);
     });
   });
 

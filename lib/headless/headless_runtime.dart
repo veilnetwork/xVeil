@@ -382,17 +382,11 @@ class HeadlessRuntime {
       }
 
       if (stack.transport case final VeilFlutterTransport transport) {
-        final receiveAddress = await RealVeilStack.sovereignReceiveAddress(
-          storage,
-        );
         final mailboxMessaging = messaging;
         mailbox = await transport.buildMailboxService(
           deliver: (message) =>
               mailboxMessaging.deliverInbound(message, waitForReceipts: false),
           relayKeyCache: StorageRelayKeyCache(storage),
-          receiveAddress: receiveAddress == null
-              ? null
-              : NodeId(receiveAddress),
           poisonedBlobs: PoisonedBlobRegistry(
             getSetting: storage.getSetting,
             putSetting: storage.putSetting,
@@ -540,9 +534,7 @@ class HeadlessRuntime {
           'short': nodeId.short,
           // WHAT CONTACTS ADDRESS. Null only when this daemon has no sovereign
           // identity at all, where the node id is the whole answer.
-          'identity': switch (await RealVeilStack.sovereignReceiveAddress(
-            storage,
-          )) {
+          'identity': switch (stack.receiveIdentityAddress) {
             final Uint8List a => NodeId(a).hex,
             null => null,
           },

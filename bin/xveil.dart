@@ -7,7 +7,6 @@ import 'package:xveil/api/api_server.dart' show ApiCapabilities, openApiSpec;
 import 'package:xveil/headless/headless_config.dart';
 import 'package:xveil/headless/headless_runtime.dart';
 import 'package:xveil/core/ids.dart';
-import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/headless/secret_file.dart';
 
 Future<void> main(List<String> args) async {
@@ -184,7 +183,7 @@ Future<void> _run(List<String> args) async {
   // IS the node's Ed25519 key — which is why one of them looked like enough.
   // For a hybrid identity they differ, and a line offering only the first
   // invites an operator to hand out the DEVICE.
-  final identity = await RealVeilStack.sovereignReceiveAddress(runtime.storage);
+  final identity = runtime.stack.receiveIdentityAddress;
   stdout.writeln(
     jsonEncode({
       'ready': true,

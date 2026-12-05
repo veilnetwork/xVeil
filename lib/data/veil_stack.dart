@@ -1753,6 +1753,10 @@ class RealVeilStack {
 
   final BootstrapInvite myInvite;
 
+  /// Address established by the live boot, without another storage read.
+  Uint8List? get receiveIdentityAddress =>
+      identityDir == null ? null : myInvite.nodeId.bytes;
+
   /// The running node and the directory it reads its identity from — the two
   /// things [refreshSovereignIdentity] needs and nothing else should touch.
   /// Public only because a private name cannot be a named parameter; treat them
@@ -2332,21 +2336,21 @@ class RealVeilStack {
     DynamicLibrary? lib,
     Uint8List Function(Uint8List document)? readNodeId,
   }) async {
-    final raw = await readSovereignMaterial(storage);
-    if (raw == null) return null;
-    final files = decodeSovereignIdentity(raw);
-    final doc = files?[kIdentityDocumentFile];
-    if (doc == null || doc.isEmpty) return null;
     try {
-      return readNodeId != null
+      final raw = await readSovereignMaterial(storage, strict: true);
+      if (raw == null || raw.isEmpty) return null;
+      final doc = decodeSovereignIdentity(raw)?[kIdentityDocumentFile];
+      if (doc == null || doc.isEmpty) {
+        throw const IdentityMaterialUnavailable();
+      }
+      final address = readNodeId != null
           ? readNodeId(doc)
           : EmbeddedNode.identityDocumentNodeId(doc, lib: lib);
+      if (address.length != 32) throw const IdentityMaterialUnavailable();
+      return address;
     } on Object catch (e) {
-      // A document we cannot read is not a reason to receive nowhere: the
-      // caller falls back to the config id, which is the correct answer for
-      // every identity that has no document anyway.
       devLog(() => 'xVeil[identity]: could not read the receive address: $e');
-      return null;
+      throw const IdentityMaterialUnavailable();
     }
   }
 
@@ -3854,35 +3858,32 @@ class RealVeilStack {
     // to e794a118…, the mailbox was registered at d7a78850… Nothing listens at
     // the first, and nothing said so.
     ({int algo, Uint8List publicKey})? documentMaster;
-    if (sovereignDocument != null && sovereignDocument.isNotEmpty) {
+    Uint8List? documentAddress;
+    if (sovereignDocument != null) {
       try {
         documentMaster = EmbeddedNode.identityDocumentMaster(
           sovereignDocument,
           lib: lib,
         );
-      } on Object catch (e) {
-        // Fall through rather than fail the boot: an unreadable document is
-        // already reported by the identity path, and an invite that names the
-        // device is better than a node that will not start.
-        devLog(
-          () =>
-              'xVeil[identity]: could not read the master from the document, '
-              'the invite falls back to a config key: $e',
+        documentAddress = EmbeddedNode.identityDocumentNodeId(
+          sovereignDocument,
+          lib: lib,
         );
+      } on Object catch (e) {
+        devLog(() => 'xVeil[identity]: unreadable document address: $e');
+        throw const IdentityMaterialUnavailable();
       }
     }
+    // A separate master configuration without the document does not prove
+    // that peers can reach this device under the master's address.
     final masterFields = masterConfig == null
         ? null
         : identityConfigFields(masterConfig);
     if (documentMaster == null &&
         masterConfig != null &&
-        masterFields == null) {
-      devLog(
-        () =>
-            'xVeil[identity]: the stored master config carries no usable '
-            '[identity] — handing out this device\'s own invite, which '
-            'contacts would address the DEVICE by',
-      );
+        (masterFields == null ||
+            !_sameBytes(masterFields.publicKey, veilInvite.publicKey))) {
+      throw const IdentityMaterialUnavailable();
     }
     final invite = BootstrapInvite(
       publicKey:
@@ -3904,6 +3905,14 @@ class RealVeilStack {
           : (masterFields?.algo ?? veilInvite.algo),
       transport: null,
     );
+    if (documentAddress != null &&
+        !_sameBytes(documentAddress, invite.nodeId.bytes)) {
+      throw const IdentityMaterialUnavailable();
+    }
+    // All consumers (including headless and all-online sessions) get the same
+    // answer before the stack escapes boot. Null is a confirmed standalone
+    // identity, not a failed read. Expired documents still name the identity.
+    transport.identityAddress = documentAddress;
     devLog(() => 'xVeil[deniable]: connected + identity-only invite ready');
 
     final built = RealVeilStack._(
@@ -3996,6 +4005,9 @@ class RealVeilStack {
         ('controller', controller.stop),
       ]);
       rethrow;
+    }
+    if (transport is VeilFlutterTransport && transport.debugChatBindingMatches) {
+      transport.identityAddress = null;
     }
     return RealVeilStack._(
       controller: controller,
