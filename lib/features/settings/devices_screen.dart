@@ -22,6 +22,9 @@ import '../../data/transport/device_pairing_lan.dart';
 import '../../data/veil_stack.dart';
 import '../../data/transport/device_link_invite.dart';
 import '../../data/node/identity_config_fields.dart';
+import '../../data/node/device_delegation_health.dart';
+import '../../state/device_delegation_health.dart';
+import 'device_delegation_renewal.dart';
 import '../../data/node/sovereign_identity_material.dart'
     show decodeSovereignIdentity, kIdentityDocumentFile, readSovereignMaterial;
 import '../../data/transport/bootstrap_invite.dart';
@@ -151,39 +154,6 @@ bool shouldOpenJoinSheet({
   required bool alreadyOpened,
 }) => autoJoin && ready && !alreadyOpened;
 
-/// What to say about this device's delegation, if anything.
-///
-/// A pure decision on two numbers, so the rule can be checked without a node,
-/// a clock or a widget — and so it is one rule rather than a condition spread
-/// through a build method.
-///
-/// `0` means "unknown", NOT "expired": the window is read from the running
-/// node and a failed read must not raise an alarm. A warning that appears
-/// because something could not be read is the fastest way to make the real one
-/// unbelievable.
-///
-/// The warning starts at half the window, which is where the runtime's own
-/// self-renewal starts for a standalone device. Earlier would nag; later
-/// leaves no room to act.
-enum DelegationNotice { none, expiring, lapsed }
-
-DelegationNotice delegationNotice({
-  required int validUntilUnix,
-  required int nowUnix,
-  required int windowSecs,
-}) {
-  if (validUntilUnix == 0) return DelegationNotice.none;
-  if (nowUnix >= validUntilUnix) return DelegationNotice.lapsed;
-  final remaining = validUntilUnix - nowUnix;
-  return remaining <= windowSecs ~/ 2
-      ? DelegationNotice.expiring
-      : DelegationNotice.none;
-}
-
-/// The delegation window veil issues, in seconds. Mirrored here only to decide
-/// WHEN to warn; the authority on the window itself is the document.
-const kDelegationWindowSecs = 7 * 24 * 60 * 60;
-
 /// Same shape, same reason, for the recovery certificate an identity has just
 /// been created with and nobody has saved yet.
 ///
@@ -247,7 +217,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   bool _loading = true;
   bool _hasSovereignBundle = false;
   bool _certificateSaved = true;
-  int _delegationValidUntil = 0;
+  bool _rosterReadFailed = false;
   bool _hasDeviceGroup = false;
   String? _credentialKind;
 
@@ -355,20 +325,20 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   Future<void> _reload() async {
     try {
       await _reloadFromStore();
-    } on StateError catch (e) {
-      // A LOCKED STORE IS AN ANSWER, not a crash. This screen reads settings to
-      // decide what to offer, and the read throws "storage is locked" when it
-      // runs before or after an unlock — on the way in from a deep link, on a
-      // lock that lands mid-load, and in any test that builds the screen over a
-      // real provider scope. The unhandled error left the screen mid-build and
-      // its frames scheduling forever.
-      //
-      // Nothing here is worth failing over: with no readable store there is no
-      // device group, no document and no config, which is exactly the state the
-      // screen already renders for a device that has not set one up.
-      devLog(
-        () => 'xVeil[devices]: store not readable yet ($e) — showing empty',
-      );
+    } catch (e) {
+      // A read failure is not an empty device group. In particular an expired
+      // identity document can make addressableOwnDevices fail closed; the
+      // renewal action must remain available independently of this read.
+      devLog(() => 'xVeil[devices]: device roster unavailable: $e');
+      if (mounted) {
+        setState(() {
+          _rosterReadFailed = ref.read(sessionWorkIdentityProvider) != null;
+          _members = const [];
+          _revocable = const {};
+          _unlinkOffers = const [];
+          _lastSeen = const {};
+        });
+      }
     } finally {
       // LOADING HAS TO END, whatever happened. `_loading` was cleared only at
       // the tail of a successful read, so any failure left it true — and the
@@ -395,8 +365,6 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
     // Defaults to "saved" while unknown: a reminder that appears because a
     // read failed would be crying wolf, and this one must stay believable.
     final certificateSaved = await svc?.hasSavedRecoveryCertificate() ?? true;
-    final validUntil =
-        ref.read(realStackProvider)?.ownDelegationValidUntil() ?? 0;
     // The recipient list includes the master on a linked device and excludes
     // the sovereign identity alias on the master. The control log alone does
     // neither, so it cannot be used as a physical-device roster.
@@ -448,7 +416,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
       _revocable = revocable;
       _hasSovereignBundle = hasBundle;
       _certificateSaved = certificateSaved;
-      _delegationValidUntil = validUntil;
+      _rosterReadFailed = false;
       _hasDeviceGroup = gidHex != null;
       _credentialKind = credentialKind;
       _myDevice = myDevice;
@@ -479,33 +447,10 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   ///
   /// Deliberate, unlike the ride-along, so the outcome is reported either way.
   Future<void> _renewDelegation() async {
-    final l = AppL10n.of(context);
-    final svc = ref.read(groupServiceProvider);
-    if (svc == null) return;
-    final usesCertificate =
-        await svc.sovereignCredentialKind() == 'certificate';
-    if (!mounted) return;
-    final secret = await showDialog<String>(
-      context: context,
-      builder: (dialog) => SovereignSecretDialog(
-        title: l.devicesRenewNow,
-        confirmLabel: l.devicesRenewNow,
-        fieldLabel: usesCertificate ? l.devicesRecoveryCode : l.devicesPhrase,
-        helperText: usesCertificate
-            ? l.devicesRecoveryCodeHint
-            : l.devicesPhraseHint,
-        isRecoveryCode: usesCertificate,
-      ),
-    );
-    if (secret == null || secret.isEmpty || !mounted) return;
-    final renewed = await svc.renewOwnDelegationQuietly(secret);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(renewed ? l.devicesRenewed : l.devicesRenewFailed),
-      ),
-    );
-    await _reload();
+    final expired = ref.read(deviceDelegationHealthProvider).state ==
+        DeviceDelegationState.expired;
+    await offerDeviceDelegationRenewal(context, ref, expired: expired);
+    if (mounted) await _reload();
   }
 
   Future<void> _showRecoveryExport() async {
@@ -771,57 +716,45 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                 onTap: _showRecoveryExport,
               ),
             ),
-          if (!_loading)
-            Builder(
-              builder: (context) {
-                final notice = delegationNotice(
-                  validUntilUnix: _delegationValidUntil,
-                  nowUnix: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-                  windowSecs: kDelegationWindowSecs,
-                );
-                if (notice == DelegationNotice.none) {
-                  return const SizedBox.shrink();
-                }
-                final lapsed = notice == DelegationNotice.lapsed;
-                final scheme = Theme.of(context).colorScheme;
-                // Lapsed is already costing something — others cannot reach
-                // this device — so it wears the error colour. Expiring is a
-                // reminder, not a fault.
-                final bg = lapsed
-                    ? scheme.errorContainer
-                    : scheme.secondaryContainer;
-                final fg = lapsed
-                    ? scheme.onErrorContainer
-                    : scheme.onSecondaryContainer;
-                return Card(
-                  margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-                  color: bg,
-                  child: ListTile(
-                    leading: Icon(
-                      lapsed ? Icons.cloud_off : Icons.schedule,
-                      color: fg,
-                    ),
-                    title: Text(
-                      lapsed
-                          ? l.devicesDelegationLapsedTitle
-                          : l.devicesDelegationExpiringTitle,
-                      style: TextStyle(color: fg),
-                    ),
-                    subtitle: Text(
-                      lapsed
-                          ? l.devicesDelegationLapsedBody
-                          : l.devicesDelegationExpiringBody,
-                      style: TextStyle(color: fg),
-                    ),
-                    trailing: TextButton(
-                      onPressed: _renewDelegation,
-                      child: Text(l.devicesRenewNow),
-                    ),
-                    onTap: _renewDelegation,
+          // Credential health is independent of the roster. An expired
+          // document can make that read fail, and must not hide its own fix.
+          Builder(
+            builder: (context) {
+              final health = ref.watch(deviceDelegationHealthProvider).state;
+              if (health == DeviceDelegationState.current ||
+                  health == DeviceDelegationState.notApplicable) {
+                return const SizedBox.shrink();
+              }
+              final expired = health == DeviceDelegationState.expired;
+              final unavailable = health == DeviceDelegationState.unavailable;
+              final scheme = Theme.of(context).colorScheme;
+              final problem = expired || unavailable;
+              final bg = problem ? scheme.errorContainer : scheme.secondaryContainer;
+              final fg = problem ? scheme.onErrorContainer : scheme.onSecondaryContainer;
+              return Card(
+                margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                color: bg,
+                child: ListTile(
+                  leading: Icon(problem ? Icons.warning_amber_rounded : Icons.schedule, color: fg),
+                  title: Text(
+                    expired ? l.deviceDelegationExpiredHeadline :
+                    unavailable ? l.deviceDelegationUnavailableHeadline : l.devicesDelegationExpiringTitle,
+                    style: TextStyle(color: fg),
                   ),
-                );
-              },
-            ),
+                  subtitle: Text(
+                    expired ? l.deviceDelegationExpiredDetail :
+                    unavailable ? l.deviceDelegationUnavailableDetail : l.devicesDelegationExpiringBody,
+                    style: TextStyle(color: fg),
+                  ),
+                  trailing: unavailable ? null : TextButton(
+                    onPressed: _renewDelegation,
+                    child: Text(l.devicesRenewNow),
+                  ),
+                  onTap: unavailable ? null : _renewDelegation,
+                ),
+              );
+            },
+          ),
           if (!_loading)
             for (final device in _unlinkOffers)
               Card(
@@ -854,6 +787,12 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
               ),
           if (_loading)
             const LinearProgressIndicator()
+          else if (_rosterReadFailed)
+            ListTile(
+              leading: const Icon(Icons.error_outline),
+              title: Text(l.devicesRosterUnavailable),
+              trailing: TextButton(onPressed: _reload, child: Text(l.startupRetry)),
+            )
           else if (_members.isEmpty)
             ListTile(
               leading: const Icon(Icons.devices_outlined),

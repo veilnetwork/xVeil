@@ -6580,20 +6580,44 @@ class AppL10nEs extends AppL10n {
   String get devicesNoBackupTitle => 'Comprueba la copia del certificado';
 
   @override
+  String get devicesRosterUnavailable =>
+      'No se pudo cargar la lista de dispositivos.';
+
+  @override
+  String get deviceDelegationExpiredHeadline =>
+      'La credencial del dispositivo ha caducado';
+
+  @override
+  String get deviceDelegationExpiredDetail =>
+      'La credencial de pertenencia del dispositivo a la identidad ha caducado. Incluso los nodos accesibles la rechazarán al verificar la identidad. Introduce el secreto de recuperación de la identidad para renovarla. No es la contraseña de desbloqueo de la aplicación.';
+
+  @override
+  String get deviceDelegationUnavailableHeadline =>
+      'No se puede comprobar la credencial del dispositivo';
+
+  @override
+  String get deviceDelegationUnavailableDetail =>
+      'No se pudo leer ni verificar la credencial de esta identidad y dispositivo. Esto no demuestra que los nodos de la red sean inaccesibles. Revisa Mis dispositivos.';
+
+  @override
+  String get identityMaterialUnavailableDetail =>
+      'No se pudieron reconstruir los datos guardados de la identidad. El nodo no se ha iniciado para evitar que se conecte con otra dirección. Conserva los datos locales y recupera la identidad desde su archivo guardado o certificado de recuperación.';
+
+  @override
+  String get deviceDelegationRecoveryUnavailable =>
+      'No se pudieron leer los datos de recuperación de la identidad. Revísalos antes de intentar renovar la credencial.';
+
+  @override
+  String get deviceDelegationRenewedRestart =>
+      'La credencial renovada se ha guardado, pero el nodo en ejecución no la ha confirmado. Reinicia xVeil para aplicarla.';
+
+  @override
   String get devicesDelegationExpiringTitle =>
       'Este dispositivo necesita renovarse';
 
   @override
   String get devicesDelegationExpiringBody =>
       'Su certificado de pertenencia caduca pronto. Introduce tu secreto una vez y se renueva: el dispositivo conserva su clave y su dirección.';
-
-  @override
-  String get devicesDelegationLapsedTitle =>
-      'Este dispositivo se ha quedado mudo';
-
-  @override
-  String get devicesDelegationLapsedBody =>
-      'Su certificado de pertenencia ha caducado, así que ya nadie puede alcanzarlo aquí. Introduce tu secreto una vez para recuperarlo: no se pierde nada y no se vuelve a añadir nada.';
 
   @override
   String get devicesRenewNow => 'Renovar';

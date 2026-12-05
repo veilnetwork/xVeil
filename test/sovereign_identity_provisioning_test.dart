@@ -15,6 +15,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/data/node/device_delegation_health.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart';
 import 'package:xveil/data/veil_stack.dart';
 
@@ -110,18 +111,20 @@ void main() {
   // the published document is not recoverable from a fresh key, whereas the
   // material itself is recoverable from the phrase.
   test(
-    'a corrupt entry boots without a document rather than re-minting',
+    'a corrupt entry refuses to connect under another identity rather than re-minting',
     () async {
       final storage = FakeSettingStorage();
       await writeSovereignMaterial(storage, 'not json at all');
       final rec = recorder();
-      final out = await RealVeilStack.ensureSovereignIdentity(
-        storage,
-        stagingBase: tmp.path,
-        identityPhrase: 'a master phrase',
-        provision: rec.fn,
+      await expectLater(
+        RealVeilStack.ensureSovereignIdentity(
+          storage,
+          stagingBase: tmp.path,
+          identityPhrase: 'a master phrase',
+          provision: rec.fn,
+        ),
+        throwsA(isA<IdentityMaterialUnavailable>()),
       );
-      expect(out, isNull);
       expect(rec.dirs, isEmpty);
       expect(await readSovereignMaterial(storage), 'not json at all');
     },
@@ -134,13 +137,15 @@ void main() {
       partial,
     ));
     final rec = recorder();
-    final out = await RealVeilStack.ensureSovereignIdentity(
-      storage,
-      stagingBase: tmp.path,
-      identityPhrase: 'a master phrase',
-      provision: rec.fn,
+    await expectLater(
+      RealVeilStack.ensureSovereignIdentity(
+        storage,
+        stagingBase: tmp.path,
+        identityPhrase: 'a master phrase',
+        provision: rec.fn,
+      ),
+      throwsA(isA<IdentityMaterialUnavailable>()),
     );
-    expect(out, isNull);
     expect(rec.dirs, isEmpty);
   });
 

@@ -1,81 +1,63 @@
-// When to say a device's delegation is running out — and when to stay silent.
-//
-// The delegation is a seven-day certificate that only the master can extend.
-// When it runs out the device does not break: it goes QUIET, and others stop
-// being able to reach it there. Nothing else says so, which is why this
-// decision has to be right in both directions — a warning that never comes is
-// a device that vanishes without explanation, and a warning that comes for the
-// wrong reason is one nobody believes the day it matters.
-
 import 'package:flutter_test/flutter_test.dart';
-import 'package:xveil/features/settings/devices_screen.dart';
+import 'package:xveil/data/node/device_delegation_health.dart';
 
 void main() {
-  const window = kDelegationWindowSecs;
   const now = 1800000000;
+  const window = deviceDelegationWindowSeconds;
+  DeviceDelegationHealth at(int until) => checkDeviceDelegation(
+    hasSovereignMaterial: true,
+    readValidUntil: () => until,
+    nowUnix: now,
+  );
 
-  test('a fresh delegation says nothing', () {
+  test('fresh credential stays quiet until half of its window remains', () {
+    expect(at(now + window).state, DeviceDelegationState.current);
+    expect(at(now + window ~/ 2 + 1).state, DeviceDelegationState.current);
+    expect(at(now + window ~/ 2).state, DeviceDelegationState.expiring);
+  });
+
+  test('expiry is a separate, actionable state at the exact boundary', () {
+    expect(at(now + 1).state, DeviceDelegationState.expiring);
+    expect(at(now).state, DeviceDelegationState.expired);
+    expect(at(now - 1), (
+      state: DeviceDelegationState.expired,
+      validUntilUnix: now - 1,
+    ));
+  });
+
+  test('standalone identity never reads a delegation it does not have', () {
     expect(
-      delegationNotice(
-        validUntilUnix: now + window,
+      checkDeviceDelegation(
+        hasSovereignMaterial: false,
+        readValidUntil: () => throw StateError('must not read'),
         nowUnix: now,
-        windowSecs: window,
       ),
-      DelegationNotice.none,
+      noDeviceDelegation,
     );
   });
 
-  test('past half the window it asks to be renewed', () {
-    // Half is where the runtime's own self-renewal starts for a standalone
-    // device: earlier nags, later leaves no room to act.
-    expect(
-      delegationNotice(
-        validUntilUnix: now + window ~/ 2,
-        nowUnix: now,
-        windowSecs: window,
-      ),
-      DelegationNotice.expiring,
-      reason: 'exactly half must already warn, not warn one second later',
-    );
-    expect(
-      delegationNotice(
-        validUntilUnix: now + window ~/ 2 + 1,
-        nowUnix: now,
-        windowSecs: window,
-      ),
-      DelegationNotice.none,
-    );
-  });
-
-  test('an expired delegation is its own state, not a louder warning', () {
-    // The two differ in what has already happened: expiring costs nothing
-    // yet, lapsed means others cannot reach this device right now.
-    expect(
-      delegationNotice(
-        validUntilUnix: now,
-        nowUnix: now,
-        windowSecs: window,
-      ),
-      DelegationNotice.lapsed,
-      reason: 'the moment it runs out it is out, not nearly out',
-    );
-    expect(
-      delegationNotice(
-        validUntilUnix: now - 1,
-        nowUnix: now,
-        windowSecs: window,
-      ),
-      DelegationNotice.lapsed,
-    );
-  });
-
-  test('unknown is silence, never an alarm', () {
-    // 0 is what a failed read reports. Treating it as expired would raise the
-    // loudest warning in the app every time a node was still coming up.
-    expect(
-      delegationNotice(validUntilUnix: 0, nowUnix: now, windowSecs: window),
-      DelegationNotice.none,
-      reason: 'a warning raised by a failed read makes the real one worthless',
-    );
-  });
+  test(
+    'failed read or missing key of a sovereign device is not expiry or good health',
+    () {
+      expect(at(0).state, DeviceDelegationState.unavailable);
+      expect(
+        checkDeviceDelegation(
+          hasSovereignMaterial: true,
+          readValidUntil: () => throw StateError('unreadable'),
+          nowUnix: now,
+        ).state,
+        DeviceDelegationState.unavailable,
+      );
+      expect(
+        checkDeviceDelegation(
+          hasSovereignMaterial: true,
+          readValidUntil: () => now + window,
+          nowUnix: now,
+          verifyCurrentDocument: () => false,
+        ).state,
+        DeviceDelegationState.unavailable,
+        reason: 'a promising timestamp is not a verified identity document',
+      );
+    },
+  );
 }

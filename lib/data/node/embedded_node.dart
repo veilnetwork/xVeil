@@ -11,6 +11,7 @@ import '../../core/log.dart';
 import '../../core/secret_wipe.dart';
 import '../native_libs.dart' show processLibFor;
 import 'node_controller.dart';
+import 'device_delegation_health.dart';
 import 'toml_string.dart';
 import 'veil_library.dart' show verifiedVeilLibrary;
 import 'proxy_routing.dart';
@@ -2699,7 +2700,7 @@ class EmbeddedNode {
       device.asTypedList(32).setAll(0, deviceId);
       final result = fn(doc, document.length, identity, device);
       if (result != 0 && result != 1) {
-        throw StateError('Own-device revocation document unavailable');
+        throw OwnDeviceRevocationDocumentUnavailable();
       }
       return result == 1;
     } finally {

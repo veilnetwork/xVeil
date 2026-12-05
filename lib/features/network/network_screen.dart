@@ -12,6 +12,7 @@ import '../common/shown_cause.dart';
 import '../calls/call_screen_permission.dart';
 import '../../core/error_journal.dart';
 import '../../data/node/dht_participation.dart';
+import '../../data/node/device_delegation_health.dart';
 import '../../data/node/bundled_seeds.dart'
     show
         meetingPointsInSpace,
@@ -26,6 +27,8 @@ import '../../data/node/node_controller.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/managed_nodes_controller.dart';
+import '../../state/device_delegation_health.dart';
+import '../settings/device_delegation_renewal.dart';
 import '../../state/network_reconnect.dart';
 import '../../state/providers.dart';
 import '../../state/proxy_routing_controller.dart';
@@ -62,7 +65,9 @@ class NetworkScreen extends ConsumerWidget {
       final prevPhase = prev?.asData?.value.phase;
       final changed = prevPhase != s.phase;
       if (justFailed && changed && context.mounted) {
-        final headline = s.phase == NodePhase.error
+        final headline = s.identityMaterialUnavailable
+            ? l.deviceDelegationUnavailableHeadline
+            : s.phase == NodePhase.error
             ? l.networkStatusError
             : l.networkStatusOffline;
         // The node's message is a raw native error: it can quote a store
@@ -78,7 +83,9 @@ class NetworkScreen extends ConsumerWidget {
             atMs: DateTime.now().millisecondsSinceEpoch,
           );
         }
-        final detail = nodeFailureDetail(raw);
+        final detail = s.identityMaterialUnavailable
+            ? '\n${l.identityMaterialUnavailableDetail}'
+            : nodeFailureDetail(raw);
         ScaffoldMessenger.of(context)
           ..clearSnackBars()
           ..showSnackBar(
@@ -91,6 +98,9 @@ class NetworkScreen extends ConsumerWidget {
       }
     });
     final peers = ref.watch(sessionCountProvider).asData?.value;
+    final delegation = ref.watch(deviceDelegationHealthProvider).state;
+    final materialUnavailable =
+        status.asData?.value.identityMaterialUnavailable == true;
     return Scaffold(
       appBar: AppBar(
         leading: const RootedBackButton(),
@@ -98,6 +108,36 @@ class NetworkScreen extends ConsumerWidget {
       ),
       body: ListView(
         children: [
+          if (delegation == DeviceDelegationState.expired ||
+              delegation == DeviceDelegationState.unavailable)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Card(
+                color: Theme.of(context).colorScheme.errorContainer,
+                child: ListTile(
+                  leading: const Icon(Icons.warning_amber_rounded),
+                  title: Text(delegation == DeviceDelegationState.expired
+                      ? l.deviceDelegationExpiredHeadline
+                      : l.deviceDelegationUnavailableHeadline),
+                  subtitle: Text(delegation == DeviceDelegationState.expired
+                      ? l.deviceDelegationExpiredDetail
+                      : materialUnavailable
+                      ? l.identityMaterialUnavailableDetail
+                      : l.deviceDelegationUnavailableDetail),
+                  trailing: delegation == DeviceDelegationState.expired
+                      ? TextButton(
+                          onPressed: () => offerDeviceDelegationRenewal(
+                              context, ref, expired: true),
+                          child: Text(l.devicesRenewNow),
+                        )
+                      : materialUnavailable ? null : const Icon(Icons.chevron_right),
+                  onTap: delegation == DeviceDelegationState.expired
+                      ? () => offerDeviceDelegationRenewal(context, ref, expired: true)
+                      : materialUnavailable ? null : () => context.push('/settings/devices'),
+                ),
+              ),
+            )
+          else
           status.when(
             loading: () =>
                 const _StatusCard(phase: NodePhase.starting),

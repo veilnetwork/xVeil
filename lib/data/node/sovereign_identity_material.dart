@@ -135,6 +135,12 @@ Future<String?> readSovereignMaterial(
         throw const FormatException('Empty sovereign material');
       }
       if (bytes.isNotEmpty) return utf8.decode(bytes);
+    } else if (strict &&
+        (await storage.fileSize(kSovereignIdentitySetting) != null ||
+            await storage.hasFile(kSovereignIdentitySetting))) {
+      // A storage backend may refuse a read by returning null. Do not use a
+      // stale legacy record or a new transport identity for an existing file.
+      throw const FormatException('Unreadable sovereign material');
     }
   } catch (_) {
     if (strict) rethrow;

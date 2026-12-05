@@ -7,6 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/features/settings/devices_screen.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/storage.dart';
+import 'package:xveil/data/node/device_delegation_health.dart';
+import 'package:xveil/state/device_delegation_health.dart';
+import 'package:xveil/state/app_controller.dart' show sessionWorkIdentityProvider;
 import 'package:xveil/domain/group.dart';
 import 'package:xveil/domain/group_message.dart';
 import 'package:xveil/l10n/app_localizations.dart';
@@ -19,6 +22,34 @@ import 'support/fake_hv_container.dart';
 void main() {
   _devicesRowActions();
   _devicesUnlinkOffer();
+  testWidgets('a failing roster cannot hide an expired credential and its renewal',
+      (tester) async {
+    final storage = FakeHvContainer().storage(); // locked: reading it fails
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          singleSpaceStorageProvider.overrideWithValue(storage),
+          sessionWorkIdentityProvider.overrideWithValue(NodeId(Uint8List(32))),
+          groupServiceProvider.overrideWithValue(null),
+          deviceDelegationHealthProvider.overrideWithValue((
+            state: DeviceDelegationState.expired,
+            validUntilUnix: 1,
+          )),
+        ],
+        child: const MaterialApp(
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+          home: DevicesScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(DevicesScreen)));
+    expect(find.text(l.deviceDelegationExpiredHeadline), findsOneWidget);
+    expect(find.text(l.devicesRenewNow), findsOneWidget);
+    expect(find.text(l.devicesNoGroup), findsNothing);
+    expect(find.text(l.devicesRosterUnavailable), findsOneWidget);
+  });
   testWidgets(
     'shows both guided roles and disables them before node readiness',
     (tester) async {

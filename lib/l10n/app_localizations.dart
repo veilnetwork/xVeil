@@ -11354,6 +11354,54 @@ abstract class AppL10n {
   /// **'Check your certificate backup'**
   String get devicesNoBackupTitle;
 
+  /// No description provided for @devicesRosterUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The device list could not be loaded.'**
+  String get devicesRosterUnavailable;
+
+  /// No description provided for @deviceDelegationExpiredHeadline.
+  ///
+  /// In en, this message translates to:
+  /// **'Device credential expired'**
+  String get deviceDelegationExpiredHeadline;
+
+  /// No description provided for @deviceDelegationExpiredDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'This device’s membership credential for the identity has expired. Even reachable network nodes will reject it during identity verification. Enter the identity recovery secret to renew it. The app unlock password is not this secret.'**
+  String get deviceDelegationExpiredDetail;
+
+  /// No description provided for @deviceDelegationUnavailableHeadline.
+  ///
+  /// In en, this message translates to:
+  /// **'Device credential cannot be checked'**
+  String get deviceDelegationUnavailableHeadline;
+
+  /// No description provided for @deviceDelegationUnavailableDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'The device credential could not be read or verified for this identity and device. This does not establish that the network nodes are unreachable. Check My devices.'**
+  String get deviceDelegationUnavailableDetail;
+
+  /// No description provided for @identityMaterialUnavailableDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'The saved identity data could not be reconstructed. The node was not started, so it will not connect using a different identity address. Keep the local data and recover this identity from its saved archive or recovery certificate.'**
+  String get identityMaterialUnavailableDetail;
+
+  /// No description provided for @deviceDelegationRecoveryUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The recovery credential could not be read. Check the identity’s recovery data before trying to renew again.'**
+  String get deviceDelegationRecoveryUnavailable;
+
+  /// No description provided for @deviceDelegationRenewedRestart.
+  ///
+  /// In en, this message translates to:
+  /// **'The renewed credential is saved, but the running node did not confirm it. Restart xVeil to apply it.'**
+  String get deviceDelegationRenewedRestart;
+
   /// No description provided for @devicesDelegationExpiringTitle.
   ///
   /// In en, this message translates to:
@@ -11365,18 +11413,6 @@ abstract class AppL10n {
   /// In en, this message translates to:
   /// **'Its certificate of membership runs out soon. Enter your secret once and it is renewed — the device keeps its key and its address.'**
   String get devicesDelegationExpiringBody;
-
-  /// No description provided for @devicesDelegationLapsedTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'This device has gone quiet'**
-  String get devicesDelegationLapsedTitle;
-
-  /// No description provided for @devicesDelegationLapsedBody.
-  ///
-  /// In en, this message translates to:
-  /// **'Its certificate of membership has run out, so others can no longer reach it here. Enter your secret once to bring it back — nothing is lost and nothing is re-added.'**
-  String get devicesDelegationLapsedBody;
 
   /// No description provided for @devicesRenewNow.
   ///

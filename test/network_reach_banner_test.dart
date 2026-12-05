@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/node_controller.dart';
+import 'package:xveil/data/node/device_delegation_health.dart';
 import 'package:xveil/features/home/network_reach_banner.dart';
 
 /// Four silences, and telling them apart is the whole feature.
@@ -22,6 +23,7 @@ void main() {
     // Long enough that the "still looking" grace is not in the way of the
     // cases below, which are about WHAT the silence is rather than when.
     Duration? connectedFor = const Duration(minutes: 5),
+    DeviceDelegationState delegation = DeviceDelegationState.notApplicable,
   }) => networkReach(
     phase: phase,
     peers: peers,
@@ -30,7 +32,18 @@ void main() {
     configuredPeerCount: configuredPeerCount,
     canBeReachedFirst: canBeReachedFirst,
     connectedFor: connectedFor,
+    delegation: delegation,
   );
+
+  test('known credential fault is not ordinary discovery, even during startup', () {
+    expect(reach(delegation: DeviceDelegationState.expired,
+      phase: NodePhase.starting), NetworkReach.identityExpired);
+    expect(reach(delegation: DeviceDelegationState.expired),
+      NetworkReach.identityExpired);
+    expect(reach(delegation: DeviceDelegationState.unavailable),
+      NetworkReach.identityUnavailable);
+    expect(reach(delegation: DeviceDelegationState.current), NetworkReach.searching);
+  });
 
   test('a peer is a peer, whatever else is true', () {
     expect(reach(peers: 1), NetworkReach.reachable);

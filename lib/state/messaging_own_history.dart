@@ -47,6 +47,7 @@ class _MessagingOwnHistory {
   final _lastWake = <String, DateTime>{};
   Timer? _timer;
   bool _closed = false;
+  Object? _reportedRosterFaultBinding;
   // Conversation inventory and prefix-proof granularity stay unchanged.
   static const _page = 8;
   // Short messages should share a byte-bounded reply rather than pay another
@@ -137,10 +138,30 @@ class _MessagingOwnHistory {
   void _tick() => _run(() async {
     if (!_ready) return;
     final binding = _owner.groupBindingsOwner;
-    final devices = await _owner.myOtherDevices?.call() ?? <NodeId>[];
+    final List<NodeId> devices;
+    try {
+      devices = await _owner.myOtherDevices?.call() ?? <NodeId>[];
+    } on OwnDeviceRevocationDocumentUnavailable catch (error) {
+      // This is a credential fault, not an empty roster or a history
+      // delivery failure. Keep the existing pulls intact and retry on the
+      // normal timer, but report the fault once per binding until a
+      // successful read (e.g. after renewal).
+      if (_ready &&
+          identical(binding, _owner.groupBindingsOwner) &&
+          !identical(_reportedRosterFaultBinding, binding)) {
+        _reportedRosterFaultBinding = binding;
+        errorJournal.record(
+          kind: 'device-history-identity',
+          error: error,
+          atMs: _owner._now().millisecondsSinceEpoch,
+        );
+      }
+      return;
+    }
     // A lookup from the previous provider must not retire a pull belonging to
     // its replacement. _begin rechecks admission too, but cleanup comes first.
     if (!_ready || !identical(binding, _owner.groupBindingsOwner)) return;
+    _reportedRosterFaultBinding = null;
     final live = devices.map((d) => d.hex).toSet();
     for (final pull in _pulls.values.toList()) {
       if (!live.contains(pull.device.hex) ||

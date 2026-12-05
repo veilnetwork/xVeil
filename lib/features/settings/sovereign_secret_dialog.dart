@@ -30,6 +30,7 @@ class SovereignSecretDialog extends StatefulWidget {
     required this.fieldLabel,
     required this.helperText,
     required this.isRecoveryCode,
+    this.explanation,
   });
 
   final String title;
@@ -48,6 +49,7 @@ class SovereignSecretDialog extends StatefulWidget {
   /// base64url, where case IS content. Passing the wrong one here silently
   /// destroys a correct code, so it is required rather than defaulted.
   final bool isRecoveryCode;
+  final String? explanation;
 
   @override
   State<SovereignSecretDialog> createState() => _SovereignSecretDialogState();
@@ -67,13 +69,25 @@ class _SovereignSecretDialogState extends State<SovereignSecretDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: Text(widget.title),
-      content: TextField(
-        controller: _secret,
-        obscureText: true,
-        maxLines: 1,
-        decoration: InputDecoration(
-          labelText: widget.fieldLabel,
-          helperText: widget.helperText,
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (widget.explanation != null) ...[
+              Text(widget.explanation!),
+              const SizedBox(height: 16),
+            ],
+            TextField(
+              controller: _secret,
+              obscureText: true,
+              maxLines: 1,
+              decoration: InputDecoration(
+                labelText: widget.fieldLabel,
+                helperText: widget.helperText,
+              ),
+            ),
+          ],
         ),
       ),
       actions: [

@@ -7,11 +7,13 @@ class NodeStatus {
     required this.phase,
     this.peerCount = 0,
     this.message,
+    this.identityMaterialUnavailable = false,
   });
 
   final NodePhase phase;
   final int peerCount;
   final String? message;
+  final bool identityMaterialUnavailable;
 
   static const stopped = NodeStatus(phase: NodePhase.stopped);
 }

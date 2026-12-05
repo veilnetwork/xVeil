@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../data/node/node_controller.dart';
+import '../../data/node/device_delegation_health.dart';
 import '../../data/node/proxy_routing.dart';
 import '../../data/vpn/vpn_backend.dart';
 import '../../data/vpn/vpn_proxy_plan.dart';
@@ -11,6 +12,7 @@ import '../../data/vpn/vpn_routing_policy.dart';
 import '../../l10n/app_localizations.dart';
 import 'vpn_failure_text.dart';
 import '../../state/app_controller.dart';
+import '../../state/device_delegation_health.dart';
 import '../../state/providers.dart';
 import '../../state/proxy_routing_controller.dart';
 import '../../state/vpn_controller.dart';
@@ -149,7 +151,16 @@ class _SecurityCenterSheetState extends ConsumerState<_SecurityCenterSheet> {
     _anonymousAtOpen ??= anonymous;
     final anonymityPending = _anonymousAtOpen != anonymous;
     final connected = node?.phase == NodePhase.connected && (peers ?? 0) > 0;
-    final nodeLabel = switch (node?.phase) {
+    final delegation = ref.watch(deviceDelegationHealthProvider).state;
+    final credentialExpired = delegation == DeviceDelegationState.expired;
+    final credentialUnavailable =
+        delegation == DeviceDelegationState.unavailable && !connected;
+    final credentialProblem = credentialExpired || credentialUnavailable;
+    final nodeLabel = credentialExpired
+        ? l.deviceDelegationExpiredHeadline
+        : credentialUnavailable
+        ? l.deviceDelegationUnavailableHeadline
+        : switch (node?.phase) {
       NodePhase.connected when connected => l.networkStatusConnected,
       NodePhase.connected when peers == 0 => l.reachOffline,
       NodePhase.connected => l.networkStatusConnecting,
@@ -172,13 +183,25 @@ class _SecurityCenterSheetState extends ConsumerState<_SecurityCenterSheet> {
           ),
           ListTile(
             leading: Icon(
-              connected ? Icons.shield : Icons.shield_outlined,
-              color: connected ? Colors.green : scheme.outline,
+              credentialProblem
+                  ? Icons.warning_amber_rounded
+                  : connected ? Icons.shield : Icons.shield_outlined,
+              color: credentialProblem
+                  ? scheme.error
+                  : connected ? Colors.green : scheme.outline,
             ),
             title: Text(nodeLabel),
-            subtitle: Text(peers == null ? '—' : l.networkPeers(peers)),
+            subtitle: Text(credentialExpired
+                ? l.deviceDelegationExpiredDetail
+                : credentialUnavailable
+                ? (node?.identityMaterialUnavailable == true
+                    ? l.identityMaterialUnavailableDetail
+                    : l.deviceDelegationUnavailableDetail)
+                : peers == null ? '—' : l.networkPeers(peers)),
             trailing: const Icon(Icons.chevron_right),
-            onTap: connected ? () => _open('/peers') : () => _open('/network'),
+            onTap: connected && !credentialProblem
+                ? () => _open('/peers')
+                : () => _open('/network'),
           ),
           const Divider(),
           if (app.isMaster) ...[

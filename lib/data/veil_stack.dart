@@ -29,6 +29,7 @@ import 'node/bundled_seeds.dart'
         meetingPointsForBoot,
         meetingPolicyInSpace;
 import 'node/dht_participation.dart';
+import 'node/device_delegation_health.dart';
 import 'node/remembered_peers.dart';
 import 'node/embedded_node.dart';
 import 'node/identity_config_fields.dart';
@@ -1679,6 +1680,7 @@ class RealVeilStack {
     this.peerAuthorization,
     this.embeddedNode,
     this.identityDir,
+    Uint8List? deviceSigningPublicKey,
     Duration identityRefreshTimeout = _defaultIdentityRefreshTimeout,
     List<BootstrapPeerCfg> registeredSeeds = const [],
     Future<void> Function(String uri)? joinEndpoint,
@@ -1693,6 +1695,8 @@ class RealVeilStack {
        // has business with them.
        // ignore: prefer_initializing_formals
        _registeredSeeds = registeredSeeds,
+       // ignore: prefer_initializing_formals
+       _deviceSigningPublicKey = deviceSigningPublicKey,
        // ignore: prefer_initializing_formals
        _joinEndpoint = joinEndpoint;
 
@@ -1755,6 +1759,7 @@ class RealVeilStack {
   /// as read-only.
   final EmbeddedNode? embeddedNode;
   final String? identityDir;
+  final Uint8List? _deviceSigningPublicKey;
   final Duration _identityRefreshTimeout;
   crypto.Digest? _acknowledgedSovereignDigest;
   Future<void>? _identityRefreshes;
@@ -2035,23 +2040,28 @@ class RealVeilStack {
     // key and orphans the document already published for this identity.
     Future<void> Function(String phrase, String veilDir)? provision,
   }) => _mutateSovereignMaterial(storage, () async {
-    final stored = await readSovereignMaterial(storage);
-    if (stored != null) {
+    final String? stored;
+    try {
+      stored = await readSovereignMaterial(storage, strict: true);
+    } catch (_) {
+      throw const IdentityMaterialUnavailable();
+    }
+    if (stored != null && stored.isNotEmpty) {
       final decoded = decodeSovereignIdentity(stored);
       // A stored entry that will not decode is NOT a reason to provision a
       // second time: minting a fresh device key would orphan the document
-      // already published under this identity. Boot degenerate and say so —
-      // the material is recoverable from the phrase, a stale published
-      // document is not.
+      // already published under this identity. Nor may we quietly boot a
+      // different identity at the transport key's address. Keep local data
+      // intact and expose the recovery cause to the network status.
       if (decoded == null ||
           missingSovereignIdentityFiles(decoded).isNotEmpty) {
         devLog(
           () =>
               'xVeil[identity]: stored sovereign material is unusable '
               '(${decoded == null ? 'undecodable' : missingSovereignIdentityFiles(decoded).join(', ')}) '
-              '— booting without it',
+              '— refusing to start under a different address',
         );
-        return null;
+        throw const IdentityMaterialUnavailable();
       }
       return decoded;
     }
@@ -2359,25 +2369,47 @@ class RealVeilStack {
     return commit();
   });
 
-  /// When THIS device's delegation runs out, in Unix seconds — 0 when it has
-  /// none, and 0 when the node is not up.
-  ///
-  /// An instance method because the answer depends on the runtime directory
-  /// this stack owns, and handing that path out to the interface would put a
-  /// directory holding a device's signing key into every caller's reach for
-  /// the sake of one number.
-  int ownDelegationValidUntil({DynamicLibrary? lib}) {
-    final dir = identityDir;
-    if (dir == null) return 0;
-    try {
-      return EmbeddedNode.delegationValidUntil(dir, lib: lib);
-    } catch (e) {
-      // Unknown, not "expired". A warning raised because a read failed is the
-      // fastest way to make the real one unbelievable.
-      devLog(() => 'xVeil[identity]: could not read the delegation window: $e');
-      return 0;
-    }
-  }
+  /// Diagnostic for THIS live stack. Unlike the old timestamp-only accessor,
+  /// a failed read or missing device entry in a sovereign document is not
+  /// collapsed into the ordinary standalone-identity case.
+  DeviceDelegationHealth ownDeviceDelegationHealth({
+    DynamicLibrary? lib,
+    int? nowUnix,
+  }) => checkDeviceDelegation(
+    hasSovereignMaterial: !_disposing && identityDir != null,
+    readValidUntil: () {
+      final path = p.join(identityDir!, kIdentityDocumentFile);
+      if (FileSystemEntity.typeSync(path, followLinks: false) !=
+              FileSystemEntityType.file ||
+          File(path).lengthSync() > 16 * 1024) {
+        throw OwnDeviceRevocationDocumentUnavailable();
+      }
+      return EmbeddedNode.delegationValidUntil(identityDir!, lib: lib);
+    },
+    nowUnix: nowUnix ?? DateTime.now().millisecondsSinceEpoch ~/ 1000,
+    verifyCurrentDocument: _deviceSigningPublicKey == null
+        ? null
+        : () {
+            // Verify the actual document against the physical signing key,
+            // not the shared master key in myInvite. Dates alone cannot
+            // detect a mismatched or invalidly signed document.
+            final file = File(p.join(identityDir!, kIdentityDocumentFile))
+                .openSync();
+            try {
+              const ceiling = 16 * 1024;
+              final document = file.readSync(ceiling + 1);
+              if (document.length > ceiling) return false;
+              return EmbeddedNode.identityDocumentAuthorizes(
+                document: document,
+                nodeId: myInvite.nodeId.bytes,
+                publicKey: _deviceSigningPublicKey,
+                lib: lib,
+              );
+            } finally {
+              file.closeSync();
+            }
+          },
+  );
 
   /// Hand a document merged AFTER the boot to the running node.
   ///
@@ -3877,6 +3909,7 @@ class RealVeilStack {
       peerAuthorization: peerAuthorization,
       embeddedNode: embeddedNode,
       identityDir: identityDir,
+      deviceSigningPublicKey: veilInvite.publicKey,
       registeredSeeds: seedsToRegister,
       joinEndpoint: transport.joinP2PEndpoint,
     );

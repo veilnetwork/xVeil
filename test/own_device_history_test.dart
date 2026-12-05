@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/error_journal.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
+import 'package:xveil/data/node/device_delegation_health.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/storage/message_batch_store.dart';
@@ -469,6 +470,35 @@ void main() {
   }
 
   Future<int> count() async => (await sb.loadMessages(peer.hex)).length;
+
+  test('credential refusal is reported once, and history resumes after repair', () async {
+    await seed(3);
+    var invalid = true;
+    var reads = 0;
+    mb.myOtherDevices = () async {
+      reads++;
+      if (invalid) throw OwnDeviceRevocationDocumentUnavailable();
+      return [a];
+    };
+    mb.start();
+    await until(() async => errorJournal.entries.any(
+      (entry) => entry.kind == 'device-history-identity',
+    ));
+    final before = reads;
+    await mb.reconcileOnConnect();
+    await mb.reconcileOnConnect();
+    await until(() async => reads > before);
+    final fault = errorJournal.entries.singleWhere(
+      (entry) => entry.kind == 'device-history-identity',
+    );
+    expect(fault.count, 1);
+    expect(net.history.where((frame) => frame.from == b), isEmpty);
+    invalid = false;
+    ma.start();
+    await mb.reconcileOnConnect();
+    await until(() async => await count() == 3);
+  });
+
   Future<void> restartB() async {
     await mb.dispose();
     await tb.dispose();

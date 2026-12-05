@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/data/node/node_controller.dart';
+import 'package:xveil/data/node/device_delegation_health.dart';
+import 'package:xveil/state/device_delegation_health.dart';
 import 'package:xveil/features/network/security_center_sheet.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/app_controller.dart';
@@ -21,6 +23,7 @@ void main() {
     WidgetTester tester,
     _FakeApp app, {
     int sessions = 2,
+    DeviceDelegationState? delegation,
   }) async {
     late BuildContext hostContext;
     await tester.pumpWidget(
@@ -33,6 +36,11 @@ void main() {
             ),
           ),
           sessionCountProvider.overrideWith((ref) => Stream.value(sessions)),
+          if (delegation != null)
+            deviceDelegationHealthProvider.overrideWithValue((
+              state: delegation,
+              validUntilUnix: null,
+            )),
         ],
         child: MaterialApp(
           localizationsDelegates: AppL10n.localizationsDelegates,
@@ -68,6 +76,15 @@ void main() {
 
     expect(find.text(l.reachOffline), findsOneWidget);
     expect(find.text(l.networkStatusConnected), findsNothing);
+  });
+
+  testWidgets('credential rejection is also explicit in security and network',
+      (tester) async {
+    final l = await openSheet(tester, _FakeApp(anonymous: false),
+        sessions: 0, delegation: DeviceDelegationState.expired);
+    expect(find.text(l.deviceDelegationExpiredHeadline), findsOneWidget);
+    expect(find.text(l.deviceDelegationExpiredDetail), findsOneWidget);
+    expect(find.text(l.reachOffline), findsNothing);
   });
 
   testWidgets('a toggle nobody touched does not claim a pending restart', (

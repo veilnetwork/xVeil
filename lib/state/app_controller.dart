@@ -23,12 +23,14 @@ import '../data/node/sovereign_identity_material.dart'
     show
         kRecoveryCertificateSavedSetting,
         kSovereignBundleSetting,
+        SovereignRestoreRefused,
         readSovereignCredential;
 import '../data/native_libs.dart';
 
 import '../data/node/bundled_seeds.dart' show IdentitySeedPlan;
 import '../data/node/bundled_seeds_prefs.dart' show planIdentitySeeds;
 import '../data/node/embedded_node.dart';
+import '../data/node/device_delegation_health.dart';
 import '../data/node/node_controller.dart';
 import '../data/node/proxy_routing.dart';
 import '../data/storage/kv_log_store.dart' show SlotUtilization;
@@ -6682,6 +6684,8 @@ class AppController extends Notifier<AppState> {
       ref.read(nodeBootStateProvider.notifier).state = NodeStatus(
         phase: NodePhase.error,
         message: 'node failed to start: $e',
+        identityMaterialUnavailable:
+            e is IdentityMaterialUnavailable || e is SovereignRestoreRefused,
       );
       devLog(() => 'xVeil[deniable]: boot FAILED: $e\n$st');
     }

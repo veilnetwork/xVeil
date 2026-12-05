@@ -19,6 +19,7 @@ import 'dart:io';
 import 'package:meta/meta.dart';
 
 import '../data/node/sovereign_identity_material.dart' as material;
+import '../data/node/device_delegation_health.dart';
 import '../data/veil_stack.dart';
 import 'dart:math';
 import 'dart:typed_data';
@@ -21449,7 +21450,7 @@ class GroupService implements ArchiveGroups {
       material.kIdentityDocumentFile
     ];
     if (document == null || document.isEmpty) {
-      throw StateError('Own-device revocation document unavailable');
+      throw OwnDeviceRevocationDocumentUnavailable();
     }
     return document;
   }

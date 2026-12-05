@@ -6498,18 +6498,41 @@ class AppL10nEn extends AppL10n {
   String get devicesNoBackupTitle => 'Check your certificate backup';
 
   @override
+  String get devicesRosterUnavailable => 'The device list could not be loaded.';
+
+  @override
+  String get deviceDelegationExpiredHeadline => 'Device credential expired';
+
+  @override
+  String get deviceDelegationExpiredDetail =>
+      'This device’s membership credential for the identity has expired. Even reachable network nodes will reject it during identity verification. Enter the identity recovery secret to renew it. The app unlock password is not this secret.';
+
+  @override
+  String get deviceDelegationUnavailableHeadline =>
+      'Device credential cannot be checked';
+
+  @override
+  String get deviceDelegationUnavailableDetail =>
+      'The device credential could not be read or verified for this identity and device. This does not establish that the network nodes are unreachable. Check My devices.';
+
+  @override
+  String get identityMaterialUnavailableDetail =>
+      'The saved identity data could not be reconstructed. The node was not started, so it will not connect using a different identity address. Keep the local data and recover this identity from its saved archive or recovery certificate.';
+
+  @override
+  String get deviceDelegationRecoveryUnavailable =>
+      'The recovery credential could not be read. Check the identity’s recovery data before trying to renew again.';
+
+  @override
+  String get deviceDelegationRenewedRestart =>
+      'The renewed credential is saved, but the running node did not confirm it. Restart xVeil to apply it.';
+
+  @override
   String get devicesDelegationExpiringTitle => 'This device needs renewing';
 
   @override
   String get devicesDelegationExpiringBody =>
       'Its certificate of membership runs out soon. Enter your secret once and it is renewed — the device keeps its key and its address.';
-
-  @override
-  String get devicesDelegationLapsedTitle => 'This device has gone quiet';
-
-  @override
-  String get devicesDelegationLapsedBody =>
-      'Its certificate of membership has run out, so others can no longer reach it here. Enter your secret once to bring it back — nothing is lost and nothing is re-added.';
 
   @override
   String get devicesRenewNow => 'Renew';

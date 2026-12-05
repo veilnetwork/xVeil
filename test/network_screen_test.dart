@@ -4,17 +4,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/data/node/node_controller.dart';
+import 'package:xveil/data/node/device_delegation_health.dart';
 import 'package:xveil/features/network/network_screen.dart';
 import 'package:xveil/features/network/peers_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/network_reconnect.dart';
 import 'package:xveil/state/providers.dart';
+import 'package:xveil/state/device_delegation_health.dart';
 
 Widget _host(
   NodeStatus status, {
   int? sessions,
   Widget? app,
   SharedPreferences? preferences,
+  DeviceDelegationState? delegation,
 }) => ProviderScope(
       overrides: [
         nodeStatusProvider.overrideWith((ref) => Stream.value(status)),
@@ -24,6 +27,11 @@ Widget _host(
           sessionCountProvider.overrideWith((ref) => Stream.value(sessions)),
         if (preferences != null)
           prefsProvider.overrideWith((ref) async => preferences),
+        if (delegation != null)
+          deviceDelegationHealthProvider.overrideWithValue((
+            state: delegation,
+            validUntilUnix: null,
+          )),
       ],
       child: app ??
           MaterialApp(
@@ -34,6 +42,36 @@ Widget _host(
     );
 
 void main() {
+  testWidgets('expired device explains identity rejection instead of generic offline',
+      (tester) async {
+    await tester.pumpWidget(_host(
+      const NodeStatus(phase: NodePhase.connected, peerCount: 0),
+      sessions: 0,
+      delegation: DeviceDelegationState.expired,
+    ));
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(NetworkScreen)));
+    expect(find.text(l.deviceDelegationExpiredHeadline), findsOneWidget);
+    expect(find.text(l.deviceDelegationExpiredDetail), findsOneWidget);
+    expect(find.text(l.devicesRenewNow), findsOneWidget);
+    expect(find.text(l.reachOffline), findsNothing);
+  });
+  testWidgets('unusable saved identity data is not a seed connectivity fault',
+      (tester) async {
+    await tester.pumpWidget(_host(
+      const NodeStatus(
+        phase: NodePhase.error,
+        identityMaterialUnavailable: true,
+      ),
+      sessions: 0,
+      delegation: DeviceDelegationState.unavailable,
+    ));
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(NetworkScreen)));
+    expect(find.text(l.identityMaterialUnavailableDetail), findsOneWidget);
+    expect(find.text(l.reachOffline), findsNothing);
+    expect(find.text(l.devicesRenewNow), findsNothing);
+  });
   testWidgets('Android remembers the choice to use normal discovery', (
     tester,
   ) async {

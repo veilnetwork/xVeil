@@ -9,6 +9,8 @@ import '../../state/whisper_model_controller.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/folder_panel_controller.dart';
 import '../../state/group_service_providers.dart';
+import '../../state/device_delegation_health.dart';
+import '../../data/node/device_delegation_health.dart';
 import '../../state/messaging.dart' show chatFoldersProvider;
 import '../chat/chats_screen.dart';
 import '../chat/notification_binder.dart';
@@ -22,12 +24,14 @@ import '../spaces/space_list_screen.dart';
 import 'home_section_scaffold.dart';
 import 'menu_tiles_screen.dart';
 import '../settings/hardening_sync_notice.dart';
+import '../settings/device_delegation_renewal.dart';
 import '../settings/compaction_offer_dialog.dart' show showCompactionOffer;
 import '../settings/storage_settings_screen.dart'
     show CompactPasswordDialog, fmtBytes;
 import '../../domain/storage_compaction_policy.dart';
 import '../../state/app_controller.dart';
 import '../../state/background_node_controller.dart';
+import '../../state/screen_lock_controller.dart';
 
 /// The main authenticated surface. Chats and Communities are real tabs:
 /// switching keeps the bottom bar and highlights the active destination —
@@ -44,6 +48,9 @@ class HomeShell extends ConsumerStatefulWidget {
 class _HomeShellState extends ConsumerState<HomeShell> {
   int _tab = 0;
   final _scaffoldKey = GlobalKey<ScaffoldState>();
+  IdentityLease? _delegationPromptedFor;
+  bool _delegationPromptRunning = false;
+  bool _startupDialogsRunning = false;
 
   @override
   void initState() {
@@ -66,24 +73,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       // its own cannot send or receive anything. Said here, once the session is
       // actually open, rather than left as a messenger that quietly never
       // connects. Silent for everyone else — see [maybeOfferBundledSeeds].
-      unawaited(maybeOfferBundledSeeds(context, ref));
-      // The one hardening failure with something to do about it: the masking
-      // writes behind a commit had not reached the disk. The other two kinds
-      // are about a commit already past and wait on the storage screen, where
-      // nobody is interrupted by news they cannot act on.
-      unawaited(maybeWarnHardeningSync(context, ref));
-      // An OS battery exemption does not enable the visible background service.
-      // Ask for that choice explicitly, respecting a previous opt-out.
-      unawaited(
-        maybeOfferBackgroundPermission(
-          context,
-          enableBackground: () async {
-            if (!mounted) return;
-            await ref.read(backgroundNodeProvider.notifier).set(true);
-          },
-          stillEnabled: () => mounted && ref.read(backgroundNodeProvider),
-        ),
-      );
+      unawaited(_offerStartupDialogs());
       // Once a day at most, and silent unless there is something to say. The
       // check itself decides whether to ask at all — see [checkIfDue] — so
       // calling it on every launch costs nothing on the days it declines.
@@ -97,6 +87,66 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       // a gigabyte or more to reclaim, and not asked again for three days.
       unawaited(_offerCompactionIfDue());
     });
+  }
+
+  Future<void> _offerExpiredDelegation() async {
+    if (!mounted ||
+        ref.read(sessionWorkIdentityProvider) == null ||
+        ref.read(screenLockProvider).locked ||
+        ref.read(screenLockProvider).backgroundReentry ||
+        ref.read(deviceDelegationHealthProvider).state !=
+            DeviceDelegationState.expired) {
+      return;
+    }
+    final controller = ref.read(appControllerProvider.notifier);
+    final lease = controller.leaseIdentity();
+    if (_delegationPromptedFor == lease) return;
+    _delegationPromptedFor = lease;
+    _delegationPromptRunning = true;
+    try {
+      await offerDeviceDelegationRenewal(context, ref, expired: true);
+    } finally {
+      _delegationPromptRunning = false;
+    }
+  }
+
+  /// A credential fault must be the first actionable notice after unlock,
+  /// not another dialog hidden behind a seed or battery permission prompt.
+  Future<void> _offerStartupDialogs() async {
+    if (!mounted || _startupDialogsRunning) return;
+    _startupDialogsRunning = true;
+    final controller = ref.read(appControllerProvider.notifier);
+    final lease = controller.leaseIdentity();
+    bool current() => mounted && controller.holdsIdentity(lease);
+    try {
+      await _offerExpiredDelegation();
+      if (!mounted || !current()) return;
+      final health = ref.read(deviceDelegationHealthProvider).state;
+      if (health != DeviceDelegationState.expired &&
+          health != DeviceDelegationState.unavailable) {
+        await maybeOfferBundledSeeds(context, ref);
+      }
+      if (!mounted || !current()) return;
+      await maybeWarnHardeningSync(context, ref);
+      if (!mounted || !current()) return;
+      await maybeOfferBackgroundPermission(
+        context,
+        enableBackground: () async {
+          if (!current()) return;
+          await ref.read(backgroundNodeProvider.notifier).set(true);
+        },
+        stillEnabled: () => current() && ref.read(backgroundNodeProvider),
+      );
+    } finally {
+      _startupDialogsRunning = false;
+      if (mounted && !controller.holdsIdentity(lease)) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+            unawaited(_offerExpiredDelegation());
+          }
+        });
+      }
+    }
   }
 
   /// Offer to reclaim storage, when there is enough of it to be worth saying.
@@ -272,6 +322,33 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
+    void scheduleDelegationOffer() {
+      // An all-online identity switch need not remount HomeShell. It still
+      // gets its own prompt, without reusing the previous identity's answer.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_startupDialogsRunning &&
+            ModalRoute.of(context)?.isCurrent == true) {
+          unawaited(_offerExpiredDelegation());
+        }
+      });
+    }
+    ref.listen(deviceDelegationHealthProvider, (previous, next) {
+      if (next.state == DeviceDelegationState.expired) {
+        scheduleDelegationOffer();
+      }
+    });
+    ref.listen(sessionWorkIdentityProvider, (previous, next) {
+      if (next != null && next != previous) scheduleDelegationOffer();
+    });
+    ref.listen(screenLockProvider.select((s) => s.locked || s.backgroundReentry),
+        (previous, covered) {
+      if (covered && _delegationPromptRunning) {
+        // The cover can close a secret dialog before the person answered.
+        _delegationPromptedFor = null;
+      } else if (!covered) {
+        scheduleDelegationOffer();
+      }
+    });
     final l = AppL10n.of(context);
     final panelPosition = ref.watch(folderPanelPositionProvider);
     final atEnd = panelPosition == FolderPanelPosition.right;

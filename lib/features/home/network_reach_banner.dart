@@ -5,9 +5,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../data/node/bundled_seeds.dart' show shouldOfferBundledSeeds;
+import '../../data/node/device_delegation_health.dart';
 import '../../data/node/node_controller.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/managed_nodes_controller.dart';
+import '../../state/device_delegation_health.dart';
 import '../../state/messaging.dart' show messagingServiceProvider;
 import '../../state/providers.dart';
 import '../../state/app_controller.dart' show sessionWorkIdentityProvider;
@@ -43,6 +45,12 @@ enum NetworkReach {
   /// dressed as a fault: nothing is broken, the way in was switched off, and
   /// the person is the only one who can switch it back on.
   noRoute,
+
+  /// The local device credential is expired; a reachable node will reject it.
+  identityExpired,
+
+  /// The local credential cannot be read or does not name this device.
+  identityUnavailable,
 }
 
 /// The banner's verdict, as a function of what the app knows.
@@ -59,7 +67,14 @@ NetworkReach networkReach({
   required int configuredPeerCount,
   required bool canBeReachedFirst,
   required Duration? connectedFor,
+  DeviceDelegationState delegation = DeviceDelegationState.notApplicable,
 }) {
+  if (delegation == DeviceDelegationState.expired) {
+    return NetworkReach.identityExpired;
+  }
+  if (delegation == DeviceDelegationState.unavailable && peers == 0) {
+    return NetworkReach.identityUnavailable;
+  }
   // CONNECTED IS NOT REACHABLE. Having peers settles every question below —
   // the node is up, there is a route, somebody answered — and answers none
   // about whether anyone can reach US.
@@ -146,6 +161,7 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
   NetworkReach _shown = NetworkReach.reachable;
   NetworkReach? _pending;
   Timer? _settle;
+  Object? _displayedIdentity;
 
   /// When the node last became connected, so the verdict can tell "up and
   /// still looking" from "up and found nobody". Null while it is not.
@@ -163,6 +179,21 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
   /// it describes is its own defect, and there is nothing to debounce about
   /// good news.
   void _observe(NetworkReach next) {
+    if (next == NetworkReach.identityExpired) {
+      _settle?.cancel();
+      _pending = null;
+      _shown = next;
+      return;
+    }
+    // A repaired credential must not be displayed as expired while waiting
+    // for the unrelated network-search grace period.
+    if (_shown == NetworkReach.identityExpired ||
+        (_shown == NetworkReach.identityUnavailable &&
+            next != NetworkReach.identityUnavailable)) {
+      _settle?.cancel();
+      _pending = null;
+      _shown = NetworkReach.reachable;
+    }
     if (next == _shown) {
       _settle?.cancel();
       _pending = null;
@@ -171,9 +202,7 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
     if (next == NetworkReach.reachable) {
       _settle?.cancel();
       _pending = null;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) setState(() => _shown = next);
-      });
+      _shown = next;
       return;
     }
     if (_pending == next) return;
@@ -195,7 +224,15 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
   Widget build(BuildContext context) {
     // The old home route may still build during lock/navigation. Do not make
     // its status strip recreate session services while teardown owns them.
-    if (ref.watch(sessionWorkIdentityProvider) == null) {
+    final identity = ref.watch(sessionWorkIdentityProvider);
+    if (_displayedIdentity != identity) {
+      _displayedIdentity = identity;
+      _settle?.cancel();
+      _pending = null;
+      _connectedAt = null;
+      _shown = NetworkReach.reachable;
+    }
+    if (identity == null) {
       _settle?.cancel();
       _pending = null;
       _connectedAt = null;
@@ -224,6 +261,7 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
       connectedFor: _connectedAt == null
           ? null
           : DateTime.now().difference(_connectedAt!),
+      delegation: ref.watch(deviceDelegationHealthProvider).state,
     );
     _observe(reach);
     if (_shown == NetworkReach.reachable) return const SizedBox.shrink();
@@ -231,6 +269,18 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
     final l = AppL10n.of(context);
     final scheme = Theme.of(context).colorScheme;
     final (text, background, foreground, icon) = switch (_shown) {
+      NetworkReach.identityExpired => (
+        l.deviceDelegationExpiredHeadline,
+        scheme.errorContainer,
+        scheme.onErrorContainer,
+        Icons.warning_amber_rounded,
+      ),
+      NetworkReach.identityUnavailable => (
+        l.deviceDelegationUnavailableHeadline,
+        scheme.errorContainer,
+        scheme.onErrorContainer,
+        Icons.warning_amber_rounded,
+      ),
       NetworkReach.noRoute => (
         l.reachNoRoute,
         scheme.errorContainer,

@@ -6550,18 +6550,43 @@ class AppL10nRu extends AppL10n {
   String get devicesNoBackupTitle => 'Проверьте копию сертификата';
 
   @override
+  String get devicesRosterUnavailable =>
+      'Не удалось загрузить список устройств.';
+
+  @override
+  String get deviceDelegationExpiredHeadline =>
+      'Срок свидетельства устройства истёк';
+
+  @override
+  String get deviceDelegationExpiredDetail =>
+      'Срок свидетельства о принадлежности устройства к личности истёк. Даже доступные узлы сети отклонят его при проверке личности. Введите секрет восстановления личности, чтобы продлить свидетельство. Пароль разблокировки приложения — не этот секрет.';
+
+  @override
+  String get deviceDelegationUnavailableHeadline =>
+      'Не удалось проверить свидетельство устройства';
+
+  @override
+  String get deviceDelegationUnavailableDetail =>
+      'Не удалось прочитать или подтвердить свидетельство для этой личности и устройства. Это не означает, что узлы сети недоступны. Проверьте раздел «Мои устройства».';
+
+  @override
+  String get identityMaterialUnavailableDetail =>
+      'Не удалось восстановить сохранённые данные личности для запуска узла. Узел не запущен, чтобы не подключаться под другим адресом. Сохраните локальные данные и восстановите личность из сохранённого архива или сертификата восстановления.';
+
+  @override
+  String get deviceDelegationRecoveryUnavailable =>
+      'Не удалось прочитать данные восстановления личности. Проверьте их перед повторным продлением свидетельства.';
+
+  @override
+  String get deviceDelegationRenewedRestart =>
+      'Продлённое свидетельство сохранено, но работающий узел его не подтвердил. Перезапустите xVeil, чтобы применить изменения.';
+
+  @override
   String get devicesDelegationExpiringTitle => 'Это устройство пора продлить';
 
   @override
   String get devicesDelegationExpiringBody =>
       'Его свидетельство о принадлежности скоро истечёт. Введите секрет один раз — устройство сохранит и ключ, и адрес.';
-
-  @override
-  String get devicesDelegationLapsedTitle => 'Это устройство замолчало';
-
-  @override
-  String get devicesDelegationLapsedBody =>
-      'Его свидетельство о принадлежности истекло, и другие больше не могут до него достучаться. Введите секрет один раз, чтобы вернуть его: ничего не теряется и ничего не добавляется заново.';
 
   @override
   String get devicesRenewNow => 'Продлить';
