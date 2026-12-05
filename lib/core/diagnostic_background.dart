@@ -86,8 +86,18 @@ class DiagnosticFileActivity {
   late final DiagnosticBackgroundSampler _background;
   final _elapsed = Stopwatch();
   Timer? _timer;
-  int _tx = 0, _rx = 0, _quiet = 0;
+  int _tx = 0, _rx = 0, _quiet = 0, _active = 0;
   bool _disposed = false;
+
+  void enter() {
+    if (_disposed || !journal.enabled) return;
+    _active++;
+    begin();
+  }
+
+  void leave() {
+    if (_active > 0) _active--;
+  }
 
   void sent(int bytes) => _add(bytes, 0);
   void received(int bytes) => _add(0, bytes);
@@ -115,13 +125,14 @@ class DiagnosticFileActivity {
         DiagnosticMetric.fileTxBytes: _tx,
         DiagnosticMetric.fileRxBytes: _rx,
         DiagnosticMetric.durationMs: _elapsed.elapsedMilliseconds,
+        DiagnosticMetric.activeFileTransfers: _active,
       },
     );
     _background.request();
     _quiet = _tx + _rx == 0 ? _quiet + 1 : 0;
     _tx = _rx = 0;
     _elapsed.reset();
-    if (_quiet >= 3) {
+    if (_quiet >= 3 && _active == 0) {
       _timer?.cancel();
       _timer = null;
       _elapsed.stop();

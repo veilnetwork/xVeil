@@ -11,8 +11,11 @@ Stream<List<PeerInfo>> peerInventory({
   Duration pollInterval = const Duration(seconds: 4),
   Duration fetchTimeout = const Duration(seconds: 3),
   DateTime Function()? clock,
+  int maxInactivePeers = 256,
 }) {
+  assert(maxInactivePeers >= 0);
   final now = clock ?? DateTime.now;
+  final outstanding = <Future<List<PeerInfo>>>{};
   final tracked = <String, PeerInfo>{};
   late final StreamController<List<PeerInfo>> output;
   StreamSubscription<int>? changes;
@@ -45,12 +48,20 @@ Stream<List<PeerInfo>> peerInventory({
         if (bt == null) return -1;
         return bt.compareTo(at);
       });
+    // Keep every live session, but prune the oldest inactive history.
+    var inactive = 0;
+    list.removeWhere((peer) {
+      if (peer.isActive) return false;
+      if (++inactive <= maxInactivePeers) return false;
+      tracked.remove(peer.nodeId.hex);
+      return true;
+    });
     return list;
   }
 
   Future<void> refresh() async {
     if (closed) return;
-    if (inFlight) {
+    if (inFlight || outstanding.length >= 2) {
       pending = true;
       return;
     }
@@ -59,7 +70,24 @@ Stream<List<PeerInfo>> peerInventory({
       do {
         pending = false;
         try {
-          final snapshot = await fetch().timeout(fetchTimeout);
+          if (outstanding.length >= 2) {
+            pending = true;
+            break;
+          }
+          final actual = Future<List<PeerInfo>>.sync(fetch);
+          outstanding.add(actual);
+          void settled() {
+            outstanding.remove(actual);
+            if (pending && !closed && !inFlight) unawaited(refresh());
+          }
+
+          unawaited(
+            actual.then<void>(
+              (_) => settled(),
+              onError: (Object _, StackTrace _) => settled(),
+            ),
+          );
+          final snapshot = await actual.timeout(fetchTimeout);
           if (!closed) output.add(merge(snapshot));
         } catch (_) {
           // Keep the last good list on a transient FFI error or lock stall.

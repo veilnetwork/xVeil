@@ -249,6 +249,7 @@ class _MessagingContentFetching {
     Duration? idleTimeout,
   }) {
     final requestId = _newRequestId(contentId);
+    if (!_entries.containsKey(contentId)) _owner._fileActivity.enter();
     _entries[contentId] = (
       manifest: manifest,
       xfer: xfer,
@@ -340,6 +341,7 @@ class _MessagingContentFetching {
     _idleDeadlines.remove(contentId)?.timer.cancel();
     _cancelQuiescent(contentId);
     final fetch = _entries.remove(contentId);
+    if (fetch != null) _owner._fileActivity.leave();
     final requestId = fetch?.requestId;
     if (fetch != null && requestId != null) {
       // Done, discarded or stale — either way stop asking. This is the single
@@ -515,6 +517,9 @@ class _MessagingContentFetching {
     final sinks = Set<_FetchSink>.identity();
     for (final fetch in _entries.values) {
       if (fetch.sink != null) sinks.add(fetch.sink!);
+    }
+    for (var i = 0; i < _entries.length; i++) {
+      _owner._fileActivity.leave();
     }
     _entries.clear();
     _activity.clear();

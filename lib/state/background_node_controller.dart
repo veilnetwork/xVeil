@@ -11,6 +11,7 @@ import '../core/diagnostic_journal.dart';
 import '../core/diagnostic_background.dart';
 
 const kKeepNodeBackgroundPrefKey = 'keep_node_background';
+const kBackgroundCommandTimeout = Duration(seconds: 8);
 
 /// The two platform calls this controller makes, behind a seam.
 ///
@@ -73,7 +74,8 @@ class BackgroundNodeController extends Notifier<bool> {
   bool _userSet = false;
   late Future<void> _loaded;
   int _applyGeneration = 0;
-  Future<void> _serviceTail = Future<void>.value();
+  bool _serviceApplying = false;
+  _BackgroundApply? _pendingApply;
 
   @override
   bool build() {
@@ -135,7 +137,7 @@ class BackgroundNodeController extends Notifier<bool> {
     final generation = ++_applyGeneration;
     final service = ref.read(backgroundServiceProvider);
     // An unread preference is not OFF. Teardown need not wait for a read.
-    if (nodeUp) await _loaded;
+    if (nodeUp) await _loaded.timeout(kBackgroundCommandTimeout);
     if (!ref.mounted || generation != _applyGeneration) return;
     await _scheduleService(service, state && nodeUp, nodeUp, generation);
   }
@@ -181,15 +183,37 @@ class BackgroundNodeController extends Notifier<bool> {
     int generation, {
     bool Function()? canStart,
   }) {
-    final next = _serviceTail.then((_) async {
-      if (generation != _applyGeneration || (start && !ref.mounted)) return;
-      if (start && canStart?.call() == false) return;
-      await _applyService(service, start, nodeUp);
-    });
-    // A refused platform call stays visible to its caller without poisoning
-    // the tail: a later stop/start still has to run, in order.
-    _serviceTail = next.catchError((Object _) {});
-    return next;
+    final next = _BackgroundApply(service, start, nodeUp, generation, canStart);
+    // Keep at most one queued intent. Native ownership stays with the
+    // accepted command until it settles; a caller's deadline is not proof
+    // that Android stopped or that an opposite command may overtake it.
+    _pendingApply?.result.complete();
+    _pendingApply = next;
+    final result = next.result.future.timeout(kBackgroundCommandTimeout);
+    if (!_serviceApplying) unawaited(_drainService());
+    return result;
+  }
+
+  Future<void> _drainService() async {
+    _serviceApplying = true;
+    try {
+      while (_pendingApply != null) {
+        final next = _pendingApply!;
+        _pendingApply = null;
+        try {
+          if (next.generation == _applyGeneration &&
+              (!next.start ||
+                  (ref.mounted && next.canStart?.call() != false))) {
+            await _applyService(next.service, next.start, next.nodeUp);
+          }
+          next.result.complete();
+        } catch (error, stack) {
+          next.result.completeError(error, stack);
+        }
+      }
+    } finally {
+      _serviceApplying = false;
+    }
   }
 
   Future<void> _applyService(
@@ -219,6 +243,21 @@ class BackgroundNodeController extends Notifier<bool> {
       unawaited(sampleDiagnosticBackgroundState());
     }
   }
+}
+
+class _BackgroundApply {
+  _BackgroundApply(
+    this.service,
+    this.start,
+    this.nodeUp,
+    this.generation,
+    this.canStart,
+  );
+  final BackgroundServiceActions service;
+  final bool start, nodeUp;
+  final int generation;
+  final bool Function()? canStart;
+  final result = Completer<void>();
 }
 
 final backgroundNodeProvider = NotifierProvider<BackgroundNodeController, bool>(

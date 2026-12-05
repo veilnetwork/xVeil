@@ -91,6 +91,7 @@ extension _MessagingContentServer on MessagingService {
   }
 
   Future<void> _servePieceQueue(String cid) async {
+    _fileActivity.enter();
     try {
       if (_serving[cid] == null && !await _rehydratePieces(cid)) return;
       while (!_disposed) {
@@ -150,6 +151,7 @@ extension _MessagingContentServer on MessagingService {
     } finally {
       _pieceServeWaiters.remove(cid);
       _servingNow.remove(cid);
+      _fileActivity.leave();
     }
   }
 
@@ -367,6 +369,7 @@ extension _MessagingContentServer on MessagingService {
               data: ch.data,
             ).encode(),
             isCurrent,
+            payloadBytes: ch.data.length,
           ),
       ]);
       sendMicros += sw.elapsedMicroseconds - sendAt;
@@ -399,9 +402,10 @@ extension _MessagingContentServer on MessagingService {
   Future<void> _sendChunkBounded(
     NodeId peer,
     Uint8List wire,
-    bool Function() isCurrent,
-  ) =>
-      _send(
+    bool Function() isCurrent, {
+    required int payloadBytes,
+  }) async {
+      await _send(
         peer,
         wire,
         deferRatchetWrite: true,
@@ -412,16 +416,23 @@ extension _MessagingContentServer on MessagingService {
         onTimeout: () =>
             throw TimeoutException('serve SEND stuck', _serveStepTimeout),
       );
+      if (isCurrent()) _fileActivity.sent(payloadBytes);
+  }
 
   bool _beginStreamServe(String cid, {int? limit}) {
     final maxActive = (limit ?? _streamRangeParallelism).clamp(
       1,
       MessagingService._maxStreamRangeParallelism,
     );
-    return _contentServing.beginStream(cid, maxActive);
+    final started = _contentServing.beginStream(cid, maxActive);
+    if (started) _fileActivity.enter();
+    return started;
   }
 
-  void _endStreamServe(String cid) => _contentServing.endStream(cid);
+  void _endStreamServe(String cid) {
+    _contentServing.endStream(cid);
+    _fileActivity.leave();
+  }
 
   /// The ANONYMOUS serve lane. Deliberately not gated on [provenance], and the
   /// reasoning belongs where the next reader will look for it.

@@ -105,6 +105,7 @@ class PublicDirectoryService {
   final Future<void> Function(String, String) _putSetting;
   final Future<String?> Function(String) _getSetting;
   final Future<NodeId?> Function(String) _resolveNickname;
+
   /// Revokes the capability behind a published link. Returns whether the
   /// revocation actually landed — a false here used to be discarded, and the
   /// directory then forgot the share it had failed to revoke (report24 G3-3).
@@ -129,6 +130,9 @@ class PublicDirectoryService {
   /// share lives seven days by default, so whoever holds the link keeps
   /// reading data the UI says was deleted.
   Future<void> _tail = Future<void>.value();
+  Future<void>? _republishFlight;
+  Future<void>? _publishPending;
+  static const publishTimeout = Duration(seconds: 15);
 
   /// The restore, so a second caller JOINS it instead of racing past it.
   Future<void>? _startFuture;
@@ -255,9 +259,12 @@ class PublicDirectoryService {
 
   /// Re-list nothing here — just republish the CURRENT link with a fresh
   /// signature/lifetime so it survives the 2h cap. No-op when not published.
-  Future<void> republishNow() => _serial(() async {
-    if (_status.isPublished) await _republish();
-  });
+  Future<void> republishNow() {
+    if (_closed || _publishPending != null) return Future.value();
+    return _republishFlight ??= _serial(() async {
+      if (_status.isPublished) await _republish();
+    }).whenComplete(() => _republishFlight = null);
+  }
 
   /// Resolve a nickname to its owner's published directory, or null if the
   /// name is unclaimed / has no live, valid directory record.
@@ -302,6 +309,9 @@ class PublicDirectoryService {
     // A barrier, not a flag: whatever is mid-flight finishes before the
     // caller may treat this service as gone.
     await _serial(() async {});
+    await _publishPending
+        ?.then<void>((_) {}, onError: (Object _, StackTrace _) {})
+        .timeout(publishTimeout);
   }
 
   Future<void> _republish() async {
@@ -350,7 +360,15 @@ class PublicDirectoryService {
         expiresAtUnixMs: issued + kSpaceDiscoveryCarrierLifetime.inMilliseconds,
         sign: _sign,
       );
-      await _transport.publish(record);
+      if (_publishPending != null) return false;
+      late final Future<void> actual;
+      actual = Future<void>.sync(() => _transport.publish(record)).whenComplete(
+        () {
+          if (identical(_publishPending, actual)) _publishPending = null;
+        },
+      );
+      _publishPending = actual;
+      await actual.timeout(publishTimeout);
       return true;
     } catch (_) {
       return false;

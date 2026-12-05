@@ -1806,20 +1806,25 @@ class VeilFlutterTransport
       )
       .map((_) {});
 
+  final _peerReads = <Future<List<PeerInfo>>>{};
+
   @override
-  Future<List<PeerInfo>> peers() async {
+  Future<List<PeerInfo>> peers() {
+    if (_disposing) return Future.error(StateError('transport disposed'));
+    if (_peerReads.length >= 2) return _peerReads.last;
+    late final Future<List<PeerInfo>> read;
+    read = _readPeers().whenComplete(() => _peerReads.remove(read));
+    _peerReads.add(read);
+    return read;
+  }
+
+  Future<List<PeerInfo>> _readPeers() async {
     final raw = await _client.peers();
-    return raw
-        .map(
-          (p) => PeerInfo(
-            nodeId: NodeId(p.nodeId),
-            state: _mapState(p.state),
-            direction: _mapDir(p.direction),
-            transport: p.transport,
-            relayCapable: p.anonymityRelay,
-          ),
-        )
-        .toList(growable: false);
+    return raw.map((p) => PeerInfo(
+      nodeId: NodeId(p.nodeId), state: _mapState(p.state),
+      direction: _mapDir(p.direction), transport: p.transport,
+      relayCapable: p.anonymityRelay,
+    )).toList(growable: false);
   }
 
   static PeerState _mapState(VeilPeerState s) => switch (s) {
@@ -1860,6 +1865,9 @@ class VeilFlutterTransport
     }
     _callControlSenders.clear();
     _feedbackSenders.clear();
+    // The worker owns a native handle until it returns; a UI deadline must
+    // not permit closing that handle underneath an outstanding read.
+    await Future.wait(_peerReads.map((read) => read.then<void>((_) {}, onError: (Object _, StackTrace _) {})).toList());
     final failure = await runCleanupLegs('transport', _connectionCleanup);
     if (failure != null) {
       Error.throwWithStackTrace(failure.error, failure.stack);

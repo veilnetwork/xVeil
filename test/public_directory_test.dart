@@ -61,6 +61,7 @@ bool _fakeVerify({
 class _FakeDiscoveryTransport implements SpaceDiscoveryTransport {
   final Map<String, List<Uint8List>> _store = {};
   int publishCount = 0;
+  Future<void> Function()? beforePublish;
 
   String _key(SpaceDiscoveryCarrierRoute route) =>
       '${route.kind.index}:${route.body.join(',')}';
@@ -68,6 +69,7 @@ class _FakeDiscoveryTransport implements SpaceDiscoveryTransport {
   @override
   Future<void> publish(Uint8List record) async {
     publishCount++;
+    await beforePublish?.call();
     final carrier = SpaceDiscoveryCarrier.fromBytes(record);
     if (carrier == null) throw StateError('bad record');
     // Mimic the native store: one value per (key), last-writer wins for the
@@ -83,6 +85,124 @@ class _FakeDiscoveryTransport implements SpaceDiscoveryTransport {
 }
 
 void main() {
+  test(
+    'directory publication deadline releases the serial lane without repeating raw send',
+    () async {
+      final owner = _FakeIdentity(5);
+      final transport = _FakeDiscoveryTransport();
+      final kv = <String, String>{};
+      final service = PublicDirectoryService(
+        transport: transport,
+        selfId: owner.nodeId,
+        selfPublicKey: owner.publicKey,
+        sign: owner.sign,
+        verify: _fakeVerify,
+        putSetting: (k, v) async {
+          kv[k] = v;
+        },
+        getSetting: (k) async => kv[k],
+        resolveNickname: (_) async => null,
+        revokeShare: (_) async => true,
+        now: () => DateTime.fromMillisecondsSinceEpoch(100000),
+        republishEvery: null,
+      );
+      await service.start();
+      expect(
+        await service.publish(
+          folderId: 'folder',
+          shareId: 'share',
+          link: 'xveil://cloud/v1#folderlink',
+          title: 'files',
+        ),
+        true,
+      );
+      final gate = Completer<void>(), entered = Completer<void>();
+      transport.beforePublish = () async {
+        if (!entered.isCompleted) entered.complete();
+        await gate.future;
+      };
+      try {
+        await runZoned(
+          () async {
+            final refreshing = service.republishNow();
+            await entered.future.timeout(const Duration(seconds: 2));
+            await service.withdraw().timeout(const Duration(seconds: 1));
+            await refreshing;
+            expect(service.status.isPublished, false);
+            await service.republishNow();
+            expect(transport.publishCount, 2);
+          },
+          zoneSpecification: ZoneSpecification(
+            createTimer: (_, p, z, d, c) => p.createTimer(
+              z,
+              d == PublicDirectoryService.publishTimeout
+                  ? const Duration(milliseconds: 50)
+                  : d,
+              c,
+            ),
+          ),
+        );
+      } finally {
+        gate.complete();
+        await service.close();
+      }
+    },
+  );
+
+  test(
+    'directory timer coalesces publication while a send is pending',
+    () async {
+      final owner = _FakeIdentity(5);
+      final transport = _FakeDiscoveryTransport();
+      final kv = <String, String>{};
+      final service = PublicDirectoryService(
+        transport: transport,
+        selfId: owner.nodeId,
+        selfPublicKey: owner.publicKey,
+        sign: owner.sign,
+        verify: _fakeVerify,
+        putSetting: (k, v) async {
+          kv[k] = v;
+        },
+        getSetting: (k) async => kv[k],
+        resolveNickname: (_) async => null,
+        revokeShare: (_) async => true,
+        now: () => DateTime.fromMillisecondsSinceEpoch(100000),
+        republishEvery: const Duration(milliseconds: 20),
+      );
+      await service.start();
+      expect(
+        await service.publish(
+          folderId: 'folder',
+          shareId: 'share',
+          link: 'xveil://cloud/v1#folderlink',
+          title: 'files',
+        ),
+        true,
+      );
+      final entered = Completer<void>(), gate = Completer<void>();
+      transport.beforePublish = () async {
+        if (!entered.isCompleted) entered.complete();
+        await gate.future;
+      };
+      await entered.future.timeout(const Duration(seconds: 2));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final withdrawing = service.withdraw();
+      try {
+        await expectLater(
+          withdrawing.timeout(const Duration(milliseconds: 80)),
+          throwsA(isA<TimeoutException>()),
+        );
+      } finally {
+        transport.beforePublish = null;
+        gate.complete();
+        await withdrawing;
+        await service.close();
+      }
+      expect(transport.publishCount, 2);
+    },
+  );
+
   test('pointer round-trips and verifies under the owner route', () {
     final owner = _FakeIdentity(7);
     final record = signPublicDirectoryRecord(

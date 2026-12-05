@@ -52,7 +52,15 @@ class _FakeSync implements CloudSyncPort {
   Stream<void> get changes => controller.stream;
 
   @override
-  Future<List<DeviceSyncRecord>> records() async => [...rows];
+  Future<List<DeviceSyncRecord>> records() async {
+    if (recordsGate case final gate?) {
+      if (!(recordsEntered?.isCompleted ?? true)) recordsEntered!.complete();
+      await gate.future;
+    }
+    return [...rows];
+  }
+  Completer<void>? recordsGate;
+  Completer<void>? recordsEntered;
 
   @override
   Future<bool> postItem(CloudItem item) async {
@@ -209,7 +217,210 @@ class _MemoryExport implements ExportDocument {
   }
 }
 
+class _ExportProbeStorage extends HiddenVolumeStorage {
+  _ExportProbeStorage()
+    : super(({required password, required create}) => FakeKvLogStore());
+  Future<void> Function(String)? beforeLoad;
+  @override
+  Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async {
+    await beforeLoad?.call(fileId);
+    return super.loadFile(fileId, maxBytes: maxBytes);
+  }
+}
+
 void main() {
+
+  test(
+    'local cloud opens even when initial remote inventory misses its deadline',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final received = StreamController<String>.broadcast();
+      final sync = _FakeSync(_id(1));
+      final gate = sync.recordsGate = Completer<void>();
+      final service = CloudService(
+        storage,
+        sync,
+        contentReceived: received.stream,
+        integrityChecks: false,
+      );
+      addTearDown(storage.close);
+      addTearDown(received.close);
+      addTearDown(service.close);
+      await runZoned(
+        () async {
+          try {
+            await service.start().timeout(const Duration(seconds: 1));
+            final folder = await service.createFolder('local');
+            expect(folder.name, 'local');
+          } finally {
+            sync.recordsGate = null;
+            gate.complete();
+          }
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, p, z, d, c) => p.createTimer(
+            z,
+            d == const Duration(seconds: 20)
+                ? const Duration(milliseconds: 50)
+                : d,
+            c,
+          ),
+        ),
+      );
+    },
+  );
+
+  test('cloud index read does not hold the local mutation lane', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final received = StreamController<String>.broadcast();
+    final sync = _FakeSync(_id(1));
+    final service = CloudService(
+      storage,
+      sync,
+      contentReceived: received.stream,
+      integrityChecks: false,
+    );
+    addTearDown(storage.close);
+    addTearDown(received.close);
+    addTearDown(service.close);
+    await service.start();
+    final gate = sync.recordsGate = Completer<void>();
+    final entered = sync.recordsEntered = Completer<void>();
+    sync.controller.add(null);
+    await entered.future.timeout(const Duration(seconds: 2));
+    final creating = service.createFolder('independent');
+    try {
+      expect(
+        (await creating.timeout(const Duration(seconds: 1))).name,
+        'independent',
+      );
+      expect(service.listFolders(), hasLength(1));
+    } finally {
+      sync.recordsGate = null;
+      gate.complete();
+      expect((await creating).name, 'independent');
+    }
+  });
+  test('export probe returns when the owning cloud service closes', () async {
+    final storage = _ExportProbeStorage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final received = StreamController<String>.broadcast();
+    final service = CloudService(
+      storage,
+      _FakeSync(_id(1)),
+      contentReceived: received.stream,
+      integrityChecks: false,
+    );
+    addTearDown(storage.close);
+    addTearDown(received.close);
+    addTearDown(service.close);
+    final bytes = _bytes(24);
+    final item = await service.importContent(
+      name: 'file.bin',
+      size: bytes.length,
+      readRange: _reader(bytes),
+    );
+    expect(await service.ensureLocal(item), true);
+    final gate = Completer<void>(), entered = Completer<void>();
+    storage.beforeLoad = (id) async {
+      if (id != 'mf:${item.contentId}') return;
+      if (!entered.isCompleted) entered.complete();
+      await gate.future;
+    };
+    final exporting = service.prepareFileExport(item);
+    await entered.future.timeout(const Duration(seconds: 2));
+    try {
+      await service.close().timeout(const Duration(milliseconds: 100));
+      expect(
+        await exporting.timeout(const Duration(milliseconds: 100)),
+        isNull,
+      );
+    } finally {
+      gate.complete();
+      expect(await exporting, isNull);
+    }
+  });
+
+  test(
+    'duplicate progress cannot extend a cloud holder idle deadline',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final received = StreamController<String>.broadcast();
+      final progress =
+          StreamController<
+            ({String contentId, int done, int total})
+          >.broadcast();
+      final failed = StreamController<String>.broadcast();
+      final self = _id(1), remote = _id(2);
+      final sync = _FakeSync(self)..memberList = [self, remote];
+      final service = CloudService(
+        storage,
+        sync,
+        contentReceived: received.stream,
+        contentProgress: progress.stream,
+        contentFailed: failed.stream,
+        integrityChecks: false,
+      );
+      addTearDown(storage.close);
+      addTearDown(received.close);
+      addTearDown(progress.close);
+      addTearDown(failed.close);
+      addTearDown(service.close);
+      final item = CloudItem(
+        id: 'audit',
+        kind: CloudItemKind.file,
+        name: 'x.bin',
+        contentId: 'a' * 64,
+        size: 24,
+        createdAtMs: 1,
+        modifiedAtMs: 1,
+        revision: 1,
+        deleted: false,
+      );
+      final started = Completer<void>();
+      sync.onFetch = (_) async {
+        started.complete();
+        return true;
+      };
+      await runZoned(
+        () async {
+          await service.start();
+          final reading = service.ensureLocal(item);
+          await started.future.timeout(const Duration(seconds: 2));
+          final pulse = Timer.periodic(
+            const Duration(milliseconds: 10),
+            (_) =>
+                progress.add((contentId: item.contentId!, done: 1, total: 24)),
+          );
+          try {
+            expect(
+              await reading.timeout(const Duration(milliseconds: 250)),
+              false,
+            );
+            expect(await storage.hasFile(item.contentId!), false);
+            expect(sync.fetches, hasLength(1));
+          } finally {
+            pulse.cancel();
+            failed.add(item.contentId!);
+            expect(await reading, false);
+          }
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, p, z, d, c) => p.createTimer(
+            z,
+            d == const Duration(seconds: 30)
+                ? const Duration(milliseconds: 45)
+                : d,
+            c,
+          ),
+        ),
+      );
+    },
+  );
+
   test('failed first holder falls back to healthy backup', () async {
     final storage = FakeHvContainer().storage();
     await storage.open(password: 'pw', createIfMissing: true);

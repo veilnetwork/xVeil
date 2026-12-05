@@ -427,6 +427,174 @@ _publicDownloadFixture(
 
 void main() {
   test(
+    'return registration deadline retires late host without leaking it',
+    () async {
+      final gate = Completer<void>(), entered = Completer<void>();
+      final network = _Network()
+        ..hostGate = gate
+        ..enteredHost = entered;
+      final f = await _publicDownloadFixture(false, recipientNetwork: network);
+      try {
+        await runZoned(
+          () async {
+            final reading = f.download();
+            final failed = expectLater(
+              reading,
+              throwsA(isA<TimeoutException>()),
+            );
+            await entered.future.timeout(const Duration(seconds: 2));
+            await failed;
+            expect(network.endpoints, isEmpty);
+          },
+          zoneSpecification: ZoneSpecification(
+            createTimer: (_, parent, zone, delay, callback) =>
+                parent.createTimer(
+                  zone,
+                  delay == CloudCapabilityReturnEndpoints.openTimeout
+                      ? const Duration(milliseconds: 50)
+                      : delay,
+                  callback,
+                ),
+          ),
+        );
+      } finally {
+        gate.complete();
+        await f.recipient.close();
+        expect(network.endpoints.single.closed, true);
+      }
+    },
+  );
+
+  test(
+    'retiring a pending return registration releases the caller but owns late endpoint',
+    () async {
+      final gate = Completer<void>(), entered = Completer<void>();
+      final network = _Network()
+        ..hostGate = gate
+        ..enteredHost = entered;
+      final f = await _publicDownloadFixture(
+        false,
+        recipientNetwork: network,
+        requestTimeout: const Duration(milliseconds: 30),
+      );
+      final downloading = f.download();
+      final outcome = downloading.then<Object>(
+        (v) => v,
+        onError: (Object e) => e,
+      );
+      await entered.future.timeout(const Duration(seconds: 2));
+      final closing = f.recipient.close();
+      try {
+        expect(
+          await outcome.timeout(const Duration(milliseconds: 120)),
+          isA<StateError>(),
+        );
+        await expectLater(
+          closing.timeout(const Duration(milliseconds: 120)),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(network.endpoints, isEmpty);
+      } finally {
+        gate.complete();
+        expect(await outcome, isA<StateError>());
+        await closing;
+        expect(network.endpoints.single.closed, true);
+      }
+    },
+  );
+  test(
+    'verified download completes even while endpoint close is pending',
+    () async {
+      final f = await _publicDownloadFixture(false);
+      final gate = Completer<void>();
+      f.network.nextCloseGate = gate;
+      final downloading = f.download();
+      try {
+        for (
+          var i = 0;
+          i < 200 &&
+              !(f.network.endpoints.length > 1 &&
+                  f.network.endpoints.last.closed);
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(f.network.endpoints.last.closed, true);
+        expect(
+          await f.recipientStorage.loadFile(f.manifest.contentId),
+          f.bytes,
+        );
+        expect(
+          await f.recipientStorage.loadFile('mf:${f.manifest.contentId}'),
+          isNull,
+        );
+        expect(
+          (await downloading.timeout(
+            const Duration(seconds: 3),
+          )).manifest.contentId,
+          f.manifest.contentId,
+        );
+        expect(
+          await f.recipientStorage.loadFile('mf:${f.manifest.contentId}'),
+          isNotNull,
+        );
+      } finally {
+        gate.complete();
+        expect((await downloading).manifest.contentId, f.manifest.contentId);
+      }
+    },
+  );
+  test('same link joins the active download', () async {
+    final f = await _publicDownloadFixture(false);
+    final gate = Completer<void>();
+    f.network.sendGate = gate;
+    final first = f.download(), second = f.download();
+    try {
+      for (var i = 0; i < 20; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(f.network.endpoints, hasLength(2));
+      expect(f.network.sent, hasLength(1));
+    } finally {
+      gate.complete();
+      await Future.wait([first, second]);
+    }
+  });
+  test(
+    'closing the public service cancels the logical verification wait',
+    () async {
+      final f = await _publicDownloadFixture(
+        false,
+        requestTimeout: const Duration(milliseconds: 40),
+      );
+      await f.download();
+      final gate = Completer<void>(), entered = Completer<void>();
+      f.recipientStorage.beforeRead = (id) async {
+        if (id != f.manifest.contentId) return;
+        if (!entered.isCompleted) entered.complete();
+        await gate.future;
+      };
+      final outcome = f.download().then<Object>(
+        (v) => v,
+        onError: (Object e) => e,
+      );
+      await entered.future.timeout(const Duration(seconds: 2));
+      final closing = f.recipient.close();
+      try {
+        expect(
+          await outcome.timeout(const Duration(milliseconds: 120)),
+          isA<StateError>(),
+        );
+        await closing.timeout(const Duration(milliseconds: 120));
+      } finally {
+        gate.complete();
+        expect(await outcome, isA<StateError>());
+        await closing;
+      }
+    },
+  );
+
+  test(
     'a timed out public host closes a late endpoint and reclaims its slot',
     () async {
       final fixture = await _publicDownloadFixture(false);

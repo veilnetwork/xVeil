@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../core/async_read_scope.dart';
 import '../core/error_journal.dart';
 import '../core/ids.dart';
 import '../data/storage/file_store.dart'
@@ -188,6 +189,7 @@ class _CloudFileDownload {
   final result = Completer<bool>();
   Completer<void>? _attempt;
   Timer? _idle;
+  double _highestProgress = 0;
 
   Future<void> beginAttempt() {
     _finishAttempt();
@@ -211,8 +213,12 @@ class _CloudFileDownload {
     attempt?.complete();
   }
 
-  void onProgress() {
-    if (_attempt != null) _resetTimeout();
+  void onProgress(int done, int total) {
+    if (_attempt == null || total <= 0 || done <= 0) return;
+    final fraction = done / total;
+    if (fraction <= _highestProgress) return;
+    _highestProgress = fraction;
+    _resetTimeout();
   }
 
   void onFailure() {
@@ -261,7 +267,7 @@ class CloudService implements ArchiveCloud {
   final Storage _storage;
   final CloudSyncPort _sync;
   final Stream<String> contentReceived;
-  final Stream<String>? _contentProgress;
+  final Stream<({String contentId, int done, int total})>? _contentProgress;
   final Stream<String>? _contentFailed;
   final Stream<String>? _contentCancelled;
   final DateTime Function() _now;
@@ -296,8 +302,12 @@ class CloudService implements ArchiveCloud {
   CloudReplicationProfile _profile = const CloudReplicationProfile();
   StreamSubscription<void>? _syncSub;
   StreamSubscription<String>? _contentSub;
-  final _downloadSubscriptions = <StreamSubscription<String>>[];
+  final _downloadSubscriptions = <StreamSubscription<dynamic>>[];
   Timer? _reconcileTimer;
+  bool _reconcilePending = false;
+  Future<void>? _reconcileWork;
+  Future<List<DeviceSyncRecord>>? _recordsRead;
+  final _readScope = AsyncReadScope();
   Timer? _integrityTimer;
   Future<void>? _started, _closing;
   Future<void> _mutationChain = Future.value();
@@ -330,7 +340,16 @@ class CloudService implements ArchiveCloud {
     // `close()` on dispose — so an identity switch is the ordinary way in.
     if (_closed) return;
     _sync.vouchForContent(thumbnailContentIds);
-    await _reconcile();
+    List<DeviceSyncRecord>? remote;
+    try {
+      remote = await _readReconcileRecords();
+    } catch (error, stack) {
+      // Local index is readable; an unavailable remote inventory does not
+      // prevent using it. An actual index write failure still propagates.
+      _recordSyncFailure(error, stack);
+    }
+    if (_closed) return;
+    if (remote != null) await _reconcile(remote);
     if (_closed) return;
     // No await between the check and the two `listen` calls, so the check is
     // exact rather than hopeful.
@@ -340,9 +359,12 @@ class CloudService implements ArchiveCloud {
     });
     if (_contentProgress case final progress?) {
       _downloadSubscriptions.add(
-        progress.listen((cid) {
-          _fileDownloads[cid]?.onProgress();
-          _thumbnailDownloads[cid]?.onProgress();
+        progress.listen((event) {
+          _fileDownloads[event.contentId]?.onProgress(event.done, event.total);
+          _thumbnailDownloads[event.contentId]?.onProgress(
+            event.done,
+            event.total,
+          );
         }),
       );
     }
@@ -363,6 +385,7 @@ class CloudService implements ArchiveCloud {
       );
     }
     _autoReplicate();
+    if (_reconcilePending) _scheduleReconcile();
     if (integrityChecks) await _scheduleIntegrityCheck();
   }
 
@@ -766,12 +789,57 @@ class CloudService implements ArchiveCloud {
   }
 
   void _scheduleReconcile() {
+    if (_closed) return;
+    _reconcilePending = true;
     _reconcileTimer?.cancel();
-    _reconcileTimer = Timer(const Duration(milliseconds: 250), () {
-      unawaited(
-        _serialized(_reconcile).then<void>((_) {}, onError: _recordSyncFailure),
-      );
+    _reconcileTimer = Timer(const Duration(milliseconds: 250), _startReconcile);
+  }
+
+  void _startReconcile() {
+    if (_closed ||
+        _reconcileWork != null ||
+        _recordsRead != null ||
+        !_reconcilePending) {
+      return;
+    }
+    _reconcilePending = false;
+    late final Future<void> work;
+    work = _readReconcileRecords()
+        .then<void>((remote) async {
+          if (!_closed && remote != null) {
+            await _serialized(() => _reconcile(remote));
+          }
+        })
+        .then<void>((_) {}, onError: _recordSyncFailure)
+        .whenComplete(() {
+          if (identical(_reconcileWork, work)) _reconcileWork = null;
+          if (_reconcilePending) _startReconcile();
+        });
+    _reconcileWork = work;
+    unawaited(work);
+  }
+
+  // Slow inventory is read before taking the local mutation lane. Keep a
+  // single actual read until it settles even if its logical deadline expires.
+  Future<List<DeviceSyncRecord>?> _readReconcileRecords() async {
+    final existing = _recordsRead;
+    if (existing != null) return null;
+    late final Future<List<DeviceSyncRecord>> read;
+    read = Future<List<DeviceSyncRecord>>.sync(_sync.records).whenComplete(() {
+      if (identical(_recordsRead, read)) _recordsRead = null;
+      if (_reconcilePending) _startReconcile();
     });
+    _recordsRead = read;
+    try {
+      return await _readScope.wait<List<DeviceSyncRecord>?>(
+        read,
+        _downloadProbeTimeout,
+        onClosed: () => null,
+      );
+    } on TimeoutException {
+      _reconcilePending = true;
+      rethrow;
+    }
   }
 
   void _recordSyncFailure(Object error, StackTrace stack) {
@@ -784,12 +852,11 @@ class CloudService implements ArchiveCloud {
     );
   }
 
-  Future<void> _reconcile() async {
+  Future<void> _reconcile(List<DeviceSyncRecord> remote) async {
     if (_closed) return;
     final beforeRows = _indexRows().toList();
     final beforeFolders = _folders.values.toList();
-    final remote = await _sync.records();
-    if (_closed) return;
+
     final mergedEvents = [
       for (final item in beforeRows) item.toEvent(),
       for (final folder in beforeFolders) folder.toEvent(),
@@ -2338,10 +2405,20 @@ class CloudService implements ArchiveCloud {
   Future<ContentManifest?> prepareFileExport(CloudItem item) async {
     final cid = item.contentId;
     if (cid == null || !await ensureLocal(item) || _closed) return null;
-    final manifest = await _matchingManifest(cid, item.size);
+    final manifest = await _readScope.read(
+      ('manifest', cid, item.size),
+      () => _matchingManifest(cid, item.size),
+      _downloadProbeTimeout,
+      onClosed: () => null,
+    );
     if (_closed) return null;
     if (manifest == null) throw const CloudManifestUnavailable();
-    final storedSize = await _storage.fileSize(cid);
+    final storedSize = await _readScope.read(
+      ('size', cid),
+      () => _storage.fileSize(cid),
+      _downloadProbeTimeout,
+      onClosed: () => null,
+    );
     if (_closed) return null;
     if (storedSize != manifest.size) throw const CloudFileIntegrityFailure();
     return manifest;
@@ -2684,6 +2761,7 @@ class CloudService implements ArchiveCloud {
 
   Future<void> close() {
     _closed = true;
+    _readScope.close();
     for (final pending in _importReads) {
       if (!pending.isCompleted) {
         pending.completeError(const CloudServiceClosed());
@@ -2735,9 +2813,7 @@ final cloudServiceProvider = Provider<CloudService?>((ref) {
     contentReceived: messaging.contentReceived
         .where((event) => event.savedToPath == null)
         .map((event) => event.contentId),
-    contentProgress: messaging.contentProgress
-        .where((event) => event.done > 0)
-        .map((event) => event.contentId),
+    contentProgress: messaging.contentProgress,
     contentFailed: messaging.contentDownloadFailed,
     contentCancelled: messaging.contentDownloadCancelled,
     shareStoredContent: messaging.shareStoredContent,

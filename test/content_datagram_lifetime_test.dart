@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/core/diagnostic_journal.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
@@ -160,6 +161,34 @@ void main() {
       expect(done, isTrue, reason: 'all stand services must finish teardown');
     }
   }
+
+  test(
+    'diagnostics include actual datagram payload queued by the sender',
+    () {
+      return run((stand, time) {
+        diagnosticJournal.clear();
+        stand.transport.request(stand.cid);
+        time.flushMicrotasks();
+        time.elapse(const Duration(seconds: 16));
+        final sent = stand.transport.sent.fold<int>(
+          0,
+          (sum, chunk) => sum + chunk.data.length,
+        );
+        expect(sent, greaterThan(0));
+        final events = diagnosticJournal.toJson()['events'] as List;
+        final sampled = events
+            .where((event) => event['event'] == 'fileTransferSample')
+            .fold<int>(
+              0,
+              (sum, event) =>
+                  sum +
+                  ((event['values']['fileTxBytes'] as num?)?.toInt() ?? 0),
+            );
+        expect(sampled, sent);
+      });
+    },
+    skip: !diagnosticJournal.enabled,
+  );
 
   test(
     'progressing datagram serve keeps its exclusive slot past 50 seconds',

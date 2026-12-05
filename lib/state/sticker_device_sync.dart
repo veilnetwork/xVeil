@@ -42,6 +42,7 @@ class StickerDeviceSync {
   final Duration retryDelay;
   final Map<String, Future<void>> _queued = {};
   Timer? _retryTimer;
+  Future<void>? _reconciling;
   bool _disposed = false;
 
   void dispose() {
@@ -83,6 +84,7 @@ class StickerDeviceSync {
   /// Serialize edits to one pack. The form is read when its turn starts, so a
   /// slow earlier registration cannot post stale contents after a newer edit.
   Future<void> emit(String packId, {bool deleted = false}) {
+    if (_disposed) return Future.value();
     final prior = _queued[packId] ?? Future<void>.value();
     final next = prior.then((_) => _emitNow(packId, deleted: deleted));
     _queued[packId] = next;
@@ -95,14 +97,17 @@ class StickerDeviceSync {
   }
 
   Future<void> _emitNow(String packId, {required bool deleted}) async {
+    if (_disposed) return;
     try {
       if (deleted) {
         if (await storage.getSetting(_key(packId)) == _deleted) return;
+        if (_disposed) return;
         await storage.putSetting(_key(packId), '$_pending$_deleted');
         if (canPost != null && !await canPost!()) {
           _retryLater();
           return;
         }
+        if (_disposed) return;
         final posted = await postEvent(
           DeviceSyncEvent(
             kind: DeviceSyncKind.stickerPack,
@@ -111,6 +116,7 @@ class StickerDeviceSync {
             payload: const {'del': true},
           ),
         );
+        if (_disposed) return;
         if (posted) {
           await storage.putSetting(_key(packId), _deleted);
         } else {
@@ -123,12 +129,15 @@ class StickerDeviceSync {
       if (form == null) return;
       final marker = _marker(form.name, _contentId(form.blob));
       if (await storage.getSetting(_key(packId)) == marker) return;
+      if (_disposed) return;
       await storage.putSetting(_key(packId), '$_pending$marker');
       if (canPost != null && !await canPost!()) {
         _retryLater();
         return;
       }
+      if (_disposed) return;
       final cid = form.blob == null ? null : await registerContent(form.blob!);
+      if (_disposed) return;
       final posted = await postEvent(
         DeviceSyncEvent(
           kind: DeviceSyncKind.stickerPack,
@@ -140,6 +149,7 @@ class StickerDeviceSync {
             ? null
             : MediaObject(kind: 'file', dataB64: 'AA==', w: 1, h: 1, cid: cid),
       );
+      if (_disposed) return;
       if (posted) {
         await storage.putSetting(_key(packId), marker);
       } else {
@@ -154,10 +164,18 @@ class StickerDeviceSync {
   /// Reconcile local edits interrupted before their event was stored. A
   /// previously announced pack whose local form is unchanged stays silent,
   /// allowing a newer sibling edit to arrive without being overwritten.
-  Future<void> reconcile() async {
-    await Future.wait(_queued.values.toList());
+  Future<void> reconcile() =>
+      _reconciling ??= _reconcile().whenComplete(() => _reconciling = null);
+
+  Future<void> _reconcile() async {
+    if (_disposed) return;
     final ids = (await stickers.packIds()).toSet();
     for (final id in ids) {
+      if (_disposed) return;
+      if (_queued.containsKey(id)) {
+        _retryLater();
+        continue;
+      }
       final form = await stickers.syncForm(id);
       if (form == null) continue;
       final marker = _marker(form.name, _contentId(form.blob));
@@ -173,7 +191,9 @@ class StickerDeviceSync {
         await storage.putSetting(_key(id), marker);
         continue;
       }
-      await emit(id);
+      await emit(
+        id,
+      ).timeout(const Duration(seconds: 15), onTimeout: _retryLater);
     }
 
     // Deletion removed the pack from the manifest. The announcement marker
@@ -183,6 +203,11 @@ class StickerDeviceSync {
       if (!key.startsWith(storedPrefix)) continue;
       final id = key.substring(storedPrefix.length);
       if (ids.contains(id)) continue;
+      if (_queued.containsKey(id)) {
+        _retryLater();
+        continue;
+      }
+      if (_disposed) return;
       final told = await storage.getSetting(_key(id));
       if (told == _deleted) continue;
       // Legacy deletion markers were the empty string. There is no evidence
@@ -192,7 +217,10 @@ class StickerDeviceSync {
         await storage.putSetting(_key(id), _deleted);
         continue;
       }
-      await emit(id, deleted: true);
+      await emit(
+        id,
+        deleted: true,
+      ).timeout(const Duration(seconds: 15), onTimeout: _retryLater);
     }
   }
 

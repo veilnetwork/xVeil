@@ -4010,15 +4010,21 @@ class RealVeilStack {
   /// something changed.
   Timer? _rememberPeers;
   String _lastRemembered = '';
+  int _rememberGeneration = 0;
+  Future<void>? _rememberRead;
+  Future<void>? _rememberWrite;
 
   void startRememberingPeers(
     Storage storage, {
     Duration every = const Duration(minutes: 3),
   }) {
     _rememberPeers?.cancel();
+    final generation = ++_rememberGeneration;
+    bool current() => !_disposing && generation == _rememberGeneration;
     Future<void> snapshot() async {
       try {
         final live = await transport.peers();
+        if (!current()) return;
         final addresses = <String>[
           for (final peer in live)
             // OUTBOUND ONLY, and that is not a preference.
@@ -4038,7 +4044,20 @@ class RealVeilStack {
         if (addresses.isEmpty) return;
         final key = (addresses.toList()..sort()).join('|');
         if (key == _lastRemembered) return;
-        final outcome = await rememberPeers(storage, addresses);
+        final outcome = await rememberPeers(
+          storage,
+          addresses,
+          current: current,
+          onWrite: (actual) {
+            late final Future<void> settled;
+            settled = actual.then<void>((_) {}, onError: (Object _, StackTrace _) {})
+                .whenComplete(() {
+              if (identical(_rememberWrite, settled)) _rememberWrite = null;
+            });
+            _rememberWrite = settled;
+          },
+        );
+        if (!current()) return;
         // AFTER the write, not before it. `rememberPeers` swallows a failed
         // write on purpose — a session is not worth failing over a settings
         // record — but marking the set as remembered before it landed meant a
@@ -4056,8 +4075,17 @@ class RealVeilStack {
       }
     }
 
-    unawaited(snapshot());
-    _rememberPeers = Timer.periodic(every, (_) => unawaited(snapshot()));
+    void request() {
+      if (!current() || _rememberRead != null) return;
+      late final Future<void> work;
+      work = snapshot().whenComplete(() {
+        if (identical(_rememberRead, work)) _rememberRead = null;
+      });
+      _rememberRead = work;
+      unawaited(work);
+    }
+    request();
+    _rememberPeers = Timer.periodic(every, (_) => request());
   }
 
   Future<void> dispose() async {
@@ -4065,6 +4093,7 @@ class RealVeilStack {
     _rememberPeers?.cancel();
     _rememberPeers = null;
     final failure = await runCleanupLegs('veil-stack', [
+      ('remembered peer write', () async => await _rememberWrite),
       ('transport', transport.dispose),
       ('peer authorization checkpoint', () async => peerAuthorization?.close()),
       // Before the node stops: this is an IPC connection TO it, and a handle

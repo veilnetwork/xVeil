@@ -6,6 +6,62 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/state/background_node_controller.dart';
 
 void main() {
+  test(
+    'timed out background start keeps ownership and applies final stop later',
+    () async {
+      SharedPreferences.setMockInitialValues({'keep_node_background': true});
+      final entered = Completer<void>(), gate = Completer<void>();
+      var stops = 0;
+      final c = ProviderContainer(
+        overrides: [
+          backgroundServiceProvider.overrideWithValue(
+            BackgroundServiceActions(
+              start: () {
+                entered.complete();
+                return gate.future;
+              },
+              stop: () async {
+                stops++;
+              },
+            ),
+          ),
+        ],
+      );
+      addTearDown(c.dispose);
+      final ctrl = c.read(backgroundNodeProvider.notifier);
+      await runZoned(
+        () async {
+          final boot = ctrl.applyIfNodeUp(nodeUp: true);
+          final bootError = expectLater(boot, throwsA(isA<TimeoutException>()));
+          await entered.future.timeout(const Duration(seconds: 2));
+          final disabling = ctrl.set(false);
+          final stopError = expectLater(
+            disabling,
+            throwsA(isA<TimeoutException>()),
+          );
+          try {
+            await Future.wait([bootError, stopError]);
+            expect(stops, 0);
+            expect(c.read(backgroundNodeProvider), false);
+          } finally {
+            gate.complete();
+            await pumpEventQueue();
+            expect(stops, 1);
+          }
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, p, z, d, c) => p.createTimer(
+            z,
+            d == kBackgroundCommandTimeout
+                ? const Duration(milliseconds: 50)
+                : d,
+            c,
+          ),
+        ),
+      );
+    },
+  );
+
   test('background status distinguishes actual service and OS policy', () {
     expect(
       classifyBackgroundNode({

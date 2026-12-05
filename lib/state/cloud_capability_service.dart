@@ -4,9 +4,11 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:crypto/crypto.dart' as crypto;
 
 import '../core/ids.dart';
 import '../core/async_tasks.dart';
+import '../core/async_read_scope.dart';
 import '../core/log.dart';
 import '../core/serve_admission.dart';
 import '../data/storage/file_store.dart' show VerifiedFilePieceWrites;
@@ -221,6 +223,10 @@ class _ReturnSendOwner implements CloudCapabilityEndpointPort {
 class CloudCapabilityReturnEndpoints {
   final _responses = <StreamController<Uint8List>>{};
   bool _stopped = false;
+  final _openingReads = AsyncReadScope();
+  static const openTimeout = Duration(seconds: 30);
+  static const closeTimeout = Duration(seconds: 2);
+  static const retirementTimeout = Duration(seconds: 30);
   final _retired = <Future<void>>{};
 
   Object? _retirementError;
@@ -235,6 +241,7 @@ class CloudCapabilityReturnEndpoints {
 
   void stopReceiving() {
     _stopped = true;
+    _openingReads.close();
     for (final responses in _responses) {
       unawaited(responses.close());
     }
@@ -267,19 +274,33 @@ class CloudCapabilityReturnEndpoints {
     StreamSubscription<Uint8List>? subscription;
     final incoming = StreamController<Uint8List>.broadcast();
     _responses.add(incoming);
+    var hostSettled = false;
+    final opening =
+        Future<CloudCapabilityEndpointPort>.sync(
+              () => network.host(
+                identitySeed: seed,
+                alias: alias,
+                endpointId: endpointId,
+                providerSlot: 0,
+                transient: true,
+              ),
+            )
+            .then((value) {
+              endpoint = value;
+              return value;
+            })
+            .whenComplete(() => hostSettled = true);
     try {
-      endpoint = await network.host(
-        identitySeed: seed,
-        alias: alias,
-        endpointId: endpointId,
-        providerSlot: 0,
-        transient: true,
+      final active = await _openingReads.wait(
+        opening,
+        openTimeout,
+        onClosed: () => throw StateError('cloud return endpoint retired'),
       );
       if (!seed.every((byte) => byte == 0)) {
         throw StateError('native return-service seed was not scrubbed');
       }
       _requireReceiving();
-      subscription = endpoint.messages.listen(
+      subscription = active.messages.listen(
         (wire) {
           if (!incoming.isClosed) incoming.add(wire);
         },
@@ -288,17 +309,17 @@ class CloudCapabilityReturnEndpoints {
         },
         onDone: () => unawaited(incoming.close()),
       );
-      sends = _ReturnSendOwner(endpoint);
+      sends = _ReturnSendOwner(active);
       return await read(sends, incoming.stream);
     } finally {
-      seed.fillRange(0, seed.length, 0);
       Future<void> cleanup() async {
+        // The native call owns the seed until registration actually settles.
+        await opening.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+        seed.fillRange(0, seed.length, 0);
         try {
           await subscription?.cancel();
         } finally {
           try {
-            // Actual sends own the endpoint until settlement. A logical timeout
-            // returns to the caller without closing a handle in use.
             await sends?.settle();
             await endpoint?.close();
           } finally {
@@ -308,22 +329,21 @@ class CloudCapabilityReturnEndpoints {
         }
       }
 
-      if (sends?.hasPending == true) {
-        sends!.stalled = true;
-        final work = cleanup();
-        _retired.add(work);
-        unawaited(
-          work.then<void>(
-            (_) => _retired.remove(work),
-            onError: (Object error, StackTrace stack) {
-              _retirementError ??= error;
-              _retirementStack ??= stack;
-              _retired.remove(work);
-            },
-          ),
-        );
-      } else {
-        await cleanup();
+      if (sends != null) sends.stalled = true;
+      final work = cleanup();
+      _retired.add(work);
+      final settled = work.then<void>(
+        (_) => _retired.remove(work),
+        onError: (Object error, StackTrace stack) {
+          _retirementError ??= error;
+          _retirementStack ??= stack;
+          _retired.remove(work);
+        },
+      );
+      // Verified data is independent of a tardy endpoint close. Keep real
+      // retirement tracked, but do not hold completion of the file behind it.
+      if (hostSettled && sends?.hasPending != true) {
+        await settled.timeout(closeTimeout, onTimeout: () {});
       }
     }
   }
@@ -474,6 +494,11 @@ class CloudCapabilityService implements ArchiveCloud {
   // Track the whole read, including the final storage commit. Closing the
   // response streams wakes pending matchers before joining these operations.
   final _publicLinkTasks = AsyncTasks();
+  final _receivingContent = <String, Future<CloudCapability>>{};
+  final _contentReads = AsyncReadScope();
+  static const contentProbeTimeout = Duration(seconds: 20);
+  static const serviceCloseTimeout =
+      CloudCapabilityReturnEndpoints.retirementTimeout;
   final _returnEndpoints = CloudCapabilityReturnEndpoints();
   int _lastTimestamp = 0;
 
@@ -1075,6 +1100,7 @@ class CloudCapabilityService implements ArchiveCloud {
     final manifest = fileCapability.manifest;
     return _receiveContent(
       fileCapability,
+      crypto.sha256.convert(utf8.encode(link)).toString(),
       // Keep only one piece in memory while fetching into the shared store.
       () => _withFolderClient(
         capability,
@@ -1093,10 +1119,29 @@ class CloudCapabilityService implements ArchiveCloud {
     }
   }
 
+  Future<T> _contentProbe<T>(Object key, Future<T> Function() read) async {
+    _requireOpen();
+    final value = await _contentReads.read(
+      key,
+      read,
+      contentProbeTimeout,
+      onClosed: () => throw StateError('cloud service closed'),
+    );
+    _requireOpen();
+    return value;
+  }
+
   Future<bool> _hasCompleteVerifiedCopy(ContentManifest manifest) async {
     _requireOpen();
-    if (!await _storage.hasFile(manifest.contentId) ||
-        await _storage.fileSize(manifest.contentId) != manifest.size) {
+    if (!await _contentProbe((
+          'has',
+          manifest.contentId,
+        ), () => _storage.hasFile(manifest.contentId)) ||
+        await _contentProbe((
+              'size',
+              manifest.contentId,
+            ), () => _storage.fileSize(manifest.contentId)) !=
+            manifest.size) {
       return false;
     }
     for (var piece = 0; piece < manifest.pieceCount; piece++) {
@@ -1107,10 +1152,18 @@ class CloudCapabilityService implements ArchiveCloud {
 
   Future<bool> _hasVerifiedPiece(ContentManifest manifest, int piece) async {
     _requireOpen();
-    final bytes = await _storage.readFileRange(
-      manifest.contentId,
-      piece * manifest.pieceSize,
-      manifest.pieceLength(piece),
+    final bytes = await _contentProbe(
+      (
+        'piece',
+        manifest.contentId,
+        piece * manifest.pieceSize,
+        manifest.pieceLength(piece),
+      ),
+      () => _storage.readFileRange(
+        manifest.contentId,
+        piece * manifest.pieceSize,
+        manifest.pieceLength(piece),
+      ),
     );
     return bytes != null && manifest.verifyPiece(piece, bytes);
   }
@@ -1131,12 +1184,22 @@ class CloudCapabilityService implements ArchiveCloud {
     // Payloads belong to the shared content store. Leave verified pieces in
     // place on failure so a retry or another consumer can use them.
     _requireOpen();
-    if (!await _storage.hasFile(manifest.contentId) ||
-        await _storage.fileSize(manifest.contentId) != manifest.size) {
+    if (!await _contentProbe((
+          'has',
+          manifest.contentId,
+        ), () => _storage.hasFile(manifest.contentId)) ||
+        await _contentProbe((
+              'size',
+              manifest.contentId,
+            ), () => _storage.fileSize(manifest.contentId)) !=
+            manifest.size) {
       throw StateError('stored capability file is incomplete');
     }
     final id = '$_manifestPrefix${manifest.contentId}';
-    final existing = await _storage.loadFile(id);
+    final existing = await _contentProbe((
+      'manifest',
+      id,
+    ), () => _storage.loadFile(id));
     if (existing != null &&
         _decodeManifest(existing)?.contentId == manifest.contentId) {
       return;
@@ -1203,30 +1266,52 @@ class CloudCapabilityService implements ArchiveCloud {
     if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) {
       throw StateError('cloud capability expired');
     }
-    return _receiveContent(capability, () => _downloadFilePieces(capability));
+    return _receiveContent(
+      capability,
+      crypto.sha256.convert(utf8.encode(link)).toString(),
+      () => _downloadFilePieces(capability),
+    );
   }
 
   Future<CloudCapability> _receiveContent(
     CloudCapability capability,
+    String authority,
     Future<void> Function() receivePieces,
   ) {
     final manifest = capability.manifest;
-    return _publicLinkTasks.runRequired(() async {
-      if (!await _hasCompleteVerifiedCopy(manifest)) {
-        if (manifest.pieceCount == 0) {
-          _requireOpen();
-          await _storage.storeFile(
-            manifest.contentId,
-            Uint8List(0),
-            name: manifest.name,
-          );
-        } else {
-          await receivePieces();
-        }
-      }
-      await _publishDownloadedManifest(manifest);
-      _requireOpen();
-      return capability;
+    final key = jsonEncode([
+      authority,
+      manifest.contentId,
+      manifest.name,
+      capability.mime,
+      capability.revision,
+    ]);
+    return _receivingContent.putIfAbsent(key, () {
+      late final Future<CloudCapability> work;
+      work = _publicLinkTasks
+          .runRequired(() async {
+            if (!await _hasCompleteVerifiedCopy(manifest)) {
+              if (manifest.pieceCount == 0) {
+                _requireOpen();
+                await _storage.storeFile(
+                  manifest.contentId,
+                  Uint8List(0),
+                  name: manifest.name,
+                );
+              } else {
+                await receivePieces();
+              }
+            }
+            await _publishDownloadedManifest(manifest);
+            _requireOpen();
+            return capability;
+          })
+          .whenComplete(() {
+            if (identical(_receivingContent[key], work)) {
+              _receivingContent.remove(key);
+            }
+          });
+      return work;
     });
   }
 
@@ -1717,14 +1802,18 @@ class CloudCapabilityService implements ArchiveCloud {
   }
 
   Future<void> close() {
-    if (_closing case final closing?) return closing;
+    if (_closing case final closing?) {
+      return closing.timeout(serviceCloseTimeout);
+    }
     _closed = true;
+    _contentReads.close();
     _returnEndpoints.stopReceiving();
     final reads = _publicLinkTasks.close().then<void>(
       (_) => _returnEndpoints.drain(),
       onError: (Object _, StackTrace _) => _returnEndpoints.drain(),
     );
-    return _closing = Future.wait([reads, _close()]).then((_) {});
+    _closing = Future.wait([reads, _close()]).then((_) {});
+    return _closing!.timeout(serviceCloseTimeout);
   }
 
   Future<void> _close() async {

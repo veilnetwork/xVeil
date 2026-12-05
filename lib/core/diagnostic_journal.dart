@@ -215,6 +215,7 @@ enum DiagnosticMetric {
   durationMs,
   fileTxBytes,
   fileRxBytes,
+  activeFileTransfers,
   anonymous,
   background,
   wantReply,

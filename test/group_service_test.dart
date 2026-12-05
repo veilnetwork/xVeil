@@ -1338,6 +1338,51 @@ void main() {
   final carol = _id(4);
   final stranger = _id(7);
   final sovereign = _FakeSovereign(_id(9));
+  test('group history pull coalesces and does not block healthy siblings', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final first = _id(2), second = _id(4);
+    final pending = Completer<void>(), entered = Completer<void>();
+    final asked = <NodeId>[];
+    final service = GroupService(storage, _FakeSigner(owner),
+      send: (peer, group, json) async {
+        if ((jsonDecode(json) as Map)['sreq'] != 1) return;
+        asked.add(peer);
+        if (peer == first) {
+          if (!entered.isCompleted) entered.complete();
+          await pending.future;
+        }
+      },
+    )..ownDevicesForGroupsOverride = () async => [first, second];
+    addTearDown(storage.close);
+    addTearDown(service.dispose);
+    service.myDevice = _id(0x13);
+    final gid = await service.createGroup('Local group');
+    await runZoned(() async {
+      final firstPull = service.nudgeGroupSync(gid, onlyMyDevices: true);
+      await entered.future.timeout(const Duration(seconds: 2));
+      final repeated = service.nudgeGroupSync(gid, onlyMyDevices: true);
+      try {
+        expect(await Future.wait([firstPull, repeated]), [1, 1]);
+        expect(asked, [first, second]);
+        // A new pull can ask the healthy device without starting the
+        // still-owned send again.
+        expect(await service.nudgeGroupSync(gid, onlyMyDevices: true), 1);
+        expect(asked, [first, second, second]);
+      } finally {
+        pending.complete();
+        await pumpEventQueue();
+      }
+    }, zoneSpecification: ZoneSpecification(
+      createTimer: (_, parent, zone, delay, callback) => parent.createTimer(
+        zone,
+        delay == GroupService.groupSyncSendTimeout
+            ? const Duration(milliseconds: 50)
+            : delay,
+        callback,
+      ),
+    ));
+  });
 
   /// Fresh storage + an owner-perspective service; extra services over the SAME
   /// storage model other members on their own devices.

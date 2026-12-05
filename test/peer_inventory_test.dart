@@ -14,6 +14,63 @@ PeerInfo _peer(int id) => PeerInfo(
 );
 
 void main() {
+  test('peer polling keeps at most two actual reads outstanding', () async {
+    final counts = StreamController<int>();
+    final pending = <Completer<List<PeerInfo>>>[];
+    final sub = peerInventory(
+      fetch: () {
+        final c = Completer<List<PeerInfo>>();
+        pending.add(c);
+        return c.future;
+      },
+      sessionCounts: counts.stream,
+      pollInterval: const Duration(milliseconds: 40),
+      fetchTimeout: const Duration(milliseconds: 20),
+    ).listen((_) {});
+    try {
+      for (var i = 0; i < 50 && pending.length < 3; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(pending.length, 2);
+      pending.first.complete([]);
+      for (var i = 0; i < 50 && pending.length < 3; i++)
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(pending.length, 3);
+      expect(pending.where((c) => !c.isCompleted), hasLength(2));
+    } finally {
+      await sub.cancel();
+      await counts.close();
+      for (final c in pending) if (!c.isCompleted) c.complete([]);
+    }
+  });
+  test(
+    'inactive peer history is bounded without dropping live peers',
+    () async {
+      final counts = StreamController<int>();
+      var calls = 0;
+      final snapshots = <List<PeerInfo>>[];
+      final finished = Completer<void>();
+      final sub =
+          peerInventory(
+            fetch: () async => [_peer(++calls)],
+            sessionCounts: counts.stream,
+            pollInterval: const Duration(milliseconds: 5),
+            maxInactivePeers: 3,
+          ).listen((value) {
+            snapshots.add(value);
+            if (snapshots.length == 8) finished.complete();
+          });
+      try {
+        await finished.future.timeout(const Duration(seconds: 2));
+        expect(snapshots[7], hasLength(4));
+        expect(snapshots[7].where((p) => p.isActive), hasLength(1));
+      } finally {
+        await sub.cancel();
+        await counts.close();
+      }
+    },
+  );
+
   test(
     'count change refreshes a stale list after one native read stalls',
     () async {

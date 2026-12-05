@@ -14,6 +14,33 @@ class _Private {
 
 void main() {
   test(
+    'an active but completely stalled transfer keeps diagnostic sampling',
+    () {
+      fakeAsync((clock) {
+        final journal = DiagnosticJournal(enabled: true);
+        final activity = DiagnosticFileActivity(
+          journal: journal,
+          interval: const Duration(seconds: 1),
+        );
+        activity.enter();
+        clock.elapse(const Duration(seconds: 10));
+        final samples = (journal.toJson()['events'] as List)
+            .where((e) => e['event'] == 'fileTransferSample')
+            .toList();
+        expect(samples, hasLength(10));
+        expect(samples.last['values'], containsPair('activeFileTransfers', 1));
+        activity.leave();
+        clock.elapse(const Duration(seconds: 4));
+        final after = (journal.toJson()['events'] as List)
+            .where((e) => e['event'] == 'fileTransferSample')
+            .toList();
+        expect(after.length, 11);
+        activity.dispose();
+      });
+    },
+  );
+
+  test(
     'file diagnostics aggregate payload and stop sampling after quiet tail',
     () {
       fakeAsync((clock) {

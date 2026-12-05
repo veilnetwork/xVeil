@@ -115,6 +115,8 @@ Future<({List<RememberedPeer> kept, bool stored})> rememberPeers(
   Iterable<String> seenNow, {
   int? nowMs,
   int max = kMaxRememberedPeers,
+  bool Function()? current,
+  void Function(Future<void>)? onWrite,
 }) async {
   final held = await readRememberedPeers(storage);
   final merged = mergeRemembered(
@@ -123,11 +125,14 @@ Future<({List<RememberedPeer> kept, bool stored})> rememberPeers(
     nowMs: nowMs ?? DateTime.now().millisecondsSinceEpoch,
     max: max,
   );
+  if (current?.call() == false) return (kept: held, stored: false);
   try {
-    await storage.putSetting(
+    final write = storage.putSetting(
       kRememberedPeersSetting,
       jsonEncode([for (final peer in merged) peer.toJson()]),
     );
+    onWrite?.call(write);
+    await write;
   } catch (_) {
     // A write that will not land is not worth failing a session over: the
     // next launch simply starts from the meeting points, which is where it

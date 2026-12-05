@@ -80,6 +80,29 @@ _fixture({Duration retryDelay = const Duration(minutes: 1)}) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('a pending sticker post does not block another pack', () async {
+    final f = await _fixture();
+    addTearDown(f.container.dispose);
+    final first = await f.stickers.createPack('First'),
+        second = await f.stickers.createPack('Second');
+    final gate = Completer<void>(), entered = Completer<void>();
+    f.delayNextPost(() {
+      entered.complete();
+      return gate.future;
+    });
+    final sending = f.sync.emit(first);
+    await entered.future.timeout(const Duration(seconds: 2));
+    final reconcile = f.sync.reconcile();
+    try {
+      await reconcile.timeout(const Duration(seconds: 1));
+      expect(f.posted.map((e) => e.key), contains(second));
+    } finally {
+      gate.complete();
+      await sending;
+      await reconcile;
+    }
+    expect(f.posted.map((e) => e.key), contains(second));
+  });
 
   test('renaming an empty pack reaches the other device', () async {
     final f = await _fixture();

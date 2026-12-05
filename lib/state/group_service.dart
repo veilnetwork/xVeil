@@ -17338,14 +17338,26 @@ class GroupService implements ArchiveGroups {
 
   /// Starts one compact anti-entropy exchange with this chat's current overlay
   /// neighbours. Used at boot and immediately after changing the local `k`.
-  Future<int> nudgeGroupSync(
-    NodeId groupId, {
+  static const groupSyncSendTimeout = Duration(seconds: 8);
+  final _groupSyncFlights = <(NodeId, bool), Future<int>>{};
+  final _groupSyncSends = <(NodeId, NodeId), Future<void>>{};
+  Future<int>? _ownDevicePull;
 
-    /// Ask my own other devices and nobody else — the pull of the owner's
-    /// push/pull scheme. Ignored for the device group, whose members already
-    /// are exactly my devices.
-    bool onlyMyDevices = false,
-  }) async {
+  Future<int> nudgeGroupSync(NodeId groupId, {bool onlyMyDevices = false}) {
+    final key = (groupId, onlyMyDevices);
+    return _groupSyncFlights.putIfAbsent(key, () {
+      late final Future<int> work;
+      work = _nudgeGroupSync(groupId, onlyMyDevices: onlyMyDevices)
+          .whenComplete(() {
+        if (identical(_groupSyncFlights[key], work)) _groupSyncFlights.remove(key);
+      });
+      return work;
+    });
+  }
+
+  Future<int> _nudgeGroupSync(
+    NodeId groupId, {required bool onlyMyDevices}
+  ) async {
     final send = _send;
     if (send == null || _disposed) return 0;
     // Session and resume pulls may race the boot pass. They need the same
@@ -17422,12 +17434,31 @@ class GroupService implements ArchiveGroups {
     // anybody else it does not: which device of mine asked is not theirs.
     final me = myDevices.isEmpty ? null : await resolveMyDevice();
     final forMine = me == null ? null : jsonEncode({...req, 'dv': me.hex});
-    var sent = 0;
-    for (final peer in peers) {
-      if (_disposed) break;
+    Future<int> ask(NodeId peer) async {
+      if (_disposed) return 0;
+      final key = (groupId, peer);
       final mine = forMine != null && myDevices.contains(peer);
-      await send(peer, groupId, mine ? forMine : jsonEncode(req));
-      sent++;
+      final work = _groupSyncSends.putIfAbsent(key, () {
+        late final Future<void> actual;
+        actual = Future<void>.sync(() => send(peer, groupId, mine ? forMine : jsonEncode(req)))
+            .whenComplete(() {
+          if (identical(_groupSyncSends[key], actual)) _groupSyncSends.remove(key);
+        });
+        return actual;
+      });
+      try {
+        await work.timeout(groupSyncSendTimeout);
+        return 1;
+      } catch (_) {
+        return 0;
+      }
+    }
+    var sent = 0;
+    for (var i = 0; i < peers.length && !_disposed; i += 4) {
+      final results = await Future.wait([
+        for (final peer in peers.skip(i).take(4)) ask(peer),
+      ]);
+      sent += results.fold(0, (int sum, int count) => sum + count);
     }
     return sent;
   }
@@ -17437,7 +17468,10 @@ class GroupService implements ArchiveGroups {
   /// The pull half of the owner's push/pull scheme (2026-09-23): run on a
   /// timer and whenever a direct session to one of my devices comes up — the
   /// moments when "nothing was missed" cannot be assumed.
-  Future<int> pullFromMyDevices() async {
+  Future<int> pullFromMyDevices() => _ownDevicePull ??=
+      _pullFromMyDevices().whenComplete(() => _ownDevicePull = null);
+
+  Future<int> _pullFromMyDevices() async {
     var n = 0;
     final deviceGroupHex = await deviceGroupIdHex();
     if (deviceGroupHex != null) {
@@ -24057,6 +24091,10 @@ class GroupService implements ArchiveGroups {
         ..._groupCallSendTails.values,
         ..._groupHeartbeatTails.values,
         ..._groupVideoRepairTails.values,
+        // A sync caller may have timed out, but a durable send already
+        // admitted to messaging still owns this identity's storage.
+        for (final actual in _groupSyncSends.values)
+          actual.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
         ..._bundleWrites.values,
         _backgroundTasks.close(),
       ]);

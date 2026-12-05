@@ -94,7 +94,57 @@ Map<String, Uint8List> _material(int version) => {
   kInstanceIdFile: Uint8List.fromList([1]),
 };
 
+class _HeldPeerTransport extends _Transport {
+  final pending = <Completer<List<PeerInfo>>>[];
+  @override
+  Future<List<PeerInfo>> peers() {
+    final c = Completer<List<PeerInfo>>();
+    pending.add(c);
+    return c.future;
+  }
+}
+
 void main() {
+  test(
+    'remembered peer snapshots coalesce and cannot write after dispose',
+    () async {
+      final transport = _HeldPeerTransport();
+      final storage = FakeSettingStorage();
+      final stack = RealVeilStack.overParts(
+        controller: _Controller(),
+        transport: transport,
+        myInvite: _invite(),
+      );
+      stack.startRememberingPeers(
+        storage,
+        every: const Duration(milliseconds: 15),
+      );
+      try {
+        for (var i = 0; i < 50 && transport.pending.length < 3; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(transport.pending.length, 1);
+        await stack.dispose();
+        expect(transport.disposed, 1);
+        expect(storage.settings, isEmpty);
+      } finally {
+        for (final pending in transport.pending) {
+          if (!pending.isCompleted)
+            pending.complete([
+              PeerInfo(
+                nodeId: NodeId(Uint8List(32)),
+                state: PeerState.active,
+                direction: PeerDirection.outbound,
+                transport: 'tcp://example.invalid:1',
+              ),
+            ]);
+        }
+        await pumpEventQueue();
+      }
+      expect(storage.settings, isEmpty);
+    },
+  );
+
   late Directory base;
 
   setUp(() async {

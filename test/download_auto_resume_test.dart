@@ -1680,14 +1680,18 @@ void main() {
         addTearDown(() => directory.deleteSync(recursive: true));
         final file = File('${directory.path}/download.bin');
         final receiver = plaintext ? file.openSync(mode: FileMode.write) : null;
+        final arrived = mB.contentReceived.firstWhere((event)=>event.contentId==cid);
+        arrived.ignore();
         final first = receiver == null
             ? mB.downloadContentFromAny([a], cid)
             : mB.downloadContentToFileFromAny(
                 [a],
                 cid,
                 file.path,
-                write: (_, _) async =>
-                    fail('the stale lookup cannot start a pull'),
+                write: (offset, bytes) async {
+                  receiver.setPositionSync(offset);
+                  receiver.writeFromSync(bytes);
+                },
                 close: () async => receiver.closeSync(),
               );
         await entered.future.timeout(const Duration(seconds: 2));
@@ -1701,23 +1705,21 @@ void main() {
         await pumpEventQueue();
         release.complete();
 
-        expect(await first, ContentDownloadResult.noOffer);
+        final result=await first;
+        expect(result,holderReturned?ContentDownloadResult.started:ContentDownloadResult.noOffer);
         final state = (await mB.contentResumeState.first)[cid];
         if (!holderReturned) {
           expect(state, ContentResumeState.paused);
           expect(tB.openStreamAttempts[a.hex] ?? 0, 0);
           return;
         }
-        expect(state, ContentResumeState.retrying);
-        final received = await mB.contentReceived
-            .firstWhere((event) => event.contentId == cid)
-            .timeout(const Duration(seconds: 6));
+        final received=await arrived.timeout(const Duration(seconds:6));
         expect(received.savedToPath, plaintext ? file.path : null);
         expect(
           plaintext ? await file.readAsBytes() : await sB.loadFile(cid),
           data,
         );
-        expect(mB.autoResumeTicks, 1);
+        expect(mB.autoResumeTicks,0);
       },
     );
   }

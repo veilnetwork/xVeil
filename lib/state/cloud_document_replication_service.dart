@@ -8,6 +8,7 @@ import 'package:characters/characters.dart';
 import 'package:crypto/crypto.dart' as crypto;
 
 import '../core/async_tasks.dart';
+import '../core/async_read_scope.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
 import '../crypto/blake3.dart';
@@ -353,6 +354,8 @@ class CloudDocumentReplicationService {
   final Map<String, _MemberFolderHostState> _memberHosts = {};
   final Map<String, Future<void>> _retiringMemberHosts = {};
   final _memberDownloads = AsyncTasks();
+  final _memberReads = AsyncReadScope();
+  static const _memberProbeTimeout = Duration(seconds: 20);
   final _memberReturnEndpoints = CloudCapabilityReturnEndpoints();
 
   /// How many times each document's host has been torn down for a rotation.
@@ -398,8 +401,11 @@ class CloudDocumentReplicationService {
   }
 
   Future<void> close() {
-    if (_closing case final closing?) return closing;
+    if (_closing case final closing?) {
+      return closing.timeout(CloudCapabilityReturnEndpoints.retirementTimeout);
+    }
     _memberHostsClosed = true;
+    _memberReads.close();
     _memberReturnEndpoints.stopReceiving();
     _memberHostTimer?.cancel();
     for (final id in _memberHosts.keys.toList()) {
@@ -415,13 +421,14 @@ class CloudDocumentReplicationService {
     // being torn down. No producer runs after provider disposal, so initiate
     // completion without waiting for those listeners to cancel.
     unawaited(_changes.close());
-    return _closing = Future.wait([
+    _closing = Future.wait([
       ..._retiringMemberHosts.values,
       _memberDownloads.close().then<void>(
         (_) => _memberReturnEndpoints.drain(),
         onError: (Object _, StackTrace _) => _memberReturnEndpoints.drain(),
       ),
     ]).then<void>((_) {});
+    return _closing!.timeout(CloudCapabilityReturnEndpoints.retirementTimeout);
   }
 
   CloudDocumentFoldResult _fold(CloudDocumentFrame frame) =>
@@ -1329,6 +1336,16 @@ class CloudDocumentReplicationService {
     }
   }
 
+  Future<T> _memberProbe<T>(Object key, Future<T> Function() read) async {
+    _requireMemberDownloadOpen();
+    final value = await _memberReads.read(
+      key, read, _memberProbeTimeout,
+      onClosed: () => throw StateError('member download service closed'),
+    );
+    _requireMemberDownloadOpen();
+    return value;
+  }
+
   Future<CloudFileEntry?> _downloadSharedFolderFile(
     CloudCapabilityNetworkPort network,
     CloudMemberFolderStoragePort storage,
@@ -1377,10 +1394,10 @@ class CloudDocumentReplicationService {
     try {
       _requireMemberDownloadOpen();
       final manifestId = '$kContentManifestFilePrefix${content.contentId}';
-      var payloadWasLocal = await storage.hasFile(content.contentId);
+      var payloadWasLocal = await _memberProbe(('has',content.contentId), () => storage.hasFile(content.contentId));
       if (payloadWasLocal) {
         _requireMemberDownloadOpen();
-        if (await storage.hasFile(manifestId)) {
+        if (await _memberProbe(('has',manifestId), () => storage.hasFile(manifestId))) {
           _requireMemberDownloadOpen();
           return file;
         }
@@ -1414,12 +1431,12 @@ class CloudDocumentReplicationService {
           );
         }
         _requireMemberDownloadOpen();
-        if (!await storage.hasFile(content.contentId)) {
+        if (!await _memberProbe(('has',content.contentId), () => storage.hasFile(content.contentId))) {
           throw StateError('stored member file is incomplete');
         }
       }
       _requireMemberDownloadOpen();
-      final manifestWasLocal = await storage.hasFile(manifestId);
+      final manifestWasLocal = await _memberProbe(('has',manifestId), () => storage.hasFile(manifestId));
       if (!manifestWasLocal) {
         _requireMemberDownloadOpen();
         await storage.storeFile(
@@ -1441,11 +1458,9 @@ class CloudDocumentReplicationService {
     int index,
   ) async {
     _requireMemberDownloadOpen();
-    final bytes = await storage.readFileRange(
-      manifest.contentId,
-      index * manifest.pieceSize,
-      manifest.pieceLength(index),
-    );
+    final offset = index * manifest.pieceSize;
+    final length = manifest.pieceLength(index);
+    final bytes = await _memberProbe(('piece',manifest.contentId,offset,length), () => storage.readFileRange(manifest.contentId,offset,length));
     return bytes != null && manifest.verifyPiece(index, bytes);
   }
 

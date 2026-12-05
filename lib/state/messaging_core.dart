@@ -4619,9 +4619,15 @@ class MessagingService {
   /// [_runPull] / the range swarm). The auto-resume driver consults it so it
   /// never stacks a second concurrent pull onto a live one — a duplicate
   /// wastes bandwidth and makes the shared progress channel oscillate.
-  void _pullStarted(String contentId) => _downloadResume.pullStarted(contentId);
+  void _pullStarted(String contentId) {
+    _fileActivity.enter();
+    _downloadResume.pullStarted(contentId);
+  }
 
-  void _pullEnded(String contentId) => _downloadResume.pullEnded(contentId);
+  void _pullEnded(String contentId) {
+    _downloadResume.pullEnded(contentId);
+    _fileActivity.leave();
+  }
 
   /// Persist [m] once if a durable pending download exists for it — offers
   /// often arrive as manifest-REFS, so the full manifest only becomes known
