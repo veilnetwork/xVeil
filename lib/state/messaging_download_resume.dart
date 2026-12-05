@@ -90,7 +90,7 @@ class _MessagingDownloadResume {
   static const int _resumeParkAfterAttempts = 8;
 
   Map<String, _PendingDownload>? _pendingCache;
-  Future<Map<String, _PendingDownload>>? _pendingLoad;
+  final _resumeReads = AsyncReadScope();
   _DownloadRegistryReadFailure? _pendingReadFailure;
   Timer? _pendingReadRetry;
   int _pendingReadAttempts = 0;
@@ -100,8 +100,8 @@ class _MessagingDownloadResume {
   final Map<String, int> _attempts = {};
   final Map<String, Set<NodeId>> _datagramFailureOrder = {};
   final Map<String, DateTime> _progressAt = {};
-  final Map<String, ({DateTime latest, DateTime? holder})> _sourceWakeDuringPull =
-      {};
+  final Map<String, ({DateTime latest, DateTime? holder})>
+  _sourceWakeDuringPull = {};
   // Identity tokens fence resumptions still awaiting an external opener/read.
   // A stale continuation may close its own sink, never retire a newer slot.
   final Map<String, Object> _inFlight = {};
@@ -419,15 +419,39 @@ class _MessagingDownloadResume {
     return count;
   }
 
-  Future<List<String>> pendingContentIds() async =>
-      (await _pendingDownloads()).keys.toList(growable: false);
+  Future<List<String>> pendingContentIds() async {
+    final pending = await _pendingDownloads();
+    if (_pendingReadFailure != null) {
+      throw StateError('Download resume state unavailable');
+    }
+    return pending.keys.toList(growable: false);
+  }
 
-  Future<Map<String, _PendingDownload>> _pendingDownloads() {
+  static const _resumeReadDeadline = Duration(seconds: 2);
+
+  Future<T> _resumeProbe<T>(Object key, Future<T> Function() action) =>
+      _resumeReads.read(
+        key,
+        action,
+        _resumeReadDeadline,
+        onClosed: () => throw StateError('download resume closing'),
+      );
+
+  Future<Map<String, _PendingDownload>> _pendingDownloads() async {
     final cached = _pendingCache;
-    if (cached != null) return Future.value(cached);
-    return _pendingLoad ??= _loadPending().whenComplete(
-      () => _pendingLoad = null,
-    );
+    if (cached != null) return cached;
+    try {
+      return await _resumeProbe('registry', _loadPending);
+    } catch (error, stack) {
+      // An unavailable registry is NOT an empty, writable registry. Keep the
+      // actual read owned until it settles and let callers retry from disk.
+      if (_pendingCache case final recovered?) return recovered;
+      _pendingReadFailure = _DownloadRegistryReadFailure.unavailable;
+      if (_canResume) {
+        _report('download-resume-read', cause: error, stack: stack);
+      }
+      return {};
+    }
   }
 
   void _report(String kind, {Object? cause, StackTrace? stack}) {
@@ -460,6 +484,10 @@ class _MessagingDownloadResume {
     var readingStorage = true;
     try {
       final stored = await _owner._storage.loadFile(_pendingDownloadsFile);
+      if (_owner._disposed) {
+        _pendingReadFailure = _DownloadRegistryReadFailure.unavailable;
+        return map;
+      }
       String? legacy;
       try {
         legacy = await _owner._storage.getSetting(_pendingDownloadsKey);
@@ -471,11 +499,19 @@ class _MessagingDownloadResume {
           _report('download-resume-layout-read', cause: error, stack: stack);
         }
       }
+      if (_owner._disposed) {
+        _pendingReadFailure = _DownloadRegistryReadFailure.unavailable;
+        return map;
+      }
       _layoutMarked = legacy == _fileLayout;
       if (stored == null &&
           (_layoutMarked ||
               await _owner._storage.hasFile(_pendingDownloadsFile))) {
         throw _IncompleteDownloadResumeRegistry();
+      }
+      if (_owner._disposed) {
+        _pendingReadFailure = _DownloadRegistryReadFailure.unavailable;
+        return map;
       }
       readingStorage = false;
       final raw = stored == null ? legacy : utf8.decode(stored);
@@ -728,13 +764,18 @@ class _MessagingDownloadResume {
 
   Future<ContentManifest?> loadPersistedManifest(String contentId) async {
     try {
-      final bytes = await _owner._storage.loadFile('mf:$contentId');
+      final bytes = await _resumeProbe((
+        'manifest-bytes',
+        contentId,
+      ), () => _owner._storage.loadFile('mf:$contentId'));
       if (bytes == null) return null;
       final manifest = ContentManifest.fromJson(
         jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>,
       );
       if (manifest == null || manifest.contentId != contentId) return null;
       return manifest;
+    } on TimeoutException {
+      rethrow;
     } catch (_) {
       return null;
     }
@@ -764,7 +805,10 @@ class _MessagingDownloadResume {
   ) async {
     final contentId = intent.contentId;
     for (final peer in intent.peers) {
-      final messages = await _owner._storage.loadMessages(peer.hex);
+      final messages = await _resumeProbe((
+        'offer-history',
+        peer.hex,
+      ), () => _owner._storage.loadMessages(peer.hex));
       if (!isCurrent()) return null;
       for (final message in messages) {
         if (message.fileContentId != contentId && message.fileId != contentId) {
@@ -1420,10 +1464,10 @@ class _MessagingDownloadResume {
     ContentManifest? manifest;
     FormatException? invalidManifest;
     try {
-      manifest = await storage.loadStoredContentManifest(
+      manifest = await _resumeProbe((
+        'stored-manifest',
         cid,
-        checkOwner: checkOwner,
-      );
+      ), () => storage.loadStoredContentManifest(cid, checkOwner: checkOwner));
     } on FormatException catch (error) {
       invalidManifest = error;
     }
@@ -1433,7 +1477,11 @@ class _MessagingDownloadResume {
     manifest ??= _owner._offered[cid]?.values.firstOrNull;
     if (manifest == null) {
       final geometry = storage is StoredFileGeometryReader
-          ? await (storage as StoredFileGeometryReader).storedFileGeometry(cid)
+          ? await _resumeProbe(
+              ('geometry', cid),
+              () =>
+                  (storage as StoredFileGeometryReader).storedFileGeometry(cid),
+            )
           : null;
       checkOwner();
       final offer = geometry == null
@@ -1468,7 +1516,12 @@ class _MessagingDownloadResume {
               : ContentManifest.defaultChunkBytes,
           readRange: (offset, length) async {
             checkOwner();
-            final bytes = await storage.readFileRange(cid, offset, length);
+            final bytes = await _resumeProbe((
+              'stored-range',
+              cid,
+              offset,
+              length,
+            ), () => storage.readFileRange(cid, offset, length));
             checkOwner();
             if (bytes == null || bytes.length != length) {
               throw const _StoredDownloadSourceUnavailable(
@@ -1510,16 +1563,22 @@ class _MessagingDownloadResume {
     }
 
     if (!verifiedByReconstruction) {
-      final size = await storage.fileSize(cid);
+      final size = await _resumeProbe((
+        'stored-size',
+        cid,
+      ), () => storage.fileSize(cid));
       checkOwner();
       final damaged = <int>[];
       if (size == manifest.size) {
         for (var index = 0; index < manifest.pieceCount; index++) {
-          final bytes = await storage.readFileRange(
+          final offset = index * manifest.pieceSize;
+          final length = manifest.pieceLength(index);
+          final bytes = await _resumeProbe((
+            'stored-range',
             cid,
-            index * manifest.pieceSize,
-            manifest.pieceLength(index),
-          );
+            offset,
+            length,
+          ), () => storage.readFileRange(cid, offset, length));
           checkOwner();
           if (bytes == null || !manifest.verifyPiece(index, bytes)) {
             damaged.add(index);
@@ -1545,7 +1604,10 @@ class _MessagingDownloadResume {
             'Stored download layout does not match its manifest',
           );
         }
-        final present = await storage.hasFile(cid);
+        final present = await _resumeProbe((
+          'has',
+          cid,
+        ), () => storage.hasFile(cid));
         checkOwner();
         if (!present) return false;
         _schedule(cid, backoff: true);
@@ -1553,9 +1615,15 @@ class _MessagingDownloadResume {
       }
     }
 
-    final size = await storage.fileSize(cid);
+    final size = await _resumeProbe((
+      'stored-size',
+      cid,
+    ), () => storage.fileSize(cid));
     checkOwner();
-    final present = await storage.hasFile(cid);
+    final present = await _resumeProbe((
+      'has',
+      cid,
+    ), () => storage.hasFile(cid));
     checkOwner();
     if (size != manifest.size || !present) {
       throw StateError('Stored download changed during verification');
@@ -1595,11 +1663,23 @@ class _MessagingDownloadResume {
         : contentId;
     try {
       final intent = (await _pendingDownloads())[contentId];
-      if (intent == null || !isCurrent()) return;
+      if (!isCurrent()) return;
+      if (intent == null) {
+        if (_pendingReadFailure == _DownloadRegistryReadFailure.unavailable) {
+          _schedule(contentId, backoff: true);
+        }
+        return;
+      }
       final path = intent.externalPath;
       var hasStoredCopy = path == null
-          ? await _owner._storage.hasFile(contentId)
-          : await _owner._hasLocalDownloadCopy(contentId);
+          ? await _resumeProbe((
+              'has',
+              contentId,
+            ), () => _owner._storage.hasFile(contentId))
+          : await _resumeProbe((
+              'local-copy',
+              contentId,
+            ), () => _owner._hasLocalDownloadCopy(contentId));
       if (!isCurrent()) return;
       if (path == null && hasStoredCopy) {
         // A live pull can publish the final piece before publishing the offer
@@ -1617,7 +1697,11 @@ class _MessagingDownloadResume {
       }
       // Reopen an outstanding external save to verify its destination.
       final unavailable =
-          !hasStoredCopy && await _owner.isContentUnavailable(contentId);
+          !hasStoredCopy &&
+          await _resumeProbe((
+            'gone',
+            contentId,
+          ), () => _owner.isContentUnavailable(contentId));
       if (!isCurrent()) return;
       if (path == null && unavailable) {
         complete(contentId);
@@ -1673,7 +1757,12 @@ class _MessagingDownloadResume {
       if (!eligible) {
         // A legacy or empty registry entry can still have an offer in chat
         // history. A source may also have been mirrored while we were closed.
-        peers = await _owner._downloadSourceCandidates(contentId, peers);
+        final prior = peers;
+        peers = await _resumeProbe((
+          'sources',
+          contentId,
+          prior.map((p) => p.hex).join(','),
+        ), () => _owner._downloadSourceCandidates(contentId, prior));
         if (!isCurrent()) return;
         eligible = await _anyEligibleSource(peers, contentId, isCurrent);
         if (!isCurrent()) return;
@@ -1686,7 +1775,10 @@ class _MessagingDownloadResume {
         return;
       }
       if (_owner._offered[contentId] == null && peers.isNotEmpty) {
-        final manifest = await loadPersistedManifest(contentId);
+        final manifest = await _resumeProbe((
+          'manifest',
+          contentId,
+        ), () => loadPersistedManifest(contentId));
         if (!isCurrent()) return;
         if (manifest != null) {
           // A saved manifest identifies the bytes, and incoming offers
@@ -1775,7 +1867,13 @@ class _MessagingDownloadResume {
     final expected = intent.destinationIdentity;
     if (_testPlainFileSinkOpener != null ||
         (expected != null &&
-            await inspectPlainDownloadDestination(path, reportFailure: true) ==
+            await _resumeProbe(
+                  ('destination', contentId, path, expected),
+                  () => inspectPlainDownloadDestination(
+                    path,
+                    reportFailure: true,
+                  ),
+                ) ==
                 expected)) {
       return true;
     }
@@ -1860,6 +1958,7 @@ class _MessagingDownloadResume {
   }
 
   Future<void> dispose() async {
+    _resumeReads.close();
     _automaticOffers.clear();
     _stopPendingReadRetry();
     for (final cancellation in _cancellations.values) {

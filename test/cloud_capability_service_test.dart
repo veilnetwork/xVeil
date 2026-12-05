@@ -266,7 +266,14 @@ class _SyncPort implements CloudCapabilitySyncPort {
   @override
   Stream<void> get changes => backend.changes.stream;
   @override
-  Future<List<NodeId>> members() async => backend.members.values.toList();
+  Future<List<NodeId>> members() async {
+    if(memberGate case final gate?){
+      if(!(memberEntered?.isCompleted??true))memberEntered!.complete();
+      await gate.future;
+    }
+    return backend.members.values.toList();
+  }
+  Completer<void>? memberGate,memberEntered;
   Completer<void>? postGate, enteredPost;
   Completer<void>? recordsGate;
   Completer<void>? enteredRecords;
@@ -440,6 +447,196 @@ _publicDownloadFixture(
 }
 
 void main() {
+  test('round13: peer retirement does not hold unrelated metadata', () async {
+    final storage = FakeHvContainer().storage(),
+        otherStorage = FakeHvContainer().storage();
+    await storage.open(password: 'owner', createIfMissing: true);
+    await otherStorage.open(password: 'other', createIfMissing: true);
+    final backend = _SyncBackend(),
+        net = _Network(),
+        otherNet = _Network(),
+        gate = Completer<void>();
+    final service = CloudCapabilityService(
+      storage,
+      net,
+      sync: _SyncPort(backend, 10),
+      now: () => DateTime(2030),
+      random: _Random(),
+    );
+    addTearDown(storage.close);
+    addTearDown(otherStorage.close);
+    addTearDown(backend.changes.close);
+    addTearDown(service.close);
+    await service.start();
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    final manifest = ContentManifest.fromBytes('first.bin', bytes);
+    await storage.storeFile(manifest.contentId, bytes);
+    await storage.storeFile(
+      'mf:${manifest.contentId}',
+      Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+    );
+    net.nextCloseGate = gate;
+    final share = await service.createShare(
+      CloudItem(
+        id: 'first',
+        kind: CloudItemKind.file,
+        name: manifest.name,
+        contentId: manifest.contentId,
+        size: bytes.length,
+        createdAtMs: 1,
+        modifiedAtMs: 1,
+        revision: 1,
+        deleted: false,
+      ),
+    );
+    final sibling = CloudCapabilityService(
+      otherStorage,
+      otherNet,
+      sync: _SyncPort(backend, 11),
+      now: () => DateTime(2030),
+      random: _Random(),
+    );
+    addTearDown(sibling.close);
+    await sibling.start();
+    try {
+      expect(await sibling.revoke(share.shareId), true);
+      for (var i = 0; i < 200 && !net.endpoints.first.closed; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(net.endpoints.first.closed, true);
+      final creating = service.createFolderShare(
+        folderId: 'other',
+        folderName: 'Other',
+        entries: [],
+      );
+      try {
+        await creating.timeout(const Duration(seconds: 1));
+        expect(service.listFolderShares(), hasLength(1));
+        expect(gate.isCompleted, false);
+      } finally {
+        gate.complete();
+        await creating;
+      }
+    } finally {
+      if (!gate.isCompleted) gate.complete();
+    }
+  });
+
+  test('round13: cold hosting releases unrelated listing', () async {
+    final fixture = await _publicDownloadFixture(true);
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'local', createIfMissing: true);
+    addTearDown(storage.close);
+    final first = CloudCapabilityService(
+      storage,
+      fixture.network,
+      now: () => DateTime(2030),
+      random: _Random()..value = 77,
+    );
+    await first.start();
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    final manifest = ContentManifest.fromBytes('first.bin', bytes);
+    await storage.storeFile(manifest.contentId, bytes);
+    await storage.storeFile(
+      'mf:${manifest.contentId}',
+      Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+    );
+    await first.createShare(
+      CloudItem(
+        id: 'first',
+        kind: CloudItemKind.file,
+        name: manifest.name,
+        contentId: manifest.contentId,
+        size: bytes.length,
+        createdAtMs: 1,
+        modifiedAtMs: 1,
+        revision: 1,
+        deleted: false,
+      ),
+    );
+    await first.close();
+    final gate = fixture.network.hostGate = Completer<void>(),
+        entered = fixture.network.enteredHost = Completer<void>();
+    final service = CloudCapabilityService(
+      storage,
+      fixture.network,
+      now: () => DateTime(2030),
+      random: _Random()..value = 99,
+    );
+    addTearDown(service.close);
+    final request = service.fetchFolderListing(fixture.link);
+    try {
+      await entered.future.timeout(const Duration(seconds: 2));
+      fixture.network.hostGate = null;
+      expect(
+        (await request.timeout(const Duration(seconds: 4))).entries,
+        isNotEmpty,
+      );
+      expect(gate.isCompleted, false);
+    } finally {
+      fixture.network.hostGate = null;
+      gate.complete();
+      expect((await request).entries, isNotEmpty);
+    }
+  });
+
+  test('round13: provider preflight does not hold metadata lane', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'owner', createIfMissing: true);
+    final backend = _SyncBackend(),
+        net = _Network(),
+        sync = _SyncPort(_SyncBackend(), 10);
+    final service = CloudCapabilityService(
+      storage,
+      net,
+      sync: sync,
+      now: () => DateTime(2030),
+      random: _Random(),
+    );
+    addTearDown(storage.close);
+    addTearDown(sync.backend.changes.close);
+    addTearDown(backend.changes.close);
+    addTearDown(service.close);
+    await service.start();
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    final manifest = ContentManifest.fromBytes('first.bin', bytes);
+    await storage.storeFile(manifest.contentId, bytes);
+    await storage.storeFile(
+      'mf:${manifest.contentId}',
+      Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+    );
+    await service.createShare(
+      CloudItem(
+        id: 'first',
+        kind: CloudItemKind.file,
+        name: manifest.name,
+        contentId: manifest.contentId,
+        size: bytes.length,
+        createdAtMs: 1,
+        modifiedAtMs: 1,
+        revision: 1,
+        deleted: false,
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    final gate = sync.memberGate = Completer<void>(),
+        entered = sync.memberEntered = Completer<void>();
+    sync.backend.changes.add(null);
+    await entered.future.timeout(const Duration(seconds: 2));
+    // Revoke already-created share: no new provider slot lookup is required.
+    final revoking = service.revoke(
+      (await service.listShares()).single.shareId,
+    );
+    try {
+      expect(await revoking.timeout(const Duration(seconds: 1)), true);
+      expect(gate.isCompleted, false);
+    } finally {
+      sync.memberGate = null;
+      gate.complete();
+      await revoking;
+    }
+  });
+
   test('capability bootstrap bounds pending inventory', () async {
     final f = await _publicDownloadFixture(true);
     final storage = FakeHvContainer().storage();

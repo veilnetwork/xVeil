@@ -12,14 +12,19 @@ class AsyncReadScope {
   Future<T> read<T>(
     Object key,
     Future<T> Function() action,
-    Duration deadline, {
+    Duration? deadline, {
     required T Function() onClosed,
+    Future<void>? cancelWhen,
+    bool rejectIfTimedOut = false,
   }) {
     if (_closed) return Future<T>.sync(onClosed);
     final existing = _reads[key];
     final _ReadFlight<T> flight;
     if (existing != null) {
       flight = existing as _ReadFlight<T>;
+      if (rejectIfTimedOut && flight.timedOut) {
+        return Future<T>.error(TimeoutException('read remains pending'));
+      }
     } else {
       flight = _ReadFlight<T>();
       _reads[key] = flight;
@@ -54,7 +59,24 @@ class AsyncReadScope {
       flight.waiters.add(result);
       _waiters.add(cancel);
     }
-    return result.future.timeout(deadline).whenComplete(() {
+    if (cancelWhen != null) {
+      unawaited(
+        cancelWhen.then<void>(
+          (_) => cancel(),
+          onError: (Object _, StackTrace _) => cancel(),
+        ),
+      );
+    }
+    final logical = deadline == null
+        ? result.future
+        : result.future.timeout(
+            deadline,
+            onTimeout: () {
+              flight.timedOut = true;
+              throw TimeoutException('read deadline exceeded', deadline);
+            },
+          );
+    return logical.whenComplete(() {
       flight.waiters.remove(result);
       _waiters.remove(cancel);
     });
@@ -108,6 +130,7 @@ class AsyncReadScope {
 }
 
 class _ReadFlight<T> {
+  bool timedOut = false;
   final waiters = <Completer<T>>{};
 
   void complete(T value) {

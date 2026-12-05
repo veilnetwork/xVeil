@@ -262,9 +262,20 @@ extension _MessagingInboundDispatch on MessagingService {
     // They still need a current contact revision, but do not create a new
     // realtime authorization. New inbound work is refused at lane admission.
     final drainingReaction = env.kind == WireKind.reaction;
-    final consent = await _realtimeControl._readContactConsent(
-      m.src,
-      allowDuringDrain: drainingReaction,
+    final consent = await _inboundReads.read(
+      (
+        'contact',
+        m.src.hex,
+        _realtimeControl._consentEpoch(m.src),
+        drainingReaction,
+      ),
+      () => _realtimeControl._readContactConsent(
+        m.src,
+        allowDuringDrain: drainingReaction,
+      ),
+      const Duration(seconds: 2),
+      onClosed: () => null,
+      rejectIfTimedOut: true,
     );
     if (consent == null ||
         !_realtimeControl._consentRevisionCurrent(m.src, consent.epoch) ||

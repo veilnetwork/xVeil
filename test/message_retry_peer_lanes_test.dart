@@ -43,17 +43,23 @@ class _Storage extends HiddenVolumeStorage {
   Future<void> Function(String id)? beforeDeletedRead;
   Future<void> Function(String id, bool deleted)? afterDeletedRead;
   Future<void> Function(NodeId)? afterContactRead;
+  Future<void> Function(NodeId)? beforeTtlRead;
   bool deferMessageHandoff = false;
   int fileReads = 0;
+  Future<void> Function(String)? beforeFileRead;
 
   @override
-  Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) {
+  Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async {
+    await beforeFileRead?.call(fileId);
     fileReads++;
     return super.loadFile(fileId, maxBytes: maxBytes);
   }
 
   @override
   Future<Contact?> getContact(NodeId nodeId) async {
+    if (beforeTtlRead != null && StackTrace.current.toString().contains('disappearingOf')) {
+      await beforeTtlRead!(nodeId);
+    }
     final contact = await super.getContact(nodeId);
     await afterContactRead?.call(nodeId);
     return contact;
@@ -279,6 +285,228 @@ void main() {
     for (final sent in transport.sent)
       if (sent.peer == _id(peer)) sent.id,
   ];
+
+  test('round13: stalled inbound read releases a different sender', () async {
+    for (var p = 2; p <= 3; p++) {
+      await storage.upsertContact(
+        Contact(nodeId: _id(p), status: ContactStatus.accepted),
+      );
+    }
+    final gate = Completer<void>(), entered = Completer<void>();
+    storage.afterContactRead = (peer) async {
+      if (peer == _id(2)) {
+        if (!entered.isCompleted) entered.complete();
+        await gate.future;
+      }
+    };
+    Future<void> receive(int sender, String id) => service.deliverInbound(
+      InboundMessage(
+        src: _id(sender),
+        payload: WireEnvelope.message('sample', id: id, seq: 1).encode(),
+        provenance: SenderProvenance.sessionPeer,
+      ),
+    );
+    final first = receive(2, 'first');
+    await entered.future.timeout(const Duration(seconds: 2));
+    final second = receive(3, 'second');
+    try {
+      await second.timeout(const Duration(seconds: 4));
+      expect(await storage.loadMessageById(_id(3).hex, 'second'), isNotNull);
+      expect(await storage.loadMessageById(_id(2).hex, 'first'), isNull);
+      expect(gate.isCompleted, false);
+    } finally {
+      gate.complete();
+      await Future.wait([first, second]);
+    }
+    await receive(2, 'first');
+    expect(await storage.loadMessageById(_id(2).hex, 'first'), isNotNull);
+  });
+
+  test(
+    'round13: manifest recovery does not hold other conversations',
+    () async {
+      for (var p = 2; p <= 5; p++) {
+        final node = _id(p);
+        await storage.upsertContact(Contact(nodeId: node));
+        await storage.appendMessage(
+          Message(
+            id: 'file-$p',
+            conversationId: node.hex,
+            direction: MessageDirection.outgoing,
+            body: 'file',
+            timestamp: DateTime.now(),
+            author: _id(1).hex,
+            seq: 1,
+            fileId: p.toRadixString(16).padLeft(64, '0'),
+            fileName: 'file',
+            fileSize: 1234,
+          ),
+        );
+      }
+      await queue(6, 'healthy');
+      final gate = Completer<void>(), entered = Completer<void>();
+      final stopped = <String>{};
+      storage.beforeFileRead = (id) async {
+        if (!id.startsWith('mf:')) return;
+        stopped.add(id);
+        if (stopped.length == 4 && !entered.isCompleted) entered.complete();
+        await gate.future;
+      };
+      final run = service.flushOutbox();
+      try {
+        await entered.future.timeout(const Duration(seconds: 2));
+        await expectLater(
+          run.timeout(const Duration(seconds: 4)),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(ids(6), isNotEmpty);
+        expect(gate.isCompleted, false);
+      } finally {
+        gate.complete();
+        await run.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+      }
+      expect(ids(6), ['healthy']);
+    },
+  );
+
+  test('round13: retry validation releases parked peer lanes', () async {
+    for (var p = 2; p <= 6; p++) {
+      await queue(p, 'm-$p');
+    }
+    final gate = Completer<void>(), entered = Completer<void>();
+    final stopped = <String>{};
+    storage.beforeDeletedRead = (id) async {
+      if (id == 'm-6') return;
+      stopped.add(id);
+      if (stopped.length == 4 && !entered.isCompleted) entered.complete();
+      await gate.future;
+    };
+    final run = service.flushOutbox();
+    try {
+      await entered.future.timeout(const Duration(seconds: 2));
+      expect(ids(6), isEmpty);
+      await expectLater(
+        run.timeout(const Duration(seconds: 4)),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(ids(6), isNotEmpty);
+      expect(gate.isCompleted, false);
+    } finally {
+      gate.complete();
+      await run.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    }
+    expect(ids(6), ['m-6']);
+  });
+
+  test(
+    'round13: cutoff lookup retries share the pending storage read',
+    () async {
+      await queue(2, 'message');
+      final gate = Completer<void>();
+      var reads = 0;
+      storage.beforeTtlRead = (peer) async {
+        if (peer == _id(2)) {
+          reads++;
+          await gate.future;
+        }
+      };
+      try {
+        await runZoned(
+          () async {
+            for (var i = 0; i < 3; i++) {
+              await expectLater(
+                service.flushOutbox(),
+                throwsA(isA<TimeoutException>()),
+              );
+            }
+            expect(reads, 1);
+            expect(gate.isCompleted, false);
+          },
+          zoneSpecification: ZoneSpecification(
+            createTimer: (_, p, z, d, c) => p.createTimer(
+              z,
+              d == const Duration(seconds: 2)
+                  ? const Duration(milliseconds: 40)
+                  : d,
+              c,
+            ),
+          ),
+        );
+      } finally {
+        gate.complete();
+        await pumpEventQueue();
+      }
+      await service.flushOutbox();
+      expect(ids(2), contains('message'));
+    },
+  );
+
+  test('round13: contact lookup deadlines retain actual ownership', () async {
+    await queue(2, 'message');
+    final gate = Completer<void>();
+    var reads = 0;
+    storage.afterContactRead = (peer) async {
+      if (peer == _id(2)) {
+        reads++;
+        await gate.future;
+      }
+    };
+    try {
+      await runZoned(
+        () async {
+          for (var i = 0; i < 3; i++) {
+            await expectLater(
+              service.flushOutbox(),
+              throwsA(isA<TimeoutException>()),
+            );
+          }
+          expect(reads, 1);
+          expect(gate.isCompleted, false);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, p, z, d, c) => p.createTimer(
+            z,
+            d == const Duration(seconds: 2)
+                ? const Duration(milliseconds: 40)
+                : d,
+            c,
+          ),
+        ),
+      );
+    } finally {
+      gate.complete();
+      await pumpEventQueue();
+    }
+  });
+
+  test('round13: terminal status writes do not hold healthy peers', () async {
+    final old = DateTime.now().subtract(const Duration(days: 90));
+    for (var p = 2; p <= 5; p++) {
+      await queue(p, 'm-$p', timestamp: old);
+    }
+    await queue(6, 'healthy');
+    final gate = Completer<void>(), entered = Completer<void>();
+    final stopped = <String>{};
+    storage.beforeFailureWrite = (id) async {
+      stopped.add(id);
+      if (stopped.length == 4 && !entered.isCompleted) entered.complete();
+      await gate.future;
+    };
+    final run = service.flushOutbox();
+    try {
+      await entered.future.timeout(const Duration(seconds: 2));
+      await expectLater(
+        run.timeout(const Duration(seconds: 4)),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(ids(6), isNotEmpty);
+      expect(gate.isCompleted, false);
+    } finally {
+      gate.complete();
+      await run.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    }
+    expect(ids(6), ['healthy']);
+  });
 
   test('conversation inventory deadline releases recovery pass', () async {
     await queue(2, 'first');

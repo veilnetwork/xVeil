@@ -1398,6 +1398,47 @@ void main() {
     ));
   });
 
+  test(
+    'round13: boot group header deadline permits unrelated group and deferred recovery',
+    () async {
+      final storage = _HeldGroupHeaderStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final prep = GroupService(storage, _FakeSigner(owner));
+      final one = await prep.createGroup('One'),
+          two = await prep.createGroup('Two');
+      await prep.dispose();
+      final asked = <NodeId>[];
+      final service = GroupService(
+        storage,
+        _FakeSigner(owner),
+        send: (peer, group, json) async {
+          if ((jsonDecode(json) as Map)['sreq'] == 1) asked.add(group);
+        },
+      )..ownDevicesForGroupsOverride = () async => [_id(2)];
+      service.myDevice = _id(0x13);
+      addTearDown(storage.close);
+      addTearDown(service.dispose);
+      final gate = storage.release = Completer<void>(),
+          entered = storage.captured = Completer<void>();
+      storage.heldKey = 'group:${one.hex}';
+      final start = service.nudgeGroupSyncAll();
+      try {
+        await entered.future.timeout(const Duration(seconds: 2));
+        await start.timeout(const Duration(seconds: 4));
+        expect(asked, contains(two));
+        expect(gate.isCompleted, false);
+      } finally {
+        gate.complete();
+        await start;
+      }
+      for (var i = 0; i < 200 && !asked.contains(one); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(asked, contains(one));
+      expect(asked, contains(two));
+    },
+  );
+
   test('group history preflight timeout permits later recovery', () async {
     final storage = _PeerDocsGateStorage();
     await storage.open(password: 'pw', createIfMissing: true);

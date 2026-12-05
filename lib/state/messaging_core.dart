@@ -1782,6 +1782,18 @@ class MessagingService {
     } catch (_) {
       // The normal inbound decoder records malformed legacy mail.
     }
+    if (m.onDeclined != null) {
+      final admitted = inboundAdmission.admit(
+        m,
+        known: _senderIsKnown(m),
+        handle: (message) => _onInbound(message, waitForReceipts: waitForReceipts),
+      );
+      if (admitted == null) {
+        _declinedLocally(m, 'inbound queue unavailable');
+        return Future<void>.value();
+      }
+      return admitted;
+    }
     return _onInbound(m, waitForReceipts: waitForReceipts);
   }
 
@@ -2450,6 +2462,7 @@ class MessagingService {
   /// raced the consent gate / id-dedup check-then-act sequences. Ordinary
   /// frames remain serial; group fragments have their own serial lane below.
   Future<void> _inboundChain = Future<void>.value();
+  final _inboundReads = AsyncReadScope();
 
   // A completed small delta can spend seconds loading/applying its journal.
   // Do not park every fragment of a newer catch-up snapshot behind that work.
@@ -5412,6 +5425,8 @@ class MessagingService {
       ]).timeout(const Duration(seconds: 3));
     } catch (e) {
       devLog(() => 'xVeil[recv]: inbound lanes did not quiesce cleanly: $e');
+    } finally {
+      _inboundReads.close();
     }
   }
 

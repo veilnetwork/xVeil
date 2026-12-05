@@ -366,6 +366,14 @@ class _MessagingMessageDelivery {
         () => 'xVeil[retry]: conversation pass failed (${error.runtimeType})',
       );
     }
+    try {
+      await _terminalWrites.close();
+    } catch (error) {
+      devLog(
+        () =>
+            'xVeil[retry]: terminal status drain failed (${error.runtimeType})',
+      );
+    }
     const ackDrainBudget = Duration(seconds: 3);
     final drain = Stopwatch()..start();
     try {
@@ -617,6 +625,8 @@ class _MessagingMessageDelivery {
   }
 
   final _retryReads = AsyncReadScope();
+  final _terminalWrites = AsyncTasks();
+  int _terminalStatusPending = 0;
 
   Future<List<Message>> _retryHistory(String id) {
     final storage = _owner._storage;
@@ -633,16 +643,22 @@ class _MessagingMessageDelivery {
   Future<void> _retryConversation(Conversation conversation) async {
     final peer = conversation.peer.nodeId;
     final consent = _owner._realtimeControl;
-    final epoch = await consent
-        ._acceptedContactEpoch(peer)
-        .timeout(const Duration(seconds: 2));
+    final epoch = await _retryReads.read(
+      ('consent', peer.hex, consent._consentEpoch(peer)),
+      () => consent._acceptedContactEpoch(peer),
+      const Duration(seconds: 2),
+      onClosed: () => null,
+    );
     bool isCurrent() =>
         !_owner.backgroundStashPaused && consent._consentCurrent(peer, epoch);
     if (!isCurrent()) return;
     _owner._sendSyncBestEffort(peer);
-    final cutoff = await _owner
-        .disappearingCutoffOf(peer)
-        .timeout(const Duration(seconds: 2));
+    final cutoff = await _retryReads.read(
+      ('cutoff', peer.hex),
+      () => _owner.disappearingCutoffOf(peer),
+      const Duration(seconds: 2),
+      onClosed: () => throw StateError('retry closing'),
+    );
     if (!isCurrent()) return;
     final messages = [
       for (final message in await _retryHistory(conversation.id))
@@ -731,7 +747,17 @@ class _MessagingMessageDelivery {
       // gap-fill fold into the same convergent event on the recipient.
       final Uint8List wire;
       if (message.isFile) {
-        final offer = await _owner._fileOfferRetryFrame(message);
+        final offer = await _retryReads.read(
+          (
+            'offer',
+            peer.hex,
+            message.id,
+            message.fileContentId ?? message.fileId,
+          ),
+          () => _owner._fileOfferRetryFrame(message),
+          const Duration(seconds: 2),
+          onClosed: () => null,
+        );
         if (offer == null) continue;
         wire = offer;
         if (!await _canRetry(peer, message, isCurrent)) continue;
@@ -854,10 +880,20 @@ class _MessagingMessageDelivery {
     Message message,
     bool Function() isCurrent,
   ) async {
-    if (await _owner._storage.isMessageDeleted(peer.hex, message.id)) {
+    if (await _retryReads.read(
+      ('deleted', peer.hex, message.id),
+      () => _owner._storage.isMessageDeleted(peer.hex, message.id),
+      const Duration(seconds: 2),
+      onClosed: () => true,
+    )) {
       return false;
     }
-    final setting = await _owner.disappearingOf(peer);
+    final setting = await _retryReads.read(
+      ('ttl', peer.hex),
+      () => _owner.disappearingOf(peer),
+      const Duration(seconds: 2),
+      onClosed: () => throw StateError('retry closing'),
+    );
     return isCurrent() && !setting.hasExpired(message.timestamp, _owner._now());
   }
 
@@ -869,10 +905,10 @@ class _MessagingMessageDelivery {
     required bool Function() isCurrent,
   }) async {
     final now = _owner._now();
-    var statusChanged = false;
     final expired = <String>{};
     AsyncError? maintenanceError;
     var anyTrying = false;
+    var terminalDeferred = false;
     for (final message in messages) {
       if (!isCurrent()) break;
       if (message.direction != MessageDirection.outgoing ||
@@ -884,23 +920,37 @@ class _MessagingMessageDelivery {
       }
       if (now.difference(message.timestamp) > _reconnectGiveUpAge) {
         expired.add(message.id);
+        if (terminalDeferred || _terminalStatusPending >= 16) continue;
         try {
-          final moved = await _owner._storage.markMessageStatus(
-            peer.hex,
-            message.id,
-            MessageStatus.failed,
+          await _retryReads.read(
+            ('terminal-status', peer.hex, message.id),
+            () => _terminalWrites.runRequired(() async {
+              _terminalStatusPending++;
+              try {
+                final changed = await _owner._storage.markMessageStatus(
+                  peer.hex,
+                  message.id,
+                  MessageStatus.failed,
+                );
+                if (changed && !_owner._disposed) _owner._signal();
+                return changed;
+              } finally {
+                _terminalStatusPending--;
+              }
+            }),
+            const Duration(seconds: 2),
+            onClosed: () => false,
           );
-          statusChanged = statusChanged || moved;
         } catch (error, stack) {
           // Keep this row for the next maintenance pass without retrying its
           // delivery or skipping the other messages in the conversation.
           maintenanceError ??= AsyncError(error, stack);
+          if (error is TimeoutException) terminalDeferred = true;
         }
       } else {
         anyTrying = true;
       }
     }
-    if (statusChanged) _owner._signal();
     if (!isCurrent()) return (expired, maintenanceError);
 
     final reconnectFrameId = 'reconnect:${peer.hex}';

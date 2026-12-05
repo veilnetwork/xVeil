@@ -5,6 +5,8 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
+
 import 'package:cryptography/helpers.dart' show constantTimeBytesEquality;
 import 'package:veil_flutter/veil_ffi.dart'
     show VeilClient, VeilEvent, VeilEventKind;
@@ -899,7 +901,20 @@ class MailboxService implements MailboxSink {
   /// failed or retired delivery cannot authorize deletion of every relay copy.
   /// The deadline bounds the drain; it does not cancel the application future
   /// or turn its eventual completion into a retroactive ACK.
+  final _drainedDeliveries = <Object>{};
+
   Future<bool> _deliverDrained(DrainedMessage m) async {
+    final key = (
+      m.sender.hex,
+      crypto.sha256.convert(m.contentId).toString(),
+      crypto.sha256.convert(m.appId).toString(),
+      m.endpointId,
+      crypto.sha256.convert(m.data).toString(),
+    );
+    if (_drainedDeliveries.contains(key) || _drainedDeliveries.length >= 64) {
+      return false; // Leave the relay copy alive while its owner is pending.
+    }
+    _drainedDeliveries.add(key);
     final verdict = Completer<bool>();
     void settle(bool taken) {
       if (!verdict.isCompleted) verdict.complete(taken);
@@ -907,32 +922,34 @@ class MailboxService implements MailboxSink {
 
     unawaited(
       Future<void>.sync(
-        () => _deliver(
-          InboundMessage(
-            src: m.sender,
-            payload: m.data,
-            provenance: SenderProvenance.signed,
-            onDeclined: (reason) {
+            () => _deliver(
+              InboundMessage(
+                src: m.sender,
+                payload: m.data,
+                provenance: SenderProvenance.signed,
+                onDeclined: (reason) {
+                  devLog(
+                    () =>
+                        'xVeil[mailbox]: declined a drained message from '
+                        '${m.sender.short} — $reason',
+                  );
+                  settle(false);
+                },
+              ),
+            ),
+          )
+          .then(
+            (_) => settle(!_disposed),
+            onError: (Object e) {
               devLog(
                 () =>
-                    'xVeil[mailbox]: declined a drained message from '
-                    '${m.sender.short} — $reason',
+                    'xVeil[mailbox]: delivery of a drained message from '
+                    '${m.sender.short} FAILED (${e.runtimeType}); retaining relay copy',
               );
               settle(false);
             },
-          ),
-        ),
-      ).then(
-        (_) => settle(!_disposed),
-        onError: (Object e) {
-          devLog(
-            () =>
-                'xVeil[mailbox]: delivery of a drained message from '
-                '${m.sender.short} FAILED (${e.runtimeType}); retaining relay copy',
-          );
-          settle(false);
-        },
-      ),
+          )
+          .whenComplete(() => _drainedDeliveries.remove(key)),
     );
     return verdict.future.timeout(_verdictWindow, onTimeout: () => false);
   }

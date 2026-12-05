@@ -41,6 +41,7 @@ class _HeldStorage extends HiddenVolumeStorage {
   Completer<void>? lookupEntered, lookupRelease;
   Completer<void>? readEntered, readRelease;
   Future<void> Function(String id)? beforePayloadRead;
+  Future<void> Function(String id)? beforeHasFile;
   Future<void> Function(String key)? beforeSettingWrite;
   int registryReads = 0;
   Object? readFailure;
@@ -82,6 +83,7 @@ class _HeldStorage extends HiddenVolumeStorage {
 
   @override
   Future<bool> hasFile(String id) async {
+    await beforeHasFile?.call(id);
     if (id == refuseFileLookup) {
       throw const FileSystemException('Cannot inspect the stored copy');
     }
@@ -160,6 +162,102 @@ void main() {
     await service.dispose();
     service = MessagingService(transport, s, plainFileStream: true);
   }
+
+  test(
+    'round13: cold resume read releases shutdown without publishing empty queue',
+    () async {
+      final gate = Completer<void>();
+      s.readEntered = Completer<void>();
+      s.readRelease = gate;
+      final pending = service.pendingAutoResumeContentIds();
+      pending.ignore();
+      await s.readEntered!.future.timeout(const Duration(seconds: 2));
+      final transfer = service.downloadContentToFile(
+        peer,
+        cid(42),
+        '/virtual/audit-file.bin',
+        write: (_, _) async => fail('offline fixture supplied bytes'),
+        close: () async {},
+      );
+      transfer.ignore();
+      Future<void>? closing;
+      try {
+        await expectLater(
+          transfer.timeout(const Duration(milliseconds: 100)),
+          throwsA(isA<TimeoutException>()),
+        );
+        closing = service.dispose();
+        await closing.timeout(const Duration(seconds: 4));
+        expect(s.registryReads, 1);
+        await expectLater(
+          pending.timeout(const Duration(seconds: 1)),
+          throwsStateError,
+        );
+        expect(gate.isCompleted, false);
+      } finally {
+        gate.complete();
+        await pending.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+        await transfer.then<void>(
+          (_) {},
+          onError: (Object _, StackTrace _) {},
+        );
+        await closing;
+      }
+    },
+  );
+
+  test(
+    'round13: an unfinished auto-resume probe does not duplicate underlying reads',
+    () async {
+      await s.putSetting(
+        'pending_downloads',
+        jsonEncode([
+          {
+            'cid': cid(72),
+            'mode': 'store',
+            'peers': [peer.hex],
+            'at': DateTime.now().toIso8601String(),
+          },
+        ]),
+      );
+      final gate = Completer<void>(), entered = Completer<void>();
+      var reads = 0;
+      s.beforeHasFile = (id) async {
+        if (id != cid(72)) return;
+        reads++;
+        if (!entered.isCompleted) entered.complete();
+        await gate.future;
+      };
+      service.downloadResumeStartDelay = Duration.zero;
+      service.downloadResumeBackoffBase = const Duration(milliseconds: 30);
+      try {
+        await runZoned(
+          () async {
+            service.start();
+            await entered.future.timeout(const Duration(seconds: 1));
+            for (var i = 0; i < 150 && service.autoResumeTicks < 3; i++) {
+              await Future<void>.delayed(const Duration(milliseconds: 10));
+            }
+            expect(service.autoResumeTicks, greaterThanOrEqualTo(3));
+            expect(reads, 1);
+          },
+          zoneSpecification: ZoneSpecification(
+            createTimer: (_, p, z, d, c) => p.createTimer(
+              z,
+              d == const Duration(seconds: 2)
+                  ? const Duration(milliseconds: 40)
+                  : d,
+              c,
+            ),
+          ),
+        );
+      } finally {
+        await service.dispose();
+        gate.complete();
+        await pumpEventQueue();
+      }
+    },
+  );
 
   for (final blockedSource in [false, true]) {
     test('cold resume asks for a new destination after replacement '

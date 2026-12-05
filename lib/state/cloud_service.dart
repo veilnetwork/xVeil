@@ -1969,16 +1969,36 @@ class CloudService implements ArchiveCloud {
     return entries;
   }
 
-  final _publicationFlights = <String>{};
+  final _publicationFlights = <Object, DeviceSyncEvent>{};
+  final _nextPublication =
+      <Object, (DeviceSyncEvent, Future<bool> Function())>{};
 
-  void _postOnce(DeviceSyncEvent event, Future<bool> Function() post) {
+  void _postOnce(
+    DeviceSyncEvent event,
+    Future<bool> Function() post, {
+    Object? rowKey,
+  }) {
     if (_closed) return;
-    final key = event.toBody();
-    if (!_publicationFlights.add(key)) return;
+    final key = rowKey ?? (event.kind, event.key);
+    final active = _publicationFlights[key];
+    if (active != null) {
+      final latest = _nextPublication[key]?.$1 ?? active;
+      if (isNewerDeviceSync(event, latest)) {
+        _nextPublication[key] = (event, post);
+      }
+      return;
+    }
+    _publicationFlights[key] = event;
     unawaited(
       Future<bool>.sync(post)
           .then<void>((_) {}, onError: (Object _, StackTrace _) {})
-          .whenComplete(() => _publicationFlights.remove(key)),
+          .whenComplete(() {
+            _publicationFlights.remove(key);
+            final next = _nextPublication.remove(key);
+            if (!_closed && next != null) {
+              _postOnce(next.$1, next.$2, rowKey: key);
+            }
+          }),
     );
   }
 
@@ -2188,41 +2208,36 @@ class CloudService implements ArchiveCloud {
     if (_closed || item.deleted || cid == null) return false;
     await start();
     if (_closed) return false;
-    final manifest = await _matchingManifest(
+    final manifest = await _cloudProbe((
+      'manifest',
       cid,
       item.size,
-    ).timeout(_downloadProbeTimeout);
+    ), () => _matchingManifest(cid, item.size));
     if (_closed) return false;
-    final storedSize = manifest == null
-        ? null
-        : await _storage.fileSize(cid).timeout(_downloadProbeTimeout);
+    final storedSize = manifest == null ? null : await _probeFileSize(cid);
     var valid = false;
     var incompatibleSize = false;
     final failedPieces = <int>[];
     if (manifest == null) {
-      if (await _storage.hasFile(cid).timeout(_downloadProbeTimeout)) {
+      if (await _probeHasFile(cid)) {
         throw const CloudManifestUnavailable();
       }
     } else if (storedSize == null) {
-      incompatibleSize = await _storage
-          .hasFile(cid)
-          .timeout(_downloadProbeTimeout);
+      incompatibleSize = await _probeHasFile(cid);
     } else if (storedSize != manifest.size) {
       incompatibleSize = true;
     } else {
       valid = true;
       if (manifest.pieceCount == 0) {
-        valid = await _storage.hasFile(cid).timeout(_downloadProbeTimeout);
+        valid = await _probeHasFile(cid);
       } else {
         for (var piece = 0; piece < manifest.pieceCount; piece++) {
           if (_closed) return false;
-          final bytes = await _storage
-              .readFileRange(
-                cid,
-                piece * manifest.pieceSize,
-                manifest.pieceLength(piece),
-              )
-              .timeout(_downloadProbeTimeout);
+          final bytes = await _probeRange(
+            cid,
+            piece * manifest.pieceSize,
+            manifest.pieceLength(piece),
+          );
           if (bytes == null || !manifest.verifyPiece(piece, bytes)) {
             valid = false;
             failedPieces.add(piece);
@@ -2230,9 +2245,7 @@ class CloudService implements ArchiveCloud {
           }
         }
       }
-      if (valid &&
-          await _storage.fileSize(cid).timeout(_downloadProbeTimeout) !=
-              manifest.size) {
+      if (valid && await _probeFileSize(cid) != manifest.size) {
         valid = false;
         incompatibleSize = true;
       }
@@ -2308,8 +2321,8 @@ class CloudService implements ArchiveCloud {
           // A previous local claim survives a failed repair, even if the
           // damaged payload had to be removed before its replacement arrived.
           if (!_claims.containsKey(localClaimKey) &&
-              !await _storage.hasFile(cid) &&
-              (!repair || await _storage.fileSize(cid) == null)) {
+              !await _probeHasFile(cid) &&
+              (!repair || await _probeFileSize(cid) == null)) {
             continue;
           }
           result[key] = await verifyItem(candidate, repair: repair);
@@ -2431,6 +2444,28 @@ class CloudService implements ArchiveCloud {
     return manifest;
   }
 
+  Future<T> _cloudProbe<T>(Object key, Future<T> Function() action) =>
+      _readScope.read(
+        key,
+        action,
+        _downloadProbeTimeout,
+        onClosed: () => throw const CloudServiceClosed(),
+      );
+
+  Future<bool> _probeHasFile(String cid) =>
+      _cloudProbe(('has', cid), () => _storage.hasFile(cid));
+
+  Future<int?> _probeFileSize(String cid) =>
+      _cloudProbe(('size', cid), () => _storage.fileSize(cid));
+
+  Future<Uint8List?> _probeRange(String cid, int offset, int length) =>
+      _cloudProbe((
+        'range',
+        cid,
+        offset,
+        length,
+      ), () => _storage.readFileRange(cid, offset, length));
+
   static const _downloadProbeTimeout = Duration(seconds: 20);
 
   Future<void> _loadOrRequest(
@@ -2440,8 +2475,7 @@ class CloudService implements ArchiveCloud {
     required bool thumbnail,
   }) async {
     bool current() => !_closed && !download.result.isCompleted;
-    Future<bool> hasFile(String id) =>
-        _storage.hasFile(id).timeout(_downloadProbeTimeout);
+    Future<bool> hasFile(String id) => _probeHasFile(id);
     try {
       final localFile = await hasFile(cid);
       if (!current()) return;
@@ -2455,17 +2489,20 @@ class CloudService implements ArchiveCloud {
         if (current()) download.finish(verified);
         return;
       }
-      final candidates = await _holdersFor(item).timeout(_downloadProbeTimeout);
+      final candidates = await _holdersFor(item);
       Object? lastError;
       StackTrace? lastStack;
       for (final holder in candidates) {
         if (!current()) return;
         final attempt = download.beginAttempt();
         try {
-          final requested = await Future.any<bool?>([
-            Future<bool>.sync(() => _sync.fetch(cid, holder)),
-            attempt.then<bool?>((_) => null),
-          ]);
+          final requested = await _readScope.read<bool?>(
+            ('fetch', cid, holder.hex),
+            () => _sync.fetch(cid, holder),
+            null,
+            cancelWhen: attempt,
+            onClosed: () => null,
+          );
           if (!current()) return;
           // A pull is not a successful preview until its bytes are present.
           final present = await hasFile(cid);
@@ -2529,7 +2566,12 @@ class CloudService implements ArchiveCloud {
     if (_closed || item.deleted || contentId == null) return null;
     await start();
     if (_closed) return null;
-    final bytes = await _storage.readFileRange(contentId, offset, length);
+    final bytes = await _readScope.read(
+      ('range', contentId, offset, length),
+      () => _storage.readFileRange(contentId, offset, length),
+      _downloadProbeTimeout,
+      onClosed: () => null,
+    );
     return _closed ? null : bytes;
   }
 
@@ -2554,7 +2596,7 @@ class CloudService implements ArchiveCloud {
   /// first, then the rest of the group. A claim is a hint, not a guarantee, so
   /// the others stay in the list behind it.
   Future<Iterable<NodeId>> _holdersFor(CloudItem item) async {
-    final members = await _sync.members();
+    final members = await _cloudProbe('members', _sync.members);
     final claimed = _claims.values
         .where(
           (claim) =>
@@ -2598,8 +2640,7 @@ class CloudService implements ArchiveCloud {
       // Automatic preview refreshes must not spray failed requests.
       // A suppressed retry is not a successful download.
       try {
-        return await _storage.hasFile(thumbId).timeout(_downloadProbeTimeout) &&
-            !_closed;
+        return await _probeHasFile(thumbId) && !_closed;
       } catch (_) {
         return false;
       }
@@ -2620,9 +2661,7 @@ class CloudService implements ArchiveCloud {
     final downloads = [_fileDownloads[cid], _thumbnailDownloads[cid]];
     if (downloads.any((download) => download != null)) {
       try {
-        final present = await _storage
-            .hasFile(cid)
-            .timeout(_downloadProbeTimeout);
+        final present = await _probeHasFile(cid);
         if (!_closed && present) {
           for (final download in downloads) {
             download?.finish(true);
@@ -2689,8 +2728,13 @@ class CloudService implements ArchiveCloud {
     }
   }
 
-  void _postItemBestEffort(CloudItem item) =>
-      _postOnce(item.toEvent(), () => _sync.postItem(item));
+  void _postItemBestEffort(CloudItem item) => _postOnce(
+    item.toEvent(),
+    () => _sync.postItem(item),
+    rowKey: item.kind == CloudItemKind.note && !item.deleted
+        ? (DeviceSyncKind.cloudEntry, item.id, item.contentId)
+        : (DeviceSyncKind.cloudEntry, item.id),
+  );
 
   void _postClaimBestEffort(CloudReplicaClaim claim) =>
       _postOnce(claim.toEvent(), () => _sync.postClaim(claim));
@@ -2702,18 +2746,28 @@ class CloudService implements ArchiveCloud {
   void _autoReplicate({bool freshPass = true}) {
     if (_closed) return;
     if (freshPass) {
-      _autoReplicationQueue.clear();
-      final scheduled = {..._autoReplicationActive};
+      final wanted = <String, CloudItem>{};
       for (final item in _items.values) {
         if (!_profile.wants(item) || item.deleted) continue;
-        final candidates = item.kind == CloudItemKind.note ? noteHeads(item) : [item];
+        final candidates = item.kind == CloudItemKind.note
+            ? noteHeads(item)
+            : [item];
         for (final candidate in candidates) {
           final cid = candidate.contentId;
-          if (cid != null && scheduled.add(cid)) {
-            _autoReplicationQueue.add(candidate);
+          if (cid != null && !_autoReplicationActive.contains(cid)) {
+            wanted[cid] = candidate;
           }
         }
       }
+      final retained = <CloudItem>[];
+      for (final old in _autoReplicationQueue) {
+        final current = wanted.remove(old.contentId);
+        if (current != null) retained.add(current);
+      }
+      _autoReplicationQueue
+        ..clear()
+        ..addAll(retained)
+        ..addAll(wanted.values);
     }
     while (_autoReplicationActive.length < _autoReplicationLanes &&
         _autoReplicationQueue.isNotEmpty) {
@@ -2721,12 +2775,14 @@ class CloudService implements ArchiveCloud {
       final cid = item.contentId!;
       if (_autoReplicationActive.contains(cid)) continue;
       _autoReplicationActive.add(cid);
-      unawaited(ensureLocal(item).then<void>(
-        (_) {}, onError: _recordVerificationFailure,
-      ).whenComplete(() {
-        _autoReplicationActive.remove(cid);
-        _autoReplicate(freshPass: false);
-      }));
+      unawaited(
+        ensureLocal(item)
+            .then<void>((_) {}, onError: _recordVerificationFailure)
+            .whenComplete(() {
+              _autoReplicationActive.remove(cid);
+              _autoReplicate(freshPass: false);
+            }),
+      );
     }
   }
 
@@ -2776,6 +2832,7 @@ class CloudService implements ArchiveCloud {
     _closed = true;
     _readScope.close();
     _autoReplicationQueue.clear();
+    _nextPublication.clear();
     for (final pending in _importReads) {
       if (!pending.isCompleted) {
         pending.completeError(const CloudServiceClosed());

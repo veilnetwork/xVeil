@@ -75,16 +75,34 @@ class CallLogPublisher {
     return success;
   }
 
+  Future<T> _probe<T>(Object key, Future<T> Function() action) => _reads.read(
+    key,
+    action,
+    const Duration(seconds: 5),
+    onClosed: () => throw StateError('publisher closed'),
+  );
+
   Future<bool> _pass() async {
-    final linked = await isLinked();
+    final linked = await _probe('linked', isLinked);
     if (_closed) return false;
-    var pending = await storage.pendingCallLogSync(afterCallId: _resumeAfter);
+    var pending = await _probe((
+      'pending',
+      _resumeAfter,
+    ), () => storage.pendingCallLogSync(afterCallId: _resumeAfter));
     if (pending.isEmpty && _resumeAfter != null) {
       _resumeAfter = null;
-      pending = await storage.pendingCallLogSync();
+      pending = await _probe((
+        'pending',
+        null,
+      ), () => storage.pendingCallLogSync());
     }
     if (linked && !_seeded) {
-      _seeded = await storage.getSetting('call.sync.migrated.v1') == '1';
+      _seeded =
+          await _probe(
+            'migration-marker',
+            () => storage.getSetting('call.sync.migrated.v1'),
+          ) ==
+          '1';
     }
     // Idle retries need only the small pending-key scan. Do not repeatedly
     // load and verify the whole group when there is nothing to hand off.
@@ -106,7 +124,10 @@ class CallLogPublisher {
         // Upgrade pre-ledger profiles too. Mirrored rows already in the group
         // do not get queued or echoed. This bounded retained history cannot
         // recover an OLD result already lost before this version was installed.
-        for (final row in await storage.callLogEntries()) {
+        for (final row in await _probe(
+          'legacy-history',
+          storage.callLogEntries,
+        )) {
           if (_closed) return false;
           final old = published[row.id];
           if (old == null || compareCallLogEntries(row, old) > 0) {
@@ -118,14 +139,20 @@ class CallLogPublisher {
         await storage.putSetting('call.sync.migrated.v1', '1');
         _seeded = true;
         _resumeAfter = null;
-        pending = await storage.pendingCallLogSync();
+        pending = await _probe((
+          'pending',
+          null,
+        ), () => storage.pendingCallLogSync());
       }
     }
     var success = true;
     String? cursor;
     for (var page = 0; page < 8 && !_closed; page++) {
       if (page > 0) {
-        pending = await storage.pendingCallLogSync(afterCallId: cursor);
+        pending = await _probe((
+          'pending',
+          cursor,
+        ), () => storage.pendingCallLogSync(afterCallId: cursor));
       }
       if (pending.isEmpty) {
         _resumeAfter = null;

@@ -94,15 +94,28 @@ class ContactPreferencesPublisher {
     return success;
   }
 
+  Future<T> _probe<T>(Object key, Future<T> Function() action) => _reads.read(
+    key,
+    action,
+    const Duration(seconds: 5),
+    onClosed: () => throw StateError('publisher closed'),
+  );
+
   Future<bool> _pass() async {
-    if (!await isLinked() || _closed) return false;
-    var pending = await storage.pendingContactPreferences(
-      limit: _pageRecords,
-      afterPeerHex: _cursor,
+    if (!await _probe('linked', isLinked) || _closed) return false;
+    var pending = await _probe(
+      ('pending', _cursor),
+      () => storage.pendingContactPreferences(
+        limit: _pageRecords,
+        afterPeerHex: _cursor,
+      ),
     );
     if (pending.isEmpty && _cursor != null) {
       _cursor = null;
-      pending = await storage.pendingContactPreferences(limit: _pageRecords);
+      pending = await _probe((
+        'pending',
+        null,
+      ), () => storage.pendingContactPreferences(limit: _pageRecords));
     }
     if (_closed || pending.isEmpty) return !_closed;
     final published = <String, List<DeviceSyncEvent>>{};
@@ -118,9 +131,12 @@ class ContactPreferencesPublisher {
     var success = true;
     for (var page = 0; page < 8 && !_closed; page++) {
       if (page > 0) {
-        pending = await storage.pendingContactPreferences(
-          limit: _pageRecords,
-          afterPeerHex: _cursor,
+        pending = await _probe(
+          ('pending', _cursor),
+          () => storage.pendingContactPreferences(
+            limit: _pageRecords,
+            afterPeerHex: _cursor,
+          ),
         );
       }
       if (pending.isEmpty) {
@@ -131,7 +147,18 @@ class ContactPreferencesPublisher {
       final toPost = <PendingContactPreferences>[];
       for (final record in pending) {
         if (_closed) return false;
-        final own = await isOwnDevice(record.peer);
+        final bool own;
+        try {
+          own = await _probe((
+            'own-device',
+            record.peer.hex,
+          ), () => isOwnDevice(record.peer));
+        } catch (_) {
+          if (_closed) return false;
+          success = false;
+          _report();
+          continue;
+        }
         if (_closed) return false;
         final covered = contactPreferencesEvents(record).every(
           (event) => (published[event.key] ?? const <DeviceSyncEvent>[]).any(

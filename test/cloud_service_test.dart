@@ -103,8 +103,11 @@ class _FakeSync implements CloudSyncPort {
   }
 
   @override
-  Future<List<NodeId>> members() async =>
-      await memberGate?.future ?? [...memberList];
+  Future<List<NodeId>> members() async {
+    memberReads++;
+    return await memberGate?.future ?? [...memberList];
+  }
+  int memberReads=0;
   Completer<List<NodeId>>? memberGate;
 
   @override
@@ -230,7 +233,402 @@ class _ExportProbeStorage extends HiddenVolumeStorage {
   }
 }
 
+class _CloudHasGateStorage extends HiddenVolumeStorage {
+  _CloudHasGateStorage() : super(FakeHvContainer().passwordOpener);
+  String? held;
+  final gate = Completer<void>();
+  final seen = <String>[];
+  @override
+  Future<bool> hasFile(String fileId) async {
+    if (fileId.length == 64) seen.add(fileId);
+    if (fileId == held) await gate.future;
+    return super.hasFile(fileId);
+  }
+}
+
 void main() {
+  CloudItem auditItem(int n) => CloudItem(
+    id: 'item-$n',
+    kind: CloudItemKind.file,
+    name: 'file-$n',
+    contentId: n.toRadixString(16).padLeft(64, '0'),
+    size: 12,
+    createdAtMs: n,
+    modifiedAtMs: n,
+    revision: 1,
+    deleted: false,
+  );
+
+  test(
+    'round13: repeated reconciliation preserves fair replication queue',
+    () async {
+      final source = _id(2), target = _id(1);
+      final items = [for (var i = 1; i <= 9; i++) auditItem(i)];
+      final records = <DeviceSyncRecord>[
+        for (final item in items) (event: item.toEvent(), author: source),
+      ];
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final sync = _FakeSync(target, seed: records)
+        ..memberList = [source, target];
+      final service = CloudService(
+        storage,
+        sync,
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      addTearDown(storage.close);
+      addTearDown(service.close);
+      final pending = <Completer<bool>>[];
+      sync.onFetch = (_) {
+        final gate = Completer<bool>();
+        pending.add(gate);
+        return gate.future;
+      };
+      Future<void> waitCalls(int count) async {
+        for (var i = 0; i < 200 && sync.fetches.length < count; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(sync.fetches, hasLength(count));
+      }
+
+      void finishWave(int from) {
+        for (final gate in pending.skip(from).take(3)) {
+          gate.complete(false);
+        }
+      }
+
+      try {
+        await service.start();
+        await service.setProfile(
+          const CloudReplicationProfile(mode: CloudReplicationMode.all),
+        );
+        await waitCalls(3);
+        finishWave(0);
+        await waitCalls(6);
+        final firstSix = sync.fetches.map((v) => v.$1).toSet();
+        expect(firstSix, hasLength(6));
+        for (var wave = 2; wave <= 4; wave++) {
+          sync.controller.add(null);
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          finishWave((wave - 1) * 3);
+          await waitCalls((wave + 1) * 3);
+          expect(sync.fetches.map((v) => v.$1).toSet(), hasLength(9));
+        }
+      } finally {
+        sync.onFetch = (_) async => false;
+        for (final gate in pending) {
+          if (!gate.isCompleted) gate.complete(false);
+        }
+        await service.close();
+      }
+    },
+  );
+
+  test('round13: folder edits coalesce to latest durable version', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final sync = _FakeSync(_id(1));
+    final service = CloudService(
+      storage,
+      sync,
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(storage.close);
+    addTearDown(service.close);
+    await service.start();
+    final gate = sync.postGate = Completer<bool>();
+    try {
+      final folder = await service.createFolder('first');
+      for (final name in ['second', 'third', 'fourth']) {
+        await service.renameFolder(folder.id, name);
+      }
+      expect(sync.folderAttempts, [folder.id]);
+      expect(gate.isCompleted, false);
+    } finally {
+      sync.postGate = null;
+      gate.complete(false);
+      await pumpEventQueue();
+    }
+    expect(sync.folderAttempts, hasLength(2));
+    expect(
+      sync.rows
+          .where((r) => r.event.kind == DeviceSyncKind.cloudFolder)
+          .last
+          .event
+          .payload['name'],
+      'fourth',
+    );
+  });
+
+  test('round13: range export wait cancels on close', () async {
+    final storage = _CloudVerificationStorage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final service = CloudService(
+      storage,
+      _FakeSync(_id(1)),
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(storage.close);
+    addTearDown(service.close);
+    await service.start();
+    final bytes = _bytes(12),
+        manifest = ContentManifest.fromBytes('file', _bytes(12));
+    final item = CloudItem(
+      id: 'file',
+      kind: CloudItemKind.file,
+      name: 'file',
+      contentId: manifest.contentId,
+      size: 12,
+      createdAtMs: 1,
+      modifiedAtMs: 1,
+      revision: 1,
+      deleted: false,
+    );
+    await storage.storeFile(manifest.contentId, bytes);
+    final gate = Completer<void>(), entered = Completer<void>();
+    storage.afterRead = (id) async {
+      if (id == manifest.contentId) {
+        if (!entered.isCompleted) entered.complete();
+        await gate.future;
+      }
+    };
+    final reading = service.readContentRange(item, 0, 12);
+    try {
+      await entered.future.timeout(const Duration(seconds: 2));
+      await service.close().timeout(const Duration(seconds: 1));
+      expect(await reading.timeout(const Duration(seconds: 1)), isNull);
+      expect(gate.isCompleted, false);
+    } finally {
+      gate.complete();
+      expect(await reading, isNull);
+    }
+  });
+
+  test(
+    'round13: repeated integrity checks share pending existence read',
+    () async {
+      final storage = _CloudHasGateStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final service = CloudService(
+        storage,
+        _FakeSync(_id(1)),
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      addTearDown(storage.close);
+      addTearDown(service.close);
+      await service.start();
+      final item = auditItem(1);
+      storage.held = item.contentId;
+      try {
+        await runZoned(
+          () async {
+            for (var i = 0; i < 3; i++) {
+              await expectLater(
+                service.verifyItem(item),
+                throwsA(isA<TimeoutException>()),
+              );
+            }
+            expect(
+              storage.seen.where((v) => v == item.contentId),
+              hasLength(1),
+            );
+          },
+          zoneSpecification: ZoneSpecification(
+            createTimer: (_, p, z, d, c) => p.createTimer(
+              z,
+              d == const Duration(seconds: 20)
+                  ? const Duration(milliseconds: 35)
+                  : d,
+              c,
+            ),
+          ),
+        );
+      } finally {
+        storage.gate.complete();
+        await pumpEventQueue();
+      }
+    },
+  );
+
+  test('round13: cloud retries retain actual existence read', () async {
+    final storage = _CloudHasGateStorage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final sync = _FakeSync(_id(1));
+    final service = CloudService(
+      storage,
+      sync,
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(storage.close);
+    addTearDown(service.close);
+    await service.start();
+    final item = auditItem(1);
+    storage.held = item.contentId;
+    try {
+      await runZoned(
+        () async {
+          for (var i = 0; i < 3; i++) {
+            await expectLater(
+              service.ensureLocal(item),
+              throwsA(isA<TimeoutException>()),
+            );
+          }
+          expect(storage.seen.where((v) => v == item.contentId), hasLength(1));
+          expect(storage.gate.isCompleted, false);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, p, z, d, c) => p.createTimer(
+            z,
+            d == const Duration(seconds: 20)
+                ? const Duration(milliseconds: 30)
+                : d,
+            c,
+          ),
+        ),
+      );
+    } finally {
+      storage.gate.complete();
+      await pumpEventQueue();
+    }
+  });
+
+  test('round13: cloud retries retain member inventory read', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final sync = _FakeSync(_id(1));
+    final service = CloudService(
+      storage,
+      sync,
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(storage.close);
+    addTearDown(service.close);
+    await service.start();
+    final gate = sync.memberGate = Completer<List<NodeId>>();
+    final initial = sync.memberReads;
+    try {
+      await runZoned(
+        () async {
+          for (var i = 0; i < 3; i++) {
+            await expectLater(
+              service.ensureLocal(auditItem(1)),
+              throwsA(isA<TimeoutException>()),
+            );
+          }
+          expect(sync.memberReads - initial, 1);
+          expect(gate.isCompleted, false);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, p, z, d, c) => p.createTimer(
+            z,
+            d == const Duration(seconds: 20)
+                ? const Duration(milliseconds: 30)
+                : d,
+            c,
+          ),
+        ),
+      );
+    } finally {
+      gate.complete([_id(1), _id(2)]);
+      await pumpEventQueue();
+    }
+  });
+
+  test('round13: integrity scan continues past stalled file', () async {
+    final storage = _CloudHasGateStorage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final first = auditItem(1), second = auditItem(2);
+    final sync = _FakeSync(
+      _id(1),
+      seed: [
+        (event: first.toEvent(), author: _id(2)),
+        (event: second.toEvent(), author: _id(2)),
+      ],
+    );
+    final service = CloudService(
+      storage,
+      sync,
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(storage.close);
+    addTearDown(service.close);
+    await service.start();
+    final order = await service.listItems();
+    storage.seen.clear();
+    storage.held = order.first.contentId;
+    try {
+      await runZoned(
+        () async {
+          await expectLater(
+            service.verifyAll(),
+            throwsA(isA<TimeoutException>()),
+          );
+          expect(storage.seen, contains(order.last.contentId));
+          expect(storage.gate.isCompleted, false);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, p, z, d, c) => p.createTimer(
+            z,
+            d == const Duration(seconds: 20)
+                ? const Duration(milliseconds: 35)
+                : d,
+            c,
+          ),
+        ),
+      );
+    } finally {
+      storage.gate.complete();
+      await pumpEventQueue();
+    }
+  });
+
+  test('round13: inactivity retains raw fetch ownership', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final sync = _FakeSync(_id(1))..memberList = [_id(1), _id(2)];
+    final service = CloudService(
+      storage,
+      sync,
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(storage.close);
+    addTearDown(service.close);
+    await service.start();
+    final gate = Completer<bool>();
+    sync.onFetch = (_) => gate.future;
+    try {
+      await runZoned(
+        () async {
+          for (var i = 0; i < 3; i++) {
+            expect(await service.ensureLocal(auditItem(1)), false);
+          }
+          expect(sync.fetches, hasLength(1));
+          expect(gate.isCompleted, false);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, p, z, d, c) => p.createTimer(
+            z,
+            d == const Duration(seconds: 30)
+                ? const Duration(milliseconds: 35)
+                : d,
+            c,
+          ),
+        ),
+      );
+    } finally {
+      gate.complete(false);
+      await pumpEventQueue();
+    }
+  });
+
   test(
     'reconciliation does not duplicate outstanding folder publication',
     () async {

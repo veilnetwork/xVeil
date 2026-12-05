@@ -26,6 +26,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:veil_flutter/veil_ffi.dart' as veil;
 
 import '../core/async_tasks.dart';
+import '../core/async_read_scope.dart';
 import '../core/diagnostic_journal.dart';
 import '../core/diagnostic_space_discovery.dart';
 import '../core/ids.dart';
@@ -17311,6 +17312,44 @@ class GroupService implements ArchiveGroups {
     }
   }
 
+  final _syncBundleReads = AsyncReadScope();
+  final _syncBundleDeferred = <NodeId, Map<Object, Future<void> Function()>>{};
+
+  Future<GroupBundle?> _syncGroupBundle(
+    NodeId gid, Object key, Future<void> Function() retry,
+  ) async {
+    try {
+      return await _syncBundleReads.read(gid, () async {
+        try {
+          final result = await load(gid);
+          final retries = _syncBundleDeferred.remove(gid);
+          if (retries != null && !_disposed) {
+            unawaited(Future<void>.delayed(Duration.zero, () async {
+              for (final deferred in retries.values) {
+                if (_disposed) break;
+                try {
+                  await deferred();
+                } catch (error) {
+                  devLog(() => 'xVeil[group]: deferred bundle sync failed (${error.runtimeType})');
+                }
+              }
+            }));
+          }
+          return result;
+        } catch (_) {
+          _syncBundleDeferred.remove(gid);
+          rethrow;
+        }
+      }, const Duration(seconds: 2),
+        rejectIfTimedOut: true, onClosed: () => null);
+    } on TimeoutException {
+      if (!_disposed) {
+        _syncBundleDeferred.putIfAbsent(gid, () => {})[key] = retry;
+      }
+      rethrow;
+    }
+  }
+
   Future<void> nudgeGroupSyncAll() async {
     if (_disposed) return;
     // Verification is synchronous, but peer documents are loaded from the
@@ -17322,10 +17361,7 @@ class GroupService implements ArchiveGroups {
     // restored index lacks its entry, so boot catch-up does not depend on a
     // full snapshot from the bridge.
     final deviceGroupHex = await deviceGroupIdHex();
-    final ids = <String>{
-      ?deviceGroupHex,
-      ...await _index(),
-    };
+    final ids = <String>{?deviceGroupHex, ...await _index()};
     for (final gidHex in ids) {
       if (_disposed) return;
       final NodeId gid;
@@ -17334,34 +17370,45 @@ class GroupService implements ArchiveGroups {
       } catch (_) {
         continue;
       }
-      final beforeUpgrade = await load(gid);
-      if (_disposed) return;
-      final beforeState = beforeUpgrade == null
-          ? null
-          : foldControlLog(
-              owner: beforeUpgrade.manifest.owner,
-              entries: beforeUpgrade.control,
-              verify: (entry) =>
-                  _validControlFor(beforeUpgrade.manifest, entry),
-              initialName: beforeUpgrade.manifest.name,
-            ).state;
-      if (_epochService != null &&
-          beforeUpgrade != null &&
-          beforeUpgrade.manifest.name != kDeviceGroupName &&
-          beforeUpgrade.manifest.owner == _signer.selfId &&
-          beforeState != null &&
-          !_encryptionEstablished(
-            beforeUpgrade.manifest,
-            beforeUpgrade.control,
-          )) {
-        // One-time migration for legacy groups: the genesis owner establishes
-        // the first signed epoch and fans its recipient envelopes on boot.
-        await addControlOp(gid, ControlOp.rotateEpoch);
+      try {
+        await _bootGroupSync(gid);
+      } catch (error) {
+        devLog(() => 'xVeil[group]: boot sync deferred (${error.runtimeType})');
       }
-      if (_disposed) return;
-      await compactStateLogs(gid);
-      await nudgeGroupSync(gid);
     }
+  }
+
+  Future<void> _bootGroupSync(NodeId gid) async {
+    if (_disposed) return;
+    final beforeUpgrade = await _syncGroupBundle(gid, (
+      'boot',
+      gid,
+    ), () => _bootGroupSync(gid));
+    if (_disposed) return;
+    final beforeState = beforeUpgrade == null
+        ? null
+        : foldControlLog(
+            owner: beforeUpgrade.manifest.owner,
+            entries: beforeUpgrade.control,
+            verify: (entry) => _validControlFor(beforeUpgrade.manifest, entry),
+            initialName: beforeUpgrade.manifest.name,
+          ).state;
+    if (_epochService != null &&
+        beforeUpgrade != null &&
+        beforeUpgrade.manifest.name != kDeviceGroupName &&
+        beforeUpgrade.manifest.owner == _signer.selfId &&
+        beforeState != null &&
+        !_encryptionEstablished(
+          beforeUpgrade.manifest,
+          beforeUpgrade.control,
+        )) {
+      // One-time migration for legacy groups: the genesis owner establishes
+      // the first signed epoch and fans its recipient envelopes on boot.
+      await addControlOp(gid, ControlOp.rotateEpoch);
+    }
+    if (_disposed) return;
+    await compactStateLogs(gid);
+    await nudgeGroupSync(gid);
   }
 
   /// Starts one compact anti-entropy exchange with this chat's current overlay
@@ -17377,15 +17424,18 @@ class GroupService implements ArchiveGroups {
       late final Future<int> work;
       work = _nudgeGroupSync(groupId, onlyMyDevices: onlyMyDevices)
           .whenComplete(() {
-        if (identical(_groupSyncFlights[key], work)) _groupSyncFlights.remove(key);
-      });
+            if (identical(_groupSyncFlights[key], work)) {
+              _groupSyncFlights.remove(key);
+            }
+          });
       return work;
     });
   }
 
   Future<int> _nudgeGroupSync(
-    NodeId groupId, {required bool onlyMyDevices}
-  ) async {
+    NodeId groupId, {
+    required bool onlyMyDevices,
+  }) async {
     final send = _send;
     if (send == null || _disposed) return 0;
     // Session and resume pulls may race the boot pass. They need the same
@@ -17395,7 +17445,18 @@ class GroupService implements ArchiveGroups {
     })) {
       return 0;
     }
-    final bundle = await load(groupId);
+    final GroupBundle? bundle;
+    try {
+      bundle = await _syncGroupBundle(
+        groupId,
+        ('nudge', groupId, onlyMyDevices),
+        () async {
+          await nudgeGroupSync(groupId, onlyMyDevices: onlyMyDevices);
+        },
+      );
+    } on TimeoutException {
+      return 0;
+    }
     if (bundle == null || _disposed) return 0;
     // The address must be resolved before the synchronous request builder.
     // addressableOwnDevices() also resolves it, but runs after the builder.
@@ -17404,7 +17465,7 @@ class GroupService implements ArchiveGroups {
     final state = foldControlLog(
       owner: bundle.manifest.owner,
       entries: bundle.control,
-      verify: (entry) => _validControlFor(bundle.manifest, entry),
+      verify: (entry) => _validControlFor(bundle!.manifest, entry),
       initialName: bundle.manifest.name,
       initialDescription: bundle.manifest.description ?? '',
     ).state;
@@ -17472,10 +17533,14 @@ class GroupService implements ArchiveGroups {
       final mine = forMine != null && myDevices.contains(peer);
       final work = _groupSyncSends.putIfAbsent(key, () {
         late final Future<void> actual;
-        actual = Future<void>.sync(() => send(peer, groupId, mine ? forMine : jsonEncode(req)))
-            .whenComplete(() {
-          if (identical(_groupSyncSends[key], actual)) _groupSyncSends.remove(key);
-        });
+        actual =
+            Future<void>.sync(
+              () => send(peer, groupId, mine ? forMine : jsonEncode(req)),
+            ).whenComplete(() {
+              if (identical(_groupSyncSends[key], actual)) {
+                _groupSyncSends.remove(key);
+              }
+            });
         return actual;
       });
       try {
@@ -17485,6 +17550,7 @@ class GroupService implements ArchiveGroups {
         return 0;
       }
     }
+
     var sent = 0;
     for (var i = 0; i < peers.length && !_disposed; i += 4) {
       final results = await Future.wait([
@@ -24067,6 +24133,8 @@ class GroupService implements ArchiveGroups {
   /// event surfaces that already-admitted work may still use.
   void beginShutdown() {
     if (_disposed) return;
+    _syncBundleReads.close();
+    _syncBundleDeferred.clear();
     _disposed = true;
     _spaceJoins.stopMaintenance();
     _spaceDeletionMaintenanceTimer?.cancel();

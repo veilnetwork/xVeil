@@ -153,6 +153,52 @@ void main() {
   });
   tearDown(() => svc.dispose());
 
+  test(
+    'round13: expired mailbox verdict retains one pending delivery',
+    () async {
+      final gate = Completer<void>();
+      var deliveries = 0;
+      final service = MailboxService(
+        client: _FakeClient(),
+        me: _id(1),
+        orchestrator: orch,
+        deliver: (_) async {
+          deliveries++;
+          await gate.future;
+        },
+        drainInterval: const Duration(milliseconds: 100),
+      );
+      addTearDown(service.dispose);
+      final message = _mail();
+      orch.queued.add([message, message, message]);
+      try {
+        await runZoned(
+          () async {
+            await service.start(relays: [_id(7)]);
+            for (var i = 0; i < 100 && orch.verdicts.length < 3; i++) {
+              await Future<void>.delayed(const Duration(milliseconds: 10));
+            }
+            expect(orch.verdicts, [false, false, false]);
+            expect(deliveries, 1);
+            expect(gate.isCompleted, false);
+          },
+          zoneSpecification: ZoneSpecification(
+            createTimer: (_, p, z, d, c) => p.createTimer(
+              z,
+              d == const Duration(seconds: 3)
+                  ? const Duration(milliseconds: 30)
+                  : d,
+              c,
+            ),
+          ),
+        );
+      } finally {
+        gate.complete();
+        await pumpEventQueue();
+      }
+    },
+  );
+
   test('a removed mailbox relay stops counting toward reachability', () {
     fakeAsync((time) {
       final client = _FakeClient();

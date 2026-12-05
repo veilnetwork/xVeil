@@ -498,6 +498,8 @@ class CloudCapabilityService implements ArchiveCloud {
   final _contentReads = AsyncReadScope();
   final _listingFlights = <String, Future<CloudFolderListing>>{};
   final _eventPosts = <String>{};
+  final _restoreHosts = <int, Future<void>>{};
+  static const _restoreWait = Duration(seconds: 2);
   Future<void>? _syncReconcile;
   bool _syncReconcilePending = false;
 
@@ -639,7 +641,37 @@ class CloudCapabilityService implements ArchiveCloud {
     await _saveFolderRows();
   }
 
+  Future<void> _restoreHost(int endpointId, Future<void> Function() action) {
+    final active = _restoreHosts[endpointId];
+    if (active != null) return active.timeout(_restoreWait);
+    if (_closed ||
+        _creatingEndpoints.contains(endpointId) ||
+        _lateCreatingEndpoints.contains(endpointId) ||
+        _retiringEndpoints.containsKey(endpointId)) {
+      return Future.error(StateError('share endpoint still retiring'));
+    }
+    _creatingEndpoints.add(endpointId);
+    late final Future<void> work;
+    work = Future<void>.sync(action).whenComplete(() {
+      _creatingEndpoints.remove(endpointId);
+      if (identical(_restoreHosts[endpointId], work)) {
+        _restoreHosts.remove(endpointId);
+      }
+    });
+    _restoreHosts[endpointId] = work;
+    return work.timeout(_restoreWait);
+  }
+
   Future<void> _hostFolder(
+    _FolderRegistryRow row,
+    CloudFolderCapability capability,
+    CloudFolderListing listing,
+  ) => _restoreHost(
+    capability.endpointId,
+    () => _hostFolderNow(row, capability, listing),
+  );
+
+  Future<void> _hostFolderNow(
     _FolderRegistryRow row,
     CloudFolderCapability capability,
     CloudFolderListing listing,
@@ -648,7 +680,7 @@ class CloudCapabilityService implements ArchiveCloud {
     CloudCapabilityEndpointPort? endpoint;
     try {
       final providerSlot = await _providerSlot();
-      endpoint = await _network.host(
+      endpoint = await _hostNew(
         identitySeed: seed,
         alias: row.alias,
         endpointId: capability.endpointId,
@@ -658,6 +690,12 @@ class CloudCapabilityService implements ArchiveCloud {
           !_equal(endpoint.appId, capability.appId) ||
           endpoint.endpointId != capability.endpointId) {
         throw StateError('folder capability endpoint mismatch');
+      }
+      final key = _shareKey(capability.shareId);
+      if (_closed ||
+          _folderRows[key]?.link != row.link ||
+          _events[key]?.payload['deleted'] == true) {
+        throw StateError('folder share changed during restore');
       }
       final host = CloudFolderShareHost(
         capability: capability,
@@ -1428,26 +1466,45 @@ class CloudCapabilityService implements ArchiveCloud {
     }
   });
 
-  Future<void> _host(_RegistryRow row, CloudCapability capability) async {
+  Future<void> _host(
+    _RegistryRow row,
+    CloudCapability capability, {
+    int? providerSlot,
+  }) => _restoreHost(
+    capability.endpointId,
+    () => _hostNow(row, capability, providerSlot: providerSlot),
+  );
+
+  Future<void> _hostNow(
+    _RegistryRow row,
+    CloudCapability capability, {
+    int? providerSlot,
+  }) async {
     if (!_validProviderEndpoint(capability.endpointId)) {
       throw StateError('capability provider endpoint is out of range');
     }
     final seed = _decode32(row.seed);
     CloudCapabilityEndpointPort? endpoint;
     try {
-      final providerSlot = await _providerSlot();
-      endpoint = await _network.host(
+      final slot = providerSlot ?? await _providerSlot();
+      endpoint = await _hostNew(
         identitySeed: seed,
         alias: row.alias,
         endpointId: capability.endpointId,
-        providerSlot: providerSlot,
+        providerSlot: slot,
       );
       if (!_equal(endpoint.servicePublicKey, capability.servicePublicKey) ||
           !_equal(endpoint.appId, capability.appId) ||
           endpoint.endpointId != capability.endpointId) {
         throw StateError('capability registry endpoint mismatch');
       }
-      final hosted = _HostedShare(row, capability, endpoint, providerSlot);
+      final key = _shareKey(capability.shareId);
+      if (_closed ||
+          _rows[key]?.link != row.link ||
+          _events[key]?.payload['deleted'] == true) {
+        throw StateError('share changed during restore');
+      }
+      final hosted = _HostedShare(row, capability, endpoint, slot);
       _listen(hosted);
       await _install(_shareKey(capability.shareId), hosted);
     } catch (_) {
@@ -1650,8 +1707,10 @@ class CloudCapabilityService implements ArchiveCloud {
           _syncReconcile = null;
           if (!_closed && _syncReconcilePending) {
             _syncTimer?.cancel();
-            _syncTimer = Timer(const Duration(milliseconds: 250),
-                () => unawaited(_reconcileSync(background: true)));
+            _syncTimer = Timer(
+              const Duration(milliseconds: 250),
+              () => unawaited(_reconcileSync(background: true)),
+            );
           }
         });
   }
@@ -1677,12 +1736,20 @@ class CloudCapabilityService implements ArchiveCloud {
       return;
     }
     if (_closed) return;
+    int? providerSlot;
+    try {
+      providerSlot = await _providerSlot();
+    } on TimeoutException {
+      if (!_closed) _scheduleRestoreReconcile();
+    } catch (_) {
+      // No slot is available until the roster changes.
+    }
     Future<void> apply() async {
       if (_closed) return;
       await _absorbCapabilityEvents([
         for (final record in remote)
           if (record.event.kind == DeviceSyncKind.cloudCapability) record.event,
-      ]);
+      ], providerSlot: providerSlot);
       final remoteBodies = {
         for (final record in remote)
           if (record.event.kind == DeviceSyncKind.cloudCapability)
@@ -1708,8 +1775,9 @@ class CloudCapabilityService implements ArchiveCloud {
   /// device revoke it. The caller decides where the rows came from; this does
   /// not need a sync port and works on a device that has none yet.
   Future<void> _absorbCapabilityEvents(
-    Iterable<DeviceSyncEvent> incoming,
-  ) async {
+    Iterable<DeviceSyncEvent> incoming, {
+    int? providerSlot,
+  }) async {
     final folded = foldDeviceSync([..._events.values, ...incoming]);
     for (final entry in folded.entries) {
       if (entry.key.$1 != DeviceSyncKind.cloudCapability) continue;
@@ -1725,7 +1793,12 @@ class CloudCapabilityService implements ArchiveCloud {
         _rows.remove(shareId);
         _capabilities.remove(shareId);
         if (hosted != null) {
-          await _retireEndpoint(hosted.endpoint.endpointId, hosted.close);
+          unawaited(
+            _retireEndpoint(
+              hosted.endpoint.endpointId,
+              hosted.close,
+            ).catchError((Object _, StackTrace _) {}),
+          );
         }
         continue;
       }
@@ -1748,21 +1821,31 @@ class CloudCapabilityService implements ArchiveCloud {
       final current = _rows[shareId];
       _rows[shareId] = row;
       _capabilities[shareId] = capability;
-      int providerSlot;
-      try {
-        providerSlot = await _providerSlot();
-      } catch (_) {
-        continue;
-      }
+      if (providerSlot == null) continue;
       if (_shares[shareId] == null ||
           current?.link != row.link ||
           _shares[shareId]!.providerSlot != providerSlot) {
         final hosted = _shares.remove(shareId);
         if (hosted != null) {
-          await _retireEndpoint(hosted.endpoint.endpointId, hosted.close);
+          final retirement = _retireEndpoint(
+            hosted.endpoint.endpointId,
+            hosted.close,
+          );
+          try {
+            await retirement.timeout(const Duration(milliseconds: 100));
+          } catch (_) {
+            unawaited(
+              retirement.then<void>(
+                (_) => _scheduleRestoreReconcile(),
+                onError: (Object _, StackTrace _) =>
+                    _scheduleRestoreReconcile(),
+              ),
+            );
+            continue;
+          }
         }
         try {
-          await _host(row, capability);
+          await _host(row, capability, providerSlot: providerSlot);
         } catch (_) {}
       }
     }
@@ -1790,7 +1873,11 @@ class CloudCapabilityService implements ArchiveCloud {
   Future<int> adoptArchivedCloudEvents(List<DeviceSyncEvent> events) async {
     if (_closed || events.isEmpty) return 0;
     final before = _events.length;
-    await _absorbCapabilityEvents(events);
+    int? slot;
+    try {
+      slot = await _providerSlot();
+    } catch (_) {}
+    await _absorbCapabilityEvents(events, providerSlot: slot);
     return _events.length - before;
   }
 
@@ -1821,7 +1908,21 @@ class CloudCapabilityService implements ArchiveCloud {
         ),
       );
 
-  Future<int> _providerSlot() => cloudProviderSlot(_sync);
+  Future<int> _providerSlot() => _contentReads.read(
+    'provider-slot',
+    () => cloudProviderSlot(_sync),
+    _restoreWait,
+    onClosed: () => throw StateError('cloud capability closed'),
+  );
+
+  void _scheduleRestoreReconcile() {
+    if (_closed || _sync == null) return;
+    _syncTimer?.cancel();
+    _syncTimer = Timer(
+      _restoreWait,
+      () => unawaited(_reconcileSync(background: true)),
+    );
+  }
 
   Future<T> _serialized<T>(Future<T> Function() body) {
     final result = _mutation.then((_) => body());
