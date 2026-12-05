@@ -124,6 +124,7 @@ class _Harness {
   /// policy answer and before it sends. The seam exists so a test can put an
   /// identity switch exactly where a flag checked only on entry would miss it.
   void Function()? duringMint;
+  Future<List<String>> Function()? addressHandler;
 
   /// How many times the local P2P policy was consulted. A disposed service
   /// asking at all is the defect: the closure it asks answers for whichever
@@ -168,7 +169,7 @@ class _Harness {
     lanListenEnabled: () => lanListen,
     localAddresses: () async {
       duringMint?.call();
-      return addresses;
+      return await addressHandler?.call() ?? addresses;
     },
     listenTransports: listenTransports == null
         ? null
@@ -197,6 +198,130 @@ class _Harness {
 }
 
 void main() {
+  test('automatic share remains coalesced until its send settles', () async {
+    final boot = Object();
+    final peer = _peer(8);
+    final first = _Harness(nodeBoot: boot)..accepted = [peer];
+    final second = _Harness(nodeBoot: boot)..accepted = [peer];
+    addTearDown(first.svc.dispose);
+    addTearDown(second.svc.dispose);
+    final gate = Completer<bool>();
+    final entered = Completer<void>();
+    first.messaging.acceptEndpointShare = () async {
+      entered.complete();
+      return gate.future;
+    };
+    final announcing = first.svc.announceLocalEndpoints();
+    try {
+      await entered.future.timeout(const Duration(seconds: 2));
+      second.now = first.now.add(const Duration(seconds: 3));
+      final replacing = second.svc.announceLocalEndpoints();
+      await pumpEventQueue();
+      expect(first.messaging.sentEndpoints, hasLength(1));
+      expect(second.messaging.sentEndpoints, isEmpty);
+      expect(gate.isCompleted, isFalse);
+      gate.complete(true);
+      await replacing;
+      expect(second.messaging.sentEndpoints, isEmpty);
+    } finally {
+      if (!gate.isCompleted) gate.complete(true);
+      await announcing;
+    }
+  });
+  test('startup shares one listener snapshot across contacts', () async {
+    final h = _Harness(listenTransports: ['srflx://203.0.113.42:61812'])
+      ..accepted = List.generate(32, (i) => _peer(i + 10));
+    addTearDown(h.svc.dispose);
+    var mints = 0;
+    h.duringMint = () => mints++;
+    await h.svc.announceLocalEndpoints();
+    expect(h.messaging.sentEndpoints, hasLength(32));
+    expect(mints, 1);
+    final stamps = h.messaging.sentEndpoints
+        .map((frame) => (jsonDecode(frame.$2) as Map)['ts'] as int)
+        .toSet();
+    expect(stamps, hasLength(1));
+    await h.svc.maybeShare(_peer(10), force: true);
+    final newer = (jsonDecode(h.messaging.sentEndpoints.last.$2) as Map)['ts'];
+    expect(newer, greaterThan(stamps.single));
+  });
+  test('reachable public candidate beats unrelated private networks', () async {
+    final h = _Harness(injectPunch: true);
+    addTearDown(h.svc.dispose);
+    final peer = _peer(9);
+    final uris = [
+      _inviteUri(9, host: '192.168.21.1'),
+      _inviteUri(9, host: '192.168.22.1'),
+      _inviteUri(9, host: '10.19.1.1'),
+      _inviteUri(9, host: '203.0.113.49'),
+    ];
+    h.joinHandler = (uri) async {
+      if (uri == uris.last) h.admitted = true;
+    };
+    h.messaging.onP2PEndpoints!(peer, jsonEncode({'v': 1, 'ts': 1, 'e': uris}));
+    await pumpEventQueue();
+    expect(h.joined, [uris.last]);
+    expect(await h.svc.ensureReady(peer), isTrue);
+    expect(h.punchCalls, isEmpty);
+    expect(h.admitted, isTrue);
+  });
+  test('contact list failure preserves own-device announcements', () async {
+    final h = _Harness()
+      ..acceptedError = StateError('contact read unavailable')
+      ..ownDeviceTargets = [_peer(92)];
+    addTearDown(h.svc.dispose);
+    await h.svc.announceLocalEndpoints();
+    expect(h.messaging.sentEndpoints.map((e) => e.$1), [_peer(92)]);
+  });
+  test('own devices retain startup priority', () async {
+    final h = _Harness()
+      ..accepted = List.generate(32, (i) => _peer(i + 10))
+      ..ownDeviceTargets = [_peer(92)];
+    addTearDown(h.svc.dispose);
+    await h.svc.announceLocalEndpoints();
+    expect(h.messaging.sentEndpoints, hasLength(32));
+    expect(h.messaging.sentEndpoints.any((e) => e.$1 == _peer(92)), isTrue);
+  });
+  test('delayed LAN list does not discard available public address', () {
+    fakeAsync((time) {
+      final h = _Harness(listenTransports: ['srflx://203.0.113.42:61812']);
+      final gate = Completer<List<String>>();
+      h.addressHandler = () => gate.future;
+      var done = false;
+      unawaited(h.svc.maybeShare(_peer(7)).then((_) => done = true));
+      time.elapse(const Duration(seconds: 4));
+      expect(done, isTrue);
+      expect(h.messaging.sentEndpoints, hasLength(1));
+      expect(h.messaging.sentEndpoints.single.$2, contains('203.0.113.42'));
+      gate.complete([]);
+      time.flushMicrotasks();
+      expect(h.messaging.sentEndpoints, hasLength(1));
+      h.svc.dispose();
+    });
+  });
+  test('expired admission wait retains one native read', () {
+    fakeAsync((time) {
+      final h = _Harness();
+      final gate = Completer<bool>();
+      h.admissionHandler = () => gate.future;
+      var completed = 0;
+      for (var i = 0; i < 4; i++) {
+        unawaited(
+          h.svc
+              .ensureReady(_peer(8), budget: Duration.zero)
+              .then((_) => completed++),
+        );
+        time.elapse(const Duration(milliseconds: 800));
+      }
+      expect(completed, 4);
+      expect(gate.isCompleted, isFalse);
+      expect(h.admissionReads, 1);
+      gate.complete(false);
+      time.flushMicrotasks();
+      h.svc.dispose();
+    });
+  });
+
   test('public candidate retains a slot among four LAN addresses', () async {
     final h = _Harness(
       addresses: ['192.168.1.70', '10.0.0.5', '172.16.0.8', '192.168.8.12'],

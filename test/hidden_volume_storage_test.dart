@@ -91,6 +91,36 @@ void main() {
   });
 
   test(
+    'conversation history and edit projections stay fresh across mutations',
+    () async {
+      final a = _id(2).hex, b = _id(3).hex;
+      await storage.appendMessage(_localRow('a1', a));
+      await storage.appendMessage(_localRow('b1', b));
+      await storage.appendMessage(_localRow('a2', a));
+      expect((await storage.loadMessageRows(a)).map((m) => m.id), ['a1', 'a2']);
+      expect((await storage.loadMessageRows(b)).map((m) => m.id), ['b1']);
+      (await storage.loadMessageRows(a)).clear();
+      expect(await storage.loadMessageRows(a), hasLength(2));
+      expect(await storage.editSeqs(a), isEmpty);
+      expect(await storage.editSeqs(b), isEmpty);
+      await storage.editMessage(a, 'a1', 'edited', seq: 3);
+      expect((await storage.loadMessageRows(a)).first.body, 'edited');
+      expect(await storage.editSeqs(a), {'a1': 3});
+      (await storage.editSeqs(a)).clear();
+      expect(await storage.editSeqs(a), {'a1': 3});
+      expect(await storage.editSeqs(b), isEmpty);
+      await storage.markMessageStatus(b, 'b1', MessageStatus.delivered);
+      expect(
+        (await storage.loadMessageRows(b)).single.status,
+        MessageStatus.delivered,
+      );
+      await storage.deleteMessage(a, 'a1');
+      expect((await storage.loadMessageRows(a)).map((m) => m.id), ['a2']);
+      await storage.appendMessage(_localRow('b2', b));
+      expect((await storage.loadMessageRows(b)).map((m) => m.id), ['b1', 'b2']);
+    },
+  );
+  test(
     'eraseSpace forensically clears the identity, messages, and contacts',
     () async {
       await storage.saveProfile(UserProfile(displayName: 'Gone'));

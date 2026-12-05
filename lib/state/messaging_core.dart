@@ -3762,7 +3762,11 @@ class MessagingService {
       unawaited(_clearContentGone(contentId));
       _markContentDownloadStarted(contentId);
       final retryPeers = await preparation.wait(
-        () => _contentSourcePeers(preferred: peer, contentId: contentId),
+        () => _contentSourcePeers(
+          preferred: peer,
+          contentId: contentId,
+          quickInventory: true,
+        ),
       );
       final offered = _offered[contentId];
       final holder = offered?.containsKey(peer) == true
@@ -3885,7 +3889,11 @@ class MessagingService {
         return ContentDownloadResult.started;
       }
       final candidates = await preparation.wait(
-        () => _downloadSourceCandidates(contentId, peers),
+        () => _downloadSourceCandidates(
+          contentId,
+          peers,
+          quickInventory: userInitiated,
+        ),
       );
       final seen = <String>{};
       var attempted = 0;
@@ -4121,7 +4129,11 @@ class MessagingService {
       }
       _warmStreamPeer(peer, contentId: contentId);
       final retryPeers = await preparation.wait(
-        () => _contentSourcePeers(preferred: peer, contentId: contentId),
+        () => _contentSourcePeers(
+          preferred: peer,
+          contentId: contentId,
+          quickInventory: true,
+        ),
       );
       // A save during auto-download can export that verified copy when ready.
       // Join before opening a plaintext stream, which would download it twice.
@@ -4329,7 +4341,11 @@ class MessagingService {
       final knownCandidates = hasStoredCopy
           ? null
           : await preparation.wait(
-              () => _downloadSourceCandidates(contentId, peers),
+              () => _downloadSourceCandidates(
+                contentId,
+                peers,
+                quickInventory: userInitiated,
+              ),
             );
       // An automatic local export already has a durable request. An explicit
       // save must replace it before touching the destination.
@@ -4371,7 +4387,11 @@ class MessagingService {
       final candidates =
           knownCandidates ??
           await preparation.wait<List<NodeId>>(
-            () => _downloadSourceCandidates(contentId, peers),
+            () => _downloadSourceCandidates(
+              contentId,
+              peers,
+              quickInventory: userInitiated,
+            ),
           );
       final activeFetch = _contentFetching.active(contentId);
       if (activeFetch != null && activeFetch.sink == null) {

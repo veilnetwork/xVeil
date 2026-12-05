@@ -828,6 +828,32 @@ class _HistoryGateStorage extends HiddenVolumeStorage {
   }
 }
 
+class _ContactReadGateStorage extends HiddenVolumeStorage {
+  _ContactReadGateStorage() : super(_mem());
+  NodeId? heldPeer;
+  bool holdSources = false;
+  @override
+  Future<List<NodeId>> incomingContentSourcePeers(String cid) async {
+    if (holdSources) {
+      if (!entered.isCompleted) entered.complete();
+      await release.future;
+    }
+    return super.incomingContentSourcePeers(cid);
+  }
+
+  final entered = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<Contact?> getContact(NodeId peer) async {
+    if (peer == heldPeer) {
+      if (!entered.isCompleted) entered.complete();
+      await release.future;
+    }
+    return super.getContact(peer);
+  }
+}
+
 void main() {
   late NodeId a, b;
   late _StreamLink tA, tB;
@@ -884,6 +910,107 @@ void main() {
     return cid;
   }
 
+  test('persisted source inventory cannot delay an available offer', () async {
+    await mB.dispose();
+    await sB.close();
+    final storage = _ContactReadGateStorage();
+    sB = storage;
+    await sB.open(password: 'b', createIfMissing: true);
+    mB = MessagingService(
+      tB,
+      sB,
+      contentPacing: Duration.zero,
+      plainFileStream: true,
+    )..start();
+    await sB.upsertContact(Contact(nodeId: a, status: ContactStatus.accepted));
+    final bytes = _rnd(90000, 711);
+    final cid = await advertiseFromA(bytes);
+    storage.holdSources = true;
+    final got = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+    got.ignore();
+    final download = mB.downloadContent(a, cid);
+    try {
+      await storage.entered.future.timeout(const Duration(seconds: 2));
+      expect(
+        await download.timeout(const Duration(seconds: 2)),
+        ContentDownloadResult.started,
+      );
+      await got.timeout(const Duration(seconds: 5));
+      expect(storage.release.isCompleted, isFalse);
+      expect(storage.release.isCompleted, isFalse);
+      expect(await sB.loadFile(cid), bytes);
+    } finally {
+      if (!storage.release.isCompleted) storage.release.complete();
+    }
+  });
+  test('cold multi-holder lookup bounds concurrent manifest probes', () async {
+    final peers = List.generate(12, (i) => _id(20 + i));
+    for (final peer in peers) {
+      await sB.upsertContact(
+        Contact(nodeId: peer, status: ContactStatus.accepted),
+      );
+    }
+    final gate = Completer<void>();
+    final entered = <NodeId>{};
+    final all = Completer<void>();
+    tB.openStreamFailures = 1000;
+    tB.beforeStreamOpen = (peer) async {
+      entered.add(peer);
+      if (entered.length == 2 && !all.isCompleted) all.complete();
+      await gate.future;
+    };
+    final cid = ContentManifest.fromBytes(
+      'not-held.bin',
+      _rnd(8192, 22),
+    ).contentId;
+    final pull = mB.downloadContentFromAny(peers, cid);
+    pull.ignore();
+    try {
+      await all.future.timeout(const Duration(seconds: 3));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(entered.length, 2);
+      expect(tB.openedStreamCount, 0);
+    } finally {
+      gate.complete();
+      await pull.timeout(const Duration(seconds: 10));
+    }
+  });
+  test('slow alternate holder lookup cannot block healthy source', () async {
+    await mB.dispose();
+    await sB.close();
+    final storage = _ContactReadGateStorage();
+    sB = storage;
+    await sB.open(password: 'b', createIfMissing: true);
+    mB = MessagingService(
+      tB,
+      sB,
+      contentPacing: Duration.zero,
+      plainFileStream: true,
+    )..start();
+    await sB.upsertContact(Contact(nodeId: a, status: ContactStatus.accepted));
+    final alternate = _id(7);
+    await sB.upsertContact(
+      Contact(nodeId: alternate, status: ContactStatus.accepted),
+    );
+    final bytes = _rnd(90000, 708);
+    final cid = await advertiseFromA(bytes);
+    storage.heldPeer = alternate;
+    final got = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+    got.ignore();
+    final download = mB.downloadContentFromAny([a, alternate], cid);
+    try {
+      await storage.entered.future.timeout(const Duration(seconds: 3));
+      expect(
+        await download.timeout(const Duration(seconds: 2)),
+        ContentDownloadResult.started,
+      );
+      await got.timeout(const Duration(seconds: 5));
+      expect(storage.release.isCompleted, isFalse);
+      expect(await sB.loadFile(cid), bytes);
+    } finally {
+      if (!storage.release.isCompleted) storage.release.complete();
+    }
+  });
   test('withdrawal aborts a pending automatic compact-offer stream', () async {
     const id = 'compact-file-withdrawn';
     final data = _rnd(8192, 102);

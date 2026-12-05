@@ -86,32 +86,14 @@ extension _MessagingContentPull on MessagingService {
     String cid,
   ) {
     final candidates = _uniquePeers(peers);
-    if (candidates.isEmpty) {
-      return Future.value(null);
-    }
-    final result = Completer<(NodeId, ContentManifest)?>();
-    final finished = candidates.length > 1 ? Completer<void>() : null;
-    var pending = candidates.length;
-    void finish(NodeId peer, ContentManifest? manifest) {
-      if (result.isCompleted) return;
-      if (manifest != null) {
-        finished?.complete();
-        result.complete((peer, manifest));
-      } else if (--pending == 0) {
-        finished?.complete();
-        result.complete(null);
-      }
-    }
-
-    for (final peer in candidates) {
-      unawaited(
-        _readManifestHeader(peer, cid, selectionFinished: finished).then(
-          (manifest) => finish(peer, manifest),
-          onError: (Object _, StackTrace _) => finish(peer, null),
-        ),
-      );
-    }
-    return result.future;
+    // Use the same bounded hedged selection as payload opens. Manifest
+    // probes also consume native stream slots.
+    return _selectContentSource<ContentManifest>(
+      candidates,
+      (peer, finished) =>
+          _readManifestHeader(peer, cid, selectionFinished: finished),
+      hedgeAfter: const Duration(milliseconds: 250),
+    );
   }
 
   Future<bool> _eligiblePullSource(NodeId peer, String contentId) async {
@@ -163,11 +145,62 @@ extension _MessagingContentPull on MessagingService {
     Iterable<NodeId> peers,
     String contentId,
   ) async {
-    final out = <NodeId>[];
-    for (final peer in _uniquePeers(peers)) {
-      if (await _eligiblePullSource(peer, contentId)) out.add(peer);
+    final candidates = _uniquePeers(peers);
+    if (candidates.isEmpty) return const [];
+    final accepted = <NodeId>{};
+    final ready = Completer<void>();
+    var next = 0;
+    var settled = 0;
+    Object? lookupFailure;
+    final parallel = candidates.length.clamp(1, 4);
+    var workers = parallel;
+    Timer? grace;
+    final deadline = Timer(const Duration(seconds: 3), () {
+      if (!ready.isCompleted) ready.complete();
+    });
+    Future<void> worker() async {
+      try {
+        while (!ready.isCompleted && next < candidates.length) {
+          final peer = candidates[next++];
+          try {
+            if (await _eligiblePullSource(
+                  peer,
+                  contentId,
+                ).timeout(const Duration(seconds: 3)) &&
+                !ready.isCompleted) {
+              accepted.add(peer);
+              // Allow other responsive holders to join the swarm, without
+              // letting an unrelated slow read gate an already eligible one.
+              grace ??= Timer(const Duration(milliseconds: 150), () {
+                if (!ready.isCompleted) ready.complete();
+              });
+            }
+          } catch (error) {
+            // A failed authorization read is not permission to contact it,
+            // nor proof that no source remains.
+            lookupFailure ??= error;
+          } finally {
+            settled++;
+          }
+        }
+      } finally {
+        if (--workers == 0 && !ready.isCompleted) ready.complete();
+      }
     }
-    return out;
+
+    for (var i = 0; i < parallel; i++) {
+      unawaited(worker());
+    }
+    await ready.future;
+    deadline.cancel();
+    grace?.cancel();
+    if (accepted.isEmpty) {
+      if (lookupFailure != null) throw lookupFailure!;
+      if (settled < candidates.length) {
+        throw TimeoutException('content source authorization');
+      }
+    }
+    return candidates.where(accepted.contains).toList(growable: false);
   }
 
   List<NodeId> _offerPeers({
@@ -193,6 +226,7 @@ extension _MessagingContentPull on MessagingService {
   Future<List<NodeId>> _contentSourcePeers({
     required NodeId preferred,
     required String contentId,
+    bool quickInventory = false,
   }) async {
     final out = <String, NodeId>{
       for (final peer in _offerPeers(
@@ -201,26 +235,37 @@ extension _MessagingContentPull on MessagingService {
       ))
         peer.hex: peer,
     };
-    for (final peer in await _storedContentSourcePeers(contentId)) {
+    for (final peer in await _storedContentSourcePeers(
+      contentId,
+      deadline: quickInventory ? _sourceInventoryDeadline(contentId) : null,
+    )) {
       out[peer.hex] = peer;
     }
     return _filterGoneSources(contentId, out.values);
   }
 
-  Future<List<NodeId>> _storedContentSourcePeers(String contentId) async {
+  Duration _sourceInventoryDeadline(String contentId) =>
+      (_offered[contentId]?.isNotEmpty == true ||
+          _offeredRefs[contentId]?.peers.isNotEmpty == true)
+      ? const Duration(milliseconds: 150)
+      : const Duration(seconds: 3);
+
+  Future<List<NodeId>> _storedContentSourcePeers(
+    String contentId, {
+    Duration? deadline,
+  }) async {
+    final budget = deadline ?? const Duration(seconds: 3);
     final storage = _storage;
     final out = <String, NodeId>{};
     try {
       if (storage is IncomingContentSourceLookup) {
         return await (storage as IncomingContentSourceLookup)
             .incomingContentSourcePeers(contentId)
-            .timeout(const Duration(seconds: 3));
+            .timeout(budget);
       }
-      final deadline = Stopwatch()..start();
-      for (final conv in await storage.loadConversations().timeout(
-        const Duration(seconds: 3),
-      )) {
-        final remaining = const Duration(seconds: 3) - deadline.elapsed;
+      final watch = Stopwatch()..start();
+      for (final conv in await storage.loadConversations().timeout(budget)) {
+        final remaining = budget - watch.elapsed;
         if (remaining <= Duration.zero) break;
         if (!conv.peer.canMessage) continue;
         final hasOffer =
@@ -256,9 +301,15 @@ extension _MessagingContentPull on MessagingService {
     String contentId,
     Iterable<NodeId> peers, {
     bool includeStored = true,
+    bool quickInventory = false,
   }) async {
     final stored = includeStored
-        ? await _storedContentSourcePeers(contentId)
+        ? await _storedContentSourcePeers(
+            contentId,
+            deadline: quickInventory
+                ? _sourceInventoryDeadline(contentId)
+                : null,
+          )
         : const <NodeId>[];
     return _filterGoneSources(
       contentId,
@@ -352,6 +403,7 @@ extension _MessagingContentPull on MessagingService {
     List<NodeId> sources,
     Future<T?> Function(NodeId, Completer<void>?) probe, {
     Future<void> Function(T)? discard,
+    Duration? hedgeAfter,
   }) async {
     if (sources.isEmpty) return null;
     if (sources.length == 1) {
@@ -388,7 +440,7 @@ extension _MessagingContentPull on MessagingService {
       if (!backupReady.isCompleted) backupReady.complete();
     }
 
-    final hedge = Timer(_streamRangeHedgeAfter, startBackup);
+    final hedge = Timer(hedgeAfter ?? _streamRangeHedgeAfter, startBackup);
     unawaited(
       Future.wait<void>([
         openNext().whenComplete(startBackup),
@@ -668,12 +720,7 @@ extension _MessagingContentPull on MessagingService {
     Iterable<NodeId> peers, {
     required String contentId,
   }) async {
-    final accepted = <String, NodeId>{};
-    for (final peer in peers) {
-      if (!await _eligiblePullSource(peer, contentId)) continue;
-      accepted[peer.hex] = peer;
-    }
-    return accepted.values.toList(growable: false);
+    return _eligiblePullSources(peers, contentId);
   }
 
   NodeId _offerRefPeer(

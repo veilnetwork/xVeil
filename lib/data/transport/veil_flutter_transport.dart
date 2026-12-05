@@ -1084,10 +1084,19 @@ class VeilFlutterTransport
   /// SUCCESS here: the node refreshes the stored dial address and re-dials —
   /// that's the endpoint-exchange refresh semantic, not a conflict.
   Future<void> joinP2PEndpoint(String uri) async {
-    final r = await _client.joinBootstrapUri(uri: uri);
-    if (r.status != JoinBootstrapStatus.ok &&
-        r.status != JoinBootstrapStatus.alreadyRegistered) {
-      throw StateError('p2p join failed: ${r.status.name} ${r.detail ?? ''}');
+    if (_disposing) throw StateError('transport is closing');
+    // Registration may wait for daemon I/O. Do not occupy the connection
+    // used by admission polls, file stream opens and media operations.
+    final client = await VeilClient.connect(_socketPath);
+    try {
+      if (_disposing) throw StateError('transport is closing');
+      final r = await client.joinBootstrapUri(uri: uri);
+      if (r.status != JoinBootstrapStatus.ok &&
+          r.status != JoinBootstrapStatus.alreadyRegistered) {
+        throw StateError('p2p join failed: ${r.status.name} ${r.detail ?? ''}');
+      }
+    } finally {
+      await client.close();
     }
   }
 

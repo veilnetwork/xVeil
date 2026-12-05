@@ -1146,11 +1146,9 @@ class _MessagingDownloadResume {
     String contentId,
     bool Function() isCurrent,
   ) async {
-    for (final peer in peers) {
-      if (!isCurrent()) return false;
-      if (await _owner._eligiblePullSource(peer, contentId)) return true;
-    }
-    return false;
+    if (!isCurrent()) return false;
+    final eligible = await _owner._eligiblePullSources(peers, contentId);
+    return isCurrent() && eligible.isNotEmpty;
   }
 
   void noteHolderReachable(

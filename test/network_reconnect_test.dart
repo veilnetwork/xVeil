@@ -77,6 +77,40 @@ RealVeilStack _stack(_Transport transport) => RealVeilStack.overParts(
 Future<void> _flush() => Future<void>.delayed(Duration.zero);
 
 void main() {
+  test('stalled discovery update cannot block latest cost', () {
+    fakeAsync((time) {
+      final events = StreamController<NetworkObservation>(sync: true);
+      final gate = Completer<void>();
+      final updates = <bool>[];
+      final attachments = <NetworkAttachment>[];
+      final observer = NetworkReconnect.observations(
+        current: () async =>
+            const NetworkObservation(NetworkAttachment.wifi, metered: false),
+        changes: events.stream,
+        resolveDiscoveryEconomy: (state) => state.metered,
+        setDiscoveryEconomy: (enabled) async {
+          updates.add(enabled);
+          if (!enabled) await gate.future;
+        },
+        notify: (kind, _) async => attachments.add(kind),
+      );
+      unawaited(observer.start());
+      time.flushMicrotasks();
+      events.add(
+        const NetworkObservation(NetworkAttachment.cellular, metered: true),
+      );
+      time.elapse(const Duration(minutes: 5));
+      expect(attachments, [NetworkAttachment.wifi, NetworkAttachment.cellular]);
+      expect(updates, [false, true]);
+      gate.complete();
+      time.flushMicrotasks();
+      expect(updates, [false, true, true]);
+      unawaited(observer.dispose());
+      unawaited(events.close());
+      time.flushMicrotasks();
+    });
+  });
+
   test('latest network attachment survives a stalled notification', () {
     fakeAsync((time) {
       final changes = StreamController<List<ConnectivityResult>>(sync: true);

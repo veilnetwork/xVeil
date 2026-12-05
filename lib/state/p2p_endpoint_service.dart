@@ -43,12 +43,13 @@ NodeId? routeIncludingMaster({
 /// when it did not.
 typedef P2PPunchResult = ({bool connected, String reason});
 
-typedef _AutomaticEndpointShare = ({
-  List<String> uris,
-  String? device,
-  DateTime startedAt,
-  Future<bool> sent,
-});
+class _AutomaticEndpointShare {
+  _AutomaticEndpointShare(this.uris, this.device);
+  final List<String> uris;
+  final String? device;
+  DateTime? settledAt;
+  late final Future<bool> sent;
+}
 
 /// P2P direct-session establishment, app side (real-P2P epic, layer 1+2).
 ///
@@ -453,11 +454,20 @@ class P2PEndpointService {
     }
   }
 
+  int _nextEndpointTimestamp(DateTime now) {
+    final wall = now.millisecondsSinceEpoch;
+    return _lastEndpointTimestamp = wall > _lastEndpointTimestamp
+        ? wall
+        : _lastEndpointTimestamp + 1;
+  }
+
   Future<void> _shareEndpoints(
     NodeId peer, {
     required bool force,
     required bool requestReshare,
     bool coalesceAutomatic = false,
+    Future<List<String>> Function()? mint,
+    int? mintedAt,
   }) async {
     if (_disposed) return;
     if (!_lanListenEnabled()) return; // loopback bind — nothing dialable
@@ -471,12 +481,8 @@ class P2PEndpointService {
     if (!force && at != null && now.difference(at) < _shareThrottle) return;
     // Order overlapping mints by when they started, including two starts
     // in the same millisecond.
-    final wallTimestamp = now.millisecondsSinceEpoch;
-    final ts = wallTimestamp > _lastEndpointTimestamp
-        ? wallTimestamp
-        : _lastEndpointTimestamp + 1;
-    _lastEndpointTimestamp = ts;
-    final uris = await _mintLocalUris();
+    final ts = mintedAt ?? _nextEndpointTimestamp(now);
+    final uris = await (mint ?? _mintLocalUris)();
     if (uris.isEmpty) return;
     // AGAIN, after the mint. The policy answer above may already belong to
     // the identity that replaced ours.
@@ -530,20 +536,20 @@ class P2PEndpointService {
       final startedAt = _now();
       _automaticShares.removeWhere(
         (_, share) =>
-            startedAt.difference(share.startedAt).abs() > _automaticShareWindow,
+            share.settledAt != null &&
+            startedAt.difference(share.settledAt!).abs() >
+                _automaticShareWindow,
       );
       final previous = _automaticShares[peer.hex];
       if (previous == null ||
           previous.device != myDevice ||
           !listEquals(previous.uris, uris)) {
-        final sent = send();
-        _automaticShares[peer.hex] = (
-          uris: uris,
-          device: myDevice,
-          startedAt: startedAt,
-          sent: sent,
-        );
-        if (await sent) markShared();
+        final share = _AutomaticEndpointShare(uris, myDevice);
+        share.sent = Future.sync(send).whenComplete(() {
+          share.settledAt = _now();
+        });
+        _automaticShares[peer.hex] = share;
+        if (await share.sent) markShared();
         return;
       }
       try {
@@ -586,37 +592,30 @@ class P2PEndpointService {
   Future<void> announceLocalEndpoints({int max = 32}) async {
     if (_disposed) return;
     if (!_lanListenEnabled()) return; // loopback bind — nothing dialable
+    // Own devices and contacts are independent rosters. Prefer the former
+    // within the bounded burst, even when the contact lookup is unavailable.
+    Future<List<NodeId>> read(
+      Future<List<NodeId>> Function() lookup,
+      String label,
+    ) async {
+      try {
+        return await lookup().timeout(_endpointReadDeadline);
+      } catch (error) {
+        devLog(() => 'xVeil[p2p]: could not list $label: $error');
+        return const [];
+      }
+    }
+
+    final lists = await Future.wait([
+      read(_ownDevices, 'own devices'),
+      read(_acceptedPeers, 'contacts'),
+    ]);
     final peers = <NodeId>[];
     final seen = <String>{};
-    try {
-      for (final p in await _acceptedPeers().timeout(_endpointReadDeadline)) {
-        if (seen.add(p.hex)) peers.add(p);
+    for (final list in lists) {
+      for (final peer in list) {
+        if (seen.add(peer.hex)) peers.add(peer);
       }
-    } catch (e) {
-      devLog(() => 'xVeil[p2p]: could not list contacts to announce to: $e');
-      return;
-    }
-    // AND MY OWN DEVICES, which are not contacts and so were never told.
-    //
-    // A sibling has no conversation, so it is in no contact list, so the boot
-    // announce — the one thing that repairs a moved address without waiting for
-    // something else to run the ladder — skipped it. Measured on a two-device
-    // stand: `announcing our endpoints to 1 contact(s)` on a device whose only
-    // other party was its master, `knownPeerEndpoints: 0` in BOTH directions
-    // for the life of the process, and every byte between the two devices —
-    // mirrors, call fan-out, snapshots — taking the mailbox at 30s to 2
-    // minutes while both sat on one machine.
-    //
-    // Failing to list them is not failing to announce: the contacts above still
-    // get theirs.
-    try {
-      for (final d in await _ownDevices().timeout(_endpointReadDeadline)) {
-        if (seen.add(d.hex)) peers.add(d);
-      }
-    } catch (e) {
-      devLog(
-        () => 'xVeil[p2p]: could not list my own devices to announce to: $e',
-      );
     }
     if (peers.isEmpty) return;
     devLog(
@@ -625,6 +624,10 @@ class P2PEndpointService {
           '${peers.length > max ? max : peers.length} peer(s) after node boot',
     );
     final targets = peers.take(max).toList(growable: false);
+    Future<List<String>>? snapshot;
+    // All peers receive the same generation of this snapshot. A slow worker
+    // must not label old addresses newer than a subsequent call-time mint.
+    final mintedAt = _nextEndpointTimestamp(_now());
     Future<void> announce(NodeId peer) async {
       if (_disposed) return;
       try {
@@ -633,6 +636,8 @@ class P2PEndpointService {
           force: true,
           requestReshare: true,
           coalesceAutomatic: true,
+          mint: () => snapshot ??= _mintLocalUris(),
+          mintedAt: mintedAt,
         );
       } catch (error) {
         devLog(() => 'xVeil[p2p]: announce to ${peer.short} failed: $error');
@@ -912,15 +917,9 @@ class P2PEndpointService {
         });
         return request;
       });
-      final status = await pending.timeout(
-        _admissionDeadline,
-        onTimeout: () {
-          if (identical(_admissionInFlight[key], pending)) {
-            _admissionInFlight.remove(key);
-          }
-          throw TimeoutException('pnet status', _admissionDeadline);
-        },
-      );
+      // The Dart waiter can expire sooner than the native request. Retain the
+      // actual in-flight operation until it settles or its address changes.
+      final status = await pending.timeout(_admissionDeadline);
       return status.admitted;
     } catch (e) {
       devLog(() => 'xVeil[p2p]: pnet status failed for ${peer.short}: $e');
@@ -1294,6 +1293,46 @@ class P2PEndpointService {
     }
   }
 
+  Future<List<String>> _readLocalAddresses(Duration deadline) async {
+    try {
+      return (await _localAddresses().timeout(deadline)).toSet().toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Only a candidate on a plausibly local subnet gets precedence over a
+  /// public address. Other private addresses remain fallback candidates.
+  Future<List<String>> _orderedDialCandidates(List<String> uris) async {
+    String? host(String uri) {
+      try {
+        return Uri.parse(BootstrapInvite.parse(uri).transport ?? '').host;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final hosts = {for (final uri in uris) uri: host(uri)};
+    final private = uris.where((uri) => _isPrivateV4(hosts[uri] ?? ''));
+    final public = uris.where(
+      (uri) => hosts[uri] != null && !_isPrivateV4(hosts[uri]!),
+    );
+    if (private.isEmpty || public.isEmpty) return uris;
+    final local = await _readLocalAddresses(const Duration(milliseconds: 200));
+    String subnet(String ip) => ip.split('.').take(3).join('.');
+    final subnets = local.map(subnet).toSet();
+    final nearby = private
+        .where((uri) => subnets.contains(subnet(hosts[uri]!)))
+        .toList();
+    return [
+      if (nearby.isNotEmpty) nearby.first,
+      ...public,
+      for (final uri in uris)
+        if (!public.contains(uri) && (nearby.isEmpty || uri != nearby.first))
+          uri,
+    ];
+  }
+
   Future<void> _dialEndpointBatch(
     NodeId peer,
     List<String> uris, {
@@ -1305,7 +1344,9 @@ class P2PEndpointService {
     Future<bool> admitted(NodeId device) =>
         Future.any([_admitted(device), superseded]);
 
-    for (final uri in uris) {
+    final ordered = await _orderedDialCandidates(uris);
+    for (var index = 0; index < ordered.length; index++) {
+      final uri = ordered[index];
       if (!current()) break;
       if (await admitted(peer)) return;
       if (!current()) break;
@@ -1329,7 +1370,8 @@ class P2PEndpointService {
       }
       // Leave time for the session to come up before trying another address.
       // A changed list retires this poll, so the fresh address can join now.
-      for (var i = 0; i < 4 && current(); i++) {
+      final polls = index + 1 < ordered.length ? 2 : 4;
+      for (var i = 0; i < polls && current(); i++) {
         await Future.any([
           Future<void>.delayed(const Duration(milliseconds: 400)),
           changed.future,
@@ -1403,14 +1445,15 @@ class P2PEndpointService {
         return const [];
       }
     }
-    final addrs = (await _localAddresses().timeout(
-      _endpointReadDeadline,
-    )).toSet().toList();
-    final srflx = await _srflxAddresses(
-      port,
-      scheme: scheme,
-      exclude: addrs.toSet(),
-    );
+    // Neither address source owns the other. The public listener can be
+    // useful even when the OS interface enumeration stalls.
+    final sources = await Future.wait([
+      _readLocalAddresses(_endpointReadDeadline),
+      _srflxAddresses(port, scheme: scheme, exclude: const {}),
+    ]);
+    final addrs = sources[0];
+    final srflx = sources[1].where((ip) => !addrs.contains(ip)).toList();
+
     // Reserve a place for the externally reachable candidate when one exists.
     final localBudget = srflx.isEmpty
         ? _maxEndpointsPerFrame

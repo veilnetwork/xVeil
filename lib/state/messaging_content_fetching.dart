@@ -362,7 +362,15 @@ class _MessagingContentFetching {
     for (final contentId in _entries.keys.toList(growable: false)) {
       final last = _activity[contentId];
       if (last == null || cutoff.difference(last) <= _staleTimeout) continue;
-      closing.add(_expire(contentId, restarting: contentId == restarting));
+      final expiry = _expire(contentId, restarting: contentId == restarting);
+      // A retry of this exact content must join its retired destination.
+      // Other files have independent destinations and may proceed. The
+      // outstanding close is still tracked by _pendingCloses for teardown.
+      if (contentId == restarting) {
+        closing.add(expiry);
+      } else {
+        unawaited(expiry);
+      }
     }
     await Future.wait(closing);
   }

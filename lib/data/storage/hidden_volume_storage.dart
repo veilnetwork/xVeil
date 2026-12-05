@@ -2091,10 +2091,19 @@ class HiddenVolumeStorage
   }
 
   @override
-  Future<List<Message>> loadMessageRows(String conversationId) async =>
-      (await _scanLog())
-          .where((message) => message.conversationId == conversationId)
-          .toList();
+  Future<List<Message>> loadMessageRows(String conversationId) =>
+      _serialized(() async {
+        final rows = await _scanLogCritical();
+        var grouped = _messageRowsByConversation;
+        if (grouped == null) {
+          grouped = <String, List<Message>>{};
+          for (final row in rows) {
+            (grouped[row.conversationId] ??= []).add(row);
+          }
+          _messageRowsByConversation = grouped;
+        }
+        return List<Message>.of(grouped[conversationId] ?? const []);
+      });
 
   @override
   Future<List<Message>> loadMessageHistoryWindow(
@@ -2353,16 +2362,23 @@ class HiddenVolumeStorage
       });
 
   @override
-  Future<Map<String, int>> editSeqs(String conversationId) => _serialized(
-    () async {
-      await _foldCritical();
-      final prefix = '$conversationId\u001f';
-      return {
-        for (final e in _scanEditWinSeq.entries)
-          if (e.key.startsWith(prefix)) e.key.substring(prefix.length): e.value,
-      };
-    },
-  );
+  Future<Map<String, int>> editSeqs(String conversationId) =>
+      _serialized(() async {
+        await _foldCritical();
+        var grouped = _editSeqsByConversation;
+        if (grouped == null) {
+          grouped = <String, Map<String, int>>{};
+          for (final entry in _scanEditWinSeq.entries) {
+            final separator = entry.key.indexOf('\u001f');
+            if (separator < 0) continue;
+            final peer = entry.key.substring(0, separator);
+            final message = entry.key.substring(separator + 1);
+            (grouped[peer] ??= {})[message] = entry.value;
+          }
+          _editSeqsByConversation = grouped;
+        }
+        return Map<String, int>.of(grouped[conversationId] ?? const {});
+      });
 
   @override
   Future<void> storeFile(
@@ -8089,10 +8105,14 @@ class HiddenVolumeStorage
   // invalidation of the existing materialized list also drops these indexes,
   // including in-place tombstones which do not advance the log frontier.
   Map<String, MessageHistoryKeyIndex>? _messageHistoryIndexes;
+  Map<String, List<Message>>? _messageRowsByConversation;
+  Map<String, Map<String, int>>? _editSeqsByConversation;
 
   void _invalidateMessageReadViews() {
     _scanResult = null;
     _messageHistoryIndexes = null;
+    _messageRowsByConversation = null;
+    _editSeqsByConversation = null;
   }
 
   final List<String> _scanOrder = []; // composite keys, in arrival order

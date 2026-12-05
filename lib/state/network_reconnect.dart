@@ -71,6 +71,10 @@ class NetworkReconnect {
   static const _notificationDeadline = Duration(seconds: 20);
   bool? _wantedEconomy;
   bool? _appliedEconomy;
+  int _economyGeneration = 0;
+  int _lateEconomyRevision = 0;
+  Future<void>? _retiredEconomy;
+  static const _economyDeadline = Duration(seconds: 5);
   bool _notifying = false;
   bool _applyingEconomy = false;
   bool _disposed = false;
@@ -112,6 +116,7 @@ class NetworkReconnect {
     }
     _desired = observation;
     if (!attachmentChanged && economy == _wantedEconomy) return;
+    if (economy != _wantedEconomy) _economyGeneration++;
     _wantedEconomy = economy;
     if (attachmentChanged) {
       _desiredGeneration++;
@@ -216,6 +221,38 @@ class NetworkReconnect {
     }
   }
 
+  Future<void> _boundedEconomy(
+    Future<void> operation, {
+    int? generation,
+  }) async {
+    var expired = false;
+    try {
+      await operation.timeout(
+        _economyDeadline,
+        onTimeout: () {
+          expired = true;
+          throw TimeoutException('discovery economy update', _economyDeadline);
+        },
+      );
+    } on TimeoutException {
+      if (!expired) rethrow;
+      void reconcile() {
+        if (_disposed || generation == _economyGeneration) return;
+        _lateEconomyRevision++;
+        _appliedEconomy = null;
+        unawaited(_applyDiscoveryEconomy());
+      }
+
+      unawaited(
+        operation.then<void>(
+          (_) => reconcile(),
+          onError: (Object _, StackTrace _) => reconcile(),
+        ),
+      );
+      rethrow;
+    }
+  }
+
   Future<void> _applyDiscoveryEconomy() async {
     final apply = setDiscoveryEconomy;
     if (apply == null || _applyingEconomy || _disposed) return;
@@ -225,20 +262,34 @@ class NetworkReconnect {
         final economy = _wantedEconomy;
         if (economy == null || economy == _appliedEconomy) break;
         final pending = pendingDiscoveryEconomy?.call();
-        if (pending != null) {
-          await pending;
-          continue;
+        if (pending != null && !identical(pending, _retiredEconomy)) {
+          try {
+            await _boundedEconomy(pending);
+            continue;
+          } on TimeoutException {
+            _retiredEconomy = pending;
+          }
         }
+        // The desired cost can change while waiting for a predecessor.
+        final next = _wantedEconomy;
+        if (next == null) break;
+        final generation = _economyGeneration;
+        final revision = _lateEconomyRevision;
         try {
-          await apply(economy);
-          _appliedEconomy = economy;
+          await _boundedEconomy(apply(next), generation: generation);
+          if (revision == _lateEconomyRevision) {
+            _appliedEconomy = next;
+          }
           _economyRetry.reset();
-        } catch (_) {
+        } catch (error) {
+          if (error is TimeoutException) {
+            _retiredEconomy = pendingDiscoveryEconomy?.call();
+          }
           // A lost reply leaves the current policy unknown. Send the latest
           // choice again even if it matches a previous acknowledgement.
           _appliedEconomy = null;
           devLog(() => 'xVeil[net]: discovery policy update failed');
-          if (!_disposed && _wantedEconomy == economy) {
+          if (!_disposed && _economyGeneration == generation) {
             _economyRetry.schedule(_applyDiscoveryEconomy);
             break;
           }

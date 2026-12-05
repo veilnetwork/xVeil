@@ -86,12 +86,14 @@ void main() {
   late _Link tA, tB;
   late HiddenVolumeStorage sA, sB;
   late MessagingService mA, mB;
+  late DateTime now;
 
   // Far enough away that nothing in these tests can be the periodic tick: any
   // request they observe came from the burst going quiet.
   const noTick = Duration(minutes: 10);
 
   setUp(() async {
+    now = DateTime.now();
     a = _id(1);
     b = _id(2);
     tA = _Link(a);
@@ -107,6 +109,7 @@ void main() {
       tB,
       sB,
       contentReRequestInterval: noTick,
+      now: () => now,
       contentPacing: Duration.zero,
     )..start();
     await sA.upsertContact(Contact(nodeId: b, status: ContactStatus.accepted));
@@ -142,6 +145,65 @@ void main() {
     return (cid, tB.pieceRequests);
   }
 
+  test('stale datagram output cannot block an unrelated download', () async {
+    final oldData = body(90000);
+    final newData = body(91000);
+    final gate = Completer<void>();
+    final closing = Completer<void>();
+    Future<String> advertise(Uint8List data, String name) async {
+      final cid = ContentManifest.fromBytes(name, data).contentId;
+      await mB.setFileDownloadPolicy(
+        mB.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
+      );
+      await mA.sendFileStreaming(
+        b,
+        name,
+        data.length,
+        (offset, length) async =>
+            Uint8List.sublistView(data, offset, offset + length),
+        close: () async {},
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      return cid;
+    }
+
+    tA.chunkBudget = 0;
+    final first = await advertise(oldData, 'stale.bin');
+    expect(
+      await mB.downloadContentToFile(
+        a,
+        first,
+        'mem://stale',
+        write: (_, _) async {},
+        close: () async {
+          if (!closing.isCompleted) closing.complete();
+          await gate.future;
+        },
+      ),
+      ContentDownloadResult.started,
+    );
+    final second = await advertise(newData, 'second.bin');
+    now = now.add(const Duration(minutes: 6));
+    tA.chunkBudget = null;
+    final received = mB.contentReceived.firstWhere(
+      (e) => e.contentId == second,
+    );
+    received.ignore();
+    final download = mB.downloadContent(a, second);
+    try {
+      await closing.future.timeout(const Duration(seconds: 3));
+
+      expect(
+        await download.timeout(const Duration(seconds: 3)),
+        ContentDownloadResult.started,
+      );
+      await received.timeout(const Duration(seconds: 5));
+      expect(gate.isCompleted, isFalse);
+      expect(await sB.loadFile(second), newData);
+    } finally {
+      if (!gate.isCompleted) gate.complete();
+    }
+  });
   test('a serve that stops SHORT is re-requested within seconds, not at the '
       'next tick', () async {
     tA.chunkBudget = 2; // the holder dies after two chunks, silently
