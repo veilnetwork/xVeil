@@ -1136,13 +1136,37 @@ class _MessagingOutbox {
     }
   }
 
+  Future<bool> _validateQueuedEdit(OutboxFrame frame) {
+    try {
+      if (WireEnvelope.decode(frame.wire).kind != WireKind.edit) {
+        return Future.value(true);
+      }
+    } catch (_) {
+      return Future.value(true); // Expiry does not own malformed wire.
+    }
+    return _flushReads.read(
+      ('edit-validation', frame.peerHex, frame.frameId,
+       crypto.sha256.convert(frame.wire).toString(), frame.enqueuedAtMs),
+      () => _editExpiry.allow(frame.peerHex, frame.frameId, frame.wire,
+        persisted: true, enqueuedAtMs: frame.enqueuedAtMs),
+      const Duration(seconds: 2), onClosed: () => false,
+    );
+  }
+
+  final _flushReads = AsyncReadScope();
+
   Future<void> _flush(
     _OutboxFlushSnapshot snapshot, {
     required bool callsOnly,
   }) async {
     final List<OutboxFrame> pending;
     try {
-      pending = await _owner._storage.pendingOutboxFrames();
+      pending = await _flushReads.read(
+        'outbox-inventory',
+        _owner._storage.pendingOutboxFrames,
+        const Duration(seconds: 2),
+        onClosed: () => <OutboxFrame>[],
+      );
     } catch (_) {
       return;
     }
@@ -1201,12 +1225,22 @@ class _MessagingOutbox {
     String? selfIdentityHex;
     bool? selfAliasIsAuthority;
     try {
-      selfNode = await _owner._transport.nodeId();
+      selfNode = await _flushReads.read(
+        'node-id',
+        _owner._transport.nodeId,
+        const Duration(seconds: 2),
+        onClosed: () => throw StateError('outbox closing'),
+      );
     } catch (_) {
       // No self id (transport still booting) — skip the self check this pass.
     }
     try {
-      selfIdentityHex = await _owner.selfIdentityHex?.call();
+      selfIdentityHex = await _flushReads.read(
+        'self-identity',
+        () async => await _owner.selfIdentityHex?.call(),
+        const Duration(seconds: 2),
+        onClosed: () => null,
+      );
     } catch (_) {
       // An unavailable identity cannot justify retiring its queued state.
     }
@@ -1225,15 +1259,7 @@ class _MessagingOutbox {
       if (!current(frame)) continue;
       if (_owner._expiryLifecycle.defers(frame)) continue;
       try {
-        if (!await _editExpiry.allow(
-          frame.peerHex,
-          frame.frameId,
-          frame.wire,
-          persisted: true,
-          enqueuedAtMs: frame.enqueuedAtMs,
-        )) {
-          continue;
-        }
+        if (!await _validateQueuedEdit(frame)) continue;
       } catch (_) {
         // Retain an unreadable edit for retry, but never re-drive its body.
         continue;
@@ -1762,10 +1788,9 @@ class _MessagingOutbox {
     }
     // A cold presence read is advisory. Once this local budget elapses,
     // start sending using what is known; late reads still warm the cache.
-    await Future.wait(waiting).timeout(
-      const Duration(milliseconds: 150),
-      onTimeout: () => <void>[],
-    );
+    await Future.wait(
+      waiting,
+    ).timeout(const Duration(milliseconds: 150), onTimeout: () => <void>[]);
   }
 
   Future<void> _loadSilence(String peerHex, int? queuedMs) async {
@@ -2078,7 +2103,9 @@ class _MessagingOutbox {
       try {
         await _retirePersisted(peerHex, frameId);
       } catch (error) {
-        devLog(() => 'xVeil[durable]: outbox ACK deferred (${error.runtimeType})');
+        devLog(
+          () => 'xVeil[durable]: outbox ACK deferred (${error.runtimeType})',
+        );
       }
     });
   }
@@ -2354,6 +2381,7 @@ class _MessagingOutbox {
   }
 
   void dispose() {
+    _flushReads.close();
     _callReceiptKeys.clear();
     _withdrawnCallOffers.clear();
     _groupSetupPublications.clear();

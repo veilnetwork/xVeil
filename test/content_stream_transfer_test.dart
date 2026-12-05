@@ -1112,6 +1112,53 @@ void main() {
       if (!gate.isCompleted) gate.complete();
     }
   });
+
+  test('source inventory retries share the actual pending read', () async {
+    await mB.dispose();
+    await sB.close();
+    final storage = _ContactReadGateStorage();
+    sB = storage;
+    await sB.open(password: 'b', createIfMissing: true);
+    mB = MessagingService(
+      tB,
+      sB,
+      contentPacing: Duration.zero,
+      plainFileStream: true,
+    );
+    // No available source, so the request ends after inventory rather than
+    // opening a real stream. The fixture holds only the read.
+    await sB.upsertContact(Contact(nodeId: a, status: ContactStatus.blocked));
+    storage.holdSources = true;
+    final cid = 'a' * 64;
+    try {
+      await runZoned(
+        () async {
+          for (var i = 0; i < 3; i++) {
+            await mB
+                .downloadContentFromAny([a], cid)
+                .timeout(const Duration(seconds: 2));
+            await Future<void>.delayed(const Duration(milliseconds: 85));
+          }
+          expect(storage.inventoryReads, 1);
+          expect(storage.release.isCompleted, false);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, p, z, d, c) => p.createTimer(
+            z,
+            d == const Duration(seconds: 15)
+                ? const Duration(milliseconds: 60)
+                : d == const Duration(seconds: 3)
+                ? const Duration(milliseconds: 20)
+                : d,
+            c,
+          ),
+        ),
+      );
+    } finally {
+      storage.release.complete();
+      await pumpEventQueue();
+    }
+  });
   test('repeated downloads share slow source inventory', () async {
     await mB.dispose();
     await sB.close();
@@ -5766,7 +5813,10 @@ void main() {
   test('single-holder plaintext resume probes a missing manifest before '
       'requesting only missing bytes', () async {
     final data = _rnd(700000, 62);
-    final manifest = ContentManifest.fromBytes('resume-without-offer.bin', data);
+    final manifest = ContentManifest.fromBytes(
+      'resume-without-offer.bin',
+      data,
+    );
     final cid = manifest.contentId;
     final serveReads = <({int offset, int length})>[];
     tA.peer = null; // No manifest or manifest reference reaches the receiver.

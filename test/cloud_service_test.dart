@@ -47,6 +47,7 @@ class _FakeSync implements CloudSyncPort {
   /// assert the holder would actually answer.
   bool enforceContentScope = false;
   Completer<bool>? postGate;
+  final folderAttempts = <String>[];
 
   @override
   Stream<void> get changes => controller.stream;
@@ -80,6 +81,7 @@ class _FakeSync implements CloudSyncPort {
 
   @override
   Future<bool> postFolder(CloudFolder folder) async {
+    folderAttempts.add(folder.id);
     if (throwPosts) throw StateError('transport unavailable');
     if (!connected) return false;
     final gate = postGate;
@@ -229,6 +231,39 @@ class _ExportProbeStorage extends HiddenVolumeStorage {
 }
 
 void main() {
+  test(
+    'reconciliation does not duplicate outstanding folder publication',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final received = StreamController<String>.broadcast();
+      final sync = _FakeSync(_id(1));
+      final service = CloudService(
+        storage,
+        sync,
+        contentReceived: received.stream,
+        integrityChecks: false,
+      );
+      addTearDown(storage.close);
+      addTearDown(received.close);
+      addTearDown(service.close);
+      await service.start();
+      final gate = sync.postGate = Completer<bool>();
+      try {
+        final folder = await service.createFolder('local');
+        expect(sync.folderAttempts, [folder.id]);
+        for (var i = 0; i < 3; i++) {
+          sync.controller.add(null);
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+        }
+        expect(sync.folderAttempts, [folder.id]);
+        expect(gate.isCompleted, false);
+      } finally {
+        sync.postGate = null;
+        gate.complete(true);
+      }
+    },
+  );
 
   test(
     'local cloud opens even when initial remote inventory misses its deadline',
@@ -650,9 +685,10 @@ void main() {
     expect(await b.adoptArchivedCloudEvents(rows), 0);
     expect((await b.listItems()).length, items.length);
 
-    await a.close();
-    await b.close();
-  });
+      await a.close();
+      await b.close();
+    },
+  );
 
   test(
     'an archived cloud index becomes visible only after publication',
@@ -2306,6 +2342,37 @@ void main() {
     },
   );
 
+  test('automatic replication admits only three different files at once', () async {
+    final source = _id(1), target = _id(2);
+    final records = <DeviceSyncRecord>[];
+    for (var i = 0; i < 6; i++) {
+      final item = CloudItem(id: 'remote-$i', kind: CloudItemKind.file,
+        name: 'file-$i', contentId: i.toRadixString(16).padLeft(64, '0'),
+        size: 12, createdAtMs: 10, modifiedAtMs: 10, revision: 1, deleted: false);
+      final claim = CloudReplicaClaim(itemId: item.id, deviceId: source,
+        contentId: item.contentId!, present: true, verifiedAtMs: 11, size: 12);
+      records.add((event: item.toEvent(), author: source));
+      records.add((event: claim.toEvent(), author: source));
+    }
+    final gate = Completer<bool>();
+    final sync = _FakeSync(target, seed: records)
+      ..memberList = [source, target]
+      ..onFetch = (_) => gate.future;
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final service = CloudService(storage, sync, contentReceived: const Stream.empty(), integrityChecks: false);
+    addTearDown(storage.close); addTearDown(service.close);
+    try {
+      await service.start();
+      await service.setProfile(const CloudReplicationProfile(mode: CloudReplicationMode.all));
+      await pumpEventQueue();
+      expect(sync.fetches, hasLength(3));
+    } finally {
+      gate.complete(false);
+      await service.close();
+    }
+  });
+
   test('concurrent cloud readers wait for the same stored download', () async {
     final storage = FakeHvContainer().storage();
     await storage.open(password: 'pw', createIfMissing: true);
@@ -3571,62 +3638,71 @@ void main() {
     },
   );
 
-  test('cloud deletion covers every known branch and survives restore', () async {
-    final storage = FakeHvContainer().storage();
-    await storage.open(password: 'pw', createIfMissing: true);
-    addTearDown(storage.close);
-    CloudService open() => CloudService(
-      storage,
-      _FakeSync(_id(1))..connected = false,
-      contentReceived: const Stream.empty(),
-      now: () => DateTime.fromMillisecondsSinceEpoch(1000),
-      integrityChecks: false,
-    );
-    CloudItem note(String byte, int revision, int timestamp) => CloudItem(
-      id: 'note_1',
-      kind: CloudItemKind.note,
-      name: 'Note',
-      contentId: byte * 64,
-      size: 1,
-      createdAtMs: 1,
-      modifiedAtMs: timestamp,
-      revision: revision,
-      deleted: false,
-      parentContentIds: ['a' * 64],
-    );
-    final recent = note('b', 2, 900);
-    final deeper = note('c', 4, 899);
-    final stale = note('d', 4, 1200);
-    final service = open();
-    addTearDown(service.close);
-    await service.adoptArchivedCloudEvents([recent.toEvent(), deeper.toEvent()]);
-    expect((await service.listItems()).single.contentId, recent.contentId);
-    await service.deleteItem(recent.id);
-    expect((await service.listItems(includeDeleted: true)).single.revision, 5);
-    await service.adoptArchivedCloudEvents([stale.toEvent()]);
-    expect(await service.listItems(), isEmpty);
-    expect(await service.restoreItem(recent.id), isTrue);
-    expect(
-      (await service.archivableCloudEvents())
-          .map(CloudItem.fromEvent)
-          .whereType<CloudItem>()
-          .where((item) => item.deleted)
-          .single
-          .revision,
-      5,
-    );
-    await service.close();
+  test(
+    'cloud deletion covers every known branch and survives restore',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      CloudService open() => CloudService(
+        storage,
+        _FakeSync(_id(1))..connected = false,
+        contentReceived: const Stream.empty(),
+        now: () => DateTime.fromMillisecondsSinceEpoch(1000),
+        integrityChecks: false,
+      );
+      CloudItem note(String byte, int revision, int timestamp) => CloudItem(
+        id: 'note_1',
+        kind: CloudItemKind.note,
+        name: 'Note',
+        contentId: byte * 64,
+        size: 1,
+        createdAtMs: 1,
+        modifiedAtMs: timestamp,
+        revision: revision,
+        deleted: false,
+        parentContentIds: ['a' * 64],
+      );
+      final recent = note('b', 2, 900);
+      final deeper = note('c', 4, 899);
+      final stale = note('d', 4, 1200);
+      final service = open();
+      addTearDown(service.close);
+      await service.adoptArchivedCloudEvents([
+        recent.toEvent(),
+        deeper.toEvent(),
+      ]);
+      expect((await service.listItems()).single.contentId, recent.contentId);
+      await service.deleteItem(recent.id);
+      expect(
+        (await service.listItems(includeDeleted: true)).single.revision,
+        5,
+      );
+      await service.adoptArchivedCloudEvents([stale.toEvent()]);
+      expect(await service.listItems(), isEmpty);
+      expect(await service.restoreItem(recent.id), isTrue);
+      expect(
+        (await service.archivableCloudEvents())
+            .map(CloudItem.fromEvent)
+            .whereType<CloudItem>()
+            .where((item) => item.deleted)
+            .single
+            .revision,
+        5,
+      );
+      await service.close();
 
-    final restarted = open();
-    addTearDown(restarted.close);
-    await restarted.adoptArchivedCloudEvents([stale.toEvent()]);
-    final restored = (await restarted.listItems()).single;
-    expect(restored.contentId, recent.contentId);
-    expect(
-      restarted.noteHeads(restored).map((head) => head.contentId),
-      unorderedEquals([recent.contentId, deeper.contentId]),
-    );
-  });
+      final restarted = open();
+      addTearDown(restarted.close);
+      await restarted.adoptArchivedCloudEvents([stale.toEvent()]);
+      final restored = (await restarted.listItems()).single;
+      expect(restored.contentId, recent.contentId);
+      expect(
+        restarted.noteHeads(restored).map((head) => head.contentId),
+        unorderedEquals([recent.contentId, deeper.contentId]),
+      );
+    },
+  );
 
   test(
     'trash retains every note branch across a restart and an archive',

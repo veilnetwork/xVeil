@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import '../core/async_read_scope.dart';
+
 import '../core/error_journal.dart';
 import '../data/storage/storage.dart';
 import '../domain/call_log.dart';
@@ -29,6 +31,7 @@ class CallLogPublisher {
   final Duration retryEvery;
   Timer? _timer;
   Future<bool>? _work;
+  final _reads = AsyncReadScope();
   bool _closed = false, _again = false, _seeded = false;
   String? _resumeAfter;
 
@@ -88,7 +91,12 @@ class CallLogPublisher {
     if (pending.isEmpty && (!linked || _seeded)) return true;
     final published = <String, CallLogEntry>{};
     if (linked) {
-      for (final row in await loadPublished()) {
+      for (final row in await _reads.read(
+        'published',
+        loadPublished,
+        const Duration(seconds: 5),
+        onClosed: () => throw StateError('publisher closed'),
+      )) {
         final old = published[row.id];
         if (old == null || compareCallLogEntries(row, old) > 0) {
           published[row.id] = row;
@@ -164,6 +172,7 @@ class CallLogPublisher {
 
   Future<void> close() async {
     _closed = true;
+    _reads.close();
     _timer?.cancel();
     _timer = null;
     await _work;

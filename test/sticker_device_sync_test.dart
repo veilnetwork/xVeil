@@ -220,15 +220,19 @@ void main() {
     await entered.future;
     await f.stickers.renamePack(id, 'Third');
     final third = f.sync.emit(id);
+    await f.stickers.renamePack(id, 'Fourth');
+    final fourth = f.sync.emit(id);
+    expect(identical(second, third), true);
+    expect(identical(third, fourth), true);
     expect(f.posted, hasLength(1));
     release.complete();
-    await Future.wait([second, third]);
+    await Future.wait([second, third, fourth]);
     expect(
       [for (final event in f.posted) event.payload['name']],
-      ['First', 'Second', 'Third'],
+      ['First', 'Second', 'Fourth'],
     );
     await f.sync.reconcile();
-    expect(f.posted.last.payload['name'], 'Third');
+    expect(f.posted.last.payload['name'], 'Fourth');
   });
 
   test(

@@ -267,10 +267,24 @@ class _SyncPort implements CloudCapabilitySyncPort {
   Stream<void> get changes => backend.changes.stream;
   @override
   Future<List<NodeId>> members() async => backend.members.values.toList();
+  Completer<void>? postGate, enteredPost;
+  Completer<void>? recordsGate;
+  Completer<void>? enteredRecords;
   @override
-  Future<List<DeviceSyncRecord>> records() async => [...backend.rows];
+  Future<List<DeviceSyncRecord>> records() async {
+    if (recordsGate case final gate?) {
+      if (!(enteredRecords?.isCompleted ?? true)) enteredRecords!.complete();
+      await gate.future;
+    }
+    return [...backend.rows];
+  }
+
   @override
   Future<bool> post(DeviceSyncEvent event) async {
+    if (postGate case final gate?) {
+      if (!(enteredPost?.isCompleted ?? true)) enteredPost!.complete();
+      await gate.future;
+    }
     backend.rows.add((event: event, author: _author));
     backend.changes.add(null);
     return true;
@@ -426,6 +440,154 @@ _publicDownloadFixture(
 }
 
 void main() {
+  test('capability bootstrap bounds pending inventory', () async {
+    final f = await _publicDownloadFixture(true);
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'new', createIfMissing: true);
+    final backend = _SyncBackend();
+    final gate = Completer<void>(), entered = Completer<void>();
+    final sync = _SyncPort(backend, 10)
+      ..recordsGate = gate
+      ..enteredRecords = entered;
+    final service = CloudCapabilityService(
+      storage,
+      f.network,
+      sync: sync,
+      now: () => DateTime(2030),
+      random: _Random(),
+    );
+    addTearDown(storage.close);
+    addTearDown(backend.changes.close);
+    addTearDown(service.close);
+    final listing = service.fetchFolderListing(f.link);
+    try {
+      await entered.future.timeout(const Duration(seconds: 2));
+      expect(
+        (await listing.timeout(const Duration(seconds: 4))).entries,
+        isNotEmpty,
+      );
+      expect(gate.isCompleted, false);
+    } finally {
+      gate.complete();
+      expect((await listing).entries, isNotEmpty);
+    }
+  });
+  test('capability republish does not hold metadata lane', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'owner', createIfMissing: true);
+    final backend = _SyncBackend(), network = _Network();
+    final sync = _SyncPort(backend, 10);
+    final service = CloudCapabilityService(
+      storage,
+      network,
+      sync: sync,
+      now: () => DateTime(2030),
+      random: _Random(),
+    );
+    addTearDown(storage.close);
+    addTearDown(backend.changes.close);
+    addTearDown(service.close);
+    await service.start();
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    final manifest = ContentManifest.fromBytes('first.bin', bytes);
+    await storage.storeFile(manifest.contentId, bytes);
+    await storage.storeFile(
+      'mf:${manifest.contentId}',
+      Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+    );
+    await service.createShare(
+      CloudItem(
+        id: 'first',
+        kind: CloudItemKind.file,
+        name: manifest.name,
+        contentId: manifest.contentId,
+        size: bytes.length,
+        createdAtMs: 1,
+        modifiedAtMs: 1,
+        revision: 1,
+        deleted: false,
+      ),
+    );
+    await pumpEventQueue();
+    final gate = sync.postGate = Completer<void>(),
+        entered = sync.enteredPost = Completer<void>();
+    backend.rows.clear();
+    backend.changes.add(null);
+    await entered.future.timeout(const Duration(seconds: 2));
+    final creating = service.createFolderShare(
+      folderId: 'other',
+      folderName: 'Other',
+      entries: [],
+    );
+    try {
+      await creating.timeout(const Duration(seconds: 1));
+      expect(service.listFolderShares(), hasLength(1));
+      expect(gate.isCompleted, false);
+    } finally {
+      sync.postGate = null;
+      gate.complete();
+      await creating;
+    }
+    expect(service.listFolderShares(), hasLength(1));
+  });
+  test(
+    'capability runtime inventory does not hold unrelated share creation',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'owner', createIfMissing: true);
+      final backend = _SyncBackend(), network = _Network();
+      final sync = _SyncPort(backend, 10);
+      final service = CloudCapabilityService(
+        storage,
+        network,
+        sync: sync,
+        now: () => DateTime(2030),
+        random: _Random(),
+      );
+      addTearDown(storage.close);
+      addTearDown(backend.changes.close);
+      addTearDown(service.close);
+      await service.start();
+      final gate = sync.recordsGate = Completer<void>(),
+          entered = sync.enteredRecords = Completer<void>();
+      backend.changes.add(null);
+      await entered.future.timeout(const Duration(seconds: 2));
+      final creating = service.createFolderShare(
+        folderId: 'other',
+        folderName: 'Other',
+        entries: [],
+      );
+      try {
+        await creating.timeout(const Duration(seconds: 1));
+        expect(service.listFolderShares(), hasLength(1));
+        expect(gate.isCompleted, false);
+      } finally {
+        sync.recordsGate = null;
+        gate.complete();
+        await creating;
+      }
+      expect(service.listFolderShares(), hasLength(1));
+    },
+  );
+  test('simultaneous folder listings share one return endpoint', () async {
+    final f = await _publicDownloadFixture(true);
+    final gate = Completer<void>();
+    f.network.sendGate = gate;
+    final first = f.recipient.fetchFolderListing(f.link),
+        second = f.recipient.fetchFolderListing(f.link);
+    try {
+      for (var i = 0; i < 200 && f.network.sent.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      await pumpEventQueue();
+      expect(f.network.endpoints, hasLength(2));
+      expect(f.network.sent, hasLength(1));
+    } finally {
+      gate.complete();
+      await Future.wait([first, second]);
+    }
+  });
+
   test(
     'return registration deadline retires late host without leaking it',
     () async {

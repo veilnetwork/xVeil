@@ -1331,6 +1331,20 @@ _missingCredentialFixture(
   );
 }
 
+class _PeerDocsGateStorage extends HiddenVolumeStorage {
+  _PeerDocsGateStorage() : super(FakeHvContainer().passwordOpener);
+  bool hold = false;
+  final entered = Completer<void>(), release = Completer<void>();
+  @override
+  Future<Uint8List?> loadFile(String id, {int? maxBytes}) async {
+    if (hold && id == 'group.peer.documents.v1') {
+      if (!entered.isCompleted) entered.complete();
+      await release.future;
+    }
+    return super.loadFile(id, maxBytes: maxBytes);
+  }
+}
+
 void main() {
   final hasVeilFfi = (Platform.environment['VEIL_FFI_DYLIB'] ?? '').isNotEmpty;
   final owner = _id(1);
@@ -1382,6 +1396,40 @@ void main() {
         callback,
       ),
     ));
+  });
+
+  test('group history preflight timeout permits later recovery', () async {
+    final storage = _PeerDocsGateStorage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final preparing = GroupService(storage, _FakeSigner(owner));
+    final one = await preparing.createGroup('One'),
+        two = await preparing.createGroup('Two');
+    await preparing.dispose();
+    final asked = <NodeId>[];
+    final service = GroupService(storage, _FakeSigner(owner),
+      send: (peer, group, json) async {
+        if ((jsonDecode(json) as Map)['sreq'] == 1) asked.add(group);
+      },
+    )..ownDevicesForGroupsOverride = () async => [_id(2)];
+    service.myDevice = _id(0x13);
+    addTearDown(storage.close);
+    addTearDown(service.dispose);
+    storage.hold = true;
+    final first = service.nudgeGroupSync(one, onlyMyDevices: true);
+    final second = service.nudgeGroupSync(two, onlyMyDevices: true);
+    try {
+      await storage.entered.future.timeout(const Duration(seconds: 2));
+      expect(await first.timeout(const Duration(seconds: 4)), 0);
+      expect(await second.timeout(const Duration(seconds: 4)), 0);
+      expect(asked, isEmpty);
+    } finally {
+      storage.release.complete();
+      await service.loadPeerDocuments();
+    }
+    for (var i = 0; i < 200 && asked.toSet().length < 2; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(asked.toSet(), {one, two});
   });
 
   /// Fresh storage + an owner-perspective service; extra services over the SAME

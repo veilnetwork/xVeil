@@ -107,9 +107,21 @@ Future<void> _retireSupersededCallRoutes(
       snapshot.invalidate(_MessagingOutbox._key(frame.peerHex, frame.frameId));
     }
     try {
-      final retired = await guarded.retireOutboxFramesIfCurrent(
-        obsolete: old,
-        retained: latest.frame,
+      final retired = await outbox._flushReads.read(
+        (
+          'route-retirement',
+          latest.frame.peerHex,
+          latest.frame.frameId,
+          jsonEncode(old.map((f) => [f.frameId, f.enqueuedAtMs]).toList()),
+        ),
+        () => outbox._retirements.runRequired(
+          () => guarded.retireOutboxFramesIfCurrent(
+            obsolete: old,
+            retained: latest.frame,
+          ),
+        ),
+        const Duration(seconds: 2),
+        onClosed: () => false,
       );
       if (owner._disposed) return;
       if (!retired) continue;

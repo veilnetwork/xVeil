@@ -102,10 +102,13 @@ class _Storage extends HiddenVolumeStorage {
     return super.loadMessages(id, limit: limit);
   }
 
+  Future<void> Function()? beforeInventory;
   @override
-  Future<List<Conversation>> loadConversations() async =>
-      (await super.loadConversations())
-        ..sort((a, b) => a.peer.nodeId.hex.compareTo(b.peer.nodeId.hex));
+  Future<List<Conversation>> loadConversations() async {
+    await beforeInventory?.call();
+    return (await super.loadConversations())
+      ..sort((a, b) => a.peer.nodeId.hex.compareTo(b.peer.nodeId.hex));
+  }
 }
 
 class _HeldReservation extends Fake implements RatchetPersistence {
@@ -277,6 +280,77 @@ void main() {
       if (sent.peer == _id(peer)) sent.id,
   ];
 
+  test('conversation inventory deadline releases recovery pass', () async {
+    await queue(2, 'first');
+    await queue(3, 'second');
+    final entered = Completer<void>(), release = Completer<void>();
+    storage.beforeInventory = () async {
+      if (!entered.isCompleted) entered.complete();
+      await release.future;
+    };
+    final first = service.flushOutbox();
+    try {
+      await entered.future.timeout(const Duration(seconds: 2));
+      await expectLater(
+        first.timeout(const Duration(seconds: 4)),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(ids(2), isEmpty);
+      expect(ids(3), isEmpty);
+      await expectLater(
+        service.flushOutbox(),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(ids(2), isEmpty);
+      expect(ids(3), isEmpty);
+    } finally {
+      storage.beforeInventory = null;
+      release.complete();
+      await pumpEventQueue();
+      await service.flushOutbox();
+      expect(ids(2), contains('first'));
+      expect(ids(3), contains('second'));
+    }
+  });
+  test('history retry deadlines retain actual read ownership', () async {
+    await queue(2, 'held history');
+    final release = Completer<void>();
+    var reads = 0;
+    storage.beforeConversationRead = (id) async {
+      if (id != _id(2).hex) return;
+      reads++;
+      await release.future;
+    };
+    try {
+      await runZoned(
+        () async {
+          for (var i = 0; i < 3; i++) {
+            await expectLater(
+              service.flushOutbox(),
+              throwsA(isA<TimeoutException>()),
+            );
+            await Future<void>.delayed(const Duration(milliseconds: 85));
+          }
+          expect(reads, 1);
+          expect(release.isCompleted, false);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, p, z, d, c) => p.createTimer(
+            z,
+            d == const Duration(seconds: 15)
+                ? const Duration(milliseconds: 60)
+                : d == const Duration(seconds: 2)
+                ? const Duration(milliseconds: 20)
+                : d,
+            c,
+          ),
+        ),
+      );
+    } finally {
+      release.complete();
+      await pumpEventQueue();
+    }
+  });
   test(
     'parked conversation read releases the pass for healthy retries',
     () async {
@@ -1286,15 +1360,16 @@ void main() {
       MessageStatus.sent,
     );
 
-    final reopened = MessagingService(transport, storage);
-    addTearDown(reopened.dispose);
-    await reopened.reconcileOnConnect();
-    expect(writes, ['first-expired', 'second-expired']);
-    expect(
-      (await storage.loadMessageById(_id(2).hex, 'second-expired'))?.status,
-      MessageStatus.failed,
-    );
-  });
+      final reopened = MessagingService(transport, storage);
+      addTearDown(reopened.dispose);
+      await reopened.reconcileOnConnect();
+      expect(writes, ['first-expired', 'second-expired']);
+      expect(
+        (await storage.loadMessageById(_id(2).hex, 'second-expired'))?.status,
+        MessageStatus.failed,
+      );
+    },
+  );
 
   test(
     'messages remain serial within a contact while others progress',
@@ -1488,6 +1563,26 @@ void main() {
       await Future.wait([a, b]);
     },
   );
+
+  test('stalled journal handoffs release retry lanes for later contacts', () async {
+    for (var peer = 2; peer <= 6; peer++) {
+      await queue(peer, 'msg-$peer');
+    }
+    final gate = Completer<void>();
+    service.onMessageStored = (peer, _) async {
+      if (peer != _id(6)) await gate.future;
+    };
+    try {
+      await expectLater(service.flushOutbox(), throwsA(isA<TimeoutException>()));
+      expect(ids(6), ['msg-6']);
+      expect(gate.isCompleted, false);
+    } finally {
+      gate.complete();
+      await pumpEventQueue();
+      await service.flushOutbox();
+    }
+    expect(ids(2), contains('msg-2'));
+  });
 
   test(
     'one contact journal cannot defer another contact or bypass persistence',

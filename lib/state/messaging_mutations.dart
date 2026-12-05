@@ -22,7 +22,16 @@ class _MessagingMutations {
     return result;
   }
 
-  Future<void> quiesce() => _deletionTail;
+  final _deletionEffects = <(String, String), Future<bool>>{};
+
+  Future<void> quiesce() async {
+    await _deletionTail;
+    await Future.wait(
+      _deletionEffects.values.map(
+        (work) => work.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+      ),
+    );
+  }
 
   /// Coalesce background retries. A failed first page must not starve later
   /// decisions, and repeated retry ticks must not build an unbounded queue.
@@ -44,10 +53,21 @@ class _MessagingMutations {
           }
           var complete = 0;
           for (final row in rows) {
-            if (_owner._disposed) break;
+            if (_owner._disposed || _deletionEffects.length >= 16) break;
             _repairCursor = pendingMessageDeletionKey(row);
+            if (_deletionEffects.containsKey((
+              row.conversationId,
+              row.messageId,
+            ))) {
+              continue;
+            }
             try {
-              if (await _finishDeletion(row, publisher: publisher)) complete++;
+              if (await _finishDeletion(
+                row,
+                publisher: publisher,
+              ).timeout(const Duration(seconds: 2))) {
+                complete++;
+              }
             } catch (_) {
               /* the tombstone retains every unfinished effect */
             }
@@ -61,6 +81,22 @@ class _MessagingMutations {
   }
 
   Future<bool> _finishDeletion(
+    PendingMessageDeletion pending, {
+    FutureOr<void> Function(NodeId, String)? publisher,
+  }) {
+    final key = (pending.conversationId, pending.messageId);
+    return _deletionEffects.putIfAbsent(key, () {
+      late final Future<bool> work;
+      work = _finishDeletionNow(pending, publisher: publisher).whenComplete(() {
+        if (identical(_deletionEffects[key], work)) {
+          _deletionEffects.remove(key);
+        }
+      });
+      return work;
+    });
+  }
+
+  Future<bool> _finishDeletionNow(
     PendingMessageDeletion pending, {
     FutureOr<void> Function(NodeId, String)? publisher,
   }) async {
@@ -226,12 +262,12 @@ class _MessagingMutations {
         if (publisher == null) {
           rememberDeleteCompleted(peer, id);
         } else if (!await _finishDeletion((
-              conversationId: peer.hex,
-              messageId: id,
-              mirrorPending: true,
-              peerPending: false,
-              contentId: null,
-            ), publisher: publisher)) {
+          conversationId: peer.hex,
+          messageId: id,
+          mirrorPending: true,
+          peerPending: false,
+          contentId: null,
+        ), publisher: publisher)) {
           throw StateError('Pending delete publication deferred');
         }
       }
@@ -375,8 +411,10 @@ class _MessagingMutations {
     String id, {
     required bool notifyDevices,
   }) async {
-    final contentId =
-        (await _owner._storage.loadMessageById(peer.hex, id))?.fileContentId;
+    final contentId = (await _owner._storage.loadMessageById(
+      peer.hex,
+      id,
+    ))?.fileContentId;
     await _owner._storage.deleteMessage(peer.hex, id);
     if (contentId != null) {
       await _owner._downloadResume.retireAutomaticAfterDeletion(contentId);

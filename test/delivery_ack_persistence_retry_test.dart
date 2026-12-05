@@ -108,6 +108,26 @@ class _HeldTargetRead extends HiddenVolumeStorage {
   }
 }
 
+class _SelectiveStatus extends HiddenVolumeStorage {
+  _SelectiveStatus(super.opener);
+  String? heldId;
+  final entered = Completer<void>(), release = Completer<void>();
+  final attempted = <String>[];
+  @override
+  Future<bool> markMessageStatus(
+    String peer,
+    String id,
+    MessageStatus status,
+  ) async {
+    if (status == MessageStatus.delivered) attempted.add(id);
+    if (id == heldId && status == MessageStatus.delivered) {
+      if (!entered.isCompleted) entered.complete();
+      await release.future;
+    }
+    return super.markMessageStatus(peer, id, status);
+  }
+}
+
 void main() {
   final peer = _id(2);
   Future<void> ack(MessagingService service, String id, [NodeId? sender]) =>
@@ -119,6 +139,57 @@ void main() {
         ),
       );
 
+  test('stalled receipt does not indefinitely hold other receipts', () async {
+    final backing = _CommitFault();
+    final storage = _SelectiveStatus(
+      ({required password, required bool create}) => backing,
+    );
+    await storage.open(password: 'fixture', createIfMissing: true);
+    final other = _id(3);
+    for (final p in [peer, other]) {
+      await storage.upsertContact(
+        Contact(nodeId: p, status: ContactStatus.accepted),
+      );
+    }
+    final service = MessagingService(_Link(), storage);
+    addTearDown(storage.close);
+    addTearDown(service.dispose);
+    for (final (p, id) in [(peer, 'first'), (other, 'second')]) {
+      await storage.appendMessage(
+        Message(
+          id: id,
+          conversationId: p.hex,
+          direction: MessageDirection.outgoing,
+          body: id,
+          timestamp: DateTime.now(),
+          status: MessageStatus.sent,
+        ),
+      );
+    }
+    backing.refuseStatus = true;
+    await ack(service, 'first', peer);
+    await ack(service, 'second', other);
+    backing.refuseStatus = false;
+    storage.heldId = 'first';
+    final flush = service.flushOutbox();
+    try {
+      await storage.entered.future.timeout(const Duration(seconds: 2));
+      await flush.timeout(const Duration(seconds: 4));
+      expect(
+        (await storage.loadMessageById(other.hex, 'second'))!.status,
+        MessageStatus.delivered,
+      );
+      expect(storage.attempted.where((id) => id == 'second'), hasLength(2));
+      expect(storage.release.isCompleted, false);
+    } finally {
+      storage.release.complete();
+      await flush;
+    }
+    expect(
+      (await storage.loadMessageById(other.hex, 'second'))!.status,
+      MessageStatus.delivered,
+    );
+  });
   testWidgets(
     'open chat observes recovery after a lost status commit response',
     (tester) async {

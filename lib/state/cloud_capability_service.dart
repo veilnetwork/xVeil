@@ -496,6 +496,11 @@ class CloudCapabilityService implements ArchiveCloud {
   final _publicLinkTasks = AsyncTasks();
   final _receivingContent = <String, Future<CloudCapability>>{};
   final _contentReads = AsyncReadScope();
+  final _listingFlights = <String, Future<CloudFolderListing>>{};
+  final _eventPosts = <String>{};
+  Future<void>? _syncReconcile;
+  bool _syncReconcilePending = false;
+
   static const contentProbeTimeout = Duration(seconds: 20);
   static const serviceCloseTimeout =
       CloudCapabilityReturnEndpoints.retirementTimeout;
@@ -576,7 +581,7 @@ class CloudCapabilityService implements ArchiveCloud {
         _syncTimer?.cancel();
         _syncTimer = Timer(
           const Duration(milliseconds: 250),
-          () => unawaited(_serialized(_reconcileSync)),
+          () => unawaited(_reconcileSync(background: true)),
         );
       });
     }
@@ -1067,13 +1072,23 @@ class CloudCapabilityService implements ArchiveCloud {
     if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) {
       throw StateError('folder capability expired');
     }
-    return _publicLinkTasks.runRequired(() async {
-      final listing = await _withFolderClient(
-        capability,
-        (client) => client.fetchListing(),
-      );
-      _requireOpen();
-      return listing;
+    return _listingFlights.putIfAbsent(link, () {
+      late final Future<CloudFolderListing> work;
+      work = _publicLinkTasks
+          .runRequired(() async {
+            final listing = await _withFolderClient(
+              capability,
+              (client) => client.fetchListing(),
+            );
+            _requireOpen();
+            return listing;
+          })
+          .whenComplete(() {
+            if (identical(_listingFlights[link], work)) {
+              _listingFlights.remove(link);
+            }
+          });
+      return work;
     });
   }
 
@@ -1607,39 +1622,81 @@ class CloudCapabilityService implements ArchiveCloud {
       }
       return false;
     }
-    try {
-      final post = _sync?.post(event);
-      if (post != null) unawaited(post.catchError((Object _) => false));
-    } catch (_) {}
+    _postEventOnce(event);
     return true;
   }
 
-  Future<void> _reconcileSync() async {
-    if (_closed) return;
+  void _postEventOnce(DeviceSyncEvent event) {
     final sync = _sync;
-    if (sync == null) return;
+    if (sync == null || _closed) return;
+    final key = event.toBody();
+    if (!_eventPosts.add(key)) return;
+    unawaited(
+      Future<bool>.sync(() => sync.post(event))
+          .then<void>((_) {}, onError: (Object _, StackTrace _) {})
+          .whenComplete(() => _eventPosts.remove(key)),
+    );
+  }
+
+  Future<void> _reconcileSync({bool background = false}) {
+    if (_closed || _sync == null) return Future.value();
+    if (_syncReconcile case final active?) {
+      _syncReconcilePending = true;
+      return active;
+    }
+    _syncReconcilePending = false;
+    return _syncReconcile = _readAndReconcile(background: background)
+        .whenComplete(() {
+          _syncReconcile = null;
+          if (!_closed && _syncReconcilePending) {
+            _syncTimer?.cancel();
+            _syncTimer = Timer(const Duration(milliseconds: 250),
+                () => unawaited(_reconcileSync(background: true)));
+          }
+        });
+  }
+
+  Future<void> _readAndReconcile({required bool background}) async {
+    final sync = _sync!;
     List<DeviceSyncRecord> remote;
     try {
-      remote = await sync.records();
+      remote = await _contentReads.read(
+        'sync-records',
+        sync.records,
+        const Duration(seconds: 2),
+        onClosed: () => <DeviceSyncRecord>[],
+      );
     } catch (_) {
+      if (!_closed) {
+        _syncTimer?.cancel();
+        _syncTimer = Timer(
+          const Duration(seconds: 2),
+          () => unawaited(_reconcileSync(background: true)),
+        );
+      }
       return;
     }
-    await _absorbCapabilityEvents([
-      for (final record in remote)
-        if (record.event.kind == DeviceSyncKind.cloudCapability) record.event,
-    ]);
-
-    final remoteBodies = {
-      for (final record in remote)
-        if (record.event.kind == DeviceSyncKind.cloudCapability)
-          record.event.toBody(),
-    };
-    for (final event in _events.values) {
-      if (!remoteBodies.contains(event.toBody())) {
-        try {
-          await sync.post(event);
-        } catch (_) {}
+    if (_closed) return;
+    Future<void> apply() async {
+      if (_closed) return;
+      await _absorbCapabilityEvents([
+        for (final record in remote)
+          if (record.event.kind == DeviceSyncKind.cloudCapability) record.event,
+      ]);
+      final remoteBodies = {
+        for (final record in remote)
+          if (record.event.kind == DeviceSyncKind.cloudCapability)
+            record.event.toBody(),
+      };
+      for (final event in _events.values) {
+        if (!remoteBodies.contains(event.toBody())) _postEventOnce(event);
       }
+    }
+
+    if (background) {
+      await _serialized(apply);
+    } else {
+      await apply();
     }
   }
 

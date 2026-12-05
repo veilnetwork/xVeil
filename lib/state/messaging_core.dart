@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:uuid/uuid.dart';
 
+import '../core/async_read_scope.dart';
 import '../core/ids.dart';
 import '../core/filesystem_errors.dart';
 import '../core/async_tasks.dart';
@@ -5086,7 +5087,7 @@ class MessagingService {
   final _pieceServeOwner = <String, NodeId>{};
   final _pieceServeWaiters = <String, Map<NodeId, PieceRequestFrame>>{};
   final _pieceServeInterest = <String, DateTime>{};
-  final _storedSourceReads = <String, Future<List<NodeId>>>{};
+  final _storedSourceReads = AsyncReadScope();
 
   // ── Stream-based bulk transfer (S2/S3) ──────────────────────────────────────
   // Large files ride veil's RELIABLE, window-flow-controlled stream instead of
@@ -5472,6 +5473,7 @@ class MessagingService {
     if (clearRequests != null) await clearRequests;
     final folderWrites = _conversationAdmin.pendingFolderWrites;
     if (folderWrites != null) await folderWrites;
+    _storedSourceReads.close();
     await _messageDelivery.quiesce();
     await largeFramesClosed;
     await postReceiptsClosed;

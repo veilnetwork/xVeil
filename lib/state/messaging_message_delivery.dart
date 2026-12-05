@@ -302,38 +302,52 @@ class _MessagingMessageDelivery {
     late final Future<void> work;
     work =
         (() async {
-          for (final key in keys) {
-            if (_owner._disposed || _owner.backgroundStashPaused) break;
-            if (!_pendingAckStatus.containsKey(key)) continue;
-            // An inbound writer already owns this effect. Maintenance must not
-            // wait behind its I/O or hold up unrelated conversation retries.
-            if (_ackStatusWrites.containsKey(key)) continue;
-            try {
-              final result = await _persistAckStatusResult(key.$1, key.$2);
-              if (_owner._disposed) break;
-              if (result.moved) {
-                try {
-                  _owner.onMessageStatusChanged?.call(
-                    NodeId.fromHex(key.$1),
-                    key.$2,
-                    MessageStatus.delivered,
-                  );
-                } finally {
-                  _owner._signal();
-                }
-              } else if (result.delivered) {
-                // A lost commit response left the open chat on its old view.
-                // Refresh from the verified read-back, without inventing a
-                // second transition for the own-device journal.
-                _owner._signal();
+          var next = 0;
+          Future<void> worker() async {
+            while (next < keys.length) {
+              if (_owner._disposed ||
+                  _owner.backgroundStashPaused ||
+                  _ackStatusWrites.length >= 16) {
+                break;
               }
-              _owner._mailboxDelivery.noteAcknowledged(key.$1, key.$2);
-            } catch (_) {
-              // Rotate failures so a damaged first page cannot starve other ACKs.
-              final receipt = _pendingAckStatus.remove(key);
-              if (receipt != null) _pendingAckStatus[key] = receipt;
+              final key = keys[next++];
+              if (!_pendingAckStatus.containsKey(key)) continue;
+              // An inbound writer already owns this effect. Maintenance must not
+              // wait behind its I/O or hold up unrelated conversation retries.
+              if (_ackStatusWrites.containsKey(key)) continue;
+              try {
+                await (() async {
+                  final result = await _persistAckStatusResult(key.$1, key.$2);
+                  if (_owner._disposed) return;
+                  if (result.moved) {
+                    try {
+                      _owner.onMessageStatusChanged?.call(
+                        NodeId.fromHex(key.$1),
+                        key.$2,
+                        MessageStatus.delivered,
+                      );
+                    } finally {
+                      _owner._signal();
+                    }
+                  } else if (result.delivered) {
+                    // A lost commit response left the open chat on its old view.
+                    // Refresh from the verified read-back, without inventing a
+                    // second transition for the own-device journal.
+                    _owner._signal();
+                  }
+                  _owner._mailboxDelivery.noteAcknowledged(key.$1, key.$2);
+                })().timeout(const Duration(seconds: 2));
+              } catch (_) {
+                // Rotate failures so a damaged first page cannot starve other ACKs.
+                final receipt = _pendingAckStatus.remove(key);
+                if (receipt != null) _pendingAckStatus[key] = receipt;
+              }
             }
           }
+
+          await Future.wait<void>([
+            for (var i = 0; i < keys.length && i < 4; i++) worker(),
+          ]);
         })().whenComplete(() {
           if (identical(_ackRetryPass, work)) _ackRetryPass = null;
         });
@@ -342,6 +356,7 @@ class _MessagingMessageDelivery {
   }
 
   Future<void> quiesce() async {
+    _retryReads.close();
     try {
       // A retry may be committing a failure status or repairing the durable
       // device log. Keep its storage alive until that admitted work settles.
@@ -513,7 +528,12 @@ class _MessagingMessageDelivery {
     if (_owner._disposed || _owner._expiryLifecycle.pending) return;
     if (_owner.backgroundStashPaused) return _retryCallFileOffers();
     _callFileOffers.clear();
-    final conversations = await _owner._storage.loadConversations();
+    final conversations = await _retryReads.read(
+      'conversation-inventory',
+      _owner._storage.loadConversations,
+      const Duration(seconds: 2),
+      onClosed: () => <Conversation>[],
+    );
     final accepted = {
       for (final conversation in conversations)
         if (conversation.peer.status == ContactStatus.accepted)
@@ -596,26 +616,18 @@ class _MessagingMessageDelivery {
     }
   }
 
-  final _retryHistoryReads = <String, Future<List<Message>>>{};
+  final _retryReads = AsyncReadScope();
 
   Future<List<Message>> _retryHistory(String id) {
-    final work = _retryHistoryReads.putIfAbsent(id, () {
-      late final Future<List<Message>> pending;
-      final storage = _owner._storage;
-      pending =
-          Future.sync(
-            () => storage is PendingRetryMessageReader
-                ? (storage as PendingRetryMessageReader)
-                      .loadPendingRetryMessages(id)
-                : storage.loadMessages(id),
-          ).timeout(const Duration(seconds: 15)).whenComplete(() {
-            if (identical(_retryHistoryReads[id], pending)) {
-              _retryHistoryReads.remove(id);
-            }
-          });
-      return pending;
-    });
-    return work.timeout(const Duration(seconds: 2));
+    final storage = _owner._storage;
+    return _retryReads.read(
+      ('history', id),
+      () => storage is PendingRetryMessageReader
+          ? (storage as PendingRetryMessageReader).loadPendingRetryMessages(id)
+          : storage.loadMessages(id),
+      const Duration(seconds: 2),
+      onClosed: () => <Message>[],
+    );
   }
 
   Future<void> _retryConversation(Conversation conversation) async {
@@ -692,7 +704,12 @@ class _MessagingMessageDelivery {
       // The conversation row becomes visible before its required device-log
       // commit. A timer/reconnect retry must respect the same durable boundary
       // as the initial send, including repair after an interrupted write.
-      if (!await _owner._deviceMirror.prepareStoredRetry(peer, message)) {
+      if (!await _retryReads.read(
+        ('handoff', peer.hex, message.id),
+        () => _owner._deviceMirror.prepareStoredRetry(peer, message),
+        const Duration(seconds: 2),
+        onClosed: () => false,
+      )) {
         continue;
       }
 

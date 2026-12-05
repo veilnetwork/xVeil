@@ -41,6 +41,7 @@ class StickerDeviceSync {
   final Future<bool> Function()? canPost;
   final Duration retryDelay;
   final Map<String, Future<void>> _queued = {};
+  final _nextEdit = <String, bool>{};
   Timer? _retryTimer;
   Future<void>? _reconciling;
   bool _disposed = false;
@@ -85,15 +86,21 @@ class StickerDeviceSync {
   /// slow earlier registration cannot post stale contents after a newer edit.
   Future<void> emit(String packId, {bool deleted = false}) {
     if (_disposed) return Future.value();
-    final prior = _queued[packId] ?? Future<void>.value();
-    final next = prior.then((_) => _emitNow(packId, deleted: deleted));
-    _queued[packId] = next;
-    unawaited(
-      next.whenComplete(() {
-        if (identical(_queued[packId], next)) _queued.remove(packId);
-      }),
-    );
-    return next;
+    _nextEdit[packId] = deleted;
+    return _queued.putIfAbsent(packId, () {
+      late final Future<void> work;
+      work =
+          Future<void>.microtask(() async {
+            while (!_disposed && _nextEdit.containsKey(packId)) {
+              final latest = _nextEdit.remove(packId)!;
+              await _emitNow(packId, deleted: latest);
+            }
+          }).whenComplete(() {
+            if (identical(_queued[packId], work)) _queued.remove(packId);
+            _nextEdit.remove(packId);
+          });
+      return work;
+    });
   }
 
   Future<void> _emitNow(String packId, {required bool deleted}) async {

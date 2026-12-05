@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -1968,15 +1969,21 @@ class CloudService implements ArchiveCloud {
     return entries;
   }
 
-  void _postFolderBestEffort(CloudFolder folder) {
-    try {
-      final attempt = _sync.postFolder(folder);
-      unawaited(attempt.catchError((_) => false));
-    } catch (_) {
-      // Folder rows are durable in the materialized index before publish;
-      // reconciliation backfills them like item rows.
-    }
+  final _publicationFlights = <String>{};
+
+  void _postOnce(DeviceSyncEvent event, Future<bool> Function() post) {
+    if (_closed) return;
+    final key = event.toBody();
+    if (!_publicationFlights.add(key)) return;
+    unawaited(
+      Future<bool>.sync(post)
+          .then<void>((_) {}, onError: (Object _, StackTrace _) {})
+          .whenComplete(() => _publicationFlights.remove(key)),
+    );
   }
+
+  void _postFolderBestEffort(CloudFolder folder) =>
+      _postOnce(folder.toEvent(), () => _sync.postFolder(folder));
 
   Future<void> _claimLocalContentBestEffort(CloudItem item) async {
     try {
@@ -2682,38 +2689,44 @@ class CloudService implements ArchiveCloud {
     }
   }
 
-  void _postItemBestEffort(CloudItem item) {
-    try {
-      final attempt = _sync.postItem(item);
-      unawaited(attempt.catchError((_) => false));
-    } catch (_) {
-      // A synchronous adapter failure is handled like an async transport
-      // failure. The encrypted materialized index remains the retry source.
-    }
-  }
+  void _postItemBestEffort(CloudItem item) =>
+      _postOnce(item.toEvent(), () => _sync.postItem(item));
 
-  void _postClaimBestEffort(CloudReplicaClaim claim) {
-    try {
-      final attempt = _sync.postClaim(claim);
-      unawaited(attempt.catchError((_) => false));
-    } catch (_) {
-      // Claims are durable locally before publish and reconcile backfills them.
-    }
-  }
+  void _postClaimBestEffort(CloudReplicaClaim claim) =>
+      _postOnce(claim.toEvent(), () => _sync.postClaim(claim));
 
-  void _autoReplicate() {
-    for (final item in _items.values) {
-      if (!_profile.wants(item)) continue;
-      final candidates = item.kind == CloudItemKind.note
-          ? noteHeads(item)
-          : [item];
-      for (final candidate in candidates) {
-        unawaited(
-          ensureLocal(
-            candidate,
-          ).then<void>((_) {}, onError: _recordVerificationFailure),
-        );
+  static const _autoReplicationLanes = 3;
+  final _autoReplicationActive = <String>{};
+  final _autoReplicationQueue = Queue<CloudItem>();
+
+  void _autoReplicate({bool freshPass = true}) {
+    if (_closed) return;
+    if (freshPass) {
+      _autoReplicationQueue.clear();
+      final scheduled = {..._autoReplicationActive};
+      for (final item in _items.values) {
+        if (!_profile.wants(item) || item.deleted) continue;
+        final candidates = item.kind == CloudItemKind.note ? noteHeads(item) : [item];
+        for (final candidate in candidates) {
+          final cid = candidate.contentId;
+          if (cid != null && scheduled.add(cid)) {
+            _autoReplicationQueue.add(candidate);
+          }
+        }
       }
+    }
+    while (_autoReplicationActive.length < _autoReplicationLanes &&
+        _autoReplicationQueue.isNotEmpty) {
+      final item = _autoReplicationQueue.removeFirst();
+      final cid = item.contentId!;
+      if (_autoReplicationActive.contains(cid)) continue;
+      _autoReplicationActive.add(cid);
+      unawaited(ensureLocal(item).then<void>(
+        (_) {}, onError: _recordVerificationFailure,
+      ).whenComplete(() {
+        _autoReplicationActive.remove(cid);
+        _autoReplicate(freshPass: false);
+      }));
     }
   }
 
@@ -2762,6 +2775,7 @@ class CloudService implements ArchiveCloud {
   Future<void> close() {
     _closed = true;
     _readScope.close();
+    _autoReplicationQueue.clear();
     for (final pending in _importReads) {
       if (!pending.isCompleted) {
         pending.completeError(const CloudServiceClosed());

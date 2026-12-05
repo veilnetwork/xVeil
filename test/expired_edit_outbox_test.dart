@@ -123,6 +123,31 @@ void main() {
       WireEnvelope.decode(frame.wire),
   ];
 
+  test('a parked edit validation does not stop another recipient', () async {
+    final other = _id(3);
+    await storage.upsertContact(Contact(nodeId: other, status: ContactStatus.accepted));
+    await storage.enqueueOutboxFrame('edit-first', peer.hex,
+      const WireEnvelope.edit('target', 'edited', seq: 2).withFrameId('edit-first').encode());
+    await storage.enqueueOutboxFrame('ordinary', other.hex,
+      const WireEnvelope.del('another').withFrameId('ordinary').encode());
+    final gate = Completer<void>(), entered = Completer<void>();
+    storage.afterOriginalRead = () async {
+      if (!entered.isCompleted) entered.complete();
+      await gate.future;
+    };
+    final flush = messaging.flushOutbox();
+    try {
+      await entered.future.timeout(const Duration(seconds: 2));
+      await flush.timeout(const Duration(seconds: 4));
+      expect(transport.wires.map(WireEnvelope.decode).map((e) => e.frameId), contains('ordinary'));
+      expect(transport.wires.map(WireEnvelope.decode).map((e) => e.frameId), isNot(contains('edit-first')));
+    } finally {
+      storage.afterOriginalRead = null;
+      gate.complete();
+      await flush;
+    }
+  });
+
   test(
     'expiry removes a real queued edit and preserves its sequence slot',
     () async {

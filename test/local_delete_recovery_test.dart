@@ -135,6 +135,46 @@ void main() {
   });
 
   test(
+    'stalled deletion publication does not indefinitely hold next intent',
+    () async {
+      await target(id: 'second');
+      service.onMessageDeleted = (_, _) async =>
+          throw StateError('journal temporarily refused');
+      await expectLater(
+        service.deleteMessageLocally('target'),
+        throwsStateError,
+      );
+      await expectLater(
+        service.deleteMessageLocally('second'),
+        throwsStateError,
+      );
+      final rows = await storage.pendingMessageDeletions();
+      expect(rows, hasLength(2));
+      final first = rows.first.messageId;
+      final other = rows.last.messageId;
+      final gate = Completer<void>(), entered = Completer<void>();
+      final published = <String>[];
+      service.onMessageDeleted = (_, id) async {
+        if (id == first) {
+          if (!entered.isCompleted) entered.complete();
+          await gate.future;
+        }
+        published.add(id);
+      };
+      final retry = service.retryPendingMessageDeletions();
+      try {
+        await entered.future.timeout(const Duration(seconds: 2));
+        await retry.timeout(const Duration(seconds: 4));
+        expect(published, contains(other));
+        expect(gate.isCompleted, false);
+      } finally {
+        gate.complete();
+        await retry;
+      }
+      expect(published, contains(other));
+    },
+  );
+  test(
     'local deletion retries publication after its message has disappeared',
     () async {
       var fail = true, calls = 0;

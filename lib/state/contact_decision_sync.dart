@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import '../core/async_read_scope.dart';
+
 import '../core/error_journal.dart';
 import '../core/ids.dart';
 import '../data/storage/storage.dart';
@@ -37,6 +39,7 @@ class ContactDecisionPublisher {
   final ErrorJournal journal;
   Timer? _timer;
   Future<bool>? _work;
+  final _reads = AsyncReadScope();
   bool _closed = false, _again = false;
   String? _cursor;
 
@@ -87,7 +90,12 @@ class ContactDecisionPublisher {
     }
     if (_closed || pending.isEmpty) return !_closed;
     final published = <String, List<DeviceSyncEvent>>{};
-    for (final event in await loadPublished()) {
+    for (final event in await _reads.read(
+      'published',
+      loadPublished,
+      const Duration(seconds: 5),
+      onClosed: () => throw StateError('publisher closed'),
+    )) {
       published.putIfAbsent(event.key, () => []).add(event);
     }
     if (_closed) return false;
@@ -149,6 +157,7 @@ class ContactDecisionPublisher {
 
   Future<void> close() async {
     _closed = true;
+    _reads.close();
     _timer?.cancel();
     _timer = null;
     await _work;

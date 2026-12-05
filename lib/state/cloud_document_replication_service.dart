@@ -1346,6 +1346,9 @@ class CloudDocumentReplicationService {
     return value;
   }
 
+  final _memberFileFlights = <Object, Future<CloudFileEntry?>>{};
+  final _memberFileProgress = <Object, Set<void Function(int, int)>>{};
+
   Future<CloudFileEntry?> _downloadSharedFolderFile(
     CloudCapabilityNetworkPort network,
     CloudMemberFolderStoragePort storage,
@@ -1391,65 +1394,116 @@ class CloudDocumentReplicationService {
     final content = manifest;
     final file = entry!;
     final key = epochKey;
-    try {
-      _requireMemberDownloadOpen();
-      final manifestId = '$kContentManifestFilePrefix${content.contentId}';
-      var payloadWasLocal = await _memberProbe(('has',content.contentId), () => storage.hasFile(content.contentId));
-      if (payloadWasLocal) {
-        _requireMemberDownloadOpen();
-        if (await _memberProbe(('has',manifestId), () => storage.hasFile(manifestId))) {
-          _requireMemberDownloadOpen();
-          return file;
-        }
-        // A previous attempt can leave a complete file without its manifest.
-        // Verify the saved bytes and fetch any piece that now fails the check.
-        for (var index = 0; index < content.pieceCount; index++) {
-          if (!await _hasVerifiedMemberPiece(storage, content, index)) {
-            payloadWasLocal = false;
-            break;
-          }
-        }
-      }
-      _requireMemberDownloadOpen();
-      if (!payloadWasLocal) {
-        if (content.pieceCount == 0) {
-          await storage.storeFile(
-            content.contentId,
-            Uint8List(0),
-            name: file.name,
-          );
-        } else {
-          await _fetchMemberFile(
-            network,
-            storage,
-            documentId: documentId,
-            currentEpoch: currentEpoch,
-            epochKey: key,
-            manifest: content,
-            fileName: file.name,
-            onProgress: onProgress,
-          );
-        }
-        _requireMemberDownloadOpen();
-        if (!await _memberProbe(('has',content.contentId), () => storage.hasFile(content.contentId))) {
-          throw StateError('stored member file is incomplete');
-        }
-      }
-      _requireMemberDownloadOpen();
-      final manifestWasLocal = await _memberProbe(('has',manifestId), () => storage.hasFile(manifestId));
-      if (!manifestWasLocal) {
-        _requireMemberDownloadOpen();
-        await storage.storeFile(
-          manifestId,
-          Uint8List.fromList(utf8.encode(jsonEncode(content.toJson()))),
-        );
-      }
-      _requireMemberDownloadOpen();
-      if (!payloadWasLocal || !manifestWasLocal) _scheduleMemberHostReconcile();
-      return file;
-    } finally {
+    final flightKey = (
+      documentId,
+      entryId,
+      currentEpoch,
+      content.contentId,
+      file.name,
+      file.manifest,
+    );
+    final listeners = _memberFileProgress.putIfAbsent(flightKey, () => {});
+    if (onProgress != null) listeners.add(onProgress);
+    final active = _memberFileFlights[flightKey];
+    if (active != null) {
       key.fillRange(0, key.length, 0);
+      try {
+        return await active == null ? null : file;
+      } finally {
+        listeners.remove(onProgress);
+      }
     }
+    late final Future<CloudFileEntry?> flight;
+    flight =
+        Future<CloudFileEntry?>.microtask(() async {
+          try {
+            _requireMemberDownloadOpen();
+            final manifestId =
+                '$kContentManifestFilePrefix${content.contentId}';
+            var payloadWasLocal = await _memberProbe((
+              'has',
+              content.contentId,
+            ), () => storage.hasFile(content.contentId));
+            if (payloadWasLocal) {
+              _requireMemberDownloadOpen();
+              if (await _memberProbe((
+                'has',
+                manifestId,
+              ), () => storage.hasFile(manifestId))) {
+                _requireMemberDownloadOpen();
+                return file;
+              }
+              // A previous attempt can leave a complete file without its manifest.
+              // Verify the saved bytes and fetch any piece that now fails the check.
+              for (var index = 0; index < content.pieceCount; index++) {
+                if (!await _hasVerifiedMemberPiece(storage, content, index)) {
+                  payloadWasLocal = false;
+                  break;
+                }
+              }
+            }
+            _requireMemberDownloadOpen();
+            if (!payloadWasLocal) {
+              if (content.pieceCount == 0) {
+                await storage.storeFile(
+                  content.contentId,
+                  Uint8List(0),
+                  name: file.name,
+                );
+              } else {
+                await _fetchMemberFile(
+                  network,
+                  storage,
+                  documentId: documentId,
+                  currentEpoch: currentEpoch!,
+                  epochKey: key,
+                  manifest: content,
+                  fileName: file.name,
+                  onProgress: (done, total) {
+                    for (final listener in listeners.toList()) {
+                      try {
+                        listener(done, total);
+                      } catch (_) {}
+                    }
+                  },
+                );
+              }
+              _requireMemberDownloadOpen();
+              if (!await _memberProbe((
+                'has',
+                content.contentId,
+              ), () => storage.hasFile(content.contentId))) {
+                throw StateError('stored member file is incomplete');
+              }
+            }
+            _requireMemberDownloadOpen();
+            final manifestWasLocal = await _memberProbe((
+              'has',
+              manifestId,
+            ), () => storage.hasFile(manifestId));
+            if (!manifestWasLocal) {
+              _requireMemberDownloadOpen();
+              await storage.storeFile(
+                manifestId,
+                Uint8List.fromList(utf8.encode(jsonEncode(content.toJson()))),
+              );
+            }
+            _requireMemberDownloadOpen();
+            if (!payloadWasLocal || !manifestWasLocal) {
+              _scheduleMemberHostReconcile();
+            }
+            return file;
+          } finally {
+            key.fillRange(0, key.length, 0);
+          }
+        }).whenComplete(() {
+          if (identical(_memberFileFlights[flightKey], flight)) {
+            _memberFileFlights.remove(flightKey);
+            _memberFileProgress.remove(flightKey);
+          }
+        });
+    _memberFileFlights[flightKey] = flight;
+    return flight;
   }
 
   Future<bool> _hasVerifiedMemberPiece(
@@ -1460,7 +1514,12 @@ class CloudDocumentReplicationService {
     _requireMemberDownloadOpen();
     final offset = index * manifest.pieceSize;
     final length = manifest.pieceLength(index);
-    final bytes = await _memberProbe(('piece',manifest.contentId,offset,length), () => storage.readFileRange(manifest.contentId,offset,length));
+    final bytes = await _memberProbe((
+      'piece',
+      manifest.contentId,
+      offset,
+      length,
+    ), () => storage.readFileRange(manifest.contentId, offset, length));
     return bytes != null && manifest.verifyPiece(index, bytes);
   }
 

@@ -17283,13 +17283,41 @@ class GroupService implements ArchiveGroups {
   /// overlay as live deltas; device groups retain all-device delivery.
   /// Cheap when in sync (one small JSON), and the reply path ships only what
   /// this device actually lacks.
+  final _documentSyncRetries = <Object>{};
+
+  Future<bool> _documentsReadyForSync(
+    Object key,
+    Future<void> Function() retry,
+  ) async {
+    final pending = loadPeerDocuments();
+    try {
+      await pending.timeout(const Duration(seconds: 2));
+      return _peerDocumentsLoaded && !_disposed;
+    } on TimeoutException {
+      // One follow-up per affected scope, only when the actual read settles.
+      // Do not advertise an empty, unverified history vector meanwhile.
+      if (_documentSyncRetries.add(key)) {
+        unawaited(pending.then<void>((_) async {
+          _documentSyncRetries.remove(key);
+          if (_disposed || !_peerDocumentsLoaded) return;
+          try {
+            await retry();
+          } catch (error) {
+            devLog(() => 'xVeil[group]: deferred sync failed (${error.runtimeType})');
+          }
+        }));
+      }
+      return false;
+    }
+  }
+
   Future<void> nudgeGroupSyncAll() async {
     if (_disposed) return;
     // Verification is synchronous, but peer documents are loaded from the
     // encrypted file store. Without this wait a cold-start vector can claim
     // to hold none of the device-signed rows already on disk, provoking a
     // whole-history reply from every sibling.
-    await loadPeerDocuments();
+    if (!await _documentsReadyForSync('all', nudgeGroupSyncAll)) return;
     // The device group also has a dedicated pointer. Include it even when a
     // restored index lacks its entry, so boot catch-up does not depend on a
     // full snapshot from the bridge.
@@ -17362,7 +17390,11 @@ class GroupService implements ArchiveGroups {
     if (send == null || _disposed) return 0;
     // Session and resume pulls may race the boot pass. They need the same
     // signer documents before they describe which rows this device holds.
-    await loadPeerDocuments();
+    if (!await _documentsReadyForSync((groupId, onlyMyDevices), () async {
+      await nudgeGroupSync(groupId, onlyMyDevices: onlyMyDevices);
+    })) {
+      return 0;
+    }
     final bundle = await load(groupId);
     if (bundle == null || _disposed) return 0;
     // The address must be resolved before the synchronous request builder.

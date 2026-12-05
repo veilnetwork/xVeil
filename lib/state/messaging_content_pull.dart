@@ -259,28 +259,31 @@ extension _MessagingContentPull on MessagingService {
     final out = <String, NodeId>{};
     try {
       if (storage is IncomingContentSourceLookup) {
-        final pending = _storedSourceReads.putIfAbsent(contentId, () {
-          late final Future<List<NodeId>> work;
-          work =
-              Future.sync(
-                () => (storage as IncomingContentSourceLookup)
-                    .incomingContentSourcePeers(contentId),
-              ).timeout(const Duration(seconds: 15)).whenComplete(() {
-                if (identical(_storedSourceReads[contentId], work)) {
-                  _storedSourceReads.remove(contentId);
-                }
-              });
-          return work;
-        });
-        return await pending.timeout(budget);
+        return await _storedSourceReads.read(
+          contentId,
+          () => (storage as IncomingContentSourceLookup)
+              .incomingContentSourcePeers(contentId),
+          budget,
+          onClosed: () => <NodeId>[],
+        );
       }
       final watch = Stopwatch()..start();
-      for (final conv in await storage.loadConversations().timeout(budget)) {
+      for (final conv in await _storedSourceReads.read(
+        'legacy-inventory',
+        storage.loadConversations,
+        budget,
+        onClosed: () => <Conversation>[],
+      )) {
         final remaining = budget - watch.elapsed;
         if (remaining <= Duration.zero) break;
         if (!conv.peer.canMessage) continue;
         final hasOffer =
-            (await storage.loadMessages(conv.id).timeout(remaining)).any(
+            (await _storedSourceReads.read(
+              ('legacy-history', conv.id),
+              () => storage.loadMessages(conv.id),
+              remaining,
+              onClosed: () => <Message>[],
+            )).any(
               (m) =>
                   m.direction == MessageDirection.incoming &&
                   (m.fileContentId == contentId || m.fileId == contentId),

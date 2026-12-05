@@ -2037,10 +2037,24 @@ void main() {
       expect(net.hostedSlots, [3]);
 
       // Member download over the member content path, verified end-to-end.
-      final fetched = await editorService.downloadSharedFolderFile(
-        documentId,
-        entry.id,
-      );
+      final entered = Completer<void>(), release = Completer<void>();
+      ownerFiles.beforeRead = () async {
+        if (!entered.isCompleted) entered.complete();
+        await release.future;
+      };
+      final beforeFetchHosts = net.hostedSlots.length;
+      final firstDownload = editorService.downloadSharedFolderFile(documentId, entry.id);
+      await entered.future.timeout(const Duration(seconds: 2));
+      final secondDownload = editorService.downloadSharedFolderFile(documentId, entry.id);
+      try {
+        await pumpEventQueue();
+        expect(net.hostedSlots.length, beforeFetchHosts + 1);
+      } finally {
+        ownerFiles.beforeRead = null;
+        release.complete();
+      }
+      final fetched = await firstDownload;
+      expect((await secondDownload)?.contentId, fetched?.contentId);
       expect(fetched, isNotNull);
       // ONE introduction point, which is what the layer below can give.
       //
