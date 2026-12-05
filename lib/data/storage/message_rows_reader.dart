@@ -1,4 +1,5 @@
 import '../../domain/chat.dart';
+import '../../core/ids.dart';
 import '../../domain/message_history_order.dart';
 import 'storage.dart';
 
@@ -66,4 +67,14 @@ Future<List<Message>> readMessageHistoryWindow(
     afterTimestampMs: afterTimestampMs,
     afterId: afterId,
   );
+}
+
+/// Retry projection: only outgoing, still-undelivered rows, in existing order.
+abstract interface class PendingRetryMessageReader {
+  Future<List<Message>> loadPendingRetryMessages(String conversationId);
+}
+
+/// History inventory needs names, not UI previews or unread counters.
+abstract interface class HistoryConversationIdsReader {
+  Future<List<NodeId>> loadHistoryConversationIds();
 }

@@ -228,6 +228,7 @@ class P2PEndpointService {
   final _sharing = <String>{};
   final _admissionInFlight =
       <String, Future<({bool admitted, bool hasCert})>>{};
+  final _punchInFlight = <String, Future<P2PPunchResult>>{};
   int _lastEndpointTimestamp = 0;
 
   /// Last time we asked whether the device we are ADDRESSING still holds a
@@ -311,7 +312,9 @@ class P2PEndpointService {
     final route = changedTo ?? routeFor(peer);
     try {
       if (!_disposed &&
-          await _messagingAllowsP2P(peer) &&
+          await _messagingAllowsP2P(
+            peer,
+          ).timeout(_endpointReadDeadline, onTimeout: () => false) &&
           !_disposed &&
           routeFor(peer) == route) {
         onDirectSessionUp?.call(peer);
@@ -849,36 +852,20 @@ class P2PEndpointService {
             device,
       ];
       if (targets.isEmpty) targets.add(peer); // legacy/no-device exchange
-      for (final target in targets) {
-        if (_disposed ||
-            !await _localAllowsP2P(
-              peer,
-            ).timeout(_endpointReadDeadline, onTimeout: () => false)) {
-          return false;
+      final winner = await _racePunches(peer, targets, punch);
+      if (winner != null &&
+          !_disposed &&
+          await _localAllowsP2P(
+            peer,
+          ).timeout(_endpointReadDeadline, onTimeout: () => false)) {
+        // Only a device already pinned above can become a physical route.
+        if (winner != peer) {
+          _liveDevice[peer.hex] = winner;
+        } else {
+          await _refreshRoute(peer);
         }
-        try {
-          final result = await punch(target.bytes);
-          if (_disposed ||
-              !await _localAllowsP2P(
-                peer,
-              ).timeout(_endpointReadDeadline, onTimeout: () => false)) {
-            return false;
-          }
-          if (result.connected || await _admitted(target)) {
-            await _refreshRoute(peer);
-            _fallbackReason.remove(peer.hex);
-            return true;
-          }
-          _fallbackReason[peer.hex] = result.reason;
-          devLog(
-            () =>
-                'xVeil[p2p]: hole punch for ${peer.short} '
-                'device=${target.short} did not connect (${result.reason})',
-          );
-        } catch (e) {
-          _fallbackReason[peer.hex] = 'direct punch failed';
-          devLog(() => 'xVeil[p2p]: hole punch failed for ${peer.short}: $e');
-        }
+        _fallbackReason.remove(peer.hex);
+        return true;
       }
     } else {
       _fallbackReason[peer.hex] = 'direct session unavailable';
@@ -887,6 +874,82 @@ class P2PEndpointService {
     // Rung 4 — relay fallback (the caller downgrades to relay). Reason stays
     // for the transport badge / log.
     return false;
+  }
+
+  Future<P2PPunchResult> _sharedPunch(
+    NodeId target,
+    Future<P2PPunchResult> Function(Uint8List) punch,
+  ) => _punchInFlight.putIfAbsent(target.hex, () {
+    late final Future<P2PPunchResult> work;
+    work = Future.sync(() => punch(target.bytes))
+        .timeout(const Duration(seconds: 11))
+        .whenComplete(() {
+          if (identical(_punchInFlight[target.hex], work)) {
+            _punchInFlight.remove(target.hex);
+          }
+        });
+    return work;
+  });
+
+  Future<NodeId?> _racePunches(
+    NodeId peer,
+    List<NodeId> targets,
+    Future<P2PPunchResult> Function(Uint8List) punch,
+  ) async {
+    final result = Completer<NodeId?>();
+    var next = 0;
+    var active = 0;
+    var backupStarted = false;
+    String reason = 'direct punch timed out';
+    final deadline = Timer(const Duration(seconds: 10), () {
+      if (!result.isCompleted) result.complete(null);
+    });
+    Future<void> worker() async {
+      active++;
+      try {
+        while (!_disposed && !result.isCompleted && next < targets.length) {
+          final target = targets[next++];
+          try {
+            if (!await _localAllowsP2P(
+              peer,
+            ).timeout(_endpointReadDeadline, onTimeout: () => false)) {
+              if (!result.isCompleted) result.complete(null);
+              return;
+            }
+            if (_disposed || result.isCompleted) return;
+            final observed = await _sharedPunch(target, punch);
+            if (_disposed || result.isCompleted) return;
+            if (observed.connected || await _admitted(target)) {
+              if (!result.isCompleted) result.complete(target);
+              return;
+            }
+            reason = observed.reason;
+          } catch (_) {
+            reason = 'direct punch failed';
+          }
+        }
+      } finally {
+        active--;
+        if ((next >= targets.length || _disposed) &&
+            active == 0 &&
+            !result.isCompleted) {
+          result.complete(null);
+        }
+      }
+    }
+
+    unawaited(worker());
+    final hedge = Timer(const Duration(milliseconds: 350), () {
+      if (!result.isCompleted && next < targets.length && !backupStarted) {
+        backupStarted = true;
+        unawaited(worker());
+      }
+    });
+    final winner = await result.future;
+    deadline.cancel();
+    hedge.cancel();
+    if (winner == null && !_disposed) _fallbackReason[peer.hex] = reason;
+    return winner;
   }
 
   Future<bool> _contactAdmitted(NodeId peer) async {
@@ -910,11 +973,13 @@ class P2PEndpointService {
       final key = peer.hex;
       final pending = _admissionInFlight.putIfAbsent(key, () {
         late final Future<({bool admitted, bool hasCert})> request;
-        request = Future.sync(() => _pnetStatus(peer.bytes)).whenComplete(() {
-          if (identical(_admissionInFlight[key], request)) {
-            _admissionInFlight.remove(key);
-          }
-        });
+        request = Future.sync(() => _pnetStatus(peer.bytes))
+            .timeout(const Duration(seconds: 5))
+            .whenComplete(() {
+              if (identical(_admissionInFlight[key], request)) {
+                _admissionInFlight.remove(key);
+              }
+            });
         return request;
       });
       // The Dart waiter can expire sooner than the native request. Retain the
@@ -1024,7 +1089,9 @@ class P2PEndpointService {
         } catch (_) {
           me = _myIdentity().nodeId;
         }
-        final ownSender = peer == me || await _isOwnDevice(peer);
+        final ownSender =
+            peer == me ||
+            await _isOwnDevice(peer).timeout(_endpointReadDeadline);
         if (_disposed) return;
         if (!ownSender) {
           NodeId? declared;
@@ -1258,7 +1325,10 @@ class P2PEndpointService {
       // A sibling's invite can present our shared identity key even though
       // the address is stored under the sibling's device ID.
       NodeId? alsoAccepts = presentsIdentity;
-      if (alsoAccepts == null && await _isOwnDevice(peer)) {
+      if (alsoAccepts == null &&
+          await _isOwnDevice(
+            peer,
+          ).timeout(_endpointReadDeadline, onTimeout: () => false)) {
         try {
           alsoAccepts = _myIdentity().nodeId;
         } catch (_) {
@@ -1270,7 +1340,10 @@ class P2PEndpointService {
           // Coalesce updates that arrive while waiting for consent. Keep the
           // lane until the old join responds, as joins overwrite the daemon's
           // stored address for this peer.
-          if (!await _localAllowsP2P(presentsIdentity ?? peer) || _disposed) {
+          if (!await _localAllowsP2P(
+                presentsIdentity ?? peer,
+              ).timeout(_endpointReadDeadline, onTimeout: () => false) ||
+              _disposed) {
             return;
           }
           changed = _dialing[key] = Completer<void>();

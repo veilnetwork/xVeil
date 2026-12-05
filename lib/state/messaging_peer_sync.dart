@@ -272,6 +272,8 @@ class _MessagingPeerSync {
   late final _expiry = _PeerHistoryExpiry(_owner);
 
   final Map<String, DateTime> _lastSentAt = {};
+  final _beaconInFlight = <String>{};
+  final _beaconInboundWhileSending = <String>{};
   final Map<String, DateTime> _lastActedAt = {};
   final Map<String, int> _unanswered = {};
 
@@ -417,7 +419,12 @@ class _MessagingPeerSync {
   static const _reconnectStreakLimit = 3;
 
   /// Any authenticated inbound proves that the peer is answering again.
-  void noteInbound(NodeId peer) => _unanswered.remove(peer.hex);
+  void noteInbound(NodeId peer) {
+    _unanswered.remove(peer.hex);
+    if (_beaconInFlight.contains(peer.hex)) {
+      _beaconInboundWhileSending.add(peer.hex);
+    }
+  }
 
   /// Are we still waiting on a hole from this peer?
   bool _awaitingHoleFrom(String peerHex) =>
@@ -443,23 +450,25 @@ class _MessagingPeerSync {
     // permanent ratchet state, and it is the second one that scales with the
     // roster. For a throttled peer with nothing outstanding, neither happens.
     if (throttled && !_awaitingHoleFrom(peer.hex)) return;
-    if (!throttled) {
-      _lastSentAt[peer.hex] = now;
-      _unanswered[peer.hex] = streak + 1;
-    }
 
     // Declare the prefix of our stream that no longer exists at the source.
     // Persisting it locally first keeps our own high-water and holes honest.
-    final selfHex = await _owner._selfHex();
-    final ownFloor = await _owner._storage.ownSyncFloor(peer.hex, selfHex);
+    final selfHex = await _owner._selfHex().timeout(const Duration(seconds: 3));
+    final ownFloor = await _owner._storage
+        .ownSyncFloor(peer.hex, selfHex)
+        .timeout(const Duration(seconds: 3));
     if (ownFloor > 0) {
       await _owner._storage.applyAuthorSyncFloor(peer.hex, selfHex, ownFloor);
     }
-    var sync = await _owner._storage.conversationSync(peer.hex);
+    var sync = await _owner._storage
+        .conversationSync(peer.hex)
+        .timeout(const Duration(seconds: 3));
     if (await _giveUpOnStuckHoles(peer, selfHex, sync)) {
       // The floor changed our own high-water; re-read so the beacon states
       // what we now actually hold rather than what we held a moment ago.
-      sync = await _owner._storage.conversationSync(peer.hex);
+      sync = await _owner._storage
+          .conversationSync(peer.hex)
+          .timeout(const Duration(seconds: 3));
     }
     final holes = <String, List<List<int>>>{
       for (final e in sync.holes.entries)
@@ -475,7 +484,9 @@ class _MessagingPeerSync {
       selfHex: selfHex,
       ownFloor: ownFloor,
     );
-    final identityHex = await _owner.selfIdentityHex?.call();
+    final identityHex = await _owner.selfIdentityHex?.call().timeout(
+      const Duration(seconds: 3),
+    );
     final declaredFloor = floorDeclaration(
       selfHex: selfHex,
       identityHex: identityHex,
@@ -499,6 +510,23 @@ class _MessagingPeerSync {
       if (ownAsk != null && ownAsk.hashes.isNotEmpty) 'oh': ownAsk.hashes,
       'ep': now.millisecondsSinceEpoch,
     });
+    devLog(
+      () =>
+          'xVeil[sync]: -> ${peer.short} hw=${sync.highWater} '
+          'holes=${holes.length}',
+    );
+    // A quiet check can use the existing route. A gap to recover or an
+    // explicit sync can still prepare a direct route alongside the beacon.
+    await _owner._send(
+      peer,
+      WireEnvelope.sync(body).encode(),
+      warmDirectRoute: force || holes.isNotEmpty || retry != null,
+    );
+    _lastSentAt[peer.hex] = now;
+    if (!_beaconInboundWhileSending.contains(peer.hex) &&
+        (_unanswered[peer.hex] ?? 0) == streak) {
+      _unanswered[peer.hex] = streak + 1;
+    }
     // Count the quiet round only on a round that actually SENDS: a throttled
     // pass emits nothing, so letting it escalate would back the cadence off
     // for beacons that were never on the wire.
@@ -514,18 +542,6 @@ class _MessagingPeerSync {
       _lastStated[peer.hex] = stated;
       _quiet.remove(peer.hex);
     }
-    devLog(
-      () =>
-          'xVeil[sync]: -> ${peer.short} hw=${sync.highWater} '
-          'holes=${holes.length}',
-    );
-    // A quiet check can use the existing route. A gap to recover or an
-    // explicit sync can still prepare a direct route alongside the beacon.
-    await _owner._send(
-      peer,
-      WireEnvelope.sync(body).encode(),
-      warmDirectRoute: force || holes.isNotEmpty || retry != null,
-    );
   }
 
   /// Stop waiting for a hole that has not moved for [_holeGiveUpRounds]
@@ -594,10 +610,16 @@ class _MessagingPeerSync {
   }
 
   void sendBestEffort(NodeId peer, {bool force = false}) {
+    if (!_beaconInFlight.add(peer.hex)) return;
     unawaited(
-      _send(peer, force: force).catchError((_) {
-        // Advisory reconciliation must not abort another in-flight operation.
-      }),
+      _send(peer, force: force)
+          .catchError((_) {
+            // Advisory reconciliation must not abort another in-flight operation.
+          })
+          .whenComplete(() {
+            _beaconInFlight.remove(peer.hex);
+            _beaconInboundWhileSending.remove(peer.hex);
+          }),
     );
   }
 

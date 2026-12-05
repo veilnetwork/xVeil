@@ -169,6 +169,8 @@ class HiddenVolumeStorage
         PreparedMessageBatchStore,
         PreparedOrderingBatchStore,
         MessageRowsReader,
+        PendingRetryMessageReader,
+        HistoryConversationIdsReader,
         IncomingContentSourceLookup,
         MessageSendReadFence,
         MessageHistoryWindowReader,
@@ -2090,19 +2092,67 @@ class HiddenVolumeStorage
     return out;
   }
 
-  @override
-  Future<List<Message>> loadMessageRows(String conversationId) =>
-      _serialized(() async {
-        final rows = await _scanLogCritical();
-        var grouped = _messageRowsByConversation;
-        if (grouped == null) {
-          grouped = <String, List<Message>>{};
-          for (final row in rows) {
-            (grouped[row.conversationId] ??= []).add(row);
-          }
-          _messageRowsByConversation = grouped;
+  Future<Map<String, List<Message>>> _conversationRowsCritical() async {
+    final rows = await _scanLogCritical();
+    var grouped = _messageRowsByConversation;
+    if (grouped == null) {
+      grouped = <String, List<Message>>{};
+      final pending = <String>{};
+      final history = <String>{};
+      for (final row in rows) {
+        (grouped[row.conversationId] ??= []).add(row);
+        if (row.direction == MessageDirection.outgoing &&
+            row.status == MessageStatus.sent &&
+            !row.reflectedEdit) {
+          pending.add(row.conversationId);
         }
-        return List<Message>.of(grouped[conversationId] ?? const []);
+        if (!isServiceEchoBody(row.body)) history.add(row.conversationId);
+      }
+      _messageRowsByConversation = grouped;
+      _retryConversationIds = pending;
+      _historyConversationIds = history;
+    }
+    return grouped;
+  }
+
+  @override
+  Future<List<Message>> loadMessageRows(String conversationId) => _serialized(
+    () async => List<Message>.of(
+      (await _conversationRowsCritical())[conversationId] ?? const [],
+    ),
+  );
+
+  @override
+  Future<List<NodeId>> loadHistoryConversationIds() => _serialized(() async {
+    await _conversationRowsCritical();
+    return [
+      for (final id in <String>{
+        ...await _contactIndex(),
+        ...?_historyConversationIds,
+      })
+        NodeId.fromHex(id),
+    ];
+  });
+
+  @override
+  Future<List<Message>> loadPendingRetryMessages(String conversationId) =>
+      _serialized(() async {
+        final grouped = await _conversationRowsCritical();
+        if (_retryConversationIds?.contains(conversationId) != true) return [];
+        final cached = _retryRowsByConversation.putIfAbsent(conversationId, () {
+          final rows = _sortDisplayRows(
+            List<Message>.of(grouped[conversationId] ?? const []),
+          );
+          return rows
+              .where(
+                (row) =>
+                    row.direction == MessageDirection.outgoing &&
+                    row.status == MessageStatus.sent &&
+                    !row.reflectedEdit,
+              )
+              .toList();
+        });
+        return List<Message>.of(cached);
       });
 
   @override
@@ -2177,10 +2227,20 @@ class HiddenVolumeStorage
     String conversationId, {
     int? limit,
   }) async {
-    final all = await _scanLog();
-    final sorted = all
-        .where((m) => m.conversationId == conversationId)
-        .toList();
+    final sorted = _sortDisplayRows(
+      await _serialized(
+        () async => List<Message>.of(
+          (await _conversationRowsCritical())[conversationId] ?? const [],
+        ),
+      ),
+    );
+    if (limit != null && limit > 0 && sorted.length > limit) {
+      return sorted.sublist(sorted.length - limit);
+    }
+    return sorted;
+  }
+
+  List<Message> _sortDisplayRows(List<Message> sorted) {
     // DETERMINISTIC, cross-device-stable display order (EVENT-LOG-SYNC-DESIGN.md
     // §15.1 R-ORDER): sort by (effective_ts, author, seq), id as the final
     // tiebreak. Now that (author, seq) travels on the wire and is identical on
@@ -2230,14 +2290,6 @@ class HiddenVolumeStorage
       final s = (a.orderSeq ?? 0).compareTo(b.orderSeq ?? 0);
       return s != 0 ? s : a.id.compareTo(b.id);
     });
-    // Pagination tail: return only the most-recent [limit]. NOTE: the underlying
-    // _scanLog() is still O(whole log) — the per-conversation prefix range scan
-    // that makes this O(window) is the deferred storage-foundation step
-    // (EVENT-LOG-SYNC-DESIGN.md §15.4). For now this bounds the UI render +
-    // the decrypt-to-Message work to the window, which is the visible win.
-    if (limit != null && limit > 0 && sorted.length > limit) {
-      return sorted.sublist(sorted.length - limit);
-    }
     return sorted;
   }
 
@@ -8106,12 +8158,18 @@ class HiddenVolumeStorage
   // including in-place tombstones which do not advance the log frontier.
   Map<String, MessageHistoryKeyIndex>? _messageHistoryIndexes;
   Map<String, List<Message>>? _messageRowsByConversation;
+  Set<String>? _retryConversationIds;
+  Set<String>? _historyConversationIds;
+  final _retryRowsByConversation = <String, List<Message>>{};
   Map<String, Map<String, int>>? _editSeqsByConversation;
 
   void _invalidateMessageReadViews() {
     _scanResult = null;
     _messageHistoryIndexes = null;
     _messageRowsByConversation = null;
+    _retryConversationIds = null;
+    _historyConversationIds = null;
+    _retryRowsByConversation.clear();
     _editSeqsByConversation = null;
   }
 

@@ -22,6 +22,23 @@ class _Storage extends HiddenVolumeStorage {
     : super(({required password, required create}) => FakeKvLogStore());
   final failedReads = <String>{};
   Object? reconnectWriteFailure;
+  Future<void> Function(String id)? beforeConversationRead;
+  bool failSyncFloor = false;
+  int syncFloorReads = 0;
+  @override
+  Future<int> ownSyncFloor(String id, String author) async {
+    syncFloorReads++;
+    if (failSyncFloor) throw StateError('fixture storage unavailable');
+    return super.ownSyncFloor(id, author);
+  }
+
+  @override
+  Future<List<Message>> loadPendingRetryMessages(String id) async {
+    await beforeConversationRead?.call(id);
+    if (failedReads.contains(id)) throw StateError('damaged conversation');
+    return super.loadPendingRetryMessages(id);
+  }
+
   Future<void> Function(String id)? beforeFailureWrite;
   Future<void> Function(String id)? beforeDeletedRead;
   Future<void> Function(String id, bool deleted)? afterDeletedRead;
@@ -120,6 +137,7 @@ class _Transport implements VeilTransport, OverlaySessionAdmissionTransport {
   final gates = <String, Completer<void>>{};
   final failAfterGate = <String>{};
   final sent = <({NodeId peer, String id})>[];
+  int beacons = 0;
   final callFrameIds = <String?>[];
   final fileFrames = <WireEnvelope>[];
   final historyFrames = <WireEnvelope>[];
@@ -135,6 +153,7 @@ class _Transport implements VeilTransport, OverlaySessionAdmissionTransport {
     bool anonymous = false,
   }) async {
     final frame = WireEnvelope.decode(bytes);
+    if (frame.kind == WireKind.sync) beacons++;
     if (frame.kind == WireKind.callSignal) callFrameIds.add(frame.frameId);
     if (frame.kind == WireKind.contentReoffer) reofferRequests.add(frame);
     if (const {
@@ -258,6 +277,58 @@ void main() {
       if (sent.peer == _id(peer)) sent.id,
   ];
 
+  test(
+    'parked conversation read releases the pass for healthy retries',
+    () async {
+      await queue(2, 'slow history');
+      await queue(3, 'first healthy');
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      storage.beforeConversationRead = (id) async {
+        if (id == _id(2).hex) {
+          if (!entered.isCompleted) entered.complete();
+          await release.future;
+        }
+      };
+      final first = service.flushOutbox().then<void>(
+        (_) {},
+        onError: (Object error) {
+          expect(error, isA<TimeoutException>());
+        },
+      );
+      try {
+        await entered.future.timeout(const Duration(seconds: 3));
+        await barrier();
+        expect(ids(3), ['first healthy']);
+        await queue(3, 'second healthy', seq: 2);
+        await first.timeout(const Duration(seconds: 3));
+        await expectLater(
+          service.flushOutbox(),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(ids(3), contains('second healthy'));
+        expect(release.isCompleted, isFalse);
+      } finally {
+        release.complete();
+        await first;
+        await flush();
+        expect(ids(3), contains('second healthy'));
+      }
+    },
+  );
+  test('failed sync preparation does not consume beacon throttle', () async {
+    await queue(2, 'pending');
+    storage.failSyncFloor = true;
+    await flush();
+    await barrier();
+    expect(storage.syncFloorReads, 1);
+    expect(transport.beacons, 0);
+    storage.failSyncFloor = false;
+    await flush();
+    await barrier();
+    expect(storage.syncFloorReads, 2);
+    expect(transport.beacons, 1);
+  });
   for (final nativeAdmission in [true, false]) {
     test('recovered overlay wakes backed-off messages and calls '
         '(native admission: $nativeAdmission)', () async {

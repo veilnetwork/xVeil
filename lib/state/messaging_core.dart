@@ -5076,6 +5076,10 @@ class MessagingService {
   /// lands mid-serve is skipped; the receiver's re-request loop re-asks for
   /// whatever is still missing once the current serve finishes.
   final Set<String> _servingNow = {};
+  final _pieceServeOwner = <String, NodeId>{};
+  final _pieceServeWaiters = <String, Map<NodeId, PieceRequestFrame>>{};
+  final _pieceServeInterest = <String, DateTime>{};
+  final _storedSourceReads = <String, Future<List<NodeId>>>{};
 
   // ── Stream-based bulk transfer (S2/S3) ──────────────────────────────────────
   // Large files ride veil's RELIABLE, window-flow-controlled stream instead of

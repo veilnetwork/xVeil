@@ -91,6 +91,37 @@ void main() {
   });
 
   test(
+    'retry and inventory projections exclude unnecessary history and stay current',
+    () async {
+      final a = _id(2), b = _id(3), c = _id(4);
+      await storage.upsertContact(Contact(nodeId: a));
+      await storage.upsertContact(Contact(nodeId: c));
+      await storage.appendMessage(_localRow('sent1', a.hex));
+      await storage.appendMessage(_localRow('sent2', a.hex));
+      await storage.appendMessage(
+        _msg(
+          conv: b.hex,
+          dir: MessageDirection.incoming,
+          body: 'received',
+          ts: DateTime(2020),
+        ),
+      );
+      await storage.markMessageStatus(a.hex, 'sent1', MessageStatus.delivered);
+      expect((await storage.loadPendingRetryMessages(a.hex)).map((m) => m.id), [
+        'sent2',
+      ]);
+      expect(await storage.loadPendingRetryMessages(b.hex), isEmpty);
+      expect((await storage.loadHistoryConversationIds()).toSet(), {a, b, c});
+      await storage.markMessageStatus(a.hex, 'sent2', MessageStatus.delivered);
+      expect(await storage.loadPendingRetryMessages(a.hex), isEmpty);
+      await storage.appendMessage(_localRow('sent3', a.hex));
+      expect((await storage.loadPendingRetryMessages(a.hex)).map((m) => m.id), [
+        'sent3',
+      ]);
+    },
+  );
+
+  test(
     'conversation history and edit projections stay fresh across mutations',
     () async {
       final a = _id(2).hex, b = _id(3).hex;

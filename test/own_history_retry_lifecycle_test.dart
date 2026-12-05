@@ -21,6 +21,16 @@ class _Storage extends HiddenVolumeStorage {
   Completer<void>? barrier;
   bool entered = false;
   @override
+  Future<List<NodeId>> loadHistoryConversationIds() async {
+    final pending = barrier;
+    if (pending != null) {
+      entered = true;
+      await pending.future;
+    }
+    return super.loadHistoryConversationIds();
+  }
+
+  @override
   Future<List<Conversation>> loadConversations() async {
     final pending = barrier;
     if (pending != null) {

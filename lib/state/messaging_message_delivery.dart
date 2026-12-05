@@ -596,18 +596,44 @@ class _MessagingMessageDelivery {
     }
   }
 
+  final _retryHistoryReads = <String, Future<List<Message>>>{};
+
+  Future<List<Message>> _retryHistory(String id) {
+    final work = _retryHistoryReads.putIfAbsent(id, () {
+      late final Future<List<Message>> pending;
+      final storage = _owner._storage;
+      pending =
+          Future.sync(
+            () => storage is PendingRetryMessageReader
+                ? (storage as PendingRetryMessageReader)
+                      .loadPendingRetryMessages(id)
+                : storage.loadMessages(id),
+          ).timeout(const Duration(seconds: 15)).whenComplete(() {
+            if (identical(_retryHistoryReads[id], pending)) {
+              _retryHistoryReads.remove(id);
+            }
+          });
+      return pending;
+    });
+    return work.timeout(const Duration(seconds: 2));
+  }
+
   Future<void> _retryConversation(Conversation conversation) async {
     final peer = conversation.peer.nodeId;
     final consent = _owner._realtimeControl;
-    final epoch = await consent._acceptedContactEpoch(peer);
+    final epoch = await consent
+        ._acceptedContactEpoch(peer)
+        .timeout(const Duration(seconds: 2));
     bool isCurrent() =>
         !_owner.backgroundStashPaused && consent._consentCurrent(peer, epoch);
     if (!isCurrent()) return;
     _owner._sendSyncBestEffort(peer);
-    final cutoff = await _owner.disappearingCutoffOf(peer);
+    final cutoff = await _owner
+        .disappearingCutoffOf(peer)
+        .timeout(const Duration(seconds: 2));
     if (!isCurrent()) return;
     final messages = [
-      for (final message in await _owner._storage.loadMessages(conversation.id))
+      for (final message in await _retryHistory(conversation.id))
         if (cutoff == null || message.timestamp.isAfter(cutoff)) message,
     ];
     if (!isCurrent()) return;

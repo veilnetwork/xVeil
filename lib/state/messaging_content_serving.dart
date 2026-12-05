@@ -233,7 +233,7 @@ class _MessagingContentServing {
 
   Future<void> _close(ServeSource source) async {
     try {
-      await source.close();
+      await source.close().timeout(const Duration(seconds: 2));
     } catch (_) {}
   }
 }

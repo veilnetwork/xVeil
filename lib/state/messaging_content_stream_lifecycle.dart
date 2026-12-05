@@ -312,6 +312,49 @@ class _MessagingContentStreamLifecycle {
     }
   }
 
+  Future<T> sourceIo<T>(
+    Future<T> Function() run, {
+    void Function(T)? lateResult,
+  }) async {
+    if (_closing) throw StateError('file source retired');
+    final result = Completer<T>();
+    void retire() {
+      if (!result.isCompleted) {
+        result.completeError(StateError('file source retired'));
+      }
+    }
+
+    _destinationWaiters.add(retire);
+    try {
+      unawaited(
+        Future<T>.sync(run).then<void>(
+          (value) {
+            if (result.isCompleted) {
+              lateResult?.call(value);
+            } else {
+              result.complete(value);
+            }
+          },
+          onError: (Object error, StackTrace stack) {
+            if (!result.isCompleted) result.completeError(error, stack);
+          },
+        ),
+      );
+      final timer = Timer(const Duration(seconds: 15), () {
+        if (!result.isCompleted) {
+          result.completeError(TimeoutException('file source I/O'));
+        }
+      });
+      try {
+        return await result.future;
+      } finally {
+        timer.cancel();
+      }
+    } finally {
+      _destinationWaiters.remove(retire);
+    }
+  }
+
   Future<void> abortPulls(String contentId) async {
     retirePull(contentId);
     final streams = _pullStreams[contentId]?.toList(growable: false);

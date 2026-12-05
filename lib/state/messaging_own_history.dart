@@ -870,8 +870,15 @@ class _MessagingOwnHistory {
         final after = query['after'];
         if (after != null && !_hex(after)) return;
         final peers = <String>[];
-        for (final conversation in await _owner._storage.loadConversations()) {
-          final peer = conversation.peer.nodeId;
+        final storage = _owner._storage;
+        final ids = storage is HistoryConversationIdsReader
+            ? await (storage as HistoryConversationIdsReader)
+                  .loadHistoryConversationIds()
+            : [
+                for (final conversation in await storage.loadConversations())
+                  conversation.peer.nodeId,
+              ];
+        for (final peer in ids) {
           if (peer.hex == await _owner.selfIdentityHex?.call() ||
               await _owner._isSiblingDevice(peer) ||
               (after is String && peer.hex.compareTo(after) <= 0)) {

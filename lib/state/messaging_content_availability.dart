@@ -385,7 +385,12 @@ class _MessagingContentAvailability {
     );
     Timer? retryTimer;
     try {
-      if (!identical(await consent._acceptedContactEpoch(peer), epoch) ||
+      if (!identical(
+            await consent
+                ._acceptedContactEpoch(peer)
+                .timeout(const Duration(seconds: 3), onTimeout: () => null),
+            epoch,
+          ) ||
           !isCurrent()) {
         return false;
       }
@@ -413,14 +418,21 @@ class _MessagingContentAvailability {
         return admitted;
       }
 
-      if (receipt == null) return await send();
+      if (receipt == null) {
+        return await send().timeout(_reofferTimeout, onTimeout: () => false);
+      }
 
       Future<void> sendUntilConfirmed() async {
         for (var attempt = 0; attempt < _maxRetryReofferSends; attempt++) {
           if (receipt.isCompleted) return;
           if ((attempt > 0 &&
                   !identical(
-                    await consent._acceptedContactEpoch(peer),
+                    await consent
+                        ._acceptedContactEpoch(peer)
+                        .timeout(
+                          const Duration(seconds: 3),
+                          onTimeout: () => null,
+                        ),
                     epoch,
                   )) ||
               !await send()) {

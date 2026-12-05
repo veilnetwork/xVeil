@@ -119,6 +119,7 @@ class _Harness {
 
   /// The running node's TRANSPORT id (a sibling's differs from the identity).
   NodeId? selfNode;
+  Future<bool> Function(NodeId)? ownDeviceHandler;
 
   /// Runs INSIDE the local-address mint — after `maybeShare` has taken the
   /// policy answer and before it sends. The seam exists so a test can put an
@@ -184,7 +185,8 @@ class _Harness {
       if (err != null) throw err;
       return ownDeviceTargets;
     },
-    isOwnDevice: (p) async => ownDevices.contains(p.hex),
+    isOwnDevice: (p) async =>
+        await ownDeviceHandler?.call(p) ?? ownDevices.contains(p.hex),
     selfNode: () async => selfNode ?? _identity().nodeId,
     attemptHolePunch: injectPunch
         ? (peer) async {
@@ -198,6 +200,128 @@ class _Harness {
 }
 
 void main() {
+  test('a parked first punch does not delay a reachable second device', () {
+    fakeAsync((time) {
+      final h = _Harness(injectPunch: true);
+      final identity = _peer(0x71), first = _peer(0x72), second = _peer(0x73);
+      final gate = Completer<P2PPunchResult>();
+      h.punchHandler = (target) async {
+        if (NodeId(target) == first) return gate.future;
+        h.admittedDevices.add(second.hex);
+        return (connected: true, reason: 'fixture direct');
+      };
+      for (final entry in [(first, 7), (second, 8)]) {
+        h.messaging.onP2PEndpoints!(
+          identity,
+          jsonEncode({
+            'v': 1,
+            'ts': entry.$2,
+            'd': entry.$1.hex,
+            'e': [_inviteUri(0x71)],
+          }),
+        );
+        time.flushMicrotasks();
+      }
+      bool? ready;
+      unawaited(
+        h.svc
+            .ensureReady(identity, budget: Duration.zero)
+            .then((v) => ready = v),
+      );
+      time.elapse(const Duration(seconds: 5));
+      expect(ready, isTrue);
+      expect(h.punchCalls.map(NodeId.new), [first, second]);
+      expect(gate.isCompleted, isFalse);
+      gate.complete((connected: false, reason: 'fixture timeout'));
+      time.flushMicrotasks();
+      h.svc.dispose();
+    });
+  });
+  test('a parked admission read retires after native deadline', () {
+    fakeAsync((time) {
+      final h = _Harness();
+      final gate = Completer<bool>();
+      h.admissionHandler = () => gate.future;
+      bool? first, later;
+      unawaited(
+        h.svc
+            .ensureReady(_peer(8), budget: Duration.zero)
+            .then((v) => first = v),
+      );
+      time.elapse(const Duration(seconds: 1));
+      expect(first, isFalse);
+      h.admissionHandler = () async => true;
+      time.elapse(const Duration(minutes: 5));
+      unawaited(
+        h.svc
+            .ensureReady(_peer(8), budget: Duration.zero)
+            .then((v) => later = v),
+      );
+      time.elapse(const Duration(seconds: 1));
+      expect(later, isTrue);
+      expect(h.admissionReads, 2);
+      gate.complete(false);
+      time.flushMicrotasks();
+      h.svc.dispose();
+    });
+  });
+  test('parked sibling lookup does not permanently hold updated address', () {
+    fakeAsync((time) {
+      final h = _Harness(admitOnJoin: true);
+      final gate = Completer<bool>();
+      var calls = 0;
+      h.ownDeviceHandler = (_) {
+        return ++calls == 2 ? gate.future : Future.value(false);
+      };
+      final peer = _peer(4);
+      final first = _inviteUri(4, host: '192.0.2.1');
+      final second = _inviteUri(4, host: '192.0.2.2');
+      h.messaging.onP2PEndpoints!(
+        peer,
+        jsonEncode({
+          'v': 1,
+          'ts': 1,
+          'e': [first],
+        }),
+      );
+      time.flushMicrotasks();
+      expect(calls, greaterThanOrEqualTo(2));
+      h.messaging.onP2PEndpoints!(
+        peer,
+        jsonEncode({
+          'v': 1,
+          'ts': 2,
+          'e': [second],
+        }),
+      );
+      time.elapse(const Duration(minutes: 5));
+      expect(h.svc.knownEndpoints(peer), [second]);
+      expect(h.joined, [second]);
+      expect(gate.isCompleted, isFalse);
+      gate.complete(false);
+      time.flushMicrotasks();
+      expect(h.joined, [second]);
+      h.svc.dispose();
+    });
+  });
+  test('overlapping readiness checks share a pending punch', () {
+    fakeAsync((time) {
+      final h = _Harness(injectPunch: true);
+      final gate = Completer<P2PPunchResult>();
+      h.punchHandler = (_) => gate.future;
+      final peer = _peer(4);
+      unawaited(h.svc.ensureReady(peer, budget: Duration.zero));
+      time.flushMicrotasks();
+      expect(h.punchCalls, hasLength(1));
+      unawaited(h.svc.ensureReady(peer, budget: Duration.zero));
+      time.flushMicrotasks();
+      expect(h.punchCalls, hasLength(1));
+      gate.complete((connected: false, reason: 'fixture'));
+      time.flushMicrotasks();
+      h.svc.dispose();
+    });
+  });
+
   test('automatic share remains coalesced until its send settles', () async {
     final boot = Object();
     final peer = _peer(8);

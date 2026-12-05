@@ -259,9 +259,20 @@ extension _MessagingContentPull on MessagingService {
     final out = <String, NodeId>{};
     try {
       if (storage is IncomingContentSourceLookup) {
-        return await (storage as IncomingContentSourceLookup)
-            .incomingContentSourcePeers(contentId)
-            .timeout(budget);
+        final pending = _storedSourceReads.putIfAbsent(contentId, () {
+          late final Future<List<NodeId>> work;
+          work =
+              Future.sync(
+                () => (storage as IncomingContentSourceLookup)
+                    .incomingContentSourcePeers(contentId),
+              ).timeout(const Duration(seconds: 15)).whenComplete(() {
+                if (identical(_storedSourceReads[contentId], work)) {
+                  _storedSourceReads.remove(contentId);
+                }
+              });
+          return work;
+        });
+        return await pending.timeout(budget);
       }
       final watch = Stopwatch()..start();
       for (final conv in await storage.loadConversations().timeout(budget)) {

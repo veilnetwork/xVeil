@@ -832,8 +832,10 @@ class _ContactReadGateStorage extends HiddenVolumeStorage {
   _ContactReadGateStorage() : super(_mem());
   NodeId? heldPeer;
   bool holdSources = false;
+  int inventoryReads = 0;
   @override
   Future<List<NodeId>> incomingContentSourcePeers(String cid) async {
+    if (holdSources) inventoryReads++;
     if (holdSources) {
       if (!entered.isCompleted) entered.complete();
       await release.future;
@@ -851,6 +853,23 @@ class _ContactReadGateStorage extends HiddenVolumeStorage {
       await release.future;
     }
     return super.getContact(peer);
+  }
+}
+
+class _ManifestReadGateStorage extends HiddenVolumeStorage {
+  _ManifestReadGateStorage() : super(_mem());
+  String? heldId;
+  int reads = 0;
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  @override
+  Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async {
+    if (fileId == heldId) {
+      reads++;
+      if (!entered.isCompleted) entered.complete();
+      await release.future;
+    }
+    return super.loadFile(fileId, maxBytes: maxBytes);
   }
 }
 
@@ -909,6 +928,341 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 80));
     return cid;
   }
+
+  test('concurrent datagram recipients retain the second request', () async {
+    final c = _id(3);
+    await sA.upsertContact(Contact(nodeId: c, status: ContactStatus.accepted));
+    final data = _rnd(48000, 97);
+    final cid = await advertiseFromA(data, name: 'shared.bin');
+    await mA.sendContent(c, data, 'shared.bin');
+    final gate = Completer<void>();
+    final entered = Completer<void>();
+    tA.beforeSend = (payload) async {
+      if (WireEnvelope.decode(payload).kind == WireKind.pieceChunk) {
+        if (!entered.isCompleted) entered.complete();
+        await gate.future;
+      }
+    };
+    Future<void> ask(NodeId peer) => mA.deliverInbound(
+      InboundMessage(
+        src: peer,
+        payload: pieceRequestEnvelope(contentId: cid, indices: [0]).encode(),
+        provenance: SenderProvenance.sessionPeer,
+      ),
+    );
+    int sent(NodeId peer) => [
+      for (var i = 0; i < tA.sentPayloads.length; i++)
+        if (tA.sentTo[i] == peer.hex &&
+            WireEnvelope.decode(tA.sentPayloads[i]).kind == WireKind.pieceChunk)
+          i,
+    ].length;
+    try {
+      await ask(b);
+      await entered.future.timeout(const Duration(seconds: 3));
+      await ask(c);
+      expect(sent(c), 0);
+      gate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(sent(b), greaterThan(0));
+      expect(sent(c), greaterThan(0));
+    } finally {
+      if (!gate.isCompleted) gate.complete();
+    }
+  });
+  test('cold datagram requests share manifest restoration', () async {
+    await mA.dispose();
+    await sA.close();
+    final storage = _ManifestReadGateStorage();
+    sA = storage;
+    await sA.open(password: 'a', createIfMissing: true);
+    mA = MessagingService(tA, sA, contentPacing: Duration.zero)..start();
+    await sA.upsertContact(Contact(nodeId: b, status: ContactStatus.accepted));
+    await mB.setFileDownloadPolicy(
+      mB.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
+    );
+    final cid = await mA.sendContent(b, _rnd(48000, 99), 'persisted.bin');
+    await mA.dispose();
+    mA = MessagingService(tA, sA, contentPacing: Duration.zero)..start();
+    storage.heldId = 'mf:$cid';
+    Future<void> ask() => mA.deliverInbound(
+      InboundMessage(
+        src: b,
+        payload: pieceRequestEnvelope(contentId: cid, indices: [0]).encode(),
+        provenance: SenderProvenance.sessionPeer,
+      ),
+    );
+    try {
+      await ask();
+      await storage.entered.future.timeout(const Duration(seconds: 3));
+      await ask();
+      await ask();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(storage.reads, 1);
+      expect(storage.release.isCompleted, isFalse);
+      storage.release.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(
+        tA.sentPayloads.any(
+          (p) => WireEnvelope.decode(p).kind == WireKind.pieceChunk,
+        ),
+        isTrue,
+      );
+    } finally {
+      if (!storage.release.isCompleted) storage.release.complete();
+    }
+  });
+
+  test('stalled initial outgoing hash retires on service disposal', () async {
+    final gate = Completer<void>();
+    final entered = Completer<void>();
+    final data = _rnd(90000, 83);
+    var done = false;
+    final send = mA
+        .sendFileStreaming(b, 'blocked-read.bin', data.length, (o, l) async {
+          if (!entered.isCompleted) entered.complete();
+          await gate.future;
+          return Uint8List.sublistView(data, o, o + l);
+        }, close: () async {})
+        .then<void>(
+          (_) {
+            done = true;
+          },
+          onError: (Object _) {
+            done = true;
+          },
+        );
+    try {
+      await entered.future.timeout(const Duration(seconds: 3));
+      await mA.dispose().timeout(const Duration(seconds: 3));
+      await send.timeout(const Duration(seconds: 3));
+      expect(done, isTrue);
+      expect(
+        tA.sentPayloads.where(
+          (p) => WireEnvelope.decode(p).kind == WireKind.contentManifest,
+        ),
+        isEmpty,
+      );
+      gate.complete();
+      await send.timeout(const Duration(seconds: 3));
+      expect(done, isTrue);
+    } finally {
+      if (!gate.isCompleted) gate.complete();
+    }
+  });
+  test('retained send descriptor close cannot hold shutdown', () async {
+    final data = _rnd(90000, 99);
+    final gate = Completer<void>();
+    final closing = Completer<void>();
+    await mB.setFileDownloadPolicy(
+      mB.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
+    );
+    expect(
+      await mA.sendFileStreaming(
+        b,
+        'idle-source.bin',
+        data.length,
+        (o, l) async => Uint8List.sublistView(data, o, o + l),
+        close: () async {
+          if (!closing.isCompleted) closing.complete();
+          await gate.future;
+        },
+      ),
+      isNotNull,
+    );
+    var done = false;
+    final dispose = mA.dispose().then((_) => done = true);
+    try {
+      await closing.future.timeout(const Duration(seconds: 3));
+      await dispose.timeout(const Duration(seconds: 3));
+      expect(gate.isCompleted, isFalse);
+      gate.complete();
+      expect(done, isTrue);
+    } finally {
+      if (!gate.isCompleted) gate.complete();
+    }
+  });
+  test('hash failure is surfaced even if closing descriptor stalls', () async {
+    final gate = Completer<void>();
+    final closing = Completer<void>();
+    Object? failure;
+    final send = mA
+        .sendFileStreaming(
+          b,
+          'read-failed.bin',
+          90000,
+          (o, l) async => throw StateError('fixture disk unavailable'),
+          close: () async {
+            if (!closing.isCompleted) closing.complete();
+            await gate.future;
+          },
+        )
+        .then<void>(
+          (_) {},
+          onError: (Object error) {
+            failure = error;
+          },
+        );
+    try {
+      await closing.future.timeout(const Duration(seconds: 3));
+      await send.timeout(const Duration(seconds: 3));
+      expect(gate.isCompleted, isFalse);
+      gate.complete();
+      expect(failure, isA<StateError>());
+    } finally {
+      if (!gate.isCompleted) gate.complete();
+    }
+  });
+  test('repeated downloads share slow source inventory', () async {
+    await mB.dispose();
+    await sB.close();
+    final storage = _ContactReadGateStorage();
+    sB = storage;
+    await sB.open(password: 'b', createIfMissing: true);
+    mB = MessagingService(
+      tB,
+      sB,
+      contentPacing: Duration.zero,
+      plainFileStream: true,
+    )..start();
+    await sB.upsertContact(Contact(nodeId: a, status: ContactStatus.accepted));
+    final data = _rnd(90000, 702);
+    final cid = await advertiseFromA(data);
+    storage.holdSources = true;
+    final gate = Completer<void>();
+    final opened = Completer<void>();
+    tB.beforeStreamOpen = (_) async {
+      if (!opened.isCompleted) opened.complete();
+      await gate.future;
+    };
+    final one = mB.downloadContent(a, cid);
+    one.ignore();
+    Future<ContentDownloadResult>? two;
+    try {
+      await opened.future.timeout(const Duration(seconds: 3));
+      expect(storage.inventoryReads, 1);
+      two = mB.downloadContent(a, cid);
+      two.ignore();
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      expect(storage.inventoryReads, 1);
+      expect(storage.release.isCompleted, isFalse);
+    } finally {
+      if (!storage.release.isCompleted) storage.release.complete();
+      if (!gate.isCompleted) gate.complete();
+      await one.timeout(const Duration(seconds: 6));
+      if (two != null) await two.timeout(const Duration(seconds: 6));
+    }
+  });
+  test('reoffer contact lookup has a bounded deadline', () async {
+    await mB.dispose();
+    await sB.close();
+    final storage = _ContactReadGateStorage();
+    sB = storage;
+    await sB.open(password: 'b', createIfMissing: true);
+    mB = MessagingService(
+      tB,
+      sB,
+      contentPacing: Duration.zero,
+      plainFileStream: true,
+    )..start();
+    await sB.upsertContact(Contact(nodeId: a, status: ContactStatus.accepted));
+    storage.heldPeer = a;
+    final cid = ContentManifest.fromBytes(
+      'known.bin',
+      _rnd(8192, 88),
+    ).contentId;
+    var done = false;
+    final send = mB.requestContentReoffer(a, cid).then((v) {
+      done = true;
+      return v;
+    });
+    try {
+      await storage.entered.future.timeout(const Duration(seconds: 3));
+      expect(await send.timeout(const Duration(seconds: 4)), isFalse);
+      expect(done, isTrue);
+      expect(storage.release.isCompleted, isFalse);
+      storage.release.complete();
+    } finally {
+      if (!storage.release.isCompleted) storage.release.complete();
+    }
+  });
+  test(
+    'stalled legacy manifest recovery retires without declaring file gone',
+    () async {
+      final dir = await Directory.systemTemp.createTemp(
+        'xveil-recover-deadline',
+      );
+      addTearDown(() => dir.delete(recursive: true));
+      final bytes = _rnd(90000, 206);
+      final file = await File('${dir.path}/legacy.bin').writeAsBytes(bytes);
+      await mB.setFileDownloadPolicy(
+        mB.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
+      );
+      final cid = (await mA.sendFileStreaming(
+        b,
+        'legacy.bin',
+        bytes.length,
+        (offset, length) async =>
+            Uint8List.sublistView(bytes, offset, offset + length),
+        close: () async {},
+        sourcePath: file.path,
+      ))!;
+      await mA.dispose();
+      await sA.putSetting('served:$cid', file.path);
+      await sA.storeFile(
+        '$kContentManifestFilePrefix$cid',
+        Uint8List.fromList([0xff]),
+      );
+      final gate = Completer<VeilServeSource?>();
+      final entered = Completer<void>();
+      final retired = Completer<void>();
+      var opens = 0;
+      mA = MessagingService(tA, sA, contentPacing: Duration.zero)
+        ..sourceOpener = (path) async {
+          if (++opens == 1) {
+            entered.complete();
+            return gate.future;
+          }
+          return veilSourceOpener(path);
+        }
+        ..start();
+      tA.sentPayloads.clear();
+      Future<void> ask() => mA.deliverInbound(
+        InboundMessage(
+          src: b,
+          payload: contentReofferEnvelope(cid).encode(),
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+      final first = ask();
+      try {
+        await entered.future.timeout(const Duration(seconds: 3));
+        await first.timeout(const Duration(seconds: 17));
+        expect(gate.isCompleted, isFalse);
+        expect(
+          tA.sentPayloads.any(
+            (p) => WireEnvelope.decode(p).kind == WireKind.contentGone,
+          ),
+          isFalse,
+        );
+        await ask().timeout(const Duration(seconds: 4));
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        expect(opens, greaterThanOrEqualTo(2));
+        expect(
+          tA.sentPayloads.any(
+            (p) => WireEnvelope.decode(p).kind == WireKind.contentManifest,
+          ),
+          isTrue,
+        );
+        gate.complete((
+          read: (o, l) async => Uint8List.sublistView(bytes, o, o + l),
+          close: () async => retired.complete(),
+        ));
+        await retired.future.timeout(const Duration(seconds: 2));
+      } finally {
+        if (!gate.isCompleted) gate.complete(null);
+      }
+    },
+  );
 
   test('persisted source inventory cannot delay an available offer', () async {
     await mB.dispose();

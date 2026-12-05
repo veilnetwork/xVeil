@@ -32,138 +32,125 @@ extension _MessagingContentServer on MessagingService {
   /// Silent when nothing survived — an UNSERVED answer is still the truth for
   /// content this device really does not hold, and the log line says which of
   /// the two it was.
-  Future<void> _rehydrateAndServePieces(
-    NodeId peer,
-    PieceRequestFrame req,
-  ) async {
-    final cid = req.contentId;
+  Future<bool> _rehydratePieces(String cid) async {
     try {
-      var manifest = await _loadPersistedManifest(cid);
-      final stored = await _readServeRecord(cid, manifest);
+      var manifest = await _contentStreams.sourceIo(
+        () => _loadPersistedManifest(cid),
+      );
+      final stored = await _contentStreams.sourceIo(
+        () => _readServeRecord(cid, manifest),
+      );
       final record = stored.record;
       if (manifest == null &&
           record != null &&
-          await _servedSourceStillAuthorized(cid, record)) {
+          await _contentStreams.sourceIo(
+            () => _servedSourceStillAuthorized(cid, record),
+          )) {
         manifest = await _rebuildManifestFromServedRecord(cid, record);
       }
-      if (manifest == null ||
+      if (_disposed ||
+          manifest == null ||
           (record == null &&
               !stored.useStoredBlob &&
-              !await _storage.hasFile(cid))) {
-        return;
+              !await _contentStreams.sourceIo(() => _storage.hasFile(cid)))) {
+        return false;
       }
-      // Restore metadata; the detached serve selects and owns its own handle.
-      // No verified descriptor is leaked or reopened solely for rehydration.
-      _serving[cid] = (
-        manifest: manifest,
-        source: null,
-        sourceRecord: record,
-        servedAt: _now(),
+      if (_disposed) return false;
+      // A concurrent file offer may have already restored a newer source.
+      _serving.putIfAbsent(
+        cid,
+        () => (
+          manifest: manifest!,
+          source: null,
+          sourceRecord: record,
+          servedAt: _now(),
+        ),
       );
-      _onPieceRequest(peer, req);
+      return true;
     } catch (error) {
-      devLog(
-        () =>
-            'xVeil[content]: could not re-open '
-            '${cid.substring(0, 12)} for ${peer.short}: $error',
-      );
+      devLog(() => 'xVeil[content]: restore datagram source deferred: $error');
+      return false;
     }
   }
 
   void _onPieceRequest(NodeId peer, PieceRequestFrame req) {
-    final served = _serving[req.contentId];
-    if (served == null) {
-      // NOT SERVING IT *RIGHT NOW* IS NOT THE SAME AS NOT HAVING IT.
-      //
-      // [_serving] is in RAM, so a restart empties it — while the manifest
-      // (`mf:$cid`), the durable source record (`served:$cid`) and often the
-      // stored blob itself all survive on disk. The STREAM serve already walks
-      // that ladder; this path answered UNSERVED and the peer, which can only
-      // keep asking, kept asking forever.
-      //
-      // Measured on the stand (2026-09-21): after the sender was restarted it
-      // still reported `hasBlob:true` for the content and still refused every
-      // request for it with `pieceRequest for UNSERVED … (ignored)`.
-      //
-      // Rehydrating widens nothing: the reopen goes through
-      // [_openVerifiedServedSource], which re-checks the grant that authorized
-      // the folder and that the file still IS this content on EVERY open —
-      // never cached — and only accepted contacts reach this method at all.
-      unawaited(_rehydrateAndServePieces(peer, req));
+    if (_disposed) return;
+    final cid = req.contentId;
+    if (_pieceServeOwner[cid] == peer) {
+      // Repeat requests refresh only that recipient's existing serve.
+      _pieceServeInterest[cid] = _now();
       return;
     }
-    // Refresh freshness on EVERY request (even one we skip) — it isn't evicted
-    // mid-flight, and the live serve loop reads this to know the receiver is
-    // still interested (it STOPS when the requests stop — see [_serveChunks]).
-    _serving[req.contentId] = (
-      manifest: served.manifest,
-      source: served.source,
-      sourceRecord: served.sourceRecord,
-      servedAt: _now(),
-    );
-    if (_servingNow.contains(req.contentId)) {
-      devLog(
-        () =>
-            'xVeil[content]: pieceRequest ${req.contentId.substring(0, 12)} '
-            '— a serve is already in flight, skipping <- ${peer.short}',
-      );
-      return; // one serve loop per content (single-cursor source)
+    final waiting = _pieceServeWaiters.putIfAbsent(cid, () => {});
+    if (!waiting.containsKey(peer) && waiting.length >= 32) return;
+    // One bounded request per waiting recipient; the newest bitmap supersedes
+    // an older one. Single cursor ownership is retained for each content.
+    waiting[peer] = req;
+    if (!_servingNow.add(cid)) return;
+    unawaited(_servePieceQueue(cid));
+  }
+
+  Future<void> _servePieceQueue(String cid) async {
+    try {
+      if (_serving[cid] == null && !await _rehydratePieces(cid)) return;
+      while (!_disposed) {
+        final waiting = _pieceServeWaiters[cid];
+        if (waiting == null || waiting.isEmpty) break;
+        final peer = waiting.keys.first;
+        final req = waiting.remove(peer)!;
+        _pieceServeOwner[cid] = peer;
+        _pieceServeInterest[cid] = _now();
+        try {
+          final consent = _realtimeControl;
+          final epoch = await consent
+              ._acceptedContactEpoch(peer)
+              .timeout(const Duration(seconds: 3));
+          if (!consent._consentCurrent(peer, epoch) || _disposed) continue;
+          final served = _serving[cid];
+          if (served == null) break;
+          final m = served.manifest;
+          final bm = req.bitmaps;
+          final Map<int, List<int>?> gaps;
+          if (bm != null && bm.isNotEmpty) {
+            gaps = {
+              for (final e in bm.entries)
+                if (e.key >= 0 && e.key < m.pieceCount)
+                  e.key: _chunksFromBitmap(m, e.key, e.value),
+            };
+          } else {
+            gaps = {
+              for (final p
+                  in req.indices ?? [for (var i = 0; i < m.pieceCount; i++) i])
+                p: null,
+            };
+          }
+          _serving[cid] = (
+            manifest: m,
+            source: served.source,
+            sourceRecord: served.sourceRecord,
+            servedAt: _now(),
+          );
+          await _serveAuthorizedPieces(
+            peer,
+            m,
+            served,
+            gaps,
+            () => consent._consentCurrent(peer, epoch),
+          );
+        } catch (error) {
+          devLog(
+            () =>
+                'xVeil[content]: datagram serve deferred for ${peer.short}: $error',
+          );
+        } finally {
+          _pieceServeOwner.remove(cid);
+          _pieceServeInterest.remove(cid);
+        }
+      }
+    } finally {
+      _pieceServeWaiters.remove(cid);
+      _servingNow.remove(cid);
     }
-    final m = served.manifest;
-    // gaps: pieceIndex → chunk indices to serve (null ⇒ every chunk of the piece).
-    final Map<int, List<int>?> gaps;
-    final bm = req.bitmaps;
-    if (bm != null && bm.isNotEmpty) {
-      gaps = {
-        for (final e in bm.entries)
-          if (e.key >= 0 && e.key < m.pieceCount)
-            e.key: _chunksFromBitmap(m, e.key, e.value),
-      };
-      final total = gaps.values.fold<int>(0, (a, b) => a + (b?.length ?? 0));
-      devLog(
-        () =>
-            'xVeil[content]: pieceRequest ${req.contentId.substring(0, 12)} '
-            'CHUNK-granular ($total chunks over ${gaps.length} pieces) '
-            '<- ${peer.short} -> serving',
-      );
-    } else {
-      final indices = req.indices ?? [for (var i = 0; i < m.pieceCount; i++) i];
-      gaps = {for (final p in indices) p: null};
-      devLog(
-        () =>
-            'xVeil[content]: pieceRequest ${req.contentId.substring(0, 12)} '
-            '(${indices.length}/${m.pieceCount} whole pieces) <- ${peer.short} '
-            '-> serving',
-      );
-    }
-    _servingNow.add(req.contentId);
-    // The serve runs detached, so its failure has nowhere to be returned TO —
-    // and with no line logged on a successful chunk either, a serve that threw
-    // on its first read looked exactly like one that delivered every byte:
-    // "-> serving" and then silence, whichever happened. Say which.
-    final total = gaps.values.fold<int>(
-      0,
-      (a, b) => a + (b?.length ?? m.chunkCount(0)),
-    );
-    unawaited(
-      _serveAuthorizedPieces(peer, m, served, gaps)
-          .then(
-            (_) => devLog(
-              () =>
-                  'xVeil[content]: serve DONE ${req.contentId.substring(0, 12)} '
-                  '— $total chunks -> ${peer.short}',
-            ),
-          )
-          .catchError((Object e, StackTrace s) {
-            devLog(
-              () =>
-                  'xVeil[content]: serve FAILED '
-                  '${req.contentId.substring(0, 12)} -> ${peer.short} '
-                  'after $total chunks queued: $e',
-            );
-          })
-          .whenComplete(() => _servingNow.remove(req.contentId)),
-    );
   }
 
   Future<void> _serveAuthorizedPieces(
@@ -171,6 +158,7 @@ extension _MessagingContentServer on MessagingService {
     ContentManifest manifest,
     _ServedContent live,
     Map<int, List<int>?> gaps,
+    bool Function() isCurrent,
   ) async {
     // Bound discovery/verification, not the lifetime of a progressing serve.
     // Future.timeout does not cancel its input: a late result must release an
@@ -222,7 +210,7 @@ extension _MessagingContentServer on MessagingService {
           },
         );
     try {
-      if (_disposed) return;
+      if (!isCurrent()) return;
       if (!selected.available) {
         await _contentAvailability
             .replyContentGone(peer, manifest.contentId)
@@ -241,7 +229,7 @@ extension _MessagingContentServer on MessagingService {
           servedAt: _now(),
         );
       }
-      await _serveChunks(peer, manifest, selected.source, gaps);
+      await _serveChunks(peer, manifest, selected.source, gaps, isCurrent);
     } finally {
       if (selected.owned) {
         try {
@@ -278,6 +266,7 @@ extension _MessagingContentServer on MessagingService {
     ContentManifest m,
     ServeSource? source,
     Map<int, List<int>?> gaps,
+    bool Function() isCurrent,
   ) async {
     // Flatten the requested (piece, chunk) coordinates into one list so we can
     // emit them in bounded batches across pieces, not strictly piece-by-piece.
@@ -305,9 +294,9 @@ extension _MessagingContentServer on MessagingService {
       // whole big file nobody is fetching (the receiver logs "pieceChunk DROPPED"
       // for every late chunk) — wasted bandwidth + log spam.
       final cur = _serving[m.contentId];
-      if (_disposed ||
+      if (!isCurrent() ||
           cur == null ||
-          _now().difference(cur.servedAt) >
+          _now().difference(_pieceServeInterest[m.contentId] ?? cur.servedAt) >
               MessagingService._serveAbandonTimeout) {
         devLog(
           () =>
@@ -361,7 +350,7 @@ extension _MessagingContentServer on MessagingService {
                 '${m.contentId.substring(0, 12)} p$p c$c: $e',
           );
         }
-        if (_disposed) return;
+        if (!isCurrent()) return;
         readMicros += sw.elapsedMicroseconds - readAt;
         if (data != null) batch.add((p: p, c: c, data: data));
       }
@@ -377,6 +366,7 @@ extension _MessagingContentServer on MessagingService {
               chunkCount: m.chunkCount(ch.p),
               data: ch.data,
             ).encode(),
+            isCurrent,
           ),
       ]);
       sendMicros += sw.elapsedMicroseconds - sendAt;
@@ -406,8 +396,18 @@ extension _MessagingContentServer on MessagingService {
 
   /// One chunk on the wire, bounded, so a send that never returns is reported
   /// as a stuck SEND rather than as a serve that silently stopped.
-  Future<void> _sendChunkBounded(NodeId peer, Uint8List wire) =>
-      _send(peer, wire, deferRatchetWrite: true, background: true).timeout(
+  Future<void> _sendChunkBounded(
+    NodeId peer,
+    Uint8List wire,
+    bool Function() isCurrent,
+  ) =>
+      _send(
+        peer,
+        wire,
+        deferRatchetWrite: true,
+        background: true,
+        admitTransport: isCurrent,
+      ).timeout(
         _serveStepTimeout,
         onTimeout: () =>
             throw TimeoutException('serve SEND stuck', _serveStepTimeout),

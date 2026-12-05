@@ -1122,12 +1122,18 @@ class VeilFlutterTransport
   /// and [peerPnetStatus] reports `admitted: true` the standard way. Repeat
   /// and concurrent calls for the same peer coalesce daemon-side.
   ///
-  /// Runs on the CAPABILITY connection, not the main/media/realtime clients:
-  /// the attempt holds its connection's mutex for up to ~10 s, so it must
-  /// stay off the chat send path AND off the live-call media path — the very
-  /// thing being negotiated.
-  Future<VeilHolePunchStatus> attemptP2PHolePunch(Uint8List peerNode) =>
-      _capabilityClient.attemptP2PHolePunch(peerNode);
+  /// Use an independent connection: the native punch holds its client mutex
+  /// for up to ten seconds, and must not block cloud capability operations.
+  Future<VeilHolePunchStatus> attemptP2PHolePunch(Uint8List peerNode) async {
+    if (_disposing) throw StateError('transport is closing');
+    final client = await VeilClient.connect(_socketPath);
+    try {
+      if (_disposing) throw StateError('transport is closing');
+      return await client.attemptP2PHolePunch(peerNode);
+    } finally {
+      await client.close();
+    }
+  }
 
   /// Native CLOUD-2B primitive: host a blinded service under a random
   /// application-owned identity. [identitySeed] is scrubbed by veil_flutter

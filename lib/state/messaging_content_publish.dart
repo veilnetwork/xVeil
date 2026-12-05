@@ -243,13 +243,17 @@ extension _MessagingContentPublish on MessagingService {
     if (_disposed || sourceOpener == null) return null;
     final key = 'served:$cid';
     try {
-      final setting = await _storage.getSetting(key);
+      final setting = await _contentStreams.sourceIo(
+        () => _storage.getSetting(key),
+      );
       final record = _parseServedRecord(setting);
       if (setting == null || record == null) return null;
       final size = record.size ?? message.fileSize;
       final name = record.name ?? message.fileName;
       if (size == null || size < 0 || name == null) return null;
-      final stamp = await veilSourceStamp(record.path);
+      final stamp = await _contentStreams.sourceIo(
+        () => veilSourceStamp(record.path),
+      );
       if (_disposed || (stamp != null && stamp.size != size)) {
         return null;
       }
@@ -272,7 +276,9 @@ extension _MessagingContentPublish on MessagingService {
           try {
             ContentManifest? manifest;
             for (final pieceSize in pieceSizes) {
-              if (!await _servedSourceStillAuthorized(cid, record) ||
+              if (!await _contentStreams.sourceIo(
+                    () => _servedSourceStillAuthorized(cid, record),
+                  ) ||
                   _disposed) {
                 return null;
               }
@@ -282,13 +288,26 @@ extension _MessagingContentPublish on MessagingService {
                 persist: false,
               );
               if (manifest != null || _disposed) break;
-              if (stamp != await veilSourceStamp(record.path)) return null;
+              if (stamp !=
+                  await _contentStreams.sourceIo(
+                    () => veilSourceStamp(record.path),
+                  )) {
+                return null;
+              }
             }
             if (manifest == null ||
                 _disposed ||
-                await _storage.getSetting(key) != setting ||
-                await veilSourceStamp(record.path) != stamp ||
-                !await _servedSourceStillAuthorized(cid, record) ||
+                await _contentStreams.sourceIo(
+                      () => _storage.getSetting(key),
+                    ) !=
+                    setting ||
+                await _contentStreams.sourceIo(
+                      () => veilSourceStamp(record.path),
+                    ) !=
+                    stamp ||
+                !await _contentStreams.sourceIo(
+                  () => _servedSourceStillAuthorized(cid, record),
+                ) ||
                 _disposed) {
               return null;
             }
@@ -313,6 +332,7 @@ extension _MessagingContentPublish on MessagingService {
             unawaited(_persistServeManifest(manifest));
             return manifest;
           } catch (error) {
+            if (error is TimeoutException) rethrow;
             devLog(
               () =>
                   'xVeil[content]: offer recovery deferred (${error.runtimeType})',
@@ -322,6 +342,7 @@ extension _MessagingContentPublish on MessagingService {
         },
       );
     } catch (error) {
+      if (error is TimeoutException) rethrow;
       devLog(
         () =>
             'xVeil[content]: offer source lookup failed (${error.runtimeType})',
@@ -388,6 +409,17 @@ extension _MessagingContentPublish on MessagingService {
   /// restarted sender answered UNSERVED/GONE forever while the bytes sat on
   /// disk. Returns null when the record lacks hashing params (legacy bare
   /// path), the file is gone, or its bytes changed (contentId mismatch).
+  Future<ServeSource?> _openSourceForVerification(String path) {
+    final open = sourceOpener;
+    if (open == null) return Future.value(null);
+    return _contentStreams.sourceIo(
+      () => open(path),
+      lateResult: (source) {
+        if (source != null) unawaited(_contentServing._close(source));
+      },
+    );
+  }
+
   Future<ContentManifest?> _rebuildManifestFromServedRecord(
     String cid,
     _ServedRecord rec, {
@@ -403,7 +435,7 @@ extension _MessagingContentPublish on MessagingService {
         pieceSize > ContentManifest.maxPieceBytes) {
       return null;
     }
-    final src = openedSource ?? await sourceOpener?.call(rec.path);
+    final src = openedSource ?? await _openSourceForVerification(rec.path);
     if (src == null) return null;
     try {
       final m = await ContentManifest.fromReader(
@@ -413,7 +445,7 @@ extension _MessagingContentPublish on MessagingService {
         chunkBytes: MessagingService._contentChunkBytes,
         readRange: (offset, length) {
           if (_disposed) throw StateError('messaging service disposed');
-          return src.read(offset, length);
+          return _contentStreams.sourceIo(() => src.read(offset, length));
         },
       );
       if (m.contentId != cid) {
@@ -432,6 +464,7 @@ extension _MessagingContentPublish on MessagingService {
       if (persist) unawaited(_persistServeManifest(m));
       return m;
     } catch (e) {
+      if (e is TimeoutException) rethrow;
       devLog(
         () =>
             'xVeil[content]: manifest rebuild failed for '
@@ -443,7 +476,7 @@ extension _MessagingContentPublish on MessagingService {
       // followed by another pathname lookup. Other callers own this open here.
       if (openedSource == null) {
         try {
-          await src.close();
+          await _contentServing._close(src);
         } catch (_) {}
       }
     }
@@ -485,7 +518,7 @@ extension _MessagingContentPublish on MessagingService {
     VeilSourceStamp? openedStamp,
   }) async {
     final stamp = openedSource == null
-        ? await veilSourceStamp(rec.path)
+        ? await _contentStreams.sourceIo(() => veilSourceStamp(rec.path))
         : openedStamp;
     if (stamp != null) {
       final cached = _contentServing.servedVerdicts[cid];
@@ -505,7 +538,9 @@ extension _MessagingContentPublish on MessagingService {
         pending.path == rec.path &&
         pending.stamp == stamp) {
       final ok = await pending.result;
-      return ok && stamp == await veilSourceStamp(rec.path);
+      return ok &&
+          stamp ==
+              await _contentStreams.sourceIo(() => veilSourceStamp(rec.path));
     }
     final run = _verifyServedSource(
       cid,
@@ -559,7 +594,9 @@ extension _MessagingContentPublish on MessagingService {
     //
     // Skipping the cache costs a re-hash. Caching a stamp that cannot change
     // costs correctness, which is the whole point of the check.
-    final after = await veilSourceStamp(rec.path);
+    final after = await _contentStreams.sourceIo(
+      () => veilSourceStamp(rec.path),
+    );
     if (before != after) return false;
     if (before == null || after == null) return ok;
     _contentServing.noteServedVerdict(cid, after, ok);
@@ -618,13 +655,21 @@ extension _MessagingContentPublish on MessagingService {
       manifest.size,
       manifest.pieceSize,
     );
-    if (!await _servedSourceStillAuthorized(cid, rec)) return null;
-    final before = await veilSourceStamp(rec.path);
-    final source = await opener(rec.path);
+    if (!await _contentStreams.sourceIo(
+      () => _servedSourceStillAuthorized(cid, rec),
+    )) {
+      return null;
+    }
+    final before = await _contentStreams.sourceIo(
+      () => veilSourceStamp(rec.path),
+    );
+    final source = await _openSourceForVerification(rec.path);
     if (source == null) return null;
     var transferred = false;
     try {
-      final opened = await veilSourceStamp(rec.path);
+      final opened = await _contentStreams.sourceIo(
+        () => veilSourceStamp(rec.path),
+      );
       if (before != opened) return null;
       if (!await _servedSourceStillMatches(
         cid,
@@ -640,8 +685,11 @@ extension _MessagingContentPublish on MessagingService {
         return null;
       }
       if (_disposed ||
-          opened != await veilSourceStamp(rec.path) ||
-          !await _servedSourceStillAuthorized(cid, rec)) {
+          opened !=
+              await _contentStreams.sourceIo(() => veilSourceStamp(rec.path)) ||
+          !await _contentStreams.sourceIo(
+            () => _servedSourceStillAuthorized(cid, rec),
+          )) {
         return null;
       }
       transferred = true;
@@ -649,7 +697,7 @@ extension _MessagingContentPublish on MessagingService {
     } finally {
       if (!transferred) {
         try {
-          await source.close();
+          await _contentServing._close(source);
         } catch (_) {}
       }
     }
@@ -1012,11 +1060,13 @@ extension _MessagingContentPublish on MessagingService {
       () => _realtimeControl._acceptedContactEpoch(dst),
     );
     if (epoch == null || !_realtimeControl._consentCurrent(dst, epoch)) {
-      await close(); // not serving this peer → release the handle now
+      await _contentServing._close(
+        source,
+      ); // not serving this peer → release the handle now
       return null;
     }
     if (sourcePath == null && sourceRootSnapshot.isNotEmpty) {
-      await close();
+      await _contentServing._close(source);
       throw ArgumentError('delegated source requires a path');
     }
     final _ServedRecord? liveRecord = sourcePath == null
@@ -1046,7 +1096,8 @@ extension _MessagingContentPublish on MessagingService {
         size: size,
         pieceSize: MessagingService.adaptivePieceSize(size),
         chunkBytes: MessagingService._contentChunkBytes,
-        readRange: read,
+        readRange: (offset, length) =>
+            _contentStreams.sourceIo(() => read(offset, length)),
       );
       if (liveRecord != null &&
           !await _servedSourceStillAuthorized(base.contentId, liveRecord)) {
