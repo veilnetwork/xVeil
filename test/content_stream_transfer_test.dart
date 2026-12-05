@@ -808,6 +808,26 @@ class _DownloadManifestWriteStorage extends HiddenVolumeStorage {
   }
 }
 
+class _HistoryGateStorage extends HiddenVolumeStorage {
+  _HistoryGateStorage() : super(_mem());
+  String? heldConversation;
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  final scanned = <String>[];
+  @override
+  Future<List<Message>> loadMessages(
+    String conversationId, {
+    int? limit,
+  }) async {
+    scanned.add(conversationId);
+    if (conversationId == heldConversation) {
+      if (!entered.isCompleted) entered.complete();
+      await release.future;
+    }
+    return super.loadMessages(conversationId, limit: limit);
+  }
+}
+
 void main() {
   late NodeId a, b;
   late _StreamLink tA, tB;
@@ -2934,6 +2954,118 @@ void main() {
       expect(await sB.loadFile(cid), data);
     },
   );
+
+  test('unrelated chat history does not gate a known file source', () async {
+    await mB.dispose();
+    await sB.close();
+    final storage = _HistoryGateStorage();
+    sB = storage;
+    await storage.open(password: 'b', createIfMissing: true);
+    mB = MessagingService(
+      tB,
+      storage,
+      contentPacing: Duration.zero,
+      plainFileStream: true,
+    )..start();
+    await storage.upsertContact(
+      Contact(nodeId: a, status: ContactStatus.accepted),
+    );
+    final unrelated = NodeId(Uint8List.fromList(List.filled(32, 0x45)));
+    await storage.upsertContact(
+      Contact(nodeId: unrelated, status: ContactStatus.accepted),
+    );
+    final data = _rnd(90000, 705);
+    final cid = await advertiseFromA(data, name: 'known-holder.bin');
+    expect(
+      (await storage.loadConversations()).any((c) => c.id == unrelated.hex),
+      isTrue,
+    );
+    storage.heldConversation = unrelated.hex;
+    final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+    received.ignore();
+    final download = mB.downloadContent(a, cid);
+    try {
+      expect(
+        await download.timeout(const Duration(seconds: 3)),
+        ContentDownloadResult.started,
+      );
+      await received.timeout(const Duration(seconds: 5));
+      expect(await storage.loadFile(cid), data);
+      expect(storage.entered.isCompleted, isFalse);
+      expect(storage.scanned, isNot(contains(unrelated.hex)));
+    } finally {
+      if (!storage.release.isCompleted) storage.release.complete();
+    }
+  });
+
+  test('stalled manifest close does not block payload', () async {
+    final data = Uint8List(ContentManifest.defaultPieceSize * 96 + 123);
+    final cid = await advertiseFromA(data, name: 'audit-manifest-close.bin');
+    final stream = Completer<_HeldCloseStream>();
+    tB.openStreamWrappers.add((inner) {
+      final held = _HeldCloseStream(inner);
+      stream.complete(held);
+      return held;
+    });
+    final completion = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+    completion.ignore();
+    final download = mB.downloadContent(a, cid);
+    final held = await stream.future.timeout(const Duration(seconds: 5));
+    try {
+      await held.closing.future.timeout(const Duration(seconds: 5));
+      expect(
+        await download.timeout(const Duration(seconds: 5)),
+        ContentDownloadResult.started,
+      );
+      await completion.timeout(const Duration(seconds: 10));
+      expect(await sB.hasFile(cid), isTrue);
+      expect(tB.openedStreamCount, greaterThan(1));
+      expect(held.aborts, greaterThan(0));
+      expect(held.release.isCompleted, isFalse);
+    } finally {
+      if (!held.release.isCompleted) held.release.complete();
+    }
+  });
+
+  test('stalled range close does not prevent verified completion', () async {
+    await mB.dispose();
+    mB = MessagingService(
+      tB,
+      sB,
+      contentPacing: Duration.zero,
+      plainFileStream: true,
+      streamRangeParallelism: 1,
+      streamRangeTargetBytes: 1024 * 1024,
+    )..start();
+    final data = _rnd(700000, 704);
+    final cid = await advertiseFromA(data, name: 'range-close.bin');
+    final stream = Completer<_HeldCloseStream>();
+    tB.openStreamWrappers.add((inner) {
+      final held = _HeldCloseStream(inner);
+      stream.complete(held);
+      return held;
+    });
+    var received = false;
+    final completion = mB.contentReceived
+        .firstWhere((e) => e.contentId == cid)
+        .then((e) {
+          received = true;
+          return e;
+        });
+    completion.ignore();
+    expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+    final held = await stream.future.timeout(const Duration(seconds: 5));
+    try {
+      await held.closing.future.timeout(const Duration(seconds: 5));
+      await completion.timeout(const Duration(seconds: 5));
+      expect(received, isTrue);
+      expect(await sB.loadFile(cid), data);
+      expect(held.aborts, greaterThan(0));
+      expect(held.release.isCompleted, isFalse);
+    } finally {
+      if (!held.release.isCompleted) held.release.complete();
+    }
+  });
 
   test('dispose interrupts graceful close of a serving stream', () async {
     final cid = await advertiseFromA(_rnd(90000, 703), name: 'close-serve.bin');

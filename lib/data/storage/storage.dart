@@ -183,6 +183,11 @@ abstract interface class RosterMaintenanceReader {
   Future<List<RosterEntry>?> loadRosterForMaintenance();
 }
 
+/// Optional one-pass lookup of incoming file offers in the local message log.
+abstract interface class IncomingContentSourceLookup {
+  Future<List<NodeId>> incomingContentSourcePeers(String contentId);
+}
+
 abstract interface class Storage {
   /// Unlock (or create on first run) the user's space with [password].
   /// Returns false if the password does not unlock any space.

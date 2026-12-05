@@ -197,6 +197,142 @@ class _Harness {
 }
 
 void main() {
+  test('public candidate retains a slot among four LAN addresses', () async {
+    final h = _Harness(
+      addresses: ['192.168.1.70', '10.0.0.5', '172.16.0.8', '192.168.8.12'],
+      listenTransports: ['srflx://203.0.113.42:61812'],
+    );
+    addTearDown(h.svc.dispose);
+    await h.svc.maybeShare(_peer(1));
+    final body = jsonDecode(h.messaging.sentEndpoints.single.$2) as Map;
+    final uris = (body['e'] as List).cast<String>();
+    expect(uris, hasLength(4));
+    expect(uris.any((uri) => uri.contains('203.0.113.42')), isTrue);
+  });
+
+  test('refused endpoint announcement can be retried', () async {
+    final h = _Harness();
+    addTearDown(h.svc.dispose);
+    final peer = _peer(1);
+    h.messaging.acceptEndpointShare = () async => false;
+    await h.svc.maybeShare(peer);
+    expect(h.messaging.sentEndpoints, hasLength(1));
+    h.messaging.acceptEndpointShare = () async => true;
+    h.now = h.now.add(const Duration(seconds: 30));
+    await h.svc.maybeShare(peer);
+    expect(h.messaging.sentEndpoints, hasLength(2));
+    await h.svc.maybeShare(peer);
+    expect(h.messaging.sentEndpoints, hasLength(2));
+    h.now = h.now.add(const Duration(minutes: 3));
+    await h.svc.maybeShare(peer);
+    expect(h.messaging.sentEndpoints, hasLength(3));
+  });
+
+  test('enabling direct messaging retries a previously denied warm', () async {
+    final h = _Harness(injectPunch: true)..messagingAllows = false;
+    addTearDown(h.svc.dispose);
+    final peer = _peer(1);
+    await h.svc.warmForMessaging(peer);
+    expect(h.messaging.sentEndpoints, isEmpty);
+    h.messagingAllows = true;
+    h.now = h.now.add(const Duration(seconds: 30));
+    final warming = h.svc.warmForMessaging(peer);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(h.messaging.sentEndpoints, hasLength(1));
+    h.admitted = true;
+    await warming.timeout(const Duration(seconds: 3));
+  });
+
+  test('slow endpoint share does not hold back another contact', () async {
+    final peers = List.generate(6, (i) => _peer(i + 1));
+    final h = _Harness()..accepted = peers;
+    addTearDown(h.svc.dispose);
+    final gate = Completer<bool>();
+    final entered = Completer<void>();
+    var sends = 0;
+    h.messaging.acceptEndpointShare = () async {
+      if (++sends != 1) return true;
+      entered.complete();
+      return gate.future;
+    };
+    final announcing = h.svc.announceLocalEndpoints();
+    try {
+      await entered.future.timeout(const Duration(seconds: 2));
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(
+        h.messaging.sentEndpoints.map((e) => e.$1),
+        unorderedEquals(peers),
+      );
+      gate.complete(true);
+      await announcing.timeout(const Duration(seconds: 2));
+      expect(
+        h.messaging.sentEndpoints.map((e) => e.$1),
+        unorderedEquals(peers),
+      );
+    } finally {
+      if (!gate.isCompleted) gate.complete(false);
+      await announcing;
+    }
+  });
+
+  test('direct punch can succeed while endpoint send is pending', () async {
+    final h = _Harness(
+      injectPunch: true,
+      punchResult: (connected: true, reason: 'ok'),
+    );
+    addTearDown(h.svc.dispose);
+    final gate = Completer<bool>();
+    final entered = Completer<void>();
+    h.messaging.acceptEndpointShare = () async {
+      if (!entered.isCompleted) entered.complete();
+      return gate.future;
+    };
+    final ready = h.svc.ensureReady(
+      _peer(5),
+      budget: const Duration(milliseconds: 10),
+    );
+    try {
+      await entered.future.timeout(const Duration(seconds: 2));
+      expect(await ready.timeout(const Duration(seconds: 2)), isTrue);
+      expect(h.punchCalls, hasLength(1));
+      expect(gate.isCompleted, isFalse);
+    } finally {
+      if (!gate.isCompleted) gate.complete(false);
+      await ready;
+    }
+  });
+
+  test(
+    'pending admission query does not hold the direct dial indefinitely',
+    () async {
+      final h = _Harness(admitOnJoin: true);
+      addTearDown(h.svc.dispose);
+      final gate = Completer<bool>();
+      h.admissionHandler = () => gate.future;
+      final peer = _peer(7);
+      final uri = _inviteUri(7);
+      h.messaging.onP2PEndpoints!(
+        peer,
+        jsonEncode({
+          'v': 1,
+          'ts': 1,
+          'e': [uri],
+        }),
+      );
+      try {
+        await Future<void>.delayed(const Duration(milliseconds: 1000));
+        expect(h.admissionReads, greaterThan(0));
+        expect(h.joined, [uri]);
+        h.admissionHandler = null;
+        gate.complete(false);
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        expect(h.joined, [uri]);
+      } finally {
+        if (!gate.isCompleted) gate.complete(false);
+      }
+    },
+  );
+
   test(
     'transport-key exchange registers the physical hole-punch target',
     () async {
@@ -1872,22 +2008,26 @@ void _messagingWarmTests() {
       expect(chat.messaging.sentEndpoints, isEmpty);
     });
 
-    test('only call-time recovery nudges the legacy endpoint mailbox', () async {
-      final h = _Harness()..messagingAllows = true;
-      var nudges = 0;
-      h.onNudgeDrain = () => nudges++;
-      var admissionReads = 0;
-      h.admissionHandler = () async => ++admissionReads > 2;
-      final contact = _peer(1);
-      await h.svc.warmForMessaging(contact);
-      expect(h.messaging.sentEndpoints, hasLength(1));
-      expect(nudges, 0);
+    test(
+      'only call-time recovery nudges the legacy endpoint mailbox',
+      () async {
+        final h = _Harness()..messagingAllows = true;
+        var nudges = 0;
+        h.onNudgeDrain = () => nudges++;
+        var admissionReads = 0;
+        h.admissionHandler = () async => ++admissionReads > 2;
+        final contact = _peer(1);
+        await h.svc.warmForMessaging(contact);
+        expect(h.messaging.sentEndpoints, hasLength(1));
+        expect(nudges, 0);
 
-      h.admissionHandler = () async => false;
-      await h.svc.ensureReady(contact, budget: Duration.zero);
-      expect(h.messaging.sentEndpoints, hasLength(2));
-      expect(nudges, 1);
-    });
+        h.admissionHandler = () async => false;
+        await h.svc.ensureReady(contact, budget: Duration.zero);
+        await pumpEventQueue(); // The advertisement no longer gates readiness.
+        expect(h.messaging.sentEndpoints, hasLength(2));
+        expect(nudges, 1);
+      },
+    );
 
     test(
       'a replacement retries when the old pipeline refused the share',

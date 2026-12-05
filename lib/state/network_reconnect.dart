@@ -25,7 +25,8 @@ final mobileDiscoveryEconomyProvider = FutureProvider<bool>((ref) async {
 });
 
 /// Coalesce repeated attachments, and reconcile handovers and discovery policy
-/// independently. Each operation has one pending IPC request per node.
+/// independently. Each operation has one pending IPC request per node,
+/// unless a stalled attachment request has exceeded its deadline.
 class NetworkReconnect {
   NetworkReconnect({
     required Future<List<ConnectivityResult>> Function() current,
@@ -65,6 +66,9 @@ class NetworkReconnect {
   NetworkObservation? _desired;
   int _desiredGeneration = 0;
   int _appliedGeneration = 0;
+  int _lateNotificationRevision = 0;
+  Future<void>? _retiredNotification;
+  static const _notificationDeadline = Duration(seconds: 20);
   bool? _wantedEconomy;
   bool? _appliedEconomy;
   bool _notifying = false;
@@ -128,27 +132,69 @@ class NetworkReconnect {
     if (observation != null) _observe(observation);
   }
 
+  Future<void> _boundedNotification(
+    Future<void> operation, {
+    int? generation,
+  }) async {
+    try {
+      await operation.timeout(_notificationDeadline);
+    } on TimeoutException {
+      // The underlying IPC may already have been issued. If an older command
+      // finally settles after its retirement, reconcile the newest state once
+      // more. Never let a late acknowledgement mark an older state applied.
+      void reconcileLateSettlement() {
+        if (_disposed || generation == _desiredGeneration) return;
+        _lateNotificationRevision++;
+        _appliedGeneration = 0;
+        unawaited(_notifyAttachment());
+      }
+
+      unawaited(
+        operation.then<void>(
+          (_) => reconcileLateSettlement(),
+          // A failed receipt does not prove the daemon did not apply it.
+          onError: (Object _, StackTrace _) => reconcileLateSettlement(),
+        ),
+      );
+      rethrow;
+    }
+  }
+
   Future<void> _notifyAttachment() async {
     if (_notifying || _disposed) return;
     _notifying = true;
     try {
       while (!_disposed && _desiredGeneration != _appliedGeneration) {
         final pending = pendingNotification?.call();
-        if (pending != null) {
-          await pending;
-          // A newer observation may have arrived while this transport waited.
-          continue;
+        if (pending != null && !identical(pending, _retiredNotification)) {
+          try {
+            await _boundedNotification(pending);
+            // A newer observation may have arrived while waiting.
+            continue;
+          } on TimeoutException {
+            // The predecessor no longer owns this notification lane.
+            _retiredNotification = pending;
+          }
         }
         final next = _desired!.attachment;
         final generation = _desiredGeneration;
+        final revision = _lateNotificationRevision;
         final timing = Stopwatch()..start();
         var success = false;
         try {
-          await notify(next, generation);
-          _appliedGeneration = generation;
+          await _boundedNotification(
+            notify(next, generation),
+            generation: generation,
+          );
+          if (revision == _lateNotificationRevision) {
+            _appliedGeneration = generation;
+          }
           _notificationRetry.reset();
           success = true;
-        } catch (_) {
+        } catch (error) {
+          if (error is TimeoutException) {
+            _retiredNotification = pendingNotification?.call();
+          }
           devLog(() => 'xVeil[net]: handover notification failed');
           if (!_disposed && _desiredGeneration == generation) {
             _notificationRetry.schedule(_notifyAttachment);
@@ -301,7 +347,9 @@ final networkReconnectProvider = Provider<void>((ref) {
         try {
           await operation();
         } finally {
-          pending.remove(transport);
+          if (identical(pending[transport], completed.future)) {
+            pending.remove(transport);
+          }
           completed.complete();
         }
       }

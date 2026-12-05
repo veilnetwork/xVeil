@@ -77,6 +77,68 @@ RealVeilStack _stack(_Transport transport) => RealVeilStack.overParts(
 Future<void> _flush() => Future<void>.delayed(Duration.zero);
 
 void main() {
+  test('latest network attachment survives a stalled notification', () {
+    fakeAsync((time) {
+      final changes = StreamController<List<ConnectivityResult>>(sync: true);
+      final gate = Completer<void>();
+      final observed = <NetworkAttachment>[];
+      final observer = NetworkReconnect(
+        current: () async => [ConnectivityResult.wifi],
+        changes: changes.stream,
+        notify: (kind, _) async {
+          observed.add(kind);
+          if (observed.length == 1) await gate.future;
+        },
+      );
+      unawaited(observer.start());
+      time.flushMicrotasks();
+      changes.add([ConnectivityResult.mobile]);
+      time.elapse(const Duration(seconds: 40));
+      expect(observed, [NetworkAttachment.wifi, NetworkAttachment.cellular]);
+      expect(gate.isCompleted, isFalse);
+      gate.complete();
+      time.flushMicrotasks();
+      expect(observed, [
+        NetworkAttachment.wifi,
+        NetworkAttachment.cellular,
+        NetworkAttachment.cellular,
+      ]);
+      unawaited(observer.dispose());
+      unawaited(changes.close());
+      time.flushMicrotasks();
+    });
+  });
+
+  test('a retired notification lane cannot block its replacement', () {
+    fakeAsync((time) {
+      final changes = StreamController<NetworkObservation>(sync: true);
+      final old = Completer<void>();
+      Future<void>? pending = old.future;
+      final notified = <NetworkAttachment>[];
+      final observer = NetworkReconnect.observations(
+        current: () async =>
+            const NetworkObservation(NetworkAttachment.cellular, revision: 1),
+        changes: changes.stream,
+        pendingNotification: () => pending,
+        notify: (kind, _) async {
+          notified.add(kind);
+        },
+      );
+      unawaited(observer.start());
+      time.flushMicrotasks();
+      time.elapse(const Duration(seconds: 21));
+      expect(notified, [NetworkAttachment.cellular]);
+      pending = null;
+      old.complete();
+      time.flushMicrotasks();
+      expect(notified, [NetworkAttachment.cellular, NetworkAttachment.cellular]);
+      unawaited(observer.dispose());
+      unawaited(changes.close());
+      time.flushMicrotasks();
+      expect(time.pendingTimers, isEmpty);
+    });
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
@@ -641,9 +703,11 @@ void main() {
       clock.elapse(const Duration(seconds: 2));
       expect(kinds, [NetworkAttachment.wifi, NetworkAttachment.cellular]);
       expect(generations, [1, 2]);
-      expect(clock.pendingTimers, isEmpty);
+      // Only the active notification deadline remains, not the old retry.
+      expect(clock.pendingTimers, hasLength(1));
       gate.complete();
       clock.flushMicrotasks();
+      expect(clock.pendingTimers, isEmpty);
       clock.elapse(const Duration(minutes: 1));
       expect(kinds, hasLength(2));
       unawaited(observer.dispose());

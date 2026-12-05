@@ -1929,7 +1929,10 @@ class _VeilReliableStream implements ProgressiveReliableStream {
 }
 
 class _VeilAnonReliableStream
-    implements ProgressiveReliableStream, ConnectionAwareReliableStream {
+    implements
+        ProgressiveReliableStream,
+        ConnectionAwareReliableStream,
+        NativeFlowControlledReliableStream {
   _VeilAnonReliableStream(this._s);
   final VeilAnonStream _s;
   @override

@@ -14,6 +14,9 @@ abstract final class ContentStreamCredit {
   // its 256-event receive queue for partial frames, header and manifest.
   static const windowBytes = 256 * 1024;
   static const ackBytes = 64 * 1024;
+  // Anonymous native streams have a real receive window and bounded delivery
+  // channel. Keep an application cap as well, particularly across many pulls.
+  static const maxFlowControlledWindowBytes = 2 * 1024 * 1024;
 
   static bool requested(int offset) => offset & offsetFlag != 0;
   static int offset(int value) => value & ~offsetFlag;
@@ -76,9 +79,15 @@ class ContentStreamCreditReceiver implements ReliableStream {
 /// actual reads, not local admission or a timer. The owner aborts a failed
 /// write. A timeout waiting for final credit allows queued data to drain.
 class ContentStreamCreditSender implements ProgressiveReliableStream {
-  ContentStreamCreditSender(this._inner, {required this.ackTimeout});
+  ContentStreamCreditSender(this._inner, {required this.ackTimeout})
+    : _windowLimit = _inner is NativeFlowControlledReliableStream
+          ? ContentStreamCredit.maxFlowControlledWindowBytes
+          : ContentStreamCredit.windowBytes;
   final ReliableStream _inner;
   final Duration ackTimeout;
+  final int _windowLimit;
+  int _window = ContentStreamCredit.windowBytes;
+  int _confirmedSinceGrowth = 0;
   int _sent = 0, _confirmed = 0;
   Future<void> _writes = Future<void>.value();
 
@@ -111,7 +120,18 @@ class ContentStreamCreditSender implements ProgressiveReliableStream {
         (consumed != next && !(finishing && consumed == _sent))) {
       throw StateError('invalid content stream credit');
     }
+    final newlyConfirmed = consumed - _confirmed;
     _confirmed = consumed;
+    if (!finishing && _window < _windowLimit) {
+      _confirmedSinceGrowth += newlyConfirmed;
+      // Only increase after one complete flight has been consumed. Native
+      // congestion control still paces the bytes; no extra wire negotiation is
+      // needed because the receiver keeps the same 64 KiB acknowledgements.
+      if (_confirmedSinceGrowth >= _window) {
+        _window = math.min(_window * 2, _windowLimit);
+        _confirmedSinceGrowth = 0;
+      }
+    }
   }
 
   @override
@@ -134,15 +154,12 @@ class ContentStreamCreditSender implements ProgressiveReliableStream {
   ) async {
     var offset = 0;
     while (offset < data.length) {
-      if (_sent - _confirmed == ContentStreamCredit.windowBytes) {
+      if (_sent - _confirmed >= _window) {
         onCreditWait?.call(true);
         await _waitForCredit();
         onCreditWait?.call(false);
       }
-      final n = math.min(
-        data.length - offset,
-        ContentStreamCredit.windowBytes - (_sent - _confirmed),
-      );
+      final n = math.min(data.length - offset, _window - (_sent - _confirmed));
       final chunk = Uint8List.sublistView(data, offset, offset + n);
       final inner = _inner;
       final start = offset;

@@ -169,6 +169,7 @@ class HiddenVolumeStorage
         PreparedMessageBatchStore,
         PreparedOrderingBatchStore,
         MessageRowsReader,
+        IncomingContentSourceLookup,
         MessageSendReadFence,
         MessageHistoryWindowReader,
         GuardedOutboxRetirement {
@@ -1993,6 +1994,46 @@ class HiddenVolumeStorage
           PutOp(Ns.settings, _sk('read:$conversationId'), _sk('$tsMs')),
         ]);
       });
+
+  @override
+  Future<List<NodeId>> incomingContentSourcePeers(String contentId) async {
+    // Only examine contact rows for actual matching incoming offers. A missing
+    // row never authorizes a source, and the pull admission checks it again.
+    final rows = await _scanLog();
+    final ids = <String>{};
+    for (final message in rows) {
+      if (message.direction == MessageDirection.incoming &&
+          (message.fileContentId == contentId || message.fileId == contentId)) {
+        ids.add(message.conversationId);
+      }
+    }
+    // Preserve the previous pinned/recency ordering, without reading unrelated
+    // contacts, histories or read markers.
+    final last = <String, DateTime>{};
+    for (final message in rows) {
+      final id = message.conversationId;
+      if (!ids.contains(id) || isServiceEchoBody(message.body)) continue;
+      final previous = last[id];
+      if (previous == null || message.timestamp.isAfter(previous)) {
+        last[id] = message.timestamp;
+      }
+    }
+    final contacts = <Contact>[];
+    for (final id in ids) {
+      final contact = await getContact(NodeId.fromHex(id));
+      if (contact != null && contact.canMessage) contacts.add(contact);
+    }
+    contacts.sort((a, b) {
+      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+      final at = last[a.nodeId.hex];
+      final bt = last[b.nodeId.hex];
+      if (at == null && bt == null) return a.label.compareTo(b.label);
+      if (at == null) return 1;
+      if (bt == null) return -1;
+      return bt.compareTo(at);
+    });
+    return contacts.map((contact) => contact.nodeId).toList(growable: false);
+  }
 
   @override
   Future<List<Conversation>> loadConversations() async {

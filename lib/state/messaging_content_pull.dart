@@ -208,25 +208,48 @@ extension _MessagingContentPull on MessagingService {
   }
 
   Future<List<NodeId>> _storedContentSourcePeers(String contentId) async {
+    final storage = _storage;
     final out = <String, NodeId>{};
     try {
-      for (final conv in await _storage.loadConversations()) {
+      if (storage is IncomingContentSourceLookup) {
+        return await (storage as IncomingContentSourceLookup)
+            .incomingContentSourcePeers(contentId)
+            .timeout(const Duration(seconds: 3));
+      }
+      final deadline = Stopwatch()..start();
+      for (final conv in await storage.loadConversations().timeout(
+        const Duration(seconds: 3),
+      )) {
+        final remaining = const Duration(seconds: 3) - deadline.elapsed;
+        if (remaining <= Duration.zero) break;
         if (!conv.peer.canMessage) continue;
-        final hasOffer = (await _storage.loadMessages(conv.id)).any(
-          (m) =>
-              m.direction == MessageDirection.incoming &&
-              (m.fileContentId == contentId || m.fileId == contentId),
-        );
+        final hasOffer =
+            (await storage.loadMessages(conv.id).timeout(remaining)).any(
+              (m) =>
+                  m.direction == MessageDirection.incoming &&
+                  (m.fileContentId == contentId || m.fileId == contentId),
+            );
         if (hasOffer) out[conv.peer.nodeId.hex] = conv.peer.nodeId;
       }
+      return out.values.toList(growable: false);
     } catch (e) {
       devLog(
         () =>
-            'xVeil[content]: stored source scan failed '
-            '${contentId.substring(0, 12)}: $e',
+            'xVeil[content]: stored source scan failed ${contentId.substring(0, 12)}: $e',
       );
+      return out.values.toList(growable: false);
     }
-    return out.values.toList(growable: false);
+  }
+
+  /// A verified response does not depend on a later FIN or final credit.
+  /// Abort stalled cleanup only after the consumer has finished reading it.
+  Future<void> _closeCompletedPull(ReliableStream? stream) async {
+    if (stream == null) return;
+    try {
+      await stream.close().timeout(const Duration(seconds: 2));
+    } catch (_) {
+      await _MessagingContentStreamLifecycle._abort(stream);
+    }
   }
 
   Future<List<NodeId>> _downloadSourceCandidates(
@@ -843,7 +866,7 @@ extension _MessagingContentPull on MessagingService {
       reading = false;
       try {
         if (gracefulClose) {
-          await stream.close();
+          await _closeCompletedPull(stream);
         } else {
           await stream.abort();
         }
@@ -1937,7 +1960,7 @@ extension _MessagingContentPull on MessagingService {
         if (failed) {
           await current?.abort();
         } else {
-          await current?.close();
+          await _closeCompletedPull(current);
         }
       } catch (_) {}
     }
@@ -2166,7 +2189,7 @@ extension _MessagingContentPull on MessagingService {
       }
     }
     try {
-      await current?.close();
+      await _closeCompletedPull(current);
     } catch (_) {}
     if (got < rangeLen) {
       throw lastError ??
@@ -2740,7 +2763,7 @@ extension _MessagingContentPull on MessagingService {
             if (attemptFailed) {
               await current?.abort();
             } else {
-              await current?.close();
+              await _closeCompletedPull(current);
             }
           } catch (_) {}
         }

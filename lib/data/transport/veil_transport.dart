@@ -353,6 +353,12 @@ abstract interface class ConnectionAwareReliableStream
   bool get isConnected;
 }
 
+/// A transport whose receive window applies backpressure end to end when its
+/// bounded application queue is full. It can safely accept a larger content
+/// credit flight without relying on a fixed-size event queue.
+abstract interface class NativeFlowControlledReliableStream
+    implements ReliableStream {}
+
 /// Optional local admission progress. Counts belong to this write and do not
 /// imply peer receipt. Transport adapters keep the write's bytes contiguous.
 abstract interface class ProgressiveReliableStream implements ReliableStream {

@@ -9,13 +9,15 @@ import 'package:xveil/data/transport/stream_write_idle.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 
 class _Channel {
+  _Channel({this.capacity = ContentStreamCredit.windowBytes});
+  final int capacity;
   final queue = Queue<Uint8List>();
   int bytes = 0, peak = 0, writes = 0;
   bool closed = false;
   Completer<void>? pending;
   void add(Uint8List data) {
     if (closed) throw StateError('closed');
-    if (bytes + data.length > ContentStreamCredit.windowBytes) {
+    if (bytes + data.length > capacity) {
       throw StateError('bounded receive queue overflow');
     }
     queue.add(Uint8List.fromList(data));
@@ -74,7 +76,75 @@ class _End implements ReliableStream {
   }
 }
 
+class _DelayedCredit extends _End {
+  _DelayedCredit(super.outgoing, super.incoming, this.delay);
+  final Duration delay;
+  @override
+  Future<void> write(Uint8List data) async {
+    final copy = Uint8List.fromList(data);
+    Timer(delay, () {
+      if (!outgoing.closed) outgoing.add(copy);
+    });
+  }
+}
+
+class _FlowControlledEnd extends _End
+    implements NativeFlowControlledReliableStream {
+  _FlowControlledEnd(super.outgoing, super.incoming);
+}
+
 void main() {
+  for (final adaptive in [false, true]) {
+    test('credit window with one second RTT (adaptive=$adaptive)', () {
+      fakeAsync((time) {
+        final down = _Channel(
+              capacity: adaptive
+                  ? ContentStreamCredit.maxFlowControlledWindowBytes
+                  : ContentStreamCredit.windowBytes,
+            ),
+            up = _Channel();
+        final source = adaptive ? _FlowControlledEnd(down, up) : _End(down, up);
+        final sink = _DelayedCredit(up, down, const Duration(seconds: 1));
+        final sender = ContentStreamCreditSender(
+          source,
+          ackTimeout: const Duration(seconds: 30),
+        );
+        final bytes = 4 * 1024 * 1024;
+        var queued = false;
+        var received = 0;
+        unawaited(sender.write(Uint8List(bytes)).then((_) => queued = true));
+        unawaited(() async {
+          received += (await sink.read(maxBytes: 4)).length;
+          final receiver = ContentStreamCreditReceiver(
+            sink,
+            ackTimeout: const Duration(seconds: 30),
+          );
+          while (received < bytes) {
+            received += (await receiver.read()).length;
+          }
+        }());
+        time.flushMicrotasks();
+        expect(received, ContentStreamCredit.windowBytes);
+        time.elapse(Duration(seconds: adaptive ? 7 : 10));
+        if (!adaptive) {
+          expect(received, 11 * ContentStreamCredit.windowBytes);
+          expect(queued, isFalse);
+          time.elapse(const Duration(seconds: 5));
+        } else {
+          expect(down.peak, greaterThan(ContentStreamCredit.windowBytes));
+          expect(
+            down.peak,
+            lessThanOrEqualTo(ContentStreamCredit.maxFlowControlledWindowBytes),
+          );
+        }
+        expect(queued, isTrue);
+        expect(received, bytes);
+        time.elapse(const Duration(seconds: 1));
+        sender.abort();
+        time.flushMicrotasks();
+      });
+    });
+  }
   const idle = Duration(seconds: 2);
   test('valid credit starts a fresh deadline for the next native write', () {
     fakeAsync((clock) {
@@ -155,45 +225,54 @@ void main() {
     });
   });
 
-  test(
-    'slow consumer bounds manifest and payload without loss or overflow',
-    () async {
-      final down = _Channel(), up = _Channel();
-      final source = _End(down, up), sink = _End(up, down);
-      // The original uncredited producer exceeds this same bounded queue.
-      await expectLater(
-        source.write(Uint8List(ContentStreamCredit.windowBytes + 1)),
-        throwsStateError,
-      );
-      final sender = ContentStreamCreditSender(source, ackTimeout: idle);
-      final expected = Uint8List.fromList(
-        List.generate(3 * 1024 * 1024 + 19, (i) => i % 251),
-      );
-      final write = () async {
-        await sender.write(Uint8List(4));
-        await sender.write(
-          expected,
-        ); // includes a manifest larger than a window
-        await sender.close();
-      }();
-      expect(await sink.read(maxBytes: 4), hasLength(4));
-      final receiver = ContentStreamCreditReceiver(sink, ackTimeout: idle);
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(down.peak, lessThanOrEqualTo(ContentStreamCredit.windowBytes));
-      final actual = BytesBuilder(copy: false);
-      while (actual.length < expected.length) {
-        final data = await receiver.read(maxBytes: 3901);
-        expect(data, isNotEmpty);
-        actual.add(data);
-        await Future<void>.delayed(Duration.zero);
-      }
-      await receiver.close();
-      await write;
-      expect(actual.takeBytes(), expected);
-      expect(down.peak, lessThanOrEqualTo(ContentStreamCredit.windowBytes));
-      expect(up.writes, greaterThan(10));
-    },
-  );
+  for (final adaptive in [false, true]) {
+    test(
+      'slow consumer bounds manifest and payload without loss or overflow (adaptive=$adaptive)',
+      () async {
+        final capacity = adaptive
+            ? ContentStreamCredit.maxFlowControlledWindowBytes
+            : ContentStreamCredit.windowBytes;
+        final down = _Channel(capacity: capacity), up = _Channel();
+        final source = adaptive ? _FlowControlledEnd(down, up) : _End(down, up);
+        final sink = _End(up, down);
+        // The original uncredited producer exceeds this same bounded queue.
+        await expectLater(
+          source.write(Uint8List(capacity + 1)),
+          throwsStateError,
+        );
+        final sender = ContentStreamCreditSender(source, ackTimeout: idle);
+        final expected = Uint8List.fromList(
+          List.generate(3 * 1024 * 1024 + 19, (i) => i % 251),
+        );
+        final write = () async {
+          await sender.write(Uint8List(4));
+          await sender.write(
+            expected,
+          ); // includes a manifest larger than a window
+          await sender.close();
+        }();
+        expect(await sink.read(maxBytes: 4), hasLength(4));
+        final receiver = ContentStreamCreditReceiver(sink, ackTimeout: idle);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(down.peak, lessThanOrEqualTo(ContentStreamCredit.windowBytes));
+        final actual = BytesBuilder(copy: false);
+        while (actual.length < expected.length) {
+          final data = await receiver.read(maxBytes: 3901);
+          expect(data, isNotEmpty);
+          actual.add(data);
+          await Future<void>.delayed(Duration.zero);
+        }
+        await receiver.close();
+        await write;
+        expect(actual.takeBytes(), expected);
+        expect(down.peak, lessThanOrEqualTo(capacity));
+        if (adaptive) {
+          expect(down.peak, greaterThan(ContentStreamCredit.windowBytes));
+        }
+        expect(up.writes, greaterThan(10));
+      },
+    );
+  }
 
   test(
     'final credit cannot race a close at an exact window boundary',

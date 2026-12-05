@@ -148,6 +148,7 @@ class P2PEndpointService {
   final Future<({bool admitted, bool hasCert})> Function(Uint8List peer)
   _pnetStatus;
   final BootstrapInvite Function() _myIdentity;
+
   /// The actual network key and PoW nonce. The shareable contact invite may
   /// instead name a sovereign authority with no transport key or nonce.
   final Future<BootstrapInvite> Function()? _myTransportIdentity;
@@ -223,6 +224,9 @@ class P2PEndpointService {
 
   /// Last time we SENT our endpoints to a peer (reply throttle).
   final Map<String, DateTime> _lastSharedAt = {};
+  final _sharing = <String>{};
+  final _admissionInFlight =
+      <String, Future<({bool admitted, bool hasCert})>>{};
   int _lastEndpointTimestamp = 0;
 
   /// Last time we asked whether the device we are ADDRESSING still holds a
@@ -237,6 +241,7 @@ class P2PEndpointService {
   void _rememberPeerEndpoints(String key, List<String> uris) {
     if (listEquals(_peerEndpoints[key], uris)) return;
     _peerEndpoints[key] = List.unmodifiable(uris);
+    _admissionInFlight.remove(key);
     final active = _dialing[key];
     if (active != null && !active.isCompleted) active.complete();
   }
@@ -347,6 +352,8 @@ class P2PEndpointService {
   /// [_lastSharedAt]: that throttles one frame, this throttles the whole
   /// ladder, which reshares, dials and punches.
   final Map<String, DateTime> _lastWarmAt = {};
+  final _warming = <String>{};
+  final _lastDeniedWarmAt = <String, DateTime>{};
 
   void Function(NodeId, String)? _handler;
   bool _started = false;
@@ -391,6 +398,10 @@ class P2PEndpointService {
   /// peer, before any of this — never reaches the lookup.
   static const _routeCheckThrottle = Duration(seconds: 20);
   static const _maxEndpointsPerFrame = 4;
+  static const _admissionDeadline = Duration(milliseconds: 700);
+  static const _endpointReadDeadline = Duration(seconds: 3);
+  static const _shareDeadline = Duration(seconds: 8);
+  static const _deniedWarmThrottle = Duration(seconds: 2);
 
   /// Host/LAN-dial slice of the call-time ladder: how long to poll for the
   /// cheap same-network dial to admit a session before escalating to the
@@ -431,7 +442,16 @@ class P2PEndpointService {
     NodeId peer, {
     bool force = false,
     bool requestReshare = false,
-  }) => _shareEndpoints(peer, force: force, requestReshare: requestReshare);
+  }) async {
+    if (!force && !_sharing.add(peer.hex)) return;
+    try {
+      await _shareEndpoints(peer, force: force, requestReshare: requestReshare);
+    } catch (error) {
+      devLog(() => 'xVeil[p2p]: endpoint share failed: $error');
+    } finally {
+      if (!force) _sharing.remove(peer.hex);
+    }
+  }
 
   Future<void> _shareEndpoints(
     NodeId peer, {
@@ -441,7 +461,11 @@ class P2PEndpointService {
   }) async {
     if (_disposed) return;
     if (!_lanListenEnabled()) return; // loopback bind — nothing dialable
-    if (!await _localAllowsP2P(peer)) return;
+    if (!await _localAllowsP2P(
+      peer,
+    ).timeout(_endpointReadDeadline, onTimeout: () => false)) {
+      return;
+    }
     final at = _lastSharedAt[peer.hex];
     final now = _now();
     if (!force && at != null && now.difference(at) < _shareThrottle) return;
@@ -457,9 +481,6 @@ class P2PEndpointService {
     // AGAIN, after the mint. The policy answer above may already belong to
     // the identity that replaced ours.
     if (_disposed) return;
-    if (_lastSharedAt[peer.hex]?.isAfter(now) != true) {
-      _lastSharedAt[peer.hex] = now;
-    }
     // WHICH DEVICE THIS IS. Mail between my own devices is sealed AS the
     // identity, and both devices publish under the identity's key, so nothing
     // else in this frame can tell one sibling from another: the wire source is
@@ -480,7 +501,7 @@ class P2PEndpointService {
     // it did before.
     String? myDevice;
     try {
-      myDevice = (await _selfNode?.call())?.hex;
+      myDevice = (await _selfNode?.call().timeout(_endpointReadDeadline))?.hex;
     } catch (_) {
       myDevice = null;
     }
@@ -492,8 +513,17 @@ class P2PEndpointService {
       if (requestReshare) 'r': 1,
       'd': ?myDevice,
     });
+    void markShared() {
+      if (!_disposed && _lastSharedAt[peer.hex]?.isAfter(now) != true) {
+        _lastSharedAt[peer.hex] = now;
+      }
+    }
+
+    Future<bool> send() => _messaging
+        .sendP2PEndpoints(peer, body, sentAtMs: ts)
+        .timeout(_shareDeadline, onTimeout: () => false);
     if (!coalesceAutomatic) {
-      await _messaging.sendP2PEndpoints(peer, body, sentAtMs: ts);
+      if (await send()) markShared();
       return;
     }
     while (!_disposed) {
@@ -506,18 +536,24 @@ class P2PEndpointService {
       if (previous == null ||
           previous.device != myDevice ||
           !listEquals(previous.uris, uris)) {
-        final sent = _messaging.sendP2PEndpoints(peer, body, sentAtMs: ts);
+        final sent = send();
         _automaticShares[peer.hex] = (
           uris: uris,
           device: myDevice,
           startedAt: startedAt,
           sent: sent,
         );
-        await sent;
+        if (await sent) markShared();
         return;
       }
       try {
-        if (await previous.sent) return;
+        if (await previous.sent.timeout(
+          _shareDeadline,
+          onTimeout: () => false,
+        )) {
+          markShared();
+          return;
+        }
       } catch (_) {
         // The original announcer reports its error. This instance can retry.
       }
@@ -553,7 +589,7 @@ class P2PEndpointService {
     final peers = <NodeId>[];
     final seen = <String>{};
     try {
-      for (final p in await _acceptedPeers()) {
+      for (final p in await _acceptedPeers().timeout(_endpointReadDeadline)) {
         if (seen.add(p.hex)) peers.add(p);
       }
     } catch (e) {
@@ -574,7 +610,7 @@ class P2PEndpointService {
     // Failing to list them is not failing to announce: the contacts above still
     // get theirs.
     try {
-      for (final d in await _ownDevices()) {
+      for (final d in await _ownDevices().timeout(_endpointReadDeadline)) {
         if (seen.add(d.hex)) peers.add(d);
       }
     } catch (e) {
@@ -588,7 +624,8 @@ class P2PEndpointService {
           'xVeil[p2p]: announcing our endpoints to '
           '${peers.length > max ? max : peers.length} peer(s) after node boot',
     );
-    for (final peer in peers.take(max)) {
+    final targets = peers.take(max).toList(growable: false);
+    Future<void> announce(NodeId peer) async {
       if (_disposed) return;
       try {
         await _shareEndpoints(
@@ -597,11 +634,21 @@ class P2PEndpointService {
           requestReshare: true,
           coalesceAutomatic: true,
         );
-      } catch (e) {
-        // One unreachable contact must not stop the rest being told.
-        devLog(() => 'xVeil[p2p]: announce to ${peer.short} failed: $e');
+      } catch (error) {
+        devLog(() => 'xVeil[p2p]: announce to ${peer.short} failed: $error');
       }
     }
+
+    // A slow contact may occupy one worker, but must not prevent other
+    // contacts from getting their new route. Keep startup fanout bounded.
+    const parallel = 4;
+    var next = 0;
+    Future<void> worker() async {
+      while (next < targets.length && !_disposed) {
+        await announce(targets[next++]);
+      }
+    }
+    await Future.wait([for (var i = 0; i < parallel; i++) worker()]);
   }
 
   /// Messaging entry to the ladder — the reason a conversation can ever get a
@@ -649,11 +696,20 @@ class P2PEndpointService {
     }
     final last = _lastWarmAt[peer.hex];
     if (last != null && now.difference(last) < _warmThrottle) return;
-    // Stamp BEFORE the awaits: two frames leaving back to back would otherwise
-    // both pass the check and run the ladder twice.
-    _lastWarmAt[peer.hex] = now;
+    final denied = _lastDeniedWarmAt[peer.hex];
+    if (denied != null && now.difference(denied) < _deniedWarmThrottle) return;
+    if (!_warming.add(peer.hex)) return;
     try {
-      if (!await _messagingAllowsP2P(peer)) return;
+      if (!await _messagingAllowsP2P(
+        peer,
+      ).timeout(_endpointReadDeadline, onTimeout: () => false)) {
+        _lastDeniedWarmAt[peer.hex] = _now();
+        return;
+      }
+      if (_disposed) return;
+      _lastDeniedWarmAt.remove(peer.hex);
+      // Only an allowed attempt consumes the long retry throttle.
+      _lastWarmAt[peer.hex] = now;
       // Already direct — nothing to warm, and re-running the ladder here would
       // reshare endpoints on a schedule the peer never asked for. The ROUTE
       // is still re-decided: a peer with a session is exactly the case where
@@ -682,6 +738,8 @@ class P2PEndpointService {
       // Best-effort by construction: the conversation is already delivering
       // over the mailbox, and a warm that throws must not touch that.
       devLog(() => 'xVeil[p2p]: messaging warm for ${peer.short} failed: $e');
+    } finally {
+      _warming.remove(peer.hex);
     }
   }
 
@@ -710,15 +768,22 @@ class P2PEndpointService {
     bool automatic = false,
   }) async {
     if (_disposed) return false;
-    if (!await _localAllowsP2P(peer)) return false;
+    if (!await _localAllowsP2P(
+      peer,
+    ).timeout(_endpointReadDeadline, onTimeout: () => false)) {
+      return false;
+    }
     if (_disposed) return false;
 
-    Future<void> share() => _shareEndpoints(
-      peer,
-      force: true,
-      requestReshare: true,
-      coalesceAutomatic: automatic,
-    );
+    Future<void> share() =>
+        _shareEndpoints(
+          peer,
+          force: true,
+          requestReshare: true,
+          coalesceAutomatic: automatic,
+        ).catchError((Object error) {
+          devLog(() => 'xVeil[p2p]: endpoint preparation failed: $error');
+        });
 
     // An existing physical-device route satisfies an automatic warm-up.
     // At call time, refresh the peer's endpoints for its side of the ladder.
@@ -730,7 +795,9 @@ class P2PEndpointService {
 
     // Force a mutual, throttle-bypassing endpoint exchange before dialing:
     // both sides must reshare fresh endpoints at call time.
-    await share();
+    unawaited(share());
+    // A known endpoint or an admitted session can make progress while the
+    // advertisement is being persisted and sent to the peer.
     // Keep the call-time check for replies deposited by older peers.
     // Background endpoint exchanges use the live transport and its outbox.
     if (!automatic) _nudgeDrain?.call();
@@ -778,10 +845,20 @@ class P2PEndpointService {
       ];
       if (targets.isEmpty) targets.add(peer); // legacy/no-device exchange
       for (final target in targets) {
-        if (_disposed || !await _localAllowsP2P(peer)) return false;
+        if (_disposed ||
+            !await _localAllowsP2P(
+              peer,
+            ).timeout(_endpointReadDeadline, onTimeout: () => false)) {
+          return false;
+        }
         try {
           final result = await punch(target.bytes);
-          if (_disposed || !await _localAllowsP2P(peer)) return false;
+          if (_disposed ||
+              !await _localAllowsP2P(
+                peer,
+              ).timeout(_endpointReadDeadline, onTimeout: () => false)) {
+            return false;
+          }
           if (result.connected || await _admitted(target)) {
             await _refreshRoute(peer);
             _fallbackReason.remove(peer.hex);
@@ -825,8 +902,26 @@ class P2PEndpointService {
 
   Future<bool?> _observeAdmission(NodeId peer) async {
     try {
-      final s = await _pnetStatus(peer.bytes);
-      return s.admitted;
+      final key = peer.hex;
+      final pending = _admissionInFlight.putIfAbsent(key, () {
+        late final Future<({bool admitted, bool hasCert})> request;
+        request = Future.sync(() => _pnetStatus(peer.bytes)).whenComplete(() {
+          if (identical(_admissionInFlight[key], request)) {
+            _admissionInFlight.remove(key);
+          }
+        });
+        return request;
+      });
+      final status = await pending.timeout(
+        _admissionDeadline,
+        onTimeout: () {
+          if (identical(_admissionInFlight[key], pending)) {
+            _admissionInFlight.remove(key);
+          }
+          throw TimeoutException('pnet status', _admissionDeadline);
+        },
+      );
+      return status.admitted;
     } catch (e) {
       devLog(() => 'xVeil[p2p]: pnet status failed for ${peer.short}: $e');
       return null;
@@ -862,7 +957,9 @@ class P2PEndpointService {
       // read — an exception in this unawaited closure is otherwise invisible.
       try {
         if (_disposed) return;
-        if (!await _localAllowsP2P(peer)) {
+        if (!await _localAllowsP2P(
+          peer,
+        ).timeout(_endpointReadDeadline, onTimeout: () => false)) {
           devLog(
             () =>
                 'xVeil[p2p]: drop endpoints from ${peer.short} '
@@ -1295,8 +1392,8 @@ class P2PEndpointService {
       identity = _myIdentity(); // Legacy/test transport without its own key.
     } else {
       try {
-        identity = await transportIdentity();
-        final node = await _selfNode?.call();
+        identity = await transportIdentity().timeout(_endpointReadDeadline);
+        final node = await _selfNode?.call().timeout(_endpointReadDeadline);
         if (node != null && identity.nodeId != node) {
           devLog(() => 'xVeil[p2p]: transport invite names another node');
           return const [];
@@ -1306,14 +1403,20 @@ class P2PEndpointService {
         return const [];
       }
     }
-    final addrs = await _localAddresses();
+    final addrs = (await _localAddresses().timeout(
+      _endpointReadDeadline,
+    )).toSet().toList();
     final srflx = await _srflxAddresses(
       port,
       scheme: scheme,
       exclude: addrs.toSet(),
     );
+    // Reserve a place for the externally reachable candidate when one exists.
+    final localBudget = srflx.isEmpty
+        ? _maxEndpointsPerFrame
+        : _maxEndpointsPerFrame - 1;
     final transports = [
-      for (final ip in addrs) '$scheme://$ip:$port',
+      for (final ip in addrs.take(localBudget)) '$scheme://$ip:$port',
       for (final ip in srflx) '$scheme://$ip:$port',
     ];
     return [
@@ -1339,7 +1442,7 @@ class P2PEndpointService {
     if (query == null) return const [];
     List<String> uris;
     try {
-      uris = await query();
+      uris = await query().timeout(_endpointReadDeadline);
     } catch (e) {
       devLog(() => 'xVeil[p2p]: listen transports unavailable: $e');
       return const [];
