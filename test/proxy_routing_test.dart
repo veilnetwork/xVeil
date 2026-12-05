@@ -206,16 +206,12 @@ void main() {
         'min_lifetime_secs = 1800\n'
         'max_lifetime_secs = 3600\n';
 
-    test('replaces veil defaults when the section is ALREADY rendered', () {
+    test('replaces veil defaults without duplicating an already rendered section', () {
       final out = EmbeddedNode.withTransportRotation(rendered);
       expect(out, contains('min_lifetime_secs = 21600'));
       expect(out, contains('max_lifetime_secs = 43200'));
       expect(out, isNot(contains('min_lifetime_secs = 1800')));
       expect(out, isNot(contains('max_lifetime_secs = 3600')));
-    });
-
-    test('does not duplicate the rendered section', () {
-      final out = EmbeddedNode.withTransportRotation(rendered);
       expect(
         '[transport.rotation]'.allMatches(out).length,
         1,

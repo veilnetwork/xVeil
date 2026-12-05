@@ -140,22 +140,15 @@ void main() {
   });
 
   group('the oracle rejects each way a pair can be wrong', () {
-    test('different bundle digests', () {
+    test('identical rows with different bundle digests are rejected explicitly', () {
       final verdict = convergenceOf(
         _device('A', digest: 'digest-1'),
         _device('B', digest: 'digest-2'),
       );
       expect(verdict.agree, isFalse);
       expect(verdict.describe(), contains('bundle digest differs'));
-    });
-
-    test('same rows, different content — says so explicitly', () {
       // The nastiest shape: the row SET matches, so a set comparison passes,
       // and only the digest sees that a body was rewritten.
-      final verdict = convergenceOf(
-        _device('A', digest: 'digest-1'),
-        _device('B', digest: 'digest-2'),
-      );
       expect(
         verdict.describe(),
         contains('identical row sets'),

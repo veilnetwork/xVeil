@@ -26,16 +26,6 @@ import 'package:xveil/data/veil_stack.dart';
 
 void main() {
   group('describeBootFailure', () {
-    test('never renders a null message as "(null)"', () {
-      final text = describeBootFailure(
-        phase: NodePhase.stopped,
-        message: null,
-        runtimeDirEntries: const ['.xveil-runtime'],
-      );
-      expect(text, isNot(contains('null')));
-      expect(text, contains('no reason'));
-    });
-
     test('an empty message is treated as no message, not as a message', () {
       final text = describeBootFailure(
         phase: NodePhase.stopped,
@@ -68,6 +58,10 @@ void main() {
       expect(text, contains('bound nothing'));
       expect(text, contains('did not get as far as staging'));
       expect(text, contains('.xveil-runtime'));
+      expect(text, isNot(contains('null')));
+      expect(text, contains('no reason'));
+      // No PSK witness was supplied: don't guess whether a key was present.
+      expect(text, isNot(contains('obfs4 key')));
     });
 
     test('config staged, still no node: says so, and differently', () {
@@ -152,15 +146,6 @@ void main() {
         );
         expect(text, contains('did have an obfs4 key'));
         expect(text, isNot(contains('NO obfs4 key')));
-      });
-
-      test('unknown stays silent rather than guessing', () {
-        final text = describeBootFailure(
-          phase: NodePhase.stopped,
-          message: null,
-          runtimeDirEntries: const ['.xveil-runtime'],
-        );
-        expect(text, isNot(contains('obfs4 key')));
       });
     });
 

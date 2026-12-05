@@ -24,6 +24,7 @@ void main() {
   test('ready single identity: lock, no identity submenu', () {
     final menu = buildTrayMenu(l, const AppState(AppPhase.ready));
     expect(keys(menu), contains(kTrayLockKey));
+    expect(keys(menu), isNot(contains(kTrayUnreadKey)));
     expect(menu.items!.any((i) => i.submenu != null), isFalse);
     expect(menu.items!.last.key, kTrayQuitKey);
   });
@@ -77,10 +78,6 @@ void main() {
   });
 
   group('tray unread line', () {
-    test('no unread → no count item', () {
-      final menu = buildTrayMenu(l, const AppState(AppPhase.ready));
-      expect(keys(menu), isNot(contains(kTrayUnreadKey)));
-    });
     test('unread → a disabled count item on top', () {
       final menu = buildTrayMenu(l, const AppState(AppPhase.ready), unread: 5);
       expect(menu.items!.first.key, kTrayUnreadKey);

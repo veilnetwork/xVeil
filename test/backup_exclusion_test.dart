@@ -98,7 +98,7 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    testWidgets('says so when the data is NOT excluded', (tester) async {
+    testWidgets('explains why data is not excluded without blocking the screen', (tester) async {
       final channel = channelAnswering(() => 'operation not permitted');
       await pump(tester, BackupExclusion(channel: channel));
 
@@ -109,23 +109,15 @@ void main() {
         find.textContaining('operation not permitted'),
         findsOneWidget,
       );
+      // The warning is a card in a list, not a refusal to open the app.
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ListView), findsOneWidget);
     });
 
     testWidgets('shows NOTHING when the data is excluded', (tester) async {
       final channel = channelAnswering(() => null);
       await pump(tester, BackupExclusion(channel: channel));
       expect(find.byKey(const ValueKey('backup-not-excluded')), findsNothing);
-    });
-
-    testWidgets('warns rather than blocking — the screen still works',
-        (tester) async {
-      final channel = channelAnswering(() => 'operation not permitted');
-      await pump(tester, BackupExclusion(channel: channel));
-      // The audit asked for writes or the unlock to be blocked. That takes a
-      // working app away from someone over a filesystem condition they cannot
-      // fix from inside it, so this is a card in a list and nothing more.
-      expect(tester.takeException(), isNull);
-      expect(find.byType(ListView), findsOneWidget);
     });
   });
 }

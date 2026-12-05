@@ -86,7 +86,7 @@ void main() {
   AppL10n l(WidgetTester tester) =>
       AppL10n.of(tester.element(find.byType(WhisperModelTile)));
 
-  testWidgets('with no model it offers the download and says the size', (
+  testWidgets('download offer shows size, starts, reports progress and becomes installed', (
     tester,
   ) async {
     await pump(tester);
@@ -96,31 +96,12 @@ void main() {
       findsOneWidget,
       reason: '57 MB is the thing a person needs to know before tapping',
     );
-  });
-
-  testWidgets('tapping it actually starts the download', (tester) async {
     // The part a screenshot could never settle.
-    await pump(tester);
     await tester.tap(downloadRow(tester));
     await tester.pump();
     expect(store.downloads, 1);
-  });
-
-  testWidgets('while downloading it shows progress, not the offer', (
-    tester,
-  ) async {
-    await pump(tester);
-    await tester.tap(downloadRow(tester));
-    await tester.pump();
     expect(find.text(l(tester).voiceModelDownloading), findsOneWidget);
     expect(find.text(l(tester).voiceModelDownload), findsNothing);
-  });
-
-  testWidgets('once installed it offers to remove, not to download again', (
-    tester,
-  ) async {
-    await pump(tester);
-    await tester.tap(downloadRow(tester));
     store.pending!.complete(const WhisperModelDownload.ok('/tmp/m'));
     await tester.pump();
     await tester.pump();

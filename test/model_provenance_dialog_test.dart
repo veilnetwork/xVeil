@@ -47,16 +47,12 @@ void main() {
     expect(find.textContaining('vocab.spm'), findsOneWidget);
   });
 
-  testWidgets('an unknown model says so without accusing anyone', (
+  testWidgets('an unknown model explains the uncertainty and offers every choice', (
     tester,
   ) async {
     await _show(tester, const ProvenanceVerdict(ModelProvenance.unknown));
     expect(find.text('This model cannot be checked'), findsOneWidget);
     expect(find.text('This model does not match the published one'), findsNothing);
-  });
-
-  testWidgets('every way out is offered', (tester) async {
-    await _show(tester, const ProvenanceVerdict(ModelProvenance.unknown));
     expect(find.text('Install anyway'), findsOneWidget);
     expect(find.text('Ask another contact'), findsOneWidget);
     expect(find.text('Find and load it myself'), findsOneWidget);

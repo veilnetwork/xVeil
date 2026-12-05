@@ -88,20 +88,6 @@ void main() {
     }
   });
 
-  test('the state carries the reason alongside the log line', () {
-    const state = VpnBackendState(
-      VpnBackendPhase.error,
-      detail: 'packet engine refused to start (code -4)',
-      failure: VpnStartFailure.alreadyRunning,
-    );
-    expect(state.failure, VpnStartFailure.alreadyRunning);
-    expect(
-      state.detail,
-      contains('-4'),
-      reason: 'the raw code stays for a log; the named reason is for a person',
-    );
-  });
-
   /// Naming the reason was meant to ADD to what a person is told. The tunnel
   /// that dies AFTER starting records why it died, and that message is
   /// readable because its object still exists — so the branch with no named
@@ -110,11 +96,17 @@ void main() {
   group('a real message is never replaced by a generic one', () {
     final l = AppL10nRu();
 
-    test('a named reason wins', () {
+    test('a named reason wins while the raw detail remains available', () {
       const state = VpnBackendState(
         VpnBackendPhase.error,
         detail: 'packet engine refused to start (code -4)',
         failure: VpnStartFailure.alreadyRunning,
+      );
+      expect(state.failure, VpnStartFailure.alreadyRunning);
+      expect(
+        state.detail,
+        contains('-4'),
+        reason: 'the raw code stays for a log; the named reason is for a person',
       );
       expect(vpnStartFailureText(l, state), l.vpnStartAlreadyRunning);
     });

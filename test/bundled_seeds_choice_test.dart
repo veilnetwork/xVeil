@@ -2014,7 +2014,7 @@ void main() {
     };
 
     for (final entry in scope.entries) {
-      testWidgets('${entry.key}: the switch subtitles name the identity', (
+      testWidgets('${entry.key}: subtitles, refusal and re-offer name the identity', (
         tester,
       ) async {
         final l = await AppL10n.delegate.load(Locale(entry.key));
@@ -2026,12 +2026,6 @@ void main() {
               'is the natural one',
         );
         expect(l.seedsSwitchOffSub.toLowerCase(), contains(entry.value));
-      });
-
-      testWidgets('${entry.key}: declining says how far the refusal reaches', (
-        tester,
-      ) async {
-        final l = await AppL10n.delegate.load(Locale(entry.key));
         expect(l.seedsDeclineBody.toLowerCase(), contains(entry.value));
         expect(
           l.seedsDeclineBody.toLowerCase(),
@@ -2041,12 +2035,6 @@ void main() {
               'identity exists" while the answer was shared with every other '
               'identity on the device; saying whose answer it is IS the fix',
         );
-      });
-
-      testWidgets('${entry.key}: the re-offer says whom it answers for', (
-        tester,
-      ) async {
-        final l = await AppL10n.delegate.load(Locale(entry.key));
         expect(l.seedsReofferBody.toLowerCase(), contains(entry.value));
       });
     }
