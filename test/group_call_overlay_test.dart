@@ -613,8 +613,10 @@ void main() {
 
     await showRoom(camera);
     expect(videoFor(selfId.short).mirrored, isTrue);
+    expect(videoFor(_id(2).short).mirrored, isFalse);
     await showRoom(sharing);
     expect(videoFor(selfId.short).mirrored, isFalse);
+    expect(videoFor(_id(2).short).mirrored, isFalse);
     await showRoom(resumedCamera);
     expect(videoFor(selfId.short).mirrored, isTrue);
     expect(videoFor(_id(2).short).mirrored, isFalse);

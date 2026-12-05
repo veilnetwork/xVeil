@@ -296,6 +296,12 @@ void main() {
                 find.text('Sent again — waiting for approval'),
                 findsOneWidget,
               );
+              // A successful resend updates its footer, not a snackbar that
+              // covers the two actions. This exercises the actual chat rather
+              // than relying on the old source-text guard for _resendOwned.
+              expect(find.byType(SnackBar), findsNothing);
+              expect(find.text('Send again').hitTestable(), findsOneWidget);
+              expect(find.text('Cancel').hitTestable(), findsOneWidget);
             }
           } finally {
             await tester.pumpWidget(const SizedBox.shrink());

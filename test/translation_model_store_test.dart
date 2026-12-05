@@ -78,13 +78,6 @@ void main() {
       expect(await store.missingFiles(model), hasLength(4));
     });
 
-    test('a complete download is installed', () async {
-      final result = await store.download(model);
-      expect(result.succeeded, isTrue, reason: result.error);
-      expect(await store.isInstalled(model), isTrue);
-      expect(await store.missingFiles(model), isEmpty);
-    });
-
     test('the weights alone are NOT installed', () async {
       // The failure this exists for: the big file arrives, a one-megabyte
       // tokeniser does not, and the pair looks ready because the thing a
@@ -108,47 +101,49 @@ void main() {
   });
 
   group('download', () {
-    test('every file lands, with the bytes that were served', () async {
-      final result = await store.download(model);
-      expect(result.succeeded, isTrue, reason: result.error);
-      final target = Directory(result.path!);
-      for (final entry in bodies.entries) {
-        final on = File('${target.path}/${entry.key}');
-        expect(on.existsSync(), isTrue, reason: entry.key);
-        expect(on.readAsBytesSync(), equals(entry.value), reason: entry.key);
-      }
-    });
+    test(
+      'a complete pair lands intact, reports progress and is installed',
+      () async {
+        final seen = <double>[];
+        final result = await store.download(model, onProgress: seen.add);
+        expect(result.succeeded, isTrue, reason: result.error);
+        final target = Directory(result.path!);
+        for (final entry in bodies.entries) {
+          final on = File('${target.path}/${entry.key}');
+          expect(on.existsSync(), isTrue, reason: entry.key);
+          expect(on.readAsBytesSync(), equals(entry.value), reason: entry.key);
+        }
+        expect(await store.isInstalled(model), isTrue);
+        expect(await store.missingFiles(model), isEmpty);
 
-    test('progress covers the whole pair and never goes backwards', () async {
-      final seen = <double>[];
-      await store.download(model, onProgress: seen.add);
+        expect(seen, isNotEmpty);
+        expect(seen.first, greaterThan(0));
+        expect(seen.last, closeTo(1, 0.001));
+        for (var i = 1; i < seen.length; i++) {
+          expect(
+            seen[i],
+            greaterThanOrEqualTo(seen[i - 1] - 0.000001),
+            reason:
+                'progress went backwards at $i: ${seen[i - 1]} -> ${seen[i]}',
+          );
+        }
 
-      expect(seen, isNotEmpty);
-      expect(seen.first, greaterThan(0));
-      expect(seen.last, closeTo(1, 0.001));
-      for (var i = 1; i < seen.length; i++) {
+        // The assertion that actually bites, and the reason the one above is not
+        // enough: reporting each FILE's own fraction instead of the pair's would
+        // send 1.0 three times before the download is finished, and a sequence of
+        // 1.0, 1.0, 1.0, 1.0 never goes backwards. It is also not caught by
+        // chunk-counting — the client coalesces these small bodies into a single
+        // read, so there is exactly one progress call per file to compare.
+        //
+        // So: 100% may appear only when there is nothing left to fetch.
         expect(
-          seen[i],
-          greaterThanOrEqualTo(seen[i - 1] - 0.000001),
-          reason: 'progress went backwards at $i: ${seen[i - 1]} -> ${seen[i]}',
+          seen.sublist(0, seen.length - 1).every((p) => p < 1),
+          isTrue,
+          reason: 'progress claimed 100% while files remained: $seen',
         );
-      }
-
-      // The assertion that actually bites, and the reason the one above is not
-      // enough: reporting each FILE's own fraction instead of the pair's would
-      // send 1.0 three times before the download is finished, and a sequence of
-      // 1.0, 1.0, 1.0, 1.0 never goes backwards. It is also not caught by
-      // chunk-counting — the client coalesces these small bodies into a single
-      // read, so there is exactly one progress call per file to compare.
-      //
-      // So: 100% may appear only when there is nothing left to fetch.
-      expect(
-        seen.sublist(0, seen.length - 1).every((p) => p < 1),
-        isTrue,
-        reason: 'progress claimed 100% while files remained: $seen',
-      );
-      expect(seen.every((p) => p <= 1), isTrue);
-    });
+        expect(seen.every((p) => p <= 1), isTrue);
+      },
+    );
 
     test('a missing file on the server fails, and says which one', () async {
       final broken = TranslationModel(

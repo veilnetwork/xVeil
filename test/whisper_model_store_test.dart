@@ -32,9 +32,15 @@ Future<HttpServer> _serve(
       return;
     }
     // Deliberately chunked, so the hash is fed incrementally like a real one.
-    for (var i = 0; i < body.length; i += 7) {
+    // Keep the tiny fixtures fragmented, but don't issue over eight million
+    // response writes for the 57 MiB full-size fixture.
+    final chunkBytes = body.length > 64 * 1024 ? 64 * 1024 : 7;
+    for (var i = 0; i < body.length; i += chunkBytes) {
       request.response.add(
-        body.sublist(i, i + 7 > body.length ? body.length : i + 7),
+        body.sublist(
+          i,
+          i + chunkBytes > body.length ? body.length : i + chunkBytes,
+        ),
       );
     }
     await request.response.close();
@@ -162,10 +168,16 @@ void main() {
 
       final result = await store.download(
         from: Uri.parse('http://127.0.0.1:${server.port}/m'),
+        isCancelled: () => false,
       );
       expect(result.succeeded, isFalse);
       expect(result.error, contains('bytes'));
       expect(result.error, contains('400'), reason: 'say what arrived');
+      expect(
+        result.wasCancelled,
+        isFalse,
+        reason: 'a false flag must not stop the transfer',
+      );
       expect(modelFile().existsSync(), isFalse);
       expect(partFile().existsSync(), isFalse);
     });
@@ -182,7 +194,7 @@ void main() {
     });
 
     test(
-      'rejects bytes of the right LENGTH but the wrong content',
+      'full-size wrong content completes progress but is never installed or retained',
       () async {
         // The case a size check alone would wave through: a mirror serving a
         // different model, or a middlebox substituting a page of the same size.
@@ -190,29 +202,21 @@ void main() {
         final server = await _serve(body);
         addTearDown(() => server.close(force: true));
 
+        final seen = <double>[];
         final result = await store.download(
           from: Uri.parse('http://127.0.0.1:${server.port}/m'),
+          onProgress: seen.add,
         );
         expect(result.succeeded, isFalse);
         expect(result.error, contains('checksum'));
         expect(modelFile().existsSync(), isFalse);
-      },
-      timeout: const Timeout(Duration(minutes: 2)),
-    );
-
-    test(
-      'reports progress that ends at 1.0',
-      () async {
-        final body = Uint8List(WhisperModelStore.expectedBytes);
-        final server = await _serve(body);
-        addTearDown(() => server.close(force: true));
-
-        final seen = <double>[];
-        await store.download(
-          from: Uri.parse('http://127.0.0.1:${server.port}/m'),
-          onProgress: seen.add,
+        expect(
+          await store.pendingBytes(),
+          0,
+          reason: 'resuming bytes that are already wrong only fails again',
         );
-        expect(seen, isNotEmpty);
+        expect(partFile().existsSync(), isFalse);
+        expect(seen.length, greaterThan(1), reason: 'exercise streamed progress');
         expect(seen.last, closeTo(1.0, 0.0001));
         expect(
           seen.every((p) => p >= 0 && p <= 1),
@@ -310,7 +314,7 @@ void main() {
     });
 
     test(
-      'a server that IGNORES Range makes it start over, not splice',
+      'a server that ignores Range restarts both the file and progress',
       () async {
         // Answering 200 to a Range request means the body begins at zero. The
         // leftover is not a prefix of it, and appending would glue two copies
@@ -326,8 +330,10 @@ void main() {
         final ranges = <String?>[];
         final second = await _serveRangeAware(body, ranges, honourRange: false);
         addTearDown(() => second.close(force: true));
+        final seen = <double>[];
         final result = await store.download(
           from: Uri.parse('http://127.0.0.1:${second.port}/m'),
+          onProgress: seen.add,
         );
 
         expect(ranges.single, isNotNull, reason: 'it still asked');
@@ -336,34 +342,10 @@ void main() {
           contains('got ${body.length}'),
           reason: 'exactly one copy on disk, not leftover + body',
         );
-      },
-    );
-
-    test(
-      'a restart reports progress from zero, not from the leftover',
-      () async {
         // The count is the only thing the restart branch actually fixes — the
         // file is truncated either way. Left uncorrected it would show a
         // transfer beginning at 40% and then passing 100%, which is a bug a
         // person watches happen.
-        final body = List<int>.generate(400, (i) => i % 251);
-        final first = await _serve(body, cutOffEarly: true);
-        addTearDown(() => first.close(force: true));
-        await store.download(
-          from: Uri.parse('http://127.0.0.1:${first.port}/m'),
-        );
-        final stopped = await store.pendingBytes();
-        expect(stopped, greaterThan(0));
-
-        final ranges = <String?>[];
-        final second = await _serveRangeAware(body, ranges, honourRange: false);
-        addTearDown(() => second.close(force: true));
-        final seen = <double>[];
-        await store.download(
-          from: Uri.parse('http://127.0.0.1:${second.port}/m'),
-          onProgress: seen.add,
-        );
-
         expect(seen, isNotEmpty);
         expect(
           seen.last * WhisperModelStore.expectedBytes,
@@ -377,7 +359,8 @@ void main() {
       // A .part that already claims the full length cannot be resumed — there
       // is nothing to ask for — and trusting it would skip the hash entirely.
       partFile().writeAsBytesSync(
-        List<int>.filled(WhisperModelStore.expectedBytes, 7),
+        Uint8List(WhisperModelStore.expectedBytes)
+          ..fillRange(0, WhisperModelStore.expectedBytes, 7),
       );
       final ranges = <String?>[];
       final server = await _serveRangeAware(utf8.encode('short'), ranges);
@@ -389,30 +372,11 @@ void main() {
       expect(ranges.single, isNull, reason: 'nothing to resume from');
       expect(await store.isInstalled(), isFalse);
     });
-
-    test(
-      'verification failure DELETES the part — it can never verify later',
-      () async {
-        final body = List<int>.filled(WhisperModelStore.expectedBytes, 0);
-        final server = await _serve(body);
-        addTearDown(() => server.close(force: true));
-        final result = await store.download(
-          from: Uri.parse('http://127.0.0.1:${server.port}/m'),
-        );
-        expect(result.error, contains('checksum'));
-        expect(
-          await store.pendingBytes(),
-          0,
-          reason: 'resuming bytes that are already wrong only fails again',
-        );
-      },
-      timeout: const Timeout(Duration(minutes: 2)),
-    );
   });
 
   group('a connection that stops rather than fails', () {
     test(
-      'is abandoned, so the person is not left on a spinner',
+      'is abandoned promptly and preserves received bytes for retry',
       () async {
         // Without a stall timeout this test would hang forever — which is
         // exactly what the app did: no cancel, no retry, no way out.
@@ -435,25 +399,8 @@ void main() {
           lessThan(const Duration(seconds: 5)),
           reason: 'it must give up on its own, not wait for the socket',
         );
-      },
-      timeout: const Timeout(Duration(seconds: 20)),
-    );
-
-    test(
-      'and what arrived is kept, so the retry resumes',
-      () async {
         // The pairing that makes the timeout worth having: giving up is only an
         // improvement if it does not throw away the megabytes already fetched.
-        final stalling = WhisperModelStore(
-          supportDirectory: () async => dir,
-          stallTimeout: const Duration(milliseconds: 300),
-        );
-        final server = await _serveThenStall(WhisperModelStore.expectedBytes);
-        addTearDown(() => server.close(force: true));
-
-        await stalling.download(
-          from: Uri.parse('http://127.0.0.1:${server.port}/m'),
-        );
         expect(await stalling.pendingBytes(), greaterThan(0));
       },
       timeout: const Timeout(Duration(seconds: 20)),
@@ -466,7 +413,8 @@ void main() {
       () async {
         // A person who tapped by accident on mobile data should not be shown a
         // failure they did not cause — and should not lose the megabytes either.
-        final body = List<int>.filled(WhisperModelStore.expectedBytes, 3);
+        final body = Uint8List(WhisperModelStore.expectedBytes)
+          ..fillRange(0, WhisperModelStore.expectedBytes, 3);
         final server = await _serve(body);
         addTearDown(() => server.close(force: true));
 
@@ -491,18 +439,5 @@ void main() {
       },
       timeout: const Timeout(Duration(minutes: 2)),
     );
-
-    test('a cancel that never fires leaves the download alone', () async {
-      // The flag is consulted per chunk; a false one must not cost anything.
-      final body = utf8.encode('x' * 400);
-      final server = await _serve(body);
-      addTearDown(() => server.close(force: true));
-      final result = await store.download(
-        from: Uri.parse('http://127.0.0.1:${server.port}/m'),
-        isCancelled: () => false,
-      );
-      expect(result.wasCancelled, isFalse);
-      expect(result.error, contains('bytes'), reason: 'it ran to the end');
-    });
   });
 }
