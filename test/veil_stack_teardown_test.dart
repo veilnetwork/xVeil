@@ -129,7 +129,7 @@ void main() {
         expect(storage.settings, isEmpty);
       } finally {
         for (final pending in transport.pending) {
-          if (!pending.isCompleted)
+          if (!pending.isCompleted) {
             pending.complete([
               PeerInfo(
                 nodeId: NodeId(Uint8List(32)),
@@ -138,6 +138,7 @@ void main() {
                 transport: 'tcp://example.invalid:1',
               ),
             ]);
+          }
         }
         await pumpEventQueue();
       }

@@ -33,14 +33,17 @@ void main() {
       }
       expect(pending.length, 2);
       pending.first.complete([]);
-      for (var i = 0; i < 50 && pending.length < 3; i++)
+      for (var i = 0; i < 50 && pending.length < 3; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
       expect(pending.length, 3);
       expect(pending.where((c) => !c.isCompleted), hasLength(2));
     } finally {
       await sub.cancel();
       await counts.close();
-      for (final c in pending) if (!c.isCompleted) c.complete([]);
+      for (final c in pending) {
+        if (!c.isCompleted) c.complete([]);
+      }
     }
   });
   test(

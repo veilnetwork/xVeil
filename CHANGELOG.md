@@ -8,7 +8,7 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
-## [0.13.126] - 2026-12-05
+## [0.13.127] - 2026-12-05
 
 ### Fixed
 
