@@ -21484,6 +21484,10 @@ void main() {
     expect((await service.stateOf(space))!.isMember(bob), isTrue);
   });
 
+  // Like the other real-container variants in this suite, run these only
+  // with a deliberately selected native library. CI supplies this path
+  // after building and validating the pinned checkout.
+  final joinResumeNativeLibrary = Platform.environment['XVEIL_HV_DYLIB'];
   for (final native in [false, true]) {
     for (final resetClock in [false, true]) {
       if (native && !resetClock) continue;
@@ -21498,7 +21502,11 @@ void main() {
           () async {
             Directory? nativeRoot;
             if (native) {
-              expect(ensureHiddenVolumeLoaded(), isTrue);
+              expect(
+                ensureHiddenVolumeLoaded(dylibPath: joinResumeNativeLibrary),
+                isTrue,
+                reason: 'Cannot load the configured XVEIL_HV_DYLIB',
+              );
               nativeRoot = await Directory.systemTemp.createTemp(
                 'xveil-join-resume-native-',
               );
@@ -21663,6 +21671,9 @@ void main() {
               hasLength(1),
             );
           },
+          skip: native && (joinResumeNativeLibrary ?? '').isEmpty
+              ? 'Set XVEIL_HV_DYLIB to run the real-container variant'
+              : false,
         );
       }
     }
