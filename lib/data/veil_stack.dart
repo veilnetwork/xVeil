@@ -1949,15 +1949,14 @@ class RealVeilStack {
   /// from this blob, which is why the app offers it as a file and why losing
   /// it loses the identity the address names.
   ///
-  /// Returns null when minting fails, and the caller then provisions the
-  /// classic identity — a boot that refused to come up at all would be a
-  /// worse answer than one that comes up on the address the words alone give.
-  static Future<Uint8List?> _mintSovereignCredential(
+  /// A mint failure must not create a different identity than requested.
+  static Future<Uint8List> _mintSovereignCredential(
     Storage storage,
-    String phrase,
-  ) async {
+    String phrase, {
+    DynamicLibrary? lib,
+  }) async {
     try {
-      final bundle = EmbeddedNode.createHybridSovereignBundle(phrase);
+      final bundle = EmbeddedNode.createHybridSovereignBundle(phrase, lib: lib);
       await storage.storeFile(
         kSovereignBundleSetting,
         bundle,
@@ -1971,7 +1970,9 @@ class RealVeilStack {
       return bundle;
     } catch (e) {
       devLog(() => 'xVeil[identity]: could not mint a credential: $e');
-      return null;
+      // Creation promised a hybrid identity. A failed mint must not quietly
+      // turn it into a classic identity under another address.
+      throw const IdentityMaterialUnavailable();
     }
   }
 
@@ -1990,12 +1991,9 @@ class RealVeilStack {
     if (read.corrupt) {
       // Unreadable is not "absent": treating a damaged credential as no
       // credential would provision the OTHER identity and quietly change the
-      // address. Refusing to guess means booting without a document, which
-      // the caller already handles.
-      throw StateError(
-        'the sovereign credential is present but unreadable — refusing to '
-        'guess which identity this phrase names',
-      );
+      // address. Refusing to guess must reach the caller, not be swallowed
+      // by the provisioning fallback.
+      throw const IdentityMaterialUnavailable();
     }
     return read.bundle;
   }
@@ -2137,7 +2135,16 @@ class RealVeilStack {
           // late once the credential decides the identity: the node would have
           // already published the classic address, and the credential would
           // then name a second identity nobody uses.
-          credential = await _mintSovereignCredential(storage, identityPhrase);
+          credential = await _mintSovereignCredential(
+            storage,
+            identityPhrase,
+            lib: lib,
+          );
+        }
+        if (credential != null && nodeToml == null) {
+          // The credential names an identity different from the transport
+          // key. Without that device config we cannot provision it correctly.
+          throw const IdentityMaterialUnavailable();
         }
         if (credential != null && nodeToml != null) {
           // WHICH SECRET OPENS IT is decided by the credential's own magic, not
@@ -2218,9 +2225,9 @@ class RealVeilStack {
         devLog(
           () =>
               'xVeil[identity]: provisioning left no ${missing.join(', ')} '
-              '— booting without a sovereign document',
+              '— provisioning refused',
         );
-        return null;
+        throw const IdentityMaterialUnavailable();
       }
       // THE ADDRESS THAT CAME OUT IS THE ADDRESS THAT WAS PROMISED, or this
       // was not a restore.
@@ -2283,13 +2290,15 @@ class RealVeilStack {
       // Loud, on purpose. Onboarding rolls the container back and says setup
       // failed, which is recoverable; a silent new identity is not.
       rethrow;
+    } on IdentityMaterialUnavailable {
+      rethrow;
     } on Object catch (e) {
-      // A device that cannot provision still has a working node — it is the
-      // one-device case, which is what it was before this existed.
+      // The user supplied a recovery/creation secret. A working transport
+      // under another address is not successful identity provisioning.
       devLog(
         () => 'xVeil[identity]: could not provision sovereign identity: $e',
       );
-      return null;
+      throw const IdentityMaterialUnavailable();
     } finally {
       try {
         await _removeRuntimeStagingDirectory(stagingDir);

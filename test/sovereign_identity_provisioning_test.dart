@@ -174,14 +174,16 @@ void main() {
   test('incomplete provisioning is not stored', () async {
     final storage = FakeSettingStorage();
     final rec = recorder(writeNothing: true);
-    final out = await RealVeilStack.ensureSovereignIdentity(
-      storage,
-      stagingBase: tmp.path,
-      identityPhrase: 'a master phrase',
-      provision: rec.fn,
+    await expectLater(
+      RealVeilStack.ensureSovereignIdentity(
+        storage,
+        stagingBase: tmp.path,
+        identityPhrase: 'a master phrase',
+        provision: rec.fn,
+      ),
+      throwsA(isA<IdentityMaterialUnavailable>()),
     );
     expect(rec.dirs, hasLength(1));
-    expect(out, isNull);
     expect(await readSovereignMaterial(storage), isNull);
   });
 
@@ -275,15 +277,18 @@ void main() {
 
     final storage2 = FakeSettingStorage();
     final dirs = <String>[];
-    await RealVeilStack.ensureSovereignIdentity(
-      storage2,
-      stagingBase: tmp.path,
-      identityPhrase: 'a master phrase',
-      provision: (phrase, dir) async {
-        dirs.add(dir);
-        await materialiseSovereignIdentity(dir, _material());
-        throw StateError('native side failed after writing the key');
-      },
+    await expectLater(
+      RealVeilStack.ensureSovereignIdentity(
+        storage2,
+        stagingBase: tmp.path,
+        identityPhrase: 'a master phrase',
+        provision: (phrase, dir) async {
+          dirs.add(dir);
+          await materialiseSovereignIdentity(dir, _material());
+          throw StateError('native side failed after writing the key');
+        },
+      ),
+      throwsA(isA<IdentityMaterialUnavailable>()),
     );
     expect(await Directory(dirs.single).exists(), isFalse);
     expect(await readSovereignMaterial(storage2), isNull);
@@ -757,6 +762,41 @@ void main() {
   });
 
   group('an identity that has a certificate is not a legacy identity', () {
+    test('an unreadable credential cannot fall back to a transport identity',
+        () async {
+      final storage = FakeSettingStorage();
+      await storage.putSetting(kSovereignBundleSetting, '%%%not base64');
+      for (final secret in [null, 'a master phrase']) {
+        await expectLater(
+          RealVeilStack.ensureSovereignIdentity(
+            storage,
+            stagingBase: tmp.path,
+            identityPhrase: secret,
+          ),
+          throwsA(isA<IdentityMaterialUnavailable>()),
+        );
+      }
+      expect(await readSovereignMaterial(storage), isNull);
+      expect(await storage.getSetting(kSovereignBundleSetting), '%%%not base64');
+    });
+
+    test('a credential without its device config cannot provision a classic identity',
+        () async {
+      final storage = FakeSettingStorage();
+      final credential = Uint8List.fromList([0x58, 0x56, 0x53, 0x42, 1]);
+      await storage.storeFile(kSovereignBundleSetting, credential,
+          name: 'sovereign-credential');
+      await expectLater(
+        RealVeilStack.ensureSovereignIdentity(
+          storage,
+          stagingBase: tmp.path,
+          identityPhrase: 'a master phrase',
+        ),
+        throwsA(isA<IdentityMaterialUnavailable>()),
+      );
+      expect(await storage.loadFile(kSovereignBundleSetting), credential);
+      expect(await readSovereignMaterial(storage), isNull);
+    });
     test('no material and no secret REFUSES rather than taking another address',
         () async {
       // The restore refused, the one-shot secret was already spent, and the
