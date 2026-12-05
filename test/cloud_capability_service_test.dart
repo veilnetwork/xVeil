@@ -335,7 +335,11 @@ Future<
     Future<CloudCapability> Function() download,
   })
 >
-_publicDownloadFixture(bool folder, {_Network? recipientNetwork}) async {
+_publicDownloadFixture(
+  bool folder, {
+  _Network? recipientNetwork,
+  Duration? requestTimeout,
+}) async {
   final network = _Network();
   final ownerStorage = _DownloadWriteFails(FakeHvContainer().passwordOpener);
   await ownerStorage.open(password: 'owner', createIfMissing: true);
@@ -400,7 +404,8 @@ _publicDownloadFixture(bool folder, {_Network? recipientNetwork}) async {
     recipientNetwork ?? network,
     now: () => DateTime(2030),
     random: _Random()..value = 99,
-    folderClientTimeout: const Duration(seconds: 2),
+    folderClientTimeout: requestTimeout ?? const Duration(seconds: 2),
+    fileClientTimeout: requestTimeout ?? const Duration(seconds: 30),
   );
   addTearDown(recipient.close);
   Future<CloudCapability> download() => folder
@@ -728,6 +733,43 @@ void main() {
         isFalse,
       );
     });
+
+    test(
+      'stalled $linkType send times out without closing its live handle',
+      () async {
+        final sending = Completer<void>(), release = Completer<void>();
+        final network = _Network()
+          ..enteredSend = sending
+          ..sendGate = release;
+        final fixture = await _publicDownloadFixture(
+          folder,
+          recipientNetwork: network,
+          requestTimeout: const Duration(milliseconds: 40),
+        );
+        try {
+          final reading = folder
+              ? fixture.recipient.fetchFolderListing(fixture.link)
+              : fixture.download();
+          await expectLater(
+            reading.timeout(const Duration(seconds: 2)),
+            throwsA(folder ? isA<StateError>() : isA<TimeoutException>()),
+          );
+          expect(sending.isCompleted, true);
+          expect(network.sent, hasLength(1));
+          expect(network.endpoints.single.closed, false);
+          final closing = fixture.recipient.close();
+          await expectLater(
+            closing.timeout(const Duration(milliseconds: 20)),
+            throwsA(isA<TimeoutException>()),
+          );
+          release.complete();
+          await closing.timeout(const Duration(seconds: 2));
+          expect(network.endpoints.single.closed, true);
+        } finally {
+          if (!release.isCompleted) release.complete();
+        }
+      },
+    );
 
     test(
       'closing $linkType link joins a send before closing its endpoint',

@@ -886,8 +886,12 @@ class CloudFolderShareClient {
     final pending = replies.moveNext();
     pending.ignore();
     try {
-      await _send(request);
-      // Circuit setup takes time. Give the reply its full budget afterwards.
+      await Future<void>.sync(() => _send(request)).timeout(
+        _timeout,
+        onTimeout: () => throw StateError('folder capability send timed out'),
+      );
+      // A stalled send is not retried while its actual operation may still
+      // own the endpoint. A completed send gives the reply its full budget.
       if (!await pending.timeout(_timeout)) {
         throw StateError('folder capability reply stream closed');
       }

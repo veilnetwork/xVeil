@@ -168,12 +168,70 @@ abstract interface class CloudCapabilityNetworkPort {
   });
 }
 
+class _ReturnSendOwner implements CloudCapabilityEndpointPort {
+  _ReturnSendOwner(this.inner);
+  final CloudCapabilityEndpointPort inner;
+  final _pending = <Future<void>>{};
+  bool get hasPending => _pending.isNotEmpty;
+  Future<void> settle() => Future.wait(_pending.toList()).then((_) {});
+  bool stalled = false;
+
+  @override
+  Uint8List get servicePublicKey => inner.servicePublicKey;
+  @override
+  Uint8List get appId => inner.appId;
+  @override
+  int get endpointId => inner.endpointId;
+  @override
+  Stream<Uint8List> get messages => inner.messages;
+  @override
+  Future<void> close() => inner.close();
+
+  @override
+  Future<void> sendAnonymous({
+    required Uint8List servicePublicKey,
+    required Uint8List targetAppId,
+    required int targetEndpointId,
+    required Uint8List data,
+  }) async {
+    if (stalled) {
+      throw StateError('previous capability send is still pending');
+    }
+    final actual = Future<void>.sync(
+      () => inner.sendAnonymous(
+        servicePublicKey: servicePublicKey,
+        targetAppId: targetAppId,
+        targetEndpointId: targetEndpointId,
+        data: data,
+      ),
+    );
+    final settled = actual.then<void>((_) {}, onError: (Object _) {});
+    _pending.add(settled);
+    try {
+      await actual;
+    } finally {
+      _pending.remove(settled);
+    }
+  }
+}
+
 /// Temporary return endpoints used by one identity's anonymous downloads.
 /// Stopping responses interrupts waiting clients. Each transfer keeps the
 /// endpoint alive until its send and subscription have settled.
 class CloudCapabilityReturnEndpoints {
   final _responses = <StreamController<Uint8List>>{};
   bool _stopped = false;
+  final _retired = <Future<void>>{};
+
+  Object? _retirementError;
+  StackTrace? _retirementStack;
+
+  Future<void> drain() async {
+    await Future.wait(_retired.toList());
+    if (_retirementError case final error?) {
+      Error.throwWithStackTrace(error, _retirementStack!);
+    }
+  }
 
   void stopReceiving() {
     _stopped = true;
@@ -199,9 +257,13 @@ class CloudCapabilityReturnEndpoints {
     read,
   }) async {
     _requireReceiving();
+    if (_responses.length >= 8) {
+      throw StateError('too many active or retiring capability downloads');
+    }
     final seed = randomBytes(32);
     final alias = _base64(randomBytes(32));
     CloudCapabilityEndpointPort? endpoint;
+    _ReturnSendOwner? sends;
     StreamSubscription<Uint8List>? subscription;
     final incoming = StreamController<Uint8List>.broadcast();
     _responses.add(incoming);
@@ -226,20 +288,42 @@ class CloudCapabilityReturnEndpoints {
         },
         onDone: () => unawaited(incoming.close()),
       );
-      return await read(endpoint, incoming.stream);
+      sends = _ReturnSendOwner(endpoint);
+      return await read(sends, incoming.stream);
     } finally {
       seed.fillRange(0, seed.length, 0);
-      try {
-        await subscription?.cancel();
-      } finally {
-        // A send can still be using the native endpoint when close signals
-        // the response stream. Close the handle only after the send settles.
+      Future<void> cleanup() async {
         try {
-          await endpoint?.close();
+          await subscription?.cancel();
         } finally {
-          _responses.remove(incoming);
-          await incoming.close();
+          try {
+            // Actual sends own the endpoint until settlement. A logical timeout
+            // returns to the caller without closing a handle in use.
+            await sends?.settle();
+            await endpoint?.close();
+          } finally {
+            _responses.remove(incoming);
+            await incoming.close();
+          }
         }
+      }
+
+      if (sends?.hasPending == true) {
+        sends!.stalled = true;
+        final work = cleanup();
+        _retired.add(work);
+        unawaited(
+          work.then<void>(
+            (_) => _retired.remove(work),
+            onError: (Object error, StackTrace stack) {
+              _retirementError ??= error;
+              _retirementStack ??= stack;
+              _retired.remove(work);
+            },
+          ),
+        );
+      } else {
+        await cleanup();
       }
     }
   }
@@ -334,14 +418,18 @@ class CloudCapabilityService implements ArchiveCloud {
     // request-send circuit build (~5 s) plus the host's reply. See the
     // matching 30 s budget on the bearer download loop.
     Duration folderClientTimeout = const Duration(seconds: 30),
+    Duration fileClientTimeout = const Duration(seconds: 30),
   }) : _now = now ?? DateTime.now,
        _random = random ?? Random.secure(),
        // ignore: prefer_initializing_formals
        _folderClientTimeout = folderClientTimeout,
        // ignore: prefer_initializing_formals
+       _fileClientTimeout = fileClientTimeout,
+       // ignore: prefer_initializing_formals
        _sync = sync;
 
   final Duration _folderClientTimeout;
+  final Duration _fileClientTimeout;
 
   static const _registrySetting = 'cloud.capabilities.v1';
   static const _eventsSetting = 'cloud.capability.events.v1';
@@ -1186,17 +1274,27 @@ class CloudCapabilityService implements ArchiveCloud {
                   _equal(response.nonce, nonce),
             ),
           );
-          final pending = replies.moveNext().timeout(
-            const Duration(seconds: 30),
-          );
+          final pending = replies.moveNext().timeout(_fileClientTimeout);
           pending.ignore();
           try {
-            await endpoint.sendAnonymous(
-              servicePublicKey: capability.servicePublicKey,
-              targetAppId: capability.appId,
-              targetEndpointId: capability.endpointId,
-              data: request.encode(),
-            );
+            var sendSettled = false;
+            try {
+              await endpoint
+                  .sendAnonymous(
+                    servicePublicKey: capability.servicePublicKey,
+                    targetAppId: capability.appId,
+                    targetEndpointId: capability.endpointId,
+                    data: request.encode(),
+                  )
+                  .timeout(_fileClientTimeout);
+              sendSettled = true;
+            } finally {
+              if (!sendSettled &&
+                  endpoint is _ReturnSendOwner &&
+                  endpoint.hasPending) {
+                endpoint.stalled = true;
+              }
+            }
             if (!await pending) {
               lastError = StateError('capability reply stream closed');
               break;
@@ -1210,6 +1308,7 @@ class CloudCapabilityService implements ArchiveCloud {
             );
           } catch (error) {
             _requireOpen();
+            if (endpoint is _ReturnSendOwner && endpoint.stalled) rethrow;
             lastError = error;
           } finally {
             nonce.fillRange(0, nonce.length, 0);
@@ -1622,8 +1721,8 @@ class CloudCapabilityService implements ArchiveCloud {
     _closed = true;
     _returnEndpoints.stopReceiving();
     final reads = _publicLinkTasks.close().then<void>(
-      (_) {},
-      onError: (Object _, StackTrace _) {},
+      (_) => _returnEndpoints.drain(),
+      onError: (Object _, StackTrace _) => _returnEndpoints.drain(),
     );
     return _closing = Future.wait([reads, _close()]).then((_) {});
   }

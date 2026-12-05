@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:clock/clock.dart' as wall;
 import 'package:flutter/widgets.dart';
@@ -11,6 +12,9 @@ import '../data/veil_stack.dart';
 import 'group_service_providers.dart';
 import 'messaging_providers.dart';
 import 'providers.dart';
+import 'background_node_controller.dart';
+import 'call_service.dart';
+import 'group_call_service.dart';
 
 /// Re-dial the overlay when the app comes back from the background.
 ///
@@ -72,6 +76,22 @@ class _ResumeReconnectObserver with WidgetsBindingObserver {
             ? Duration.zero
             : wall.clock.now().difference(_pausedAt!);
         _pausedAt = null;
+        if (Platform.isAndroid) {
+          unawaited(
+            _ref
+                .read(backgroundNodeProvider.notifier)
+                .recoverOnResume(
+                  canRestart: () =>
+                      !_disposed &&
+                      WidgetsBinding.instance.lifecycleState ==
+                          AppLifecycleState.resumed &&
+                      _runningStacks().isNotEmpty &&
+                      _ref.read(callServiceProvider).current?.isLive != true &&
+                      _ref.read(groupCallServiceProvider)?.current?.isLive !=
+                          true,
+                ),
+          );
+        }
         if (away < kResumeRedialAfter) return;
         _requestRedial(away);
       case AppLifecycleState.inactive:

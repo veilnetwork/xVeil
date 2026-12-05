@@ -9031,6 +9031,18 @@ class AppL10nRu extends AppL10n {
       'Оптимизация батареи Android для xVeil отключена.';
 
   @override
+  String get networkBackgroundServiceInactive =>
+      'Фоновая работа включена, но служба или удержание процессора не активны. Передача файлов может замедляться при выключенном экране.';
+
+  @override
+  String get networkBackgroundSystemRestricted =>
+      'Android может ограничивать скорость передачи в фоне (оптимизация батареи или энергосбережение).';
+
+  @override
+  String get networkBackgroundServiceUnknown =>
+      'Не удалось проверить фактическое состояние фоновой службы.';
+
+  @override
   String get networkBackgroundServiceChangeFailed =>
       'Не удалось изменить состояние фоновой службы. Переключатель показывает выбранную настройку.';
 

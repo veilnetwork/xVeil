@@ -400,11 +400,14 @@ class CloudMemberContentClient {
     // builds a ~5 s rendezvous circuit before the host's reply); 8 s left a
     // slow-but-delivered reply no room and every fetch timed out live.
     Duration timeout = const Duration(seconds: 30),
+    Duration sendTimeout = const Duration(seconds: 60),
     required Uint8List Function(int count) randomBytes,
     // ignore: prefer_initializing_formals
   }) : _send = send,
        // ignore: prefer_initializing_formals
        _timeout = timeout,
+       // ignore: prefer_initializing_formals
+       _sendTimeout = sendTimeout,
        // ignore: prefer_initializing_formals
        _randomBytes = randomBytes;
 
@@ -420,6 +423,7 @@ class CloudMemberContentClient {
   final Stream<Uint8List> incoming;
   final Future<void> Function(Uint8List data) _send;
   final Duration _timeout;
+  final Duration _sendTimeout;
   final Uint8List Function(int count) _randomBytes;
 
   /// Fetches the whole file into memory.
@@ -515,7 +519,10 @@ class CloudMemberContentClient {
       final pending = replies.moveNext();
       pending.ignore();
       try {
-        await _send(request.encode());
+        await Future<void>.sync(() => _send(request.encode())).timeout(
+          _sendTimeout,
+          onTimeout: () => throw StateError('member content send timed out'),
+        );
         if (!await pending.timeout(_timeout)) {
           throw StateError('member content reply stream closed');
         }

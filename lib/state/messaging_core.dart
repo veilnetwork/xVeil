@@ -11,6 +11,7 @@ import '../core/ids.dart';
 import '../core/filesystem_errors.dart';
 import '../core/async_tasks.dart';
 import '../core/diagnostic_journal.dart';
+import '../core/diagnostic_background.dart';
 import '../core/error_journal.dart';
 import '../crypto/blake3.dart';
 import '../data/node/embedded_node.dart' show BootstrapPeerCfg, EmbeddedNode;
@@ -5413,7 +5414,10 @@ class MessagingService {
   /// shutdown before closing the native node and encrypted container.
   Future<void> dispose() => _disposal ??= _dispose();
 
+  final _fileActivity = DiagnosticFileActivity();
+
   Future<void> _dispose() async {
+    _fileActivity.dispose();
     _disposed = true; // stops transfer retry/serve work
     final erasureWritesClosed = _deviceMirror.closeErasureWrites();
     final readStateClosed = _conversationAdmin.closeReadState();

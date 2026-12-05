@@ -418,8 +418,8 @@ class CloudDocumentReplicationService {
     return _closing = Future.wait([
       ..._retiringMemberHosts.values,
       _memberDownloads.close().then<void>(
-        (_) {},
-        onError: (Object _, StackTrace _) {},
+        (_) => _memberReturnEndpoints.drain(),
+        onError: (Object _, StackTrace _) => _memberReturnEndpoints.drain(),
       ),
     ]).then<void>((_) {});
   }

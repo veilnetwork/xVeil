@@ -1707,6 +1707,7 @@ extension _MessagingContentPull on MessagingService {
         ..start();
     }
 
+    _fileActivity.begin();
     emitProgress();
 
     void notePayloadChunk(_ActiveRangeTask task, int received) {
@@ -1715,6 +1716,7 @@ extension _MessagingContentPull on MessagingService {
       task.payloadTicks++;
       // The hedge and original receive overlapping prefixes of the same range.
       if (received <= task.receivedBytes) return;
+      _fileActivity.received(received - task.receivedBytes);
       task.receivedBytes = received;
       emitProgress();
     }
@@ -2682,6 +2684,7 @@ extension _MessagingContentPull on MessagingService {
               total: m.size,
             ));
           }
+          _fileActivity.begin();
           var lastProgressBytes = readBytes;
           var lastProgressMs = 0;
           final progressSw = Stopwatch()..start();
@@ -2725,6 +2728,7 @@ extension _MessagingContentPull on MessagingService {
               if (chunk.isEmpty) throw StateError('stream EOF mid-piece $pi');
               buf.add(chunk);
               bufLen += chunk.length;
+              _fileActivity.received(chunk.length);
               readBytes = (readBytes + chunk.length).clamp(0, m.size).toInt();
               emitReadProgress();
             }
@@ -3257,7 +3261,10 @@ extension _MessagingContentPull on MessagingService {
         return;
       }
       _contentFetching.noteSavedPiece(f.contentId);
-      if (piece.isNotEmpty) _downloadResume.noteSavedProgress(f.contentId);
+      if (piece.isNotEmpty) {
+        _fileActivity.received(piece.length);
+        _downloadResume.noteSavedProgress(f.contentId);
+      }
       devLog(
         () =>
             'xVeil[content]: piece ${f.pieceIndex} VERIFIED+'

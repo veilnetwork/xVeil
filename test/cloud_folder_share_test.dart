@@ -103,6 +103,40 @@ void main() {
     );
   }
 
+  test('folder listing deadline covers stalled send', () async {
+    final fixture = await buildFolder();
+    final incoming = StreamController<Uint8List>.broadcast();
+    final started = Completer<void>(), gate = Completer<void>();
+    final client = CloudFolderShareClient(
+      capability: fixture.capability,
+      returnServicePublicKey: Uint8List.fromList(List.filled(32, 0x51)),
+      returnAppId: Uint8List.fromList(List.filled(32, 0xA7)),
+      returnEndpointId: 41,
+      incoming: incoming.stream,
+      timeout: const Duration(milliseconds: 10),
+      send: (_) {
+        if (!started.isCompleted) started.complete();
+        return gate.future;
+      },
+    );
+    final listing = client.fetchListing();
+    final outcome = listing.then<Object>(
+      (value) => value,
+      onError: (Object e) => e,
+    );
+    await started.future;
+    try {
+      expect(
+        await outcome.timeout(const Duration(milliseconds: 100)),
+        isA<StateError>(),
+      );
+    } finally {
+      gate.complete();
+      expect(await outcome, isA<StateError>());
+      await incoming.close();
+    }
+  });
+
   test('a share works on a bounded number of requests at once', () async {
     // The nonce cache stops a datagram being replayed and the egress budget
     // stops a big reply being reflected; neither bounds how many requests are

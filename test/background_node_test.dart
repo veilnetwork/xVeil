@@ -1,9 +1,95 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/state/background_node_controller.dart';
 
 void main() {
+  test('background status distinguishes actual service and OS policy', () {
+    expect(
+      classifyBackgroundNode({
+        'serviceForeground': false,
+        'wakeLockHeld': true,
+      }),
+      BackgroundNodeHealth.inactive,
+    );
+    expect(
+      classifyBackgroundNode({
+        'serviceForeground': true,
+        'wakeLockHeld': false,
+      }),
+      BackgroundNodeHealth.inactive,
+    );
+    expect(
+      classifyBackgroundNode({
+        'serviceForeground': true,
+        'wakeLockHeld': true,
+        'batteryExempt': false,
+      }),
+      BackgroundNodeHealth.restricted,
+    );
+    expect(
+      classifyBackgroundNode({
+        'serviceForeground': true,
+        'wakeLockHeld': true,
+        'batteryExempt': true,
+      }),
+      BackgroundNodeHealth.running,
+    );
+    expect(
+      classifyBackgroundNode({
+        'serviceForeground': true,
+        'wakeLockHeld': true,
+        'nodeRetentionActive': false,
+      }),
+      BackgroundNodeHealth.inactive,
+    );
+    expect(classifyBackgroundNode(null), BackgroundNodeHealth.unknown);
+  });
+  test(
+    'resume repairs only missing opted-in service, not active calls or changed preference',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      var starts = 0;
+      var health = BackgroundNodeHealth.inactive;
+      Completer<BackgroundNodeHealth>? gate;
+      final c = ProviderContainer(
+        overrides: [
+          backgroundServiceProvider.overrideWithValue(
+            BackgroundServiceActions(
+              start: () async {
+                starts++;
+              },
+              stop: () async {},
+            ),
+          ),
+          backgroundNodeHealthProbeProvider.overrideWithValue(
+            () async => await gate?.future ?? health,
+          ),
+        ],
+      );
+      addTearDown(c.dispose);
+      final ctrl = c.read(backgroundNodeProvider.notifier);
+      await ctrl.recoverOnResume(canRestart: () => true);
+      expect(starts, 0);
+      await ctrl.set(true);
+      await ctrl.recoverOnResume(canRestart: () => false);
+      expect(starts, 0);
+      await ctrl.recoverOnResume(canRestart: () => true);
+      expect(starts, 1);
+      health = BackgroundNodeHealth.restricted;
+      await ctrl.recoverOnResume(canRestart: () => true);
+      expect(starts, 1);
+      final pending = gate = Completer<BackgroundNodeHealth>();
+      final checking = ctrl.recoverOnResume(canRestart: () => true);
+      await ctrl.set(false);
+      pending.complete(BackgroundNodeHealth.inactive);
+      await checking;
+      expect(starts, 1);
+    },
+  );
+
   test('defaults off and toggles state', () async {
     final c = ProviderContainer();
     addTearDown(c.dispose);

@@ -15396,6 +15396,24 @@ abstract class AppL10n {
   /// **'Android battery optimisation is disabled for xVeil.'**
   String get networkBackgroundPermissionGranted;
 
+  /// No description provided for @networkBackgroundServiceInactive.
+  ///
+  /// In en, this message translates to:
+  /// **'Background operation is enabled, but the service or CPU wake lock is not active. Transfers may slow down when the screen is off.'**
+  String get networkBackgroundServiceInactive;
+
+  /// No description provided for @networkBackgroundSystemRestricted.
+  ///
+  /// In en, this message translates to:
+  /// **'Android may restrict background transfer speed (battery optimization or power saving).'**
+  String get networkBackgroundSystemRestricted;
+
+  /// No description provided for @networkBackgroundServiceUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not verify the actual background service state.'**
+  String get networkBackgroundServiceUnknown;
+
   /// No description provided for @networkBackgroundServiceChangeFailed.
   ///
   /// In en, this message translates to:

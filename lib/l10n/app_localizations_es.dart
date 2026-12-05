@@ -9068,6 +9068,18 @@ class AppL10nEs extends AppL10n {
       'La optimización de batería de Android está desactivada para xVeil.';
 
   @override
+  String get networkBackgroundServiceInactive =>
+      'El funcionamiento en segundo plano está activado, pero el servicio o el bloqueo de activación de CPU no están activos. Las transferencias pueden ralentizarse con la pantalla apagada.';
+
+  @override
+  String get networkBackgroundSystemRestricted =>
+      'Android puede limitar las transferencias en segundo plano (optimización de batería o ahorro de energía).';
+
+  @override
+  String get networkBackgroundServiceUnknown =>
+      'No se pudo comprobar el estado real del servicio en segundo plano.';
+
+  @override
   String get networkBackgroundServiceChangeFailed =>
       'No se pudo cambiar el estado del servicio en segundo plano. El interruptor muestra tu preferencia.';
 

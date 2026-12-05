@@ -8957,6 +8957,18 @@ class AppL10nEn extends AppL10n {
       'Android battery optimisation is disabled for xVeil.';
 
   @override
+  String get networkBackgroundServiceInactive =>
+      'Background operation is enabled, but the service or CPU wake lock is not active. Transfers may slow down when the screen is off.';
+
+  @override
+  String get networkBackgroundSystemRestricted =>
+      'Android may restrict background transfer speed (battery optimization or power saving).';
+
+  @override
+  String get networkBackgroundServiceUnknown =>
+      'Could not verify the actual background service state.';
+
+  @override
   String get networkBackgroundServiceChangeFailed =>
       'Could not change the background service state. The switch shows the option you selected.';
 

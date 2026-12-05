@@ -93,7 +93,9 @@ class _FakeSync implements CloudSyncPort {
   }
 
   @override
-  Future<List<NodeId>> members() async => [...memberList];
+  Future<List<NodeId>> members() async =>
+      await memberGate?.future ?? [...memberList];
+  Completer<List<NodeId>>? memberGate;
 
   @override
   void vouchForContent(Future<Set<String>> Function() ids) => vouched = ids;
@@ -208,6 +210,156 @@ class _MemoryExport implements ExportDocument {
 }
 
 void main() {
+  test('failed first holder falls back to healthy backup', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final received = StreamController<String>.broadcast();
+    final bytes = _bytes(24);
+    final manifest = ContentManifest.fromBytes('backup.bin', bytes);
+    final item = CloudItem(
+      id: 'audit',
+      kind: CloudItemKind.file,
+      name: manifest.name,
+      contentId: manifest.contentId,
+      size: bytes.length,
+      createdAtMs: 1,
+      modifiedAtMs: 1,
+      revision: 1,
+      deleted: false,
+    );
+    final self = _id(1), first = _id(2), second = _id(3);
+    final sync = _FakeSync(self)..memberList = [self, first, second];
+    final service = CloudService(
+      storage,
+      sync,
+      contentReceived: received.stream,
+      integrityChecks: false,
+    );
+    addTearDown(storage.close);
+    addTearDown(received.close);
+    addTearDown(service.close);
+    sync.onFetch = (_) async {
+      if (sync.fetches.last.$2 == first) throw StateError('unavailable');
+      await storage.storeFile(manifest.contentId, bytes);
+      received.add(manifest.contentId);
+      return true;
+    };
+    expect(await service.ensureLocal(item), true);
+    expect(sync.fetches, [
+      (manifest.contentId, first),
+      (manifest.contentId, second),
+    ]);
+    expect(await storage.loadFile(manifest.contentId), bytes);
+  });
+  test('stalled holder inventory times out for all joined callers', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final received = StreamController<String>.broadcast();
+    final self = _id(1), remote = _id(2);
+    final sync = _FakeSync(self)..memberList = [self, remote];
+    final service = CloudService(
+      storage,
+      sync,
+      contentReceived: received.stream,
+      integrityChecks: false,
+    );
+    addTearDown(storage.close);
+    addTearDown(received.close);
+    addTearDown(service.close);
+    await service.start();
+    final item = CloudItem(
+      id: 'audit',
+      kind: CloudItemKind.file,
+      name: 'x.bin',
+      contentId: 'a' * 64,
+      size: 24,
+      createdAtMs: 1,
+      modifiedAtMs: 1,
+      revision: 1,
+      deleted: false,
+    );
+    final gate = sync.memberGate = Completer<List<NodeId>>();
+    try {
+      await runZoned(
+        () async {
+          final first = service.ensureLocal(item);
+          final second = service.ensureLocal(item);
+          await Future.wait([
+            expectLater(first, throwsA(isA<TimeoutException>())),
+            expectLater(second, throwsA(isA<TimeoutException>())),
+          ]);
+          expect(sync.fetches, isEmpty);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, parent, zone, delay, callback) {
+            return parent.createTimer(
+              zone,
+              delay == const Duration(seconds: 20)
+                  ? const Duration(milliseconds: 50)
+                  : delay,
+              callback,
+            );
+          },
+        ),
+      );
+    } finally {
+      gate.complete([self, remote]);
+      sync.memberGate = null;
+    }
+    sync.onFetch = (_) async => false;
+    expect(await service.ensureLocal(item), false);
+  });
+  test('preview duplicates share the actual transfer outcome', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final received = StreamController<String>.broadcast();
+    final self = _id(1), remote = _id(2);
+    final sync = _FakeSync(self)..memberList = [self, remote];
+    final service = CloudService(
+      storage,
+      sync,
+      contentReceived: received.stream,
+      integrityChecks: false,
+    );
+    addTearDown(storage.close);
+    addTearDown(received.close);
+    addTearDown(service.close);
+    await service.start();
+    final item = CloudItem(
+      id: 'audit',
+      kind: CloudItemKind.file,
+      name: 'x.jpg',
+      contentId: 'a' * 64,
+      thumbContentId: 'b' * 64,
+      size: 24,
+      createdAtMs: 1,
+      modifiedAtMs: 1,
+      revision: 1,
+      deleted: false,
+    );
+    final started = Completer<void>(), gate = Completer<bool>();
+    sync.onFetch = (_) {
+      started.complete();
+      return gate.future;
+    };
+    final first = service.ensureThumbnail(item);
+    await started.future;
+    try {
+      final second = service.ensureThumbnail(item);
+      await expectLater(
+        second.timeout(const Duration(milliseconds: 50)),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(await storage.hasFile(item.thumbContentId!), false);
+      gate.complete(false);
+      expect(await second, false);
+    } finally {
+      if (!gate.isCompleted) gate.complete(false);
+      expect(await first, false);
+    }
+  });
+
+
   /// report27 X08 — the cloud tree travels in an archive.
   ///
   /// It is not a snapshot and cannot be: the cloud state IS a fold over LWW
@@ -4687,6 +4839,11 @@ void main() {
       );
       sync.rows.add((event: remote.toEvent(), author: sibling));
 
+      sync.onFetch = (cid) async {
+        await storage.storeFile(cid, _bytes(12));
+        received.add(cid);
+        return true;
+      };
       expect(await service.ensureThumbnail(remote), isTrue);
       expect(
         sync.fetches.map((f) => f.$1),
@@ -4740,6 +4897,13 @@ void main() {
       thumbContentId: thumbId,
     );
     sync.rows.add((event: remote.toEvent(), author: sibling));
+
+    sync.onFetch = (cid) async {
+      if (!(await sync.authorizedContent()).contains(cid)) return false;
+      await storage.storeFile(cid, _bytes(12));
+      received.add(cid);
+      return true;
+    };
 
     // Nothing in the device log names a preview: it is stored under its own
     // hash and no row carries it as an attachment. Unless this layer says so,

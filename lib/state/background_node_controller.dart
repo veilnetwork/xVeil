@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:veil_flutter/veil_flutter.dart' show VeilBackground;
 import '../core/background_service_lifetime.dart';
 
 export '../core/background_service_lifetime.dart' show BackgroundServiceActions;
@@ -22,6 +23,41 @@ const kKeepNodeBackgroundPrefKey = 'keep_node_background';
 final backgroundServiceProvider = Provider<BackgroundServiceActions>(
   (_) => BackgroundServiceActions.platform(),
 );
+
+enum BackgroundNodeHealth { running, inactive, restricted, unknown }
+
+BackgroundNodeHealth classifyBackgroundNode(Map<Object?, Object?>? state) {
+  if (state == null) return BackgroundNodeHealth.unknown;
+  if (state['serviceForeground'] == false ||
+      state['wakeLockHeld'] == false ||
+      state['nodeRetentionActive'] == false) {
+    return BackgroundNodeHealth.inactive;
+  }
+  if (state['serviceForeground'] != true || state['wakeLockHeld'] != true) {
+    return BackgroundNodeHealth.unknown;
+  }
+  if (state['backgroundRestricted'] == true ||
+      state['batteryExempt'] == false ||
+      state['powerSave'] == true ||
+      state['restrictBackgroundStatus'] == 3) {
+    return BackgroundNodeHealth.restricted;
+  }
+  return BackgroundNodeHealth.running;
+}
+
+final backgroundNodeHealthProbeProvider =
+    Provider<Future<BackgroundNodeHealth> Function()>(
+      (_) => () async {
+        try {
+          final state = await VeilBackground.diagnosticState().timeout(
+            const Duration(seconds: 1),
+          );
+          return classifyBackgroundNode(state);
+        } catch (_) {
+          return BackgroundNodeHealth.unknown;
+        }
+      },
+    );
 
 /// Whether the node should keep running when the app is backgrounded (Android),
 /// via veil_flutter's foreground service. Persisted; default **false**.
@@ -104,14 +140,50 @@ class BackgroundNodeController extends Notifier<bool> {
     await _scheduleService(service, state && nodeUp, nodeUp, generation);
   }
 
+  bool _checkingResume = false;
+
+  /// The persisted choice is not proof Android retained the service.
+  /// Reapply only the existing opt-in, on a foreground return, and never
+  /// replace a call's notification/media service.
+  Future<void> recoverOnResume({required bool Function() canRestart}) async {
+    if (_checkingResume || !state) return;
+    _checkingResume = true;
+    final generation = _applyGeneration;
+    try {
+      if (!canRestart()) return;
+      final health = await ref.read(backgroundNodeHealthProbeProvider)();
+      if (!ref.mounted ||
+          generation != _applyGeneration ||
+          !state ||
+          health != BackgroundNodeHealth.inactive ||
+          !canRestart()) {
+        return;
+      }
+      final service = ref.read(backgroundServiceProvider);
+      await _scheduleService(
+        service,
+        true,
+        true,
+        ++_applyGeneration,
+        canStart: canRestart,
+      );
+    } catch (_) {
+      // Respect the saved preference and let the settings show current health.
+    } finally {
+      _checkingResume = false;
+    }
+  }
+
   Future<void> _scheduleService(
     BackgroundServiceActions service,
     bool start,
     bool nodeUp,
-    int generation,
-  ) {
+    int generation, {
+    bool Function()? canStart,
+  }) {
     final next = _serviceTail.then((_) async {
       if (generation != _applyGeneration || (start && !ref.mounted)) return;
+      if (start && canStart?.call() == false) return;
       await _applyService(service, start, nodeUp);
     });
     // A refused platform call stays visible to its caller without poisoning

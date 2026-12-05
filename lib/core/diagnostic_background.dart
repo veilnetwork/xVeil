@@ -70,3 +70,71 @@ class DiagnosticBackgroundSampler {
     _pending = false;
   }
 }
+
+/// Aggregate stream payload, never content IDs or names. Sample for a short
+/// tail after progress stops to distinguish a stalled transfer from suspend.
+/// The elapsed clock includes delays between samples, not a nominal cadence.
+class DiagnosticFileActivity {
+  DiagnosticFileActivity({
+    DiagnosticJournal? journal,
+    this.interval = const Duration(seconds: 15),
+  }) : journal = journal ?? diagnosticJournal {
+    _background = DiagnosticBackgroundSampler(journal: this.journal);
+  }
+  final DiagnosticJournal journal;
+  final Duration interval;
+  late final DiagnosticBackgroundSampler _background;
+  final _elapsed = Stopwatch();
+  Timer? _timer;
+  int _tx = 0, _rx = 0, _quiet = 0;
+  bool _disposed = false;
+
+  void sent(int bytes) => _add(bytes, 0);
+  void received(int bytes) => _add(0, bytes);
+  void _add(int tx, int rx) {
+    if (_disposed || !journal.enabled || tx + rx <= 0) return;
+    _tx += tx;
+    _rx += rx;
+    begin();
+  }
+
+  void begin() {
+    if (_disposed || !journal.enabled || _timer != null) return;
+    _elapsed
+      ..reset()
+      ..start();
+    _quiet = 0;
+    _background.request();
+    _timer = Timer.periodic(interval, (_) => _sample());
+  }
+
+  void _sample() {
+    journal.record(
+      DiagnosticEvent.fileTransferSample,
+      values: {
+        DiagnosticMetric.fileTxBytes: _tx,
+        DiagnosticMetric.fileRxBytes: _rx,
+        DiagnosticMetric.durationMs: _elapsed.elapsedMilliseconds,
+      },
+    );
+    _background.request();
+    _quiet = _tx + _rx == 0 ? _quiet + 1 : 0;
+    _tx = _rx = 0;
+    _elapsed.reset();
+    if (_quiet >= 3) {
+      _timer?.cancel();
+      _timer = null;
+      _elapsed.stop();
+    }
+  }
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    if (_tx + _rx > 0) _sample();
+    _timer?.cancel();
+    _timer = null;
+    _background.dispose();
+    _elapsed.stop();
+  }
+}

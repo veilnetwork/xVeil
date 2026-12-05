@@ -74,7 +74,74 @@ class _BackgroundNodeSettingsState
         ),
         if (enabled && widget.showPermissionDetails)
           const _BackgroundPermissionTile(),
+        if (enabled && widget.showPermissionDetails)
+          const _BackgroundHealthTile(),
       ],
+    );
+  }
+}
+
+/// The choice can remain enabled after Android refuses or stops the service.
+class _BackgroundHealthTile extends ConsumerStatefulWidget {
+  const _BackgroundHealthTile();
+  @override
+  ConsumerState<_BackgroundHealthTile> createState() =>
+      _BackgroundHealthTileState();
+}
+
+class _BackgroundHealthTileState extends ConsumerState<_BackgroundHealthTile> {
+  late Future<BackgroundNodeHealth> _health;
+  late AppLifecycleListener _lifecycle;
+  @override
+  void initState() {
+    super.initState();
+    _health = ref.read(backgroundNodeHealthProbeProvider)();
+    _lifecycle = AppLifecycleListener(onResume: _refresh);
+  }
+
+  void _refresh() {
+    if (mounted) {
+      final health = ref.read(backgroundNodeHealthProbeProvider)();
+      setState(() {
+        _health = health;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppL10n.of(context);
+    return FutureBuilder<BackgroundNodeHealth>(
+      future: _health,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done ||
+            snapshot.data == BackgroundNodeHealth.running) {
+          return const SizedBox.shrink();
+        }
+        final message = switch (snapshot.data) {
+          BackgroundNodeHealth.inactive => l.networkBackgroundServiceInactive,
+          BackgroundNodeHealth.restricted =>
+            l.networkBackgroundSystemRestricted,
+          _ => l.networkBackgroundServiceUnknown,
+        };
+        return ListTile(
+          leading: Icon(
+            Icons.warning_amber_rounded,
+            color: Theme.of(context).colorScheme.error,
+          ),
+          title: Text(message),
+          trailing: IconButton(
+            icon: const Icon(Icons.refresh),
+            onPressed: _refresh,
+          ),
+        );
+      },
     );
   }
 }

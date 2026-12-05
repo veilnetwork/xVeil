@@ -80,6 +80,37 @@ void main() {
     randomBytes: _counterBytes(),
   );
 
+  test('stalled member chunk send has a deadline', () async {
+    final f = fixture();
+    final replies = StreamController<Uint8List>.broadcast();
+    final gate = Completer<void>();
+    addTearDown(replies.close);
+    final member = CloudMemberContentClient(
+      documentId: documentId,
+      epochKey: epoch1,
+      servicePublicKey: servicePublicKey,
+      appId: appId,
+      endpointId: endpointId,
+      expiresAtMs: expiresAtMs,
+      returnServicePublicKey: Uint8List.fromList(List.filled(32, 3)),
+      returnAppId: Uint8List.fromList(List.filled(32, 4)),
+      returnEndpointId: 48,
+      incoming: replies.stream,
+      send: (_) => gate.future,
+      timeout: const Duration(milliseconds: 20),
+      sendTimeout: const Duration(milliseconds: 20),
+      randomBytes: _counterBytes(),
+    );
+    try {
+      await expectLater(
+        member.fetchFile(f.manifest).timeout(const Duration(seconds: 1)),
+        throwsStateError,
+      );
+    } finally {
+      gate.complete();
+    }
+  });
+
   for (final (label, rotate, retained) in [
     ('epoch rotation', true, true),
     ('file removal', false, false),

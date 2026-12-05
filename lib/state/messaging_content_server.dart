@@ -648,6 +648,7 @@ extension _MessagingContentServer on MessagingService {
         return;
       }
       activeCid = cid;
+      _fileActivity.begin();
       final m = manifest; // promoted non-null (closures need a final)
       final src = source;
       if (src == null) {
@@ -753,6 +754,7 @@ extension _MessagingContentServer on MessagingService {
           idle: MessagingService._streamPayloadWriteTimeout,
           timeoutLabel: 'payload write idle at $off/$size',
         );
+        _fileActivity.sent(data.length);
         off += data.length;
         final elapsedMs = serveSw.elapsedMilliseconds;
         if (off == data.length ||

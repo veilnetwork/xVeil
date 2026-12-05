@@ -291,7 +291,8 @@ class CloudService implements ArchiveCloud {
   final Map<String, int> _seen = {};
   final StreamController<void> _changes = StreamController.broadcast();
   final Map<String, _CloudFileDownload> _fileDownloads = {};
-  final Set<String> _fetchingThumbnails = {};
+  final Map<String, _CloudFileDownload> _thumbnailDownloads = {};
+  final Map<String, DateTime> _thumbnailRetryAfter = {};
   CloudReplicationProfile _profile = const CloudReplicationProfile();
   StreamSubscription<void>? _syncSub;
   StreamSubscription<String>? _contentSub;
@@ -341,6 +342,7 @@ class CloudService implements ArchiveCloud {
       _downloadSubscriptions.add(
         progress.listen((cid) {
           _fileDownloads[cid]?.onProgress();
+          _thumbnailDownloads[cid]?.onProgress();
         }),
       );
     }
@@ -348,6 +350,7 @@ class CloudService implements ArchiveCloud {
       _downloadSubscriptions.add(
         failed.listen((cid) {
           _fileDownloads[cid]?.onFailure();
+          _thumbnailDownloads[cid]?.onFailure();
         }),
       );
     }
@@ -355,6 +358,7 @@ class CloudService implements ArchiveCloud {
       _downloadSubscriptions.add(
         cancelled.listen((cid) {
           _fileDownloads[cid]?.finish(false);
+          _thumbnailDownloads[cid]?.finish(false);
         }),
       );
     }
@@ -2110,30 +2114,41 @@ class CloudService implements ArchiveCloud {
     if (_closed || item.deleted || cid == null) return false;
     await start();
     if (_closed) return false;
-    final manifest = await _matchingManifest(cid, item.size);
+    final manifest = await _matchingManifest(
+      cid,
+      item.size,
+    ).timeout(_downloadProbeTimeout);
     if (_closed) return false;
-    final storedSize = manifest == null ? null : await _storage.fileSize(cid);
+    final storedSize = manifest == null
+        ? null
+        : await _storage.fileSize(cid).timeout(_downloadProbeTimeout);
     var valid = false;
     var incompatibleSize = false;
     final failedPieces = <int>[];
     if (manifest == null) {
-      if (await _storage.hasFile(cid)) throw const CloudManifestUnavailable();
+      if (await _storage.hasFile(cid).timeout(_downloadProbeTimeout)) {
+        throw const CloudManifestUnavailable();
+      }
     } else if (storedSize == null) {
-      incompatibleSize = await _storage.hasFile(cid);
+      incompatibleSize = await _storage
+          .hasFile(cid)
+          .timeout(_downloadProbeTimeout);
     } else if (storedSize != manifest.size) {
       incompatibleSize = true;
     } else {
       valid = true;
       if (manifest.pieceCount == 0) {
-        valid = await _storage.hasFile(cid);
+        valid = await _storage.hasFile(cid).timeout(_downloadProbeTimeout);
       } else {
         for (var piece = 0; piece < manifest.pieceCount; piece++) {
           if (_closed) return false;
-          final bytes = await _storage.readFileRange(
-            cid,
-            piece * manifest.pieceSize,
-            manifest.pieceLength(piece),
-          );
+          final bytes = await _storage
+              .readFileRange(
+                cid,
+                piece * manifest.pieceSize,
+                manifest.pieceLength(piece),
+              )
+              .timeout(_downloadProbeTimeout);
           if (bytes == null || !manifest.verifyPiece(piece, bytes)) {
             valid = false;
             failedPieces.add(piece);
@@ -2141,7 +2156,9 @@ class CloudService implements ArchiveCloud {
           }
         }
       }
-      if (valid && await _storage.fileSize(cid) != manifest.size) {
+      if (valid &&
+          await _storage.fileSize(cid).timeout(_downloadProbeTimeout) !=
+              manifest.size) {
         valid = false;
         incompatibleSize = true;
       }
@@ -2294,15 +2311,25 @@ class CloudService implements ArchiveCloud {
     if (_closed || item.deleted || cid == null) return false;
     await start();
     if (_closed) return false;
-    final active = _fileDownloads[cid];
+    return _ensureContent(item, cid);
+  }
+
+  Future<bool> _ensureContent(
+    CloudItem item,
+    String cid, {
+    bool thumbnail = false,
+  }) async {
+    if (_closed) return false;
+    final downloads = thumbnail ? _thumbnailDownloads : _fileDownloads;
+    final active = downloads[cid];
     if (active != null) return await active.result.future && !_closed;
     final download = _CloudFileDownload();
-    _fileDownloads[cid] = download;
-    unawaited(_loadOrRequest(item, cid, download));
+    downloads[cid] = download;
+    unawaited(_loadOrRequest(item, cid, download, thumbnail: thumbnail));
     try {
       return await download.result.future && !_closed;
     } finally {
-      if (identical(_fileDownloads[cid], download)) _fileDownloads.remove(cid);
+      if (identical(downloads[cid], download)) downloads.remove(cid);
     }
   }
 
@@ -2320,52 +2347,83 @@ class CloudService implements ArchiveCloud {
     return manifest;
   }
 
+  static const _downloadProbeTimeout = Duration(seconds: 20);
+
   Future<void> _loadOrRequest(
     CloudItem item,
     String cid,
-    _CloudFileDownload download,
-  ) async {
+    _CloudFileDownload download, {
+    required bool thumbnail,
+  }) async {
+    bool current() => !_closed && !download.result.isCompleted;
+    Future<bool> hasFile(String id) =>
+        _storage.hasFile(id).timeout(_downloadProbeTimeout);
     try {
-      final localFile = await _storage.hasFile(cid);
-      if (download.result.isCompleted) return;
+      final localFile = await hasFile(cid);
+      if (!current()) return;
       if (localFile) {
         final ownClaim =
             _claims[CloudReplicaClaim.keyFor(item.id, _sync.selfId, cid)];
         final valid = ownClaim?.present == true && ownClaim?.size == item.size;
-        download.finish(valid || await verifyItem(item));
+        // Verify the claim with bounded waiting; closing/retiring the request
+        // must not leave its callers behind a stalled storage read.
+        final verified = thumbnail || valid || await verifyItem(item);
+        if (current()) download.finish(verified);
         return;
       }
-      final candidates = await _holdersFor(item);
+      final candidates = await _holdersFor(item).timeout(_downloadProbeTimeout);
+      Object? lastError;
+      StackTrace? lastStack;
       for (final holder in candidates) {
-        if (download.result.isCompleted) return;
+        if (!current()) return;
         final attempt = download.beginAttempt();
-        final requested = await Future.any<bool?>([
-          _sync.fetch(cid, holder),
-          attempt.then<bool?>((_) => null),
-        ]);
-        if (download.result.isCompleted) return;
-        // The last piece can be visible while an accepted pull is still
-        // committing its manifest. Let its receipt settle that window.
-        if (await _storage.hasFile(cid) &&
-            (requested == false ||
-                await _storage.hasFile('$_manifestPrefix$cid'))) {
-          download.finish(true);
-          return;
-        }
-        if (requested != false) {
-          await attempt;
-          if (download.result.isCompleted) return;
-          // A verified copy may have arrived just as the attempt expired.
-          if (await _storage.hasFile(cid)) {
-            download.finish(true);
+        try {
+          final requested = await Future.any<bool?>([
+            Future<bool>.sync(() => _sync.fetch(cid, holder)),
+            attempt.then<bool?>((_) => null),
+          ]);
+          if (!current()) return;
+          // A pull is not a successful preview until its bytes are present.
+          final present = await hasFile(cid);
+          if (!current()) return;
+          if (present &&
+              (thumbnail ||
+                  requested == false ||
+                  await hasFile('$_manifestPrefix$cid'))) {
+            if (current()) download.finish(true);
             return;
           }
+          if (!current()) return;
+          if (requested != false) {
+            await attempt;
+            if (!current()) return;
+            if (await hasFile(cid)) {
+              if (current()) download.finish(true);
+              return;
+            }
+          }
+        } catch (error, stack) {
+          // A failed holder is not evidence that the other replicas failed.
+          lastError = error;
+          lastStack = stack;
+        } finally {
+          download.endAttempt();
         }
-        download.endAttempt();
       }
-      download.finish(false);
+      if (!current()) return;
+      if (lastError != null && !thumbnail) {
+        download.finishWithError(lastError, lastStack!);
+      } else {
+        download.finish(false);
+      }
     } catch (error, stack) {
-      download.finishWithError(error, stack);
+      if (current()) {
+        if (thumbnail) {
+          download.finish(false);
+        } else {
+          download.finishWithError(error, stack);
+        }
+      }
     }
   }
 
@@ -2447,33 +2505,48 @@ class CloudService implements ArchiveCloud {
   /// one before serving. [thumbnailContentIds] is what the group layer asks
   /// to close that gap; see [CloudSyncPort.vouchForContent].
   Future<bool> ensureThumbnail(CloudItem item) async {
-    await start();
     final thumbId = item.thumbContentId;
-    if (item.deleted || thumbId == null) return false;
-    if (await _storage.hasFile(thumbId)) return true;
-    if (!_fetchingThumbnails.add(thumbId)) return true;
-    try {
-      for (final holder in await _holdersFor(item)) {
-        if (await _sync.fetch(thumbId, holder)) return true;
+    if (_closed || item.deleted || thumbId == null) return false;
+    await start();
+    if (_closed) return false;
+    final retryAfter = _thumbnailRetryAfter[thumbId];
+    if (retryAfter != null && _now().isBefore(retryAfter)) {
+      // Automatic preview refreshes must not spray failed requests.
+      // A suppressed retry is not a successful download.
+      try {
+        return await _storage.hasFile(thumbId).timeout(_downloadProbeTimeout) &&
+            !_closed;
+      } catch (_) {
+        return false;
       }
-      return false;
-    } finally {
-      Timer(
-        const Duration(seconds: 30),
-        () => _fetchingThumbnails.remove(thumbId),
-      );
     }
+    final result = await _ensureContent(item, thumbId, thumbnail: true);
+    if (!result && !_closed) {
+      if (_thumbnailRetryAfter.length >= 256) {
+        _thumbnailRetryAfter.remove(_thumbnailRetryAfter.keys.first);
+      }
+      _thumbnailRetryAfter[thumbId] = _now().add(const Duration(seconds: 30));
+    }
+    return result;
   }
 
   Future<void> _onContentReceived(String cid) async {
     if (_closed) return;
-    _fetchingThumbnails.remove(cid);
-    final download = _fileDownloads[cid];
-    if (download != null) {
+    _thumbnailRetryAfter.remove(cid);
+    final downloads = [_fileDownloads[cid], _thumbnailDownloads[cid]];
+    if (downloads.any((download) => download != null)) {
       try {
-        if (await _storage.hasFile(cid)) download.finish(true);
+        final present = await _storage
+            .hasFile(cid)
+            .timeout(_downloadProbeTimeout);
+        if (!_closed && present) {
+          for (final download in downloads) {
+            download?.finish(true);
+          }
+        }
       } catch (error, stack) {
-        download.finishWithError(error, stack);
+        downloads.first?.finishWithError(error, stack);
+        downloads.last?.finish(false);
       }
     }
     final items = _indexRows()
@@ -2616,7 +2689,10 @@ class CloudService implements ArchiveCloud {
         pending.completeError(const CloudServiceClosed());
       }
     }
-    for (final download in _fileDownloads.values) {
+    for (final download in [
+      ..._fileDownloads.values,
+      ..._thumbnailDownloads.values,
+    ]) {
       download.finish(false);
     }
     return _closing ??= _close();

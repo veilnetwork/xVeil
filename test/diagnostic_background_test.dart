@@ -13,6 +13,33 @@ class _Private {
 }
 
 void main() {
+  test(
+    'file diagnostics aggregate payload and stop sampling after quiet tail',
+    () {
+      fakeAsync((clock) {
+        final journal = DiagnosticJournal(enabled: true);
+        final activity = DiagnosticFileActivity(
+          journal: journal,
+          interval: const Duration(seconds: 1),
+        );
+        activity.sent(30);
+        activity.sent(70);
+        activity.received(80);
+        clock.elapse(const Duration(seconds: 1));
+        List<dynamic> samples() => (journal.toJson()['events'] as List)
+            .where((e) => e['event'] == 'fileTransferSample')
+            .toList();
+        expect(samples().single['values'], containsPair('fileTxBytes', 100));
+        expect(samples().single['values'], containsPair('fileRxBytes', 80));
+        clock.elapse(const Duration(seconds: 3));
+        expect(samples(), hasLength(4));
+        clock.elapse(const Duration(seconds: 10));
+        expect(samples(), hasLength(4));
+        activity.dispose();
+      });
+    },
+  );
+
   test('network snapshot exports only boolean flags and bounded policy', () {
     final journal = DiagnosticJournal(enabled: true);
     journal.recordBackgroundState({
