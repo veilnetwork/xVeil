@@ -55,33 +55,22 @@ void main() {
     return out;
   }
 
-  test('a translation bundle installs and says which kind it was', () async {
-    final result = await installReceivedModel(
-      await pairBundle(),
-      into: targetsFromContainer(container),
-      // About the mechanics, not the provenance: no language pair is published
-      // yet, so every pair reports `unknown` and waits for a person. The
-      // refusal itself is checked in its own group below.
-      acceptUnverified: true,
-    );
-    expect(result.succeeded, isTrue, reason: result.error);
-    expect(result.kind, kBundleTranslate);
-    expect(Directory('${translateRoot.path}/ru-en').existsSync(), isTrue);
-  });
-
-  test('the MANIFEST decides, not the extension', () async {
-    // Named as a speech model, carrying a language pair. Handing this to the
-    // speech importer would refuse it — correctly, but for a reason that would
-    // read to a person as "this model is broken" when it is fine.
-    final result = await installReceivedModel(
-      await pairBundle(name: 'speech.veilaudio'),
-      into: targetsFromContainer(container),
-      acceptUnverified: true,
-    );
-    expect(result.succeeded, isTrue, reason: result.error);
-    expect(result.kind, kBundleTranslate);
-    expect(Directory('${translateRoot.path}/ru-en').existsSync(), isTrue);
-  });
+  test(
+    'a translation bundle installs by its MANIFEST, not the extension',
+    () async {
+      // Named as a speech model, carrying a language pair. Handing this to the
+      // speech importer would refuse it — correctly, but for a reason that would
+      // read to a person as "this model is broken" when it is fine.
+      final result = await installReceivedModel(
+        await pairBundle(name: 'speech.veilaudio'),
+        into: targetsFromContainer(container),
+        acceptUnverified: true,
+      );
+      expect(result.succeeded, isTrue, reason: result.error);
+      expect(result.kind, kBundleTranslate);
+      expect(Directory('${translateRoot.path}/ru-en').existsSync(), isTrue);
+    },
+  );
 
   test(
     'a file that is not a bundle fails with a reason, and does not throw',
@@ -197,6 +186,7 @@ void main() {
         reason: 'it matched what was pinned',
       );
       expect(result.succeeded, isTrue, reason: result.error);
+      expect(result.kind, kBundleTranslate);
       expect(Directory('${translateRoot.path}/ru-en').existsSync(), isTrue);
     });
   });

@@ -80,29 +80,17 @@ Future<AppL10n> _openAddTokenDialog(WidgetTester tester, Locale locale) async {
 }
 
 void main() {
-  testWidgets('the read-only switch says what it refuses', (tester) async {
-    final l = await _openAddTokenDialog(tester, const Locale('en'));
-
-    expect(
-      find.text(l.settingsApiReadOnly),
-      findsOneWidget,
-      reason: 'the read-only switch is not in the add-token dialog',
-    );
-    expect(
-      find.text(l.settingsApiReadOnlyHint),
-      findsOneWidget,
-      reason:
-          'the switch offers a restriction without saying what it restricts — '
-          'a token handed to a bot on that basis is a guess',
-    );
-  });
-
   // One test per locale, not one loop: re-mounting a fresh ProviderScope
   // inside a single test leaves the previous route behind and the second
   // pass finds nothing to scroll.
   for (final locale in AppL10n.supportedLocales) {
     testWidgets('the dialog fits in ${locale.languageCode}', (tester) async {
       final l = await _openAddTokenDialog(tester, locale);
+      expect(
+        find.text(l.settingsApiReadOnly),
+        findsOneWidget,
+        reason: 'the read-only switch is missing in ${locale.languageCode}',
+      );
       expect(
         find.text(l.settingsApiReadOnlyHint),
         findsOneWidget,

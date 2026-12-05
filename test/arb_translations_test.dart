@@ -60,10 +60,11 @@ void main() {
     }
   });
 
-  test('a translation keeps every placeholder the template names', () {
+  test('a translation keeps every placeholder and ICU grammar', () {
     for (final file in others) {
       final arb = _load(file.path);
       for (final key in templateKeys) {
+        final source = template[key] as String;
         final message = arb[key] as String? ?? '';
         final declared = _declared(template, key);
         if (declared.isNotEmpty) {
@@ -71,7 +72,7 @@ void main() {
           // no regex can tell `=0{empty}` from a placeholder called "empty".
           for (final name in declared) {
             expect(
-              message.contains(RegExp('\\{\\s*$name\\b')),
+              message.contains('{$name}') || message.contains('{$name,'),
               isTrue,
               reason: '${file.path}: "$key" never uses the declared '
                   'placeholder {$name} — the value it should show is missing '
@@ -81,7 +82,7 @@ void main() {
         } else {
           // No metadata: every brace group in such a message IS a placeholder,
           // so the two sides must name the same ones.
-          final want = _placeholders(template[key] as String);
+          final want = _placeholders(source);
           final got = _placeholders(message);
           expect(
             got,
@@ -89,6 +90,19 @@ void main() {
             reason: '${file.path}: "$key" should use $want but uses $got — a '
                 'renamed or dropped placeholder fails at runtime',
           );
+        }
+        // A count or choice cannot be flattened into ordinary text even if
+        // every named placeholder still appears. Check this in the same pass
+        // (previously repeated in arb_translation_integrity_test.dart).
+        for (final keyword in ['plural', 'select']) {
+          final head = RegExp(',\\s*$keyword\\s*,');
+          if (head.hasMatch(source)) {
+            expect(
+              head.hasMatch(message),
+              isTrue,
+              reason: '${file.path}: "$key" lost the ICU $keyword form',
+            );
+          }
         }
       }
     }

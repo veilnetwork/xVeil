@@ -98,51 +98,48 @@ void main() {
     expect(asked, isEmpty);
   });
 
-  test('the first run asks and remembers that it did', () async {
-    final container = withInstallPrefs();
-    addTearDown(container.dispose);
-    final asked = <Uri>[];
+  test(
+    'a fresh install checks once, remembers it, and checks again the next day',
+    () async {
+      expect(
+        installPrefs.enabled,
+        isNull,
+        reason: 'a missing file is a fresh install',
+      );
+      final container = withInstallPrefs();
+      addTearDown(container.dispose);
+      final asked = <Uri>[];
+      final controller = container.read(appUpdateProvider.notifier);
+      final now = DateTime.utc(2026, 8, 26, 12);
 
-    await container
-        .read(appUpdateProvider.notifier)
-        .checkIfDue(checker: answering(body, asked: asked));
+      await controller.checkIfDue(
+        now: now,
+        checker: answering(body, asked: asked),
+      );
 
-    expect(asked, hasLength(1));
-    expect(container.read(appUpdateProvider)?.tag, 'v9.9.9');
-    expect(installPrefs.lastCheck, isNotNull);
-  });
+      expect(asked, hasLength(1));
+      expect(container.read(appUpdateProvider)?.tag, 'v9.9.9');
+      expect(installPrefs.lastCheck, isNotNull);
+      final firstCheck = installPrefs.lastCheck;
+      await controller.checkIfDue(
+        now: now.add(const Duration(hours: 3)),
+        checker: answering(body, asked: asked),
+      );
 
-  test('a second launch the same day does not ask again', () async {
-    final container = withInstallPrefs();
-    addTearDown(container.dispose);
-    final controller = container.read(appUpdateProvider.notifier);
-    final now = DateTime.utc(2026, 8, 26, 12);
+      expect(asked, hasLength(1), reason: 'once a day, not once a launch');
+      expect(
+        installPrefs.lastCheck,
+        firstCheck,
+        reason: 'skipping a check does not defer the next one',
+      );
+      await controller.checkIfDue(
+        now: now.add(const Duration(hours: 25)),
+        checker: answering(body, asked: asked),
+      );
 
-    await controller.checkIfDue(now: now, checker: answering(body));
-    final asked = <Uri>[];
-    await controller.checkIfDue(
-      now: now.add(const Duration(hours: 3)),
-      checker: answering(body, asked: asked),
-    );
-
-    expect(asked, isEmpty, reason: 'once a day, not once a launch');
-  });
-
-  test('a day later it asks again', () async {
-    final container = withInstallPrefs();
-    addTearDown(container.dispose);
-    final controller = container.read(appUpdateProvider.notifier);
-    final now = DateTime.utc(2026, 8, 26, 12);
-
-    await controller.checkIfDue(now: now, checker: answering(body));
-    final asked = <Uri>[];
-    await controller.checkIfDue(
-      now: now.add(const Duration(hours: 25)),
-      checker: answering(body, asked: asked),
-    );
-
-    expect(asked, hasLength(1));
-  });
+      expect(asked, hasLength(2), reason: 'a day later it checks again');
+    },
+  );
 
   test('a check that FAILS still counts as asked today', () async {
     // Otherwise a device that cannot reach github.com asks on every launch —
@@ -490,21 +487,6 @@ void main() {
       expect(asked, isEmpty, reason: 'a corrupt store asked github.com');
     });
 
-    test('and a MISSING file is a fresh install, which does ask', () async {
-      // Vacuity guard: failing closed on everything would turn every first
-      // launch into a permanent opt-out.
-      expect(installPrefs.enabled, isNull);
-
-      final container = withInstallPrefs();
-      addTearDown(container.dispose);
-      final asked = <Uri>[];
-      await container
-          .read(appUpdateProvider.notifier)
-          .checkIfDue(checker: answering(body, asked: asked));
-
-      expect(asked, hasLength(1));
-    });
-
     test('a store deleted after being corrupt is a fresh install again', () {
       // The flag must come DOWN when the file is gone, or one bad read makes
       // this instance answer "opted out" for the rest of its life.
@@ -734,5 +716,4 @@ void main() {
       expect(controller.lastReached, isTrue);
     },
   );
-
 }

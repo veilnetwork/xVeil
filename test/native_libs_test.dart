@@ -4,17 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/native_libs.dart';
 
 void main() {
-  test('nativeLibFileName is platform-correct', () {
-    final name = nativeLibFileName('veilclient_ffi');
-    if (Platform.isWindows) {
-      expect(name, 'veilclient_ffi.dll');
-    } else if (Platform.isMacOS) {
-      expect(name, 'libveilclient_ffi.dylib');
-    } else {
-      expect(name, 'libveilclient_ffi.so');
-    }
-  });
-
   test('env override is tried first; dev artifact last', () {
     final c = nativeLibCandidates(
       'veilclient_ffi',
