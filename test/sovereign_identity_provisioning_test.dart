@@ -681,6 +681,75 @@ void main() {
   // exactly why the distinction has to exist before the change that parts them:
   // a device still receiving under its transport id would wait where nobody
   // sends, looking reachable from every angle.
+  test('identity amendments never replace an unreadable current document',
+      () async {
+    // The legacy copy still exists, but is older than the current file.
+    final storage = _ConfigStorage()..config = 'test config';
+    final older = encodeSovereignIdentity(_material(keyByte: 2));
+    storage.settings[kSovereignIdentitySetting] = older;
+    final damaged = Uint8List.fromList([0xff]);
+    storage.files[kSovereignIdentitySetting] = damaged;
+    final device = Uint8List(32);
+    final amendments = <Future<Object?> Function()>[
+      () => RealVeilStack.delegateDeviceIntoDocument(
+        storage,
+        secret: 'fixture',
+        devicePubkey: device,
+        stagingBase: tmp.path,
+      ),
+      () => RealVeilStack.renewOwnDelegation(
+        storage,
+        secret: 'fixture',
+        stagingBase: tmp.path,
+      ),
+      () => RealVeilStack.revokeDeviceFromDocument(
+        storage,
+        secret: 'fixture',
+        deviceId: device,
+        stagingBase: tmp.path,
+      ),
+      () => RealVeilStack.adoptSovereignDocument(
+        storage,
+        document: Uint8List.fromList([1]),
+        stagingBase: tmp.path,
+        merge: (_, _, _) async => fail('stale material must not be amended'),
+        adoptNamed: (_, _, _) async => fail('present is not absent'),
+      ),
+    ];
+    for (final amend in amendments) {
+      await expectLater(amend(), throwsA(isA<IdentityMaterialUnavailable>()));
+      expect(storage.files[kSovereignIdentitySetting], damaged);
+      expect(storage.settings[kSovereignIdentitySetting], older);
+      expect(await tmp.list().toList(), isEmpty);
+    }
+  });
+
+  test('unreadable credential is not a classic master for amendments', () async {
+    final storage = _ConfigStorage();
+    await writeSovereignMaterial(storage, encodeSovereignIdentity(_material()));
+    storage.files[kSovereignBundleSetting] = Uint8List(0);
+    final device = Uint8List(32);
+    await expectLater(
+      RealVeilStack.delegateDeviceIntoDocument(
+        storage,
+        secret: 'fixture',
+        devicePubkey: device,
+        stagingBase: tmp.path,
+      ),
+      throwsA(isA<IdentityMaterialUnavailable>()),
+    );
+    await expectLater(
+      RealVeilStack.revokeDeviceFromDocument(
+        storage,
+        secret: 'fixture',
+        deviceId: device,
+        stagingBase: tmp.path,
+      ),
+      throwsA(isA<IdentityMaterialUnavailable>()),
+    );
+    expect(await tmp.list().toList(), isEmpty);
+  });
+
   group('sovereignReceiveAddress', () {
     test('is the address the document names', () async {
       final storage = FakeSettingStorage();

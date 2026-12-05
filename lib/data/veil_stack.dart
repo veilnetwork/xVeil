@@ -2002,6 +2002,18 @@ class RealVeilStack {
     return read.bundle;
   }
 
+  /// A mutation may use the legacy record only when the current file is
+  /// absent. Never overwrite an unreadable current document with a stale
+  /// copy, or treat a failed read as a new device awaiting adoption.
+  static Future<String?> _readMutableSovereignMaterial(Storage storage) async {
+    try {
+      final raw = await readSovereignMaterial(storage, strict: true);
+      return raw == null || raw.isEmpty ? null : raw;
+    } catch (_) {
+      throw const IdentityMaterialUnavailable();
+    }
+  }
+
   // A mutation stages a private copy and commits the whole document. Keep
   // the read, native amendment and commit in one queue per unlocked storage.
   static final _sovereignMutations = Expando<Future<void>>();
@@ -2573,8 +2585,8 @@ class RealVeilStack {
     // (`UnsupportedMasterAlgo`) was correct and total: a hybrid identity, the
     // kind this app now creates by default, could not admit a second device at
     // all. Found by standing up two daemons on 2026-09-12.
-    final credential = (await readSovereignCredential(storage)).bundle;
-    final storedRaw = await readSovereignMaterial(storage);
+    final credential = await _sovereignCredential(storage);
+    final storedRaw = await _readMutableSovereignMaterial(storage);
     if (storedRaw == null) return DeviceDelegation.failed;
     final stored = decodeSovereignIdentity(storedRaw);
     if (stored == null || missingSovereignIdentityFiles(stored).isNotEmpty) {
@@ -2677,7 +2689,7 @@ class RealVeilStack {
     DynamicLibrary? lib,
   }) => _mutateSovereignMaterial(storage, () async {
     if (secret.isEmpty) return false;
-    final storedRaw = await readSovereignMaterial(storage);
+    final storedRaw = await _readMutableSovereignMaterial(storage);
     if (storedRaw == null) return false;
     final stored = decodeSovereignIdentity(storedRaw);
     if (stored == null || missingSovereignIdentityFiles(stored).isNotEmpty) {
@@ -2764,8 +2776,8 @@ class RealVeilStack {
     // Same reason as [delegateDeviceIntoDocument], and it matters more here:
     // revoking a stolen device is the operation an identity can least afford
     // to refuse, and on a hybrid identity it did.
-    final credential = (await readSovereignCredential(storage)).bundle;
-    final storedRaw = await readSovereignMaterial(storage);
+    final credential = await _sovereignCredential(storage);
+    final storedRaw = await _readMutableSovereignMaterial(storage);
     if (storedRaw == null) return DocumentRevocation.failed;
     final stored = decodeSovereignIdentity(storedRaw);
     if (stored == null || missingSovereignIdentityFiles(stored).isNotEmpty) {
@@ -2885,7 +2897,7 @@ class RealVeilStack {
     adoptNamed,
   }) => _mutateSovereignMaterial(storage, () async {
     if (document.isEmpty) return SovereignDocumentAdoption.nothingOffered;
-    final storedRaw = await readSovereignMaterial(storage);
+    final storedRaw = await _readMutableSovereignMaterial(storage);
     if (storedRaw == null) {
       // No sovereign material at all — the mined-identity case: no master, no
       // phrase, nothing to delegate under. What CAN save this device is a
