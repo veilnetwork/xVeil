@@ -881,6 +881,7 @@ void main() {
   testWidgets(
     'a reoffer timeout keeps the selected plaintext file and shows retrying',
     (tester) async {
+      SharedPreferences.setMockInitialValues({});
       final dir = Directory.systemTemp.createTempSync('xveil-chat-resume-');
       final file = File('${dir.path}/large.bin');
       final picker = FilePickerPlatform.instance;
@@ -927,21 +928,34 @@ void main() {
       try {
         await tester.tap(find.text('large.bin'));
         await tester.pump();
+        // Reserving the destination now runs in a file-worker isolate. Drain
+        // its real I/O before advancing the fake reoffer clock.
+        for (var i = 0; i < 200; i++) {
+          if ((await messaging.pendingAutoResumeContentIds()).contains(cid)) {
+            break;
+          }
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
         expect(await messaging.pendingAutoResumeContentIds(), [cid]);
         // The destination may already contain data from an interrupted pull.
         file.writeAsBytesSync([11, 22, 33]);
         await tester.pump(const Duration(seconds: 21));
-        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-        await tester.pump();
+        for (var i = 0; i < 200 && failures.isEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
         expect(failures, [cid]);
         expect(await messaging.pendingAutoResumeContentIds(), [cid]);
         expect(file.existsSync(), isTrue);
         expect(file.readAsBytesSync(), [11, 22, 33]);
         expect(
           find.text(
-            AppL10n.of(
-              tester.element(find.byType(ChatScreen)),
-            ).fileResuming,
+            AppL10n.of(tester.element(find.byType(ChatScreen))).fileResuming,
           ),
           findsOneWidget,
         );

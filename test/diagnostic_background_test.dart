@@ -229,6 +229,27 @@ void main() {
     expect(journal.toJson()['counts'], isEmpty);
   });
 
+  test(
+    'entrypoint reader is used without a Flutter dependency in the sampler',
+    () async {
+      final previous = diagnosticBackgroundReader;
+      var calls = 0;
+      diagnosticBackgroundReader = () async {
+        calls++;
+        return {'serviceForeground': true};
+      };
+      try {
+        final journal = DiagnosticJournal(enabled: true);
+        await sampleDiagnosticBackgroundState(journal: journal);
+        expect(calls, 1);
+        final row = (journal.toJson()['events'] as List).single as Map;
+        expect(row['values'], containsPair('serviceForeground', 1));
+      } finally {
+        diagnosticBackgroundReader = previous;
+      }
+    },
+  );
+
   test('OS export is a boolean allowlist and survives busy traffic', () async {
     final journal = DiagnosticJournal(enabled: true, capacity: 1);
     await sampleDiagnosticBackgroundState(

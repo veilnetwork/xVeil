@@ -79,6 +79,56 @@ void main() {
     );
   });
 
+  test('Linux cancellation retires a parked connect and its deadline', () {
+    fakeAsync((clock) {
+      final connected = Completer<void>();
+      var closes = 0;
+      final subscription = watchLinuxDefaultConnection(
+        connect: () => connected.future,
+        changes: () => const Stream.empty(),
+        read: () async => [ConnectivityResult.wifi],
+        close: () async => closes++,
+      ).listen((_) => fail('retired observer published a snapshot'));
+      clock.flushMicrotasks();
+      expect(clock.nonPeriodicTimerCount, 1);
+      unawaited(subscription.cancel());
+      clock.flushMicrotasks();
+      expect(clock.nonPeriodicTimerCount, 0);
+      expect(closes, 1);
+      connected.complete();
+      clock.flushMicrotasks();
+      expect(closes, 2, reason: 'close the late native connection too');
+    });
+  });
+
+  test(
+    'Linux cancellation retires a pending snapshot without publishing it',
+    () {
+      fakeAsync((clock) {
+        final changes = StreamController<List<String>>();
+        final snapshot = Completer<List<ConnectivityResult>>();
+        var closes = 0;
+        final subscription = watchLinuxDefaultConnection(
+          connect: () async {},
+          changes: () => changes.stream,
+          read: () => snapshot.future,
+          close: () async => closes++,
+        ).listen((_) => fail('retired observer published a snapshot'));
+        clock.flushMicrotasks();
+        changes.add(['PrimaryConnection']);
+        clock.flushMicrotasks();
+        expect(clock.nonPeriodicTimerCount, 1);
+        unawaited(subscription.cancel());
+        clock.flushMicrotasks();
+        expect(clock.nonPeriodicTimerCount, 0);
+        snapshot.complete([ConnectivityResult.wifi]);
+        clock.flushMicrotasks();
+        expect(closes, 1);
+        unawaited(changes.close());
+      });
+    },
+  );
+
   test('a lost fallback subscription attaches to its replacement', () async {
     final streams = _RestartableConnectivity();
     final fallback = NetworkObservationSource(streams, isAndroid: false);

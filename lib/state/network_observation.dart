@@ -77,23 +77,121 @@ class _RawConnectivity implements Connectivity {
       ? _watchLinuxDefaultConnection()
       : ConnectivityPlatform.instance.onConnectivityChanged;
 
-  Stream<List<ConnectivityResult>> _watchLinuxDefaultConnection() async* {
+  Stream<List<ConnectivityResult>> _watchLinuxDefaultConnection() {
     final client = NetworkManagerClient();
-    try {
-      await client.connect().timeout(_networkSnapshotDeadline);
-      await for (final changes in client.propertiesChanged) {
-        // connectivity_plus only observes Connectivity on Linux. A new
-        // default connection can keep both that value and the link type.
-        if (changes.contains('PrimaryConnection') ||
-            changes.contains('PrimaryConnectionType') ||
-            changes.contains('Connectivity')) {
-          yield await checkConnectivity().timeout(_networkSnapshotDeadline);
-        }
-      }
-    } finally {
-      await client.close().timeout(_networkSnapshotDeadline);
-    }
+    return watchLinuxDefaultConnection(
+      connect: client.connect,
+      changes: () => client.propertiesChanged,
+      read: checkConnectivity,
+      close: client.close,
+    );
   }
+}
+
+/// Own the native observer's deadlines independently of its outstanding I/O.
+/// An async* generator cannot retire its timeout until an awaited connect or
+/// snapshot returns, even when the application has already been disposed.
+@visibleForTesting
+Stream<List<ConnectivityResult>> watchLinuxDefaultConnection({
+  required Future<void> Function() connect,
+  required Stream<List<String>> Function() changes,
+  required Future<List<ConnectivityResult>> Function() read,
+  required Future<void> Function() close,
+}) {
+  late final StreamController<List<ConnectivityResult>> events;
+  StreamSubscription<List<String>>? native;
+  Timer? deadline;
+  var stopped = false;
+  var reading = false;
+  var pending = false;
+
+  void closeClient() => unawaited(Future<void>.sync(close).catchError((_) {}));
+  void retire() {
+    if (stopped) return;
+    stopped = true;
+    deadline?.cancel();
+    unawaited(native?.cancel().catchError((_) {}));
+    closeClient();
+  }
+
+  void fail(Object error, StackTrace stack) {
+    if (stopped) return;
+    events.addError(error, stack);
+    retire();
+    unawaited(events.close());
+  }
+
+  void arm(String operation) {
+    deadline?.cancel();
+    deadline = Timer(_networkSnapshotDeadline, () {
+      fail(
+        TimeoutException(operation, _networkSnapshotDeadline),
+        StackTrace.current,
+      );
+    });
+  }
+
+  void snapshot() {
+    if (stopped) return;
+    if (reading) {
+      pending = true;
+      return;
+    }
+    reading = true;
+    arm('Linux default network snapshot');
+    unawaited(
+      Future<List<ConnectivityResult>>.sync(read).then<void>((results) {
+        if (stopped) return;
+        deadline?.cancel();
+        events.add(results);
+        reading = false;
+        if (pending) {
+          pending = false;
+          snapshot();
+        }
+      }, onError: fail),
+    );
+  }
+
+  void start() {
+    arm('Linux default network connection');
+    unawaited(
+      Future<void>.sync(connect).then<void>((_) {
+        if (stopped) {
+          // A native connection may have completed after its owner retired it.
+          closeClient();
+          return;
+        }
+        deadline?.cancel();
+        try {
+          native = changes().listen(
+            (properties) {
+              // connectivity_plus observes only Connectivity on Linux. A new
+              // default connection can keep both that value and the link type.
+              if (properties.contains('PrimaryConnection') ||
+                  properties.contains('PrimaryConnectionType') ||
+                  properties.contains('Connectivity')) {
+                snapshot();
+              }
+            },
+            onError: fail,
+            onDone: () {
+              retire();
+              unawaited(events.close());
+            },
+          );
+        } catch (error, stack) {
+          fail(error, stack);
+        }
+      }, onError: fail),
+    );
+  }
+
+  events = StreamController<List<ConnectivityResult>>(
+    onListen: start,
+    onCancel: retire,
+  );
+  return events.stream;
 }
 
 final networkConnectivityProvider = Provider<Connectivity>(
@@ -256,8 +354,10 @@ class NetworkObservationSource {
     _fallbackRetry.reset();
     _legacySubscriptionRetry.reset();
     _legacyOwner = null;
-    await _native?.cancel();
-    await _legacy?.cancel();
+    final native = _native?.cancel();
+    final legacy = _legacy?.cancel();
+    await native;
+    await legacy;
     await _events.close();
   }
 }

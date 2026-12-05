@@ -486,7 +486,7 @@ class CloudCapabilityService implements ArchiveCloud {
   final Set<int> _lateCreatingEndpoints = {};
   StreamSubscription<void>? _syncSubscription;
   Timer? _syncTimer;
-  Future<void>? _started, _closing;
+  Future<void>? _started, _closing, _closeWait;
   final _metadataTasks = AsyncTasks();
   Future<void> _mutation = Future.value();
   bool _closed = false;
@@ -1960,9 +1960,7 @@ class CloudCapabilityService implements ArchiveCloud {
   }
 
   Future<void> close() {
-    if (_closing case final closing?) {
-      return closing.timeout(serviceCloseTimeout);
-    }
+    if (_closing != null) return _awaitClose();
     _closed = true;
     _contentReads.close();
     _returnEndpoints.stopReceiving();
@@ -1971,8 +1969,18 @@ class CloudCapabilityService implements ArchiveCloud {
       onError: (Object _, StackTrace _) => _returnEndpoints.drain(),
     );
     _closing = Future.wait([reads, _close()]).then((_) {});
-    return _closing!.timeout(serviceCloseTimeout);
+    return _awaitClose();
   }
+
+  Future<void> _awaitClose() => _closeWait ??= _closing!.timeout(
+    serviceCloseTimeout,
+    onTimeout: () {
+      // A later caller may join the original cleanup again. Concurrent
+      // callers share a single bounded wait and cannot report early success.
+      _closeWait = null;
+      throw TimeoutException('cloud capability close', serviceCloseTimeout);
+    },
+  );
 
   Future<void> _close() async {
     _syncTimer?.cancel();

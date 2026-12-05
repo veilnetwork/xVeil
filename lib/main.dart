@@ -14,6 +14,8 @@ import 'package:hidden_volume/hidden_volume.dart' as hv;
 import 'package:path_provider/path_provider.dart';
 import 'package:veil_flutter/veil_flutter.dart' as veil;
 
+import 'core/diagnostic_background.dart';
+
 import 'app.dart';
 import 'desktop/desktop_tray.dart';
 import 'domain/content_manifest.dart';
@@ -140,6 +142,7 @@ Future<void> runStartup({
       return;
     }
     WidgetsFlutterBinding.ensureInitialized();
+    diagnosticBackgroundReader = veil.VeilBackground.diagnosticState;
     loadingPreferences = true;
     final preferences = await loadPreferences();
     loadingPreferences = false;

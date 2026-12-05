@@ -34,16 +34,22 @@ void main() {
       // And the finally really does distinguish the two.
       expect(
         src,
-        contains('await stream.abort();'),
+        contains('await shutdown.abort();'),
         reason: 'the teardown no longer has an abort to reach',
       );
+      final lifecycle = File(
+        'lib/state/messaging_content_stream_lifecycle.dart',
+      ).readAsStringSync();
+      expect(lifecycle, contains('Future<void>.sync(_stream.abort)'));
     });
 
     test('the manifest probe does not close gracefully after a timeout', () {
       final src = File(
         'lib/state/messaging_content_pull.dart',
       ).readAsStringSync();
-      final at = src.indexOf('final probe = await MessagingService._readExactly(stream, 1)');
+      final at = src.indexOf(
+        'final probe = await MessagingService._readExactly(stream, 1)',
+      );
       expect(
         at,
         greaterThan(0),

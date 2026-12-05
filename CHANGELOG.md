@@ -8,7 +8,7 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
-## [0.13.127] - 2026-12-05
+## [0.13.128] - 2026-12-05
 
 ### Fixed
 
@@ -21,6 +21,9 @@ bumps may change behaviour a user notices.
   a previous route or shared request stalls.
 - Coalesce repeated history, cloud and peer recovery work so unrelated
   operations remain responsive, and bound waits on storage and network I/O.
+- Retire pending Linux network observations when the app closes, and retain
+  the shared cloud shutdown result. Keep headless diagnostics independent of
+  the Flutter runtime.
 
 ## [0.13.125] - 2026-12-04
 

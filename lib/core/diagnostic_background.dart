@@ -1,8 +1,12 @@
 import 'dart:async';
 
-import 'package:veil_flutter/veil_flutter.dart' show VeilBackground;
-
 import 'diagnostic_journal.dart';
+
+typedef DiagnosticBackgroundReader = Future<Map<Object?, Object?>?> Function();
+
+// Installed by the Flutter entrypoint, never by the headless daemon. Keep
+// file-transfer diagnostics usable in both runtimes without importing dart:ui.
+DiagnosticBackgroundReader? diagnosticBackgroundReader;
 
 /// Bounded, read-only probe. Ordinary builds never call the platform channel.
 Future<void> sampleDiagnosticBackgroundState({
@@ -11,8 +15,9 @@ Future<void> sampleDiagnosticBackgroundState({
 }) async {
   final target = journal ?? diagnosticJournal;
   if (!target.enabled) return;
+  final reader = readState ?? diagnosticBackgroundReader;
   try {
-    final state = await (readState ?? VeilBackground.diagnosticState)().timeout(
+    final state = await (reader?.call() ?? Future.value(null)).timeout(
       const Duration(seconds: 1),
     );
     target.recordBackgroundState(state);
@@ -49,7 +54,7 @@ class DiagnosticBackgroundSampler {
       while (_pending && !_disposed) {
         _pending = false;
         final read = Future<Map<Object?, Object?>?>.sync(
-          readState ?? VeilBackground.diagnosticState,
+          readState ?? diagnosticBackgroundReader ?? () async => null,
         );
         // Attach the error handler before a synchronous plugin failure can
         // reach the event loop. Do not release the slot on timeout alone.
