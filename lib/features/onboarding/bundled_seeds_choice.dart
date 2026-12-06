@@ -269,6 +269,25 @@ class _BundledSeedsReofferDialogState
     extends ConsumerState<BundledSeedsReofferDialog> {
   bool _dontAsk = false;
   bool _busy = false;
+  bool _dismissScheduled = false;
+
+  bool get _hasLivePeer =>
+      (ref.read(sessionCountProvider).asData?.value ?? 0) > 0;
+
+  void _dismissIfConnected() {
+    if (_busy || _dismissScheduled) return;
+    _dismissScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _dismissScheduled = false;
+      if (!mounted || _busy || !_hasLivePeer) return;
+      final route = ModalRoute.of(context);
+      if (route != null && route.isActive) {
+        // Retire this exact dialog, not a newer route. This is not a change
+        // of the user's discovery preference or remembered suppression.
+        Navigator.of(context).removeRoute(route, false);
+      }
+    });
+  }
 
   /// Leave the refusal in place, honouring the checkbox.
   ///
@@ -341,6 +360,10 @@ class _BundledSeedsReofferDialogState
   /// master, none of which was asked.
   Future<void> _accept() async {
     if (_busy) return;
+    if (_hasLivePeer) {
+      _dismissIfConnected();
+      return;
+    }
     setState(() => _busy = true);
     // Captured before the first await: after the pop below — and certainly
     // after the reboot — this State's context is gone, and with it the only
@@ -381,6 +404,9 @@ class _BundledSeedsReofferDialogState
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
+    if ((ref.watch(sessionCountProvider).asData?.value ?? 0) > 0) {
+      _dismissIfConnected();
+    }
     return AlertDialog(
       // The body has to say what BOTH answers cost, which is several lines, and
       // an AlertDialog does not scroll its content on its own — on a short
@@ -426,10 +452,9 @@ class _BundledSeedsReofferDialogState
 /// identity that declined would be prompted, including the ones with a node of
 /// their own, which is the state that is supposed to stay quiet.
 ///
-/// The LIVE peer table is deliberately not consulted — see
-/// [shouldOfferBundledSeeds] for why it answers a different question at
-/// startup, and note that awaiting it here would hang: `peersProvider` is an
-/// endless poll whose future, under a widget test's clock, never completes.
+/// A positive live session count vetoes the claim of being stranded, but
+/// never await the network at startup. If a connection arrives after the
+/// dialog opens, the dialog retires itself without changing preferences.
 Future<void> maybeOfferBundledSeeds(BuildContext context, WidgetRef ref) async {
   // The live answer first, so an identity on the shared seeds — every install
   // that never touched this — does no I/O at all for a prompt it cannot get.
@@ -454,6 +479,7 @@ Future<void> maybeOfferBundledSeeds(BuildContext context, WidgetRef ref) async {
     // point named by the operator, and it survives a restart.
     configuredPeerCount:
         ref.read(deniableBootProvider)?.bootstrapPeers.length ?? 0,
+    connectedPeerCount: ref.read(sessionCountProvider).asData?.value ?? 0,
   )) {
     return;
   }

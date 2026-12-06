@@ -72,11 +72,14 @@ Widget _host({
   required bool useBundledSeeds,
   List<ManagedNode> ownNodes = const [],
   List<BootstrapPeerCfg> configuredPeers = const [],
+  Stream<int>? liveSessions,
   required void Function(BuildContext, WidgetRef) onReady,
 }) => ProviderScope(
   overrides: [
     bundledSeedsChoiceProvider.overrideWith((ref) => useBundledSeeds),
     managedNodesProvider.overrideWith(() => _FakeManagedNodes(ownNodes)),
+    if (liveSessions != null)
+      sessionCountProvider.overrideWith((_) => liveSessions),
     deniableBootProvider.overrideWithValue(
       DeniableBootConfig(runtimeDir: '/tmp/x', bootstrapPeers: configuredPeers),
     ),
@@ -85,7 +88,10 @@ Widget _host({
     localizationsDelegates: AppL10n.localizationsDelegates,
     supportedLocales: AppL10n.supportedLocales,
     home: Consumer(
-      builder: (context, ref, _) => _Ready(onReady: onReady, ref: ref),
+      builder: (context, ref, _) {
+        if (liveSessions != null) ref.watch(sessionCountProvider);
+        return _Ready(onReady: onReady, ref: ref);
+      },
     ),
   ),
 );
@@ -714,6 +720,19 @@ void main() {
       );
     });
 
+    test('a live runtime connection rules out the stranded warning', () {
+      expect(
+        shouldOfferBundledSeeds(
+          useBundledSeeds: false,
+          reofferSuppressed: false,
+          ownNodeCount: 0,
+          configuredPeerCount: 0,
+          connectedPeerCount: 1,
+        ),
+        isFalse,
+      );
+    });
+
     test('suppressed: say nothing, even with nothing to connect through', () {
       expect(
         shouldOfferBundledSeeds(
@@ -740,6 +759,65 @@ void main() {
   });
 
   group('the prompt, driven through the real dialog', () {
+    testWidgets('a connection arriving while the dialog is open retires it', (
+      tester,
+    ) async {
+      await setBundledSeedsAllowed(false);
+      final live = StreamController<int>.broadcast();
+      try {
+        await tester.pumpWidget(
+          _host(
+            useBundledSeeds: false,
+            liveSessions: live.stream,
+            onReady: (context, ref) => maybeOfferBundledSeeds(context, ref),
+          ),
+        );
+        await tester.pump();
+        await tester.tap(find.text('go'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 10));
+        await tester.pumpAndSettle();
+        expect(find.byType(BundledSeedsReofferDialog), findsOneWidget);
+        live.add(4);
+        await tester.pumpAndSettle();
+        expect(find.byType(BundledSeedsReofferDialog), findsNothing);
+        expect(await bundledSeedsAllowed(), isFalse);
+        expect(await bundledSeedsReofferSuppressed(), isFalse);
+        // It was not silenced permanently: a later offline launch can still
+        // explain the manually selected network posture.
+        live.add(0);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('go'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 10));
+        await tester.pumpAndSettle();
+        expect(find.byType(BundledSeedsReofferDialog), findsOneWidget);
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        await live.close();
+      }
+    });
+
+    testWidgets('an already connected manual-only identity is not asked', (
+      tester,
+    ) async {
+      await setBundledSeedsAllowed(false);
+      await tester.pumpWidget(
+        _host(
+          useBundledSeeds: false,
+          liveSessions: Stream.value(3),
+          onReady: (context, ref) => maybeOfferBundledSeeds(context, ref),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.text('go'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 10));
+      await tester.pumpAndSettle();
+      expect(find.byType(BundledSeedsReofferDialog), findsNothing);
+      expect(await bundledSeedsAllowed(), isFalse);
+    });
+
     testWidgets('declining without peers does prompt', (tester) async {
       await setBundledSeedsAllowed(false);
       await tester.pumpWidget(

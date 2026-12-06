@@ -138,11 +138,9 @@ List<BootstrapPeerCfg> resolveBootstrapPeers({
 ///
 /// ## What counts as having a peer
 ///
-/// Deliberately NOT the running node's peer table. That number is zero at
-/// startup for everybody — the node has just bound its socket and dialled
-/// nothing yet — so a prompt keyed on it would fire for the healthy and the
-/// stranded alike, and asking the transport to answer before it can costs a
-/// wedged provider the entire prompt.
+/// Zero live connections alone is not proof of being stranded. The node may
+/// have just bound its socket and not dialled anything yet. A positive count,
+/// however, is evidence that the identity has a way in for this session.
 ///
 /// What survives a restart, and is therefore the honest answer to "have you
 /// given this app any way in", is two things:
@@ -154,20 +152,22 @@ List<BootstrapPeerCfg> resolveBootstrapPeers({
 ///     list by construction, so anything left is an entry point the operator
 ///     named themselves (`XVEIL_BOOTSTRAP_PEERS`).
 ///
-/// A peer redeemed from an invite is deliberately not counted: `addContact`
-/// reaches the LIVE node over IPC and nothing writes it down, and the runtime
-/// directory it lives in is destroyed with the process — so on the next launch
-/// that peer is gone and the identity is stranded again, which is exactly the
-/// state worth speaking up about.
+/// A live peer is not a persistent bootstrap choice. It can nevertheless
+/// disprove this warning for the current session: a manually added runtime
+/// peer can already have connected, and the connection may appear after the
+/// prompt is prepared. A later launch with no peers can offer the choice again.
 bool shouldOfferBundledSeeds({
   required bool useBundledSeeds,
   required bool reofferSuppressed,
   required int ownNodeCount,
   required int configuredPeerCount,
+  int connectedPeerCount = 0,
 }) {
   if (useBundledSeeds) return false;
   if (reofferSuppressed) return false;
-  return ownNodeCount == 0 && configuredPeerCount == 0;
+  return ownNodeCount == 0 &&
+      configuredPeerCount == 0 &&
+      connectedPeerCount == 0;
 }
 
 /// What a space says about itself: its own answer, nothing yet, or nothing at
