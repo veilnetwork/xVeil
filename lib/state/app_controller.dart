@@ -4332,6 +4332,18 @@ class AppController extends Notifier<AppState> {
     // and the identity displayed on screen.
     _activeLabel = label;
     ref.read(activeIdentityProvider.notifier).state = label;
+    final bootFailure = session.bootFailureFor(label);
+    ref.read(nodeBootStateProvider.notifier).state = bootFailure == null
+        ? null
+        : NodeStatus(
+            phase: NodePhase.error,
+            message: 'node failed to start: $bootFailure',
+            identityMaterialUnavailable:
+                bootFailure is IdentityMaterialUnavailable ||
+                bootFailure is SovereignRestoreRefused,
+          );
+    ref.read(nodeRuntimeFailureProvider.notifier).state =
+        bootFailure is RuntimeDirNotPrivate ? bootFailure : null;
     ref.read(realStackProvider.notifier).state = stack;
     final seedsAnswer = session.usesBundledSeeds(label);
     if (seedsAnswer != null &&
@@ -7127,7 +7139,13 @@ class AppController extends Notifier<AppState> {
     if (session == null && _retiringSessions.isEmpty) return;
     ref.read(sessionProvider.notifier).state = null;
     ref.read(activeIdentityProvider.notifier).state = null;
-    if (session != null) _retiringSessions.add(session);
+    if (session != null) {
+      // The selected identity's local boot error must not follow a locked
+      // session (or a replacement session) into another identity's screen.
+      ref.read(nodeRuntimeFailureProvider.notifier).state = null;
+      ref.read(nodeBootStateProvider.notifier).state = NodeStatus.stopped;
+      _retiringSessions.add(session);
+    }
     for (final session in _retiringSessions.toList()) {
       await _disposeTrackedSession(session);
       // "Locked" is a claim about the network, not only about the screen. A

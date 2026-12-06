@@ -7,6 +7,7 @@ import '../data/serve_source.dart';
 import 'dart:async';
 import 'dart:typed_data';
 
+import '../core/error_journal.dart';
 import '../data/node/bundled_seeds.dart'
     show IdentityPeers, kBundledSeedsDefault;
 import '../data/node/bundled_seeds_prefs.dart' show planIdentitySeeds;
@@ -438,6 +439,9 @@ class MultiIdentitySession {
   final _storages = <String, Storage>{};
   final _nodes = <String, IdentityNode>{};
   final _messaging = <String, MessagingService>{};
+  // Keep the cause for the active view, not a global boot status that can
+  // accidentally describe another identity. These errors are session-local.
+  final _bootFailures = <String, Object>{};
   // A timeout ends the wait, not this operation's lifetime. Keep the original
   // future, including a failure, so another disposal cannot invent completion
   // or replay a partially consumed native stop. Failed opaque disposers require
@@ -480,8 +484,11 @@ class MultiIdentitySession {
 
   List<String> get labels => _storages.keys.toList(growable: false);
   Storage? storageFor(String label) => _storages[label];
-  RealVeilStack? stackFor(String label) => _nodes[label]?.stack;
-  MessagingService? messagingFor(String label) => _messaging[label];
+  Object? bootFailureFor(String label) => _bootFailures[label];
+  RealVeilStack? stackFor(String label) =>
+      _bootFailures.containsKey(label) ? null : _nodes[label]?.stack;
+  MessagingService? messagingFor(String label) =>
+      _bootFailures.containsKey(label) ? null : _messaging[label];
 
   /// Open every identity's space over the shared backing, boot its node, and
   /// wire its own messaging pipeline (transport + storage) so it receives
@@ -648,7 +655,10 @@ class MultiIdentitySession {
             );
           },
         );
-        _messaging[spec.label] = messaging
+        // Keep ownership even if configuring or starting this service throws.
+        // It must still be stopped on teardown, but never published live.
+        _messaging[spec.label] = messaging;
+        messaging
           ..sourceOpener =
               veilSourceOpener // DURABLE offers: re-open by path
           // Per identity, over THIS identity's own storage and its own
@@ -657,9 +667,18 @@ class MultiIdentitySession {
           // exist to prevent.
           ..ratchet = ratchetPersistenceFor(node.stack, storage)
           ..start();
-      } catch (_) {
+      } catch (error, stack) {
         // Node didn't come up — keep the storage view so the UI shows history;
-        // this identity just can't send/receive live until re-booted.
+        // this identity just can't send/receive live until re-booted. Record
+        // the actual failure without exporting the identity label or text.
+        _bootFailures[spec.label] = error;
+        errorJournal.record(
+          kind: 'all-online-node-start',
+          error: error,
+          stack: stack,
+          atMs: DateTime.now().millisecondsSinceEpoch,
+        );
+        devLog(() => 'xVeil[all-online]: node boot failed: $error\n$stack');
       }
     }
     await _vacuumOpenedSpaces(specs);
@@ -832,6 +851,7 @@ class MultiIdentitySession {
     }
     _storages.clear();
     _bundledSeeds.clear();
+    _bootFailures.clear();
     for (final entry in _managedOwners.entries.toList()) {
       if (await _bounded('managed storage close', entry.value.storage.close)) {
         _managedOwners.remove(entry.key);

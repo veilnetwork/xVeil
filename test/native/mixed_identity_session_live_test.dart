@@ -9,19 +9,24 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hidden_volume/hidden_volume.dart' as hv;
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/core/ids.dart';
-import 'package:xveil/core/log.dart' show devLogDirectoryOverride;
+import 'package:xveil/core/log.dart'
+    show devLogDirectoryOverride, flushDevLogFile;
 import 'package:xveil/crypto/blake3.dart';
 import 'package:xveil/data/node/bundled_seeds.dart';
 import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/node_controller.dart';
+import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/hv_kv_log_store.dart';
 import 'package:xveil/data/storage/hv_native.dart';
 import 'package:xveil/data/storage/managed_fs_platform.dart';
 import 'package:xveil/data/storage/profile_storage_router.dart';
+import 'package:xveil/data/storage/storage_acl_approval.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
+import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/identity.dart';
 import 'package:xveil/domain/roster.dart';
@@ -41,13 +46,17 @@ class _NoSingleNode extends StaticNodeController {
   _NoSingleNode() : super(NodeStatus.stopped);
 }
 
-Future<void> _until(Future<bool> Function() ready, String stage) async {
+Future<void> _until(
+  Future<bool> Function() ready,
+  String stage, {
+  Duration interval = const Duration(milliseconds: 20),
+}) async {
   final watch = Stopwatch()..start();
   while (!await ready()) {
     if (watch.elapsed > const Duration(seconds: 60)) {
       throw TimeoutException(stage);
     }
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await Future<void>.delayed(interval);
   }
 }
 
@@ -97,8 +106,9 @@ void main() {
       devLogDirectoryOverride = fixture.path;
       final profile = '${fixture.path}/visible-storage';
       final legacy = '${fixture.path}/xveil.store';
-      final runtime = '${fixture.path}/rt';
+      var runtime = '${fixture.path}/rt';
       expect(const ManagedFsPlatform().createPrivateDirectory(profile), isTrue);
+      final savedAcl = storageAclApprovalsForWorker();
       final routers = <ProfileStorageRouter>[];
       final apps = <ProviderContainer>[];
       final keys = <Uint8List>[];
@@ -106,8 +116,24 @@ void main() {
       final expectedBodies = <String, Map<String, String>>{};
       final portRanges = <int>[];
 
+      // A Windows stand can be on a shared drive rather than below the
+      // normal user-private temp folder. Exercise the real, scoped consent
+      // path instead of altering the drive ACL or bypassing admission.
+      bool fixtureAncestors(
+        List<ManagedStorageAclWarning> warnings,
+        String path,
+      ) =>
+          warnings.isNotEmpty &&
+          warnings.every(
+            (warning) =>
+                warning.directory &&
+                warning.canContinue &&
+                (p.windows.equals(warning.path, path) ||
+                    p.windows.isWithin(warning.path, path)),
+          );
+
       Future<ProfileStorageRouter> open() async {
-        final router = await ProfileStorageRouter.open(
+        Future<ProfileStorageRouter> attempt() => ProfileStorageRouter.open(
           profileDirectory: profile,
           legacyPath: legacy,
           legacyFactory: () => HiddenVolumeStorage(
@@ -119,6 +145,22 @@ void main() {
             keysOpener: hvKeysSpaceOpener(legacy),
           ),
         );
+        ProfileStorageRouter router;
+        try {
+          router = await attempt();
+        } on ManagedWorkerFailure catch (error) {
+          final fs = error.filesystemFailure;
+          final warnings = fs?.aclWarnings ?? [];
+          if (!Platform.isWindows ||
+              fs?.unsafeReason != ManagedFsUnsafeReason.unsafeAncestor ||
+              !fixtureAncestors(warnings, profile)) {
+            rethrow;
+          }
+          for (final warning in warnings) {
+            approveStorageAcl(warning.fingerprint);
+          }
+          router = await attempt();
+        }
         routers.add(router);
         return router;
       }
@@ -179,21 +221,29 @@ void main() {
             await session.stackFor(labels[j])!.addContact(local);
           }
         }
-        await _until(() async {
-          for (final label in labels) {
-            final peers = await session.stackFor(label)!.transport.peers();
-            if (!labels
-                .where((l) => l != label)
-                .every(
-                  (other) => peers.any(
-                    (p) => p.isActive && p.nodeId == expectedIds[other],
-                  ),
-                )) {
-              return false;
+        await _until(
+          () async {
+            for (final label in labels) {
+              final peers = await session.stackFor(label)!.transport.peers();
+              if (!labels
+                  .where((l) => l != label)
+                  .every(
+                    (other) => peers.any(
+                      (p) => p.isActive && p.nodeId == expectedIds[other],
+                    ),
+                  )) {
+                return false;
+              }
             }
-          }
-          return true;
-        }, 'native local full mesh');
+            return true;
+          },
+          'native local full mesh',
+          // The native query budget is shared with other local IPC work.
+          // Polling at 50 Hz exhausts it if a Windows handshake is still
+          // converging; do not turn an intentional query refusal into a
+          // false connectivity failure.
+          interval: const Duration(milliseconds: 500),
+        );
       }
 
       Future<void> exchange(MultiIdentitySession session, String phase) async {
@@ -299,6 +349,23 @@ void main() {
       }
 
       try {
+        if (Platform.isWindows) {
+          Future<String> claim() => claimRuntimeDirUnder(
+            runtime,
+            uniqueSuffix: 'mixed-native',
+            windowsOfferAccessReview: true,
+          );
+          try {
+            runtime = await claim();
+          } on RuntimeDirNotPrivate catch (error) {
+            final review = error.accessReview;
+            if (review == null || !fixtureAncestors(review.warnings, runtime)) {
+              rethrow;
+            }
+            approveStorageAcl(review.approval.fingerprint);
+            runtime = await claim();
+          }
+        }
         var router = await open();
         final rows = <RosterEntry>[];
         for (var i = 0; i < StorageProtection.values.length; i++) {
@@ -483,7 +550,9 @@ void main() {
         for (final key in keys) {
           key.fillRange(0, key.length, 0);
         }
+        restoreStorageAclApprovals(savedAcl);
         devLogDirectoryOverride = oldLog;
+        await flushDevLogFile();
         if (cleanupErrors.isEmpty) fixture.deleteSync(recursive: true);
         expect(cleanupErrors, isEmpty);
       }
