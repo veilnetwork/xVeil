@@ -8,6 +8,23 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+## [0.13.130] - 2026-12-06
+
+### Fixed
+
+- Keep notification permission and cleanup operations responsive when the
+  operating system does not return a result.
+- Cancel interrupted voice and video note recording safely; prevent a
+  recording from being sent to a different conversation or post after navigation.
+- Bound media opening, playback and seeking operations. Retire delayed
+  player responses without changing a newer playback session.
+- Coordinate voice messages, video notes and full-screen video so that a
+  previous player releases its resources before the next one starts.
+- Stop private recording and playback when the screen locks and prevent
+  deferred playback from starting behind the lock screen.
+- Close streamed attachment reads and media servers reliably on cancellation
+  and identity changes, including reads still waiting for storage.
+
 ## [0.13.129] - 2026-12-06
 
 ### Fixed
