@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
+
 import '../core/ids.dart';
 import '../core/error_journal.dart';
 import '../data/storage/storage.dart';
@@ -22,6 +24,7 @@ class CloudDocumentStoredBundle {
     required Map<int, Uint8List> localEpochKeys,
     List<CloudDocumentEncryptedPayload> payloads = const [],
     this.recovered = false,
+    this.storageRevision,
   }) : controls = List.unmodifiable(controls),
        operations = List.unmodifiable(operations),
        envelopes = List.unmodifiable(envelopes),
@@ -36,6 +39,10 @@ class CloudDocumentStoredBundle {
 
   /// Read-only recovery from a prior valid A/B generation.
   final bool recovered;
+
+  /// Fingerprint of the exact saved bytes that produced this snapshot.
+  /// It is local optimistic-concurrency metadata, never part of the wire.
+  final String? storageRevision;
 
   /// Decrypted keys live only inside the deniable hidden-volume file. Callers
   /// receive fresh byte copies on load and must not write them to ordinary disk.
@@ -290,7 +297,19 @@ class CloudDocumentMetadataUnreadable implements Exception {
   String toString() => 'Saved cloud document metadata is unreadable';
 }
 
-typedef _AtomicRead<T> = ({T value, String slot, bool recovered});
+class CloudDocumentRevisionChanged implements Exception {
+  const CloudDocumentRevisionChanged();
+
+  @override
+  String toString() => 'Saved document changed before this edit committed';
+}
+
+typedef _AtomicRead<T> = ({
+  T value,
+  String slot,
+  bool recovered,
+  String revision,
+});
 
 class CloudDocumentStore {
   CloudDocumentStore(this._storage);
@@ -371,7 +390,12 @@ class CloudDocumentStore {
             throw const CloudDocumentMetadataUnreadable();
           }
         }
-        return (value: value, slot: slot, recovered: recovered);
+        return (
+          value: value,
+          slot: slot,
+          recovered: recovered,
+          revision: crypto.sha256.convert(bytes).toString(),
+        );
       } catch (_) {
         if (value is CloudDocumentStoredBundle) value.wipeLocalEpochKeys();
         // A refused read is uncertainty, not absence. The read-only path
@@ -465,7 +489,7 @@ class CloudDocumentStore {
       (decoded) => _decodeDocument(documentId, decoded),
       requireCurrent: requireCurrent,
     );
-    if (read == null || !read.recovered) return read?.value;
+    if (read == null) return null;
     final bundle = read.value;
     return CloudDocumentStoredBundle(
       root: bundle.root,
@@ -474,7 +498,8 @@ class CloudDocumentStore {
       envelopes: bundle.envelopes,
       localEpochKeys: bundle.localEpochKeys,
       payloads: bundle.payloads,
-      recovered: true,
+      recovered: read.recovered,
+      storageRevision: read.revision,
     );
   }
 
@@ -675,7 +700,34 @@ class CloudDocumentStore {
     await _retireSlots(key);
   });
 
-  Future<void> save(CloudDocumentStoredBundle bundle) => _serialized(() async {
+  Future<void> save(CloudDocumentStoredBundle bundle) =>
+      _save(bundle, compareRevision: false);
+
+  /// Commit only against the exact generation the caller read. A newly
+  /// created document supplies null, which means it must not already exist.
+  /// This comparison runs inside the shared storage write lane, not before it.
+  Future<void> saveReplacing(
+    CloudDocumentStoredBundle bundle, {
+    required CloudDocumentStoredBundle? previous,
+  }) {
+    if (previous != null &&
+        (previous.recovered ||
+            previous.storageRevision == null ||
+            previous.root.documentId != bundle.root.documentId)) {
+      return Future.error(const CloudDocumentRevisionChanged());
+    }
+    return _save(
+      bundle,
+      compareRevision: true,
+      expectedRevision: previous?.storageRevision,
+    );
+  }
+
+  Future<void> _save(
+    CloudDocumentStoredBundle bundle, {
+    required bool compareRevision,
+    String? expectedRevision,
+  }) => _serialized(() async {
     if (!bundle.isStructurallyValid || bundle.recovered) {
       throw ArgumentError('invalid or recovered cloud document bundle');
     }
@@ -685,10 +737,16 @@ class CloudDocumentStore {
     // predecessor after the active slot has become unreadable.
     final ids = (await listDocumentIds(requireCurrent: true)).toSet()..add(id);
     final key = _documentKey(id);
-    final slot = await _nextSlot(
+    final current = await _readAtomic(
       key,
       (decoded) => _decodeDocument(id, decoded),
+      requireCurrent: true,
     );
+    current?.value.wipeLocalEpochKeys();
+    if (compareRevision && current?.revision != expectedRevision) {
+      throw const CloudDocumentRevisionChanged();
+    }
+    final slot = current?.slot == 'a' ? 'b' : 'a';
     final indexSlot = await _nextSlot(_indexKey, _decodeIndex);
     await _commitSetting(_pendingKey, id);
     await _saveAtomicTo(key, slot, jsonEncode(bundle.toJson()));

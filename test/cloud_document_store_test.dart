@@ -233,6 +233,31 @@ void main() {
         [first.root.documentId.hex, second.root.documentId.hex]);
   });
 
+  test('a stale saved revision cannot overwrite another store commit', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final first = CloudDocumentStore(storage);
+    final second = CloudDocumentStore(storage);
+    final id = _bundle().root.documentId.hex;
+    await first.saveReplacing(_bundle(), previous: null);
+    final stale = (await first.load(id, requireCurrent: true))!;
+    expect(stale.storageRevision, isNotNull);
+    await second.saveReplacing(_bundle(operationCount: 2), previous: stale);
+    final current = (await second.load(id, requireCurrent: true))!;
+    expect(current.storageRevision, isNot(stale.storageRevision));
+    await expectLater(first.saveReplacing(_bundle(operationCount: 1), previous: stale),
+        throwsA(isA<CloudDocumentRevisionChanged>()));
+    await expectLater(first.saveReplacing(_bundle(), previous: null),
+        throwsA(isA<CloudDocumentRevisionChanged>()));
+    final after = (await first.load(id, requireCurrent: true))!;
+    expect(after.operations, hasLength(2));
+    expect(after.storageRevision, current.storageRevision);
+    stale.wipeLocalEpochKeys();
+    current.wipeLocalEpochKeys();
+    after.wipeLocalEpochKeys();
+  });
+
   test('lost slot and pointer acknowledgements confirm exact durable data', () async {
     final storage = _FaultStorage();
     await storage.open(password: 'pw', createIfMissing: true);

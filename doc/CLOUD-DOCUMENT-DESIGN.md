@@ -112,7 +112,10 @@ read validates the current generation and falls back to the prior valid one
 for read-only recovery. Mutations and live member hosting require a readable
 current generation; a corrupt active slot must not cause the predecessor to be
 overwritten. Unreadable committed metadata is distinct from an absent record.
-The document directory is also A/B, and a recovered index blocks writes. A single serialized pending marker closes
+The document directory is also A/B, and a recovered index blocks writes.
+Document mutations compare the exact local storage revision inside the shared
+write lane; retired session services stop admission and join admitted local
+writes without waiting for peer delivery acknowledgments. A single serialized pending marker closes
 the document-written/index-not-yet-published crash window: a fully written
 orphan is discoverable after restart and folded into the index by the next
 write. Local keys are commitment-checked before persistence and have an

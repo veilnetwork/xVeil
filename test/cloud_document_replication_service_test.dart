@@ -142,6 +142,7 @@ CloudDocumentReplicationService _service({
   required CloudDocumentEnvelopeService envelopes,
   required List<({NodeId peer, String documentId, String json})> sent,
   CloudDocumentSigner? signer,
+  CloudDocumentFrameSender? frameSender,
   CloudDocumentAcceptedContact? acceptedContact,
   Random? random,
   bool Function(CloudDocumentQuiescenceAck)? verifyQuiescenceAck,
@@ -153,7 +154,7 @@ CloudDocumentReplicationService _service({
   ourCertVersion: 0,
   store: store,
   envelopes: envelopes,
-  sendFrame: (peer, documentId, json) async {
+  sendFrame: frameSender ?? (peer, documentId, json) async {
     sent.add((peer: peer, documentId: documentId, json: json));
   },
   signer: signer,
@@ -232,6 +233,146 @@ void main() {
       ..['kind'] = CloudDocumentFrameKind.quiescence.name;
     expect(CloudDocumentFrame.fromJson(proposalWithAck), isNull);
     fixture.bundle.wipeLocalEpochKeys();
+  });
+
+  test('concurrent document service instances cannot replace newer edits', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final firstStore = _HeldDocumentStore(storage);
+    final secondStore = CloudDocumentStore(storage);
+    final owner = _id(1), peerA = _id(2), peerB = _id(3);
+    final envelopes = CloudDocumentEnvelopeService(LoopbackMailboxCrypto(senderForOpen: owner));
+    final sent = <({NodeId peer, String documentId, String json})>[];
+    final first = _service(self: owner, store: firstStore, envelopes: envelopes,
+        sent: sent, signer: _Signer(owner, 1), acceptedContact: (_) async => true,
+        random: Random(61));
+    final second = _service(self: owner, store: secondStore, envelopes: envelopes,
+        sent: sent, signer: _Signer(owner, 1), acceptedContact: (_) async => true,
+        random: Random(62));
+    addTearDown(() async { await first.close(); await second.close(); await storage.close(); });
+    final id = (await first.createDocument())!.documentId;
+    firstStore.hold = true;
+    final stale = first.grant(id, peerA, CloudDocumentRole.editor);
+    try {
+      await firstStore.entered.future;
+      expect(await second.grant(id, peerB, CloudDocumentRole.editor), isNotNull);
+    } finally {
+      firstStore.release.complete();
+    }
+    expect(await stale, isNull);
+    var view = (await second.listDocuments()).single;
+    expect(view.members.keys, contains(peerB.hex));
+    expect(view.members.keys, isNot(contains(peerA.hex)));
+    expect(await first.grant(id, peerA, CloudDocumentRole.editor), isNotNull);
+    view = (await second.listDocuments()).single;
+    expect(view.members.keys, containsAll([peerA.hex, peerB.hex]));
+  });
+
+  test('close joins an admitted document write and refuses further mutations', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final store = _HeldCommitStore(storage);
+    final owner = _id(1);
+    final service = _service(self: owner, store: store,
+        envelopes: CloudDocumentEnvelopeService(LoopbackMailboxCrypto(senderForOpen: owner)),
+        sent: [], signer: _Signer(owner, 1), random: Random(63));
+    addTearDown(() async { await service.close(); await storage.close(); });
+    final editing = service.createDocument();
+    await store.entered.future;
+    var closed = false;
+    final closing = service.close().then((_) => closed = true);
+    try {
+      await Future<void>.delayed(Duration.zero);
+      expect(closed, isFalse);
+      expect(service.canMutate, isFalse);
+      await expectLater(service.createDocument(), throwsStateError);
+    } finally {
+      store.release.complete();
+      await closing;
+    }
+    final result = await editing;
+    expect(result, isNotNull);
+    expect(await store.listDocumentIds(), [result!.documentId]);
+    expect(await service.loadRichText(result.documentId), isNull);
+  });
+
+  test('retirement discards an edit still reading its source snapshot', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final store = _HeldDocumentStore(storage);
+    final owner = _id(1), peer = _id(2);
+    final service = _service(self: owner, store: store,
+      envelopes: CloudDocumentEnvelopeService(LoopbackMailboxCrypto(senderForOpen: owner)),
+      sent: [], signer: _Signer(owner, 1), random: Random(65),
+      acceptedContact: (_) async => true);
+    addTearDown(() async { await service.close(); await storage.close(); });
+    final id = (await service.createDocument())!.documentId;
+    final before = (await store.load(id))!.storageRevision;
+    store.hold = true;
+    final pending = service.grant(id, peer, CloudDocumentRole.editor);
+    await store.entered.future;
+    try {
+      await service.close().timeout(const Duration(milliseconds: 350));
+    } finally {
+      store.release.complete();
+    }
+    expect(await pending, isNull);
+    final after = (await store.load(id))!;
+    expect(after.storageRevision, before);
+    expect(after.controls, isEmpty);
+    after.wipeLocalEpochKeys();
+  });
+
+  test('a freeze left by a previous root cannot block current editing', () async {
+    final fixture = await _fixture();
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final store = CloudDocumentStore(storage);
+    await store.save(fixture.bundle);
+    final id = fixture.bundle.root.documentId.hex;
+    await store.saveQuiescenceFreeze(CloudDocumentQuiescenceFreezeRecord(
+      documentId: id, rootHash: _hash(80), stateHash: _hash(81), roundId: _hash(82),
+      expiresAtMs: 999999,
+    ));
+    final service = _service(self: fixture.editor, store: store,
+        envelopes: fixture.envelopeService, sent: [],
+        signer: _Signer(fixture.editor, 2), random: Random(66));
+    addTearDown(() async { await service.close(); await storage.close(); });
+    final result = await service.appendRichTextEdits(id, [
+      CloudRichTextEdit.insert(afterAtomId: null, text: 'fixture'),
+    ]);
+    expect(result, isNotNull);
+    expect(await store.loadQuiescenceFreeze(id), isNull);
+    expect((await service.loadRichText(id))!.snapshot.text, 'fixture');
+  });
+
+  test('retirement releases network waits and rejects queued edits', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final store = CloudDocumentStore(storage);
+    final owner = _id(1), peer = _id(2);
+    final entered = Completer<void>(), release = Completer<void>();
+    final service = _service(self: owner, store: store,
+      envelopes: CloudDocumentEnvelopeService(LoopbackMailboxCrypto(senderForOpen: owner)),
+      sent: [], signer: _Signer(owner, 1), random: Random(64),
+      acceptedContact: (_) async => true,
+      frameSender: (_, _, _) async { entered.complete(); await release.future; },
+    );
+    addTearDown(() async { await service.close(); await storage.close(); });
+    final id = (await service.createDocument())!.documentId;
+    final granting = service.grant(id, peer, CloudDocumentRole.editor);
+    await entered.future;
+    final queued = expectLater(service.createDocument(), throwsStateError);
+    try {
+      await service.close().timeout(const Duration(milliseconds: 350));
+      await queued.timeout(const Duration(milliseconds: 350));
+      final result = await granting.timeout(const Duration(milliseconds: 350));
+      expect(result, isNotNull);
+      expect(result!.failedRecipients, [peer]);
+      expect(await store.listDocumentIds(), [id]);
+    } finally {
+      release.complete();
+    }
   });
 
   test('recovered document is read-only and cannot be mutated', () async {
@@ -2934,5 +3075,34 @@ class _MemberNetEndpoint implements CloudCapabilityEndpointPort {
   Future<void> close() async {
     closed = true;
     await controller.close();
+  }
+}
+
+class _HeldDocumentStore extends CloudDocumentStore {
+  _HeldDocumentStore(super.storage);
+  bool hold = false;
+  final entered = Completer<void>(), release = Completer<void>();
+  @override
+  Future<CloudDocumentStoredBundle?> load(String documentId, {bool requireCurrent = false}) async {
+    final value = await super.load(documentId, requireCurrent: requireCurrent);
+    if (hold) {
+      hold = false;
+      entered.complete();
+      await release.future;
+    }
+    return value;
+  }
+}
+
+class _HeldCommitStore extends CloudDocumentStore {
+  _HeldCommitStore(super.storage);
+  final entered = Completer<void>(), release = Completer<void>();
+  @override
+  Future<void> saveReplacing(CloudDocumentStoredBundle bundle, {
+    required CloudDocumentStoredBundle? previous,
+  }) async {
+    entered.complete();
+    await release.future;
+    return super.saveReplacing(bundle, previous: previous);
   }
 }
