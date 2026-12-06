@@ -13,6 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:veil_flutter/veil_flutter.dart' as veil;
 
 import '../core/ids.dart';
+import '../core/diagnostic_journal.dart';
 import 'build_identity.dart';
 import '../crypto/blake3.dart';
 import '../data/node/embedded_node.dart';
@@ -715,6 +716,12 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
           return;
         case '/dev_log':
           await _devLogTail(req);
+          return;
+        case '/diagnostic_report':
+          // The existing authenticated, loopback-only stand endpoint. Export
+          // exactly the same allow-listed counters as the settings report,
+          // without touching the user's clipboard or opening a file picker.
+          await _json(req, diagnosticJournal.toJson());
           return;
         case '/wait_ready':
           await _waitReady(req);

@@ -34,6 +34,22 @@ void main() {
     expect(soakKeyPath('/run/xveil'), '/run/xveil/soak.key');
   });
 
+  test('diagnostic report uses only the allow-listed journal behind the key',
+      () {
+    final source = File('lib/debug/soak_hook.dart').readAsStringSync();
+    expectBefore(
+      source,
+      'if (!_soakKeyMatches(presented))',
+      "case '/diagnostic_report':",
+      reason: 'the diagnostic endpoint must remain behind the per-run key',
+    );
+    final start = source.indexOf("case '/diagnostic_report':");
+    expect(start, greaterThanOrEqualTo(0));
+    final body = source.substring(start, source.indexOf('\n        case ', start + 1));
+    expect(body, contains('_json(req, diagnosticJournal.toJson())'));
+    expect(body, isNot(contains('devLogSnapshot')));
+  });
+
   group('the per-run key comparison', () {
     const key = 'a1b2c3d4';
 
