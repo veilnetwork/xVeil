@@ -234,6 +234,39 @@ void main() {
     fixture.bundle.wipeLocalEpochKeys();
   });
 
+  test('recovered document is read-only and cannot be mutated', () async {
+    final owner = _id(1);
+    final peer = _id(2);
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final store = CloudDocumentStore(storage);
+    final sent = <({NodeId peer, String documentId, String json})>[];
+    final service = _service(
+      self: owner, store: store,
+      envelopes: CloudDocumentEnvelopeService(LoopbackMailboxCrypto(senderForOpen: owner)),
+      sent: sent, signer: _Signer(owner, 1), acceptedContact: (_) async => true,
+      random: Random(73),
+    );
+    addTearDown(() async { await service.close(); await storage.close(); });
+    final created = (await service.createDocument())!;
+    final id = created.documentId;
+    expect(await service.grant(id, peer, CloudDocumentRole.editor), isNotNull);
+    final key = 'cloud.document.v1.$id';
+    final active = (await storage.getSetting('$key.active'))!;
+    final previous = active == 'a' ? 'b' : 'a';
+    final bytes = await storage.loadFile('$key.$previous');
+    await storage.storeFile('$key.$active', Uint8List.fromList([0xff]));
+    final view = (await service.loadRichText(id))!;
+    expect(view.recovered, isTrue);
+    expect(view.canEdit, isFalse);
+    expect((await service.listDocuments()).single.recovered, isTrue);
+    final sentBefore = sent.length;
+    await expectLater(service.grant(id, peer, CloudDocumentRole.viewer),
+        throwsA(isA<CloudDocumentMetadataUnreadable>()));
+    expect(sent.length, sentBefore);
+    expect(await storage.loadFile('$key.$previous'), bytes);
+  });
+
   test(
     'owner creates, invites, rotates roles and revokes with closed frontier',
     () async {

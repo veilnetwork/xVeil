@@ -394,6 +394,13 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
                 color: Theme.of(context).colorScheme.errorContainer,
                 action: _retryButton(l),
               ),
+            if (state.recovered)
+              _NoticeBanner(
+                icon: Icons.history_outlined,
+                text: l.cloudSharedRecoveredSnapshot,
+                color: Theme.of(context).colorScheme.errorContainer,
+                action: _retryButton(l),
+              ),
             if (state.snapshot.hasConcurrentRecovery)
               _NoticeBanner(
                 icon: Icons.call_split_outlined,

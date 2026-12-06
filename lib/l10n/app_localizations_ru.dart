@@ -6791,6 +6791,14 @@ class AppL10nRu extends AppL10n {
       'Общий документ создан, приглашение поставлено в отправку';
 
   @override
+  String get cloudSharedRecoveredSnapshot =>
+      'Не удалось подтвердить актуальное сохранённое состояние. Доступная сохранённая версия показана только для чтения. Повторите попытку.';
+
+  @override
+  String get cloudSharedReadFailed =>
+      'Не удалось прочитать сохранённые общие документы. Повторите попытку.';
+
+  @override
   String get cloudSharedFailed => 'Не удалось изменить общий документ';
 
   @override

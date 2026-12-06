@@ -6823,6 +6823,14 @@ class AppL10nEs extends AppL10n {
       'Documento compartido creado e invitación en cola';
 
   @override
+  String get cloudSharedRecoveredSnapshot =>
+      'No se pudo confirmar el estado guardado actual. La versión guardada legible se muestra solo para lectura. Inténtalo de nuevo.';
+
+  @override
+  String get cloudSharedReadFailed =>
+      'No se pudieron leer los documentos compartidos guardados. Inténtalo de nuevo.';
+
+  @override
   String get cloudSharedFailed =>
       'No se pudo actualizar el documento compartido';
 

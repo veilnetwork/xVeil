@@ -2738,6 +2738,8 @@
   "cloudSharedRoleEditor": "Editor",
   "cloudSharedRoleViewer": "Viewer",
   "cloudSharedCreated": "Documento compartido creado e invitación en cola",
+  "cloudSharedRecoveredSnapshot": "No se pudo confirmar el estado guardado actual. La versión guardada legible se muestra solo para lectura. Inténtalo de nuevo.",
+  "cloudSharedReadFailed": "No se pudieron leer los documentos compartidos guardados. Inténtalo de nuevo.",
   "cloudSharedFailed": "No se pudo actualizar el documento compartido",
   "cloudSharedPartial": "Guardado localmente, pero el envío no se puso en cola para todos los miembros",
   "cloudSharedAddMember": "Añadir miembro",

@@ -58,7 +58,8 @@ class _Documents implements CloudDocumentReplicationService {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-CloudRichTextDocumentState _note(String text) => CloudRichTextDocumentState(
+CloudRichTextDocumentState _note(String text, {bool recovered = false}) => CloudRichTextDocumentState(
+  recovered: recovered,
   snapshot: CloudRichTextSnapshot(
     atoms: [
       for (var i = 0; i < text.length; i++)
@@ -115,6 +116,24 @@ String _text(WidgetTester tester) =>
     tester.widget<TextField>(_field).controller!.text;
 
 void main() {
+  testWidgets('recovered saved snapshot stays read-only until retry succeeds', (tester) async {
+    final documents = _Documents((_) async => _note('Readable copy', recovered: true));
+    addTearDown(documents.notices.close);
+    await tester.pumpWidget(_editor(documents));
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(CloudSharedDocumentEditor)));
+    expect(_text(tester), 'Readable copy');
+    expect(tester.widget<TextField>(_field).readOnly, isTrue);
+    expect(find.text(l.cloudSharedRecoveredSnapshot), findsOneWidget);
+    expect(documents.saved, isEmpty);
+    documents.onLoad = (_) async => _note('Current copy');
+    await tester.tap(_retry);
+    await tester.pumpAndSettle();
+    expect(_text(tester), 'Current copy');
+    expect(tester.widget<TextField>(_field).readOnly, isFalse);
+    expect(find.text(l.cloudSharedRecoveredSnapshot), findsNothing);
+  });
+
   testWidgets('a shared draft survives Back and access management', (
     tester,
   ) async {

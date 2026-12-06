@@ -10,6 +10,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import '../core/async_tasks.dart';
 import '../core/async_read_scope.dart';
 import '../core/ids.dart';
+import '../core/error_journal.dart';
 import '../core/log.dart';
 import '../crypto/blake3.dart';
 import '../domain/cloud_capability.dart';
@@ -120,12 +121,14 @@ class CloudDocumentView {
     required this.currentEpoch,
     required this.members,
     required this.localRole,
+    this.recovered = false,
   });
 
   final CloudDocumentRoot root;
   final int currentEpoch;
   final Map<String, CloudDocumentRole> members;
   final CloudDocumentRole? localRole;
+  final bool recovered;
 }
 
 class CloudDocumentMutationResult {
@@ -164,15 +167,18 @@ class CloudRichTextDocumentState {
     required this.snapshot,
     required this.currentEpoch,
     required this.localRole,
+    this.recovered = false,
   });
 
   final CloudRichTextSnapshot snapshot;
   final int currentEpoch;
   final CloudDocumentRole? localRole;
+  final bool recovered;
 
   bool get canEdit =>
-      localRole == CloudDocumentRole.owner ||
-      localRole == CloudDocumentRole.editor;
+      !recovered &&
+      (localRole == CloudDocumentRole.owner ||
+          localRole == CloudDocumentRole.editor);
 }
 
 class CloudCollectionDocumentState {
@@ -181,16 +187,19 @@ class CloudCollectionDocumentState {
     required this.snapshot,
     required this.currentEpoch,
     required this.localRole,
+    this.recovered = false,
   });
 
   final CloudDocumentKind kind;
   final CloudCollectionSnapshot snapshot;
   final int currentEpoch;
   final CloudDocumentRole? localRole;
+  final bool recovered;
 
   bool get canEdit =>
-      localRole == CloudDocumentRole.owner ||
-      localRole == CloudDocumentRole.editor;
+      !recovered &&
+      (localRole == CloudDocumentRole.owner ||
+          localRole == CloudDocumentRole.editor);
 
   List<CloudTask> get tasks {
     if (kind != CloudDocumentKind.taskList) return const [];
@@ -490,7 +499,11 @@ class CloudDocumentReplicationService {
 
   Future<List<CloudDocumentView>> listDocuments() async {
     final result = <CloudDocumentView>[];
-    for (final id in await _store.listDocumentIds()) {
+    final index = await _store.documentIndexSnapshot();
+    if (index.recovered && index.ids.isEmpty) {
+      throw const CloudDocumentMetadataUnreadable();
+    }
+    for (final id in index.ids) {
       final stored = await _store.load(id);
       if (stored == null) continue;
       try {
@@ -505,6 +518,7 @@ class CloudDocumentReplicationService {
             currentEpoch: epoch,
             members: Map.unmodifiable(members),
             localRole: members[localNodeId.hex],
+            recovered: stored.recovered || index.recovered,
           ),
         );
       } finally {
@@ -539,6 +553,8 @@ class CloudDocumentReplicationService {
         snapshot: snapshot,
         currentEpoch: epoch,
         localRole: fold.epochs[epoch]!.members[localNodeId.hex],
+        recovered:
+            stored.recovered || !await _store.currentDocumentIndexReadable(),
       );
     } finally {
       stored.wipeLocalEpochKeys();
@@ -572,6 +588,8 @@ class CloudDocumentReplicationService {
         snapshot: snapshot,
         currentEpoch: epoch,
         localRole: fold.epochs[epoch]!.members[localNodeId.hex],
+        recovered:
+            stored.recovered || !await _store.currentDocumentIndexReadable(),
       );
     } finally {
       stored.wipeLocalEpochKeys();
@@ -589,7 +607,7 @@ class CloudDocumentReplicationService {
     if (edits.isEmpty) return null;
     final signer = _signer;
     if (signer == null || signer.selfId != localNodeId) return null;
-    final stored = await _store.load(documentId);
+    final stored = await _store.load(documentId, requireCurrent: true);
     if (stored == null ||
         stored.root.kind != CloudDocumentKind.note ||
         stored.root.codec != cloudRichTextCodecV1) {
@@ -758,7 +776,7 @@ class CloudDocumentReplicationService {
     if (edits.isEmpty) return null;
     final signer = _signer;
     if (signer == null || signer.selfId != localNodeId) return null;
-    final stored = await _store.load(documentId);
+    final stored = await _store.load(documentId, requireCurrent: true);
     final expectedCodec = stored == null
         ? null
         : cloudCollectionCodec(stored.root.kind);
@@ -1081,6 +1099,10 @@ class CloudDocumentReplicationService {
     // timer path or block metadata replication.
     try {
       await _reconcileMemberHostsInner(network, storage);
+    } on CloudDocumentMetadataUnreadable {
+      for (final id in _memberHosts.keys.toList()) {
+        _closeMemberHostFor(id);
+      }
     } catch (_) {}
   }
 
@@ -1090,12 +1112,18 @@ class CloudDocumentReplicationService {
   ) async {
     final plans = <String, _MemberFolderHostPlan>{};
     try {
-      for (final id in await _store.listDocumentIds()) {
+      for (final id in await _store.listDocumentIds(requireCurrent: true)) {
         if (_memberHostsClosed) return;
         // Read BEFORE the store, so any rotation from here on is visible as a
         // change rather than being read as if it had already been applied.
         final revocation = _memberHostRevocations[id] ?? 0;
-        final stored = await _store.load(id);
+        final CloudDocumentStoredBundle? stored;
+        try {
+          stored = await _store.load(id, requireCurrent: true);
+        } on CloudDocumentMetadataUnreadable {
+          _closeMemberHostFor(id);
+          continue;
+        }
         if (stored == null) continue;
         try {
           if (stored.root.kind != CloudDocumentKind.fileCollection ||
@@ -1356,7 +1384,7 @@ class CloudDocumentReplicationService {
     String entryId,
     void Function(int received, int total)? onProgress,
   ) async {
-    final stored = await _store.load(documentId);
+    final stored = await _store.load(documentId, requireCurrent: true);
     if (stored == null) return null;
     Uint8List? epochKey;
     CloudFileEntry? entry;
@@ -1900,7 +1928,17 @@ class CloudDocumentReplicationService {
       _automaticQuiescenceDelay,
       () {
         _automaticQuiescenceTimers.remove(documentId);
-        unawaited(requestQuiescence(documentId));
+        unawaited(
+          requestQuiescence(documentId).then<void>(
+            (_) {},
+            onError: (Object error, StackTrace stack) => errorJournal.record(
+              kind: 'cloud-document-quiescence',
+              error: error,
+              stack: stack,
+              atMs: _now().millisecondsSinceEpoch,
+            ),
+          ),
+        );
       },
     );
   }
@@ -1952,7 +1990,7 @@ class CloudDocumentReplicationService {
   }) async {
     final signer = _signer;
     if (signer == null || signer.selfId != localNodeId) return null;
-    final stored = await _store.load(documentId);
+    final stored = await _store.load(documentId, requireCurrent: true);
     if (stored == null || stored.root.owner != localNodeId) return null;
     try {
       final frame = _frameFromStored(CloudDocumentFrameKind.snapshot, stored);
@@ -2117,7 +2155,7 @@ class CloudDocumentReplicationService {
         !round.requiredEditors.contains(sender.hex)) {
       return false;
     }
-    final stored = await _store.load(documentId);
+    final stored = await _store.load(documentId, requireCurrent: true);
     if (stored == null ||
         stored.root.recordHash != ack.rootHash ||
         stored.root.generation != ack.generation) {
@@ -2316,7 +2354,7 @@ class CloudDocumentReplicationService {
   }) async {
     final signer = _signer;
     if (signer == null || signer.selfId != localNodeId) return null;
-    final stored = await _store.load(documentId);
+    final stored = await _store.load(documentId, requireCurrent: true);
     if (stored == null || stored.root.owner != localNodeId) return null;
     final cleartexts = <Uint8List>[];
     try {
@@ -2530,7 +2568,7 @@ class CloudDocumentReplicationService {
 
   Future<bool> resendInvite(String documentId, NodeId peer) async {
     if (!await _acceptedContact(peer)) return false;
-    final stored = await _store.load(documentId);
+    final stored = await _store.load(documentId, requireCurrent: true);
     if (stored == null || stored.root.owner != localNodeId) return false;
     try {
       final frame = _frameFromStored(CloudDocumentFrameKind.snapshot, stored);
@@ -2559,7 +2597,7 @@ class CloudDocumentReplicationService {
         (target == null || !await _acceptedContact(target))) {
       return null;
     }
-    final stored = await _store.load(documentId);
+    final stored = await _store.load(documentId, requireCurrent: true);
     if (stored == null || stored.root.owner != localNodeId) return null;
     try {
       final oldFrame = _frameFromStored(
@@ -2819,8 +2857,8 @@ class CloudDocumentReplicationService {
 
   Future<List<CloudDocumentPendingInvite>> pendingInvites() async {
     final result = <CloudDocumentPendingInvite>[];
-    for (final id in await _store.listPendingInviteIds()) {
-      final invite = await _store.loadPendingInvite(id);
+    for (final id in await _store.listPendingInviteIds(requireCurrent: true)) {
+      final invite = await _store.loadPendingInvite(id, requireCurrent: true);
       if (invite != null) result.add(invite);
     }
     result.sort((a, b) => b.receivedAtMs.compareTo(a.receivedAtMs));
@@ -2845,7 +2883,10 @@ class CloudDocumentReplicationService {
         sender != incoming.root.owner) {
       return false;
     }
-    final existing = await _store.load(incoming.root.documentId.hex);
+    final existing = await _store.load(
+      incoming.root.documentId.hex,
+      requireCurrent: true,
+    );
     if (existing == null) return false;
     try {
       final existingFrame = _frameFromStored(
@@ -2969,7 +3010,10 @@ class CloudDocumentReplicationService {
     // have. An equal-or-older one supersedes nothing and is refused — which is
     // what keeps a replayed invite from reinstalling a document over an active
     // member's state, since adopt saves the frame wholesale.
-    final existing = await _store.load(frame.root.documentId.hex);
+    final existing = await _store.load(
+      frame.root.documentId.hex,
+      requireCurrent: true,
+    );
     if (existing != null) {
       final local = _storedLatestEpoch(existing);
       if (local != null && latest <= local) return false;
@@ -2996,7 +3040,10 @@ class CloudDocumentReplicationService {
       _serialized(() => _adopt(documentId));
 
   Future<bool> _adopt(String documentId) async {
-    final pending = await _store.loadPendingInvite(documentId);
+    final pending = await _store.loadPendingInvite(
+      documentId,
+      requireCurrent: true,
+    );
     if (pending == null) return false;
     final frame = pending.frame;
     final fold = _fold(frame);
@@ -3011,7 +3058,7 @@ class CloudDocumentReplicationService {
     // and the local bundle can catch up in between (a re-grant also arriving
     // as a control frame). Installing a snapshot that is no longer ahead would
     // drop whatever the bundle has since accumulated.
-    final existing = await _store.load(documentId);
+    final existing = await _store.load(documentId, requireCurrent: true);
     if (existing != null) {
       final local = _storedLatestEpoch(existing);
       if (local != null && latest <= local) {

@@ -11720,6 +11720,18 @@ abstract class AppL10n {
   /// **'Shared document created and invitation queued'**
   String get cloudSharedCreated;
 
+  /// No description provided for @cloudSharedRecoveredSnapshot.
+  ///
+  /// In en, this message translates to:
+  /// **'The current saved state could not be confirmed. The readable saved version is shown read-only. Try again to read the current state.'**
+  String get cloudSharedRecoveredSnapshot;
+
+  /// No description provided for @cloudSharedReadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read the saved shared documents. Try again.'**
+  String get cloudSharedReadFailed;
+
   /// No description provided for @cloudSharedFailed.
   ///
   /// In en, this message translates to:

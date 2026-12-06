@@ -6737,6 +6737,14 @@ class AppL10nEn extends AppL10n {
       'Shared document created and invitation queued';
 
   @override
+  String get cloudSharedRecoveredSnapshot =>
+      'The current saved state could not be confirmed. The readable saved version is shown read-only. Try again to read the current state.';
+
+  @override
+  String get cloudSharedReadFailed =>
+      'Could not read the saved shared documents. Try again.';
+
+  @override
   String get cloudSharedFailed => 'Could not update the shared document';
 
   @override

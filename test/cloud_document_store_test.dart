@@ -3,6 +3,9 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/storage/hidden_volume_storage.dart';
+import 'package:xveil/data/storage/fake_kv_log_store.dart';
+import 'package:xveil/domain/cloud_document_replication.dart';
 import 'package:xveil/domain/cloud_document.dart';
 import 'package:xveil/domain/cloud_document_envelope.dart';
 import 'package:xveil/domain/cloud_document_payload.dart';
@@ -17,15 +20,15 @@ String _hash(int byte) => List.filled(
 
 NodeId _id(int byte) => NodeId.fromHex(_hash(byte));
 
-CloudDocumentStoredBundle _bundle({int operationCount = 0, int keyByte = 7}) {
+CloudDocumentStoredBundle _bundle({int operationCount = 0, int keyByte = 7, int documentByte = 10}) {
   final key = Uint8List.fromList(List.filled(32, keyByte));
   final commitment = cloudDocumentEpochKeyCommitment(
-    documentId: _id(10),
+    documentId: _id(documentByte),
     epoch: 0,
     key: key,
   );
   final envelope = CloudDocumentEpochEnvelopeBundle(
-    documentId: _id(10),
+    documentId: _id(documentByte),
     epoch: 0,
     keyCommitment: commitment,
     envelopes: [
@@ -36,7 +39,7 @@ CloudDocumentStoredBundle _bundle({int operationCount = 0, int keyByte = 7}) {
     ],
   );
   final root = CloudDocumentRoot(
-    documentId: _id(10),
+    documentId: _id(documentByte),
     owner: _id(1),
     ownerPubKey: Uint8List.fromList(List.filled(32, 1)),
     kind: CloudDocumentKind.note,
@@ -158,6 +161,123 @@ void main() {
       await storage.close();
     },
   );
+
+  test('unreadable active generation is recoverable but cannot be overwritten', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final store = CloudDocumentStore(storage);
+    final bundle = _bundle();
+    final id = bundle.root.documentId.hex;
+    await store.save(bundle);
+    await store.save(_bundle(operationCount: 2));
+    final key = 'cloud.document.v1.$id';
+    final active = (await storage.getSetting('$key.active'))!;
+    final other = active == 'a' ? 'b' : 'a';
+    final saved = await storage.loadFile('$key.$other');
+    await storage.storeFile('$key.$active', Uint8List.fromList([0xff]));
+    final fallback = (await store.load(id))!;
+    expect(fallback.recovered, isTrue);
+    expect(fallback.operations, isEmpty);
+    await expectLater(store.load(id, requireCurrent: true),
+        throwsA(isA<CloudDocumentMetadataUnreadable>()));
+    await expectLater(store.save(_bundle(operationCount: 1)),
+        throwsA(isA<CloudDocumentMetadataUnreadable>()));
+    expect(await storage.loadFile('$key.$other'), saved);
+    expect(await storage.getSetting('$key.active'), active);
+    expect(await storage.getSetting('cloud.documents.pending.v1'), isEmpty);
+    fallback.wipeLocalEpochKeys();
+  });
+
+  test('unreadable index or pending marker is not a writable empty index', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final store = CloudDocumentStore(storage);
+    final first = _bundle();
+    final second = _bundle(documentByte: 11);
+    await store.save(first);
+    await store.save(second);
+    const key = 'cloud.documents.index.v1';
+    final active = (await storage.getSetting('$key.active'))!;
+    final other = active == 'a' ? 'b' : 'a';
+    final predecessor = await storage.loadFile('$key.$other');
+    final current = await storage.loadFile('$key.$active');
+    await storage.storeFile('$key.$active', Uint8List.fromList([0xff]));
+    expect(await store.listDocumentIds(), [first.root.documentId.hex]);
+    expect((await store.documentIndexSnapshot()).recovered, isTrue);
+    expect(await store.currentDocumentIndexReadable(), isFalse);
+    await expectLater(store.save(_bundle(documentByte: 12)),
+        throwsA(isA<CloudDocumentMetadataUnreadable>()));
+    expect(await storage.loadFile('$key.$other'), predecessor);
+    await storage.storeFile('$key.$other', Uint8List.fromList([0xff]));
+    await expectLater(store.listDocumentIds(), throwsA(isA<CloudDocumentMetadataUnreadable>()));
+    await storage.storeFile('$key.$active', current!);
+    await storage.putSetting('cloud.documents.pending.v1', 'unreadable');
+    await expectLater(store.save(_bundle(documentByte: 12)),
+        throwsA(isA<CloudDocumentMetadataUnreadable>()));
+    expect(await storage.getSetting('cloud.documents.pending.v1'), 'unreadable');
+  });
+
+  test('stores sharing one storage serialize the document index', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final first = _bundle();
+    final second = _bundle(documentByte: 11);
+    await Future.wait([
+      CloudDocumentStore(storage).save(first),
+      CloudDocumentStore(storage).save(second),
+    ]);
+    expect(await CloudDocumentStore(storage).listDocumentIds(),
+        [first.root.documentId.hex, second.root.documentId.hex]);
+  });
+
+  test('lost slot and pointer acknowledgements confirm exact durable data', () async {
+    final storage = _FaultStorage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final bundle = _bundle();
+    final id = bundle.root.documentId.hex;
+    final key = 'cloud.document.v1.$id';
+    storage.lostFileAck = '$key.a';
+    storage.lostSettingAck = '$key.active';
+    final store = CloudDocumentStore(storage);
+    await store.save(bundle);
+    expect(await storage.getSetting('$key.active'), 'a');
+    expect(await store.listDocumentIds(), [id]);
+    expect((await store.load(id, requireCurrent: true))!.recovered, isFalse);
+  });
+
+  test('retired invite and freeze stay absent when file cleanup fails', () async {
+    final storage = _FaultStorage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final bundle = _bundle();
+    final id = bundle.root.documentId.hex;
+    final store = CloudDocumentStore(storage);
+    final invite = CloudDocumentPendingInvite(
+      sender: bundle.root.owner, receivedAtMs: 1,
+      frame: CloudDocumentFrame(kind: CloudDocumentFrameKind.invite,
+        root: bundle.root, controls: bundle.controls, operations: bundle.operations,
+        envelopes: bundle.envelopes, payloads: bundle.payloads),
+    );
+    await store.savePendingInvite(invite);
+    await storage.putSetting('cloud.document.invites.pending.v1', id);
+    final freeze = CloudDocumentQuiescenceFreezeRecord(documentId: id,
+      rootHash: _hash(20), stateHash: _hash(21), roundId: _hash(22),
+      expiresAtMs: 2000);
+    await store.saveQuiescenceFreeze(freeze);
+    storage.refuseDelete = true;
+    await store.removePendingInvite(id);
+    await store.removeQuiescenceFreeze(id);
+    final reopened = CloudDocumentStore(storage);
+    expect(await reopened.listPendingInviteIds(), isEmpty);
+    expect(await reopened.loadPendingInvite(id), isNull);
+    expect(await reopened.loadQuiescenceFreeze(id), isNull);
+    expect(await storage.hasFile('cloud.document.invite.v1.$id.a'), isTrue);
+    expect(await storage.hasFile('cloud.document.quiescence.v1.$id.a'), isTrue);
+  });
 
   test('pending marker recovers a fully written pre-index document', () async {
     final storage = FakeHvContainer().storage();
@@ -307,4 +427,34 @@ void main() {
       await reopened.close();
     },
   );
+}
+
+class _FaultStorage extends HiddenVolumeStorage {
+  _FaultStorage() : super(({required password, required create}) => FakeKvLogStore());
+  String? lostFileAck, lostSettingAck;
+  bool refuseDelete = false;
+
+  @override
+  Future<void> storeFile(String fileId, Uint8List bytes, {
+    String? name, List<String> retireHints = const [],
+  }) async {
+    await super.storeFile(fileId, bytes, name: name, retireHints: retireHints);
+    if (lostFileAck == fileId) {
+      lostFileAck = null;
+      throw StateError('fixture lost file acknowledgement');
+    }
+  }
+  @override
+  Future<void> putSetting(String key, String value) async {
+    await super.putSetting(key, value);
+    if (lostSettingAck == key) {
+      lostSettingAck = null;
+      throw StateError('fixture lost setting acknowledgement');
+    }
+  }
+  @override
+  Future<void> deleteStoredFile(String fileId) async {
+    if (refuseDelete) throw StateError('fixture cleanup refused');
+    await super.deleteStoredFile(fileId);
+  }
 }

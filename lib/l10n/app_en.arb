@@ -2836,6 +2836,8 @@
   "cloudSharedRoleEditor": "Editor",
   "cloudSharedRoleViewer": "Viewer",
   "cloudSharedCreated": "Shared document created and invitation queued",
+  "cloudSharedRecoveredSnapshot": "The current saved state could not be confirmed. The readable saved version is shown read-only. Try again to read the current state.",
+  "cloudSharedReadFailed": "Could not read the saved shared documents. Try again.",
   "cloudSharedFailed": "Could not update the shared document",
   "cloudSharedPartial": "Saved locally, but delivery was not queued for every member",
   "cloudSharedAddMember": "Add member",

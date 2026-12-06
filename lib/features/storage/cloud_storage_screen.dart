@@ -2161,10 +2161,24 @@ class _PendingDocumentInvites extends StatefulWidget {
       _PendingDocumentInvitesState();
 }
 
+Widget _sharedDocumentReadNotice(
+  AppL10n l,
+  VoidCallback retry, {
+  bool recovered = false,
+}) => ListTile(
+  leading: const Icon(Icons.sync_problem_outlined),
+  title: Text(
+    recovered ? l.cloudSharedRecoveredSnapshot : l.cloudSharedReadFailed,
+  ),
+  trailing: TextButton(onPressed: retry, child: Text(l.startupRetry)),
+);
+
 class _PendingDocumentInvitesState extends State<_PendingDocumentInvites> {
   StreamSubscription<void>? _subscription;
   List<CloudDocumentPendingInvite> _invites = const [];
   final Set<String> _busy = {};
+  bool _readFailed = false;
+  int _readTicket = 0;
 
   @override
   void initState() {
@@ -2175,37 +2189,61 @@ class _PendingDocumentInvitesState extends State<_PendingDocumentInvites> {
   @override
   void didUpdateWidget(covariant _PendingDocumentInvites oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.service, widget.service)) _listen();
+    if (!identical(oldWidget.service, widget.service)) {
+      _invites = const [];
+      _busy.clear();
+      _readFailed = false;
+      _listen();
+    }
   }
 
   void _listen() {
     unawaited(_subscription?.cancel());
-    _subscription = widget.service.changes.listen((_) => _reload());
+    final service = widget.service;
+    _subscription = service.changes.listen((_) {
+      if (mounted && identical(service, widget.service)) unawaited(_reload());
+    });
     unawaited(_reload());
   }
 
   Future<void> _reload() async {
-    final invites = await widget.service.pendingInvites();
-    if (mounted) setState(() => _invites = invites);
+    final service = widget.service;
+    final ticket = ++_readTicket;
+    bool current() =>
+        mounted && ticket == _readTicket && identical(service, widget.service);
+    try {
+      final invites = await service.pendingInvites();
+      if (current()) {
+        setState(() {
+          _invites = invites;
+          _readFailed = false;
+        });
+      }
+    } catch (_) {
+      if (current()) setState(() => _readFailed = true);
+    }
   }
 
   Future<void> _decide(CloudDocumentPendingInvite invite, bool accept) async {
     final id = invite.frame.root.documentId.hex;
-    if (_busy.contains(id)) return;
+    if (_readFailed || _busy.contains(id)) return;
+    final service = widget.service;
     setState(() => _busy.add(id));
     var ok = true;
     try {
       if (accept) {
-        ok = await widget.service.adopt(id);
+        ok = await service.adopt(id);
       } else {
-        await widget.service.dismissInvite(id);
+        await service.dismissInvite(id);
       }
     } catch (_) {
       ok = false;
     } finally {
-      if (mounted) setState(() => _busy.remove(id));
+      if (mounted && identical(service, widget.service)) {
+        setState(() => _busy.remove(id));
+      }
     }
-    if (!mounted) return;
+    if (!mounted || !identical(service, widget.service)) return;
     final l = AppL10n.of(context);
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -2229,8 +2267,9 @@ class _PendingDocumentInvitesState extends State<_PendingDocumentInvites> {
 
   @override
   Widget build(BuildContext context) {
-    if (_invites.isEmpty) return const SizedBox.shrink();
     final l = AppL10n.of(context);
+    if (_readFailed) return _sharedDocumentReadNotice(l, _reload);
+    if (_invites.isEmpty) return const SizedBox.shrink();
     return Material(
       color: Theme.of(context).colorScheme.secondaryContainer,
       child: ExpansionTile(
@@ -2344,6 +2383,9 @@ class _SharedFolderScreenState extends State<_SharedFolderScreen> {
   Map<String, bool> _local = const {};
   bool _canEdit = false;
   bool _loaded = false;
+  bool _readFailed = false;
+  bool _recovered = false;
+  int _readTicket = 0;
   final Set<String> _busy = {};
 
   /// Fraction done per entry id while its member pull runs.
@@ -2366,29 +2408,57 @@ class _SharedFolderScreenState extends State<_SharedFolderScreen> {
 
   Future<void> _reload() async {
     if (!mounted) return;
-    final state = await widget.service.loadCollection(widget.documentId);
-    if (!mounted) return;
-    if (state == null || state.kind != CloudDocumentKind.fileCollection) {
-      setState(() => _loaded = true);
-      return;
-    }
-    final files = state.files;
-    final local = <String, bool>{
-      for (final entry in files)
-        entry.contentId: await widget.service.isSharedFileLocal(
+    final service = widget.service;
+    final id = widget.documentId;
+    final ticket = ++_readTicket;
+    bool current() =>
+        mounted &&
+        ticket == _readTicket &&
+        identical(service, widget.service) &&
+        id == widget.documentId;
+    try {
+      final state = await service.loadCollection(id);
+      if (!current()) return;
+      if (state == null || state.kind != CloudDocumentKind.fileCollection) {
+        setState(() {
+          _files = const [];
+          _local = const {};
+          _canEdit = false;
+          _loaded = true;
+          _readFailed = false;
+          _recovered = false;
+        });
+        return;
+      }
+      final files = state.files;
+      final local = <String, bool>{};
+      for (final entry in files) {
+        local[entry.contentId] = await service.isSharedFileLocal(
           entry.contentId,
-        ),
-    };
-    if (!mounted) return;
-    setState(() {
-      _files = files;
-      _local = local;
-      _canEdit = state.canEdit;
-      _loaded = true;
-    });
+        );
+        if (!current()) return;
+      }
+      setState(() {
+        _files = files;
+        _local = local;
+        _canEdit = state.canEdit;
+        _loaded = true;
+        _readFailed = false;
+        _recovered = state.recovered;
+      });
+    } catch (_) {
+      if (current()) {
+        setState(() {
+          _loaded = true;
+          _readFailed = true;
+          _canEdit = false;
+        });
+      }
+    }
   }
 
   Future<void> _download(CloudFileEntry entry) async {
+    if (_recovered || _readFailed) return;
     setState(() => _busy.add(entry.id));
     try {
       final fetched = await widget.service.downloadSharedFolderFile(
@@ -2405,6 +2475,12 @@ class _SharedFolderScreenState extends State<_SharedFolderScreen> {
           SnackBar(content: Text(AppL10n.of(context).cloudSharedFetchFailed)),
         );
       }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(AppL10n.of(context).cloudSharedFetchFailed)),
+        );
+      }
     } finally {
       if (mounted) {
         setState(() {
@@ -2417,70 +2493,91 @@ class _SharedFolderScreenState extends State<_SharedFolderScreen> {
   }
 
   Future<void> _remove(CloudFileEntry entry) async {
-    await widget.service.removeSharedFolderFile(widget.documentId, entry.id);
+    if (!_canEdit || _readFailed) return;
+    try {
+      await widget.service.removeSharedFolderFile(widget.documentId, entry.id);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(AppL10n.of(context).cloudSharedFailed)),
+        );
+      }
+    }
     unawaited(_reload());
   }
 
   Future<void> _addFromCloud() async {
+    if (!_canEdit || _readFailed) return;
     final l = AppL10n.of(context);
-    final items = (await widget.cloud.listItems())
-        .where(
-          (item) =>
-              item.kind == CloudItemKind.file &&
-              !item.deleted &&
-              item.contentId != null,
-        )
-        .toList();
-    final shared = _files.map((entry) => entry.contentId).toSet();
-    final candidates = <CloudItem>[];
-    for (final item in items) {
-      if (shared.contains(item.contentId)) continue;
-      if (await widget.cloud.isLocal(item)) candidates.add(item);
-    }
-    if (!mounted) return;
-    final picked = await showAppModalBottomSheet<CloudItem>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheetContext) => SafeArea(
-        child: candidates.isEmpty
-            ? Padding(
-                padding: const EdgeInsets.all(32),
-                child: Text(l.cloudSharedAddEmpty, textAlign: TextAlign.center),
-              )
-            : ListView(
-                shrinkWrap: true,
-                children: [
-                  for (final item in candidates)
-                    ListTile(
-                      key: ValueKey('shared-add-${item.id}'),
-                      leading: const Icon(Icons.insert_drive_file_outlined),
-                      title: Text(item.name, overflow: TextOverflow.ellipsis),
-                      subtitle: Text(formatCloudBytes(item.size)),
-                      onTap: () => Navigator.pop(sheetContext, item),
-                    ),
-                ],
-              ),
-      ),
-    );
-    if (picked == null || !mounted) return;
-    final cid = picked.contentId!;
-    final manifest = await widget.cloud.manifestJsonFor(cid);
-    if (manifest == null) {
+    try {
+      final items = (await widget.cloud.listItems())
+          .where(
+            (item) =>
+                item.kind == CloudItemKind.file &&
+                !item.deleted &&
+                item.contentId != null,
+          )
+          .toList();
+      final shared = _files.map((entry) => entry.contentId).toSet();
+      final candidates = <CloudItem>[];
+      for (final item in items) {
+        if (shared.contains(item.contentId)) continue;
+        if (await widget.cloud.isLocal(item)) candidates.add(item);
+      }
+      if (!mounted) return;
+      final picked = await showAppModalBottomSheet<CloudItem>(
+        context: context,
+        showDragHandle: true,
+        builder: (sheetContext) => SafeArea(
+          child: candidates.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Text(
+                    l.cloudSharedAddEmpty,
+                    textAlign: TextAlign.center,
+                  ),
+                )
+              : ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final item in candidates)
+                      ListTile(
+                        key: ValueKey('shared-add-${item.id}'),
+                        leading: const Icon(Icons.insert_drive_file_outlined),
+                        title: Text(item.name, overflow: TextOverflow.ellipsis),
+                        subtitle: Text(formatCloudBytes(item.size)),
+                        onTap: () => Navigator.pop(sheetContext, item),
+                      ),
+                  ],
+                ),
+        ),
+      );
+      if (picked == null || !mounted || !_canEdit || _readFailed) return;
+      final cid = picked.contentId!;
+      final manifest = await widget.cloud.manifestJsonFor(cid);
+      if (manifest == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(AppL10n.of(context).cloudSharedFetchFailed)),
+          );
+        }
+        return;
+      }
+      await widget.service.addSharedFolderFile(
+        widget.documentId,
+        name: picked.name,
+        contentId: cid,
+        size: picked.size,
+        mime: picked.mime,
+        manifest: manifest,
+      );
+    } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(AppL10n.of(context).cloudSharedFetchFailed)),
+          SnackBar(content: Text(AppL10n.of(context).cloudSharedFailed)),
         );
       }
-      return;
     }
-    await widget.service.addSharedFolderFile(
-      widget.documentId,
-      name: picked.name,
-      contentId: cid,
-      size: picked.size,
-      mime: picked.mime,
-      manifest: manifest,
-    );
     unawaited(_reload());
   }
 
@@ -2508,15 +2605,21 @@ class _SharedFolderScreenState extends State<_SharedFolderScreen> {
       ),
       body: !_loaded
           ? const Center(child: CircularProgressIndicator())
+          : _readFailed
+          ? _sharedDocumentReadNotice(l, _reload)
           : _files.isEmpty
           ? Center(
               child: Padding(
                 padding: const EdgeInsets.all(32),
-                child: Text(l.cloudSharedEmpty, textAlign: TextAlign.center),
+                child: _recovered
+                    ? _sharedDocumentReadNotice(l, _reload, recovered: true)
+                    : Text(l.cloudSharedEmpty, textAlign: TextAlign.center),
               ),
             )
           : ListView(
               children: [
+                if (_recovered)
+                  _sharedDocumentReadNotice(l, _reload, recovered: true),
                 for (final entry in _files)
                   ListTile(
                     key: ValueKey('shared-file-${entry.id}'),
@@ -2581,6 +2684,7 @@ class _SharedDocumentSectionState extends State<_SharedDocumentSection> {
   StreamSubscription<void>? _subscription;
   List<CloudDocumentView> _documents = const [];
   int _readTicket = 0;
+  bool _readFailed = false;
 
   @override
   void initState() {
@@ -2593,6 +2697,7 @@ class _SharedDocumentSectionState extends State<_SharedDocumentSection> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.service, widget.service)) {
       _documents = const [];
+      _readFailed = false;
       _listen();
     }
   }
@@ -2614,11 +2719,17 @@ class _SharedDocumentSectionState extends State<_SharedDocumentSection> {
       if (mounted &&
           ticket == _readTicket &&
           identical(service, widget.service)) {
-        setState(() => _documents = documents);
+        setState(() {
+          _documents = documents;
+          _readFailed = false;
+        });
       }
     } catch (_) {
-      // The store can be closing during an identity switch. Keep the last
-      // confirmed list for this service until another refresh succeeds.
+      if (mounted &&
+          ticket == _readTicket &&
+          identical(service, widget.service)) {
+        setState(() => _readFailed = true);
+      }
     }
   }
 
@@ -2699,8 +2810,9 @@ class _SharedDocumentSectionState extends State<_SharedDocumentSection> {
 
   @override
   Widget build(BuildContext context) {
-    if (_documents.isEmpty) return const SizedBox.shrink();
     final l = AppL10n.of(context);
+    if (_readFailed) return _sharedDocumentReadNotice(l, _reload);
+    if (_documents.isEmpty) return const SizedBox.shrink();
     return ExpansionTile(
       key: const ValueKey('cloud-shared-documents'),
       leading: const Icon(Icons.group_work_outlined),
@@ -2719,11 +2831,13 @@ class _SharedDocumentSectionState extends State<_SharedDocumentSection> {
               ),
             ),
             subtitle: Text(
-              l.cloudSharedMembers(
-                document.members.length,
-                document.currentEpoch,
-                _documentRoleLabel(l, document.localRole),
-              ),
+              document.recovered
+                  ? l.cloudSharedRecoveredSnapshot
+                  : l.cloudSharedMembers(
+                      document.members.length,
+                      document.currentEpoch,
+                      _documentRoleLabel(l, document.localRole),
+                    ),
             ),
             trailing: IconButton(
               key: ValueKey(
@@ -2760,6 +2874,9 @@ class _DocumentAclSheetState extends State<_DocumentAclSheet> {
   CloudDocumentView? _document;
   Map<String, Contact> _contacts = const {};
   bool _busy = false;
+  bool _readFailed = false;
+  bool _loaded = false;
+  int _readTicket = 0;
 
   @override
   void initState() {
@@ -2769,15 +2886,36 @@ class _DocumentAclSheetState extends State<_DocumentAclSheet> {
   }
 
   Future<void> _reload() async {
-    final documents = await widget.service.listDocuments();
-    final contacts = await widget.cloud.acceptedContacts();
-    if (!mounted) return;
-    setState(() {
-      _document = documents
-          .where((entry) => entry.root.documentId.hex == widget.documentId)
-          .firstOrNull;
-      _contacts = {for (final contact in contacts) contact.nodeId.hex: contact};
-    });
+    final service = widget.service;
+    final id = widget.documentId;
+    final ticket = ++_readTicket;
+    bool current() =>
+        mounted &&
+        ticket == _readTicket &&
+        identical(service, widget.service) &&
+        id == widget.documentId;
+    try {
+      final documents = await service.listDocuments();
+      final contacts = await widget.cloud.acceptedContacts();
+      if (!current()) return;
+      setState(() {
+        _document = documents
+            .where((entry) => entry.root.documentId.hex == id)
+            .firstOrNull;
+        _contacts = {
+          for (final contact in contacts) contact.nodeId.hex: contact,
+        };
+        _loaded = true;
+        _readFailed = false;
+      });
+    } catch (_) {
+      if (current()) {
+        setState(() {
+          _loaded = true;
+          _readFailed = true;
+        });
+      }
+    }
   }
 
   String _memberLabel(String id) =>
@@ -3003,10 +3141,14 @@ class _DocumentAclSheetState extends State<_DocumentAclSheet> {
   Widget build(BuildContext context) {
     final document = _document;
     final l = AppL10n.of(context);
+    if (_readFailed || (_loaded && document == null)) {
+      return SafeArea(child: _sharedDocumentReadNotice(l, _reload));
+    }
     if (document == null) {
       return const SafeArea(child: Center(child: CircularProgressIndicator()));
     }
-    final ownerControls = document.localRole == CloudDocumentRole.owner;
+    final ownerControls =
+        !document.recovered && document.localRole == CloudDocumentRole.owner;
     final members = document.members.entries.toList()
       ..sort((left, right) {
         if (left.value == CloudDocumentRole.owner) return -1;
@@ -3040,6 +3182,8 @@ class _DocumentAclSheetState extends State<_DocumentAclSheet> {
                     )
                   : null,
             ),
+            if (document.recovered)
+              _sharedDocumentReadNotice(l, _reload, recovered: true),
             if (ownerControls)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),

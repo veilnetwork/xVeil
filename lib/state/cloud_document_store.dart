@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../core/ids.dart';
+import '../core/error_journal.dart';
 import '../data/storage/storage.dart';
 import '../domain/cloud_document.dart';
 import '../domain/cloud_document_envelope.dart';
@@ -20,6 +21,7 @@ class CloudDocumentStoredBundle {
     required List<CloudDocumentEpochEnvelopeBundle> envelopes,
     required Map<int, Uint8List> localEpochKeys,
     List<CloudDocumentEncryptedPayload> payloads = const [],
+    this.recovered = false,
   }) : controls = List.unmodifiable(controls),
        operations = List.unmodifiable(operations),
        envelopes = List.unmodifiable(envelopes),
@@ -31,6 +33,9 @@ class CloudDocumentStoredBundle {
   final List<CloudDocumentOperation> operations;
   final List<CloudDocumentEpochEnvelopeBundle> envelopes;
   final List<CloudDocumentEncryptedPayload> payloads;
+
+  /// Read-only recovery from a prior valid A/B generation.
+  final bool recovered;
 
   /// Decrypted keys live only inside the deniable hidden-volume file. Callers
   /// receive fresh byte copies on load and must not write them to ordinary disk.
@@ -191,7 +196,13 @@ class CloudDocumentStoredBundle {
         if (entry.key is! String || entry.value is! String) return reject();
         final epoch = int.tryParse(entry.key as String);
         final key = Uint8List.fromList(base64Decode(entry.value as String));
-        if (epoch == null || epoch < 0 || key.length != 32) return reject(key);
+        if (epoch == null ||
+            epoch < 0 ||
+            key.length != 32 ||
+            entry.key != '$epoch' ||
+            keys.containsKey(epoch)) {
+          return reject(key);
+        }
         keys[epoch] = key;
       }
     } catch (_) {
@@ -272,11 +283,20 @@ class CloudDocumentQuiescenceFreezeRecord {
   }
 }
 
+class CloudDocumentMetadataUnreadable implements Exception {
+  const CloudDocumentMetadataUnreadable();
+
+  @override
+  String toString() => 'Saved cloud document metadata is unreadable';
+}
+
+typedef _AtomicRead<T> = ({T value, String slot, bool recovered});
+
 class CloudDocumentStore {
   CloudDocumentStore(this._storage);
 
   final Storage _storage;
-  Future<void> _writeTail = Future.value();
+  static final _writeTails = Expando<Future<void>>();
 
   static const String _indexKey = 'cloud.documents.index.v1';
   static const String _pendingKey = 'cloud.documents.pending.v1';
@@ -290,99 +310,267 @@ class CloudDocumentStore {
       'cloud.document.quiescence.v1.$documentId';
 
   Future<T> _serialized<T>(Future<T> Function() action) {
-    final result = _writeTail.then((_) => action());
-    _writeTail = result.then<void>((_) {}, onError: (_) {});
+    final previous = _writeTails[_storage] ?? Future<void>.value();
+    final result = previous.then((_) => action());
+    _writeTails[_storage] = result.then<void>((_) {}, onError: (_) {});
     return result;
+  }
+
+  Future<String?> _readSetting(String key) async {
+    try {
+      return await _storage.getSetting(key);
+    } catch (_, stack) {
+      Error.throwWithStackTrace(const CloudDocumentMetadataUnreadable(), stack);
+    }
+  }
+
+  Future<_AtomicRead<T>?> _readAtomic<T>(
+    String key,
+    T? Function(Object? decoded) decode, {
+    bool requireCurrent = false,
+    bool allowRemoved = false,
+  }) async {
+    final active = await _readSetting('$key.active');
+    if (active == '' && allowRemoved) return null;
+    if (active != null && active != 'a' && active != 'b') {
+      throw const CloudDocumentMetadataUnreadable();
+    }
+    final slots = active == null
+        ? const ['a', 'b']
+        : [active, if (!requireCurrent) active == 'a' ? 'b' : 'a'];
+    var known = active != null;
+    for (final slot in slots) {
+      final file = '$key.$slot';
+      T? value;
+      try {
+        final bytes = await _storage.loadFile(file);
+        if (bytes == null) {
+          known =
+              known ||
+              await _storage.fileSize(file) != null ||
+              await _storage.hasFile(file);
+          continue;
+        }
+        known = true;
+        value = decode(jsonDecode(utf8.decode(bytes)));
+        if (value == null) continue;
+        var recovered = active != null && active != slot;
+        // If the first publish was interrupted before saving its pointer,
+        // a single fully written slot can still be recovered. Two slots
+        // without a pointer have no authoritative ordering.
+        if (active == null) {
+          final other = '$key.${slot == 'a' ? 'b' : 'a'}';
+          try {
+            recovered =
+                await _storage.fileSize(other) != null ||
+                await _storage.hasFile(other);
+          } catch (_) {
+            recovered = true;
+          }
+          if (requireCurrent && recovered) {
+            throw const CloudDocumentMetadataUnreadable();
+          }
+        }
+        return (value: value, slot: slot, recovered: recovered);
+      } catch (_) {
+        if (value is CloudDocumentStoredBundle) value.wipeLocalEpochKeys();
+        // A refused read is uncertainty, not absence. The read-only path
+        // can still display a valid predecessor.
+        known = true;
+      }
+    }
+    if (known) throw const CloudDocumentMetadataUnreadable();
+    return null;
   }
 
   Future<T?> _loadAtomic<T>(
     String key,
-    T? Function(Object? decoded) decode,
-  ) async {
-    final active = await _storage.getSetting('$key.active');
-    final slots = active == 'a' || active == 'b'
-        ? [active!, active == 'a' ? 'b' : 'a']
-        : const ['a', 'b'];
-    for (final slot in slots) {
-      final bytes = await _storage.loadFile('$key.$slot');
-      if (bytes == null) continue;
-      try {
-        final value = decode(
-          jsonDecode(utf8.decode(bytes, allowMalformed: true)),
-        );
-        if (value != null) return value;
-      } catch (_) {}
+    T? Function(Object? decoded) decode, {
+    bool requireCurrent = false,
+    bool allowRemoved = false,
+  }) async => (await _readAtomic(
+    key,
+    decode,
+    requireCurrent: requireCurrent,
+    allowRemoved: allowRemoved,
+  ))?.value;
+
+  Future<String> _nextSlot<T>(
+    String key,
+    T? Function(Object?) decode, {
+    bool allowRemoved = false,
+  }) async {
+    final current = await _readAtomic(
+      key,
+      decode,
+      requireCurrent: true,
+      allowRemoved: allowRemoved,
+    );
+    if (current?.value case final CloudDocumentStoredBundle bundle) {
+      bundle.wipeLocalEpochKeys();
     }
-    return null;
+    return current?.slot == 'a' ? 'b' : 'a';
   }
 
-  Future<void> _saveAtomic(String key, String value) async {
-    var active = await _storage.getSetting('$key.active');
-    if (active == 'a' || active == 'b') {
-      final other = active == 'a' ? 'b' : 'a';
-      if (!await _storage.hasFile('$key.$active') &&
-          await _storage.hasFile('$key.$other')) {
-        active = other;
+  Future<void> _commitSetting(String key, String value) async {
+    try {
+      await _storage.putSetting(key, value);
+    } catch (error, stack) {
+      try {
+        if (await _storage.getSetting(key) == value) return;
+      } catch (_) {}
+      Error.throwWithStackTrace(error, stack);
+    }
+  }
+
+  Future<void> _saveAtomicTo(String key, String slot, String value) async {
+    final file = '$key.$slot';
+    final bytes = Uint8List.fromList(utf8.encode(value));
+    try {
+      await _storage.storeFile(file, bytes, name: 'cloud-document-log');
+    } catch (error, stack) {
+      // A lost write acknowledgement does not by itself mean the new slot
+      // is incomplete. Confirm exact bytes before advancing its pointer.
+      try {
+        final saved = await _storage.loadFile(file);
+        if (saved == null ||
+            saved.length != bytes.length ||
+            !Iterable<int>.generate(
+              bytes.length,
+            ).every((i) => saved[i] == bytes[i])) {
+          Error.throwWithStackTrace(error, stack);
+        }
+      } catch (_) {
+        Error.throwWithStackTrace(error, stack);
       }
     }
-    final next = active == 'a' ? 'b' : 'a';
-    await _storage.storeFile(
-      '$key.$next',
-      Uint8List.fromList(utf8.encode(value)),
-      name: 'cloud-document-log',
-    );
-    await _storage.putSetting('$key.active', next);
+    await _commitSetting('$key.active', slot);
   }
 
-  Future<CloudDocumentStoredBundle?> load(String documentId) async {
-    return _loadAtomic(
+  CloudDocumentStoredBundle? _decodeDocument(String id, Object? decoded) {
+    final bundle = CloudDocumentStoredBundle.fromJson(decoded);
+    if (bundle != null && bundle.root.documentId.hex != id) {
+      bundle.wipeLocalEpochKeys();
+      return null;
+    }
+    return bundle;
+  }
+
+  Future<CloudDocumentStoredBundle?> load(
+    String documentId, {
+    bool requireCurrent = false,
+  }) async {
+    final read = await _readAtomic(
       _documentKey(documentId),
-      CloudDocumentStoredBundle.fromJson,
+      (decoded) => _decodeDocument(documentId, decoded),
+      requireCurrent: requireCurrent,
+    );
+    if (read == null || !read.recovered) return read?.value;
+    final bundle = read.value;
+    return CloudDocumentStoredBundle(
+      root: bundle.root,
+      controls: bundle.controls,
+      operations: bundle.operations,
+      envelopes: bundle.envelopes,
+      localEpochKeys: bundle.localEpochKeys,
+      payloads: bundle.payloads,
+      recovered: true,
     );
   }
 
-  Future<List<String>> listDocumentIds() async {
-    final result = await _loadAtomic<List<String>>(_indexKey, (decoded) {
-      if (decoded is! Map || decoded['v'] != 1 || decoded['ids'] is! List) {
-        return null;
-      }
-      final ids = (decoded['ids'] as List).whereType<String>().toList();
-      if (ids.length != (decoded['ids'] as List).length ||
-          ids.length > 100000 ||
-          ids.toSet().length != ids.length ||
-          ids.any((id) {
-            try {
-              NodeId.fromHex(id);
-              return false;
-            } catch (_) {
-              return true;
-            }
-          })) {
-        return null;
-      }
-      final sorted = [...ids]..sort();
-      return sorted;
-    });
-    final ids = (result ?? const <String>[]).toSet();
-    final pending = await _storage.getSetting(_pendingKey);
-    if (pending != null && pending.isNotEmpty) {
-      try {
-        NodeId.fromHex(pending);
-        if (await load(pending) != null) ids.add(pending);
-      } catch (_) {}
+  static List<String>? _decodeIndex(Object? decoded) {
+    if (decoded is! Map || decoded['v'] != 1 || decoded['ids'] is! List) {
+      return null;
     }
-    final sorted = ids.toList()..sort();
-    return sorted;
+    final raw = decoded['ids'] as List;
+    final ids = raw.whereType<String>().toList();
+    if (ids.length != raw.length ||
+        ids.length > 100000 ||
+        ids.toSet().length != ids.length) {
+      return null;
+    }
+    try {
+      for (final id in ids) {
+        if (NodeId.fromHex(id).hex != id) return null;
+      }
+    } catch (_) {
+      return null;
+    }
+    return ids..sort();
   }
 
-  Future<CloudDocumentPendingInvite?> loadPendingInvite(String documentId) =>
-      _loadAtomic(_inviteKey(documentId), CloudDocumentPendingInvite.fromJson);
+  static void _checkPending(String id) {
+    try {
+      if (NodeId.fromHex(id).hex == id) return;
+    } catch (_) {}
+    throw const CloudDocumentMetadataUnreadable();
+  }
+
+  Future<({List<String> ids, bool recovered})> documentIndexSnapshot({
+    bool requireCurrent = false,
+  }) async {
+    final result = await _readAtomic(
+      _indexKey,
+      _decodeIndex,
+      requireCurrent: requireCurrent,
+    );
+    final ids = (result?.value ?? const <String>[]).toSet();
+    var recovered = result?.recovered ?? false;
+    final pending = await _readSetting(_pendingKey);
+    if (pending != null && pending.isNotEmpty) {
+      _checkPending(pending);
+      final bundle = await load(pending, requireCurrent: requireCurrent);
+      if (bundle != null) {
+        ids.add(pending);
+        recovered = recovered || bundle.recovered;
+        bundle.wipeLocalEpochKeys();
+      }
+    }
+    return (ids: ids.toList()..sort(), recovered: recovered);
+  }
+
+  Future<List<String>> listDocumentIds({bool requireCurrent = false}) async =>
+      (await documentIndexSnapshot(requireCurrent: requireCurrent)).ids;
+
+  Future<bool> currentDocumentIndexReadable() async {
+    try {
+      await documentIndexSnapshot(requireCurrent: true);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  CloudDocumentPendingInvite? _decodeInvite(String id, Object? decoded) {
+    final invite = CloudDocumentPendingInvite.fromJson(decoded);
+    return invite?.frame.root.documentId.hex == id ? invite : null;
+  }
+
+  Future<CloudDocumentPendingInvite?> loadPendingInvite(
+    String documentId, {
+    bool requireCurrent = false,
+  }) => _loadAtomic(
+    _inviteKey(documentId),
+    (decoded) => _decodeInvite(documentId, decoded),
+    requireCurrent: requireCurrent,
+    allowRemoved: true,
+  );
+
+  CloudDocumentQuiescenceFreezeRecord? _decodeFreeze(
+    String id,
+    Object? decoded,
+  ) {
+    final freeze = CloudDocumentQuiescenceFreezeRecord.fromJson(decoded);
+    return freeze?.documentId == id ? freeze : null;
+  }
 
   Future<CloudDocumentQuiescenceFreezeRecord?> loadQuiescenceFreeze(
     String documentId,
   ) => _loadAtomic(
     _quiescenceKey(documentId),
-    CloudDocumentQuiescenceFreezeRecord.fromJson,
+    (decoded) => _decodeFreeze(documentId, decoded),
+    requireCurrent: true,
+    allowRemoved: true,
   );
 
   Future<void> saveQuiescenceFreeze(
@@ -391,47 +579,55 @@ class CloudDocumentStore {
     if (CloudDocumentQuiescenceFreezeRecord.fromJson(freeze.toJson()) == null) {
       throw ArgumentError('invalid cloud document quiescence freeze');
     }
-    await _saveAtomic(
-      _quiescenceKey(freeze.documentId),
-      jsonEncode(freeze.toJson()),
+    final key = _quiescenceKey(freeze.documentId);
+    final slot = await _nextSlot(
+      key,
+      (decoded) => _decodeFreeze(freeze.documentId, decoded),
+      allowRemoved: true,
     );
+    await _saveAtomicTo(key, slot, jsonEncode(freeze.toJson()));
   });
+
+  Future<void> _retireSlots(String key) async {
+    for (final slot in ['a', 'b']) {
+      try {
+        await _storage.deleteStoredFile('$key.$slot');
+      } catch (error, stack) {
+        errorJournal.record(
+          kind: 'cloud-document-retire',
+          error: error,
+          stack: stack,
+          atMs: DateTime.now().millisecondsSinceEpoch,
+        );
+      }
+    }
+  }
 
   Future<void> removeQuiescenceFreeze(String documentId) =>
       _serialized(() async {
-        await _storage.deleteStoredFile('${_quiescenceKey(documentId)}.a');
-        await _storage.deleteStoredFile('${_quiescenceKey(documentId)}.b');
-        await _storage.putSetting('${_quiescenceKey(documentId)}.active', '');
+        final key = _quiescenceKey(documentId);
+        // Confirm absence before deleting either predecessor. A refused
+        // cleanup must not cause a retired freeze to be loaded again.
+        await _commitSetting('$key.active', '');
+        await _retireSlots(key);
       });
 
-  Future<List<String>> listPendingInviteIds() async {
-    final result = await _loadAtomic<List<String>>(_inviteIndexKey, (decoded) {
-      if (decoded is! Map || decoded['v'] != 1 || decoded['ids'] is! List) {
-        return null;
-      }
-      final raw = decoded['ids'] as List;
-      final ids = raw.whereType<String>().toList();
-      if (ids.length != raw.length ||
-          ids.length > 100000 ||
-          ids.toSet().length != ids.length) {
-        return null;
-      }
-      try {
-        for (final id in ids) {
-          NodeId.fromHex(id);
-        }
-      } catch (_) {
-        return null;
-      }
-      return ids..sort();
-    });
+  Future<List<String>> listPendingInviteIds({
+    bool requireCurrent = false,
+  }) async {
+    final result = await _loadAtomic(
+      _inviteIndexKey,
+      _decodeIndex,
+      requireCurrent: requireCurrent,
+    );
     final ids = (result ?? const <String>[]).toSet();
-    final pending = await _storage.getSetting(_invitePendingKey);
+    final pending = await _readSetting(_invitePendingKey);
     if (pending != null && pending.isNotEmpty) {
-      try {
-        NodeId.fromHex(pending);
-        if (await loadPendingInvite(pending) != null) ids.add(pending);
-      } catch (_) {}
+      _checkPending(pending);
+      if (await loadPendingInvite(pending, requireCurrent: requireCurrent) !=
+          null) {
+        ids.add(pending);
+      }
     }
     return ids.toList()..sort();
   }
@@ -443,42 +639,64 @@ class CloudDocumentStore {
             CloudDocumentPendingInvite.fromJson(invite.toJson()) == null) {
           throw ArgumentError('invalid cloud document invite');
         }
-        final ids = (await listPendingInviteIds()).toSet()..add(id);
-        await _storage.putSetting(_invitePendingKey, id);
-        await _saveAtomic(_inviteKey(id), jsonEncode(invite.toJson()));
-        await _saveAtomic(
+        final ids = (await listPendingInviteIds(requireCurrent: true)).toSet()
+          ..add(id);
+        final key = _inviteKey(id);
+        final slot = await _nextSlot(
+          key,
+          (decoded) => _decodeInvite(id, decoded),
+          allowRemoved: true,
+        );
+        final indexSlot = await _nextSlot(_inviteIndexKey, _decodeIndex);
+        await _commitSetting(_invitePendingKey, id);
+        await _saveAtomicTo(key, slot, jsonEncode(invite.toJson()));
+        await _saveAtomicTo(
           _inviteIndexKey,
+          indexSlot,
           jsonEncode({'v': 1, 'ids': (ids.toList()..sort())}),
         );
-        await _storage.putSetting(_invitePendingKey, '');
+        await _commitSetting(_invitePendingKey, '');
       });
 
   Future<void> removePendingInvite(String documentId) => _serialized(() async {
-    final ids = (await listPendingInviteIds()).toSet()..remove(documentId);
-    await _saveAtomic(
+    final ids = (await listPendingInviteIds(requireCurrent: true)).toSet()
+      ..remove(documentId);
+    final indexSlot = await _nextSlot(_inviteIndexKey, _decodeIndex);
+    final key = _inviteKey(documentId);
+    await _commitSetting('$key.active', '');
+    if (await _storage.getSetting(_invitePendingKey) == documentId) {
+      await _commitSetting(_invitePendingKey, '');
+    }
+    await _saveAtomicTo(
       _inviteIndexKey,
+      indexSlot,
       jsonEncode({'v': 1, 'ids': (ids.toList()..sort())}),
     );
-    await _storage.deleteStoredFile('${_inviteKey(documentId)}.a');
-    await _storage.deleteStoredFile('${_inviteKey(documentId)}.b');
-    await _storage.putSetting('${_inviteKey(documentId)}.active', '');
-    if (await _storage.getSetting(_invitePendingKey) == documentId) {
-      await _storage.putSetting(_invitePendingKey, '');
-    }
+    await _retireSlots(key);
   });
 
   Future<void> save(CloudDocumentStoredBundle bundle) => _serialized(() async {
-    if (!bundle.isStructurallyValid) {
-      throw ArgumentError('invalid cloud document bundle');
+    if (!bundle.isStructurallyValid || bundle.recovered) {
+      throw ArgumentError('invalid or recovered cloud document bundle');
     }
-    final documentId = bundle.root.documentId.hex;
-    // Recover a prior crash-window orphan before replacing the single pending
-    // marker with this serialized write.
-    final ids = (await listDocumentIds()).toSet()..add(documentId);
-    await _storage.putSetting(_pendingKey, documentId);
-    await _saveAtomic(_documentKey(documentId), jsonEncode(bundle.toJson()));
-    final sorted = ids.toList()..sort();
-    await _saveAtomic(_indexKey, jsonEncode({'v': 1, 'ids': sorted}));
-    await _storage.putSetting(_pendingKey, '');
+    final id = bundle.root.documentId.hex;
+    // Prove that both editable snapshots are current before replacing the
+    // pending marker or writing either slot. Never overwrite the only good
+    // predecessor after the active slot has become unreadable.
+    final ids = (await listDocumentIds(requireCurrent: true)).toSet()..add(id);
+    final key = _documentKey(id);
+    final slot = await _nextSlot(
+      key,
+      (decoded) => _decodeDocument(id, decoded),
+    );
+    final indexSlot = await _nextSlot(_indexKey, _decodeIndex);
+    await _commitSetting(_pendingKey, id);
+    await _saveAtomicTo(key, slot, jsonEncode(bundle.toJson()));
+    await _saveAtomicTo(
+      _indexKey,
+      indexSlot,
+      jsonEncode({'v': 1, 'ids': (ids.toList()..sort())}),
+    );
+    await _commitSetting(_pendingKey, '');
   });
 }

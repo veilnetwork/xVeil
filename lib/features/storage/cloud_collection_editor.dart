@@ -341,6 +341,12 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
               leading: const Icon(Icons.sync_problem_outlined),
               actions: [_retryButton(l)],
             ),
+          if (state.recovered)
+            MaterialBanner(
+              content: Text(l.cloudSharedRecoveredSnapshot),
+              leading: const Icon(Icons.history_outlined),
+              actions: [_retryButton(l)],
+            ),
           if (state.snapshot.invalidOperationIds.isNotEmpty)
             MaterialBanner(
               content: Text(l.cloudCollectionInvalid),
