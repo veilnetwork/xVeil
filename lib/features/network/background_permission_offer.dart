@@ -1,11 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../data/storage/profile_preferences.dart';
+import '../../core/error_journal.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/background_node_controller.dart'
-    show kKeepNodeBackgroundPrefKey;
+    show
+        kKeepNodeBackgroundPrefKey,
+        BackgroundPreferenceWriteFailed,
+        kBackgroundCommandTimeout;
 
 /// The start-up offer covers two independent choices: running the node in a
 /// visible foreground service, and exempting this app from battery optimisation.
@@ -20,41 +27,68 @@ Future<bool> backgroundOfferSuppressed() async {
   return prefs.getBool(kBackgroundOfferSuppressedPrefKey) ?? false;
 }
 
-Future<void> suppressBackgroundOffer() async {
-  final prefs = await profilePreferences();
-  await prefs.setBool(kBackgroundOfferSuppressedPrefKey, true);
+Future<void> suppressBackgroundOffer([SharedPreferences? bound]) async {
+  try {
+    final prefs =
+        bound ?? await profilePreferences().timeout(kBackgroundCommandTimeout);
+    if (!await prefs
+        .setBool(kBackgroundOfferSuppressedPrefKey, true)
+        .timeout(kBackgroundCommandTimeout)) {
+      throw const BackgroundPreferenceWriteFailed();
+    }
+  } catch (_) {
+    throw const BackgroundPreferenceWriteFailed();
+  }
 }
 
 /// A missing preference means no choice yet; stored false is an explicit opt-out.
 bool shouldOfferBackgroundPermission({
   required bool onAndroid,
-  required bool exempt,
+  required bool? exempt,
   required bool suppressed,
   bool? backgroundEnabled,
 }) =>
     onAndroid &&
     !suppressed &&
     backgroundEnabled != false &&
-    (backgroundEnabled != true || !exempt);
+    (backgroundEnabled != true || exempt == false);
 
 Future<void> maybeOfferBackgroundPermission(
   BuildContext context, {
   required Future<void> Function() enableBackground,
   required bool Function() stillEnabled,
+  bool Function()? stillCurrent,
 }) async {
   if (defaultTargetPlatform != TargetPlatform.android) return;
-  final prefs = await profilePreferences();
-  final enabled = prefs.getBool(kKeepNodeBackgroundPrefKey);
-  final suppressed = prefs.getBool(kBackgroundOfferSuppressedPrefKey) ?? false;
+  final SharedPreferences prefs;
+  final bool? enabled;
+  final bool suppressed;
+  try {
+    prefs = await profilePreferences().timeout(kBackgroundPermissionTimeout);
+    if (!context.mounted || stillCurrent?.call() == false) return;
+    enabled = prefs.getBool(kKeepNodeBackgroundPrefKey);
+    suppressed = prefs.getBool(kBackgroundOfferSuppressedPrefKey) ?? false;
+  } catch (error, stack) {
+    // Optional setup cannot keep the startup offer chain waiting forever,
+    // nor adopt preferences from a profile that retired during the read.
+    errorJournal.record(
+      kind: 'background-preferences',
+      error: error,
+      stack: stack,
+      atMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    return;
+  }
   if (suppressed || enabled == false) return;
-  final exempt = await backgroundExemptionStatus() ?? false;
+  final exempt = await backgroundExemptionStatus();
   if (!shouldOfferBackgroundPermission(
         onAndroid: true,
         exempt: exempt,
         suppressed: suppressed,
         backgroundEnabled: enabled,
       ) ||
-      !context.mounted) {
+      !context.mounted ||
+      stillCurrent?.call() == false) {
     return;
   }
   await showBackgroundPermissionOffer(
@@ -63,8 +97,12 @@ Future<void> maybeOfferBackgroundPermission(
     requestExemption: () =>
         requestBackgroundExemption(context, stillCurrent: stillEnabled),
     openSettings: () => openBackgroundSettings(context),
+    suppress: () => suppressBackgroundOffer(prefs),
+    stillCurrent: stillCurrent,
   );
 }
+
+const kBackgroundPermissionTimeout = Duration(seconds: 3);
 
 const _backgroundLifecycle = MethodChannel('veil_flutter/lifecycle');
 const _backgroundPermissions = MethodChannel('xveil/background_permissions');
@@ -74,11 +112,23 @@ Future<bool?> _backgroundPermissionCall(
   MethodChannel channel = _backgroundLifecycle,
 }) async {
   try {
-    final result = await channel.invokeMethod<Object>(method);
+    final result = await channel
+        .invokeMethod<Object>(method)
+        .timeout(kBackgroundPermissionTimeout);
     return result is bool ? result : null;
   } on PlatformException {
     return null;
   } on MissingPluginException {
+    return null;
+  } catch (error, stack) {
+    // A lost platform reply or an unreadable response is unknown, not
+    // denied. Retain its type for diagnostics while letting the UI recover.
+    errorJournal.record(
+      kind: 'background-permission',
+      error: error,
+      stack: stack,
+      atMs: DateTime.now().millisecondsSinceEpoch,
+    );
     return null;
   }
 }
@@ -89,6 +139,7 @@ Future<bool?> backgroundExemptionStatus() =>
     : Future.value(true);
 
 Future<void> openBackgroundSettings(BuildContext context) async {
+  if (!context.mounted) return;
   final opened = await _backgroundPermissionCall('openBackgroundSettings');
   if (opened == true || !context.mounted) return;
   ScaffoldMessenger.of(context).showSnackBar(
@@ -102,7 +153,11 @@ Future<void> requestBackgroundExemption(
   BuildContext context, {
   bool Function()? stillCurrent,
 }) async {
-  if (defaultTargetPlatform != TargetPlatform.android) return;
+  if (defaultTargetPlatform != TargetPlatform.android ||
+      !context.mounted ||
+      stillCurrent?.call() == false) {
+    return;
+  }
   if (await backgroundExemptionStatus() == true ||
       !context.mounted ||
       stillCurrent?.call() == false) {
@@ -139,7 +194,10 @@ Future<void> showBackgroundPermissionOffer(
   required Future<void> Function() enableBackground,
   required Future<void> Function() requestExemption,
   required Future<void> Function() openSettings,
+  Future<void> Function()? suppress,
+  bool Function()? stillCurrent,
 }) async {
+  if (!context.mounted || stillCurrent?.call() == false) return;
   final l = AppL10n.of(context);
   final choice = await showDialog<_BackgroundChoice>(
     context: context,
@@ -166,28 +224,33 @@ Future<void> showBackgroundPermissionOffer(
       ],
     ),
   );
-  if (!context.mounted) return;
+  if (!context.mounted || stillCurrent?.call() == false) return;
   try {
     switch (choice) {
       case _BackgroundChoice.allow:
         // Persist and start while the Activity is still in front. Opening the
         // OS prompt first can background it before startForeground is allowed.
         await enableBackground();
-        if (context.mounted) await requestExemption();
+        if (context.mounted && stillCurrent?.call() != false) {
+          await requestExemption();
+        }
       case _BackgroundChoice.never:
-        await suppressBackgroundOffer();
+        await (suppress ?? suppressBackgroundOffer)();
       case _BackgroundChoice.settings:
         await openSettings();
       case _BackgroundChoice.later:
       case null:
         break;
     }
-  } catch (_) {
+  } catch (error) {
     // Platform exceptions can contain private paths; show only a fixed message.
-    if (context.mounted) {
+    if (context.mounted && stillCurrent?.call() != false) {
+      final message = error is BackgroundPreferenceWriteFailed
+          ? l.networkBackgroundPreferenceNotSaved
+          : l.networkBackgroundSetupFailed;
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(SnackBar(content: Text(l.networkBackgroundSetupFailed)));
+      ).showSnackBar(SnackBar(content: Text(message)));
     }
   }
 }

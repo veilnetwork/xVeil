@@ -4026,6 +4026,7 @@
   "networkBackgroundSystemRestricted": "Android may restrict background transfer speed (battery optimization or power saving).",
   "networkBackgroundServiceUnknown": "Could not verify the actual background service state.",
   "networkBackgroundServiceChangeFailed": "Could not change the background service state. The switch shows the option you selected.",
+  "networkBackgroundPreferenceNotSaved": "Could not save your background setting. Your current choice may revert the next time the app starts.",
   "networkBackgroundSettingsUnavailable": "Android could not open the system settings for xVeil.",
   "exportDirectoryAccessRisk": "Other accounts can change entries in this folder. They may be able to move or remove the exported file.",
   "downloadDestinationAccessDenied": "The system denied access to the download destination {path}. The download is paused. Check the permissions or choose a different destination.",

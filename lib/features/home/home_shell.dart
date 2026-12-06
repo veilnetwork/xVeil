@@ -129,13 +129,19 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       if (!mounted || !current()) return;
       await maybeWarnHardeningSync(context, ref);
       if (!mounted || !current()) return;
+      bool backgroundCurrent() {
+        if (!current()) return false;
+        final lock = ref.read(screenLockProvider);
+        return !lock.locked && !lock.backgroundReentry;
+      }
       await maybeOfferBackgroundPermission(
         context,
         enableBackground: () async {
-          if (!current()) return;
+          if (!backgroundCurrent()) return;
           await ref.read(backgroundNodeProvider.notifier).set(true);
         },
-        stillEnabled: () => current() && ref.read(backgroundNodeProvider),
+        stillEnabled: () => backgroundCurrent() && ref.read(backgroundNodeProvider),
+        stillCurrent: backgroundCurrent,
       );
     } finally {
       _startupDialogsRunning = false;

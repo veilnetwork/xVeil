@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:veil_flutter/veil_flutter.dart' show VeilBackground;
 import '../core/background_service_lifetime.dart';
 
@@ -8,10 +9,17 @@ export '../core/background_service_lifetime.dart' show BackgroundServiceActions;
 
 import 'providers.dart';
 import '../core/diagnostic_journal.dart';
+import '../core/error_journal.dart';
 import '../core/diagnostic_background.dart';
 
 const kKeepNodeBackgroundPrefKey = 'keep_node_background';
 const kBackgroundCommandTimeout = Duration(seconds: 8);
+
+/// The requested in-memory choice is not confirmed durable. It may differ
+/// after restart even if the service has already been changed this session.
+class BackgroundPreferenceWriteFailed implements Exception {
+  const BackgroundPreferenceWriteFailed();
+}
 
 /// The two platform calls this controller makes, behind a seam.
 ///
@@ -74,6 +82,8 @@ class BackgroundNodeController extends Notifier<bool> {
   bool _userSet = false;
   late Future<void> _loaded;
   int _applyGeneration = 0;
+  int _choiceGeneration = 0;
+  Future<void> _preferenceWrites = Future<void>.value();
   bool _serviceApplying = false;
   _BackgroundApply? _pendingApply;
 
@@ -94,40 +104,75 @@ class BackgroundNodeController extends Notifier<bool> {
 
   Future<void> set(bool value) async {
     final generation = ++_applyGeneration;
+    final choice = ++_choiceGeneration;
     _userSet = true;
     state = value;
 
-    // PERSIST BEFORE APPLYING, and never behind an unguarded await.
-    //
-    // The write used to sit AFTER `await VeilBackground.start()`, outside its
-    // own protection: a platform call that threw — Android 12+ refusing
-    // `startForeground()` for an app it deems ineligible is the ordinary case —
-    // skipped the write entirely. The switch then showed ON from memory and
-    // reverted to OFF the next time this notifier was rebuilt, silently, with
-    // the node no longer surviving the screen going off. Whichever way the
-    // platform answers, the person's choice is the thing to keep: a service
-    // that would not start now is retried on the next node boot by
-    // [applyIfNodeUp], and the Network screen already warns when the battery
-    // exemption is missing.
+    // Capture the current profile before queuing the write. Accepted writes
+    // must settle in order even when the observer times out; a newer OFF
+    // must not be overwritten by a late ON from an earlier toggle.
+    final captured =
+        Future<SharedPreferences>.sync(
+          () => ref.read(prefsProvider.future),
+        ).then<SharedPreferences?>(
+          (prefs) => prefs,
+          onError: (Object error, StackTrace stack) {
+            errorJournal.record(
+              kind: 'background-preference',
+              error: error,
+              stack: stack,
+              atMs: DateTime.now().millisecondsSinceEpoch,
+            );
+            return null;
+          },
+        );
+    final write = _preferenceWrites.then((_) async {
+      if (!ref.mounted || choice != _choiceGeneration) return;
+      final prefs = await captured;
+      if (!ref.mounted || choice != _choiceGeneration) return;
+      if (prefs == null ||
+          !await prefs.setBool(kKeepNodeBackgroundPrefKey, value)) {
+        throw const BackgroundPreferenceWriteFailed();
+      }
+    });
+    _preferenceWrites = write.then<void>((_) {}, onError: (_, _) {});
+    var saved = true;
     try {
-      final prefs = await ref.read(prefsProvider.future);
-      await prefs.setBool(kKeepNodeBackgroundPrefKey, value);
-    } catch (_) {
-      // Persist best-effort.
+      await write.timeout(kBackgroundCommandTimeout);
+    } catch (error, stack) {
+      saved = false;
+      errorJournal.record(
+        kind: 'background-preference',
+        error: error,
+        stack: stack,
+        atMs: DateTime.now().millisecondsSinceEpoch,
+      );
     }
+    if (!ref.mounted || choice != _choiceGeneration) return;
 
-    if (!ref.mounted || generation != _applyGeneration) return;
-
-    // Apply immediately if a node is already up; otherwise it takes effect when
-    // the node next boots (app_controller calls [applyIfNodeUp]).
-    final nodeUp =
-        ref.read(realStackProvider) != null ||
-        ref.read(sessionProvider) != null;
-    final service = ref.read(backgroundServiceProvider);
-    if (value && nodeUp) {
-      await _scheduleService(service, true, nodeUp, generation);
-    } else if (!value) {
-      await _scheduleService(service, false, nodeUp, generation);
+    // A disk failure must not stop an explicit OFF from being applied in
+    // this session. But it also cannot be reported as a remembered choice.
+    // A concurrent node boot/teardown may already own the service change.
+    (Object, StackTrace)? serviceFailure;
+    if (generation == _applyGeneration) {
+      final nodeUp =
+          ref.read(realStackProvider) != null ||
+          ref.read(sessionProvider) != null;
+      final service = ref.read(backgroundServiceProvider);
+      try {
+        if (value && nodeUp) {
+          await _scheduleService(service, true, nodeUp, generation);
+        } else if (!value) {
+          await _scheduleService(service, false, nodeUp, generation);
+        }
+      } catch (error, stack) {
+        serviceFailure = (error, stack);
+      }
+    }
+    if (!ref.mounted || choice != _choiceGeneration) return;
+    if (!saved) throw const BackgroundPreferenceWriteFailed();
+    if (serviceFailure case (final error, final stack)) {
+      Error.throwWithStackTrace(error, stack);
     }
   }
 

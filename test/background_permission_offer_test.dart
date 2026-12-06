@@ -10,6 +10,7 @@ import 'package:xveil/features/network/network_screen.dart';
 import 'package:xveil/features/settings/chats_settings_screen.dart';
 import 'package:xveil/data/node/node_controller.dart';
 import 'package:xveil/l10n/app_localizations.dart';
+import 'package:xveil/l10n/app_localizations_en.dart';
 import 'package:xveil/state/background_node_controller.dart';
 import 'package:xveil/state/providers.dart';
 
@@ -24,6 +25,16 @@ void main() {
         ),
         isTrue,
       );
+    });
+
+    test('unknown OS status does not repeat an already accepted offer', () {
+      expect(shouldOfferBackgroundPermission(
+        onAndroid: true, exempt: null, suppressed: false,
+        backgroundEnabled: true,
+      ), false);
+      expect(shouldOfferBackgroundPermission(
+        onAndroid: true, exempt: null, suppressed: false,
+      ), true);
     });
 
     test('only offers unfinished setup without an explicit opt-out', () {
@@ -59,6 +70,8 @@ void main() {
     required Future<void> Function() enable,
     required Future<void> Function() request,
     required Future<void> Function() settings,
+    Future<void> Function()? suppress,
+    bool Function()? stillCurrent,
   }) async {
     late BuildContext home;
     await tester.pumpWidget(
@@ -81,6 +94,8 @@ void main() {
       enableBackground: enable,
       requestExemption: request,
       openSettings: settings,
+      suppress: suppress,
+      stillCurrent: stillCurrent,
     );
     await tester.pumpAndSettle();
     return () => done;
@@ -133,6 +148,42 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('an unanswered permission check becomes unknown, not a hang',
+      (tester) async {
+    final gate = Completer<bool>();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(permissions, (_) => gate.future);
+    addTearDown(() => messenger.setMockMethodCallHandler(permissions, null));
+    final result = expectLater(backgroundExemptionStatus(), completion(isNull));
+    await tester.pump(kBackgroundPermissionTimeout +
+        const Duration(milliseconds: 10));
+    await result;
+    gate.complete(true);
+    await tester.pump();
+  }, variant: android);
+
+  testWidgets('an unanswered system request gives the user the settings option',
+      (tester) async {
+    final gate = Completer<bool>();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(permissions, (_) async => false);
+    messenger.setMockMethodCallHandler(lifecycle, (call) async {
+      if (call.method == 'requestIgnoreBatteryOptimizations') return gate.future;
+      return true;
+    });
+    await mountAndroidSettings(tester, const ChatsSettingsScreen());
+    final l = AppL10n.of(tester.element(find.byType(ChatsSettingsScreen)));
+    await tester.tap(find.widgetWithText(SwitchListTile,
+        l.settingsKeepNodeBackground));
+    await tester.pump();
+    await tester.pump(kBackgroundPermissionTimeout +
+        const Duration(milliseconds: 10));
+    await tester.pumpAndSettle();
+    expect(find.text(l.networkBackgroundRequestUnavailable), findsOneWidget);
+    gate.complete(true);
+    await tester.pump();
+  }, variant: android);
 
   void returnFromSystemSettings(WidgetTester tester) {
     for (final state in [
@@ -413,6 +464,37 @@ void main() {
       expect(await backgroundOfferSuppressed(), action == "Don't ask again");
     });
   }
+
+  testWidgets('a retired startup offer cannot suppress the next profile',
+      (tester) async {
+    var current = true;
+    var suppressed = false;
+    final done = await mountOffer(tester, enable: () async {},
+      request: () async {}, settings: () async {},
+      suppress: () async { suppressed = true; },
+      stillCurrent: () => current);
+    current = false;
+    await tester.tap(find.text("Don't ask again"));
+    await tester.pumpAndSettle();
+    await done();
+    expect(suppressed, false);
+  });
+
+  testWidgets('preference refusal shows the unsaved-choice reason',
+      (tester) async {
+    var requested = false;
+    final done = await mountOffer(tester,
+      enable: () async { throw const BackgroundPreferenceWriteFailed(); },
+      request: () async { requested = true; },
+      settings: () async {},
+    );
+    await tester.tap(find.text('Allow'));
+    await tester.pumpAndSettle();
+    await done();
+    expect(requested, false);
+    expect(find.text(AppL10nEn().networkBackgroundPreferenceNotSaved),
+      findsOneWidget);
+  });
 
   testWidgets('barrier dismissal does not change either choice', (
     tester,

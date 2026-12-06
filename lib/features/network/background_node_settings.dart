@@ -36,13 +36,14 @@ class _BackgroundNodeSettingsState
         ref.read(backgroundNodeProvider) == enabled;
     try {
       await ref.read(backgroundNodeProvider.notifier).set(enabled);
-    } catch (_) {
+    } catch (error) {
       if (!mounted || !current()) return;
+      final l = AppL10n.of(context);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            AppL10n.of(context).networkBackgroundServiceChangeFailed,
-          ),
+          content: Text(error is BackgroundPreferenceWriteFailed
+              ? l.networkBackgroundPreferenceNotSaved
+              : l.networkBackgroundServiceChangeFailed),
         ),
       );
       return;

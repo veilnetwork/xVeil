@@ -9009,6 +9009,10 @@ class AppL10nEn extends AppL10n {
       'Could not change the background service state. The switch shows the option you selected.';
 
   @override
+  String get networkBackgroundPreferenceNotSaved =>
+      'Could not save your background setting. Your current choice may revert the next time the app starts.';
+
+  @override
   String get networkBackgroundSettingsUnavailable =>
       'Android could not open the system settings for xVeil.';
 

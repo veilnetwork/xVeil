@@ -9085,6 +9085,10 @@ class AppL10nRu extends AppL10n {
       'Не удалось изменить состояние фоновой службы. Переключатель показывает выбранную настройку.';
 
   @override
+  String get networkBackgroundPreferenceNotSaved =>
+      'Не удалось сохранить выбор фоновой работы. При следующем запуске приложения настройка может отличаться от выбранной сейчас.';
+
+  @override
   String get networkBackgroundSettingsUnavailable =>
       'Android не смог открыть системные настройки xVeil.';
 

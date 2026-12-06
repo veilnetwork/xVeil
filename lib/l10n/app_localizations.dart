@@ -15474,6 +15474,12 @@ abstract class AppL10n {
   /// **'Could not change the background service state. The switch shows the option you selected.'**
   String get networkBackgroundServiceChangeFailed;
 
+  /// No description provided for @networkBackgroundPreferenceNotSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save your background setting. Your current choice may revert the next time the app starts.'**
+  String get networkBackgroundPreferenceNotSaved;
+
   /// No description provided for @networkBackgroundSettingsUnavailable.
   ///
   /// In en, this message translates to:

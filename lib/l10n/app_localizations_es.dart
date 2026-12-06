@@ -9121,6 +9121,10 @@ class AppL10nEs extends AppL10n {
       'No se pudo cambiar el estado del servicio en segundo plano. El interruptor muestra tu preferencia.';
 
   @override
+  String get networkBackgroundPreferenceNotSaved =>
+      'No se ha podido guardar la opción de ejecución en segundo plano. La próxima vez que se inicie la aplicación, el ajuste puede volver a su valor anterior.';
+
+  @override
   String get networkBackgroundSettingsUnavailable =>
       'Android no pudo abrir los ajustes del sistema de xVeil.';
 

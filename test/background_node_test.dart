@@ -4,6 +4,29 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/state/background_node_controller.dart';
+import 'package:xveil/state/providers.dart';
+
+class _ChoicePreferences implements SharedPreferences {
+  _ChoicePreferences(this.durable);
+  bool? durable;
+  final writes = <bool>[];
+  Future<bool> Function(bool)? onWrite;
+
+  @override
+  bool? getBool(String key) => durable;
+
+  @override
+  Future<bool> setBool(String key, bool value) async {
+    expect(key, kKeepNodeBackgroundPrefKey);
+    writes.add(value);
+    final accepted = await onWrite?.call(value) ?? true;
+    if (accepted) durable = value;
+    return accepted;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   test(
@@ -61,6 +84,98 @@ void main() {
       );
     },
   );
+
+  group('background choice persistence', () {
+    ProviderContainer containerFor(_ChoicePreferences prefs,
+        {Future<void> Function()? stop}) {
+      final c = ProviderContainer(overrides: [
+        prefsProvider.overrideWith((_) async => prefs),
+        backgroundServiceProvider.overrideWithValue(
+          BackgroundServiceActions(start: () async {}, stop: stop ?? () async {}),
+        ),
+      ]);
+      addTearDown(c.dispose);
+      return c;
+    }
+
+    test('failed save still applies OFF and reports that it was not remembered',
+        () async {
+      final prefs = _ChoicePreferences(true)..onWrite = (_) async => false;
+      var stops = 0;
+      final c = containerFor(prefs, stop: () async { stops++; });
+      final ctrl = c.read(backgroundNodeProvider.notifier);
+      await expectLater(ctrl.set(false),
+        throwsA(isA<BackgroundPreferenceWriteFailed>()));
+      expect(c.read(backgroundNodeProvider), false);
+      expect(stops, 1);
+      expect(prefs.durable, true,
+        reason: 'the prior durable choice is not silently claimed changed');
+    });
+
+    test('a delayed ON write cannot overtake a later OFF', () async {
+      final entered = Completer<void>();
+      final gate = Completer<bool>();
+      final prefs = _ChoicePreferences(false)..onWrite = (value) {
+        if (value) {
+          entered.complete();
+          return gate.future;
+        }
+        return Future.value(true);
+      };
+      final c = containerFor(prefs);
+      final ctrl = c.read(backgroundNodeProvider.notifier);
+      final enabling = ctrl.set(true);
+      await entered.future;
+      final disabling = ctrl.set(false);
+      await pumpEventQueue();
+      expect(prefs.writes, [true]);
+      expect(c.read(backgroundNodeProvider), false);
+      gate.complete(true);
+      await Future.wait([enabling, disabling]);
+      expect(prefs.writes, [true, false]);
+      expect(prefs.durable, false);
+    });
+
+    test('a timed out write keeps its queue position and later OFF is retried',
+        () async {
+      final entered = Completer<void>();
+      final gate = Completer<bool>();
+      final prefs = _ChoicePreferences(false)..onWrite = (value) {
+        if (value) {
+          entered.complete();
+          return gate.future;
+        }
+        return Future.value(true);
+      };
+      var stops = 0;
+      final c = containerFor(prefs, stop: () async { stops++; });
+      final ctrl = c.read(backgroundNodeProvider.notifier);
+      await runZoned(() async {
+        final enable = expectLater(ctrl.set(true),
+          throwsA(isA<BackgroundPreferenceWriteFailed>()));
+        await entered.future;
+        await enable;
+        try {
+          await expectLater(ctrl.set(false),
+            throwsA(isA<BackgroundPreferenceWriteFailed>()));
+          expect(c.read(backgroundNodeProvider), false);
+          expect(stops, 1);
+          expect(prefs.writes, [true]);
+        } finally {
+          gate.complete(true);
+        }
+        await pumpEventQueue();
+        expect(prefs.writes, [true, false]);
+        expect(prefs.durable, false);
+      }, zoneSpecification: ZoneSpecification(
+        createTimer: (_, parent, zone, duration, callback) =>
+            parent.createTimer(zone,
+              duration == kBackgroundCommandTimeout
+                  ? const Duration(milliseconds: 35) : duration,
+              callback),
+      ));
+    });
+  });
 
   test('background status distinguishes actual service and OS policy', () {
     expect(

@@ -3501,6 +3501,7 @@
   "networkBackgroundSystemRestricted": "Android puede limitar las transferencias en segundo plano (optimización de batería o ahorro de energía).",
   "networkBackgroundServiceUnknown": "No se pudo comprobar el estado real del servicio en segundo plano.",
   "networkBackgroundServiceChangeFailed": "No se pudo cambiar el estado del servicio en segundo plano. El interruptor muestra tu preferencia.",
+  "networkBackgroundPreferenceNotSaved": "No se ha podido guardar la opción de ejecución en segundo plano. La próxima vez que se inicie la aplicación, el ajuste puede volver a su valor anterior.",
   "networkBackgroundSettingsUnavailable": "Android no pudo abrir los ajustes del sistema de xVeil.",
   "exportDirectoryAccessRisk": "Otras cuentas pueden cambiar las entradas de esta carpeta. Es posible que puedan mover o eliminar el archivo exportado.",
   "downloadDestinationAccessDenied": "El sistema denegó el acceso al destino de descarga {path}. La descarga está en pausa. Revisa los permisos o elige otro destino.",
