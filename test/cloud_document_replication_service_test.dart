@@ -237,6 +237,243 @@ void main() {
   });
 
   test(
+    'pending invitation preserves later owner edits and ignores older offer',
+    () async {
+      final ownerStore = await _openStore(FakeHvContainer());
+      final recipientStore = await _openStore(FakeHvContainer());
+      final owner = _id(1), peer = _id(2);
+      final envelopes = CloudDocumentEnvelopeService(
+        LoopbackMailboxCrypto(senderForOpen: owner),
+      );
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      final ownerService = _service(
+        self: owner,
+        store: ownerStore,
+        envelopes: envelopes,
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(181),
+      );
+      final recipient = _service(
+        self: peer,
+        store: recipientStore,
+        envelopes: envelopes,
+        sent: [],
+      );
+      addTearDown(() async {
+        await ownerService.close();
+        await recipient.close();
+      });
+      final id = (await ownerService.createDocument())!.documentId;
+      await ownerService.grant(id, peer, CloudDocumentRole.editor);
+      final invite = sent.removeLast().json;
+      await ownerService.appendRichTextEdits(id, [
+        CloudRichTextEdit.insert(afterAtomId: null, text: 'latest edit'),
+      ]);
+      final delta = sent.removeLast().json;
+      expect(
+        await recipient.ingest(owner, delta),
+        isFalse,
+        reason: 'a snapshot alone must not create an actionable invitation',
+      );
+      expect(await recipient.ingest(owner, invite), isTrue);
+      expect(await recipient.ingest(owner, delta), isTrue);
+      expect(await recipient.ingest(owner, invite), isFalse);
+      expect(
+        await recipientStore.load(id),
+        isNull,
+        reason: 'pending updates never open or persist epoch keys',
+      );
+      expect(
+        (await recipient.pendingInvites()).single.frame.operations,
+        isNotEmpty,
+      );
+      expect(await recipient.adopt(id), isTrue);
+      expect((await recipient.loadRichText(id))!.snapshot.text, 'latest edit');
+    },
+  );
+
+  for (final revokeFirst in [false, true]) {
+    test(
+      'withdrawn unadopted invitation survives restart (revoke first: $revokeFirst)',
+      () async {
+        final ownerStorage = FakeHvContainer().storage();
+        await ownerStorage.open(password: 'pw', createIfMissing: true);
+        final container = FakeHvContainer();
+        final recipientStorage = container.storage();
+        await recipientStorage.open(password: 'pw', createIfMissing: true);
+        final recipientStore = CloudDocumentStore(recipientStorage);
+        final owner = _id(1), peer = _id(2);
+        final envelopes = CloudDocumentEnvelopeService(
+          LoopbackMailboxCrypto(senderForOpen: owner),
+        );
+        final sent = <({NodeId peer, String documentId, String json})>[];
+        final service = _service(
+          self: owner,
+          store: CloudDocumentStore(ownerStorage),
+          envelopes: envelopes,
+          sent: sent,
+          signer: _Signer(owner, 1),
+          random: Random(182),
+        );
+        final recipient = _service(
+          self: peer,
+          store: recipientStore,
+          envelopes: envelopes,
+          sent: [],
+        );
+        addTearDown(() async {
+          await service.close();
+          await ownerStorage.close();
+        });
+        final id = (await service.createDocument())!.documentId;
+        await service.grant(id, peer, CloudDocumentRole.viewer);
+        final invite = sent.removeLast().json;
+        await service.revoke(id, peer);
+        final revoke = sent.removeLast().json;
+        if (!revokeFirst) expect(await recipient.ingest(owner, invite), isTrue);
+        expect(await recipient.ingest(owner, revoke), isTrue);
+        expect(await recipient.ingest(owner, invite), isFalse);
+        expect(await recipient.pendingInvites(), isEmpty);
+        expect(await recipient.adopt(id), isFalse);
+        expect(await recipientStore.load(id), isNull);
+        expect((await recipientStore.loadPendingInvite(id))!.withdrawn, isTrue);
+        await recipient.close();
+        await recipientStorage.close();
+        final reopened = container.storage();
+        await reopened.open(password: 'pw');
+        final restartedStore = CloudDocumentStore(reopened);
+        final restarted = _service(
+          self: peer,
+          store: restartedStore,
+          envelopes: envelopes,
+          sent: [],
+        );
+        addTearDown(() async {
+          await restarted.close();
+          await reopened.close();
+        });
+        await restarted.dismissInvite(id);
+        expect(await restarted.ingest(owner, invite), isFalse);
+        expect(await restarted.pendingInvites(), isEmpty);
+        expect(await restarted.adopt(id), isFalse);
+        await service.grant(id, peer, CloudDocumentRole.editor);
+        final newInvite = sent.removeLast().json;
+        expect(await restarted.ingest(owner, newInvite), isTrue);
+        expect(await restarted.ingest(owner, revoke), isFalse);
+        expect(await restarted.pendingInvites(), hasLength(1));
+        expect(await restarted.adopt(id), isTrue);
+        expect((await restarted.listDocuments()).single.currentEpoch, 3);
+        expect(
+          (await restarted.listDocuments()).single.localRole,
+          CloudDocumentRole.editor,
+        );
+      },
+    );
+  }
+
+  test('adoption cannot commit across a concurrent withdrawal', () async {
+    final ownerStorage = FakeHvContainer().storage();
+    final recipientStorage = FakeHvContainer().storage();
+    await ownerStorage.open(password: 'pw', createIfMissing: true);
+    await recipientStorage.open(password: 'pw', createIfMissing: true);
+    final owner = _id(1), peer = _id(2);
+    final envelopes = CloudDocumentEnvelopeService(
+      LoopbackMailboxCrypto(senderForOpen: owner),
+    );
+    final sent = <({NodeId peer, String documentId, String json})>[];
+    final ownerService = _service(
+      self: owner,
+      store: CloudDocumentStore(ownerStorage),
+      envelopes: envelopes,
+      sent: sent,
+      signer: _Signer(owner, 1),
+      random: Random(183),
+    );
+    final heldStore = _HeldAdoptionStore(recipientStorage);
+    final first = _service(
+      self: peer,
+      store: heldStore,
+      envelopes: envelopes,
+      sent: [],
+    );
+    final second = _service(
+      self: peer,
+      store: CloudDocumentStore(recipientStorage),
+      envelopes: envelopes,
+      sent: [],
+    );
+    addTearDown(() async {
+      if (!heldStore.release.isCompleted) heldStore.release.complete();
+      await first.close();
+      await second.close();
+      await ownerService.close();
+      await recipientStorage.close();
+      await ownerStorage.close();
+    });
+    final id = (await ownerService.createDocument())!.documentId;
+    await ownerService.grant(id, peer, CloudDocumentRole.editor);
+    expect(await first.ingest(owner, sent.removeLast().json), isTrue);
+    final adopting = first.adopt(id);
+    await heldStore.entered.future.timeout(const Duration(seconds: 1));
+    try {
+      await ownerService.revoke(id, peer);
+      expect(await second.ingest(owner, sent.removeLast().json), isTrue);
+    } finally {
+      heldStore.release.complete();
+    }
+    expect(await adopting, isFalse);
+    expect(await heldStore.load(id), isNull);
+    expect((await heldStore.loadPendingInvite(id))!.withdrawn, isTrue);
+  });
+
+  test(
+    'adopted invitation remains hidden if post-commit cleanup fails',
+    () async {
+      final ownerStorage = FakeHvContainer().storage();
+      final recipientStorage = FakeHvContainer().storage();
+      await ownerStorage.open(password: 'pw', createIfMissing: true);
+      await recipientStorage.open(password: 'pw', createIfMissing: true);
+      final owner = _id(1), peer = _id(2);
+      final envelopes = CloudDocumentEnvelopeService(
+        LoopbackMailboxCrypto(senderForOpen: owner),
+      );
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      final ownerService = _service(
+        self: owner,
+        store: CloudDocumentStore(ownerStorage),
+        envelopes: envelopes,
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(184),
+      );
+      final store = _RefusedInviteCleanupStore(recipientStorage);
+      final recipient = _service(
+        self: peer,
+        store: store,
+        envelopes: envelopes,
+        sent: [],
+      );
+      addTearDown(() async {
+        await recipient.close();
+        await ownerService.close();
+        await recipientStorage.close();
+        await ownerStorage.close();
+      });
+      final id = (await ownerService.createDocument())!.documentId;
+      await ownerService.grant(id, peer, CloudDocumentRole.viewer);
+      expect(await recipient.ingest(owner, sent.single.json), isTrue);
+      expect(await recipient.adopt(id), isTrue);
+      expect(await store.loadPendingInvite(id), isNotNull);
+      expect(await recipient.pendingInvites(), isEmpty);
+      expect(
+        (await recipient.listDocuments()).single.localRole,
+        CloudDocumentRole.viewer,
+      );
+    },
+  );
+
+  test(
     'unadmitted invite and later edit converge after storage restart',
     () async {
       final container = FakeHvContainer();
@@ -3425,5 +3662,32 @@ class _HeldCommitStore extends CloudDocumentStore {
     entered.complete();
     await release.future;
     return super.saveReplacing(bundle, previous: previous);
+  }
+}
+
+class _HeldAdoptionStore extends CloudDocumentStore {
+  _HeldAdoptionStore(super.storage);
+  final entered = Completer<void>(), release = Completer<void>();
+
+  @override
+  Future<void> saveAdopting(
+    CloudDocumentStoredBundle bundle, {
+    required CloudDocumentStoredBundle? previous,
+    required CloudDocumentPendingInvite invite,
+  }) async {
+    entered.complete();
+    await release.future;
+    return super.saveAdopting(bundle, previous: previous, invite: invite);
+  }
+}
+
+class _RefusedInviteCleanupStore extends CloudDocumentStore {
+  _RefusedInviteCleanupStore(super.storage);
+
+  @override
+  Future<void> removePendingInviteReplacing(
+    CloudDocumentPendingInvite previous,
+  ) async {
+    throw StateError('fixture cleanup refused');
   }
 }

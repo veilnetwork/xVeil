@@ -89,6 +89,59 @@ CloudDocumentStoredBundle _bundle({int operationCount = 0, int keyByte = 7, int 
 
 void main() {
   test(
+    'pending invitation revision protects replacement, removal and adoption',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final store = CloudDocumentStore(storage);
+      final bundle = _bundle();
+      final id = bundle.root.documentId.hex;
+      final frame = CloudDocumentFrame(
+        kind: CloudDocumentFrameKind.invite,
+        root: bundle.root,
+        controls: bundle.controls,
+        operations: bundle.operations,
+        envelopes: bundle.envelopes,
+        payloads: bundle.payloads,
+      );
+      final first = CloudDocumentPendingInvite(
+        sender: bundle.root.owner,
+        receivedAtMs: 1,
+        frame: frame,
+      );
+      await store.savePendingInviteReplacing(first, previous: null);
+      final stale = (await store.loadPendingInvite(id))!;
+      final newer = CloudDocumentPendingInvite(
+        sender: bundle.root.owner,
+        receivedAtMs: 2,
+        frame: frame,
+      );
+      await store.savePendingInviteReplacing(newer, previous: stale);
+      final current = (await store.loadPendingInvite(id))!;
+      expect(current.storageRevision, isNot(stale.storageRevision));
+      await expectLater(
+        store.savePendingInviteReplacing(first, previous: stale),
+        throwsA(isA<CloudDocumentRevisionChanged>()),
+      );
+      await expectLater(
+        store.removePendingInviteReplacing(stale),
+        throwsA(isA<CloudDocumentRevisionChanged>()),
+      );
+      await expectLater(
+        store.saveAdopting(bundle, previous: null, invite: stale),
+        throwsA(isA<CloudDocumentRevisionChanged>()),
+      );
+      expect(await store.load(id), isNull);
+      expect((await store.loadPendingInvite(id))!.receivedAtMs, 2);
+      await store.saveAdopting(bundle, previous: null, invite: current);
+      expect(await store.load(id), isNotNull);
+      await store.removePendingInviteReplacing(current);
+      expect(await store.loadPendingInvite(id), isNull);
+    },
+  );
+
+  test(
     'publication receipt is revision-bound and retains recovery slot',
     () async {
       final storage = FakeHvContainer().storage();

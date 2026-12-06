@@ -308,17 +308,27 @@ class CloudDocumentPendingInvite {
     required this.sender,
     required this.receivedAtMs,
     required this.frame,
+    this.withdrawn = false,
+    this.storageRevision,
+    this.recovered = false,
   });
 
   final NodeId sender;
   final int receivedAtMs;
   final CloudDocumentFrame frame;
 
+  /// A signed owner update removed this invitation before adoption. Retain
+  /// its state as an inert high-water mark, not a visible invitation.
+  final bool withdrawn;
+  final String? storageRevision;
+  final bool recovered;
+
   Map<String, dynamic> toJson() => {
     'v': 1,
     'sender': sender.hex,
     'receivedAt': receivedAtMs,
     'frame': frame.toJson(),
+    if (withdrawn) 'withdrawn': true,
   };
 
   static CloudDocumentPendingInvite? fromJson(Object? value) {
@@ -326,9 +336,11 @@ class CloudDocumentPendingInvite {
     final sender = value['sender'];
     final receivedAt = value['receivedAt'];
     final frame = CloudDocumentFrame.fromJson(value['frame']);
+    final withdrawn = value['withdrawn'];
     if (sender is! String ||
         receivedAt is! int ||
         receivedAt < 0 ||
+        (value.containsKey('withdrawn') && withdrawn is! bool) ||
         frame == null ||
         frame.kind != CloudDocumentFrameKind.invite) {
       return null;
@@ -338,6 +350,7 @@ class CloudDocumentPendingInvite {
         sender: NodeId.fromHex(sender),
         receivedAtMs: receivedAt,
         frame: frame,
+        withdrawn: withdrawn == true,
       );
     } catch (_) {
       return null;

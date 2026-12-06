@@ -159,6 +159,15 @@ not materialize a document and does not decrypt an epoch key. Explicit local
 `adopt` revalidates the complete log, opens only envelopes addressed to the
 local node id through production mailbox crypto, persists the resulting keys in
 the document bundle, wipes temporary key copies, and removes the pending invite.
+Before an initial adoption, verified owner snapshots and deltas advance an
+existing pending invitation without opening epoch keys. Older offers cannot
+replace a newer pending epoch. An owner withdrawal is retained in the same
+A/B record as an inert, hidden high-water mark, including when the withdrawal
+arrives before its original invitation. A later explicit grant can restore
+the invitation. Pending replacement, dismissal and adoption compare the exact
+pending record revision in the shared write lane; an adoption cannot commit
+after a concurrent withdrawal has replaced its source. A failed post-commit
+cleanup does not resurrect a visible offer or invalidate the committed result.
 The provider is wired eagerly for every unlocked identity, including every
 hosted pipeline in all-online mode rather than only the identity visible in the
 UI. This matters because a durable frame must never be acknowledged and then

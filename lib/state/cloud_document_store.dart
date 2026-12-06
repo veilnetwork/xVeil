@@ -698,15 +698,32 @@ class CloudDocumentStore {
     return invite?.frame.root.documentId.hex == id ? invite : null;
   }
 
-  Future<CloudDocumentPendingInvite?> loadPendingInvite(
-    String documentId, {
-    bool requireCurrent = false,
-  }) => _loadAtomic(
-    _inviteKey(documentId),
-    (decoded) => _decodeInvite(documentId, decoded),
+  Future<_AtomicRead<CloudDocumentPendingInvite>?> _readInvite(
+    String id, {
+    required bool requireCurrent,
+  }) => _readAtomic(
+    _inviteKey(id),
+    (decoded) => _decodeInvite(id, decoded),
     requireCurrent: requireCurrent,
     allowRemoved: true,
   );
+
+  Future<CloudDocumentPendingInvite?> loadPendingInvite(
+    String documentId, {
+    bool requireCurrent = false,
+  }) async {
+    final read = await _readInvite(documentId, requireCurrent: requireCurrent);
+    if (read == null) return null;
+    final invite = read.value;
+    return CloudDocumentPendingInvite(
+      sender: invite.sender,
+      receivedAtMs: invite.receivedAtMs,
+      frame: invite.frame,
+      withdrawn: invite.withdrawn,
+      storageRevision: read.revision,
+      recovered: read.recovered,
+    );
+  }
 
   CloudDocumentQuiescenceFreezeRecord? _decodeFreeze(
     String id,
@@ -785,32 +802,82 @@ class CloudDocumentStore {
   }
 
   Future<void> savePendingInvite(CloudDocumentPendingInvite invite) =>
-      _serialized(() async {
-        final id = invite.frame.root.documentId.hex;
-        if (invite.sender != invite.frame.root.owner ||
-            CloudDocumentPendingInvite.fromJson(invite.toJson()) == null) {
-          throw ArgumentError('invalid cloud document invite');
-        }
-        final ids = (await listPendingInviteIds(requireCurrent: true)).toSet()
-          ..add(id);
-        final key = _inviteKey(id);
-        final slot = await _nextSlot(
-          key,
-          (decoded) => _decodeInvite(id, decoded),
-          allowRemoved: true,
-        );
-        final indexSlot = await _nextSlot(_inviteIndexKey, _decodeIndex);
-        await _commitSetting(_invitePendingKey, id);
-        await _saveAtomicTo(key, slot, jsonEncode(invite.toJson()));
-        await _saveAtomicTo(
-          _inviteIndexKey,
-          indexSlot,
-          jsonEncode({'v': 1, 'ids': (ids.toList()..sort())}),
-        );
-        await _commitSetting(_invitePendingKey, '');
-      });
+      _saveInvite(invite, compareRevision: false);
 
-  Future<void> removePendingInvite(String documentId) => _serialized(() async {
+  Future<void> savePendingInviteReplacing(
+    CloudDocumentPendingInvite invite, {
+    required CloudDocumentPendingInvite? previous,
+  }) {
+    if (previous != null &&
+        (previous.recovered ||
+            previous.storageRevision == null ||
+            previous.frame.root.documentId != invite.frame.root.documentId)) {
+      return Future.error(const CloudDocumentRevisionChanged());
+    }
+    return _saveInvite(
+      invite,
+      compareRevision: true,
+      expectedRevision: previous?.storageRevision,
+    );
+  }
+
+  Future<void> _saveInvite(
+    CloudDocumentPendingInvite invite, {
+    required bool compareRevision,
+    String? expectedRevision,
+  }) => _serialized(() async {
+    final id = invite.frame.root.documentId.hex;
+    if (invite.recovered ||
+        invite.sender != invite.frame.root.owner ||
+        CloudDocumentPendingInvite.fromJson(invite.toJson()) == null) {
+      throw ArgumentError('invalid cloud document invite');
+    }
+    final current = await _readInvite(id, requireCurrent: true);
+    if (compareRevision && current?.revision != expectedRevision) {
+      throw const CloudDocumentRevisionChanged();
+    }
+    final ids = (await listPendingInviteIds(requireCurrent: true)).toSet()
+      ..add(id);
+    final key = _inviteKey(id);
+    final slot = current?.slot == 'a' ? 'b' : 'a';
+    final indexSlot = await _nextSlot(_inviteIndexKey, _decodeIndex);
+    await _commitSetting(_invitePendingKey, id);
+    await _saveAtomicTo(key, slot, jsonEncode(invite.toJson()));
+    await _saveAtomicTo(
+      _inviteIndexKey,
+      indexSlot,
+      jsonEncode({'v': 1, 'ids': (ids.toList()..sort())}),
+    );
+    await _commitSetting(_invitePendingKey, '');
+  });
+
+  Future<void> removePendingInvite(String documentId) =>
+      _removeInvite(documentId, compareRevision: false);
+
+  Future<void> removePendingInviteReplacing(
+    CloudDocumentPendingInvite previous,
+  ) {
+    if (previous.recovered || previous.storageRevision == null) {
+      return Future.error(const CloudDocumentRevisionChanged());
+    }
+    return _removeInvite(
+      previous.frame.root.documentId.hex,
+      compareRevision: true,
+      expectedRevision: previous.storageRevision,
+    );
+  }
+
+  Future<void> _removeInvite(
+    String documentId, {
+    required bool compareRevision,
+    String? expectedRevision,
+  }) => _serialized(() async {
+    if (compareRevision) {
+      final current = await _readInvite(documentId, requireCurrent: true);
+      if (current?.revision != expectedRevision) {
+        throw const CloudDocumentRevisionChanged();
+      }
+    }
     final ids = (await listPendingInviteIds(requireCurrent: true)).toSet()
       ..remove(documentId);
     final indexSlot = await _nextSlot(_inviteIndexKey, _decodeIndex);
@@ -850,15 +917,49 @@ class CloudDocumentStore {
     );
   }
 
+  /// Check the exact pending invitation in the same storage lane as the
+  /// document commit, after opening keys but before publishing local state.
+  Future<void> saveAdopting(
+    CloudDocumentStoredBundle bundle, {
+    required CloudDocumentStoredBundle? previous,
+    required CloudDocumentPendingInvite invite,
+  }) {
+    if (invite.recovered ||
+        invite.withdrawn ||
+        invite.storageRevision == null ||
+        invite.frame.root.documentId != bundle.root.documentId ||
+        (previous != null &&
+            (previous.recovered ||
+                previous.storageRevision == null ||
+                previous.root.documentId != bundle.root.documentId))) {
+      return Future.error(const CloudDocumentRevisionChanged());
+    }
+    return _save(
+      bundle,
+      compareRevision: true,
+      expectedRevision: previous?.storageRevision,
+      expectedInviteRevision: invite.storageRevision,
+    );
+  }
+
   Future<void> _save(
     CloudDocumentStoredBundle bundle, {
     required bool compareRevision,
     String? expectedRevision,
+    String? expectedInviteRevision,
   }) => _serialized(() async {
     if (!bundle.isStructurallyValid || bundle.recovered) {
       throw ArgumentError('invalid or recovered cloud document bundle');
     }
     final id = bundle.root.documentId.hex;
+    if (expectedInviteRevision != null) {
+      final invite = await _readInvite(id, requireCurrent: true);
+      if (invite == null ||
+          invite.revision != expectedInviteRevision ||
+          invite.value.withdrawn) {
+        throw const CloudDocumentRevisionChanged();
+      }
+    }
     // Prove that both editable snapshots are current before replacing the
     // pending marker or writing either slot. Never overwrite the only good
     // predecessor after the active slot has become unreadable.
