@@ -2637,6 +2637,26 @@ void main() {
     }
   });
 
+  test(
+    'a healthy capped camera can use its full byte budget at 30 fps',
+    () {
+      final a = CallBitrateAdapter(
+        baseBitrateKbps: 900,
+        baseFps: 60,
+        videoFpsCeiling: 30,
+        initialLevel: 1,
+      );
+      // Do not make an unqualified direct startup more aggressive.
+      expect(a.target, (maxBitrateKbps: 450, maxFps: 30.0));
+      good(a, CallBitrateAdapter.recoverAfter);
+      expect(a.level, 0);
+      expect(a.target, (maxBitrateKbps: 900, maxFps: 30.0));
+      // Congestion-driven cadence reductions retain the old burst limit.
+      poor(a, 2);
+      expect(a.target, (maxBitrateKbps: 225, maxFps: 15.0));
+    },
+  );
+
   test('sparse relay cadence does not retain a 270-kbit burst budget', () {
     final a = CallBitrateAdapter(
       baseBitrateKbps: 900,

@@ -1102,10 +1102,15 @@ class CallBitrateAdapter {
     if (fps > _maximumVideoFps) fps = _maximumVideoFps;
     if (_sourceFloor && fps > 1) fps = 1;
     final rungKbps = (baseBitrateKbps * ladder[_level]).round();
-    // A slower cadence must not grant each encoded frame more bytes. The
-    // previous 30%-bitrate / 10%-cadence rung tripled the bytes per frame,
-    // producing uplink bursts precisely while audio needed less contention.
-    final cadenceKbps = (baseBitrateKbps * fps / baseFps).round();
+    // A congestion-driven cadence reduction must not enlarge the encoded
+    // frame budget. But a permanent camera ceiling is not congestion: at
+    // the fully recovered rung, permit the negotiated byte budget even if
+    // the camera produces only 30 rather than 60 fps. Startup, source-floor
+    // and reduced rungs retain their conservative frame-size limits. This
+    // also lets devices without decoder-feedback growth reach full quality.
+    final cadenceKbps = _level == 0 && !_sourceFloor
+        ? baseBitrateKbps
+        : (baseBitrateKbps * fps / baseFps).round();
     final cappedKbps = rungKbps < cadenceKbps ? rungKbps : cadenceKbps;
     return (
       maxBitrateKbps: cappedKbps.clamp(
