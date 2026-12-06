@@ -2776,6 +2776,10 @@ class AppL10nEn extends AppL10n {
       'The link was created, but copying was not confirmed. Open sharing again to copy or revoke it.';
 
   @override
+  String get cloudShareHistoryUnconfirmed =>
+      'The link is saved on this device, but its recovery and synchronization record was not confirmed. Open sharing again to retry saving it.';
+
+  @override
   String get cloudPublicImport => 'Open private link';
 
   @override

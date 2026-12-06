@@ -419,6 +419,7 @@ class CloudPublicShare {
     required this.contentId,
     required this.link,
     required this.expiresAtMs,
+    required this.historyRecorded,
   });
 
   final String shareId;
@@ -426,6 +427,10 @@ class CloudPublicShare {
   final String contentId;
   final String link;
   final int expiresAtMs;
+
+  /// Whether local restoration/sync history is confirmed on disk. This is
+  /// independent of the already persisted, usable local link.
+  final bool historyRecorded;
 }
 
 class CloudCapabilityService implements ArchiveCloud {
@@ -482,6 +487,9 @@ class CloudCapabilityService implements ArchiveCloud {
   final Map<String, _FolderRegistryRow> _folderRows = {};
   final Map<String, CloudFolderCapability> _folderCaps = {};
   final Map<String, DeviceSyncEvent> _events = {};
+  // The last acknowledged disk snapshot. Reconcile can temporarily change
+  // _events before its persistence completes; that is not confirmation.
+  final Map<String, DeviceSyncEvent> _committedEvents = {};
   final Map<int, Future<void>> _retiringEndpoints = {};
   final Set<int> _creatingEndpoints = {};
   final Set<int> _lateCreatingEndpoints = {};
@@ -558,6 +566,7 @@ class CloudCapabilityService implements ArchiveCloud {
     if (_closed) return;
     for (final event in events) {
       _events[event.key] = event;
+      _committedEvents[event.key] = event;
       if (event.tsMs > _lastTimestamp) _lastTimestamp = event.tsMs;
     }
     final keep = <_RegistryRow>[];
@@ -581,16 +590,7 @@ class CloudCapabilityService implements ArchiveCloud {
           'xVeil[capability-start]: registry saved generation=$generation ${timing!.elapsedMilliseconds}ms',
     );
     if (_closed) return;
-    for (final entry in _rows.entries) {
-      if (_closed) return;
-      if (!_events.containsKey(entry.key)) {
-        await _recordCapabilityEvent(
-          entry.key,
-          deleted: false,
-          row: entry.value,
-        );
-      }
-    }
+    await _recordMissingFileEvents();
     if (_closed) return;
     await _reconcileSync();
     devLog(
@@ -615,8 +615,18 @@ class CloudCapabilityService implements ArchiveCloud {
     );
   }
 
-  Future<List<(_RegistryRow, CloudCapability)>> _readFileRows() async {
-    final raw = await _loadMetadata(_registryFile, _registrySetting);
+  Future<List<(_RegistryRow, CloudCapability)>> _readFileRows() async =>
+      _decodeFileRows(
+        await _loadMetadata(_registryFile, _registrySetting),
+        nowMs: _now().millisecondsSinceEpoch,
+        closed: () => _closed,
+      );
+
+  static Future<List<(_RegistryRow, CloudCapability)>> _decodeFileRows(
+    String? raw, {
+    required int nowMs,
+    bool Function()? closed,
+  }) async {
     final values = _metadataList(raw);
     if (values.length > maxActiveShares) {
       throw const FormatException('cloud file share registry limit');
@@ -624,7 +634,7 @@ class CloudCapabilityService implements ArchiveCloud {
     final rows = <(_RegistryRow, CloudCapability)>[];
     final seen = <String>{};
     for (final value in values) {
-      if (_closed) break;
+      if (closed?.call() == true) break;
       final row = _RegistryRow.parse(value);
       if (row == null) {
         throw const FormatException('cloud file share registry row');
@@ -639,7 +649,7 @@ class CloudCapabilityService implements ArchiveCloud {
           row.contentId != capability.manifest.contentId) {
         throw const FormatException('cloud file share registry mismatch');
       }
-      if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) continue;
+      if (capability.expiresAtMs <= nowMs) continue;
       if (!_validProviderEndpoint(capability.endpointId)) {
         throw const FormatException('cloud file share registry endpoint');
       }
@@ -812,16 +822,55 @@ class CloudCapabilityService implements ArchiveCloud {
 
   Future<List<CloudPublicShare>> listShares() async {
     await start();
-    return [
-      for (final entry in _capabilities.entries)
-        CloudPublicShare(
-          shareId: entry.key,
-          itemId: _rows[entry.key]!.itemId,
-          contentId: _rows[entry.key]!.contentId,
-          link: _rows[entry.key]!.link,
-          expiresAtMs: entry.value.expiresAtMs,
-        ),
-    ];
+    return _serialized(() async {
+      _requireOpen();
+      // If the registry write landed but the history write did not, retry
+      // recording the existing share, not creating another link. A listing
+      // must not observe another operation's provisional in-memory rows.
+      await _recordMissingFileEvents();
+      _requireOpen();
+      return [
+        for (final entry in _capabilities.entries)
+          _publicFileShare(entry.key, _rows[entry.key]!, entry.value),
+      ];
+    });
+  }
+
+  CloudPublicShare _publicFileShare(
+    String key,
+    _RegistryRow row,
+    CloudCapability capability,
+  ) => CloudPublicShare(
+    shareId: key,
+    itemId: row.itemId,
+    contentId: row.contentId,
+    link: row.link,
+    expiresAtMs: capability.expiresAtMs,
+    historyRecorded: _fileEventMatches(_committedEvents[key], row),
+  );
+
+  static bool _fileEventMatches(DeviceSyncEvent? event, _RegistryRow row) {
+    if (event?.payload['deleted'] != false) return false;
+    final saved = _RegistryRow.parse(event!.payload['row']);
+    return saved != null &&
+        saved.link == row.link &&
+        saved.itemId == row.itemId &&
+        saved.contentId == row.contentId &&
+        saved.seed == row.seed &&
+        saved.alias == row.alias;
+  }
+
+  Future<void> _recordMissingFileEvents() async {
+    for (final entry in _rows.entries) {
+      if (_closed) return;
+      if (!_events.containsKey(entry.key)) {
+        await _recordCapabilityEvent(
+          entry.key,
+          deleted: false,
+          row: entry.value,
+        );
+      }
+    }
   }
 
   Future<CloudPublicShare> createShare(
@@ -913,7 +962,7 @@ class CloudCapabilityService implements ArchiveCloud {
           await _retireEndpoint(hosted.endpoint.endpointId, hosted.close);
           rethrow;
         }
-        return hosted.public;
+        return _publicFileShare(shareKey, row, capability);
       });
     } catch (_) {
       await endpoint?.close();
@@ -1687,10 +1736,16 @@ class CloudCapabilityService implements ArchiveCloud {
     return _decodeLocalEvents(raw);
   }
 
-  Future<void> _saveEvents() => _saveMetadata(
-    _eventsFile,
-    jsonEncode([for (final event in _events.values) event.toBody()]),
-  );
+  Future<void> _saveEvents() async {
+    final snapshot = Map<String, DeviceSyncEvent>.of(_events);
+    await _saveMetadata(
+      _eventsFile,
+      jsonEncode([for (final event in snapshot.values) event.toBody()]),
+    );
+    _committedEvents
+      ..clear()
+      ..addAll(snapshot);
+  }
 
   /// Record a capability event, and say whether it reached the disk.
   ///
@@ -1922,7 +1977,7 @@ class CloudCapabilityService implements ArchiveCloud {
   @override
   Future<List<DeviceSyncEvent>> archivableCloudEvents() => _contentReads.read(
     'archive-share-events',
-    () => readLocalArchiveEvents(_storage),
+    () => readLocalArchiveEvents(_storage, now: _now()),
     contentProbeTimeout,
     onClosed: () => throw StateError('cloud capability closed'),
   );
@@ -1930,10 +1985,25 @@ class CloudCapabilityService implements ArchiveCloud {
   /// Export only committed share records. Starting the service also restores
   /// network endpoints, which is neither necessary nor appropriate here.
   static Future<List<DeviceSyncEvent>> readLocalArchiveEvents(
-    Storage storage,
-  ) async {
+    Storage storage, {
+    DateTime? now,
+  }) async {
     final raw = await _readMetadata(storage, _eventsFile, _eventsSetting);
-    return _decodeLocalEvents(raw);
+    final events = _decodeLocalEvents(raw);
+    final byKey = {for (final event in events) event.key: event};
+    final rows = await _decodeFileRows(
+      await _readMetadata(storage, _registryFile, _registrySetting),
+      nowMs: (now ?? DateTime.now()).millisecondsSinceEpoch,
+    );
+    for (final (row, capability) in rows) {
+      final event = byKey[_shareKey(capability.shareId)];
+      if (event?.payload['deleted'] != true && !_fileEventMatches(event, row)) {
+        // The rest of the archive can still be exported, but cannot claim
+        // complete share history while a locally saved link is missing.
+        throw StateError('saved cloud share history is incomplete');
+      }
+    }
+    return events;
   }
 
   static List<DeviceSyncEvent> _decodeLocalEvents(String? raw) {
@@ -2211,7 +2281,7 @@ class CloudCapabilityService implements ArchiveCloud {
     );
   }
 
-  bool _validProviderEndpoint(int endpointId) =>
+  static bool _validProviderEndpoint(int endpointId) =>
       endpointId >= _providerEndpointBase &&
       endpointId < _providerEndpointBase + maxActiveShares;
 
@@ -2449,14 +2519,6 @@ class _HostedShare {
   /// share it was trusted with. One gate for the whole device would let that
   /// holder starve every OTHER share the user is hosting.
   final ServeAdmission admission = ServeAdmission();
-
-  CloudPublicShare get public => CloudPublicShare(
-    shareId: _shareKey(capability.shareId),
-    itemId: row.itemId,
-    contentId: row.contentId,
-    link: row.link,
-    expiresAtMs: capability.expiresAtMs,
-  );
 
   Future<void> close() {
     if (_closing case final closing?) return closing;

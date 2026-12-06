@@ -4309,6 +4309,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
         'itemId': share.itemId,
         'cid': share.contentId,
         'expiresAtMs': share.expiresAtMs,
+        'historyRecorded': share.historyRecorded,
         'link': share.link,
       });
     } catch (error) {
@@ -4332,6 +4333,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
             'itemId': share.itemId,
             'cid': share.contentId,
             'expiresAtMs': share.expiresAtMs,
+            'historyRecorded': share.historyRecorded,
           },
       ],
     });

@@ -4772,6 +4772,12 @@ abstract class AppL10n {
   /// **'The link was created, but copying was not confirmed. Open sharing again to copy or revoke it.'**
   String get cloudShareCreatedCopyUnconfirmed;
 
+  /// No description provided for @cloudShareHistoryUnconfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'The link is saved on this device, but its recovery and synchronization record was not confirmed. Open sharing again to retry saving it.'**
+  String get cloudShareHistoryUnconfirmed;
+
   /// No description provided for @cloudPublicImport.
   ///
   /// In en, this message translates to:

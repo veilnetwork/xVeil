@@ -2835,6 +2835,83 @@ void main() {
 
   /// A revoke the person is told succeeded must not come back.
   ///
+  test('a saved file link with refused history remains visible and repairable', () async {
+    final storage = _DownloadWriteFails(FakeHvContainer().passwordOpener);
+    await storage.open(password: 'fixture', createIfMissing: true);
+    addTearDown(storage.close);
+    final net = _Network();
+    final service = CloudCapabilityService(storage, net, random: _Random());
+    addTearDown(service.close);
+    await service.start();
+
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    final manifest = ContentManifest.fromBytes('fixture.bin', bytes);
+    await storage.storeFile(manifest.contentId, bytes);
+    await storage.storeFile(
+      'mf:${manifest.contentId}',
+      Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+    );
+
+    final entered = Completer<void>(), release = Completer<void>();
+    storage.rejectedFile = _EventsWriteFails.eventsFile;
+    storage.beforeWrite = (fileId) async {
+      if (fileId == _EventsWriteFails.eventsFile && !entered.isCompleted) {
+        entered.complete();
+        await release.future;
+      }
+    };
+    final creating = service.createShare(
+      CloudItem(
+        id: 'fixture',
+        kind: CloudItemKind.file,
+        name: manifest.name,
+        contentId: manifest.contentId,
+        size: bytes.length,
+        createdAtMs: 1,
+        modifiedAtMs: 1,
+        revision: 1,
+        deleted: false,
+      ),
+    );
+    await entered.future.timeout(const Duration(seconds: 2));
+    var listed = false;
+    final listing = service.listShares().then((rows) {
+      listed = true;
+      return rows;
+    });
+    try {
+      await pumpEventQueue();
+      expect(listed, isFalse, reason: 'history write is still provisional');
+    } finally {
+      release.complete();
+    }
+    final share = await creating;
+    expect(share.historyRecorded, isFalse);
+    final unconfirmed = (await listing).single;
+    expect(unconfirmed.link, share.link);
+    expect(unconfirmed.historyRecorded, isFalse);
+    expect(net.endpoints, hasLength(1));
+    final savedBefore = await storage.loadFile(_EventsWriteFails.registryFile);
+    expect(savedBefore, isNotNull);
+    await expectLater(service.archivableCloudEvents(), throwsStateError);
+
+    storage.rejectedFile = null;
+    storage.beforeWrite = null;
+    final repaired = (await service.listShares()).single;
+    expect(repaired.link, share.link);
+    expect(repaired.historyRecorded, isTrue);
+    expect(net.endpoints, hasLength(1));
+    expect(await storage.loadFile(_EventsWriteFails.registryFile), savedBefore);
+    expect((await service.archivableCloudEvents()).single.key, share.shareId);
+
+    await service.close();
+    final reopened = CloudCapabilityService(storage, _Network());
+    addTearDown(reopened.close);
+    final after = (await reopened.listShares()).single;
+    expect(after.link, share.link);
+    expect(after.historyRecorded, isTrue);
+  });
+
   /// The registry says what was last written; the EVENT LOG says what was
   /// revoked, and a restart reads the log to decide. Taking the row out first
   /// and recording the tombstone after left a window where the log still held

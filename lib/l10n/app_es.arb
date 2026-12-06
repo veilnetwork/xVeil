@@ -1116,6 +1116,7 @@
   "cloudShareLookupFailed": "No se pudieron cargar los enlaces compartidos existentes. No se creó un enlace nuevo.",
   "cloudFolderShareRefreshFailed": "No se pudo confirmar la actualización de la carpeta. Su contenido compartido anterior puede seguir disponible.",
   "cloudShareCreatedCopyUnconfirmed": "Se creó el enlace, pero no se confirmó la copia. Vuelve a abrir las opciones de compartir para copiarlo o revocarlo.",
+  "cloudShareHistoryUnconfirmed": "El enlace está guardado en este dispositivo, pero no se confirmó su registro de recuperación y sincronización. Vuelve a abrir las opciones de compartir para intentar guardarlo de nuevo.",
   "cloudPublicImport": "Abrir un enlace privado",
   "cloudPublicPasteHint": "Pega un enlace xveil://cloud",
   "cloudPublicOpenFailed": "No se pudo abrir ni verificar el enlace privado",

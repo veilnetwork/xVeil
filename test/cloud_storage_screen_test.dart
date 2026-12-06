@@ -203,6 +203,7 @@ class _ShareFixture implements CloudCapabilityService {
   bool revokeResult = false;
   bool refreshResult = false;
   bool failLookup = false;
+  bool historyRecorded = true;
   int folderLookups = 0;
   int fileCreations = 0;
   int folderCreations = 0;
@@ -243,6 +244,7 @@ class _ShareFixture implements CloudCapabilityService {
       contentId: item.contentId!,
       link: 'fixture://file',
       expiresAtMs: 1,
+      historyRecorded: historyRecorded,
     );
     files.add(share);
     return share;
@@ -474,7 +476,7 @@ void main() {
     final caps = _ShareFixture();
     caps.files.add(CloudPublicShare(
       shareId: 'existing-file', itemId: fixture.item.id, contentId: fixture.item.contentId!,
-      link: 'fixture://existing-file', expiresAtMs: 1,
+      link: 'fixture://existing-file', expiresAtMs: 1, historyRecorded: true,
     ));
     final l = await showShareCloud(tester, fixture.service, caps);
     await selectShare(tester, l, fixture.item.id);
@@ -537,6 +539,40 @@ void main() {
     await tester.pump();
     });
   }
+
+  testWidgets('file link shows unconfirmed history separately from copy', (tester) async {
+    final fixture = await shareCloud(tester);
+    final caps = _ShareFixture()..historyRecorded = false;
+    final l = await showShareCloud(tester, fixture.service, caps);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    String? copied;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await selectShare(tester, l, fixture.item.id, folder: false);
+    await tester.pumpAndSettle();
+    expect(copied, 'fixture://file');
+    expect(find.textContaining(l.cloudShareHistoryUnconfirmed), findsOneWidget);
+    expect(find.textContaining(l.cloudPublicCopied), findsOneWidget);
+    expect(caps.fileCreations, 1);
+
+    await selectShare(tester, l, fixture.item.id, folder: false);
+    await _pumpTransition(tester);
+    expect(find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.text(l.cloudShareHistoryUnconfirmed),
+    ), findsOneWidget);
+    await tester.tap(find.text(l.cloudPublicCopy));
+    await tester.pumpAndSettle();
+    expect(caps.fileCreations, 1);
+    await tester.pumpWidget(const SizedBox());
+    unawaited(fixture.close());
+    await tester.pump();
+  });
 
   testWidgets('a retired cloud share dialog cannot act on the next service', (tester) async {
     final fixture = await shareCloud(tester);

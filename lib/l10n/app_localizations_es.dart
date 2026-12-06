@@ -2803,6 +2803,10 @@ class AppL10nEs extends AppL10n {
       'Se creó el enlace, pero no se confirmó la copia. Vuelve a abrir las opciones de compartir para copiarlo o revocarlo.';
 
   @override
+  String get cloudShareHistoryUnconfirmed =>
+      'El enlace está guardado en este dispositivo, pero no se confirmó su registro de recuperación y sincronización. Vuelve a abrir las opciones de compartir para intentar guardarlo de nuevo.';
+
+  @override
   String get cloudPublicImport => 'Abrir un enlace privado';
 
   @override

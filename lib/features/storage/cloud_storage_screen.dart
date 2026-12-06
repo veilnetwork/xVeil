@@ -55,6 +55,7 @@ Future<String?> _showCloudShareActions(
   required String link,
   required String revokeLabel,
   String? refreshLabel,
+  String? warning,
   required String copyLabel,
 }) => showDialog<String>(
   context: context,
@@ -74,8 +75,16 @@ Future<String?> _showCloudShareActions(
         return const SizedBox.shrink();
       }
       return AlertDialog(
+        scrollable: warning != null,
         title: Text(title),
-        content: SelectableText(link, maxLines: 5),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SelectableText(link, maxLines: 5),
+            if (warning != null) ...[const SizedBox(height: 12), Text(warning)],
+          ],
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialog, 'revoke'),
@@ -3429,6 +3438,9 @@ class _CloudItemTileState extends ConsumerState<_CloudItemTile> {
           link: existing.link,
           revokeLabel: l.cloudPublicRevoke,
           copyLabel: l.cloudPublicCopy,
+          warning: existing.historyRecorded
+              ? null
+              : l.cloudShareHistoryUnconfirmed,
         );
         if (!current()) return;
         if (action == 'revoke') {
@@ -3438,16 +3450,28 @@ class _CloudItemTileState extends ConsumerState<_CloudItemTile> {
         } else if (action == 'copy') {
           failure = l.clipboardCopyUnconfirmed;
           final copied = await copyTextToClipboard(existing.link);
-          if (current()) _notice(copied ? l.cloudPublicCopied : failure);
+          if (current()) {
+            final message = copied ? l.cloudPublicCopied : failure;
+            _notice(
+              existing.historyRecorded
+                  ? message
+                  : '$message\n${l.cloudShareHistoryUnconfirmed}',
+            );
+          }
         }
         return;
       }
       failure = l.cloudPublicFailed;
       final share = await capabilities.createShare(item);
       if (!current()) return;
-      failure = l.cloudShareCreatedCopyUnconfirmed;
+      String withHistory(String message) => share.historyRecorded
+          ? message
+          : '$message\n${l.cloudShareHistoryUnconfirmed}';
+      failure = withHistory(l.cloudShareCreatedCopyUnconfirmed);
       final copied = await copyTextToClipboard(share.link);
-      if (current()) _notice(copied ? l.cloudPublicCopied : failure);
+      if (current()) {
+        _notice(copied ? withHistory(l.cloudPublicCopied) : failure);
+      }
     } catch (_) {
       if (current()) _notice(failure);
     } finally {
