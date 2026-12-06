@@ -44,8 +44,8 @@ import 'transferable_settings.dart';
 import 'transferable_files.dart';
 import '../domain/contact_preferences.dart';
 
-/// Files above this limit keep their manifest but omit their payload. Export
-/// streams the bytes, but the importer still holds one archive record in RAM.
+/// Files above this archive-format compatibility limit keep their manifest
+/// but omit their payload. Both export and large-file import stream pieces.
 const int kExportFileByteCeiling = 64 * 1024 * 1024;
 
 typedef _ArchiveManifest = ({

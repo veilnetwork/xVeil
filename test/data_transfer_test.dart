@@ -92,6 +92,118 @@ void main() {
   });
 
 
+  group('streamed file reader', () {
+    for (final password in [null, 'fixture password']) {
+      test('reads sequential pieces and then the next record (sealed=${password != null})',
+          () async {
+        final archive = await write([
+          TransferRecord(kind: TransferRecordKind.file, payload: body('123456')),
+          const TransferRecord(kind: TransferRecordKind.setting,
+            meta: {'key': 'fixture', 'v': 'next'}),
+        ], password: password);
+        final reader = await DataTransferReader.open(Stream.value(archive));
+        TransferFilePayload? file;
+        var count = 0;
+        await for (final record in reader.records(
+          password: password,
+          streamFilePayloadsAbove: 2,
+        )) {
+          if (count++ == 0) {
+            expect(record.payload, isNull);
+            expect(record.payloadLength, 6);
+            file = record.streamedPayload!;
+            expect(await file.readExact(2), body('12'));
+            expect(await file.readExact(4), body('3456'));
+            expect(file.remaining, 0);
+          } else {
+            expect(record.meta['v'], 'next');
+          }
+        }
+        expect(count, 2);
+        await expectLater(file!.readExact(1), throwsStateError);
+      });
+    }
+
+    test('a large lazy source supplies only the requested piece before cancel',
+        () async {
+      const length = 64 * 1024 * 1024;
+      const chunkSize = 64 * 1024;
+      var produced = 0;
+      var closed = false;
+      Stream<List<int>> archive() async* {
+        try {
+          yield body('$kDataTransferMagic\n${jsonEncode(headerFor(files: true).toJson())}\n');
+          yield body('{"k":"file","n":$length}\n');
+          for (var offset = 0; offset < length; offset += chunkSize) {
+            produced += chunkSize;
+            yield Uint8List(chunkSize);
+          }
+          yield body('{"k":"end"}\n');
+        } finally {
+          closed = true;
+        }
+      }
+      final reader = await DataTransferReader.open(archive());
+      await for (final record in reader.records(streamFilePayloadsAbove: 1024)) {
+        expect(record.payload, isNull);
+        expect(record.payloadLength, length);
+        expect((await record.streamedPayload!.readExact(chunkSize * 4)).length,
+          chunkSize * 4);
+        expect(produced, lessThanOrEqualTo(chunkSize * 5));
+        break;
+      }
+      expect(closed, true);
+      expect(produced, lessThan(length));
+    });
+
+    test('cannot silently advance past an unconsumed file', () async {
+      final archive = await write([
+        TransferRecord(kind: TransferRecordKind.file, payload: body('123456')),
+        const TransferRecord(kind: TransferRecordKind.profile),
+      ]);
+      final reader = await DataTransferReader.open(Stream.value(archive));
+      await expectLater(
+        reader.records(streamFilePayloadsAbove: 1).toList(),
+        throwsStateError,
+      );
+    });
+
+    test('cancellation invalidates the file view without requiring a drain',
+        () async {
+      final archive = await write([
+        TransferRecord(kind: TransferRecordKind.file, payload: body('123456')),
+      ]);
+      final reader = await DataTransferReader.open(Stream.value(archive));
+      late TransferFilePayload file;
+      await for (final record in reader.records(streamFilePayloadsAbove: 1)) {
+        file = record.streamedPayload!;
+        expect(await file.readExact(2), body('12'));
+        break;
+      }
+      await expectLater(file.readExact(1), throwsStateError);
+    });
+
+    test('identity configuration has an independent bounded record size',
+        () async {
+      final tooLarge = kTransferMaxIdentityConfigBytes + 1;
+      final bytes = BytesBuilder()
+        ..add(body('$kDataTransferMagic\n${jsonEncode(headerFor().toJson())}\n'))
+        ..add(body('{"k":"identity","n":$tooLarge}\n'));
+      final reader = await DataTransferReader.open(Stream.value(bytes.takeBytes()));
+      final failure = throwsA(isA<TransferException>().having(
+        (e) => e.failure, 'failure', TransferFailure.recordTooLarge,
+      ));
+      await expectLater(
+        reader.records(onlyKinds: {TransferRecordKind.profile}).toList(),
+        failure,
+      );
+      await expectLater(write([
+        TransferRecord(kind: TransferRecordKind.identity,
+          payload: Uint8List(tooLarge)),
+      ]), failure);
+    });
+  });
+
   group('open archive', () {
     final corruptRecord = throwsA(
       isA<TransferException>().having(

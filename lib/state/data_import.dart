@@ -28,9 +28,16 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:cryptography/cryptography.dart';
+
 import '../core/error_journal.dart';
+import '../core/secret_wipe.dart';
+import '../core/log.dart';
+import '../data/storage/on_disk_blob_store.dart';
+import '../data/veil_stack.dart' show RuntimeDirLease;
 import '../data/node/identity_material_mutation.dart';
 import '../data/node/sovereign_identity_material.dart'
     show
@@ -585,7 +592,10 @@ class DataImporter {
 
     try {
       records:
-      await for (final record in reader.records(password: password)) {
+      await for (final record in reader.records(
+        password: password,
+        streamFilePayloadsAbove: kMaxStoredFileBytes,
+      )) {
         if (!mayApply()) break;
         seen++;
         onProgress?.call(seen);
@@ -730,7 +740,8 @@ class DataImporter {
           case TransferRecordKind.file:
             final id = record.meta['id'];
             final payload = record.payload;
-            if (id is! String || payload == null) {
+            final streamed = record.streamedPayload;
+            if (id is! String || (payload == null && streamed == null)) {
               throw const TransferException(
                 TransferFailure.corrupt,
                 'file record',
@@ -742,7 +753,10 @@ class DataImporter {
                 'reserved file namespace',
               );
             }
-            switch (await _restoreFile(id, payload, mayApply)) {
+            final result = streamed != null
+                ? await _restoreStreamedFile(id, streamed, mayApply)
+                : await _restoreFile(id, payload!, mayApply);
+            switch (result) {
               case _FileImport.restored:
                 filesAdded++;
               case _FileImport.alreadyHere:
@@ -884,9 +898,8 @@ class DataImporter {
       return _FileImport.restored;
     }
 
-    final large = payload.length > kMaxStoredFileBytes;
     final manifestKey = '$kContentManifestFilePrefix$id';
-    final inspectManifest = large || _contentAddress.hasMatch(id);
+    final inspectManifest = _contentAddress.hasMatch(id);
     final raw = inspectManifest
         ? await _storage.loadFile(manifestKey, maxBytes: kMaxStoredFileBytes)
         : null;
@@ -905,43 +918,129 @@ class DataImporter {
         );
       }
     }
-    if ((manifest != null && !manifest.verifyWhole(payload)) ||
-        (large && manifest == null)) {
+    if (manifest != null && !manifest.verifyWhole(payload)) {
       throw const TransferException(
         TransferFailure.corrupt,
         'archived file does not match its stored manifest',
       );
     }
-    if (!large) {
-      if (alreadyHere) {
-        if (manifest == null) return _FileImport.alreadyHere;
-        final previous = await _storage.loadFile(id, maxBytes: payload.length);
-        if (!mayApply()) return _FileImport.ownerChanged;
-        if (previous != null && _sameBytes(previous, payload)) {
-          return _FileImport.alreadyHere;
-        }
+    if (alreadyHere) {
+      if (manifest == null) return _FileImport.alreadyHere;
+      final previous = await _storage.loadFile(id, maxBytes: payload.length);
+      if (!mayApply()) return _FileImport.ownerChanged;
+      if (previous != null && _sameBytes(previous, payload)) {
+        return _FileImport.alreadyHere;
       }
-      await _storage.storeFile(id, payload, name: manifest?.name);
-      return _FileImport.restored;
     }
+    await _storage.storeFile(id, payload, name: manifest?.name);
+    return _FileImport.restored;
+  }
 
-    final verified = manifest!;
-    var changed = false;
-    for (var index = 0; index < verified.pieceCount; index++) {
-      final start = index * verified.pieceSize;
-      final length = verified.pieceLength(index);
-      final piece = Uint8List.sublistView(payload, start, start + length);
-      final previous = await _storage.readFileRange(id, start, length);
-      if (!mayApply()) return _FileImport.ownerChanged;
-      if (previous != null && _sameBytes(previous, piece)) continue;
-      await _storage.storeVerifiedFilePiece(verified, index, piece);
-      changed = true;
-      if (!mayApply()) return _FileImport.ownerChanged;
+  /// Verify an entire large file before publishing any of its pieces, just
+  /// as for a small file. An encrypted, temporary spool holds the verified
+  /// pieces instead of retaining the entire payload in RAM. No plaintext,
+  /// content identifier or key is written outside the active storage.
+  Future<_FileImport> _restoreStreamedFile(
+    String id,
+    TransferFilePayload payload,
+    bool Function() mayApply,
+  ) async {
+    if (!mayApply()) return _FileImport.ownerChanged;
+    if (id.startsWith(kContentManifestFilePrefix)) {
+      throw const TransferException(TransferFailure.recordTooLarge, 'manifest');
     }
-    if (await _storage.fileSize(id) != verified.size ||
-        !await _storage.hasFile(id)) {
-      throw StateError('large archived file is incomplete after saving');
+    final raw = await _storage.loadFile(
+      '$kContentManifestFilePrefix$id',
+      maxBytes: kMaxStoredFileBytes,
+    );
+    if (!mayApply()) return _FileImport.ownerChanged;
+    final manifest = archivedFileManifest(id, raw);
+    if (manifest == null || manifest.size != payload.length) {
+      throw const TransferException(
+        TransferFailure.corrupt,
+        'archived file does not match its stored manifest',
+      );
     }
-    return changed ? _FileImport.restored : _FileImport.alreadyHere;
+    final lease = await RuntimeDirLease.acquire(
+      Directory.systemTemp.path,
+      prefix: 'xveil-archive-$pid',
+    );
+    Uint8List? key;
+    try {
+      if (!mayApply()) return _FileImport.ownerChanged;
+      final random = SecretKeyData.random(length: 32);
+      try {
+        key = Uint8List.fromList(random.bytes);
+      } finally {
+        random.destroy();
+      }
+      final spool = OnDiskBlobStore(Directory(lease.path));
+      // Nothing in the destination can change while we are checking the
+      // archive's bytes. The spool's key is ephemeral and its name does not
+      // reveal the file's content id or display name.
+      for (var index = 0; index < manifest.pieceCount; index++) {
+        final piece = await payload.readExact(manifest.pieceLength(index));
+        if (!mayApply()) return _FileImport.ownerChanged;
+        if (!manifest.verifyPiece(index, piece)) {
+          throw const TransferException(
+            TransferFailure.corrupt,
+            'archived file piece does not match its manifest',
+          );
+        }
+        await spool.storePiece('payload', key, index, piece);
+        if (!mayApply()) return _FileImport.ownerChanged;
+      }
+
+      // Only after ALL the bytes have been authenticated and checked do we
+      // allow publication. A failed destination write may be resumed, but
+      // an invalid archive cannot install even a prefix.
+      return await withSharedContentPin(_storage, id, () async {
+        var changed = false;
+        for (var index = 0; index < manifest.pieceCount; index++) {
+          if (!mayApply()) return _FileImport.ownerChanged;
+          final length = manifest.pieceLength(index);
+          final piece = await spool.readPiece(
+            'payload',
+            key!,
+            index,
+            expectedPlaintextBytes: length,
+          );
+          if (!mayApply()) return _FileImport.ownerChanged;
+          if (piece == null || !manifest.verifyPiece(index, piece)) {
+            throw StateError('verified archive staging unavailable');
+          }
+          final start = index * manifest.pieceSize;
+          final previous = await _storage.readFileRange(id, start, length);
+          if (!mayApply()) return _FileImport.ownerChanged;
+          if (previous != null && _sameBytes(previous, piece)) continue;
+          await _storage.storeVerifiedFilePiece(manifest, index, piece);
+          changed = true;
+          if (!mayApply()) return _FileImport.ownerChanged;
+        }
+        final size = await _storage.fileSize(id);
+        if (!mayApply()) return _FileImport.ownerChanged;
+        final complete = await _storage.hasFile(id);
+        if (!mayApply()) return _FileImport.ownerChanged;
+        if (size != manifest.size || !complete) {
+          throw StateError('large archived file is incomplete after saving');
+        }
+        return changed ? _FileImport.restored : _FileImport.alreadyHere;
+      });
+    } finally {
+      wipeSecretBytes(key);
+      try {
+        final refusal = await lease.release();
+        if (refusal != null) {
+          devLog(() => 'xVeil[archive]: encrypted staging cleanup refused');
+        }
+      } catch (e, stack) {
+        errorJournal.record(
+          kind: 'archive-staging-cleanup',
+          error: e,
+          stack: stack,
+          atMs: DateTime.now().millisecondsSinceEpoch,
+        );
+      }
+    }
   }
 }

@@ -23,6 +23,8 @@ import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart'
     show kSovereignBundleSetting, kSovereignIdentitySetting;
 import 'package:xveil/data/storage/storage.dart';
+import 'package:xveil/data/storage/file_store.dart' show kMaxStoredFileBytes;
+import 'support/fake_hv_container.dart';
 import 'package:xveil/domain/call_log.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/content_manifest.dart';
@@ -597,6 +599,137 @@ void main() {
         expect(target.files, isEmpty);
       },
     );
+  });
+
+  group('large archive file streaming', () {
+    Set<String> liveSpools() => {
+      for (final entry in Directory.systemTemp.listSync(followLinks: false))
+        if (entry is Directory &&
+            entry.uri.pathSegments.where((s) => s.isNotEmpty).last
+                .startsWith('xveil-archive-$pid-'))
+          entry.path,
+    };
+    late Set<String> initialSpools;
+    setUp(() => initialSpools = liveSpools());
+    tearDown(() => expect(liveSpools(), initialSpools,
+      reason: 'success, damaged input and cancellation release staging'));
+
+    final payload = Uint8List.fromList(List.generate(
+      kMaxStoredFileBytes + ContentManifest.defaultPieceSize, (i) => i % 251,
+    ));
+    final manifest = ContentManifest.fromBytes('large-fixture.bin', payload);
+    final id = manifest.contentId;
+    Future<Uint8List> archive({Uint8List? fileBytes}) => _archiveRecords([
+      TransferRecord(
+        kind: TransferRecordKind.file,
+        meta: {'id': '$kContentManifestFilePrefix$id'},
+        payload: utf8.encode(jsonEncode(manifest.toJson())),
+      ),
+      TransferRecord(
+        kind: TransferRecordKind.file,
+        meta: {'id': id},
+        payload: fileBytes ?? payload,
+      ),
+    ]);
+
+    Stream<List<int>> chunks(Uint8List bytes, {
+      Future<void> Function(int offset)? beforeRead,
+    }) async* {
+      const size = 64 * 1024;
+      for (var i = 0; i < bytes.length; i += size) {
+        await beforeRead?.call(i);
+        yield Uint8List.sublistView(bytes, i, (i + size).clamp(0, bytes.length));
+      }
+    }
+
+    Future<Storage> opened() async {
+      final target = FakeHvContainer().storage();
+      await target.open(password: 'fixture', createIfMissing: true);
+      addTearDown(target.close);
+      return target;
+    }
+
+    DataImporter importer(Storage target) => DataImporter(
+      storage: target, appliers: _Collector().appliers, selfNodeIdHex: hexOf(1),
+    );
+
+    test('verifies the whole archive before publishing file pieces', () async {
+      final target = await opened();
+      final bytes = await archive();
+      var checkedBeforeEnd = false;
+      final report = await importer(target).run(bytes: chunks(bytes,
+        beforeRead: (offset) async {
+          if (offset > manifest.pieceSize && offset < bytes.length ~/ 2) {
+            checkedBeforeEnd = true;
+            expect(liveSpools().difference(initialSpools), isNotEmpty);
+            expect(await target.readFileRange(id, 0, manifest.pieceLength(0)),
+              isNull);
+            expect(await target.hasFile(id), false);
+          }
+        },
+      ));
+      expect(checkedBeforeEnd, true);
+      expect(report.filesAdded, 2);
+      expect(await target.hasFile(id), true);
+      expect(await target.fileSize(id), payload.length);
+      for (var i = 0; i < manifest.pieceCount; i++) {
+        final first = i * manifest.pieceSize;
+        expect(await target.readFileRange(id, first, manifest.pieceLength(i)),
+          Uint8List.sublistView(payload, first, first + manifest.pieceLength(i)));
+      }
+    });
+
+    test('truncation publishes no pieces and retry completes it',
+        () async {
+      final target = await opened();
+      final bytes = await archive();
+      final cut = Uint8List.sublistView(bytes, 0, bytes.length - payload.length ~/ 2);
+      final restore = importer(target);
+      await expectLater(restore.run(bytes: chunks(cut)),
+        throwsA(isA<ImportInterrupted>()
+          .having((e) => e.partial.filesAdded, 'manifest only', 1)
+          .having((e) => e.cause, 'failure', isA<TransferException>()
+            .having((e) => e.failure, 'code', TransferFailure.truncated))));
+      expect(await target.hasFile(id), false);
+      expect(await target.readFileRange(id, 0, manifest.pieceLength(0)), isNull);
+      expect(await target.fileSize(id), isNull);
+      final completed = await restore.run(bytes: chunks(bytes));
+      expect(completed.filesAdded, 1);
+      expect(await target.hasFile(id), true);
+    });
+
+    test('a damaged last piece never publishes the earlier pieces', () async {
+      final target = await opened();
+      final damaged = Uint8List.fromList(payload);
+      damaged[damaged.length - 1] ^= 1;
+      await expectLater(importer(target).run(bytes: chunks(await archive(fileBytes: damaged))),
+        throwsA(isA<ImportInterrupted>()
+          .having((e) => e.partial.filesAdded, 'manifest only', 1)
+          .having((e) => e.cause, 'failure', isA<TransferException>()
+            .having((e) => e.failure, 'code', TransferFailure.corrupt))));
+      expect(await target.hasFile(id), false);
+      expect(await target.fileSize(id), isNull);
+      final last = manifest.pieceCount - 1;
+      expect(await target.readFileRange(id, last * manifest.pieceSize,
+        manifest.pieceLength(last)), isNull);
+    });
+
+    test('identity switch during a streamed file stops without a second error',
+        () async {
+      final target = await opened();
+      final bytes = await archive();
+      var current = true;
+      final report = await importer(target).run(
+        stillOurs: () => current,
+        bytes: chunks(bytes, beforeRead: (offset) async {
+          if (offset > manifest.pieceSize * 2) current = false;
+        }),
+      );
+      expect(report.stoppedForIdentityChange, true);
+      expect(report.filesAdded, 1);
+      expect(await target.hasFile(id), false);
+      expect(await target.fileSize(id), isNull);
+    });
   });
 
   test('archive file records cannot create a master roster', () async {

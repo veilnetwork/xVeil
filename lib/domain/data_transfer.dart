@@ -121,10 +121,15 @@ const int kTransferMaxLineBytes = 1024 * 1024;
 /// past it is a file describing something we never write.
 const int kTransferMaxRecordBytes = 80 * 1024 * 1024;
 
-int _transferPayloadLimit(TransferRecordKind? kind) =>
-    kind == TransferRecordKind.credential
-        ? kMaxSovereignCredentialBytes
-        : kTransferMaxRecordBytes;
+/// Node configs reside in the settings store; a generous independent bound
+/// keeps archive preview from assembling a file-sized identity record.
+const int kTransferMaxIdentityConfigBytes = 64 * 1024;
+
+int _transferPayloadLimit(TransferRecordKind? kind) => switch (kind) {
+  TransferRecordKind.credential => kMaxSovereignCredentialBytes,
+  TransferRecordKind.identity => kTransferMaxIdentityConfigBytes,
+  _ => kTransferMaxRecordBytes,
+};
 
 /// What a record in the body is.
 enum TransferRecordKind {
@@ -256,13 +261,59 @@ class TransferRecord {
     required this.kind,
     this.meta = const {},
     this.payload,
-  });
+  }) : streamedPayload = null;
+
+  TransferRecord._streamed({
+    required this.kind,
+    required this.meta,
+    required TransferFilePayload reader,
+  }) : payload = null,
+       streamedPayload = reader;
 
   final TransferRecordKind kind;
   final Map<String, dynamic> meta;
   final Uint8List? payload;
 
-  int get payloadLength => payload?.length ?? 0;
+  /// Only on opt-in streamed file records. Consume before the record stream
+  /// advances. All existing buffered consumers keep their original contract.
+  final TransferFilePayload? streamedPayload;
+
+  int get payloadLength => streamedPayload?.length ?? payload?.length ?? 0;
+}
+
+/// A single-use window of exactly one file record. The archive reader owns
+/// its lifetime: consumers may read sequential pieces, but may not advance
+/// past the record with bytes remaining or use it after the stream closes.
+class TransferFilePayload {
+  TransferFilePayload._(this._body, this.length) : _remaining = length;
+
+  final _ByteFeed _body;
+  final int length;
+  int _remaining;
+  bool _active = true;
+  bool _reading = false;
+
+  int get remaining => _remaining;
+
+  Future<Uint8List> readExact(int count) async {
+    if (!_active || _reading || count <= 0 || count > _remaining) {
+      throw StateError('invalid streamed archive file read');
+    }
+    _reading = true;
+    try {
+      final bytes = await _body.take(count);
+      if (bytes == null) {
+        throw const TransferException(TransferFailure.truncated, 'payload');
+      }
+      if (!_active) throw StateError('archive file reader closed');
+      _remaining -= count;
+      return bytes;
+    } finally {
+      _reading = false;
+    }
+  }
+
+  void _invalidate() => _active = false;
 }
 
 /// How the body is protected, and with what parameters.
@@ -575,6 +626,9 @@ class DataTransferWriter {
 
   /// Append one record.
   Future<void> add(TransferRecord record) async {
+    if (record.streamedPayload != null) {
+      throw StateError('streamed records require addStreamed');
+    }
     if (_closed) {
       throw StateError('the archive is closed');
     }
@@ -785,12 +839,15 @@ class DataTransferReader {
   ///
   /// [onlyKinds] selects which records to return. Other payloads are read
   /// without assembling them. Sealed chunks are still authenticated.
+  /// With [streamFilePayloadsAbove], selected file records above that size
+  /// expose a bounded reader instead of allocating the entire payload.
   ///
   /// Throws [TransferException] with [TransferFailure.badPassword] when the
   /// first chunk cannot be authenticated with the password and header.
   Stream<TransferRecord> records({
     String? password,
     Set<TransferRecordKind>? onlyKinds,
+    int? streamFilePayloadsAbove,
   }) async* {
     final seal = header.seal;
     _ByteFeed body = _feed;
@@ -857,16 +914,35 @@ class DataTransferReader {
           }
           continue;
         }
-        // `n` present at all is what says this record carries a payload; its
-        // value is how long. Zero is an empty payload, not a missing one.
-        final payload = n is int ? await body.take(n) : null;
-        if (n is int && payload == null) {
-          throw const TransferException(TransferFailure.truncated, 'payload');
-        }
         final meta = <String, dynamic>{};
         decoded.forEach((k, v) {
           if (k is String && k != 'k' && k != 'n') meta[k] = v;
         });
+        if (kind == TransferRecordKind.file &&
+            n is int &&
+            streamFilePayloadsAbove != null &&
+            n > streamFilePayloadsAbove) {
+          final reader = TransferFilePayload._(body, n);
+          try {
+            yield TransferRecord._streamed(
+              kind: kind,
+              meta: meta,
+              reader: reader,
+            );
+            if (reader.remaining != 0) {
+              throw StateError('streamed archive file was not consumed');
+            }
+          } finally {
+            reader._invalidate();
+          }
+          continue;
+        }
+        // `n` present at all says this record has a payload; zero is an
+        // empty payload, not a missing one.
+        final payload = n is int ? await body.take(n) : null;
+        if (n is int && payload == null) {
+          throw const TransferException(TransferFailure.truncated, 'payload');
+        }
         yield TransferRecord(kind: kind, meta: meta, payload: payload);
       }
       if (!sawEnd) {
