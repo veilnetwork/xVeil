@@ -8,6 +8,23 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+## [0.13.129] - 2026-12-06
+
+### Fixed
+
+- Explain identity admission failures and expired device certificates on
+  unlock, with an explicit recovery-secret renewal flow. Distinguish a
+  reachable network from a device whose identity cannot be admitted.
+- Preserve existing identity keys and addresses when persisted identity
+  material is missing or unreadable. Use the same verified receive address
+  for invitations, calls and mailboxes.
+- Validate identity material and file manifests during archive restoration.
+  Verify large files in bounded encrypted staging, and safely reclaim
+  abandoned staging without touching an active import.
+- Keep requested background operation settings consistent even when the OS
+  or preference store is slow. Report unavailable permission checks and
+  prevent duplicate outstanding camera, microphone and notification prompts.
+
 ## [0.13.128] - 2026-12-05
 
 ### Fixed
