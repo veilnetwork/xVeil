@@ -231,6 +231,72 @@ void main() {
     expect(file.lengthSync(), 6);
   });
 
+  test(
+    'cancelled export discards staging while a source read remains parked',
+    () async {
+      final cancellation = ExportReadCancellation();
+      final entered = Completer<void>();
+      final held = Completer<List<int>?>();
+      final file = target()..writeAsStringSync('prior');
+      final saving = writeStreamedFile(
+        file: file,
+        size: 6,
+        chunk: 3,
+        cancellation: cancellation,
+        read: (offset, want) {
+          if (offset == 0) return Future.value(Uint8List(want));
+          entered.complete();
+          return held.future;
+        },
+      );
+      await entered.future;
+      expect(dir.listSync(), hasLength(2));
+      cancellation.cancel();
+      expect(await saving, isFalse);
+      expect(file.readAsStringSync(), 'prior');
+      expect(dir.listSync(), hasLength(1));
+      held.completeError(StateError('late read'));
+      await Future<void>.delayed(Duration.zero);
+      expect(dir.listSync(), hasLength(1));
+    },
+  );
+
+  test('cancellation joins the accepted write without publishing it', () async {
+    final cancellation = ExportReadCancellation();
+    final entered = Completer<void>();
+    final held = Completer<void>();
+    final file = target()..writeAsStringSync('prior');
+    var settled = false, reads = 0;
+    final saving = writeStreamedFile(
+      file: file,
+      size: 6,
+      chunk: 3,
+      cancellation: cancellation,
+      read: (_, want) async {
+        reads++;
+        return Uint8List(want);
+      },
+      wrapWrites: (writes) => (
+        write: (bytes) async {
+          entered.complete();
+          await held.future;
+          await writes.write(bytes);
+        },
+        flush: writes.flush,
+        close: writes.close,
+      ),
+    ).whenComplete(() => settled = true);
+    await entered.future;
+    cancellation.cancel();
+    await Future<void>.delayed(Duration.zero);
+    expect(settled, isFalse);
+    held.complete();
+    expect(await saving, isFalse);
+    expect(reads, 1);
+    expect(file.readAsStringSync(), 'prior');
+    expect(dir.listSync(), hasLength(1));
+  });
+
   test('an export retired during the last read never publishes', () async {
     var active = true;
     final file = target()..writeAsStringSync('prior');

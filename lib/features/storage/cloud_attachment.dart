@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/log.dart';
 import '../../domain/cloud.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/cloud_service.dart';
@@ -125,6 +126,32 @@ class CloudAttachmentChip extends ConsumerStatefulWidget {
 
 class _CloudAttachmentChipState extends ConsumerState<CloudAttachmentChip> {
   bool _working = false;
+  CloudExportCancellation? _exportCancellation;
+
+  void _retireExport() {
+    final cancellation = _exportCancellation;
+    if (cancellation == null || cancellation.cancelled) return;
+    unawaited(
+      cancellation.cancel().catchError((Object error) {
+        devLog(
+          () =>
+              'cloud attachment: export cleanup failed (${error.runtimeType})',
+        );
+      }),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant CloudAttachmentChip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.itemId != widget.itemId) _retireExport();
+  }
+
+  @override
+  void dispose() {
+    _retireExport();
+    super.dispose();
+  }
 
   Future<void> _onTap(CloudItem? item) async {
     if (_working) return;
@@ -138,35 +165,53 @@ class _CloudAttachmentChipState extends ConsumerState<CloudAttachmentChip> {
       say(l.cloudAttachmentGone);
       return;
     }
+    final cancellation = CloudExportCancellation();
+    _exportCancellation = cancellation;
+    final itemId = widget.itemId;
+    bool current() =>
+        mounted &&
+        !cancellation.cancelled &&
+        !service.isClosed &&
+        widget.itemId == itemId &&
+        identical(ref.read(cloudServiceProvider), service);
+    final serviceSubscription = ref.listenManual(cloudServiceProvider, (
+      _,
+      next,
+    ) {
+      if (!identical(next, service)) _retireExport();
+    });
     setState(() => _working = true);
     try {
       // Two taps, because they are two different things: the first brings the
       // bytes to this device, the second hands them to the rest of the machine.
-      if (!await service.isLocal(item)) {
+      final local = await service.isLocal(item);
+      if (!current()) return;
+      if (!local) {
         final ok = await service.ensureLocal(item);
-        if (!mounted) return;
+        if (!current()) return;
         say(ok ? l.cloudAttachmentFetched : l.cloudAttachmentFetchFailed);
         return;
       }
       final result = await exportCloudItem(
         service,
         item,
-        pick: (name) => openReviewedExportDocument(
-          context,
-          name,
-          stillCurrent: () => mounted && !service.isClosed,
-        ),
+        pick: (name) =>
+            openReviewedExportDocument(context, name, stillCurrent: current),
+        stillOurs: current,
+        cancellation: cancellation,
         onExportFailure: (error) async =>
-            mounted &&
-            !service.isClosed &&
-            await showDocumentExportAccessFailure(context, error),
+            current() && await showDocumentExportAccessFailure(context, error),
       );
-      if (!mounted || result == CloudExportResult.cancelled) return;
+      if (!current() || result == CloudExportResult.cancelled) return;
       say(cloudExportResultText(l, result));
     } catch (_) {
-      if (mounted) say(l.cloudAttachmentFetchFailed);
+      if (current()) say(l.cloudAttachmentFetchFailed);
     } finally {
-      if (mounted) setState(() => _working = false);
+      serviceSubscription.close();
+      if (identical(_exportCancellation, cancellation)) {
+        _exportCancellation = null;
+        if (mounted) setState(() => _working = false);
+      }
     }
   }
 

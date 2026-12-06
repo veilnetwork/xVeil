@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -21,6 +22,43 @@ typedef StreamedFileWrites = ({
   Future<void> Function() close,
 });
 
+/// Stop observing a source read without destroying the underlying shared
+/// fetch or storage operation. The late value/error has no output authority.
+class ExportReadCancellation {
+  bool _cancelled = false;
+  bool get cancelled => _cancelled;
+  final _waiting = <void Function()>{};
+
+  Future<T?> observe<T>(Future<T?> Function() read) {
+    if (_cancelled) return Future.value(null);
+    final result = Completer<T?>();
+    void interrupt() {
+      if (!result.isCompleted) result.complete(null);
+    }
+
+    _waiting.add(interrupt);
+    unawaited(
+      Future<T?>.sync(read).then<void>(
+        (value) {
+          if (!result.isCompleted) result.complete(value);
+        },
+        onError: (Object error, StackTrace stack) {
+          if (!result.isCompleted) result.completeError(error, stack);
+        },
+      ),
+    );
+    return result.future.whenComplete(() => _waiting.remove(interrupt));
+  }
+
+  void cancel() {
+    _cancelled = true;
+    for (final interrupt in _waiting.toList()) {
+      interrupt();
+    }
+    _waiting.clear();
+  }
+}
+
 /// Stream through the private creation handle until all bytes are ready to
 /// publish. Tests can use [wrapWrites] to delay or fail the bound operations.
 Future<bool> writeStreamedFile({
@@ -32,8 +70,11 @@ Future<bool> writeStreamedFile({
   bool replaceExisting = true,
   File Function()? onDestinationOccupied,
   bool Function()? stillOurs,
+  ExportReadCancellation? cancellation,
 }) async {
-  if (size < 0 || chunk <= 0 || stillOurs?.call() == false) return false;
+  bool canContinue() =>
+      cancellation?.cancelled != true && stillOurs?.call() != false;
+  if (size < 0 || chunk <= 0 || !canContinue()) return false;
   const fs = ManagedFsPlatform();
   final sibling = File(
     '${file.parent.path}${Platform.pathSeparator}.xveil-part-${_suffix()}',
@@ -44,8 +85,6 @@ Future<bool> writeStreamedFile({
   try {
     final stage = staging = await PrivateExportFile.open(sibling.path);
     stage.verifyVersion();
-    bool canContinue() => stillOurs?.call() != false;
-
     if (!canContinue()) return false;
     final boundWrites = (
       write: stage.write,
@@ -56,7 +95,9 @@ Future<bool> writeStreamedFile({
     var written = 0;
     while (written < size) {
       final want = min(size - written, chunk);
-      final part = await read(written, want);
+      final part = cancellation == null
+          ? await read(written, want)
+          : await cancellation.observe(() => read(written, want));
       if (part == null ||
           part.isEmpty ||
           part.length > want ||

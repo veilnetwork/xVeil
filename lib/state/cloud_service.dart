@@ -309,6 +309,7 @@ class CloudService implements ArchiveCloud {
   Future<void>? _reconcileWork;
   Future<List<DeviceSyncRecord>>? _recordsRead;
   final _readScope = AsyncReadScope();
+  final _closingEvents = StreamController<void>.broadcast(sync: true);
   Timer? _integrityTimer;
   Future<void>? _started, _closing;
   Future<void> _mutationChain = Future.value();
@@ -2793,6 +2794,10 @@ class CloudService implements ArchiveCloud {
   /// Whether this service has been closed and no longer accepts changes.
   bool get isClosed => _closed;
 
+  /// Revokes external observations as soon as close begins, not after the
+  /// service's storage and synchronization shutdown has finished.
+  Stream<void> get closing => _closingEvents.stream;
+
   Future<T> _trackImport<T>(Future<T> import) {
     final settled = import.then<void>(
       (_) {},
@@ -2829,7 +2834,11 @@ class CloudService implements ArchiveCloud {
   }
 
   Future<void> close() {
-    _closed = true;
+    if (!_closed) {
+      _closed = true;
+      _closingEvents.add(null);
+      unawaited(_closingEvents.close());
+    }
     _readScope.close();
     _autoReplicationQueue.clear();
     _nextPublication.clear();

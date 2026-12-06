@@ -205,6 +205,8 @@ class _MemoryExport implements ExportDocument {
   bool finished = false;
   bool aborted = false;
   int bytesWritten = 0;
+  Completer<void>? finishEntered, finishGate;
+  int aborts = 0;
 
   @override
   Future<void> write(List<int> part) async {
@@ -213,10 +215,15 @@ class _MemoryExport implements ExportDocument {
   }
 
   @override
-  Future<void> finish() async => finished = true;
+  Future<void> finish() async {
+    finishEntered?.complete();
+    await finishGate?.future;
+    finished = true;
+  }
 
   @override
   Future<void> abort() async {
+    aborts++;
     aborted = true;
     bytes.clear();
   }
@@ -2817,6 +2824,17 @@ void main() {
         secondDone = true;
         return value;
       });
+      final retired = CloudExportCancellation();
+      final cancelled = exportCloudItem(
+        service,
+        remote,
+        cancellation: retired,
+        pick: (_) async => fail('cancelled consumer must not open a picker'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      await retired.cancel();
+      expect(await cancelled, CloudExportResult.cancelled);
+      expect(firstDone || secondDone, isFalse);
       final destination = _MemoryExport();
       var picked = false;
       final export = exportCloudItem(
@@ -3035,6 +3053,36 @@ void main() {
       expect(await storage.hasFile(cid), isTrue);
     });
   }
+
+  test('cloud close aborts a pending document finish immediately', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final service = CloudService(
+      storage,
+      _FakeSync(_id(1)),
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(service.close);
+    final bytes = _bytes(24);
+    final item = await service.importContent(
+      name: 'fixture.bin',
+      size: bytes.length,
+      readRange: _reader(bytes),
+    );
+    final document = _MemoryExport()
+      ..finishEntered = Completer<void>()
+      ..finishGate = Completer<void>();
+    final saving = exportCloudItem(service, item, pick: (_) async => document);
+    await document.finishEntered!.future;
+    await service.close();
+    expect(document.aborted, isTrue);
+    expect(document.aborts, 1);
+    document.finishGate!.complete();
+    expect(await saving, CloudExportResult.cancelled);
+    expect(document.aborts, 1);
+  });
 
   test(
     'cloud export aborts when its identity closes during the picker',

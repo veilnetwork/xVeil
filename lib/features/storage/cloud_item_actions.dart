@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -9,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../l10n/app_localizations.dart';
 import '../../core/document_export.dart';
 import '../../core/filesystem_errors.dart';
+import '../../core/log.dart';
 import '../../data/storage/managed_fs_contract.dart';
 import '../../domain/chat_file_export.dart';
 import '../../domain/cloud.dart';
@@ -101,6 +103,19 @@ Future<CloudItem?> importPickedCloudFile(
   }
 }
 
+/// Owns one cloud export's observations and destination. Interrupting the
+/// caller does not cancel another consumer's shared content download.
+class CloudExportCancellation {
+  final _reads = ExportReadCancellation();
+  final _document = ChatFileExportCancellation();
+  bool get cancelled => _reads.cancelled;
+
+  Future<void> cancel() async {
+    _reads.cancel();
+    await _document.cancel();
+  }
+}
+
 /// Copy one item's content out of the volume and into an ordinary file.
 ///
 /// Verify each piece as it leaves local storage, even if the device has
@@ -110,14 +125,27 @@ Future<CloudExportResult> exportCloudItem(
   CloudItem item, {
   ExportDocumentPicker pick = openExportDocument,
   Future<bool> Function(Object)? onExportFailure,
+  bool Function()? stillOurs,
+  CloudExportCancellation? cancellation,
 }) async {
   if (item.contentId == null || item.deleted) return CloudExportResult.failed;
-  bool current() => !service.isClosed;
+  final owner = cancellation ?? CloudExportCancellation();
+  bool current() =>
+      !owner.cancelled && !service.isClosed && stillOurs?.call() != false;
   if (!current()) return CloudExportResult.cancelled;
+  final closing = service.closing.listen((_) {
+    unawaited(
+      owner.cancel().catchError((Object error) {
+        devLog(() => 'cloud: export cleanup failed (${error.runtimeType})');
+      }),
+    );
+  });
   try {
     // The bytes may live only on another device. Waiting for them is the whole
     // point of the action, so unlike a preview this one blocks.
-    final manifest = await service.prepareFileExport(item);
+    final manifest = await owner._reads.observe(
+      () => service.prepareFileExport(item),
+    );
     if (!current()) return CloudExportResult.cancelled;
     if (manifest == null) return CloudExportResult.failed;
     final name = safeCloudExportName(item.name);
@@ -141,6 +169,7 @@ Future<CloudExportResult> exportCloudItem(
           replaceExisting: false,
           onDestinationOccupied: chooseDestination,
           stillOurs: current,
+          cancellation: owner._reads,
         );
         if (!current()) return CloudExportResult.cancelled;
         return complete ? CloudExportResult.done : CloudExportResult.failed;
@@ -156,14 +185,23 @@ Future<CloudExportResult> exportCloudItem(
       size: manifest.size,
       manifest: manifest,
       stillOurs: current,
-      read: read,
+      read: (offset, want) => owner._reads.observe(() => read(offset, want)),
       pick: pick,
+      cancellation: owner._document,
     );
     return saved ? CloudExportResult.done : CloudExportResult.cancelled;
   } on DocumentExportException catch (error) {
     if (!current()) return CloudExportResult.cancelled;
-    if (await onExportFailure?.call(error) == true || !current()) {
-      return CloudExportResult.cancelled;
+    try {
+      if (await onExportFailure?.call(error) == true || !current()) {
+        return CloudExportResult.cancelled;
+      }
+    } catch (reviewError) {
+      devLog(
+        () =>
+            'cloud: export failure review failed (${reviewError.runtimeType})',
+      );
+      if (!current()) return CloudExportResult.cancelled;
     }
     return switch ((
       error.permissionDenied,
@@ -200,6 +238,8 @@ Future<CloudExportResult> exportCloudItem(
         : CloudExportResult.failed;
   } catch (_) {
     return current() ? CloudExportResult.failed : CloudExportResult.cancelled;
+  } finally {
+    await closing.cancel();
   }
 }
 

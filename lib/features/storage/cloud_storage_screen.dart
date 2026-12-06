@@ -9,6 +9,7 @@ import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/ids.dart';
+import '../../core/log.dart';
 import '../../data/storage/materialized_view.dart'
     show MaterializedViewUnreadable;
 import '../../domain/cloud.dart';
@@ -3049,6 +3050,7 @@ class _CloudItemTile extends StatefulWidget {
 
 class _CloudItemTileState extends State<_CloudItemTile> {
   bool _working = false;
+  CloudExportCancellation? _exportCancellation;
   bool? _local;
   CloudItem? _localNoteHead;
   Uint8List? _preview;
@@ -3062,6 +3064,13 @@ class _CloudItemTileState extends State<_CloudItemTile> {
   @override
   void didUpdateWidget(covariant _CloudItemTile oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.service, widget.service) ||
+        oldWidget.item.id != widget.item.id ||
+        oldWidget.item.revision != widget.item.revision ||
+        oldWidget.item.contentId != widget.item.contentId ||
+        oldWidget.item.deleted != widget.item.deleted) {
+      _retireExport();
+    }
     // Replica claims and integrity results can change without changing the
     // logical item's revision. Re-read local presence on every parent update
     // so the tile never keeps a stale "on this device" badge.
@@ -3133,32 +3142,63 @@ class _CloudItemTileState extends State<_CloudItemTile> {
     }
   }
 
+  void _retireExport() {
+    final cancellation = _exportCancellation;
+    if (cancellation == null || cancellation.cancelled) return;
+    unawaited(
+      cancellation.cancel().catchError((Object error) {
+        devLog(
+          () => 'cloud tile: export cleanup failed (${error.runtimeType})',
+        );
+      }),
+    );
+  }
+
+  @override
+  void dispose() {
+    _retireExport();
+    super.dispose();
+  }
+
   Future<void> _export() async {
     if (_working) return;
     final l = AppL10n.of(context);
     final messenger = ScaffoldMessenger.of(context);
+    final cancellation = CloudExportCancellation();
+    final service = widget.service;
+    final item = widget.item;
+    _exportCancellation = cancellation;
+    bool current() =>
+        mounted &&
+        !cancellation.cancelled &&
+        !service.isClosed &&
+        identical(widget.service, service) &&
+        widget.item.id == item.id &&
+        widget.item.revision == item.revision &&
+        widget.item.contentId == item.contentId &&
+        !widget.item.deleted;
     setState(() => _working = true);
     try {
       final result = await exportCloudItem(
-        widget.service,
-        widget.item,
-        pick: (name) => openReviewedExportDocument(
-          context,
-          name,
-          stillCurrent: () => mounted && !widget.service.isClosed,
-        ),
+        service,
+        item,
+        pick: (name) =>
+            openReviewedExportDocument(context, name, stillCurrent: current),
+        stillOurs: current,
+        cancellation: cancellation,
         onExportFailure: (error) async =>
-            mounted &&
-            !widget.service.isClosed &&
-            await showDocumentExportAccessFailure(context, error),
+            current() && await showDocumentExportAccessFailure(context, error),
       );
       // Cancelling the save dialog is not a failure and gets no report.
-      if (!mounted || result == CloudExportResult.cancelled) return;
+      if (!current() || result == CloudExportResult.cancelled) return;
       messenger.showSnackBar(
         SnackBar(content: Text(cloudExportResultText(l, result))),
       );
     } finally {
-      if (mounted) setState(() => _working = false);
+      if (identical(_exportCancellation, cancellation)) {
+        _exportCancellation = null;
+        if (mounted) setState(() => _working = false);
+      }
     }
   }
 

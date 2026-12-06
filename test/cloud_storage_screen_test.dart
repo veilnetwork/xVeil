@@ -9,9 +9,12 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:file_picker/file_picker.dart';
 import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/core/document_export.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/domain/cloud.dart';
@@ -387,6 +390,70 @@ void main() {
       findsOneWidget,
     );
     expect(await storage.loadFile(item.contentId!), orderedEquals(bytes));
+  });
+
+  testWidgets('leaving the cloud tile aborts a pending document export', (
+    tester,
+  ) async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final service = CloudService(
+      storage,
+      _Sync(),
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(() => unawaited(service.close().then((_) => storage.close())));
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    final item = await service.importContent(
+      name: 'export.bin',
+      size: bytes.length,
+      readRange: (offset, length) async =>
+          Uint8List.sublistView(bytes, offset, offset + length),
+    );
+    final finish = Completer<void>();
+    final calls = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final previousPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    messenger.setMockMethodCallHandler(documentExportChannel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'finish') await finish.future;
+      return call.method == 'open' ? {'id': 'fixture'} : null;
+    });
+    try {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [cloudServiceProvider.overrideWithValue(service)],
+          child: const MaterialApp(
+            locale: Locale('en'),
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: CloudStorageScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(ValueKey('cloud-item-menu-${item.id}')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save to a file…'));
+      for (var i = 0; i < 60 && !calls.contains('finish'); i++) {
+        await tester.pump();
+      }
+      expect(calls, ['open', 'write', 'finish']);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(calls, ['open', 'write', 'finish', 'abort']);
+      finish.complete();
+      await tester.pumpAndSettle();
+      expect(calls.where((method) => method == 'abort'), hasLength(1));
+      expect(tester.takeException(), isNull);
+    } finally {
+      if (!finish.isCompleted) finish.complete();
+      await tester.pumpWidget(const SizedBox.shrink());
+      messenger.setMockMethodCallHandler(documentExportChannel, null);
+      debugDefaultTargetPlatformOverride = previousPlatform;
+    }
   });
 
   testWidgets('shared-document invite stays explicit and can be rejected', (
