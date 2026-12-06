@@ -316,6 +316,7 @@ Future<void> _offerRenewal(
                 ? l.devicesRecoveryCodeHint
                 : l.devicesPhraseHint,
             isRecoveryCode: certificate,
+            credentialKind: material.sovereignCredentialKindOf(credential),
             additionalChoice: !configureTrust && binding != null
                 ? StatefulBuilder(
                     builder: (context, setState) => CheckboxListTile(

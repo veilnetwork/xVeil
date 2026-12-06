@@ -25,6 +25,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/features/onboarding/certificate_restore_input.dart';
+import 'package:xveil/domain/sovereign_recovery.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/l10n/app_localizations_en.dart';
 
@@ -34,7 +35,7 @@ Uint8List _certificateBytes(int fill) {
   final bytes = Uint8List(38);
   bytes.setAll(0, ascii.encode('XVRC'));
   bytes[4] = 1;
-  bytes[5] = 0;
+  bytes[5] = 1;
   for (var i = 6; i < 38; i++) {
     bytes[i] = fill;
   }
@@ -82,6 +83,64 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('file-only certificate restores only after explicit action', (
+    tester,
+  ) async {
+    final bytes = _certificateBytes(7);
+    bytes[4] = 2;
+    bytes[5] = 3;
+    final text = SovereignRecoveryCertificate.fromBytes(bytes).toText();
+    String? supplied;
+    await tester.pumpWidget(
+      host(
+        onSubmit: (_, secret) => supplied = secret,
+        pick: () async => text,
+        check: (_, secret) async => secret == recoveryFileOnlyConfirmation,
+      ),
+    );
+    await tester.tap(find.text(AppL10nEn().onboardRestorePickCertificate));
+    await tester.pumpAndSettle();
+    expect(find.text(AppL10nEn().recoveryFileOnlyRisk), findsOneWidget);
+    expect(
+      find.widgetWithText(TextField, AppL10nEn().onboardRestoreCodeLabel),
+      findsNothing,
+    );
+    expect(supplied, isNull);
+    await tester.ensureVisible(find.text(AppL10nEn().recoveryFileOnlyUse));
+    await tester.tap(find.text(AppL10nEn().recoveryFileOnlyUse));
+    await tester.pumpAndSettle();
+    expect(supplied, recoveryFileOnlyConfirmation);
+  });
+
+  testWidgets('password certificate preserves spaces and case', (tester) async {
+    final bytes = _certificateBytes(8);
+    bytes[4] = 2;
+    bytes[5] = 2;
+    final text = SovereignRecoveryCertificate.fromBytes(bytes).toText();
+    const password = ' A unique password ';
+    String? supplied;
+    await tester.pumpWidget(
+      host(
+        onSubmit: (_, secret) => supplied = secret,
+        pick: () async => text,
+        check: (_, secret) async => secret == password,
+      ),
+    );
+    await tester.tap(find.text(AppL10nEn().onboardRestorePickCertificate));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, AppL10nEn().recoveryPasswordLabel),
+      password,
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.text(AppL10nEn().onboardRestoreCertificateSubmit),
+    );
+    await tester.tap(find.text(AppL10nEn().onboardRestoreCertificateSubmit));
+    await tester.pumpAndSettle();
+    expect(supplied, password);
+  });
 
   Future<void> paste(WidgetTester tester, String text) async {
     await tester.enterText(

@@ -195,7 +195,11 @@ class _CertificateRestoreInputState extends State<CertificateRestoreInput> {
 
   /// Only the ends are trimmed. The code is base64url, where case is content:
   /// folding it the way a phrase is folded destroys a correct code.
-  String get _typedCode => _code.text.trim();
+  String get _typedCode => switch (_certificate?.protection) {
+    RecoveryProtection.fileOnly => recoveryFileOnlyConfirmation,
+    RecoveryProtection.password => _code.text,
+    _ => _code.text.trim(),
+  };
 
   Future<void> _submit(SovereignRecoveryCertificate certificate) async {
     if (_checking) return;
@@ -315,17 +319,24 @@ class _CertificateRestoreInputState extends State<CertificateRestoreInput> {
           ),
         ],
         const SizedBox(height: 12),
-        TextField(
-          controller: _code,
-          obscureText: true,
-          autocorrect: false,
-          enableSuggestions: false,
-          onChanged: (_) => setState(() => _codeRefused = false),
-          decoration: InputDecoration(
-            labelText: l.onboardRestoreCodeLabel,
-            helperText: l.onboardRestoreCodeHint,
+        if (certificate?.protection == RecoveryProtection.fileOnly)
+          Text(l.recoveryFileOnlyRisk, style: TextStyle(color: scheme.error))
+        else
+          TextField(
+            controller: _code,
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            onChanged: (_) => setState(() => _codeRefused = false),
+            decoration: InputDecoration(
+              labelText: certificate?.protection == RecoveryProtection.password
+                  ? l.recoveryPasswordLabel
+                  : l.onboardRestoreCodeLabel,
+              helperText: certificate?.protection == RecoveryProtection.password
+                  ? l.recoveryPasswordSaved
+                  : l.onboardRestoreCodeHint,
+            ),
           ),
-        ),
         if (_codeRefused) ...[
           const SizedBox(height: 8),
           Text(
@@ -336,7 +347,11 @@ class _CertificateRestoreInputState extends State<CertificateRestoreInput> {
         const SizedBox(height: 16),
         FilledButton(
           onPressed: ready ? () => _submit(certificate) : null,
-          child: Text(l.onboardRestoreCertificateSubmit),
+          child: Text(
+            certificate?.protection == RecoveryProtection.fileOnly
+                ? l.recoveryFileOnlyUse
+                : l.onboardRestoreCertificateSubmit,
+          ),
         ),
         if (_checking)
           const Padding(

@@ -29,7 +29,7 @@ import '../../core/ids.dart';
 import '../../data/node/identity_config_fields.dart';
 import '../../data/transport/bootstrap_invite.dart';
 import '../../data/node/sovereign_identity_material.dart'
-    show isRecoveryCertificate;
+    show isRecoveryCertificate, sovereignCredentialKindOf;
 import '../../domain/data_transfer.dart';
 import '../common/archive_error_text.dart';
 import '../common/shown_cause.dart';
@@ -101,6 +101,7 @@ class ArchivePreview {
   /// it. Asking for the wrong one fails on a perfectly good archive.
   bool get credentialIsCertificate =>
       credential != null && isRecoveryCertificate(credential!);
+  String? get credentialKind => sovereignCredentialKindOf(credential);
 }
 
 /// Picks an archive, reads its header and its identity, or reports why not.
@@ -245,8 +246,11 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
   }
 
   Future<void> _take(ArchivePreview preview) async {
-    if (_busy || _checking || _identityMismatch ||
-        !identical(preview, _preview) || preview.identityDescriptionMismatch) {
+    if (_busy ||
+        _checking ||
+        _identityMismatch ||
+        !identical(preview, _preview) ||
+        preview.identityDescriptionMismatch) {
       return;
     }
     final credential = preview.credential;
@@ -273,13 +277,16 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
     final secret = normalizeSovereignSecret(
       _secret.text,
       isRecoveryCode: preview.credentialIsCertificate,
+      credentialKind: preview.credentialKind,
     );
     try {
       NodeId? owner;
       try {
         owner = await widget.check(credential, secret);
       } catch (e) {
-        devLog(() => 'xVeil[restore]: credential check failed (${e.runtimeType})');
+        devLog(
+          () => 'xVeil[restore]: credential check failed (${e.runtimeType})',
+        );
       }
       if (!mounted || !identical(preview, _preview)) return;
       if (owner == null) {
@@ -312,9 +319,7 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
             ],
           ),
         );
-        if (accepted != true ||
-            !mounted ||
-            !identical(preview, _preview)) {
+        if (accepted != true || !mounted || !identical(preview, _preview)) {
           return;
         }
       }
@@ -329,8 +334,10 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
     final l = AppL10n.of(context);
     final scheme = Theme.of(context).colorScheme;
     final preview = _preview;
-    final mismatch = _identityMismatch ||
-        (preview != null && !_needsPassword &&
+    final mismatch =
+        _identityMismatch ||
+        (preview != null &&
+            !_needsPassword &&
             preview.identityDescriptionMismatch);
     final usable =
         !mismatch &&
@@ -341,7 +348,9 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
         // An archive that carries the credential cannot be taken without the
         // secret that opens it. Taking the node config alone is exactly the
         // half-restore this step exists to stop.
-        (preview.credential == null || _secret.text.trim().isNotEmpty);
+        (preview.credential == null ||
+            isFileOnlyCredentialKind(preview.credentialKind) ||
+            _secret.text.isNotEmpty);
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -371,9 +380,7 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
               autocorrect: false,
               enableSuggestions: false,
               onChanged: (_) => setState(() {}),
-              onSubmitted: _busy
-                  ? null
-                  : (_) => _choose(reuseLast: true),
+              onSubmitted: _busy ? null : (_) => _choose(reuseLast: true),
               decoration: InputDecoration(
                 labelText: l.onboardArchivePasswordLabel,
               ),
@@ -440,31 +447,33 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
           ],
           if (_badReason != null) ...[
             const SizedBox(height: 4),
-            Text(
-              _badReason!,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+            Text(_badReason!, style: Theme.of(context).textTheme.bodySmall),
           ],
           if (preview?.credential != null) ...[
             const SizedBox(height: 16),
             // WHICH secret, named by the credential rather than guessed. An
             // XVRC is opened by its code and an XVSB by the words, and asking
             // for the wrong one fails on a perfectly good archive.
-            TextField(
-              controller: _secret,
-              enabled: !_checking && !_busy,
-              obscureText: true,
-              autocorrect: false,
-              enableSuggestions: false,
-              onChanged: (_) => setState(() => _secretRefused = false),
-              decoration: InputDecoration(
-                labelText: preview!.credentialIsCertificate
-                    ? l.onboardRestoreCodeLabel
-                    : l.onboardArchiveSecretPhrase,
-                helperText: l.onboardArchiveSecretWhy,
-                helperMaxLines: 3,
+            if (isFileOnlyCredentialKind(preview!.credentialKind))
+              Text(l.recoveryFileOnlyRisk)
+            else
+              TextField(
+                controller: _secret,
+                enabled: !_checking && !_busy,
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (_) => setState(() => _secretRefused = false),
+                decoration: InputDecoration(
+                  labelText: isPasswordCredentialKind(preview.credentialKind)
+                      ? l.recoveryPasswordLabel
+                      : preview.credentialIsCertificate
+                      ? l.onboardRestoreCodeLabel
+                      : l.onboardArchiveSecretPhrase,
+                  helperText: l.onboardArchiveSecretWhy,
+                  helperMaxLines: 3,
+                ),
               ),
-            ),
             if (_secretRefused) ...[
               const SizedBox(height: 8),
               Text(

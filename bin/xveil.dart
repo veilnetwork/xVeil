@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:xveil/domain/sovereign_recovery.dart';
 import 'package:xveil/api/api_server.dart' show ApiCapabilities, openApiSpec;
 import 'package:xveil/headless/headless_config.dart';
 import 'package:xveil/headless/headless_runtime.dart';
@@ -135,9 +136,14 @@ Future<void> _run(List<String> args) async {
       acceptReadable ||
       Platform.environment[kAcceptReadableSecretFilesEnv] == '1';
 
-  Future<String> readSecret(String path, String label) => readSecretFile(
+  Future<String> readSecret(
+    String path,
+    String label, {
+    bool preserveWhitespace = false,
+  }) => readSecretFile(
     path,
     label,
+    preserveWhitespace: preserveWhitespace,
     acceptUnchecked: acceptUnchecked,
     acceptReadable: acceptReadable,
     acceptedDirectoryAcls: acceptedDirectoryAcls,
@@ -150,9 +156,6 @@ Future<void> _run(List<String> args) async {
   final password = passwordFile == null
       ? _readSecretFromTerminal('Store password: ')
       : await readSecret(passwordFile, 'password');
-  final phrase = phraseFile == null
-      ? null
-      : await readSecret(phraseFile, 'identity phrase');
   // Read with the SAME care as the phrase: the certificate carries the
   // master's Falcon half, which exists nowhere else.
   //
@@ -164,6 +167,17 @@ Future<void> _run(List<String> args) async {
   final credential = credentialFile == null
       ? null
       : await readSecret(credentialFile, 'identity credential');
+  final passwordProtected =
+      credential != null &&
+      SovereignRecoveryCertificate.parse(credential).protection ==
+          RecoveryProtection.password;
+  final phrase = phraseFile == null
+      ? null
+      : await readSecret(
+          phraseFile,
+          'identity secret',
+          preserveWhitespace: passwordProtected,
+        );
   final token = tokenFile == null
       ? null
       : await readSecret(tokenFile, 'API token');

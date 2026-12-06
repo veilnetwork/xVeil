@@ -200,8 +200,15 @@ class HeadlessRuntime {
       // identity's credential lives.
       final joining =
           identityCredential != null && identityCredential.trim().isNotEmpty;
+      var effectiveIdentityPhrase = identityPhrase;
       if (joining) {
         final cert = SovereignRecoveryCertificate.parse(identityCredential);
+        if (cert.protection == RecoveryProtection.fileOnly) {
+          effectiveIdentityPhrase = recoveryFileOnlyConfirmation;
+          stderr.writeln(
+            'xveil: WARNING — the recovery file alone grants control of this identity.',
+          );
+        }
         await storage.storeFile(
           kSovereignBundleSetting,
           cert.bytes,
@@ -233,7 +240,7 @@ class HeadlessRuntime {
         bootstrapPeers: config.bootstrapPeers,
         udpReflectors: config.udpReflectors,
         obfs4Psk: psk,
-        identityPhrase: identityPhrase,
+        identityPhrase: effectiveIdentityPhrase,
         // A certificate means this is a RESTORE, and the flag is what makes
         // this device mine a key of its own instead of deriving one from the
         // shared phrase. Both halves of "a second device" or neither.

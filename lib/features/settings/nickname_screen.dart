@@ -7,6 +7,7 @@ import '../../routing/back_affordance.dart';
 import '../../state/nickname_controller.dart';
 import '../../state/group_service_providers.dart';
 import 'sovereign_secret_dialog.dart';
+import '../../domain/sovereign_secret.dart';
 
 /// Settings → Identities & account → Nickname: claim a public @name for the
 /// ACTIVE (sovereign) identity. Availability check → chunked PoW mining with
@@ -43,8 +44,8 @@ class _NicknameScreenState extends ConsumerState<NicknameScreen> {
     if (svc == null) return null;
     // Ask for the secret this identity actually uses: a certificate is
     // unlocked by a CODE, not by the recovery phrase.
-    final usesCertificate =
-        await svc.sovereignCredentialKind() == 'certificate';
+    final kind = await svc.sovereignCredentialKind();
+    final usesCertificate = isRecoveryCredentialKind(kind);
     if (!mounted) return null;
     final secret = await showDialog<String>(
       context: context,
@@ -56,6 +57,7 @@ class _NicknameScreenState extends ConsumerState<NicknameScreen> {
             ? l.devicesRecoveryCodeHint
             : l.devicesPhraseHint,
         isRecoveryCode: usesCertificate,
+        credentialKind: kind,
       ),
     );
     if (secret == null || secret.isEmpty || !mounted) return null;

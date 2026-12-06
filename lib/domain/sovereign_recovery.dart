@@ -16,13 +16,41 @@ const int kMaxRecoveryCertificateTextChars = 24 * 1024;
 const int kMaxRecoveryCertificateFileBytes =
     3 * kMaxRecoveryCertificateTextChars + 3;
 
+enum RecoveryProtection {
+  code(1),
+  password(2),
+  fileOnly(3);
+
+  const RecoveryProtection(this.wire);
+  final int wire;
+  String get credentialKind => switch (this) {
+    RecoveryProtection.code => 'certificate',
+    RecoveryProtection.password => 'certificate-password',
+    RecoveryProtection.fileOnly => 'certificate-file',
+  };
+}
+
+/// Public confirmation marker for a deliberately unprotected certificate.
+/// It is not a password and must never be presented as one.
+const recoveryFileOnlyConfirmation = 'xveil-file-only-confirmed';
+
+RecoveryProtection recoveryProtectionOf(Uint8List bytes) {
+  if (bytes.length < 6) throw const FormatException('invalid certificate');
+  if (bytes[4] == 1 && bytes[5] == 1) return RecoveryProtection.code;
+  if (bytes[4] == 2 && bytes[5] == 2) return RecoveryProtection.password;
+  if (bytes[4] == 2 && bytes[5] == 3) return RecoveryProtection.fileOnly;
+  throw const FormatException('unsupported recovery protection');
+}
+
 class SovereignRecoveryCertificate {
-  SovereignRecoveryCertificate._(this.bytes, this.nodeId);
+  SovereignRecoveryCertificate._(this.bytes, this.nodeId, this.protection);
 
   final Uint8List bytes;
   final NodeId nodeId;
+  final RecoveryProtection protection;
 
   static const _prefix = 'xveil-recovery:v1:';
+  static const _v2Prefix = 'xveil-recovery:v2:';
   static const _maxBytes = _maxCertificateBytes;
   static const _maxText = kMaxRecoveryCertificateTextChars;
 
@@ -30,13 +58,13 @@ class SovereignRecoveryCertificate {
     if (bytes.length < 38 || bytes.length > _maxBytes) {
       throw const FormatException('invalid recovery certificate size');
     }
-    if (ascii.decode(bytes.sublist(0, 4), allowInvalid: true) != 'XVRC' ||
-        bytes[4] != 1) {
-      throw const FormatException('not an XVRC v1 certificate');
+    if (ascii.decode(bytes.sublist(0, 4), allowInvalid: true) != 'XVRC') {
+      throw const FormatException('not an XVRC certificate');
     }
     return SovereignRecoveryCertificate._(
       Uint8List.fromList(bytes),
       NodeId(Uint8List.fromList(bytes.sublist(6, 38))),
+      recoveryProtectionOf(bytes),
     );
   }
 
@@ -58,7 +86,9 @@ class SovereignRecoveryCertificate {
     if (text.length > _maxText) {
       throw const FormatException('not an xVeil recovery certificate');
     }
-    final start = text.indexOf(_prefix);
+    final v1 = text.indexOf(_prefix);
+    final v2 = text.indexOf(_v2Prefix);
+    final start = v1 >= 0 && (v2 < 0 || v1 < v2) ? v1 : v2;
     if (start < 0) {
       throw const FormatException('not an xVeil recovery certificate');
     }
@@ -90,16 +120,22 @@ class SovereignRecoveryCertificate {
       final exact = declared == null
           ? raw
           : raw.substring(0, min(raw.length, (declared * 4 + 2) ~/ 3));
-      return SovereignRecoveryCertificate.fromBytes(
+      final certificate = SovereignRecoveryCertificate.fromBytes(
         _decode(exact, exact.length),
       );
+      if (value.startsWith(_v2Prefix) !=
+          (certificate.protection != RecoveryProtection.code)) {
+        throw const FormatException('recovery certificate version mismatch');
+      }
+      return certificate;
     } catch (e) {
       if (e is FormatException) rethrow;
       throw const FormatException('invalid recovery certificate');
     }
   }
 
-  String toText() => '$_prefix${base64Url.encode(bytes).replaceAll('=', '')}';
+  String toText() =>
+      '${protection == RecoveryProtection.code ? _prefix : _v2Prefix}${base64Url.encode(bytes).replaceAll('=', '')}';
 }
 
 /// The length an XVRC header declares for itself, or null when the header is
@@ -124,7 +160,11 @@ int? _declaredLength(Uint8List bytes) {
       bytes[3] != 0x43) {
     return null;
   }
-  if (bytes[5] != 1) return null; // KDF_ARGON2ID
+  try {
+    recoveryProtectionOf(bytes);
+  } on FormatException {
+    return null;
+  }
   final saltLen = bytes[47];
   if (saltLen != 16) return null;
   final nonceLenAt = headerBeforeSalt + saltLen;

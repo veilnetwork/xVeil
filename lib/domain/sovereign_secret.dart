@@ -1,3 +1,5 @@
+import 'sovereign_recovery.dart';
+
 // The one rule for reading back the secret that unlocks a sovereign identity.
 //
 // It has to be one rule because the same phrase is typed into three different
@@ -22,6 +24,15 @@
 /// phrase.
 const int kSovereignPhraseWords = 24;
 
+bool isRecoveryCredentialKind(String? kind) =>
+    kind == 'certificate' ||
+    kind == 'certificate-password' ||
+    kind == 'certificate-file';
+
+bool isFileOnlyCredentialKind(String? kind) => kind == 'certificate-file';
+
+bool isPasswordCredentialKind(String? kind) => kind == 'certificate-password';
+
 /// Upper bound for an encrypted sovereign bundle or recovery certificate.
 /// A hybrid bundle currently takes about 2.3 KiB before base64 encoding.
 const int kMaxSovereignCredentialBytes = 16 * 1024;
@@ -37,7 +48,16 @@ const int kMaxSovereignCredentialBytes = 16 * 1024;
 /// code. So the kind has to be known, and the caller that knows it is the one
 /// that already asked `sovereignCredentialKind` to decide what to call the
 /// field.
-String normalizeSovereignSecret(String raw, {required bool isRecoveryCode}) {
+String normalizeSovereignSecret(
+  String raw, {
+  required bool isRecoveryCode,
+  String? credentialKind,
+}) {
+  if (isFileOnlyCredentialKind(credentialKind)) {
+    return recoveryFileOnlyConfirmation;
+  }
+  // A chosen password is byte-exact; spaces and case may be meaningful.
+  if (isPasswordCredentialKind(credentialKind)) return raw;
   final trimmed = raw.trim();
   if (isRecoveryCode) return trimmed;
   if (trimmed.isEmpty) return '';

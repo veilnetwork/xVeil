@@ -5,6 +5,26 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/domain/sovereign_recovery.dart';
 
 void main() {
+  test('v2 protection is explicit and cannot be relabeled as a v1 file', () {
+    for (final mode in [
+      RecoveryProtection.password,
+      RecoveryProtection.fileOnly,
+    ]) {
+      final bytes = Uint8List(96)..setAll(0, 'XVRC'.codeUnits);
+      bytes[4] = 2;
+      bytes[5] = mode.wire;
+      final cert = SovereignRecoveryCertificate.fromBytes(bytes);
+      expect(cert.protection, mode);
+      expect(cert.toText(), startsWith('xveil-recovery:v2:'));
+      expect(SovereignRecoveryCertificate.parse(cert.toText()).bytes, bytes);
+      expect(
+        () => SovereignRecoveryCertificate.parse(
+          cert.toText().replaceFirst(':v2:', ':v1:'),
+        ),
+        throwsFormatException,
+      );
+    }
+  });
   test('XVRC copy text round-trips and exposes the bound node id', () {
     final bytes = Uint8List(96);
     bytes.setAll(0, 'XVRC'.codeUnits);

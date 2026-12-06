@@ -13,6 +13,7 @@
 import 'package:flutter/material.dart';
 
 import '../../domain/sovereign_secret.dart';
+import '../../l10n/app_localizations.dart';
 
 /// Asks for the secret, and owns the controller that holds it.
 ///
@@ -30,6 +31,7 @@ class SovereignSecretDialog extends StatefulWidget {
     required this.fieldLabel,
     required this.helperText,
     required this.isRecoveryCode,
+    this.credentialKind,
     this.explanation,
     this.additionalChoice,
   });
@@ -50,6 +52,7 @@ class SovereignSecretDialog extends StatefulWidget {
   /// base64url, where case IS content. Passing the wrong one here silently
   /// destroys a correct code, so it is required rather than defaulted.
   final bool isRecoveryCode;
+  final String? credentialKind;
   final String? explanation;
   final Widget? additionalChoice;
 
@@ -69,6 +72,9 @@ class _SovereignSecretDialogState extends State<SovereignSecretDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final l = AppL10n.of(context);
+    final fileOnly = isFileOnlyCredentialKind(widget.credentialKind);
+    final password = isPasswordCredentialKind(widget.credentialKind);
     return AlertDialog(
       title: Text(widget.title),
       content: SingleChildScrollView(
@@ -80,15 +86,22 @@ class _SovereignSecretDialogState extends State<SovereignSecretDialog> {
               Text(widget.explanation!),
               const SizedBox(height: 16),
             ],
-            TextField(
-              controller: _secret,
-              obscureText: true,
-              maxLines: 1,
-              decoration: InputDecoration(
-                labelText: widget.fieldLabel,
-                helperText: widget.helperText,
+            if (fileOnly)
+              Text(l.recoveryFileOnlyRisk)
+            else
+              TextField(
+                controller: _secret,
+                obscureText: true,
+                maxLines: 1,
+                decoration: InputDecoration(
+                  labelText: password
+                      ? l.recoveryPasswordLabel
+                      : widget.fieldLabel,
+                  helperText: password
+                      ? l.recoveryPasswordSaved
+                      : widget.helperText,
+                ),
               ),
-            ),
             if (widget.additionalChoice != null) ...[
               const SizedBox(height: 12),
               widget.additionalChoice!,
@@ -107,6 +120,7 @@ class _SovereignSecretDialogState extends State<SovereignSecretDialog> {
             normalizeSovereignSecret(
               _secret.text,
               isRecoveryCode: widget.isRecoveryCode,
+              credentialKind: widget.credentialKind,
             ),
           ),
           child: Text(widget.confirmLabel),

@@ -297,7 +297,7 @@ final identityRecoveryProvider =
         final saved = await storage.getSetting(
           material.kRecoveryCertificateSavedSetting,
         ) == '1';
-        if (kind == 'certificate') {
+        if (kind != null && kind.startsWith('certificate')) {
           return (state: IdentityRecoveryState.certificate, saved: saved);
         }
         if (kind == 'phrase') {

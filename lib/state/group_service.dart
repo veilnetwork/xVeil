@@ -33,6 +33,7 @@ import '../core/diagnostic_space_discovery.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
 import '../domain/clear_policy.dart';
+import '../domain/sovereign_recovery.dart';
 import '../domain/clear_request.dart';
 import '../crypto/blake3.dart';
 import '../crypto/sovereign_signature_cache.dart';
@@ -21135,7 +21136,11 @@ class GroupService implements ArchiveGroups {
   /// Export a fresh XVRC + independent 256-bit code from the current XVSB or
   /// XVRC credential. Decrypted key bytes never enter Dart.
   Future<({Uint8List certificate, String code, NodeId nodeId})?>
-  exportRecoveryCertificate(String currentSecret) async {
+  exportRecoveryCertificate(
+    String currentSecret, {
+    RecoveryProtection protection = RecoveryProtection.code,
+    String? password,
+  }) async {
     // Not after dispose. This produces a LONG-LIVED capability — the
     // certificate and the code that unlocks it, the pair that reconstructs
     // this identity's signer — and the sheet that shows it stays on screen
@@ -21153,11 +21158,16 @@ class GroupService implements ArchiveGroups {
       credential = await localSovereignBundle();
     }
     if (credential == null) return null;
-    final code = veil.generateSovereignRecoveryCode();
+    final code = switch (protection) {
+      RecoveryProtection.code => veil.generateSovereignRecoveryCode(),
+      RecoveryProtection.password => password ?? (throw ArgumentError('missing password')),
+      RecoveryProtection.fileOnly => recoveryFileOnlyConfirmation,
+    };
     final certificate = veil.exportSovereignRecoveryCertificate(
       credential,
       currentSecret,
       code,
+      protection: protection.wire,
     );
     final signer = NativeSovereignGroupSigner.openRecoveryCertificate(
       certificate,

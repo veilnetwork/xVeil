@@ -126,6 +126,7 @@ String? unverifiableSecretFileReason({required bool isWindows}) => isWindows
 Future<String> readSecretFile(
   String path,
   String label, {
+  bool preserveWhitespace = false,
   bool acceptUnchecked = false,
   bool acceptReadable = false,
   Set<String> acceptedDirectoryAcls = const {},
@@ -133,6 +134,11 @@ Future<String> readSecretFile(
   void Function(String warning)? warn,
   PosixFileFacts? Function(String) readFacts = posixLstat,
 }) async {
+  String decodeSecret(List<int> bytes) {
+    final text = utf8.decode(bytes);
+    return preserveWhitespace ? text : text.trim();
+  }
+
   final windows = isWindows ?? Platform.isWindows;
   // THE one call, when the host can answer it. `isWindows: true` deliberately
   // forgoes it even on a POSIX machine: that injection exists to exercise the
@@ -313,9 +319,9 @@ Future<String> readSecretFile(
     // necessarily a SMALL one, and `readAsString` read whatever was there —
     // so a secret file the operator points at by mistake became the daemon's
     // heap before any of the checks below got to run (report9 X-04).
-    final value = utf8
-        .decode(await _readBounded(path, label, kSecretFileMaxBytes))
-        .trim();
+    final value = decodeSecret(
+      await _readBounded(path, label, kSecretFileMaxBytes),
+    );
     final after = readFacts(path);
     if (after == null ||
         !before.sameObjectAs(after) ||
@@ -346,9 +352,9 @@ Future<String> readSecretFile(
   }
 
   if (acl != null) {
-    final value = utf8
-        .decode(await _readBounded(path, label, kSecretFileMaxBytes))
-        .trim();
+    final value = decodeSecret(
+      await _readBounded(path, label, kSecretFileMaxBytes),
+    );
     final after = win.inspect(windowsPath, includeApprovedAcl: true);
     if (!after.sameObject(acl) ||
         after.ownerOnly != acl.ownerOnly ||
@@ -372,9 +378,9 @@ Future<String> readSecretFile(
       !windows && beforeStat.mode & 0x3f != 0) {
     throw StateError('$label file $path changed during the permission check.');
   }
-  final value = utf8
-      .decode(await _readBounded(path, label, kSecretFileMaxBytes))
-      .trim();
+  final value = decodeSecret(
+    await _readBounded(path, label, kSecretFileMaxBytes),
+  );
   final afterStat = await File(path).stat();
   if (FileSystemEntity.typeSync(path, followLinks: false) !=
           FileSystemEntityType.file ||

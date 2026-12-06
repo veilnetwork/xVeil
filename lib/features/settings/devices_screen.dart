@@ -48,6 +48,7 @@ import '../common/relative_time.dart';
 import '../../core/secure_screen.dart';
 
 import 'sovereign_secret_dialog.dart';
+import 'recovery_protection_picker.dart';
 
 /// How long a device-group snapshot send is allowed to take before the person
 /// is told something instead of nothing.
@@ -472,7 +473,8 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   }
 
   Future<void> _renewDelegation() async {
-    final expired = ref.read(deviceDelegationHealthProvider).state ==
+    final expired =
+        ref.read(deviceDelegationHealthProvider).state ==
         DeviceDelegationState.expired;
     await offerDeviceDelegationRenewal(context, ref, expired: expired);
     if (mounted) await _reload();
@@ -592,7 +594,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
         identical(ref.read(realStackProvider), stack);
 
     final l = AppL10n.of(context);
-    final usesCertificate = _credentialKind == 'certificate';
+    final usesCertificate = isRecoveryCredentialKind(_credentialKind);
     final words = await showDialog<String>(
       context: context,
       builder: (dialog) => SovereignSecretDialog(
@@ -603,6 +605,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
             ? l.devicesRecoveryCodeHint
             : l.devicesPhraseHint,
         isRecoveryCode: usesCertificate,
+        credentialKind: _credentialKind,
       ),
     );
     if (words == null || words.isEmpty || !isCurrent()) return;
@@ -796,8 +799,12 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
               final unavailable = health == DeviceDelegationState.unavailable;
               final scheme = Theme.of(context).colorScheme;
               final problem = expired || unavailable;
-              final bg = problem ? scheme.errorContainer : scheme.secondaryContainer;
-              final fg = problem ? scheme.onErrorContainer : scheme.onSecondaryContainer;
+              final bg = problem
+                  ? scheme.errorContainer
+                  : scheme.secondaryContainer;
+              final fg = problem
+                  ? scheme.onErrorContainer
+                  : scheme.onSecondaryContainer;
               return Card(
                 margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
                 color: bg,
@@ -807,19 +814,27 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                     color: fg,
                   ),
                   title: Text(
-                    expired ? l.deviceDelegationExpiredHeadline :
-                    unavailable ? l.deviceDelegationUnavailableHeadline : l.devicesDelegationExpiringTitle,
+                    expired
+                        ? l.deviceDelegationExpiredHeadline
+                        : unavailable
+                        ? l.deviceDelegationUnavailableHeadline
+                        : l.devicesDelegationExpiringTitle,
                     style: TextStyle(color: fg),
                   ),
                   subtitle: Text(
-                    expired ? l.deviceDelegationExpiredDetail :
-                    unavailable ? l.deviceDelegationUnavailableDetail : l.devicesDelegationExpiringBody,
+                    expired
+                        ? l.deviceDelegationExpiredDetail
+                        : unavailable
+                        ? l.deviceDelegationUnavailableDetail
+                        : l.devicesDelegationExpiringBody,
                     style: TextStyle(color: fg),
                   ),
-                  trailing: unavailable ? null : TextButton(
-                    onPressed: _renewDelegation,
-                    child: Text(l.devicesRenewNow),
-                  ),
+                  trailing: unavailable
+                      ? null
+                      : TextButton(
+                          onPressed: _renewDelegation,
+                          child: Text(l.devicesRenewNow),
+                        ),
                   onTap: unavailable ? null : _renewDelegation,
                 ),
               );
@@ -1015,6 +1030,10 @@ class _RecoveryExportSheet extends StatefulWidget {
 
 class _RecoveryExportSheetState extends State<_RecoveryExportSheet> {
   final _secret = TextEditingController();
+  final _password = TextEditingController();
+  final _confirmation = TextEditingController();
+  RecoveryProtection _protection = RecoveryProtection.code;
+  bool _fileAccepted = false;
   String? _certificate;
   String? _code;
   NodeId? _nodeId;
@@ -1035,10 +1054,22 @@ class _RecoveryExportSheetState extends State<_RecoveryExportSheet> {
   void dispose() {
     _secret.clear();
     _secret.dispose();
+    _password.clear();
+    _password.dispose();
+    _confirmation.clear();
+    _confirmation.dispose();
     super.dispose();
   }
 
   Future<void> _create() async {
+    if (!validRecoveryProtection(
+      _protection,
+      _password.text,
+      _confirmation.text,
+      _fileAccepted,
+    )) {
+      return;
+    }
     // Read by the SAME rule the phrase was written by. The native side
     // normalizes nothing — the secret goes into the KDF as raw bytes — so a
     // pasted phrase carrying a newline between two lines, a double space after
@@ -1047,17 +1078,25 @@ class _RecoveryExportSheetState extends State<_RecoveryExportSheet> {
     // base64url, where case is content.
     final secret = normalizeSovereignSecret(
       _secret.text,
-      isRecoveryCode: widget.credentialKind == 'certificate',
+      isRecoveryCode: isRecoveryCredentialKind(widget.credentialKind),
+      credentialKind: widget.credentialKind,
     );
     _secret.clear();
     if (secret.isEmpty) return;
+    final newPassword = _password.text;
+    _password.clear();
+    _confirmation.clear();
     setState(() {
       _busy = true;
       _failed = false;
       _secretDidNotFit = false;
     });
     try {
-      final exported = await widget.service.exportRecoveryCertificate(secret);
+      final exported = await widget.service.exportRecoveryCertificate(
+        secret,
+        protection: _protection,
+        password: newPassword,
+      );
       // The secret is in hand for this operation anyway. Carrying the
       // delegation forward with it is the difference between a person who
       // never sees a renewal prompt and one who is asked again in a week.
@@ -1131,7 +1170,7 @@ class _RecoveryExportSheetState extends State<_RecoveryExportSheet> {
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
-    final usesCertificate = widget.credentialKind == 'certificate';
+    final usesCertificate = isRecoveryCredentialKind(widget.credentialKind);
     // The one screen in the app that shows a sovereign recovery capability:
     // the certificate AND the code that unlocks it, at the same time. A
     // screenshot, a screen recording or a shoulder is enough to reconstruct
@@ -1161,28 +1200,37 @@ class _RecoveryExportSheetState extends State<_RecoveryExportSheet> {
             ),
             const SizedBox(height: 12),
             if (_certificate == null) ...[
-              TextField(
-                controller: _secret,
-                // Masked, and staying masked. A reveal toggle would read the
-                // secret back onto the screen, and `ssh_private_key_field_test`
-                // holds the invariant that a secret input either carries
-                // `obscureText: true` or goes through the widget that brings
-                // the screenshot guard with it. The word count below is the
-                // signal a bad paste actually needs, and it costs nothing.
-                obscureText: true,
-                autocorrect: false,
-                enableSuggestions: false,
-                onChanged: (_) => setState(() {}),
-                decoration: InputDecoration(
-                  labelText: usesCertificate
-                      ? l.devicesRecoveryCode
-                      : l.devicesPhrase,
-                  helperText: usesCertificate
-                      ? l.devicesRecoveryCodeHint
-                      : l.devicesPhraseHint,
+              Text(l.recoveryReissueWarning),
+              const SizedBox(height: 12),
+              if (isFileOnlyCredentialKind(widget.credentialKind))
+                Text(l.recoveryFileOnlyRisk)
+              else
+                TextField(
+                  controller: _secret,
+                  // Masked, and staying masked. A reveal toggle would read the
+                  // secret back onto the screen, and `ssh_private_key_field_test`
+                  // holds the invariant that a secret input either carries
+                  // `obscureText: true` or goes through the widget that brings
+                  // the screenshot guard with it. The word count below is the
+                  // signal a bad paste actually needs, and it costs nothing.
+                  obscureText: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    labelText: isPasswordCredentialKind(widget.credentialKind)
+                        ? l.recoveryPasswordLabel
+                        : usesCertificate
+                        ? l.devicesRecoveryCode
+                        : l.devicesPhrase,
+                    helperText: isPasswordCredentialKind(widget.credentialKind)
+                        ? l.recoveryPasswordSaved
+                        : usesCertificate
+                        ? l.devicesRecoveryCodeHint
+                        : l.devicesPhraseHint,
+                  ),
+                  onSubmitted: _busy ? null : (_) => _create(),
                 ),
-                onSubmitted: _busy ? null : (_) => _create(),
-              ),
               // The one signal a masked field can honestly give. A phrase
               // pasted with a stray line break counts 25 against 24, and a
               // dropped word counts 23 — both invisible in a row of dots, and
@@ -1198,14 +1246,43 @@ class _RecoveryExportSheetState extends State<_RecoveryExportSheet> {
                 ),
               ],
               const SizedBox(height: 16),
+              RecoveryProtectionPicker(
+                protection: _protection,
+                onProtectionChanged: (value) => setState(() {
+                  _protection = value;
+                  _fileAccepted = false;
+                  _password.clear();
+                  _confirmation.clear();
+                }),
+                password: _password,
+                confirmation: _confirmation,
+                accepted: _fileAccepted,
+                onAccepted: (value) => setState(() => _fileAccepted = value),
+                onPasswordChanged: () => setState(() {}),
+                enabled: !_busy,
+              ),
+              const SizedBox(height: 12),
               FilledButton.icon(
-                onPressed: _busy ? null : _create,
+                onPressed:
+                    _busy ||
+                        !validRecoveryProtection(
+                          _protection,
+                          _password.text,
+                          _confirmation.text,
+                          _fileAccepted,
+                        )
+                    ? null
+                    : _create,
                 icon: const Icon(Icons.key_outlined),
                 label: Text(l.devicesCreateRecovery),
               ),
             ] else ...[
               Text(
-                l.devicesCertificateWarning,
+                _protection == RecoveryProtection.code
+                    ? l.devicesCertificateWarning
+                    : _protection == RecoveryProtection.password
+                    ? l.recoveryPasswordSaved
+                    : l.recoveryFileOnlyRisk,
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
               const SizedBox(height: 12),
@@ -1223,12 +1300,14 @@ class _RecoveryExportSheetState extends State<_RecoveryExportSheet> {
                 label: Text(l.devicesSaveCertificate),
               ),
               const SizedBox(height: 8),
-              SecretText(_code!),
-              SecretCopyButton(
-                label: l.devicesCopyCode,
-                value: () => _code!,
-                copiedMessage: l.devicesCodeCopiedClears,
-              ),
+              if (_protection == RecoveryProtection.code) ...[
+                SecretText(_code!),
+                SecretCopyButton(
+                  label: l.devicesCopyCode,
+                  value: () => _code!,
+                  copiedMessage: l.devicesCodeCopiedClears,
+                ),
+              ],
             ],
             if (_busy)
               const Padding(
@@ -1265,6 +1344,14 @@ class _RecoveryImportSheetState extends State<_RecoveryImportSheet> {
   final _code = TextEditingController();
   bool _busy = false;
 
+  RecoveryProtection? get _protection {
+    try {
+      return SovereignRecoveryCertificate.parse(_certificate.text).protection;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Why the last attempt failed, ready to show — not merely THAT it did.
   ///
   /// `gid == null` is a specific and fixable answer: this registry already
@@ -1277,6 +1364,7 @@ class _RecoveryImportSheetState extends State<_RecoveryImportSheet> {
 
   @override
   void dispose() {
+    _certificate.clear();
     _certificate.dispose();
     _code.clear();
     _code.dispose();
@@ -1310,6 +1398,7 @@ class _RecoveryImportSheetState extends State<_RecoveryImportSheet> {
       SovereignRecoveryCertificate.parse(text);
       if (!mounted) return;
       _certificate.text = text.trim();
+      setState(() {});
     } catch (_) {
       if (mounted) {
         setState(() => _failure = AppL10n.of(context).devicesOperationFailed);
@@ -1321,7 +1410,11 @@ class _RecoveryImportSheetState extends State<_RecoveryImportSheet> {
 
   Future<void> _recover() async {
     final l = AppL10n.of(context);
-    final code = _code.text.trim();
+    final code = switch (_protection) {
+      RecoveryProtection.fileOnly => recoveryFileOnlyConfirmation,
+      RecoveryProtection.password => _code.text,
+      _ => _code.text.trim(),
+    };
     _code.clear();
     setState(() {
       _busy = true;
@@ -1356,66 +1449,79 @@ class _RecoveryImportSheetState extends State<_RecoveryImportSheet> {
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
-    return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(
-        24,
-        24,
-        24,
-        24 + MediaQuery.viewInsetsOf(context).bottom,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(l.devicesRecover, style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 8),
-          Text(l.devicesRecoverHint),
-          const SizedBox(height: 16),
-          TextField(
-            controller: _certificate,
-            minLines: 3,
-            maxLines: 6,
-            decoration: InputDecoration(
-              labelText: l.devicesCertificate,
-              helperText: l.devicesCertificateHint,
+    return SecureScreenGuard(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          24,
+          24,
+          24,
+          24 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              l.devicesRecover,
+              style: Theme.of(context).textTheme.titleLarge,
             ),
-          ),
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : _loadCertificateFromFile,
-            icon: const Icon(Icons.folder_open),
-            label: Text(l.devicesLoadCertificate),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _code,
-            obscureText: true,
-            decoration: InputDecoration(
-              labelText: l.devicesRecoveryCode,
-              helperText: l.devicesRecoveryCodeHint,
-            ),
-            onSubmitted: _busy ? null : (_) => _recover(),
-          ),
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: _busy ? null : _recover,
-            icon: const Icon(Icons.settings_backup_restore),
-            label: Text(l.devicesRecover),
-          ),
-          if (_busy)
-            const Padding(
-              padding: EdgeInsets.only(top: 12),
-              child: LinearProgressIndicator(),
-            ),
-          if (_failure != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Text(
-                _failure!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
+            const SizedBox(height: 8),
+            Text(l.devicesRecoverHint),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _certificate,
+              onChanged: (_) => setState(() {}),
+              minLines: 3,
+              maxLines: 6,
+              decoration: InputDecoration(
+                labelText: l.devicesCertificate,
+                helperText: l.devicesCertificateHint,
               ),
             ),
-        ],
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _loadCertificateFromFile,
+              icon: const Icon(Icons.folder_open),
+              label: Text(l.devicesLoadCertificate),
+            ),
+            const SizedBox(height: 12),
+            if (_protection == RecoveryProtection.fileOnly)
+              Text(l.recoveryFileOnlyRisk)
+            else
+              TextField(
+                controller: _code,
+                obscureText: true,
+                decoration: InputDecoration(
+                  labelText: _protection == RecoveryProtection.password
+                      ? l.recoveryPasswordLabel
+                      : l.devicesRecoveryCode,
+                  helperText: _protection == RecoveryProtection.password
+                      ? l.recoveryPasswordSaved
+                      : l.devicesRecoveryCodeHint,
+                ),
+                onSubmitted: _busy ? null : (_) => _recover(),
+              ),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: _busy ? null : _recover,
+              icon: const Icon(Icons.settings_backup_restore),
+              label: Text(l.devicesRecover),
+            ),
+            if (_busy)
+              const Padding(
+                padding: EdgeInsets.only(top: 12),
+                child: LinearProgressIndicator(),
+              ),
+            if (_failure != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(
+                  _failure!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -1639,7 +1745,11 @@ class _SourceLinkSheetState extends State<_SourceLinkSheet> {
       // Read BEFORE the merge, because the merge may need it: a hybrid
       // master's Falcon half lives only inside the credential, and the first
       // union of two documents that have never met is signed by the master.
-      final words = _phrase.text.trim();
+      final words = normalizeSovereignSecret(
+        _phrase.text,
+        isRecoveryCode: isRecoveryCredentialKind(widget.credentialKind),
+        credentialKind: widget.credentialKind,
+      );
       _phrase.clear();
       // MERGE FIRST. Until this device's document names the one being linked,
       // the registry it publishes lists a single instance and everything sent
@@ -1706,7 +1816,9 @@ class _SourceLinkSheetState extends State<_SourceLinkSheet> {
       final document = await widget.stack.refreshSovereignDocument(
         widget.service.storage,
       );
-      if (document == null) throw StateError('identity document was not loaded');
+      if (document == null) {
+        throw StateError('identity document was not loaded');
+      }
       if (!mounted || widget.service.isDisposed) return;
       final linked = await widget.service.linkDevice(
         target.nodeId,
@@ -1798,7 +1910,7 @@ class _SourceLinkSheetState extends State<_SourceLinkSheet> {
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
-    final usesCertificate = widget.credentialKind == 'certificate';
+    final usesCertificate = isRecoveryCredentialKind(widget.credentialKind);
     // The recovery export sheet was guarded and this one was not, on the
     // reasoning that a QR is a picture. It is not: `QrImageView` is handed the
     // adoption token verbatim, so a photograph of the code IS the token — the
@@ -1881,18 +1993,25 @@ class _SourceLinkSheetState extends State<_SourceLinkSheet> {
                   ],
                 ),
               const SizedBox(height: 12),
-              TextField(
-                controller: _phrase,
-                obscureText: true,
-                decoration: InputDecoration(
-                  labelText: usesCertificate
-                      ? l.devicesRecoveryCode
-                      : l.devicesPhrase,
-                  helperText: usesCertificate
-                      ? l.devicesRecoveryCodeHint
-                      : l.devicesPhraseHint,
+              if (isFileOnlyCredentialKind(widget.credentialKind))
+                Text(l.recoveryFileOnlyRisk)
+              else
+                TextField(
+                  controller: _phrase,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: isPasswordCredentialKind(widget.credentialKind)
+                        ? l.recoveryPasswordLabel
+                        : usesCertificate
+                        ? l.devicesRecoveryCode
+                        : l.devicesPhrase,
+                    helperText: isPasswordCredentialKind(widget.credentialKind)
+                        ? l.recoveryPasswordSaved
+                        : usesCertificate
+                        ? l.devicesRecoveryCodeHint
+                        : l.devicesPhraseHint,
+                  ),
                 ),
-              ),
               const SizedBox(height: 16),
               FilledButton.icon(
                 onPressed:

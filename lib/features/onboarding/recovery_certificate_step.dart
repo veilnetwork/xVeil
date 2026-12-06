@@ -42,6 +42,7 @@ import '../../core/secure_screen.dart';
 import '../../domain/sovereign_recovery.dart';
 import '../../domain/recovery_certificate_export.dart';
 import '../../l10n/app_localizations.dart';
+import '../settings/recovery_protection_picker.dart';
 
 /// What minting produced: the credential that IS the identity, and the pair
 /// that restores it.
@@ -51,6 +52,7 @@ class MintedRecovery {
     required this.certificate,
     required this.code,
     required this.nodeId,
+    this.protection = RecoveryProtection.code,
   });
 
   /// The XVSB bundle. It must be stored as this install's sovereign
@@ -66,6 +68,40 @@ class MintedRecovery {
   final String code;
 
   final NodeId nodeId;
+  final RecoveryProtection protection;
+}
+
+/// Re-wrap the identity already minted by this ceremony, never mint a
+/// second sovereign key merely because the user changes the protection.
+MintedRecovery rewrapMintedRecovery(
+  MintedRecovery original, {
+  required String currentSecret,
+  required bool keepBundle,
+  required RecoveryProtection protection,
+  required String password,
+}) {
+  final secret = switch (protection) {
+    RecoveryProtection.code => veil.generateSovereignRecoveryCode(),
+    RecoveryProtection.password => password,
+    RecoveryProtection.fileOnly => recoveryFileOnlyConfirmation,
+  };
+  final bytes = veil.exportSovereignRecoveryCertificate(
+    original.credential,
+    currentSecret,
+    secret,
+    protection: protection.wire,
+  );
+  final certificate = SovereignRecoveryCertificate.fromBytes(bytes);
+  if (certificate.nodeId != original.nodeId) {
+    throw StateError('identity changed during rewrap');
+  }
+  return MintedRecovery(
+    credential: keepBundle ? original.credential : bytes,
+    certificate: certificate.toText(),
+    code: secret,
+    nodeId: certificate.nodeId,
+    protection: protection,
+  );
 }
 
 /// Mint a certificate and its code from the phrase, with no container in play.
@@ -200,6 +236,11 @@ class RecoveryCertificateStep extends StatefulWidget {
 
 class _RecoveryCertificateStepState extends State<RecoveryCertificateStep> {
   late MintedRecovery? _minted = widget.already;
+  late RecoveryProtection _protection =
+      widget.already?.protection ?? RecoveryProtection.code;
+  final _password = TextEditingController();
+  final _confirmation = TextEditingController();
+  bool _fileAccepted = false;
   bool _busy = false;
   bool _failed = false;
   late bool _saved = widget.alreadySaved;
@@ -224,6 +265,59 @@ class _RecoveryCertificateStepState extends State<RecoveryCertificateStep> {
   /// Nothing came before this step: the identity is made HERE, and its code is
   /// the only secret that will ever open it.
   bool get _fresh => widget.phrase.isEmpty;
+
+  @override
+  void dispose() {
+    _password.clear();
+    _password.dispose();
+    _confirmation.clear();
+    _confirmation.dispose();
+    super.dispose();
+  }
+
+  Future<void> _changeProtection() async {
+    final minted = _minted;
+    if (minted == null ||
+        _busy ||
+        _kept ||
+        !validRecoveryProtection(
+          _protection,
+          _password.text,
+          _confirmation.text,
+          _fileAccepted,
+        )) {
+      return;
+    }
+    final password = _password.text;
+    _password.clear();
+    _confirmation.clear();
+    setState(() {
+      _busy = true;
+      _failed = false;
+    });
+    try {
+      await Future<void>.delayed(Duration.zero);
+      if (!mounted) return;
+      final replacement = rewrapMintedRecovery(
+        minted,
+        currentSecret: _fresh ? minted.code : widget.phrase,
+        keepBundle: !_fresh,
+        protection: _protection,
+        password: password,
+      );
+      if (!mounted) return;
+      widget.onMinted?.call(replacement);
+      setState(() {
+        _minted = replacement;
+        _password.clear();
+        _confirmation.clear();
+      });
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   @override
   void initState() {
@@ -267,7 +361,7 @@ class _RecoveryCertificateStepState extends State<RecoveryCertificateStep> {
   /// backup of the whole capability.
   Future<void> _save() async {
     final minted = _minted;
-    if (minted == null || _busy) return;
+    if (minted == null || _busy || minted.protection != _protection) return;
     final suggested =
         'xveil-recovery-${minted.nodeId.hex.substring(0, 8)}.xvrc';
     setState(() {
@@ -296,6 +390,7 @@ class _RecoveryCertificateStepState extends State<RecoveryCertificateStep> {
   /// widget. Said once — a second press goes through, because it is their
   /// identity and their decision.
   void _continue() {
+    if (_minted != null && _minted!.protection != _protection) return;
     // FAIL CLOSED on the create path. There is no phrase behind this identity
     // and no second copy anywhere: leaving here without the file on disk is
     // creating an identity that nothing can restore, and a person cannot make
@@ -388,67 +483,116 @@ class _RecoveryCertificateStepState extends State<RecoveryCertificateStep> {
                 Text(l.onboardCertLater, style: textTheme(context).bodySmall),
               ],
             ] else ...[
-              if (!_fresh) ...[
-                Text(
-                  l.devicesCertificateWarning,
-                  style: TextStyle(color: scheme.error),
+              if (!_kept) ...[
+                RecoveryProtectionPicker(
+                  protection: _protection,
+                  onProtectionChanged: (value) => setState(() {
+                    _protection = value;
+                    _fileAccepted = false;
+                    _password.clear();
+                    _confirmation.clear();
+                  }),
+                  password: _password,
+                  confirmation: _confirmation,
+                  accepted: _fileAccepted,
+                  onAccepted: (value) => setState(() => _fileAccepted = value),
+                  onPasswordChanged: () => setState(() {}),
+                  enabled: !_busy,
+                  collectSecret: minted.protection != _protection,
                 ),
+                if (minted.protection != _protection)
+                  FilledButton(
+                    onPressed:
+                        !_busy &&
+                            validRecoveryProtection(
+                              _protection,
+                              _password.text,
+                              _confirmation.text,
+                              _fileAccepted,
+                            )
+                        ? _changeProtection
+                        : null,
+                    child: Text(l.recoveryApplyProtection),
+                  ),
                 const SizedBox(height: 12),
               ],
-              ExpansionTile(
-                key: const ValueKey('onboarding-certificate-details'),
-                title: Text(l.onboardRecoveryCertificateDetails),
-                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text('${l.nodeIdLabel}: ${minted.nodeId.hex}'),
-                  const SizedBox(height: 12),
-                  SecretText(minted.certificate, fontSize: 10),
-                  SecretCopyButton(
-                    label: l.devicesCopyCertificate,
-                    value: () => minted.certificate,
-                    copiedMessage: l.devicesCertificateCopiedClears,
-                    onCopied: () => setState(() => _copied = true),
-                  ),
-                ],
-              ),
-              FilledButton.icon(
-                onPressed: _busy ? null : _save,
-                icon: const Icon(Icons.save_alt),
-                label: Text(l.devicesSaveCertificate),
-              ),
-              const SizedBox(height: 12),
-              Text(l.devicesRecoveryCode, style: textTheme(context).titleSmall),
-              const SizedBox(height: 4),
-              Text(
-                l.onboardRecoveryCodeOnlyNow,
-                style: const TextStyle(
-                  color: Color(0xffff1744),
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 8),
-              SecretText(minted.code),
-              SecretCopyButton(
-                label: l.devicesCopyCode,
-                value: () => minted.code,
-                copiedMessage: l.devicesCodeCopiedClears,
-              ),
-              const SizedBox(height: 12),
-              if (_nagged && !_kept)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    _fresh
-                        ? l.onboardCertFreshMustSave
-                        : l.onboardCertNotSavedYet,
+              if (minted.protection == _protection) ...[
+                if (!_fresh) ...[
+                  Text(
+                    minted.protection == RecoveryProtection.code
+                        ? l.devicesCertificateWarning
+                        : minted.protection == RecoveryProtection.password
+                        ? l.recoveryPasswordSaved
+                        : l.recoveryFileOnlyRisk,
                     style: TextStyle(color: scheme.error),
                   ),
+                  const SizedBox(height: 12),
+                ],
+                ExpansionTile(
+                  key: const ValueKey('onboarding-certificate-details'),
+                  title: Text(l.onboardRecoveryCertificateDetails),
+                  childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text('${l.nodeIdLabel}: ${minted.nodeId.hex}'),
+                    const SizedBox(height: 12),
+                    SecretText(minted.certificate, fontSize: 10),
+                    SecretCopyButton(
+                      label: l.devicesCopyCertificate,
+                      value: () => minted.certificate,
+                      copiedMessage: l.devicesCertificateCopiedClears,
+                      onCopied: () => setState(() => _copied = true),
+                    ),
+                  ],
                 ),
-              FilledButton(
-                onPressed: _busy ? null : _continue,
-                child: Text(l.onboardCertContinue),
-              ),
+                FilledButton.icon(
+                  onPressed: _busy ? null : _save,
+                  icon: const Icon(Icons.save_alt),
+                  label: Text(l.devicesSaveCertificate),
+                ),
+                const SizedBox(height: 12),
+                if (minted.protection == RecoveryProtection.code) ...[
+                  Text(
+                    l.devicesRecoveryCode,
+                    style: textTheme(context).titleSmall,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    l.onboardRecoveryCodeOnlyNow,
+                    style: const TextStyle(
+                      color: Color(0xffff1744),
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SecretText(minted.code),
+                  SecretCopyButton(
+                    label: l.devicesCopyCode,
+                    value: () => minted.code,
+                    copiedMessage: l.devicesCodeCopiedClears,
+                  ),
+                ] else
+                  Text(
+                    minted.protection == RecoveryProtection.password
+                        ? l.recoveryPasswordSaved
+                        : l.recoveryFileOnlyRisk,
+                  ),
+                const SizedBox(height: 12),
+                if (_nagged && !_kept)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      _fresh
+                          ? l.onboardCertFreshMustSave
+                          : l.onboardCertNotSavedYet,
+                      style: TextStyle(color: scheme.error),
+                    ),
+                  ),
+                FilledButton(
+                  onPressed: _busy ? null : _continue,
+                  child: Text(l.onboardCertContinue),
+                ),
+              ],
             ],
             if (_busy)
               const Padding(

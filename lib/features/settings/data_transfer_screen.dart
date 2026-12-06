@@ -783,7 +783,11 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Text(
-                _credentialKind == 'certificate'
+                _credentialKind == 'certificate-file'
+                    ? l.recoveryArchiveFileOnly
+                    : _credentialKind == 'certificate-password'
+                    ? l.recoveryPasswordSaved
+                    : _credentialKind == 'certificate'
                     ? l.transferIdentityNeedsCode
                     : l.transferIdentityNeedsPhrase,
                 // BOLD AND IN THE ERROR COLOUR, asked for in as many words:

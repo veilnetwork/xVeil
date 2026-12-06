@@ -6412,7 +6412,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get onboardCertFreshWhy =>
-      'Debes guardar el certificado y el código de recuperación. Sin ellos no podrás recuperar esta identidad. Guárdalos por separado.';
+      'Guarda el certificado de recuperación y, si elegiste un secreto, guárdalo por separado. Sin el material necesario no podrás recuperar esta identidad.';
 
   @override
   String get onboardCertFreshFailed =>
@@ -6494,11 +6494,11 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get onboardRestorePasteCertificateHint =>
-      'El texto que empieza por xveil-recovery:v1: — los saltos de línea y una etiqueta delante no estorban.';
+      'Texto que empieza por xveil-recovery:v1: o xveil-recovery:v2: — los saltos de línea y una etiqueta delante no estorban.';
 
   @override
   String get onboardRestoreCodeRefused =>
-      'Este código no abre este certificado. Comprueba que es el código de este archivo y que no falta nada en ninguno de los dos.';
+      'El secreto no abre este certificado. Comprueba el archivo y el secreto requerido.';
 
   @override
   String get onboardRestoreCertificateSubmit =>
@@ -6652,7 +6652,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get devicesCertificateHint =>
-      'Pega el valor xveil-recovery:v1 completo';
+      'Pega el certificado completo (v1 o v2).';
 
   @override
   String get devicesCertificateReady => 'Certificado de recuperación creado';
@@ -8741,7 +8741,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get onboardRecoveryCertificateDetails =>
-      'Ver certificado de recuperación (xveil-recovery:v1:…)';
+      'Ver certificado de recuperación';
 
   @override
   String get onboardRecoveryCodeOnlyNow => 'Este código solo se muestra ahora.';
@@ -9338,4 +9338,58 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get transferRetryEstimate => 'Volver a calcular el tamaño';
+
+  @override
+  String get recoveryProtectionLabel =>
+      'Protección del certificado de recuperación';
+
+  @override
+  String get recoveryProtectionCode =>
+      'Código aleatorio separado (recomendado)';
+
+  @override
+  String get recoveryProtectionPassword => 'Mi propia contraseña';
+
+  @override
+  String get recoveryProtectionFile => 'Solo archivo — sin contraseña';
+
+  @override
+  String get recoveryPasswordHint =>
+      'Usa una contraseña larga y única (al menos 12 caracteres). Argon2id encarece cada intento, pero una contraseña débil aún puede adivinarse sin conexión.';
+
+  @override
+  String get recoveryPasswordConfirm => 'Repite la contraseña del certificado';
+
+  @override
+  String get recoveryFileOnlyRisk =>
+      'Cualquiera que obtenga este archivo puede controlar tu identidad. Guárdalo en un lugar de confianza o almacenamiento cifrado.';
+
+  @override
+  String get recoveryFileOnlyAccept =>
+      'Entiendo que el archivo por sí solo concede acceso a mi identidad.';
+
+  @override
+  String get recoveryReissueWarning =>
+      'Reemitir el certificado no revoca las copias anteriores. Un certificado antiguo y su secreto aún recuperan la misma identidad.';
+
+  @override
+  String get recoveryApplyProtection => 'Aplicar protección';
+
+  @override
+  String get recoveryPasswordLabel => 'Contraseña del certificado';
+
+  @override
+  String get recoveryFileOnlyUse => 'Usar el certificado sin contraseña';
+
+  @override
+  String get recoveryPasswordSaved =>
+      'Guarda esta contraseña por separado del certificado. No se puede restablecer.';
+
+  @override
+  String get recoveryFileOnlySaved =>
+      'Este archivo por sí solo basta para recuperar la identidad.';
+
+  @override
+  String get recoveryArchiveFileOnly =>
+      'El archivo contiene una credencial de recuperación sin contraseña. Protege el archivo.';
 }

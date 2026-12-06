@@ -11069,7 +11069,7 @@ abstract class AppL10n {
   /// No description provided for @onboardCertFreshWhy.
   ///
   /// In en, this message translates to:
-  /// **'You must save the certificate and recovery code. Without them, you cannot restore this identity. Keep them separately.'**
+  /// **'Save the recovery certificate and keep the chosen secret, if any, separately. Without the required recovery material this identity cannot be restored.'**
   String get onboardCertFreshWhy;
 
   /// No description provided for @onboardCertFreshFailed.
@@ -11201,13 +11201,13 @@ abstract class AppL10n {
   /// No description provided for @onboardRestorePasteCertificateHint.
   ///
   /// In en, this message translates to:
-  /// **'The text that starts with xveil-recovery:v1: — line breaks and a label in front of it are fine.'**
+  /// **'Text beginning with xveil-recovery:v1: or xveil-recovery:v2: — line breaks and a label in front are fine.'**
   String get onboardRestorePasteCertificateHint;
 
   /// No description provided for @onboardRestoreCodeRefused.
   ///
   /// In en, this message translates to:
-  /// **'This code does not open this certificate. Check that it is the code for this file, and that nothing was lost from either.'**
+  /// **'The recovery secret does not open this certificate. Check the file and the required secret.'**
   String get onboardRestoreCodeRefused;
 
   /// No description provided for @onboardRestoreCertificateSubmit.
@@ -11453,7 +11453,7 @@ abstract class AppL10n {
   /// No description provided for @devicesCertificateHint.
   ///
   /// In en, this message translates to:
-  /// **'Paste the complete xveil-recovery:v1 value'**
+  /// **'Paste the complete recovery certificate (v1 or v2).'**
   String get devicesCertificateHint;
 
   /// No description provided for @devicesCertificateReady.
@@ -14853,7 +14853,7 @@ abstract class AppL10n {
   /// No description provided for @onboardRecoveryCertificateDetails.
   ///
   /// In en, this message translates to:
-  /// **'View recovery certificate (xveil-recovery:v1:…)'**
+  /// **'View recovery certificate'**
   String get onboardRecoveryCertificateDetails;
 
   /// No description provided for @onboardRecoveryCodeOnlyNow.
@@ -15809,6 +15809,96 @@ abstract class AppL10n {
   /// In en, this message translates to:
   /// **'Retry size estimate'**
   String get transferRetryEstimate;
+
+  /// No description provided for @recoveryProtectionLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Recovery certificate protection'**
+  String get recoveryProtectionLabel;
+
+  /// No description provided for @recoveryProtectionCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Separate random recovery code (recommended)'**
+  String get recoveryProtectionCode;
+
+  /// No description provided for @recoveryProtectionPassword.
+  ///
+  /// In en, this message translates to:
+  /// **'My own password'**
+  String get recoveryProtectionPassword;
+
+  /// No description provided for @recoveryProtectionFile.
+  ///
+  /// In en, this message translates to:
+  /// **'File only — no password'**
+  String get recoveryProtectionFile;
+
+  /// No description provided for @recoveryPasswordHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Use a long, unique password (at least 12 characters). Argon2id makes each guess expensive, but a weak password can still be guessed offline.'**
+  String get recoveryPasswordHint;
+
+  /// No description provided for @recoveryPasswordConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Repeat the certificate password'**
+  String get recoveryPasswordConfirm;
+
+  /// No description provided for @recoveryFileOnlyRisk.
+  ///
+  /// In en, this message translates to:
+  /// **'Anyone who obtains this file can take control of this identity. Keep it in a trusted location or encrypted storage.'**
+  String get recoveryFileOnlyRisk;
+
+  /// No description provided for @recoveryFileOnlyAccept.
+  ///
+  /// In en, this message translates to:
+  /// **'I understand that the file alone grants access to my identity.'**
+  String get recoveryFileOnlyAccept;
+
+  /// No description provided for @recoveryReissueWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'Reissuing the certificate does not revoke previous copies. An old certificate and its secret still recover the same identity.'**
+  String get recoveryReissueWarning;
+
+  /// No description provided for @recoveryApplyProtection.
+  ///
+  /// In en, this message translates to:
+  /// **'Apply protection'**
+  String get recoveryApplyProtection;
+
+  /// No description provided for @recoveryPasswordLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Certificate password'**
+  String get recoveryPasswordLabel;
+
+  /// No description provided for @recoveryFileOnlyUse.
+  ///
+  /// In en, this message translates to:
+  /// **'Use the certificate without a password'**
+  String get recoveryFileOnlyUse;
+
+  /// No description provided for @recoveryPasswordSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep this password separately from the certificate. It cannot be reset.'**
+  String get recoveryPasswordSaved;
+
+  /// No description provided for @recoveryFileOnlySaved.
+  ///
+  /// In en, this message translates to:
+  /// **'This file alone is sufficient to recover the identity.'**
+  String get recoveryFileOnlySaved;
+
+  /// No description provided for @recoveryArchiveFileOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'The archive includes a file-only recovery credential. Keep the archive protected.'**
+  String get recoveryArchiveFileOnly;
 }
 
 class _AppL10nDelegate extends LocalizationsDelegate<AppL10n> {

@@ -4,11 +4,13 @@ import 'dart:typed_data';
 
 import 'package:xveil/core/posix_file_facts.dart' show posixChmod;
 import 'package:xveil/data/storage/storage.dart';
-import 'package:xveil/domain/sovereign_secret.dart' show kMaxSovereignCredentialBytes;
+import 'package:xveil/domain/sovereign_secret.dart'
+    show kMaxSovereignCredentialBytes;
 
 import 'device_delegation_health.dart';
 
-export 'package:xveil/domain/sovereign_secret.dart' show kMaxSovereignCredentialBytes;
+export 'package:xveil/domain/sovereign_secret.dart'
+    show kMaxSovereignCredentialBytes;
 
 /// The per-device sovereign identity material: what `identity restore` writes
 /// into a node directory, and what has to survive a restart.
@@ -305,7 +307,13 @@ String? sovereignCredentialKindOf(Uint8List? bytes) {
   if (!hasSovereignCredentialEnvelope(bytes)) {
     throw const IdentityMaterialUnavailable();
   }
-  return isRecoveryCertificate(bytes) ? 'certificate' : 'phrase';
+  if (!isRecoveryCertificate(bytes)) return 'phrase';
+  if (bytes.length >= 6 && bytes[4] == 2) {
+    if (bytes[5] == 2) return 'certificate-password';
+    if (bytes[5] == 3) return 'certificate-file';
+    throw const IdentityMaterialUnavailable();
+  }
+  return 'certificate';
 }
 
 /// Records a verified file export or a restore from a certificate file in this

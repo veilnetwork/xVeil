@@ -51,8 +51,7 @@ class _Mem implements Storage {
     Uint8List b, {
     String? name,
     List<String> retireHints = const [],
-  }) async =>
-      files[id] = Uint8List.fromList(b);
+  }) async => files[id] = Uint8List.fromList(b);
   @override
   Future<Uint8List?> loadFile(String id, {int? maxBytes}) async => files[id];
   @override
@@ -76,6 +75,52 @@ void main() {
   tearDown(() async {
     if (await tmp.exists()) await tmp.delete(recursive: true);
   });
+
+  test(
+    'password and file-only certificates restore the same sovereign identity',
+    () async {
+      final lib = DynamicLibrary.open(dylib!);
+      final phrase = veilGeneratePhrase()!;
+      final toml = EmbeddedNode.configFromPhrase(phrase, lib: lib);
+      final bundle = EmbeddedNode.createHybridSovereignBundle(phrase, lib: lib);
+      const password = ' a unique synthetic password ';
+      final passwordCert = veil.exportSovereignRecoveryCertificate(
+        bundle,
+        phrase,
+        password,
+        protection: 2,
+      );
+      final fileCert = veil.exportSovereignRecoveryCertificate(
+        passwordCert,
+        password,
+        'xveil-file-only-confirmed',
+        protection: 3,
+      );
+      expect(passwordCert.sublist(6, 38), fileCert.sublist(6, 38));
+      for (final (certificate, secret) in [
+        (passwordCert, password),
+        (fileCert, 'xveil-file-only-confirmed'),
+      ]) {
+        final recovered = _Mem()..config = toml;
+        await recovered.storeFile(kSovereignBundleSetting, certificate);
+        final files = await RealVeilStack.ensureSovereignIdentity(
+          recovered,
+          stagingBase: tmp.path,
+          identityPhrase: secret,
+          lib: lib,
+        );
+        expect(files, isNotNull);
+        expect(
+          EmbeddedNode.identityDocumentNodeId(
+            files![kIdentityDocumentFile]!,
+            lib: lib,
+          ),
+          orderedEquals(certificate.sublist(6, 38)),
+        );
+      }
+    },
+    skip: skip,
+  );
 
   test('a stored certificate provisions the identity it names', () async {
     final lib = DynamicLibrary.open(dylib!);
@@ -151,7 +196,8 @@ void main() {
     expect(
       originFiles,
       isNotNull,
-      reason: 'the bundle path must keep working — this fix is a fork, not a '
+      reason:
+          'the bundle path must keep working — this fix is a fork, not a '
           'replacement',
     );
     expect(
@@ -166,89 +212,97 @@ void main() {
     );
   }, skip: skip);
 
-  test('the phrase does not open a certificate, and that is not silent', () async {
-    // The control. Before the fork existed this was the whole story: the
-    // phrase was handed to an XVRC, the native side refused, and the boot fell
-    // through to no identity at all rather than saying so.
-    final lib = DynamicLibrary.open(dylib!);
-    final phrase = veilGeneratePhrase()!;
-    final toml = EmbeddedNode.configFromPhrase(phrase, lib: lib);
-    final bundle = EmbeddedNode.createHybridSovereignBundle(phrase, lib: lib);
-    final code = veil.generateSovereignRecoveryCode();
-    final certificate = veil.exportSovereignRecoveryCertificate(
-      bundle,
-      phrase,
-      code,
-    );
+  test(
+    'the phrase does not open a certificate, and that is not silent',
+    () async {
+      // The control. Before the fork existed this was the whole story: the
+      // phrase was handed to an XVRC, the native side refused, and the boot fell
+      // through to no identity at all rather than saying so.
+      final lib = DynamicLibrary.open(dylib!);
+      final phrase = veilGeneratePhrase()!;
+      final toml = EmbeddedNode.configFromPhrase(phrase, lib: lib);
+      final bundle = EmbeddedNode.createHybridSovereignBundle(phrase, lib: lib);
+      final code = veil.generateSovereignRecoveryCode();
+      final certificate = veil.exportSovereignRecoveryCertificate(
+        bundle,
+        phrase,
+        code,
+      );
 
-    expect(
-      () => EmbeddedNode.provisionIdentityFromCertificate(
-        certificate,
-        phrase, // the WORDS, where the code belongs
-        veilDir: '${tmp.path}/wrong',
-        instanceLabel: 'wrong',
-        nodeConfigToml: toml,
-        lib: lib,
-      ),
-      throwsA(isA<StateError>()),
-      reason:
-          'the words must not open a certificate: if they did, the code it is '
-          'wrapped under would be protecting nothing',
-    );
-  }, skip: skip);
+      expect(
+        () => EmbeddedNode.provisionIdentityFromCertificate(
+          certificate,
+          phrase, // the WORDS, where the code belongs
+          veilDir: '${tmp.path}/wrong',
+          instanceLabel: 'wrong',
+          nodeConfigToml: toml,
+          lib: lib,
+        ),
+        throwsA(isA<StateError>()),
+        reason:
+            'the words must not open a certificate: if they did, the code it is '
+            'wrapped under would be protecting nothing',
+      );
+    },
+    skip: skip,
+  );
 
-  test('a code that does not open the certificate fails the boot, loudly', () async {
-    // The second field report: "код восстановления могу ввести любой (первый
-    // раз ввел фразу и получил другую личность)". The screen accepted any
-    // string, the native side refused it here — and `ensureSovereignIdentity`
-    // answered null, which the caller reads as "no master behind this
-    // identity". The node then came up on the device key mined a few lines
-    // earlier: a working app, a brand new address, and nothing said.
-    //
-    // Null is the right answer for an identity nobody was trying to
-    // reproduce. It is the wrong one when a CERTIFICATE named which identity
-    // this is supposed to be.
-    final lib = DynamicLibrary.open(dylib!);
-    final phrase = veilGeneratePhrase()!;
-    final toml = EmbeddedNode.configFromPhrase(phrase, lib: lib);
-    final bundle = EmbeddedNode.createHybridSovereignBundle(phrase, lib: lib);
-    final code = veil.generateSovereignRecoveryCode();
-    final certificate = veil.exportSovereignRecoveryCertificate(
-      bundle,
-      phrase,
-      code,
-    );
+  test(
+    'a code that does not open the certificate fails the boot, loudly',
+    () async {
+      // The second field report: "код восстановления могу ввести любой (первый
+      // раз ввел фразу и получил другую личность)". The screen accepted any
+      // string, the native side refused it here — and `ensureSovereignIdentity`
+      // answered null, which the caller reads as "no master behind this
+      // identity". The node then came up on the device key mined a few lines
+      // earlier: a working app, a brand new address, and nothing said.
+      //
+      // Null is the right answer for an identity nobody was trying to
+      // reproduce. It is the wrong one when a CERTIFICATE named which identity
+      // this is supposed to be.
+      final lib = DynamicLibrary.open(dylib!);
+      final phrase = veilGeneratePhrase()!;
+      final toml = EmbeddedNode.configFromPhrase(phrase, lib: lib);
+      final bundle = EmbeddedNode.createHybridSovereignBundle(phrase, lib: lib);
+      final code = veil.generateSovereignRecoveryCode();
+      final certificate = veil.exportSovereignRecoveryCertificate(
+        bundle,
+        phrase,
+        code,
+      );
 
-    final held = _Mem()..config = toml;
-    await held.storeFile(kSovereignBundleSetting, certificate);
-    await expectLater(
-      RealVeilStack.ensureSovereignIdentity(
-        held,
+      final held = _Mem()..config = toml;
+      await held.storeFile(kSovereignBundleSetting, certificate);
+      await expectLater(
+        RealVeilStack.ensureSovereignIdentity(
+          held,
+          stagingBase: tmp.path,
+          // The words, where the code belongs — long enough to clear the
+          // native length floor, so this reaches the AEAD and is refused there.
+          identityPhrase: phrase,
+          lib: lib,
+          restoringIdentity: true,
+        ),
+        throwsA(isA<SovereignRestoreRefused>()),
+        reason:
+            'a refused certificate must take the ceremony down with it — '
+            'continuing produces a different identity at a different address',
+      );
+
+      // The vacuity guard: the same call with the RIGHT code still succeeds, so
+      // the assertion above is about the code and not about the path being dead.
+      final ok = _Mem()..config = toml;
+      await ok.storeFile(kSovereignBundleSetting, certificate);
+      final files = await RealVeilStack.ensureSovereignIdentity(
+        ok,
         stagingBase: tmp.path,
-        // The words, where the code belongs — long enough to clear the
-        // native length floor, so this reaches the AEAD and is refused there.
-        identityPhrase: phrase,
+        identityPhrase: code,
         lib: lib,
         restoringIdentity: true,
-      ),
-      throwsA(isA<SovereignRestoreRefused>()),
-      reason:
-          'a refused certificate must take the ceremony down with it — '
-          'continuing produces a different identity at a different address',
-    );
-
-    // The vacuity guard: the same call with the RIGHT code still succeeds, so
-    // the assertion above is about the code and not about the path being dead.
-    final ok = _Mem()..config = toml;
-    await ok.storeFile(kSovereignBundleSetting, certificate);
-    final files = await RealVeilStack.ensureSovereignIdentity(
-      ok,
-      stagingBase: tmp.path,
-      identityPhrase: code,
-      lib: lib,
-      restoringIdentity: true,
-    );
-    expect(files, isNotNull);
-    expect(missingSovereignIdentityFiles(files!), isEmpty);
-  }, skip: skip);
+      );
+      expect(files, isNotNull);
+      expect(missingSovereignIdentityFiles(files!), isEmpty);
+    },
+    skip: skip,
+  );
 }
