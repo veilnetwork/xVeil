@@ -1,5 +1,6 @@
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/identity/veil_identity.dart';
@@ -18,12 +19,24 @@ class _MemStorage implements Storage {
   @override
   Future<String?> loadNodeConfig() async => config;
   @override
-  Future<void> saveNodeConfig(String configToml) async => config = configToml;
+  Future<void> saveNodeConfig(String configToml) async {
+    configWrites++;
+    config = configToml;
+  }
   @override
   Future<void> putSetting(String key, String value) async =>
       settings[key] = value;
   @override
   Future<String?> getSetting(String key) async => settings[key];
+
+  int configWrites = 0;
+
+  @override
+  Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async => null;
+  @override
+  Future<int?> fileSize(String fileId) async => null;
+  @override
+  Future<bool> hasFile(String fileId) async => false;
 
   // ensureNodeConfig touches nothing else on Storage.
   @override
@@ -53,6 +66,27 @@ void main() {
     final storage = _MemStorage();
     await RealVeilStack.ensureNodeConfig(storage, lib: lib);
     expect(storage.settings[kIdentityOriginSetting], 'mined');
+  }, skip: skip);
+
+  test('two simultaneous first boots persist only one config', () async {
+    final lib = DynamicLibrary.open(dylib!);
+    final storage = _MemStorage();
+    final configs = await Future.wait([
+      RealVeilStack.ensureNodeConfig(
+        storage,
+        identityPhrase: veilGeneratePhrase()!,
+        lib: lib,
+      ),
+      RealVeilStack.ensureNodeConfig(
+        storage,
+        identityPhrase: veilGeneratePhrase()!,
+        lib: lib,
+      ),
+    ]);
+    expect(configs[0], configs[1]);
+    expect(storage.config, configs.first);
+    expect(storage.configWrites, 1);
+    expect(storage.settings[kIdentityOriginSetting], 'phrase');
   }, skip: skip);
 
   test(

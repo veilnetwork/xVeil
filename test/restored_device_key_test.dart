@@ -18,6 +18,8 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart';
+import 'package:xveil/data/node/device_delegation_health.dart';
+import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/data/veil_stack.dart';
 
 import 'support/fake_setting_storage.dart';
@@ -34,6 +36,11 @@ class _ConfigStorage extends FakeSettingStorage {
     config = toml;
     saved.add(toml);
   }
+}
+
+class _UnreadableConfigStorage extends _ConfigStorage {
+  @override
+  Future<String?> loadNodeConfig() async => throw StateError('read refused');
 }
 
 void main() {
@@ -64,6 +71,62 @@ void main() {
           }),
     );
     expect(first.settings[kSovereignIdentitySetting], isNotNull);
+  });
+
+  group('missing or unreadable config of an existing identity', () {
+    Future<void> refusesWithoutReplacing(_ConfigStorage storage) async {
+      final settings = Map<String, String>.of(storage.settings);
+      final files = Map<String, Uint8List>.of(storage.files);
+      for (final restoring in [false, true]) {
+        await expectLater(
+          RealVeilStack.ensureNodeConfig(
+            storage,
+            identityPhrase: restoring ? 'fixture' : null,
+            restoringIdentity: restoring,
+          ),
+          throwsA(isA<IdentityMaterialUnavailable>()),
+        );
+        expect(storage.saved, isEmpty);
+        expect(storage.settings, settings);
+        expect(storage.files, files);
+      }
+    }
+
+    test('origin marker alone proves this was not a new identity', () async {
+      for (final origin in ['mined', 'phrase', 'restored-device']) {
+        final storage = _ConfigStorage();
+        storage.settings[kIdentityOriginSetting] = origin;
+        await refusesWithoutReplacing(storage);
+      }
+    });
+
+    test('surviving sovereign material prevents device key replacement',
+        () async {
+      final storage = _ConfigStorage();
+      await writeSovereignMaterial(storage, encodeSovereignIdentity({
+        kIdentityDocumentFile: Uint8List.fromList([1]),
+        kDeviceIdentitySkFile: Uint8List(32),
+        kInstanceIdFile: Uint8List.fromList([1]),
+      }));
+      await refusesWithoutReplacing(storage);
+    });
+
+    test('unreadable sovereign material is not an empty store', () async {
+      final storage = _ConfigStorage();
+      storage.files[kSovereignIdentitySetting] = Uint8List.fromList([0xff]);
+      await refusesWithoutReplacing(storage);
+    });
+
+    test('present but empty config is damaged, not absent', () async {
+      final storage = _ConfigStorage()..config = '  ';
+      await refusesWithoutReplacing(storage);
+      expect(storage.config, '  ');
+    });
+
+    test('failed config read is reported as identity material unavailable',
+        () async {
+      await refusesWithoutReplacing(_UnreadableConfigStorage());
+    });
   });
 
   // A device that already has a config never re-derives one, restore or not:

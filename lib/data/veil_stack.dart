@@ -1825,8 +1825,27 @@ class RealVeilStack {
     // document, not the key itself.
     bool restoringIdentity = false,
     DynamicLibrary? lib,
-  }) async {
-    final existing = await storage.loadNodeConfig();
+  }) => _mutateSovereignMaterial(storage, () async {
+    // Reading a missing config is not always a first run. The origin marker
+    // is written only after the config, and a sovereign document is produced
+    // only after the device key exists. Either surviving record therefore
+    // makes a new device key the wrong answer. Preserve the local data and
+    // ask for recovery instead.
+    final String? existing;
+    try {
+      existing = await storage.loadNodeConfig();
+      if (existing == null) {
+        final origin = await storage.getSetting(kIdentityOriginSetting);
+        if ((origin != null && origin.isNotEmpty) ||
+            await _readMutableSovereignMaterial(storage) != null) {
+          throw const IdentityMaterialUnavailable();
+        }
+      } else if (existing.trim().isEmpty) {
+        throw const IdentityMaterialUnavailable();
+      }
+    } on Object {
+      throw const IdentityMaterialUnavailable();
+    }
     if (existing != null) return existing;
     final String identityToml;
     final String origin;
@@ -1930,7 +1949,7 @@ class RealVeilStack {
     await storage.saveNodeConfig(identityToml);
     await storage.putSetting(kIdentityOriginSetting, origin);
     return identityToml;
-  }
+  });
 
   /// Provision this device's sovereign identity ONCE, and hand back the
   /// material to be laid out before every later boot.

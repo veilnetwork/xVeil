@@ -49,6 +49,10 @@ class _Mem implements Storage {
   @override
   Future<Uint8List?> loadFile(String i, {int? maxBytes}) async => files[i];
   @override
+  Future<int?> fileSize(String i) async => files[i]?.length;
+  @override
+  Future<bool> hasFile(String i) async => files.containsKey(i);
+  @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
 
