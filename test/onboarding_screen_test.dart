@@ -14,6 +14,7 @@ import 'package:xveil/core/secure_screen.dart';
 import 'package:xveil/data/node/node_controller.dart';
 import 'package:xveil/domain/data_transfer.dart';
 import 'package:xveil/features/onboarding/onboarding_screen.dart';
+import 'package:xveil/features/onboarding/archive_restore_step.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/app_controller.dart';
 import 'package:xveil/state/providers.dart';
@@ -55,6 +56,10 @@ void main() {
       final file = File('${directory.path}/archive.xveilbk');
       const password = 'fixture archive password';
 
+      final config = '[identity]\n'
+          'public_key = "${base64Encode(Uint8List(32))}"\n'
+          'nonce = "${base64Encode(Uint8List(8))}"\n'
+          'algo = "ed25519"';
       Future<void> writeArchive(
         String nodeId,
         String password, {
@@ -81,14 +86,20 @@ void main() {
         await writer.add(
           TransferRecord(
             kind: TransferRecordKind.identity,
-            payload: utf8.encode('[identity]\nkey = "fixture"'),
+            payload: utf8.encode(config),
           ),
         );
         await writer.close();
         file.writeAsBytesSync(bytes.takeBytes());
       }
 
-      final originalNodeId = 'ab' * 32;
+      final originalNodeId = ArchivePreview(
+        nodeIdHex: '',
+        createdMs: 1,
+        includesIdentity: true,
+        sealed: false,
+        identityToml: config,
+      ).deviceNodeIdHex!;
       await writeArchive(originalNodeId, password, createdMs: 8640000000000001);
       final picker = MethodChannelFilePicker();
       final savedPicker = FilePickerPlatform.instance;

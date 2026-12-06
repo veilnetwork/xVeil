@@ -6415,7 +6415,16 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get onboardArchiveNoCredential =>
-      'This archive was written before archives carried the identity key. It restores the transport key and the conversations, but the identity will be a DIFFERENT one — at an address your contacts do not hold. Export a fresh archive from the device that still has this identity, or restore from the recovery certificate instead.';
+      'This archive contains only a device key. If the original device had a separate identity key, this archive cannot restore that identity. Check that this is the address you expect, or restore from the identity’s recovery certificate instead.';
+
+  @override
+  String get onboardArchiveIdentityMismatch =>
+      'The archive’s address does not match its device configuration or its recovery credential. Restoring it would create a different identity. Choose another archive or restore from the recovery certificate.';
+
+  @override
+  String onboardArchiveLegacyOwner(String address) {
+    return 'This older archive identifies the device, not the identity. The recovery credential opens the identity with address $address. Continue only if this is the identity you intended to recover.';
+  }
 
   @override
   String get onboardArchiveUnlock => 'Unlock this archive';

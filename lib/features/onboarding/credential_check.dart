@@ -19,32 +19,32 @@ import 'dart:typed_data';
 import 'package:veil_flutter/veil_ffi.dart' as veil;
 
 import '../../core/log.dart';
+import '../../core/ids.dart';
 import '../../data/node/sovereign_identity_material.dart'
     show isRecoveryCertificate;
 
-/// Whether [secret] opens [credential].
-///
-/// Injectable at every call site: the real one runs Argon2id over a native
-/// handle, which a widget test cannot do — and a widget test that skipped it
-/// would be asserting away the thing these screens exist to do.
-typedef CredentialSecretCheck =
-    Future<bool> Function(Uint8List credential, String secret);
+/// The identity named by a credential after the supplied secret opens it.
+/// Null means the secret could not be verified. The opened native signer
+/// is never retained by the preview.
+typedef CredentialOwnerCheck =
+    Future<NodeId?> Function(Uint8List credential, String secret);
 
-/// The real check: open it, then throw the signer away. Nothing is kept — the
-/// question is only whether it opens.
-Future<bool> nativeCredentialOpens(Uint8List credential, String secret) async {
+Future<NodeId?> nativeCredentialOwner(
+  Uint8List credential,
+  String secret,
+) async {
   try {
     final signer = isRecoveryCertificate(credential)
         ? veil.VeilSovereignSigner.openRecoveryCertificate(credential, secret)
         : veil.VeilSovereignSigner.openBundle(credential, secret);
-    signer.close();
-    return true;
+    try {
+      return NodeId(signer.nodeId);
+    } finally {
+      signer.close();
+    }
   } on Object catch (e) {
-    // Every way this fails is the same answer to the person in front of it:
-    // this secret does not open this credential. The reason is not theirs to
-    // debug, and the message must not vary with it — a wrong secret and a
-    // tampered file are indistinguishable by design.
-    devLog(() => 'xVeil[restore]: the secret did not open the credential: $e');
-    return false;
+    // Do not disclose the native error or secret to the diagnostic log.
+    devLog(() => 'xVeil[restore]: credential could not open (${e.runtimeType})');
+    return null;
   }
 }

@@ -11213,8 +11213,20 @@ abstract class AppL10n {
   /// No description provided for @onboardArchiveNoCredential.
   ///
   /// In en, this message translates to:
-  /// **'This archive was written before archives carried the identity key. It restores the transport key and the conversations, but the identity will be a DIFFERENT one — at an address your contacts do not hold. Export a fresh archive from the device that still has this identity, or restore from the recovery certificate instead.'**
+  /// **'This archive contains only a device key. If the original device had a separate identity key, this archive cannot restore that identity. Check that this is the address you expect, or restore from the identity’s recovery certificate instead.'**
   String get onboardArchiveNoCredential;
+
+  /// No description provided for @onboardArchiveIdentityMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'The archive’s address does not match its device configuration or its recovery credential. Restoring it would create a different identity. Choose another archive or restore from the recovery certificate.'**
+  String get onboardArchiveIdentityMismatch;
+
+  /// No description provided for @onboardArchiveLegacyOwner.
+  ///
+  /// In en, this message translates to:
+  /// **'This older archive identifies the device, not the identity. The recovery credential opens the identity with address {address}. Continue only if this is the identity you intended to recover.'**
+  String onboardArchiveLegacyOwner(String address);
 
   /// No description provided for @onboardArchiveUnlock.
   ///

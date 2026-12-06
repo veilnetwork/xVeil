@@ -25,6 +25,9 @@ import '../../domain/sovereign_secret.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/log.dart';
+import '../../core/ids.dart';
+import '../../data/node/identity_config_fields.dart';
+import '../../data/transport/bootstrap_invite.dart';
 import '../../data/node/sovereign_identity_material.dart'
     show isRecoveryCertificate;
 import '../../domain/data_transfer.dart';
@@ -55,6 +58,35 @@ class ArchivePreview {
   /// caller, which owns the file.
   final String? identityToml;
 
+  /// The transport address encoded in the archived configuration. A
+  /// malformed config cannot establish an identity, even in a legacy archive.
+  String? get deviceNodeIdHex {
+    final config = identityToml;
+    if (config == null) return null;
+    final fields = identityConfigFields(config);
+    if (fields == null) return null;
+    return BootstrapInvite(
+      publicKey: fields.publicKey,
+      nonce: fields.nonce,
+      algo: fields.algo,
+    ).nodeId.hex;
+  }
+
+  /// Only a verified device address can be used for a legacy restore. If the
+  /// archive names another address, its missing credential was essential.
+  bool get identityDescriptionMismatch {
+    if (!includesIdentity) return false;
+    final device = deviceNodeIdHex;
+    return device == null || (credential == null && device != nodeIdHex);
+  }
+
+  /// Older exporters used the transport id in the archive header. The
+  /// credential is authoritative once opened, but a header naming neither
+  /// it nor this device's key indicates inconsistent recovery data.
+  bool matchesCredentialOwner(NodeId owner) =>
+      deviceNodeIdHex != null &&
+      (owner.hex == nodeIdHex || deviceNodeIdHex == nodeIdHex);
+
   /// The sovereign credential it carries, still encrypted.
   ///
   /// This is the half that is actually the identity. Null for every archive
@@ -83,7 +115,7 @@ class ArchiveRestoreStep extends StatefulWidget {
     super.key,
     required this.open,
     required this.onIdentity,
-    this.check = nativeCredentialOpens,
+    this.check = nativeCredentialOwner,
   });
 
   /// Asks for a file and reads it. Null means nothing was chosen. Throwing
@@ -101,7 +133,7 @@ class ArchiveRestoreStep extends StatefulWidget {
   onIdentity;
 
   /// Proves the secret before the install commits to it.
-  final CredentialSecretCheck check;
+  final CredentialOwnerCheck check;
 
   @override
   State<ArchiveRestoreStep> createState() => _ArchiveRestoreStepState();
@@ -121,6 +153,7 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
   /// secrets protecting different things.
   final _secret = TextEditingController();
   bool _secretRefused = false;
+  bool _identityMismatch = false;
   bool _checking = false;
   bool _needsPassword = false;
   bool _busy = false;
@@ -146,6 +179,7 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
       _bad = false;
       _badReason = null;
       _secretRefused = false;
+      _identityMismatch = false;
     });
     try {
       // THE FILE FIRST, THE PASSWORD ONLY IF IT HAS ONE.
@@ -211,11 +245,14 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
   }
 
   Future<void> _take(ArchivePreview preview) async {
-    if (_busy || _checking || !identical(preview, _preview)) return;
+    if (_busy || _checking || _identityMismatch ||
+        !identical(preview, _preview) || preview.identityDescriptionMismatch) {
+      return;
+    }
     final credential = preview.credential;
     if (credential == null) {
-      // An older archive: the node config is all it has. Taken as before, and
-      // the ceremony says plainly that the identity is not in it.
+      // An older archive can restore its own device address, but only when
+      // that actually equals the address the archive named.
       widget.onIdentity(preview.identityToml!, null, '');
       return;
     }
@@ -237,17 +274,54 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
       _secret.text,
       isRecoveryCode: preview.credentialIsCertificate,
     );
-    final opens = await widget.check(credential, secret);
-    if (!mounted) return;
-    setState(() => _checking = false);
-    if (!opens) {
-      // STOPS HERE. Letting a refused secret through takes the node config
-      // without the identity, which is a working install at an address nobody
-      // writes to — the failure this whole step was reported for.
-      setState(() => _secretRefused = true);
-      return;
+    try {
+      NodeId? owner;
+      try {
+        owner = await widget.check(credential, secret);
+      } catch (e) {
+        devLog(() => 'xVeil[restore]: credential check failed (${e.runtimeType})');
+      }
+      if (!mounted || !identical(preview, _preview)) return;
+      if (owner == null) {
+        setState(() => _secretRefused = true);
+        return;
+      }
+      if (!preview.matchesCredentialOwner(owner)) {
+        setState(() => _identityMismatch = true);
+        return;
+      }
+      if (owner.hex != preview.nodeIdHex) {
+        // Legacy device-addressed headers are ambiguous. Do not silently
+        // substitute the sovereign address: show the authenticated address
+        // and let the person confirm it is the identity they want.
+        final l = AppL10n.of(context);
+        final accepted = await showDialog<bool>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+            title: Text(l.onboardArchiveTitle),
+            content: SelectableText(l.onboardArchiveLegacyOwner(owner!.hex)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialog, false),
+                child: Text(l.actionCancel),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialog, true),
+                child: Text(l.actionContinue),
+              ),
+            ],
+          ),
+        );
+        if (accepted != true ||
+            !mounted ||
+            !identical(preview, _preview)) {
+          return;
+        }
+      }
+      widget.onIdentity(preview.identityToml!, credential, secret);
+    } finally {
+      if (mounted) setState(() => _checking = false);
     }
-    widget.onIdentity(preview.identityToml!, credential, secret);
   }
 
   @override
@@ -255,7 +329,11 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
     final l = AppL10n.of(context);
     final scheme = Theme.of(context).colorScheme;
     final preview = _preview;
+    final mismatch = _identityMismatch ||
+        (preview != null && !_needsPassword &&
+            preview.identityDescriptionMismatch);
     final usable =
+        !mismatch &&
         preview != null &&
         !_needsPassword &&
         preview.includesIdentity &&
@@ -325,15 +403,12 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
               ),
               style: Theme.of(context).textTheme.bodySmall,
             ),
-            // AN ARCHIVE FROM BEFORE THE CREDENTIAL TRAVELLED. It restores
-            // the transport key and the conversations and lands on a
-            // DIFFERENT identity, which is the exact failure the credential
-            // record was added for. Taking it is still allowed — the
-            // conversations are real and the person may have nothing else —
-            // but never silently, because silence here is indistinguishable
-            // from success.
+            // A legacy archive may contain only a transport key. A matching
+            // header is necessary, but an old device-addressed header alone
+            // cannot prove that there was no separate sovereign identity.
             if (preview.includesIdentity &&
                 !_needsPassword &&
+                !mismatch &&
                 preview.credential == null) ...[
               const SizedBox(height: 8),
               Text(
@@ -352,6 +427,13 @@ class _ArchiveRestoreStepState extends State<ArchiveRestoreStep> {
             ],
           ],
 
+          if (mismatch) ...[
+            const SizedBox(height: 8),
+            Text(
+              l.onboardArchiveIdentityMismatch,
+              style: TextStyle(color: scheme.error),
+            ),
+          ],
           if (_bad) ...[
             const SizedBox(height: 8),
             Text(l.onboardArchiveBad, style: TextStyle(color: scheme.error)),

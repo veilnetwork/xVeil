@@ -6495,7 +6495,16 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get onboardArchiveNoCredential =>
-      'Este archivo se escribió antes de que los archivos llevaran la clave de identidad. Restaura la clave de transporte y las conversaciones, pero la identidad será OTRA, en una dirección que tus contactos no tienen. Exporta un archivo nuevo desde el dispositivo que aún tiene esta identidad, o restaura desde el certificado.';
+      'Este archivo solo contiene la clave del dispositivo. Si el dispositivo original tenía una clave de identidad separada, el archivo no recuperará esa identidad. Comprueba que es la dirección que esperas o restaura desde el certificado de recuperación.';
+
+  @override
+  String get onboardArchiveIdentityMismatch =>
+      'La dirección del archivo no coincide con la configuración del dispositivo o con las credenciales de recuperación. Este archivo no restaurará la identidad indicada. Elige otro archivo o restaura desde el certificado de recuperación.';
+
+  @override
+  String onboardArchiveLegacyOwner(String address) {
+    return 'Este archivo antiguo identifica el dispositivo, no la identidad. Las credenciales de recuperación abren la identidad con dirección $address. Continúa solo si es la identidad que querías recuperar.';
+  }
 
   @override
   String get onboardArchiveUnlock => 'Abrir este archivo';

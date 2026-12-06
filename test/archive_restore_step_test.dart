@@ -20,14 +20,26 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:xveil/features/onboarding/archive_restore_step.dart';
+import 'package:xveil/core/ids.dart';
 import 'package:xveil/features/onboarding/credential_check.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/l10n/app_localizations_en.dart';
 
-const _toml = '[identity]\nkey = "restored"';
+final _toml = '[identity]\n'
+    'public_key = "${base64Encode(Uint8List(32))}"\n'
+    'nonce = "${base64Encode(Uint8List(8))}"\n'
+    'algo = "ed25519"';
+final _owner = NodeId.fromHex('ab' * 32);
+final _deviceHex = ArchivePreview(
+  nodeIdHex: '',
+  createdMs: 1,
+  includesIdentity: true,
+  sealed: false,
+  identityToml: _toml,
+).deviceNodeIdHex!;
 
 ArchivePreview _withIdentity({bool sealed = false}) => ArchivePreview(
-  nodeIdHex: 'ab' * 32,
+  nodeIdHex: _deviceHex,
   createdMs: 1700000000000,
   includesIdentity: true,
   sealed: sealed,
@@ -38,7 +50,7 @@ void main() {
   Widget host({
     required ArchiveOpener open,
     void Function(String, Uint8List?, String)? onIdentity,
-    CredentialSecretCheck? check,
+    CredentialOwnerCheck? check,
   }) => MaterialApp(
     locale: const Locale('en'),
     localizationsDelegates: AppL10n.localizationsDelegates,
@@ -47,7 +59,7 @@ void main() {
       body: ArchiveRestoreStep(
         open: open,
         onIdentity: onIdentity ?? (_, _, _) {},
-        check: check ?? (_, _) async => true,
+        check: check ?? (_, _) async => _owner,
       ),
     ),
   );
@@ -197,6 +209,24 @@ void main() {
     expect(find.text(AppL10nEn().onboardArchiveUnlock), findsNothing);
   });
 
+  testWidgets('a transport-only archive cannot restore another address',
+      (tester) async {
+    await tester.pumpWidget(host(
+      open: ({required password, reuseLast = false}) async => ArchivePreview(
+        nodeIdHex: 'cd' * 32,
+        createdMs: 1,
+        includesIdentity: true,
+        sealed: false,
+        identityToml: _toml,
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await pick(tester);
+    expect(find.text(AppL10nEn().onboardArchiveIdentityMismatch), findsOneWidget);
+    expect(tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+      isNull);
+  });
+
   group('an archive that carries the identity key', () {
     // The third place the same root defect surfaced: the export wrote the node
     // config and called it the identity. The address a person's contacts hold
@@ -208,8 +238,8 @@ void main() {
       ascii.encode('XVSB') + List<int>.filled(60, 7),
     );
 
-    ArchivePreview withCredential() => ArchivePreview(
-      nodeIdHex: 'ab' * 32,
+    ArchivePreview withCredential({String? header}) => ArchivePreview(
+      nodeIdHex: header ?? _owner.hex,
       createdMs: 1700000000000,
       includesIdentity: true,
       sealed: false,
@@ -287,7 +317,7 @@ void main() {
           onIdentity: (_, _, _) => taken = true,
           check: (_, secret) async {
             seen = secret;
-            return secret == 'alpha bravo charlie delta';
+            return secret == 'alpha bravo charlie delta' ? _owner : null;
           },
         ),
       );
@@ -313,7 +343,7 @@ void main() {
         host(
           open: ({required password, reuseLast = false}) async => withCredential(),
           onIdentity: (_, _, _) => taken = true,
-          check: (_, secret) async => secret == 'the right one',
+          check: (_, secret) async => secret == 'the right one' ? _owner : null,
         ),
       );
       await tester.pumpAndSettle();
@@ -324,6 +354,80 @@ void main() {
 
       expect(taken, isFalse);
       expect(find.text(AppL10nEn().onboardRestoreCodeRefused), findsOneWidget);
+    });
+
+    testWidgets('an opened credential for a different named identity is refused',
+        (tester) async {
+      var taken = false;
+      await tester.pumpWidget(host(
+        open: ({required password, reuseLast = false}) async =>
+            withCredential(header: 'cd' * 32),
+        onIdentity: (_, _, _) => taken = true,
+      ));
+      await tester.pumpAndSettle();
+      await pick(tester);
+      await typeSecret(tester, 'fixture');
+      await tester.tap(find.text(AppL10nEn().onboardArchiveContinue));
+      await tester.pumpAndSettle();
+      expect(taken, isFalse);
+      expect(find.text(AppL10nEn().onboardArchiveIdentityMismatch), findsOneWidget);
+      expect(tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNull);
+    });
+
+    testWidgets('legacy device-addressed header requires confirmation of the owner',
+        (tester) async {
+      var taken = false;
+      await tester.pumpWidget(host(
+        open: ({required password, reuseLast = false}) async =>
+            withCredential(header: _deviceHex),
+        onIdentity: (_, _, _) => taken = true,
+      ));
+      await tester.pumpAndSettle();
+      await pick(tester);
+      await typeSecret(tester, 'fixture');
+      await tester.tap(find.text(AppL10nEn().onboardArchiveContinue));
+      await tester.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      expect(dialog, findsOneWidget);
+      expect(find.text(AppL10nEn().onboardArchiveLegacyOwner(_owner.hex)),
+        findsOneWidget);
+      expect(taken, isFalse);
+      await tester.tap(find.descendant(of: dialog,
+        matching: find.text(AppL10nEn().actionCancel)));
+      await tester.pumpAndSettle();
+      expect(taken, isFalse);
+      await tester.tap(find.text(AppL10nEn().onboardArchiveContinue));
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(of: dialog,
+        matching: find.text(AppL10nEn().actionContinue)));
+      await tester.pumpAndSettle();
+      expect(taken, isTrue);
+    });
+
+    testWidgets('a failed credential check clears busy and permits retry',
+        (tester) async {
+      var attempts = 0;
+      var taken = false;
+      await tester.pumpWidget(host(
+        open: ({required password, reuseLast = false}) async => withCredential(),
+        onIdentity: (_, _, _) => taken = true,
+        check: (_, _) async {
+          if (attempts++ == 0) throw StateError('fixture read');
+          return _owner;
+        },
+      ));
+      await tester.pumpAndSettle();
+      await pick(tester);
+      await typeSecret(tester, 'fixture');
+      await tester.tap(find.text(AppL10nEn().onboardArchiveContinue));
+      await tester.pumpAndSettle();
+      expect(find.text(AppL10nEn().onboardRestoreCodeRefused), findsOneWidget);
+      expect(taken, false);
+      await tester.tap(find.text(AppL10nEn().onboardArchiveContinue));
+      await tester.pumpAndSettle();
+      expect(taken, true);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('an archive from before the credential says so, loudly', (

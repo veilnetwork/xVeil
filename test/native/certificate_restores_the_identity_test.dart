@@ -29,6 +29,8 @@ import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart';
 import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/data/veil_stack.dart';
+import 'package:xveil/features/onboarding/credential_check.dart';
+import 'package:xveil/core/ids.dart';
 
 class _Mem implements Storage {
   final settings = <String, String>{};
@@ -132,6 +134,10 @@ void main() {
           'the certificate header names the address; a restore that lands '
           'anywhere else is a lookalike',
     );
+
+    expect(await nativeCredentialOwner(certificate, code), NodeId(restoredId));
+    expect(await nativeCredentialOwner(bundle, phrase), NodeId(restoredId));
+    expect(await nativeCredentialOwner(certificate, 'wrong fixture'), isNull);
 
     // The same identity provisioned the ordinary way, to compare against.
     final origin = _Mem()..config = toml;
