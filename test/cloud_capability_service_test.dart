@@ -15,6 +15,23 @@ import 'package:xveil/state/cloud_capability_service.dart';
 
 import 'support/fake_hv_container.dart';
 
+class _ArchiveShareReadGateStorage extends HiddenVolumeStorage {
+  _ArchiveShareReadGateStorage() : super(FakeHvContainer().passwordOpener);
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  bool gateArchive = false;
+
+  @override
+  Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async {
+    if (gateArchive && fileId == 'cloud.capability.events.v2') {
+      entered.complete();
+      await release.future;
+      return null;
+    }
+    return super.loadFile(fileId, maxBytes: maxBytes);
+  }
+}
+
 /// Fails the capability EVENT-log write on demand. The registry and every
 /// other file keep working, which is the shape that matters: the two are
 /// separate writes and only one of them is what a restart trusts.
@@ -447,6 +464,36 @@ _publicDownloadFixture(
 }
 
 void main() {
+  test('archive reads committed share events without starting endpoints and releases on close', () async {
+    final storage = _ArchiveShareReadGateStorage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final network = _Network();
+    final service = CloudCapabilityService(storage, network);
+    addTearDown(service.close);
+    final event = DeviceSyncEvent(
+      kind: DeviceSyncKind.cloudCapability,
+      key: 'local-share',
+      tsMs: 42,
+      payload: const {'deleted': true},
+    );
+    await storage.storeFile('cloud.capability.events.v2', Uint8List.fromList(
+      utf8.encode(jsonEncode([event.toBody()])),
+    ));
+    expect((await service.archivableCloudEvents()).single.toBody(), event.toBody());
+    expect(network.endpoints, isEmpty);
+    storage.gateArchive = true;
+    final pending = expectLater(service.archivableCloudEvents(), throwsStateError);
+    try {
+      await storage.entered.future.timeout(const Duration(seconds: 1));
+      await service.close().timeout(const Duration(seconds: 1));
+      await pending.timeout(const Duration(seconds: 1));
+    } finally {
+      storage.release.complete();
+      await pumpEventQueue();
+    }
+  });
+
   test('round13: peer retirement does not hold unrelated metadata', () async {
     final storage = FakeHvContainer().storage(),
         otherStorage = FakeHvContainer().storage();

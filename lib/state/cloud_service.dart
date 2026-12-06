@@ -311,7 +311,7 @@ class CloudService implements ArchiveCloud {
   final _readScope = AsyncReadScope();
   final _closingEvents = StreamController<void>.broadcast(sync: true);
   Timer? _integrityTimer;
-  Future<void>? _started, _closing;
+  Future<void>? _started, _closing, _localLoaded;
   Future<void> _mutationChain = Future.value();
   final _importReads = <Completer<Uint8List>>{};
   final _importWork = <Future<void>>{};
@@ -326,13 +326,14 @@ class CloudService implements ArchiveCloud {
       onError: (Object error, StackTrace stack) {
         // Share a running attempt, but let the next caller retry a failed one.
         _started = null;
+        _localLoaded = null;
         Error.throwWithStackTrace(error, stack);
       },
     );
   }
 
   Future<void> _start() async {
-    await _loadLocal();
+    await _ensureLocalLoaded();
     // `close` sweeps once and sets the flag; everything below it is installed
     // AFTER awaits. A close that lands in one of those windows cancelled
     // subscriptions that did not exist yet, and this then went on to install
@@ -477,6 +478,36 @@ class CloudService implements ArchiveCloud {
     return values;
   }
 
+  // Separate durable local initialization from network reconciliation. Export
+  // does not subscribe, fetch remote inventory, host content, or wait for it.
+  Future<void> _ensureLocalLoaded() => _localLoaded ??= _loadLocal().then<void>(
+    (_) {},
+    onError: (Object error, StackTrace stack) {
+      _localLoaded = null;
+      Error.throwWithStackTrace(error, stack);
+    },
+  );
+
+  /// Read the published index when no cloud service/signer can be created.
+  static Future<List<DeviceSyncEvent>> readLocalArchiveEvents(
+    Storage storage,
+  ) async {
+    final raw = await readMaterializedView(
+      key: _indexSetting,
+      getSetting: storage.getSetting,
+      loadFile: storage.loadFile,
+      requirePublishedContents: true,
+      accept: (decoded) {
+        try {
+          return jsonDecode(decoded) is List;
+        } catch (_) {
+          return false;
+        }
+      },
+    );
+    return raw == null ? const [] : _decodeIndex(raw);
+  }
+
   Future<void> _loadLocal() async {
     final profile = CloudReplicationProfile.decode(
       await _storage.getSetting(_profileSetting),
@@ -538,7 +569,7 @@ class CloudService implements ArchiveCloud {
     }
   }
 
-  List<DeviceSyncEvent> _decodeIndex(String raw) {
+  static List<DeviceSyncEvent> _decodeIndex(String raw) {
     final rows = jsonDecode(raw) as List;
     final events = <DeviceSyncEvent>[];
     for (final row in rows) {
@@ -734,7 +765,14 @@ class CloudService implements ArchiveCloud {
   /// with its history rather than only its winner.
   @override
   Future<List<DeviceSyncEvent>> archivableCloudEvents() async {
-    await start();
+    if (_closed) throw CloudServiceClosed();
+    await _readScope.read(
+      'archive-local-index',
+      _ensureLocalLoaded,
+      _downloadProbeTimeout,
+      onClosed: () => throw CloudServiceClosed(),
+    );
+    if (_closed) throw CloudServiceClosed();
     return [
       for (final item in _indexRows()) item.toEvent(),
       for (final folder in _folders.values) folder.toEvent(),

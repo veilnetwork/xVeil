@@ -764,7 +764,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                             ? l.trustedDeviceEnabled
                             : state == TrustedDeviceState.unavailable
                             ? l.trustedDeviceUnavailable
-                            : l.trustedDeviceDescription,
+                            : '${l.trustedDeviceDescription}\n${l.trustedDeviceOff}',
                       ),
                       value: state == TrustedDeviceState.trusted,
                       onChanged: _trustBusy || trust.isLoading || !canEnable

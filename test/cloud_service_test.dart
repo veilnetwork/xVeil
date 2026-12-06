@@ -711,6 +711,41 @@ void main() {
     },
   );
 
+  test('archive reads local cloud index while startup inventory is stalled', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final first = CloudService(
+      storage,
+      _FakeSync(_id(1))..connected = false,
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    final folder = await first.createFolder('local backup');
+    await first.close();
+    final sync = _FakeSync(_id(1));
+    final gate = sync.recordsGate = Completer<void>();
+    final entered = sync.recordsEntered = Completer<void>();
+    final second = CloudService(
+      storage, sync,
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(second.close);
+    final starting = second.start();
+    try {
+      await entered.future.timeout(const Duration(seconds: 1));
+      final local = await second.archivableCloudEvents().timeout(const Duration(seconds: 1));
+      expect(local.map((row) => row.key), [folder.id]);
+      final detached = await CloudService.readLocalArchiveEvents(storage);
+      expect(detached.map((row) => row.toBody()), local.map((row) => row.toBody()));
+      expect(gate.isCompleted, isFalse);
+    } finally {
+      gate.complete();
+      await starting;
+    }
+  });
+
   test('cloud index read does not hold the local mutation lane', () async {
     final storage = FakeHvContainer().storage();
     await storage.open(password: 'pw', createIfMissing: true);

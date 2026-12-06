@@ -13,6 +13,7 @@ import 'package:xveil/core/document_export.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
+import 'package:xveil/domain/cloud.dart';
 import 'package:xveil/data/transport/fail_closed_transport.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/loopback_transport.dart';
@@ -310,6 +311,19 @@ void main() {
         offlineConfig: '[identity]\nalgo = "ed25519"\n'
             'public_key = "$publicKey"\nnonce = "$nonce"\n',
       );
+      final storage = container.read(storageProvider);
+      final folder = const CloudFolder(
+        id: 'offline-folder', name: 'Only on this device',
+        createdAtMs: 1, modifiedAtMs: 1, revision: 1, deleted: false,
+      ).toEvent();
+      final share = DeviceSyncEvent(
+        kind: DeviceSyncKind.cloudCapability,
+        key: 'offline-share', tsMs: 1, payload: const {'deleted': true},
+      );
+      await writeMaterializedView(storage, 'cloud.index.v1', jsonEncode([folder.toBody()]));
+      await storage.storeFile('cloud.capability.events.v2', Uint8List.fromList(
+        utf8.encode(jsonEncode([share.toBody()])),
+      ));
       await tester.tap(find.text(l.transferExportOpen));
       await tester.pumpAndSettle();
       expect(document.finishing.isCompleted, isTrue);
@@ -319,6 +333,18 @@ void main() {
           publicKey: base64Decode(publicKey),
           nonce: base64Decode(nonce),
         ).nodeId.hex);
+        final reader = await DataTransferReader.open(Stream.value(document.bytes));
+        try {
+          final events = <String>[];
+          await for (final record in reader.records()) {
+            if (record.kind == TransferRecordKind.sync) {
+              events.add(record.meta['b'] as String);
+            }
+          }
+          expect(events, containsAll([folder.toBody(), share.toBody()]));
+        } finally {
+          await reader.close();
+        }
       });
       await tester.pumpWidget(const SizedBox());
     },

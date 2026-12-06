@@ -238,14 +238,25 @@ abstract class ArchiveGroups {
 ///
 /// Two implementations rather than one, because the state lives in two places:
 /// the cloud index, and the share registry with its secrets.
-abstract class ArchiveCloud {
+abstract class ArchiveCloudReader {
+  /// This layer's own rows, as the archive should carry them.
+  Future<List<DeviceSyncEvent>> archivableCloudEvents();
+}
+
+/// Read-only source from an unlocked local store, even without a live node.
+class LocalArchiveCloudReader implements ArchiveCloudReader {
+  const LocalArchiveCloudReader(this._read);
+  final Future<List<DeviceSyncEvent>> Function() _read;
+
+  @override
+  Future<List<DeviceSyncEvent>> archivableCloudEvents() => _read();
+}
+
+abstract class ArchiveCloud implements ArchiveCloudReader {
   /// Whether rows of [kind] belong to this layer. The importer asks before
   /// handing an event over, so the knowledge of which kinds are whose stays
   /// with the layer that owns them.
   bool claimsSyncKind(DeviceSyncKind kind);
-
-  /// This layer's own rows, as the archive should carry them.
-  Future<List<DeviceSyncEvent>> archivableCloudEvents();
 
   /// Take rows out of an archive, and say how many were new here.
   ///

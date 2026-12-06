@@ -1866,8 +1866,40 @@ class CloudCapabilityService implements ArchiveCloud {
   /// restored device that cannot see what this identity shared cannot REVOKE
   /// it either, and the share goes on serving with nobody able to stop it.
   @override
-  Future<List<DeviceSyncEvent>> archivableCloudEvents() async =>
-      _events.values.toList();
+  Future<List<DeviceSyncEvent>> archivableCloudEvents() => _contentReads.read(
+    'archive-share-events',
+    () => readLocalArchiveEvents(_storage),
+    contentProbeTimeout,
+    onClosed: () => throw StateError('cloud capability closed'),
+  );
+
+  /// Export only committed share records. Starting the service also restores
+  /// network endpoints, which is neither necessary nor appropriate here.
+  static Future<List<DeviceSyncEvent>> readLocalArchiveEvents(
+    Storage storage,
+  ) async {
+    final bytes = await storage.loadFile(_eventsFile);
+    if (bytes == null && await storage.hasFile(_eventsFile)) {
+      throw StateError('saved cloud share events are unreadable');
+    }
+    final raw = bytes == null
+        ? await storage.getSetting(_eventsSetting)
+        : utf8.decode(bytes);
+    if (raw == null) return const [];
+    final rows = jsonDecode(raw);
+    if (rows is! List) throw const FormatException('cloud share events');
+    final events = <DeviceSyncEvent>[];
+    for (final row in rows) {
+      final event = row is String ? DeviceSyncEvent.fromBody(row) : null;
+      if (event == null || event.kind != DeviceSyncKind.cloudCapability) {
+        throw const FormatException('cloud share event');
+      }
+      events.add(event);
+    }
+    final folded = foldDeviceSync(events).values.toList()
+      ..sort((a, b) => b.tsMs.compareTo(a.tsMs));
+    return folded.take(maxShareHistory).toList();
+  }
 
   @override
   Future<int> adoptArchivedCloudEvents(List<DeviceSyncEvent> events) async {

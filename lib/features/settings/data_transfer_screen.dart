@@ -277,21 +277,35 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
         () => ref.read(groupServiceProvider),
         () => unavailable = true,
       );
-      final cloud = <ArchiveCloud>[
-        ?_readOptionalExportSource(
-          () => ref.read(cloudServiceProvider),
-          () => unavailable = true,
-        ),
-        ?_readOptionalExportSource(
-          () => ref.read(cloudCapabilityServiceProvider),
-          () => unavailable = true,
-        ),
+      final realProfile = ref.read(deniableBootProvider) != null ||
+          ref.read(veilTransportProvider) is FailClosedTransport;
+      final cloudService = _readOptionalExportSource(
+        () => ref.read(cloudServiceProvider),
+        () {
+          if (!realProfile) unavailable = true;
+        },
+      );
+      final capabilityService = _readOptionalExportSource(
+        () => ref.read(cloudCapabilityServiceProvider),
+        () {
+          if (!realProfile) unavailable = true;
+        },
+      );
+      final cloud = <ArchiveCloudReader>[
+        if (cloudService != null)
+          cloudService
+        else if (realProfile)
+          LocalArchiveCloudReader(
+            () => CloudService.readLocalArchiveEvents(owner.storage),
+          ),
+        if (capabilityService != null)
+          capabilityService
+        else if (realProfile)
+          LocalArchiveCloudReader(
+            () => CloudCapabilityService.readLocalArchiveEvents(owner.storage),
+          ),
       ];
-      if ((ref.read(deniableBootProvider) != null ||
-              ref.read(veilTransportProvider) is FailClosedTransport) &&
-          (groups == null || cloud.length < 2)) {
-        unavailable = true;
-      }
+      if (realProfile && groups == null) unavailable = true;
       final health = ref.read(deviceDelegationHealthProvider).state;
       final offlineRecovery =
           ref.read(veilTransportProvider) is FailClosedTransport ||

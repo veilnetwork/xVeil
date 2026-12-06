@@ -633,6 +633,19 @@ class _GatedMailboxCrypto implements VeilMailboxCrypto {
   }) => _delegate.open(blob: blob, ourCertVersion: ourCertVersion);
 }
 
+class _ArchivePreviewFaultStorage extends HiddenVolumeStorage {
+  _ArchivePreviewFaultStorage() : super(
+    ({required Uint8List password, required bool create}) => FakeKvLogStore());
+  bool rejectPreview = false;
+  @override
+  Future<String?> getSetting(String key) async {
+    if (rejectPreview && key.startsWith('group.seen:')) {
+      throw StateError('preview unavailable');
+    }
+    return super.getSetting(key);
+  }
+}
+
 /// Holds a read which already observed the pre-adoption empty group pointer.
 class _DeviceGroupReadGatedStorage extends HiddenVolumeStorage {
   _DeviceGroupReadGatedStorage() : super(
@@ -12683,7 +12696,10 @@ void main() {
           // The second batch has already built draft-1, but neither row has
           // reached storage. A concurrent exporter may see committed data or
           // wait for the write; it must never see this private working copy.
-          export = service.archiveSnapshot(gid.hex).then((value) {
+          export = service.load(gid).then((bundle) {
+            final value = bundle == null
+                ? null
+                : service.snapshotJson(bundle, ownDevice: true);
             if (!release.isCompleted) earlyExport = value;
             return value;
           });
@@ -14924,6 +14940,30 @@ void main() {
     expect(sent, isNotEmpty);
   });
 
+  test('archive inventory ignores presentation failures and names missing journals',
+      () async {
+    final storage = _ArchivePreviewFaultStorage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final service = GroupService(storage, _FakeSigner(owner));
+    addTearDown(service.dispose);
+    addTearDown(storage.close);
+    final gid = await service.createGroup('Local history');
+    final sid = await service.createSpace('Local space');
+    final ghost = NodeId(Uint8List(32)..fillRange(0, 32, 7));
+    await storage.storeFile('groups.index', Uint8List.fromList(
+      utf8.encode(jsonEncode([gid.hex, sid.hex, ghost.hex])),
+    ));
+    storage.rejectPreview = true;
+    expect(await service.listGroups(), isEmpty);
+    expect(await service.listSpaces(), isEmpty);
+    expect(await service.archivableGroupIds(), unorderedEquals([
+      gid.hex, sid.hex, ghost.hex,
+    ]));
+    expect(await service.archiveSnapshot(gid.hex), isNotNull);
+    expect(await service.archiveSnapshot(sid.hex), isNotNull);
+    expect(await service.archiveSnapshot(ghost.hex), isNull);
+  });
+
   /// report27 X08 — a group leaves in an archive as a whole snapshot and comes
   /// back with the key that makes its history readable.
   ///
@@ -14983,6 +15023,8 @@ void main() {
           'established by the link ceremony and the sovereign document, and '
           'a file is not a ceremony',
     );
+
+    expect(await a.archiveSnapshot(deviceGroup), isNull);
 
     // A second device, holding nothing.
     final bStorage = FakeHvContainer().storage();

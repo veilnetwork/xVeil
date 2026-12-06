@@ -21820,17 +21820,47 @@ class GroupService implements ArchiveGroups {
   /// a file is not a ceremony. A restoring device gets its place the way every
   /// device does.
   ///
-  /// `_listUserGroups` already drops device groups by name, so the filter below
-  /// cannot be observed from outside today; it is the rule stated where the
-  /// decision is, rather than a dependency on a naming convention enforced
-  /// three thousand lines away. [seedDevice] keeps the same belt and braces.
+  /// Read the journal inventory, not the chat-list presentation. Unread counts,
+  /// notification preferences and message previews are irrelevant to a backup.
+  /// An unreadable indexed journal must reach the exporter as an omitted group
+  /// rather than disappearing from a seemingly successful backup.
   @override
   Future<List<String>> archivableGroupIds() async {
-    final deviceGroupHex = await deviceGroupIdHex();
-    return [
-      for (final entry in [...await listGroups(), ...await listSpaces()])
-        if (entry.groupId.hex != deviceGroupHex) entry.groupId.hex,
-    ];
+    // Do not wait for device-group publication: this is an offline inventory.
+    final deviceGroupHex = await _storage.getSetting('devices.gid');
+    final result = <String>{};
+    for (final hex in await _index(forUpdate: true)) {
+      if (hex == deviceGroupHex) continue;
+      try {
+        final id = NodeId.fromHex(hex);
+        final bundle = await load(id);
+        if (bundle == null) {
+          if (await deletedSpaceTombstone(id) == null) result.add(hex);
+          continue;
+        }
+        if (_archivableBundle(bundle)) result.add(hex);
+      } catch (_) {
+        // archiveSnapshot rechecks the journal and membership before writing.
+        // Keep unresolved entries so a failure is not silently called success.
+        result.add(hex);
+      }
+    }
+    return result.toList();
+  }
+
+  bool _archivableBundle(GroupBundle bundle) {
+    final manifest = bundle.manifest;
+    if (manifest.isSovereignDevice || manifest.name == kDeviceGroupName) {
+      return false;
+    }
+    final state = foldControlLog(
+      owner: manifest.owner,
+      entries: bundle.control,
+      verify: (entry) => _validControlFor(manifest, entry),
+      initialName: manifest.name,
+      initialDescription: manifest.description ?? '',
+    ).state;
+    return state.isMember(_signer.selfId);
   }
 
   /// One group as an archive carries it.
@@ -21847,8 +21877,9 @@ class GroupService implements ArchiveGroups {
     } catch (_) {
       return null;
     }
+    if (groupId.hex == await _storage.getSetting('devices.gid')) return null;
     final b = await load(groupId);
-    if (b == null) return null;
+    if (b == null || !_archivableBundle(b)) return null;
     return snapshotJson(b, ownDevice: true);
   }
 

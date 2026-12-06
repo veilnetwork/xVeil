@@ -175,7 +175,7 @@ class DataExporter {
     String? localDeviceNodeIdHex,
     required Set<String> syncedSettingKeys,
     ArchiveGroups? groups,
-    List<ArchiveCloud> cloud = const [],
+    List<ArchiveCloudReader> cloud = const [],
     bool optionalSectionsUnavailable = false,
     Duration? optionalReadTimeout,
     int Function()? nowMs,
@@ -223,7 +223,7 @@ class DataExporter {
   /// The layers whose state travels as device-sync rows — the cloud index and
   /// the share registry. Empty where there are none to ask, and an export then
   /// carries no cloud tree and says `cloudRows: 0`.
-  final List<ArchiveCloud> _cloud;
+  final List<ArchiveCloudReader> _cloud;
   final bool _optionalSectionsUnavailable;
   final Duration? _optionalReadTimeout;
 
