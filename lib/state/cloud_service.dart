@@ -259,6 +259,10 @@ class CloudService implements ArchiveCloud {
   static const _seenSetting = 'cloud.seen.v1';
   static const _manifestPrefix = kContentManifestFilePrefix;
   static const _wireChunkBytes = 4096;
+  // Bound pre-read memory and the shared content write hold. Large adaptive
+  // pieces may exceed this budget individually, just as in the single-piece
+  // path, but never queue a second piece beside them.
+  static const _ingestBatchBytes = 2 * 1024 * 1024;
   static const maxTextNoteBytes = 1024 * 1024;
 
   /// Ceiling for an import-time preview. Small enough that a row's preview
@@ -1079,24 +1083,49 @@ class CloudService implements ArchiveCloud {
             }
           });
         } else {
-          for (var piece = 0; piece < manifest.pieceCount; piece++) {
-            final offset = piece * manifest.pieceSize;
-            final bytes = await readSource(offset, manifest.pieceLength(piece));
-            if (!manifest.verifyPiece(piece, bytes)) {
-              throw StateError('source changed while importing piece $piece');
+          var piece = 0;
+          while (piece < manifest.pieceCount) {
+            final batch = <(int, Uint8List)>[];
+            var batchBytes = 0;
+            while (piece < manifest.pieceCount) {
+              final length = manifest.pieceLength(piece);
+              if (batch.isNotEmpty &&
+                  batchBytes + length > _ingestBatchBytes) {
+                break;
+              }
+              // Freeze each verified piece before asking the source for
+              // another range: a RangeSource may reuse its read buffer.
+              final bytes = Uint8List.fromList(
+                await readSource(piece * manifest.pieceSize, length),
+              );
+              if (!manifest.verifyPiece(piece, bytes)) {
+                throw StateError('source changed while importing piece $piece');
+              }
+              batch.add((piece, bytes));
+              batchBytes += length;
+              piece++;
             }
             await withSharedContentWrite(_storage, cid, () async {
               if (_closed) throw const CloudServiceClosed();
+              // For an on-disk blob, hasFile enumerates the piece directory.
+              // Once per piece gave large imports a quadratic scan cost.
+              // Keep the existing complete-blob protection under the same
+              // shared gate, but do it once for this bounded batch. Source
+              // reads remain outside the gate, so a stuck reader cannot
+              // prevent another import of the same content.
               if (!await _storage.hasFile(cid)) {
-                await _storage.storeFilePiece(
-                  cid,
-                  piece,
-                  manifest.pieceCount,
-                  manifest.pieceSize,
-                  manifest.size,
-                  bytes,
-                  name: name,
-                );
+                for (final (index, bytes) in batch) {
+                  if (_closed) throw const CloudServiceClosed();
+                  await _storage.storeFilePiece(
+                    cid,
+                    index,
+                    manifest.pieceCount,
+                    manifest.pieceSize,
+                    manifest.size,
+                    bytes,
+                    name: name,
+                  );
+                }
               }
             });
           }
@@ -1104,6 +1133,9 @@ class CloudService implements ArchiveCloud {
       }
       return withSharedContentWrite(_storage, cid, () async {
         if (_closed) throw const CloudServiceClosed();
+        if (!await _storage.hasFile(cid)) {
+          throw StateError('cloud content is incomplete before publication');
+        }
         final manifestId = '$_manifestPrefix$cid';
         await _storage.storeFile(
           manifestId,

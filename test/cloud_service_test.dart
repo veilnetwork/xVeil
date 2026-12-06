@@ -253,6 +253,32 @@ class _CloudHasGateStorage extends HiddenVolumeStorage {
   }
 }
 
+class _CloudIncompleteStore extends HiddenVolumeStorage {
+  _CloudIncompleteStore() : super(FakeHvContainer().passwordOpener);
+
+  @override
+  Future<void> storeFilePiece(
+    String fileId,
+    int pieceIndex,
+    int pieceCount,
+    int pieceSize,
+    int totalSize,
+    Uint8List bytes, {
+    String? name,
+  }) async {
+    if (pieceIndex == 1) return;
+    return super.storeFilePiece(
+      fileId,
+      pieceIndex,
+      pieceCount,
+      pieceSize,
+      totalSize,
+      bytes,
+      name: name,
+    );
+  }
+}
+
 void main() {
   CloudItem auditItem(int n) => CloudItem(
     id: 'item-$n',
@@ -3289,6 +3315,101 @@ void main() {
         }
       },
     );
+  }
+
+  test('large import checks complete blob presence per bounded batch', () async {
+    final storage = _CloudHasGateStorage();
+    final directory = await Directory.systemTemp.createTemp('cloud-batch-');
+    addTearDown(() => directory.delete(recursive: true));
+    await storage.open(password: 'pw', createIfMissing: true);
+    storage.useOnDiskTier(directory, minBytes: 1);
+    addTearDown(storage.close);
+    final service = CloudService(
+      storage,
+      _FakeSync(_id(1)),
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(service.close);
+    final bytes = _bytes(8 * 1024 * 1024 + 17);
+    final item = await service.importContent(
+      name: 'batch.bin',
+      size: bytes.length,
+      readRange: _reader(bytes),
+    );
+    final cid = item.contentId!;
+    // 33 pieces, at most five two-MiB batches, plus normal import/claim
+    // presence checks. The old implementation enumerated 33 times.
+    expect(storage.seen.where((id) => id == cid).length, lessThan(14));
+    expect(await storage.readFileRange(cid, 0, bytes.length), bytes);
+  });
+
+  test('incomplete storage cannot publish an apparently successful upload',
+      () async {
+    final storage = _CloudIncompleteStore();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final service = CloudService(
+      storage,
+      _FakeSync(_id(1)),
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(service.close);
+    final bytes = _bytes(4 * 1024 * 1024);
+    await expectLater(
+      service.importContent(
+        name: 'incomplete.bin',
+        size: bytes.length,
+        readRange: _reader(bytes),
+      ),
+      throwsStateError,
+    );
+    expect(await service.listItems(), isEmpty);
+  });
+
+  for (final onDisk in [false, true]) {
+    test('startup settings sweep cannot split a staged upload (disk=$onDisk)',
+        () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      if (onDisk) {
+        final dir = await Directory.systemTemp.createTemp('cloud-staged-gc-');
+        addTearDown(() => dir.delete(recursive: true));
+        storage.useOnDiskTier(dir, minBytes: 1);
+      }
+      addTearDown(storage.close);
+      final service = CloudService(
+        storage,
+        _FakeSync(_id(1)),
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      addTearDown(service.close);
+      final bytes = _bytes(8 * 1024 * 1024 + 17);
+      final manifest = ContentManifest.fromBytes('staged.bin', bytes);
+      var reads = 0;
+      var swept = false;
+      final item = await service.importContent(
+        name: manifest.name,
+        size: bytes.length,
+        readRange: (offset, length) async {
+          if (++reads == manifest.pieceCount + 9) {
+            // The first ingestion batch is durable, but the manifest and
+            // cloud row are not published yet.
+            expect(await storage.hasFile(manifest.contentId), isFalse);
+            expect(await storage.fileSize(manifest.contentId), bytes.length);
+            await storage.sweepSettingsGarbage();
+            swept = true;
+          }
+          return Uint8List.sublistView(bytes, offset, offset + length);
+        },
+      );
+      expect(swept, isTrue);
+      expect(item.contentId, manifest.contentId);
+      expect(await storage.hasFile(manifest.contentId), isTrue);
+      expect(await storage.readFileRange(manifest.contentId, 0, bytes.length), bytes);
+    });
   }
 
   for (final timeout in [false, true]) {

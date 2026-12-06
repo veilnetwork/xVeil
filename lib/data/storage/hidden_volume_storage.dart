@@ -6236,13 +6236,21 @@ class HiddenVolumeStorage
     final doomed = <String>[];
     final blobNames = <String>[];
     final sharedStillStored = <String, bool>{};
+    bool sharedBlob(String fileId) => _sharedContentIdPattern.hasMatch(
+      fileId.startsWith('mf:') ? fileId.substring(3) : fileId,
+    );
     Future<bool> retainForGlobalCollector(String contentId) async {
       if (wholesale || !_sharedContentIdPattern.hasMatch(contentId)) {
         return false;
       }
+      if (sharedContentWriteInProgress(this, contentId)) return true;
       final cached = sharedStillStored[contentId];
       if (cached != null) return cached;
-      final stored = await hasFile(contentId) || await hasFile('mf:$contentId');
+      // An incomplete streamed blob still has a durable descriptor. Presence
+      // of every piece is not a condition for retaining its bookkeeping.
+      final stored =
+          await fileSize(contentId) != null ||
+          await fileSize('mf:$contentId') != null;
       sharedStillStored[contentId] = stored;
       return stored;
     }
@@ -6304,6 +6312,14 @@ class HiddenVolumeStorage
         final cid = prefix == _servedSourcePartPrefix
             ? suffix.split(':').first
             : suffix;
+        // The shared collector sees manifest descriptors, including those
+        // staged before publication. Only its pin/epoch-aware purge may
+        // erase them in a normal sweep.
+        if (!wholesale &&
+            prefix == 'file:mf:' &&
+            _sharedContentIdPattern.hasMatch(cid)) {
+          continue;
+        }
         final unreferenced =
             wholesale || (liveContent != null && !liveContent.contains(cid));
         if (unreferenced && !await retainForGlobalCollector(cid)) {
@@ -6316,6 +6332,7 @@ class HiddenVolumeStorage
         final rest = key.substring('filepiece:'.length);
         final cut = rest.lastIndexOf(':');
         final cid = cut > 0 ? rest.substring(0, cut) : rest;
+        if (!wholesale && sharedBlob(cid)) continue;
         final unreferenced =
             wholesale || (liveContent != null && !liveContent.contains(cid));
         if (unreferenced && !await retainForGlobalCollector(cid)) {
@@ -6328,6 +6345,11 @@ class HiddenVolumeStorage
         // message references that id, remove BOTH the in-volume key row and the
         // ciphertext directory so app-private storage does not grow forever.
         final cid = key.substring('ondisk:'.length);
+        // Completeness is deliberately irrelevant: a partial shared blob is
+        // inventoried through this row and may still be under an import pin.
+        // Removing its key here split a 350 MB upload into two ciphertext
+        // directories at the startup settings-GC timer.
+        if (!wholesale && sharedBlob(cid)) continue;
         final unreferenced =
             wholesale || (liveContent != null && !liveContent.contains(cid));
         if (unreferenced && !await retainForGlobalCollector(cid)) {

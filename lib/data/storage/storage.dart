@@ -45,6 +45,11 @@ Future<T> withSharedContentPin<T>(
 int sharedContentWriteEpoch(Storage storage) =>
     _sharedContentWriteEpochs[storage] ?? 0;
 
+/// A staged payload may not yet have a manifest or a referencing row.
+bool sharedContentWriteInProgress(Storage storage, String contentId) =>
+    _sharedContentWrites[storage]?.containsKey(contentId) == true ||
+    _sharedContentPins[storage]?.containsKey(contentId) == true;
+
 /// Keep content-addressed staging and publication together for the collector.
 /// Distinct content IDs can make progress independently.
 Future<T> withSharedContentWrite<T>(
@@ -95,8 +100,7 @@ Future<bool> tryPurgeSharedContent(
   Future<void> Function() purge,
 ) async {
   if (sharedContentWriteEpoch(storage) != observedWriteEpoch ||
-      _sharedContentWrites[storage]?.containsKey(contentId) == true ||
-      _sharedContentPins[storage]?.containsKey(contentId) == true) {
+      sharedContentWriteInProgress(storage, contentId)) {
     return false;
   }
   await _withSharedContentLanes(storage, {contentId}, purge);
