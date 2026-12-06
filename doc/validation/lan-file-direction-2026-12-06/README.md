@@ -87,3 +87,61 @@ less fragmentation and/or a wider **negotiated local** credit flight feed
 the already mostly-idle carrier better; do not change the peer wire frame
 budget or remove flow control. A larger local credit value must not silently
 break interoperability with a separately installed older SDK/daemon pair.
+
+## Local IPC flight experiment and bounded negotiation
+
+The Windows sender's source-admission window was isolated in a separate
+worktree based on Veil `6ec6a078`. Only the implicit IPC credit constant was
+changed in that experimental binary. Each run used the same Mac receiver,
+the same 2 KiB SDK frame/payload granularity, the same Dart profile build
+(`4d922bc61`), and a fresh synthetic file. The Mac peer kept its original
+8 KiB local IPC credit. No peer protocol or relay setting changed.
+
+| Windows → Mac, 64 MiB | Download wall (s) | Payload Mbit/s | SHA-256 |
+| --- | ---: | ---: | --- |
+| 8 KiB baseline | 36.613 | 14.66 | match |
+| 32 KiB experiment | 14.021 | 38.29 | match |
+| 64 KiB experiment | 10.656 | 50.38 | match |
+| 64 KiB negotiated (`4e95825c`) | 10.377 | 51.74 | match |
+
+The trial shows a substantial local admission bottleneck; neither experimental
+implicit limit was merged. Veil `4e95825c` instead requests an explicit
+bounded local credit offer on Windows. Both endpoints of IPC use the
+negotiated amount. The legacy 8 KiB remains when either side has not opted in,
+the extension is absent/unrecognized, or the node has no available wide
+reservation. There is no change to network framing or to the C ABI.
+The optional eight-byte HELLO_OK suffix follows the optional P-Net
+authority trailer. Wide grants are capped at eight simultaneous IPC
+connections per node process; each stream and connection retains the
+existing independent admission and retirement rules. The maximum additional
+accounted admission capacity is 112 MiB process-wide, not an eager allocation.
+
+Twenty distinct focused Rust tests passed (negotiation and optional-trailer
+compatibility; actual Unix IPC handshake, reservation and fallback;
+SDK credit exhaustion/refund/close and frame size; independent remote
+stream admission and lifecycle). The Windows GNU stand DLL was rebuilt from
+the negotiated sources; the local and installed DLL SHA-256 matched.
+The real Mac peer remained on `6ec6a078`, demonstrating that the change
+does not require a peer/network upgrade for the file transfer itself.
+
+The final real Windows 11 → macOS transfer of **350,000,000 bytes** took
+**54.557 s** (51.32 Mbit/s, matching SHA-256). The two runs accounted for
+417,108,864 direct-session payload bytes on the sender and receiver, with
+no anonymous-stream payload. Two synthetic chat messages sent concurrently
+with the 350 MB file were observed in the other endpoint's incoming
+history in 0.333 s (Windows → Mac) and 0.067 s (Mac → Windows).
+This is evidence for ordinary message responsiveness, not for concurrent
+audio/video quality. The 64 MiB run excludes the concurrent text check.
+
+The negotiated 64 MiB sender recorded 9.967 s transport writes, 0.498 s
+application credit waits and 0.097 s source reads. The remaining directional
+gap is still significant compared with the earlier 150 Mbit/s Mac → Windows
+measurement and the historical raw LAN result. The next measurement should
+isolate the remaining native local-write cycle rather than simply increasing
+the queue again; there is no evidence that removing flow control would be
+safe or useful.
+
+Both test identities were locked, both stand processes and debug listeners
+were verified stopped, and the three private relay processes and loopback
+forwarding were stopped. Windows files were under the dedicated Y: stand
+directory. No public seed, production release or personal profile was changed.
