@@ -3259,6 +3259,10 @@ class AppL10nEn extends AppL10n {
   String get linkCopy => 'Copy';
 
   @override
+  String get clipboardCopyUnconfirmed =>
+      'Could not confirm copying to the clipboard. Try again.';
+
+  @override
   String get chatLinkInviteTitle => 'Contact invite';
 
   @override

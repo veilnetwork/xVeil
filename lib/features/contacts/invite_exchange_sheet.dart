@@ -1,12 +1,12 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../data/transport/bootstrap_invite.dart';
 import '../../data/transport/peers_invite.dart';
 import '../../l10n/app_localizations.dart';
+import '../common/clipboard_feedback.dart';
 import 'qr_scan_screen.dart';
 
 /// Contact-add UX over veil bootstrap invites. Shows THIS device's invite as a
@@ -183,14 +183,14 @@ class _InviteExchangeSheetState extends State<InviteExchangeSheet> {
                 Center(
                   child: TextButton.icon(
                     onPressed: () async {
-                      await Clipboard.setData(
-                        ClipboardData(text: widget.myInvite!),
+                      final invite = widget.myInvite;
+                      if (invite == null) return;
+                      await copyTextWithFeedback(
+                        context,
+                        invite,
+                        successMessage: l.inviteCopied,
+                        stillCurrent: () => mounted && widget.myInvite == invite,
                       );
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(
-                          context,
-                        ).showSnackBar(SnackBar(content: Text(l.inviteCopied)));
-                      }
                     },
                     icon: const Icon(Icons.copy, size: 18),
                     label: Text(l.inviteCopyMine),
@@ -305,12 +305,11 @@ class _InviteExchangeSheetState extends State<InviteExchangeSheet> {
                 tooltip: AppL10n.of(context).actionCopy,
                 icon: const Icon(Icons.copy, size: 16),
                 onPressed: () async {
-                  await Clipboard.setData(ClipboardData(text: value));
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(AppL10n.of(context).inviteCopied)),
-                    );
-                  }
+                  await copyTextWithFeedback(
+                    context,
+                    value,
+                    successMessage: AppL10n.of(context).inviteCopied,
+                  );
                 },
               ),
             ],

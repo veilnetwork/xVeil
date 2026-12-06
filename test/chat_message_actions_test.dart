@@ -1,3 +1,4 @@
+import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -96,4 +97,107 @@ void main() {
     expect(copied, 'copy me');
     expect(find.text('Copied'), findsOneWidget);
   });
+
+  Future<AppL10n> selectFirst(WidgetTester tester, List<Message> messages) async {
+    await tester.pumpWidget(_host(messages));
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(ChatScreen)));
+    await tester.longPress(find.text(messages.first.body));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l.chatMsgSelect));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, '1'), findsOneWidget);
+    return l;
+  }
+
+  testWidgets('clipboard refusal retains the selection for retry', (tester) async {
+    var reject = true;
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          if (reject) throw PlatformException(code: 'fixture-no-clipboard');
+          copied = (call.arguments as Map)['text'] as String?;
+        }
+        return null;
+      },
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+    final l = await selectFirst(tester, [_msg('copy fixture', MessageDirection.incoming)]);
+    await tester.tap(find.byTooltip(l.chatMsgCopy));
+    await tester.pumpAndSettle();
+    expect(find.text(l.clipboardCopyUnconfirmed), findsOneWidget);
+    expect(find.text(l.chatMsgCopied), findsNothing);
+    expect(find.widgetWithText(AppBar, '1'), findsOneWidget);
+    expect(copied, isNull);
+    reject = false;
+    await tester.tap(find.byTooltip(l.chatMsgCopy));
+    await tester.pumpAndSettle();
+    expect(copied, 'copy fixture');
+    expect(find.widgetWithText(AppBar, '1'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('late copy completion does not clear a new selection', (tester) async {
+    final hold = Completer<void>();
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String?;
+          await hold.future;
+        }
+        return null;
+      },
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+    final l = await selectFirst(tester, [
+      _msg('first fixture', MessageDirection.incoming),
+      _msg('second fixture', MessageDirection.incoming),
+    ]);
+    await tester.tap(find.byTooltip(l.chatMsgCopy));
+    await tester.pump();
+    expect(copied, 'first fixture');
+    expect(find.text(l.chatMsgCopied), findsNothing);
+    await tester.tap(find.text('second fixture'));
+    await tester.pump();
+    expect(find.widgetWithText(AppBar, '2'), findsOneWidget);
+    hold.complete();
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, '1'), findsOneWidget);
+    expect(find.text(l.chatMsgCopied), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('late copy completion after chat disposal is harmless', (tester) async {
+    final hold = Completer<void>();
+    var calls = 0;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          calls++;
+          await hold.future;
+        }
+        return null;
+      },
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+    final l = await selectFirst(tester, [_msg('leave fixture', MessageDirection.incoming)]);
+    await tester.tap(find.byTooltip(l.chatMsgCopy));
+    await tester.pump();
+    expect(calls, 1);
+    await tester.pumpWidget(const SizedBox());
+    hold.complete();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
 }

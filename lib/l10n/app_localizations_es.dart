@@ -3293,6 +3293,10 @@ class AppL10nEs extends AppL10n {
   String get linkCopy => 'Copiar';
 
   @override
+  String get clipboardCopyUnconfirmed =>
+      'No se pudo confirmar la copia al portapapeles. Inténtalo de nuevo.';
+
+  @override
   String get chatLinkInviteTitle => 'Invitación de contacto';
 
   @override

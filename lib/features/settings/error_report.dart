@@ -1,8 +1,8 @@
 import 'dart:io';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../core/error_journal.dart';
 import '../../core/diagnostic_journal.dart';
@@ -10,6 +10,7 @@ import '../../core/diagnostic_background.dart';
 import '../../core/diagnostic_audio_output.dart';
 import '../../core/document_export.dart';
 import '../common/document_export_review.dart';
+import '../common/clipboard_feedback.dart';
 import '../../l10n/app_localizations.dart';
 
 /// Version of the running build.
@@ -53,11 +54,11 @@ Future<void> copyErrorReport(
   if (!context.mounted) return;
   final count = errorJournal.entries.length;
   final report = buildErrorReport(phase: phase);
-  await Clipboard.setData(ClipboardData(text: report));
-  if (!context.mounted) return;
-  ScaffoldMessenger.of(
+  await copyTextWithFeedback(
     context,
-  ).showSnackBar(SnackBar(content: Text(l.settingsCopyErrorsDone(count))));
+    report,
+    successMessage: l.settingsCopyErrorsDone(count),
+  );
 }
 
 String buildErrorReport({required String phase}) => errorJournal.toJson(

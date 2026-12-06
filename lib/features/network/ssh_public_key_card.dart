@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../common/clipboard_feedback.dart';
 
 class SshPublicKeyCard extends StatelessWidget {
   const SshPublicKeyCard({super.key, required this.publicKey, this.onRemove});
@@ -10,10 +10,10 @@ class SshPublicKeyCard extends StatelessWidget {
   final VoidCallback? onRemove;
 
   Future<void> _copy(BuildContext context) async {
-    await Clipboard.setData(ClipboardData(text: publicKey));
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(AppL10n.of(context).sshPublicKeyCopied)),
+    await copyTextWithFeedback(
+      context,
+      publicKey,
+      successMessage: AppL10n.of(context).sshPublicKeyCopied,
     );
   }
 

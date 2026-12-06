@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -7,6 +6,7 @@ import '../common/shown_cause.dart';
 import '../../data/transport/bootstrap_invite.dart';
 import '../../data/transport/peers_invite.dart';
 import '../../l10n/app_localizations.dart';
+import '../common/clipboard_feedback.dart';
 import '../../state/providers.dart';
 
 /// Bottom sheet to share working network entry nodes WITHOUT sharing identity.
@@ -221,12 +221,11 @@ class _SharePeersSheetState extends ConsumerState<SharePeersSheet> {
         Center(
           child: TextButton.icon(
             onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: uri));
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text(AppL10n.of(context).inviteCopied)),
-                );
-              }
+              await copyTextWithFeedback(
+                context,
+                uri,
+                successMessage: AppL10n.of(context).inviteCopied,
+              );
             },
             icon: const Icon(Icons.copy, size: 18),
             label: Text(AppL10n.of(context).actionCopy),

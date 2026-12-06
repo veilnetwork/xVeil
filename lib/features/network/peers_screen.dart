@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../common/safe_modal_sheet.dart';
 import '../common/shown_cause.dart';
 import '../../data/transport/veil_transport.dart';
 import '../../l10n/app_localizations.dart';
+import '../common/clipboard_feedback.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/providers.dart';
 import 'add_peer_sheet.dart';
@@ -221,14 +221,11 @@ class _PeerDetailSheet extends StatelessWidget {
                   tooltip: AppL10n.of(context).actionCopy,
                   icon: const Icon(Icons.copy, size: 16),
                   onPressed: () async {
-                    await Clipboard.setData(ClipboardData(text: value));
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(AppL10n.of(context).inviteCopied),
-                        ),
-                      );
-                    }
+                    await copyTextWithFeedback(
+                      context,
+                      value,
+                      successMessage: AppL10n.of(context).inviteCopied,
+                    );
                   },
                 ),
             ],

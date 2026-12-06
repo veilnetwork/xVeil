@@ -3296,6 +3296,10 @@ class AppL10nRu extends AppL10n {
   String get linkCopy => 'Копировать';
 
   @override
+  String get clipboardCopyUnconfirmed =>
+      'Не удалось подтвердить копирование в буфер обмена. Попробуйте снова.';
+
+  @override
   String get chatLinkInviteTitle => 'Приглашение в контакты';
 
   @override

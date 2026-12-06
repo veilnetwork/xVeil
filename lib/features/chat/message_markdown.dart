@@ -1,9 +1,9 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -21,6 +21,7 @@ import '../../state/providers.dart';
 import '../../state/proxy_routing_controller.dart';
 import '../storage/cloud_attachment.dart';
 import 'chat_link.dart';
+import '../common/clipboard_feedback.dart';
 import 'message_mentions.dart';
 
 /// Inline formatting a message run can carry. Non-nested in v1: the content of
@@ -729,15 +730,9 @@ class _FormattedTextState extends ConsumerState<FormattedText> {
     super.dispose();
   }
 
-  void _copyLink(String url) {
-    Clipboard.setData(ClipboardData(text: url));
+  Future<void> _copyLink(String url) async {
     final l = AppL10n.of(context);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(l.chatLinkCopied),
-        duration: const Duration(seconds: 1),
-      ),
-    );
+    await copyTextWithFeedback(context, url, successMessage: l.chatLinkCopied);
   }
 
   /// Tapping a link never navigates on its own (privacy): it opens a dialog
@@ -807,7 +802,7 @@ class _FormattedTextState extends ConsumerState<FormattedText> {
     );
     if (!mounted) return;
     if (action == 'copy') {
-      _copyLink(url);
+      await _copyLink(url);
     } else if (action == 'confirm') {
       switch (kind) {
         case ChatLinkKind.web:
@@ -965,21 +960,19 @@ class _FormattedTextState extends ConsumerState<FormattedText> {
     );
     if (!mounted) return;
     if (action == 'copy') {
-      await Clipboard.setData(ClipboardData(text: nodeId.hex));
+      await copyTextWithFeedback(
+        context,
+        nodeId.hex,
+        successMessage: l.chatMsgCopied,
+      );
     } else if (action == 'open') {
       context.push('/chat/${nodeId.hex}');
     }
   }
 
-  void _copyCode(String code) {
-    Clipboard.setData(ClipboardData(text: code));
+  Future<void> _copyCode(String code) async {
     final l = AppL10n.of(context);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(l.chatCodeCopied),
-        duration: const Duration(seconds: 1),
-      ),
-    );
+    await copyTextWithFeedback(context, code, successMessage: l.chatCodeCopied);
   }
 
   /// Build inline spans for [text]. [indexBase] offsets spoiler keys so their

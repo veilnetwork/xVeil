@@ -1344,6 +1344,7 @@
   "linkDialogTitle": "Open link?",
   "linkOpen": "Open",
   "linkCopy": "Copy",
+  "clipboardCopyUnconfirmed": "Could not confirm copying to the clipboard. Try again.",
   "chatLinkInviteTitle": "Contact invite",
   "chatLinkInviteAction": "Add contact",
   "chatLinkPeersTitle": "Network entry nodes",

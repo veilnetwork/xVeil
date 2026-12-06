@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/domain/inline_custom_emoji.dart';
 import 'package:xveil/features/chat/message_markdown.dart';
@@ -32,6 +34,36 @@ void main() {
     expect(find.widgetWithText(TextButton, 'Open'), findsOneWidget);
     expect(find.widgetWithText(TextButton, 'Copy'), findsOneWidget);
     expect(find.widgetWithText(TextButton, 'Cancel'), findsOneWidget);
+  });
+
+  testWidgets('link copy waits for the platform and reports a refusal', (tester) async {
+    final hold = Completer<void>();
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          await hold.future;
+          throw PlatformException(code: 'fixture-refusal');
+        }
+        return null;
+      },
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+    await tester.pumpWidget(host('see https://veil.im now'));
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(FormattedText)));
+    await tester.tapOnText(find.textRange.ofSubstring('https://veil.im'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, l.linkCopy));
+    await tester.pumpAndSettle();
+    expect(find.text(l.chatLinkCopied), findsNothing);
+    hold.complete();
+    await tester.pumpAndSettle();
+    expect(find.text(l.clipboardCopyUnconfirmed), findsOneWidget);
+    expect(find.text(l.chatLinkCopied), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
   });
 
   // The app's OWN links, tapped in a chat. They were not tappable at all: the

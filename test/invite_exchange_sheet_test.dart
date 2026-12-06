@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
@@ -20,6 +21,39 @@ Widget _host(Widget child) => MaterialApp(
 );
 
 void main() {
+  testWidgets('invite copy reports OS refusal and permits another attempt', (tester) async {
+    var refuse = true;
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          if (refuse) throw PlatformException(code: 'fixture-refusal');
+          copied = (call.arguments as Map)['text'] as String?;
+        }
+        return null;
+      },
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+    await tester.pumpWidget(_host(
+      InviteExchangeSheet(myInvite: _inviteA, onAddContact: (_) {}),
+    ));
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(InviteExchangeSheet)));
+    await tester.tap(find.text(l.inviteCopyMine));
+    await tester.pumpAndSettle();
+    expect(find.text(l.clipboardCopyUnconfirmed), findsOneWidget);
+    expect(find.text(l.inviteCopied), findsNothing);
+    expect(copied, isNull);
+    refuse = false;
+    await tester.tap(find.text(l.inviteCopyMine));
+    await tester.pumpAndSettle();
+    expect(copied, _inviteA);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('renders my invite as a QR', (tester) async {
     await tester.pumpWidget(
       _host(InviteExchangeSheet(myInvite: _inviteA, onAddContact: (_) {})),

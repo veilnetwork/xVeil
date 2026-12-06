@@ -1316,6 +1316,7 @@
   "linkDialogTitle": "Открыть ссылку?",
   "linkOpen": "Открыть",
   "linkCopy": "Копировать",
+  "clipboardCopyUnconfirmed": "Не удалось подтвердить копирование в буфер обмена. Попробуйте снова.",
   "chatLinkInviteTitle": "Приглашение в контакты",
   "chatLinkInviteAction": "Добавить контакт",
   "chatLinkPeersTitle": "Входные узлы сети",

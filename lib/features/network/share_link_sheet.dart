@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../common/safe_modal_sheet.dart';
 import '../../domain/chat.dart';
 import '../../l10n/app_localizations.dart';
+import '../common/clipboard_feedback.dart';
 import '../common/shown_cause.dart';
 import '../../state/messaging_providers.dart';
 import '../../state/app_controller.dart';
@@ -126,20 +126,12 @@ class _ShareLinkSheetState extends ConsumerState<ShareLinkSheet> {
                         ? null
                         : () async {
                             if (!_current) return;
-                            try {
-                              await Clipboard.setData(ClipboardData(text: uri));
-                            } catch (e) {
-                              if (_current) {
-                                setState(
-                                  () => _notice = shownCause(
-                                    e,
-                                    kind: 'link-copy',
-                                  ),
-                                );
-                              }
+                            final copied = await copyTextToClipboard(uri);
+                            if (!context.mounted || !_current) return;
+                            if (!copied) {
+                              setState(() => _notice = l.clipboardCopyUnconfirmed);
                               return;
                             }
-                            if (!context.mounted || !_current) return;
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(content: Text(l.chatLinkCopied)),
                             );

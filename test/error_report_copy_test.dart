@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data' show BytesBuilder;
@@ -42,6 +43,39 @@ void main() {
       home: const Scaffold(body: CopyErrorReportTile(phase: 'settings')),
     ),
   );
+
+  testWidgets('a stalled clipboard reports an unconfirmed result and remains usable', (tester) async {
+    final hold = Completer<void>();
+    var calls = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') {
+            calls++;
+            if (calls == 1) await hold.future;
+            copied = (call.arguments as Map)['text'] as String?;
+          }
+          return null;
+        });
+    await pumpTile(tester);
+    final l = AppL10n.of(tester.element(find.byType(CopyErrorReportTile)));
+    await tester.tap(find.byType(ListTile));
+    await tester.pump();
+    expect(calls, 1);
+    expect(find.text(l.settingsCopyErrorsDone(0)), findsNothing);
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(find.text(l.clipboardCopyUnconfirmed), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    hold.complete();
+    await tester.pump();
+    // A late platform acknowledgement must not publish a second success notice.
+    expect(find.text(l.settingsCopyErrorsDone(0)), findsNothing);
+    await tester.tap(find.byType(ListTile));
+    await tester.pumpAndSettle();
+    expect(calls, 2);
+    expect(jsonDecode(copied!)['schema'], 'xveil-error-report/1');
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets('the tile puts a parseable report on the clipboard', (
     tester,

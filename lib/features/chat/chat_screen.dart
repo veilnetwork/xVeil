@@ -14,6 +14,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:veil_media/veil_media.dart' show VeilVnotePlayer;
 
 import '../common/safe_modal_sheet.dart';
+import '../common/clipboard_feedback.dart';
 import '../../state/whisper_model_controller.dart';
 import '../common/async_error_view.dart';
 import '../common/attachment_image.dart';
@@ -193,6 +194,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// switches to the selection bar (count + bulk copy/forward/delete).
   final Set<String> _selected = <String>{};
   bool _forwarding = false;
+  bool _copying = false;
   bool _mutatingMessage = false;
   bool get _selecting => _selected.isNotEmpty;
 
@@ -1708,6 +1710,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 ),
               if (!m.isFile && !recommendation)
                 ListTile(
+                  enabled: !_copying,
                   leading: const Icon(Icons.copy_outlined),
                   title: Text(l.chatMsgCopy),
                   onTap: () {
@@ -1717,6 +1720,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 ),
               if (!m.isFile && !recommendation)
                 ListTile(
+                  enabled: !_copying,
                   leading: const Icon(Icons.copy_all_outlined),
                   title: Text(l.chatMsgCopyMeta),
                   onTap: () {
@@ -1813,8 +1817,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// the message's metadata (time, direction, status, author/seq, id) above the
   /// body — pasteable evidence of what was said, when, by whom.
   Future<void> _copyMessage(Message m, {bool withMetadata = false}) async {
+    if (_copying || !_stillOurs()) return;
     final l = AppL10n.of(context);
-    final messenger = ScaffoldMessenger.of(context);
+    final current = _messageMutationOwner();
+    if (!current()) return;
     final own = m.direction == MessageDirection.outgoing;
     final text = !withMetadata
         ? m.body
@@ -1828,14 +1834,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 ' | ${l.msgInfoId}: ${m.id}]',
             m.body,
           ].join('\n');
-    await Clipboard.setData(ClipboardData(text: text));
-    if (!mounted) return;
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(l.chatMsgCopied),
-        duration: const Duration(seconds: 1),
-      ),
-    );
+    setState(() => _copying = true);
+    try {
+      await copyTextWithFeedback(
+        context,
+        text,
+        successMessage: l.chatMsgCopied,
+        stillCurrent: current,
+      );
+    } finally {
+      if (mounted) setState(() => _copying = false);
+    }
   }
 
   /// Forward [msgs] (text only) to a conversation the user picks, attributed to
@@ -1990,24 +1999,33 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   /// Copy every selected text message (newline-joined, on-screen order) to the
-  /// clipboard, then leave selection mode.
+  /// clipboard, then remove only the successfully copied rows from selection.
   Future<void> _copySelected(List<Message> all) async {
+    if (_copying || !_stillOurs()) return;
     final l = AppL10n.of(context);
-    final messenger = ScaffoldMessenger.of(context);
-    final text = all
+    final current = _messageMutationOwner();
+    if (!current()) return;
+    final rows = all
         .where((m) => _selected.contains(m.id) && !m.isFile)
-        .map((m) => m.body)
-        .join('\n');
+        .toList(growable: false);
+    final text = rows.map((m) => m.body).join('\n');
     if (text.isEmpty) return;
-    await Clipboard.setData(ClipboardData(text: text));
-    _clearSelection();
-    if (!mounted) return;
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(l.chatMsgCopied),
-        duration: const Duration(seconds: 1),
-      ),
-    );
+    setState(() => _copying = true);
+    try {
+      final copied = await copyTextWithFeedback(
+        context,
+        text,
+        successMessage: l.chatMsgCopied,
+        stillCurrent: current,
+      );
+      // Remove only the items included in this acknowledged copy, not files
+      // or items selected while the native operation was in flight.
+      if (copied && current()) {
+        setState(() => _selected.removeAll(rows.map((m) => m.id)));
+      }
+    } finally {
+      if (mounted) setState(() => _copying = false);
+    }
   }
 
   /// Capture the identity and conversation before a mutation confirmation.
@@ -2618,7 +2636,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               IconButton(
                 tooltip: l.chatMsgCopy,
                 icon: const Icon(Icons.copy_outlined),
-                onPressed: selectionReady
+                onPressed: selectionReady && !_copying
                     ? () => _copySelected(messages.value ?? const [])
                     : null,
               ),

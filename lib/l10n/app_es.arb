@@ -1316,6 +1316,7 @@
   "linkDialogTitle": "¿Abrir el enlace?",
   "linkOpen": "Abrir",
   "linkCopy": "Copiar",
+  "clipboardCopyUnconfirmed": "No se pudo confirmar la copia al portapapeles. Inténtalo de nuevo.",
   "chatLinkInviteTitle": "Invitación de contacto",
   "chatLinkInviteAction": "Añadir contacto",
   "chatLinkPeersTitle": "Nodos de entrada a la red",

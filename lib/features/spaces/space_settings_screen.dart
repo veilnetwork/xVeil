@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 
 import '../common/safe_page_padding.dart';
@@ -19,6 +18,7 @@ import '../../domain/space_policy_audit.dart';
 import '../../domain/space_recommendation.dart';
 import '../../domain/space_post.dart';
 import '../../l10n/app_localizations.dart';
+import '../common/clipboard_feedback.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/group_service_providers.dart';
 import '../../state/messaging.dart' show conversationsProvider;
@@ -848,19 +848,28 @@ class _SpaceSettingsScreenState extends ConsumerState<SpaceSettingsScreen> {
   }
 
   Future<void> _copySpaceJoinLink(GroupService service, NodeId spaceId) async {
-    final link = await service.createSpaceJoinCode(spaceId);
-    if (link == null) {
-      _failure();
-      return;
-    }
-    await Clipboard.setData(ClipboardData(text: link));
-    if (!mounted) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AppL10n.of(context).spaceJoinLinkCopied)),
+    final l = AppL10n.of(context);
+    bool current() =>
+        mounted &&
+        widget.spaceIdHex == spaceId.hex &&
+        identical(ref.read(groupServiceProvider), service);
+    if (!current()) return;
+    try {
+      final link = await service.createSpaceJoinCode(spaceId);
+      if (!mounted || !current()) return;
+      if (link == null) {
+        _failure();
+        return;
+      }
+      await copyTextWithFeedback(
+        context,
+        link,
+        successMessage: l.spaceJoinLinkCopied,
+        stillCurrent: current,
       );
-    });
+    } catch (_) {
+      if (current()) _failure();
+    }
   }
 
   Future<void> _revokeSpaceJoinLink(

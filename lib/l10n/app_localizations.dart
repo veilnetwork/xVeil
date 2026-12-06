@@ -5636,6 +5636,12 @@ abstract class AppL10n {
   /// **'Copy'**
   String get linkCopy;
 
+  /// No description provided for @clipboardCopyUnconfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not confirm copying to the clipboard. Try again.'**
+  String get clipboardCopyUnconfirmed;
+
   /// No description provided for @chatLinkInviteTitle.
   ///
   /// In en, this message translates to:

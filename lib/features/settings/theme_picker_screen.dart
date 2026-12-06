@@ -8,12 +8,12 @@
 // like on somebody else's screen.
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../common/safe_page_padding.dart';
 import '../../domain/theme_spec.dart';
 import '../../l10n/app_localizations.dart';
+import '../common/clipboard_feedback.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/theme_controller.dart';
 import '../../theme/app_theme.dart';
@@ -53,11 +53,11 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
   }
 
   Future<void> _share(ThemeSpec spec, AppL10n l) async {
-    await Clipboard.setData(ClipboardData(text: spec.toText()));
-    if (!mounted) return;
-    ScaffoldMessenger.of(
+    await copyTextWithFeedback(
       context,
-    ).showSnackBar(SnackBar(content: Text(l.themeShared)));
+      spec.toText(),
+      successMessage: l.themeShared,
+    );
   }
 
   @override
