@@ -58,6 +58,39 @@ void main() {
     'macOS permission decisions',
     skip: !Platform.isMacOS || posixEuid() == 0,
     () {
+      test('ACL inspection distinguishes empty, deny, self and other grants', () {
+        final file = File('${tmp.path}/acl-probe')..writeAsStringSync('test');
+        expect(posixChmod(file.path, 0x180), 0);
+        void clearAcl() {
+          final result = Process.runSync('/bin/chmod', ['-N', file.path]);
+          expect(result.exitCode, 0, reason: result.stderr.toString());
+        }
+
+        final empty = fs.inspectAcl(file.path);
+        expect(empty.ownerOnly, isTrue);
+        expect(empty.aclWarning, isNull);
+        grant(file.path, 'everyone deny delete');
+        final deny = fs.inspectAcl(file.path);
+        expect(deny.ownerOnly, isTrue);
+        expect(deny.aclWarning, isNull);
+        expect(deny.accessPolicy, isNot(empty.accessPolicy));
+        clearAcl();
+        final account = Process.runSync('/usr/bin/id', ['-un']);
+        expect(account.exitCode, 0);
+        grant(file.path, '${(account.stdout as String).trim()} allow read,write');
+        final self = fs.inspectAcl(file.path);
+        expect(self.ownerOnly, isTrue);
+        expect(self.aclWarning, isNull);
+        clearAcl();
+        grant(file.path, 'everyone allow read');
+        final other = fs.inspectAcl(file.path);
+        expect(other.ownerOnly, isFalse);
+        expect(other.aclWarning, isNotNull);
+        expect(other.otherUsersHaveReadOnlyAccess, isTrue);
+        clearAcl();
+        expect(fs.inspectAcl(file.path).accessPolicy, empty.accessPolicy);
+      });
+
       test('whole-profile erasure accepts a verified read grant', () async {
         final created = ManagedDirectoryCatalog.createOrOpen(tmp.path);
         final id = ManagedIdentityId('a' * 32);

@@ -566,14 +566,10 @@ String? readDarwinStorageAcl(String path, PosixFileFacts facts) =>
           Pointer<Void> Function(Pointer<Utf8>, Int32),
           Pointer<Void> Function(Pointer<Utf8>, int)
         >('acl_get_link_np');
-    final currentUid = Platform.isMacOS ? posixEuid() : null;
-    final haveCurrentUser =
-        currentUid != null &&
-        lib.lookupFunction<
-              Int32 Function(Uint32, Pointer<Uint8>),
-              int Function(int, Pointer<Uint8>)
-            >('mbr_uid_to_uuid')(currentUid, currentUser) ==
-            0;
+    // Absent and deny-only ACLs do not need a membership-service lookup.
+    // Resolve the effective uid for the first allow entry only, keeping the
+    // result local to this ACL inspection (not cached across path checks).
+    bool? haveCurrentUser;
     final next = lib
         .lookupFunction<
           Int32 Function(Pointer<Void>, Int32, Pointer<Pointer<Void>>),
@@ -656,6 +652,16 @@ String? readDarwinStorageAcl(String path, PosixFileFacts facts) =>
         return null;
       }
       if (tag.value == 1) {
+        if (haveCurrentUser == null) {
+          final currentUid = Platform.isMacOS ? posixEuid() : null;
+          haveCurrentUser =
+              currentUid != null &&
+              lib.lookupFunction<
+                    Int32 Function(Uint32, Pointer<Uint8>),
+                    int Function(int, Pointer<Uint8>)
+                  >('mbr_uid_to_uuid')(currentUid, currentUser) ==
+                  0;
+        }
         if (haveCurrentUser &&
             _darwinAclIsCurrentUser(lib, entry.value, currentUser)) {
           continue;
