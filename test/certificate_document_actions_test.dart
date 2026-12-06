@@ -50,7 +50,7 @@ void main() {
       final body = bodyOf(site);
       expect(
         body,
-        contains('readSovereignCredential('),
+        contains('_sovereignCredential(storage)'),
         reason:
             'without reading the credential this call can only build the '
             'Ed25519 master a phrase gives, which a hybrid identity\'s '
@@ -65,6 +65,13 @@ void main() {
       );
     });
   }
+
+  test('the shared reader loads a credential and refuses corrupt storage', () {
+    final body = bodyOf('static Future<Uint8List?> _sovereignCredential(');
+    expect(body, contains('readSovereignCredential(storage)'));
+    expect(body, contains('read.corrupt'));
+    expect(body, contains('throw const IdentityMaterialUnavailable()'));
+  });
 
   test('the native wrappers take a credential at all', () {
     final node = File('lib/data/node/embedded_node.dart').readAsStringSync();

@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/identity/veil_identity.dart';
 import 'package:xveil/data/node/embedded_node.dart';
+import 'package:xveil/data/node/device_delegation_health.dart';
 import 'package:xveil/data/node/identity_config_fields.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart';
 import 'package:xveil/data/storage/storage.dart';
@@ -943,18 +944,19 @@ void main() {
   );
 
   test('an unusable phrase provisions nothing and stores nothing', () async {
-    // The failure has to stay quiet and empty: a half-written entry would be
-    // read on the next boot as "already provisioned", and the device would
-    // never get a document at all.
+    // The refusal must be visible and leave no partial entry: a half-written
+    // entry would be mistaken for a provisioned identity at the next boot.
     final lib = DynamicLibrary.open(dylib!);
     final storage = _MemStorage();
-    final files = await RealVeilStack.ensureSovereignIdentity(
-      storage,
-      stagingBase: tmp.path,
-      identityPhrase: 'not a bip39 phrase at all',
-      lib: lib,
+    await expectLater(
+      RealVeilStack.ensureSovereignIdentity(
+        storage,
+        stagingBase: tmp.path,
+        identityPhrase: 'not a bip39 phrase at all',
+        lib: lib,
+      ),
+      throwsA(isA<IdentityMaterialUnavailable>()),
     );
-    expect(files, isNull);
     expect(await readSovereignMaterial(storage), isNull);
     // And nothing was left lying about under the base.
     expect(await tmp.list().isEmpty, isTrue);
