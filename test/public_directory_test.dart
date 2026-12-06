@@ -86,6 +86,198 @@ class _FakeDiscoveryTransport implements SpaceDiscoveryTransport {
 }
 
 void main() {
+  group('durable directory replacement', () {
+    const key = 'publicdir.published.v1';
+    const old =
+        '{"folderId":"old","shareId":"old-share",'
+        '"link":"xveil://cloud/v1#old","title":"Old","ts":1}';
+    PublicDirectoryService build(
+      _FakeDiscoveryTransport transport,
+      Map<String, String> kv, {
+      Future<void> Function(String, String)? write,
+      Future<bool> Function(String)? revoke,
+    }) {
+      final owner = _FakeIdentity(22);
+      final service = PublicDirectoryService(
+        transport: transport,
+        selfId: owner.nodeId,
+        selfPublicKey: owner.publicKey,
+        sign: owner.sign,
+        verify: _fakeVerify,
+        putSetting: write ?? ((k, v) async => kv[k] = v),
+        getSetting: (k) async => kv[k],
+        resolveNickname: (_) async => null,
+        revokeShare: revoke ?? ((_) async => true),
+        now: () => DateTime.fromMillisecondsSinceEpoch(100000),
+        republishEvery: null,
+      );
+      addTearDown(service.close);
+      return service;
+    }
+
+    Future<PublicDirectoryPublishResult> replace(PublicDirectoryService s) =>
+        s.publishWithStatus(
+          folderId: 'new',
+          shareId: 'new-share',
+          link: 'xveil://cloud/v1#new',
+          title: 'New',
+        );
+
+    test(
+      'verified intent refusal does not send or forget previous directory',
+      () async {
+        final transport = _FakeDiscoveryTransport();
+        final kv = <String, String>{key: old};
+        final revokes = <String>[];
+        final service = build(
+          transport,
+          kv,
+          write: (k, v) async {
+            if ((jsonDecode(v) as Map)['publicationPending'] == true) {
+              throw StateError('fixture intent refused');
+            }
+            kv[k] = v;
+          },
+          revoke: (id) async {
+            revokes.add(id);
+            return true;
+          },
+        );
+        final result = await replace(service);
+        expect(result.accepted, isFalse);
+        expect(result.published, isFalse);
+        expect(transport.publishCount, 0);
+        expect(service.status.shareId, 'old-share');
+        expect(kv[key], old);
+        expect(revokes, isEmpty);
+      },
+    );
+
+    test(
+      'failed final publication write preserves new and old references across restart',
+      () async {
+        final transport = _FakeDiscoveryTransport();
+        final kv = <String, String>{key: old};
+        final revokes = <String>[];
+        var refuseFinal = true;
+        PublicDirectoryService open() => build(
+          transport,
+          kv,
+          write: (k, v) async {
+            final row = jsonDecode(v) as Map;
+            if (refuseFinal &&
+                row['shareId'] == 'new-share' &&
+                row['publicationPending'] != true) {
+              throw StateError('fixture confirmation refused');
+            }
+            kv[k] = v;
+          },
+          revoke: (id) async {
+            revokes.add(id);
+            return true;
+          },
+        );
+        final service = open();
+        final result = await replace(service);
+        expect(result.accepted, isTrue);
+        expect(result.published, isFalse);
+        expect(service.status.publicationPending, isTrue);
+        expect((jsonDecode(kv[key]!) as Map)['retiringShareId'], 'old-share');
+        expect(transport.publishCount, 1);
+        expect(revokes, isEmpty);
+        await service.republishNow();
+        expect(
+          transport.publishCount,
+          1,
+          reason: 'save retry needs no duplicate send',
+        );
+        await service.close();
+        refuseFinal = false;
+        final reopened = open();
+        await reopened.start();
+        expect(reopened.status.shareId, 'new-share');
+        expect(reopened.status.publicationPending, isFalse);
+        expect(reopened.status.cleanupPending, isFalse);
+        expect(revokes, ['old-share']);
+        expect(transport.publishCount, 2);
+      },
+    );
+
+    test(
+      'refused retirement remains durable and protects previous folder',
+      () async {
+        final transport = _FakeDiscoveryTransport();
+        final kv = <String, String>{key: old};
+        final revokes = <String>[];
+        var works = false;
+        PublicDirectoryService open() => build(
+          transport,
+          kv,
+          revoke: (id) async {
+            revokes.add(id);
+            return works;
+          },
+        );
+        final service = open();
+        final result = await replace(service);
+        expect(result.published, isTrue);
+        expect(result.cleanupPending, isTrue);
+        expect(service.status.referencesFolder('old'), isTrue);
+        expect((jsonDecode(kv[key]!) as Map)['retiringShareId'], 'old-share');
+        await service.withdrawIfFolder('old');
+        expect(service.status.referencesFolder('old'), isTrue);
+        expect(service.status.shareId, 'new-share');
+        final third = await service.publishWithStatus(
+          folderId: 'third',
+          shareId: 'third-share',
+          link: 'xveil://cloud/v1#third',
+          title: 'Third',
+        );
+        expect(third.accepted, isFalse);
+        expect(service.status.shareId, 'new-share');
+        await service.close();
+        works = true;
+        final reopened = open();
+        await reopened.start();
+        expect(reopened.status.cleanupPending, isFalse);
+        expect(reopened.status.referencesFolder('old'), isFalse);
+        expect(reopened.status.shareId, 'new-share');
+        expect(revokes.every((id) => id == 'old-share'), isTrue);
+      },
+    );
+
+    test(
+      'network refusal retains candidate; withdrawal cancels both managed links',
+      () async {
+        final transport = _FakeDiscoveryTransport();
+        final kv = <String, String>{key: old};
+        final revokes = <String>[];
+        transport.beforePublish = () async =>
+            throw StateError('fixture network refused');
+        final service = build(
+          transport,
+          kv,
+          revoke: (id) async {
+            revokes.add(id);
+            return true;
+          },
+        );
+        final result = await replace(service);
+        expect(result.accepted, isTrue);
+        expect(result.published, isFalse);
+        expect(service.status.publicationPending, isTrue);
+        expect(revokes, isEmpty);
+        await service.withdraw();
+        expect(service.status.isPublished, isFalse);
+        expect(revokes, ['new-share', 'old-share']);
+        expect(kv[key], '{}');
+        final count = transport.publishCount;
+        await service.republishNow();
+        expect(transport.publishCount, count);
+      },
+    );
+  });
+
   group('durable directory restore and withdrawal', () {
     const key = 'publicdir.published.v1';
     const saved =

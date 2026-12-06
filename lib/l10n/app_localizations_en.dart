@@ -2935,6 +2935,14 @@ class AppL10nEn extends AppL10n {
       'Withdrawal of the public directory is not yet confirmed. Try again before deleting the folder.';
 
   @override
+  String get cloudPublicDirPublishPending =>
+      'Publication is pending confirmation. The link is saved and the app will retry.';
+
+  @override
+  String get cloudPublicDirCleanupPending =>
+      'The previous directory link has not yet been withdrawn. Its cleanup will be retried.';
+
+  @override
   String get cloudNewFolder => 'New folder';
 
   @override

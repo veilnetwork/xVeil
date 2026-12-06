@@ -569,6 +569,11 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
       return;
     }
     final l = AppL10n.of(context);
+    bool current() =>
+        mounted &&
+        identical(_service, cloud) &&
+        identical(_capabilityService, capabilities) &&
+        identical(_publicDirectory, directory);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -586,43 +591,72 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !current()) return;
     setState(() => _busy = true);
     try {
       final entries = await cloud.buildFolderListingEntries(folder.id);
+      if (!current()) return;
       if (entries == null || entries.isEmpty) {
         if (mounted) _notice(l.cloudFolderShareEmpty);
         return;
       }
       await directory.start();
+      if (!current()) return;
+      if (directory.status.withdrawalPending) {
+        _notice(l.cloudPublicDirWithdrawPending);
+        return;
+      }
+      if (directory.status.publicationPending ||
+          directory.status.cleanupPending) {
+        final wasPending = directory.status.publicationPending;
+        await directory.republishNow();
+        if (!current()) return;
+        if (directory.status.publicationPending) {
+          _notice(l.cloudPublicDirPublishPending);
+          return;
+        }
+        if (directory.status.cleanupPending) {
+          _notice(l.cloudPublicDirCleanupPending);
+          return;
+        }
+        if (wasPending && directory.status.folderId == folder.id) {
+          _notice(l.cloudPublicDirPublished);
+          return;
+        }
+      }
       final share = await capabilities.createFolderShare(
         folderId: folder.id,
         folderName: folder.name,
         entries: entries,
       );
-      // The service revokes any prior directory's share on success; we only
-      // clean up THIS share if publishing failed.
-      final ok = await directory.publish(
+      if (!current()) return;
+      final result = await directory.publishWithStatus(
         folderId: folder.id,
         shareId: share.shareId,
         link: share.link,
         title: folder.name,
       );
-      if (!ok) {
+      if (!result.accepted) {
         await capabilities.revokeFolderShare(share.shareId);
-        if (mounted) _notice(l.cloudPublicDirFailed);
+        if (current()) _notice(l.cloudPublicDirFailed);
         return;
       }
-      if (mounted) {
+      if (current()) {
+        final message = result.published
+            ? l.cloudPublicDirPublished
+            : l.cloudPublicDirPublishPending;
         _notice(
           _withShareWarning(
-            l.cloudPublicDirPublished,
+            _withShareWarning(
+              message,
+              result.cleanupPending ? l.cloudPublicDirCleanupPending : null,
+            ),
             _shareStatusWarning(l, share.hostingState),
           ),
         );
       }
     } catch (_) {
-      if (mounted) _notice(AppL10n.of(context).cloudPublicDirFailed);
+      if (current()) _notice(l.cloudPublicDirFailed);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -775,7 +809,7 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
           return;
         }
         if (saved.isPublished &&
-            (saved.folderId == null || saved.folderId == folder.id)) {
+            (saved.folderId == null || saved.referencesFolder(folder.id))) {
           _notice(l.cloudPublicDirWithdrawPending);
           return;
         }
@@ -787,7 +821,7 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
           !identical(_publicDirectory, directory)) {
         return;
       }
-      if (directory?.status.folderId == folder.id &&
+      if (directory?.status.referencesFolder(folder.id) == true &&
           directory!.status.isPublished) {
         _notice(l.cloudPublicDirWithdrawPending);
         return;

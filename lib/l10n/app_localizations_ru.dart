@@ -2967,6 +2967,14 @@ class AppL10nRu extends AppL10n {
       'Снятие публичной директории с публикации пока не подтверждено. Повторите попытку перед удалением папки.';
 
   @override
+  String get cloudPublicDirPublishPending =>
+      'Публикация пока не подтверждена. Ссылка сохранена, приложение повторит попытку.';
+
+  @override
+  String get cloudPublicDirCleanupPending =>
+      'Отзыв прежней ссылки директории ещё не подтверждён. Приложение повторит попытку.';
+
+  @override
   String get cloudNewFolder => 'Новая папка';
 
   @override

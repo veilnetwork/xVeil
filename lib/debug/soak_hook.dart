@@ -4693,6 +4693,8 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
             'ok': true,
             'published': s.isPublished,
             'withdrawalPending': s.withdrawalPending,
+            'publicationPending': s.publicationPending,
+            'cleanupPending': s.cleanupPending,
             if (s.title != null) 'title': s.title,
             if (s.shareId != null) 'shareId': s.shareId,
             if (s.lastPublishedAtMs != null) 'ts': s.lastPublishedAtMs,
@@ -4717,7 +4719,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
           );
           // The service replaces + revokes any prior directory's share; we
           // only clean up THIS share if publishing itself failed.
-          final ok = await dir.publish(
+          final result = await dir.publishWithStatus(
             folderId: folderId,
             shareId: share.shareId,
             link: share.link,
@@ -4725,8 +4727,13 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
                 ? q['title']!.trim()
                 : folder.name,
           );
-          if (!ok) await capabilities.revokeFolderShare(share.shareId);
-          return _json(req, {'ok': ok, 'shareId': share.shareId});
+          if (!result.accepted) await capabilities.revokeFolderShare(share.shareId);
+          return _json(req, {
+            'ok': result.published,
+            'accepted': result.accepted,
+            'cleanupPending': result.cleanupPending,
+            'shareId': share.shareId,
+          });
         case 'withdraw':
           await dir.withdraw();
           return _json(req, {

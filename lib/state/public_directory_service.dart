@@ -19,6 +19,9 @@ class PublicDirectoryStatus {
     this.title,
     this.lastPublishedAtMs,
     this.withdrawalPending = false,
+    this.publicationPending = false,
+    this.retiringShareId,
+    this.retiringFolderId,
   });
 
   final String? folderId;
@@ -29,6 +32,14 @@ class PublicDirectoryStatus {
 
   /// A durable intent to stop republishing and finish the local withdrawal.
   final bool withdrawalPending;
+  final bool publicationPending;
+  final String? retiringShareId;
+  final String? retiringFolderId;
+
+  bool get cleanupPending => retiringShareId != null;
+  bool referencesFolder(String id) =>
+      (isPublished && (folderId == null || folderId == id)) ||
+      (cleanupPending && (retiringFolderId == null || retiringFolderId == id));
 
   bool get isPublished => link != null;
 
@@ -39,6 +50,9 @@ class PublicDirectoryStatus {
     if (title != null) 'title': title,
     if (lastPublishedAtMs != null) 'ts': lastPublishedAtMs,
     if (withdrawalPending) 'withdrawalPending': true,
+    if (publicationPending) 'publicationPending': true,
+    if (retiringShareId != null) 'retiringShareId': retiringShareId,
+    if (retiringFolderId != null) 'retiringFolderId': retiringFolderId,
   };
 
   PublicDirectoryStatus pendingWithdrawal() => PublicDirectoryStatus(
@@ -48,6 +62,30 @@ class PublicDirectoryStatus {
     title: title,
     lastPublishedAtMs: lastPublishedAtMs,
     withdrawalPending: true,
+    publicationPending: publicationPending,
+    retiringShareId: retiringShareId,
+    retiringFolderId: retiringFolderId,
+  );
+
+  PublicDirectoryStatus confirmedPublication(int atMs) => PublicDirectoryStatus(
+    folderId: folderId,
+    shareId: shareId,
+    link: link,
+    title: title,
+    lastPublishedAtMs: atMs,
+    withdrawalPending: withdrawalPending,
+    retiringShareId: retiringShareId,
+    retiringFolderId: retiringFolderId,
+  );
+
+  PublicDirectoryStatus withoutRetirement() => PublicDirectoryStatus(
+    folderId: folderId,
+    shareId: shareId,
+    link: link,
+    title: title,
+    lastPublishedAtMs: lastPublishedAtMs,
+    withdrawalPending: withdrawalPending,
+    publicationPending: publicationPending,
   );
 
   static PublicDirectoryStatus? fromJson(Object? value) {
@@ -61,6 +99,9 @@ class PublicDirectoryStatus {
         'title',
         'ts',
         'withdrawalPending',
+        'publicationPending',
+        'retiringShareId',
+        'retiringFolderId',
       }.contains(key),
     )) {
       return null;
@@ -73,7 +114,16 @@ class PublicDirectoryStatus {
         (value['title'] != null && value['title'] is! String) ||
         (value['ts'] != null && value['ts'] is! int) ||
         (value['withdrawalPending'] != null &&
-            value['withdrawalPending'] is! bool)) {
+            value['withdrawalPending'] is! bool) ||
+        (value['publicationPending'] != null &&
+            value['publicationPending'] is! bool) ||
+        (value['retiringShareId'] != null &&
+            value['retiringShareId'] is! String) ||
+        (value['retiringFolderId'] != null &&
+            (value['retiringFolderId'] is! String ||
+                value['retiringShareId'] == null)) ||
+        (value['retiringShareId'] != null &&
+            value['retiringShareId'] == value['shareId'])) {
       return null;
     }
     return PublicDirectoryStatus(
@@ -83,8 +133,25 @@ class PublicDirectoryStatus {
       title: value['title'] as String?,
       lastPublishedAtMs: value['ts'] as int?,
       withdrawalPending: value['withdrawalPending'] == true,
+      publicationPending: value['publicationPending'] == true,
+      retiringShareId: value['retiringShareId'] as String?,
+      retiringFolderId: value['retiringFolderId'] as String?,
     );
   }
+}
+
+class PublicDirectoryPublishResult {
+  const PublicDirectoryPublishResult({
+    required this.accepted,
+    required this.published,
+    this.cleanupPending = false,
+  });
+
+  /// An accepted candidate remains owned by the directory, even if pending.
+  /// The caller must not revoke it as though creation failed.
+  final bool accepted;
+  final bool published;
+  final bool cleanupPending;
 }
 
 /// Publishes this identity's public file directory (a signed pointer to a
@@ -157,6 +224,8 @@ class PublicDirectoryService {
   bool _started = false;
   bool _closed = false;
   bool _withdrawalIntentCommitted = false;
+  bool _publicationIntentCommitted = false;
+  int? _publicationSentAtMs;
 
   /// ONE queue for start, publish, republish, withdraw and close.
   ///
@@ -232,6 +301,7 @@ class PublicDirectoryService {
     if (_closed) return;
     _status = restored;
     _withdrawalIntentCommitted = restored.withdrawalPending;
+    _publicationIntentCommitted = restored.publicationPending;
     _started = true;
     if (_status.isPublished) {
       if (_status.withdrawalPending) {
@@ -240,57 +310,164 @@ class PublicDirectoryService {
         } catch (error, stack) {
           _recordFailure('public-directory-withdraw', error, stack);
         }
-      } else if (republishOnStart) {
-        await _republish();
+      } else if (_status.publicationPending) {
+        await _finishPublicationLocked();
+      } else {
+        await _finishRetirementLocked();
+        if (republishOnStart) await _republish();
       }
       _armTimer();
     }
   }
 
-  /// Publish [link] (a bearer folder share for [folderId]) under this
-  /// identity, replacing any existing directory. On success the PREVIOUS
-  /// directory's folder share is revoked here so it stops serving bytes — the
-  /// caller only needs to revoke [shareId] itself if this returns false.
-  /// Returns false (state untouched) if signing/publishing failed.
+  /// Compatibility result: true only for a confirmed publication.
+  /// UI callers use [publishWithStatus] to distinguish a retained candidate
+  /// from a rejected one.
   Future<bool> publish({
     required String folderId,
     required String shareId,
     required String link,
     required String title,
-  }) => _serial(
-    () => _publishLocked(
-      folderId: folderId,
-      shareId: shareId,
-      link: link,
-      title: title,
-    ),
-  );
+  }) async => (await publishWithStatus(
+    folderId: folderId,
+    shareId: shareId,
+    link: link,
+    title: title,
+  )).published;
 
-  Future<bool> _publishLocked({
+  Future<PublicDirectoryPublishResult> publishWithStatus({
     required String folderId,
     required String shareId,
     required String link,
     required String title,
-  }) async {
+  }) => _serial(() async {
     await _startLocked(republishOnStart: false);
-    if (_closed || _status.withdrawalPending) return false;
+    const rejected = PublicDirectoryPublishResult(
+      accepted: false,
+      published: false,
+    );
+    if (_closed) return rejected;
+    final same = _status.shareId == shareId && _status.link == link;
+    if (_status.withdrawalPending) {
+      return same
+          ? const PublicDirectoryPublishResult(accepted: true, published: false)
+          : rejected;
+    }
+    if (same && !_status.publicationPending) {
+      await _finishRetirementLocked();
+      return PublicDirectoryPublishResult(
+        accepted: true,
+        published: true,
+        cleanupPending: _status.cleanupPending,
+      );
+    }
+    if (_status.publicationPending) {
+      if (_status.shareId != shareId || _status.link != link) return rejected;
+      return _finishPublicationLocked();
+    }
+    await _finishRetirementLocked();
+    if (_status.cleanupPending) return rejected;
     final previous = _status;
+    if (previous.isPublished &&
+        previous.shareId == null &&
+        _revokeShare != null) {
+      return rejected;
+    }
     final next = PublicDirectoryStatus(
       folderId: folderId,
       shareId: shareId,
       link: link,
       title: title,
-      lastPublishedAtMs: _now().millisecondsSinceEpoch,
+      publicationPending: true,
+      retiringShareId: previous.shareId == shareId ? null : previous.shareId,
+      retiringFolderId: previous.shareId == null || previous.shareId == shareId
+          ? null
+          : previous.folderId,
     );
-    final ok = await _publishRecord(next);
-    if (!ok) return false;
-    _status = next;
-    await _persistStatus(next);
-    _armTimer();
-    if (previous.shareId != null && previous.shareId != shareId) {
-      await _revoke(previous.shareId!);
+    try {
+      await _persistStatus(next);
+      _publicationIntentCommitted = true;
+    } catch (error, stack) {
+      _recordFailure('public-directory-publish-intent', error, stack);
+      // A verified refusal leaves the previous publication unchanged. If
+      // the actual setting cannot be established, retain the candidate
+      // instead of permitting the caller to revoke a possible saved intent.
+      try {
+        final actual = await readSavedStatus(_getSetting);
+        if (jsonEncode(actual.toJson()) == jsonEncode(previous.toJson())) {
+          return rejected;
+        }
+      } catch (_) {}
+      _publicationIntentCommitted = false;
     }
-    return true;
+    _status = next;
+    _publicationSentAtMs = null;
+    _armTimer();
+    return _finishPublicationLocked();
+  });
+
+  Future<PublicDirectoryPublishResult> _finishPublicationLocked() async {
+    const pending = PublicDirectoryPublishResult(
+      accepted: true,
+      published: false,
+    );
+    if (_closed || !_status.publicationPending || _status.withdrawalPending) {
+      return pending;
+    }
+    try {
+      if (!_publicationIntentCommitted) {
+        await _persistStatus(_status);
+        _publicationIntentCommitted = true;
+      }
+      final sentAt = _publicationSentAtMs;
+      if (sentAt == null ||
+          _now().millisecondsSinceEpoch - sentAt >=
+              kSpaceDiscoveryCarrierLifetime.inMilliseconds) {
+        if (!await _publishRecord(_status)) {
+          _armTimer();
+          return pending;
+        }
+        _publicationSentAtMs = _now().millisecondsSinceEpoch;
+      }
+      final confirmed = _status.confirmedPublication(_publicationSentAtMs!);
+      await _persistStatus(confirmed);
+      _status = confirmed;
+      _publicationIntentCommitted = false;
+      _publicationSentAtMs = null;
+    } catch (error, stack) {
+      _recordFailure('public-directory-publish-finish', error, stack);
+      _armTimer();
+      return pending;
+    }
+    await _finishRetirementLocked();
+    _armTimer();
+    return PublicDirectoryPublishResult(
+      accepted: true,
+      published: true,
+      cleanupPending: _status.cleanupPending,
+    );
+  }
+
+  Future<void> _finishRetirementLocked() async {
+    final id = _status.retiringShareId;
+    if (_closed ||
+        id == null ||
+        _status.publicationPending ||
+        _status.withdrawalPending) {
+      return;
+    }
+    if (!await _revoke(id)) {
+      _armTimer();
+      return;
+    }
+    final cleaned = _status.withoutRetirement();
+    try {
+      await _persistStatus(cleaned);
+      _status = cleaned;
+    } catch (error, stack) {
+      _recordFailure('public-directory-replacement-cleanup', error, stack);
+      _armTimer();
+    }
   }
 
   /// Stop publishing and revoke the underlying folder share so it no longer
@@ -310,8 +487,13 @@ class PublicDirectoryService {
   Future<PublicDirectoryStatus?> withdrawIfFolder(String folderId) =>
       _serial(() async {
         await _startLocked(republishOnStart: false);
-        if (_status.folderId != folderId) return null;
-        return _withdrawLocked();
+        if (_status.folderId == folderId) return _withdrawLocked();
+        if (_status.retiringFolderId == folderId) {
+          final previous = _status;
+          await _finishRetirementLocked();
+          return previous;
+        }
+        return null;
       });
 
   Future<PublicDirectoryStatus> _withdrawLocked() async {
@@ -323,6 +505,8 @@ class PublicDirectoryService {
       // accidentally cause another republish.
       _status = previous.pendingWithdrawal();
       _withdrawalIntentCommitted = false;
+      _publicationIntentCommitted = false;
+      _publicationSentAtMs = null;
       _timer?.cancel();
       _timer = null;
     }
@@ -338,6 +522,13 @@ class PublicDirectoryService {
     }
     if ((previous.shareId == null && _revokeShare != null) ||
         (previous.shareId != null && !await _revoke(previous.shareId!))) {
+      _armTimer();
+      return previous;
+    }
+    final retiring = previous.retiringShareId;
+    if (retiring != null &&
+        retiring != previous.shareId &&
+        !await _revoke(retiring)) {
       _armTimer();
       return previous;
     }
@@ -366,6 +557,18 @@ class PublicDirectoryService {
       if (!wasStarted || _closed || !_status.isPublished) return;
       if (_status.withdrawalPending) {
         await _withdrawLocked();
+      } else if (_status.publicationPending) {
+        await _finishPublicationLocked();
+      } else if (_status.cleanupPending) {
+        await _finishRetirementLocked();
+        final interval = _republishEvery;
+        if (interval == null ||
+            _status.lastPublishedAtMs == null ||
+            _now().millisecondsSinceEpoch - _status.lastPublishedAtMs! >=
+                interval.inMilliseconds) {
+          await _republish();
+        }
+        _armTimer();
       } else {
         await _republish();
       }
@@ -424,12 +627,9 @@ class PublicDirectoryService {
     if (_closed) return;
     final current = _status;
     if (!current.isPublished || current.withdrawalPending) return;
-    final refreshed = PublicDirectoryStatus(
-      folderId: current.folderId,
-      shareId: current.shareId,
-      link: current.link,
-      title: current.title,
-      lastPublishedAtMs: _now().millisecondsSinceEpoch,
+    if (current.publicationPending) return;
+    final refreshed = current.confirmedPublication(
+      _now().millisecondsSinceEpoch,
     );
     if (await _publishRecord(refreshed)) {
       try {
@@ -500,7 +700,10 @@ class PublicDirectoryService {
     _timer = null;
     final every = _republishEvery;
     if (every == null || _closed || !_status.isPublished) return;
-    final interval = _status.withdrawalPending
+    final interval =
+        _status.withdrawalPending ||
+            _status.publicationPending ||
+            _status.cleanupPending
         ? const Duration(seconds: 30)
         : every;
     _timer = Timer.periodic(interval, (_) {

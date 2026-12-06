@@ -1176,6 +1176,8 @@
   "cloudPublicDirUnpublished": "Directorio despublicado",
   "cloudPublicDirStateUnavailable": "No se pudo leer el directorio público guardado. No se escribió un nuevo estado de publicación.",
   "cloudPublicDirWithdrawPending": "La retirada del directorio público aún no se ha confirmado. Inténtalo de nuevo antes de borrar la carpeta.",
+  "cloudPublicDirPublishPending": "La publicación aún está pendiente de confirmación. El enlace está guardado y la aplicación volverá a intentarlo.",
+  "cloudPublicDirCleanupPending": "Aún no se ha confirmado la retirada del enlace anterior del directorio. La aplicación volverá a intentarlo.",
   "cloudNewFolder": "Carpeta nueva",
   "cloudFolderNameHint": "Nombre de la carpeta",
   "cloudFolderCreate": "Crear",

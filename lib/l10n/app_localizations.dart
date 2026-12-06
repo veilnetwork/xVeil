@@ -5048,6 +5048,18 @@ abstract class AppL10n {
   /// **'Withdrawal of the public directory is not yet confirmed. Try again before deleting the folder.'**
   String get cloudPublicDirWithdrawPending;
 
+  /// No description provided for @cloudPublicDirPublishPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Publication is pending confirmation. The link is saved and the app will retry.'**
+  String get cloudPublicDirPublishPending;
+
+  /// No description provided for @cloudPublicDirCleanupPending.
+  ///
+  /// In en, this message translates to:
+  /// **'The previous directory link has not yet been withdrawn. Its cleanup will be retried.'**
+  String get cloudPublicDirCleanupPending;
+
   /// No description provided for @cloudNewFolder.
   ///
   /// In en, this message translates to:

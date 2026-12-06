@@ -206,6 +206,8 @@ class _DirectoryFixture implements PublicDirectoryService {
   PublicDirectoryStatus status;
   bool withdrawalSucceeds = false;
   int attempts = 0;
+  PublicDirectoryPublishResult publishResult =
+      const PublicDirectoryPublishResult(accepted: true, published: true);
 
   @override
   Future<void> start() async {}
@@ -223,6 +225,22 @@ class _DirectoryFixture implements PublicDirectoryService {
   @override
   Future<PublicDirectoryStatus?> withdrawIfFolder(String folderId) async =>
       status.folderId == folderId ? withdraw() : null;
+
+  @override
+  Future<PublicDirectoryPublishResult> publishWithStatus({
+    required String folderId,
+    required String shareId,
+    required String link,
+    required String title,
+  }) async {
+    if (publishResult.accepted) {
+      status = PublicDirectoryStatus(
+        folderId: folderId, shareId: shareId, link: link, title: title,
+        publicationPending: !publishResult.published,
+      );
+    }
+    return publishResult;
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -494,6 +512,28 @@ void main() {
     await tester.tap(find.text(folder ? l.cloudFolderShare : l.cloudPublicLink));
     await tester.pump();
   }
+
+  testWidgets('pending public publication retains the saved share', (tester) async {
+    final fixture = await shareCloud(tester, fileInsideFolder: true);
+    final directory = _DirectoryFixture(const PublicDirectoryStatus())
+      ..publishResult = const PublicDirectoryPublishResult(accepted: true, published: false);
+    final caps = _ShareFixture();
+    final l = await showShareCloud(tester, fixture.service, caps, directory: directory);
+    await tester.tap(find.byKey(ValueKey('cloud-folder-menu-${fixture.folder.id}')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l.cloudPublicDirPublish));
+    await _pumpTransition(tester);
+    await tester.tap(find.text(l.cloudPublicDirConfirm));
+    await tester.pumpAndSettle();
+    expect(find.text(l.cloudPublicDirPublishPending), findsOneWidget);
+    expect(find.text(l.cloudPublicDirPublished), findsNothing);
+    expect(caps.folderCreations, 1);
+    expect(caps.revocations, 0);
+    expect(directory.status.publicationPending, isTrue);
+    await tester.pumpWidget(const SizedBox());
+    unawaited(fixture.close());
+    await tester.pump();
+  });
 
   testWidgets(
     'unconfirmed directory withdrawal is not success or permission to delete',

@@ -1176,6 +1176,8 @@
   "cloudPublicDirUnpublished": "Директория снята с публикации",
   "cloudPublicDirStateUnavailable": "Не удалось прочитать сохранённую публичную директорию. Новые настройки публикации не записаны.",
   "cloudPublicDirWithdrawPending": "Снятие публичной директории с публикации пока не подтверждено. Повторите попытку перед удалением папки.",
+  "cloudPublicDirPublishPending": "Публикация пока не подтверждена. Ссылка сохранена, приложение повторит попытку.",
+  "cloudPublicDirCleanupPending": "Отзыв прежней ссылки директории ещё не подтверждён. Приложение повторит попытку.",
   "cloudNewFolder": "Новая папка",
   "cloudFolderNameHint": "Название папки",
   "cloudFolderCreate": "Создать",

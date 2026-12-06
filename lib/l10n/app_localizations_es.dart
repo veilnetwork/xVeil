@@ -2966,6 +2966,14 @@ class AppL10nEs extends AppL10n {
       'La retirada del directorio público aún no se ha confirmado. Inténtalo de nuevo antes de borrar la carpeta.';
 
   @override
+  String get cloudPublicDirPublishPending =>
+      'La publicación aún está pendiente de confirmación. El enlace está guardado y la aplicación volverá a intentarlo.';
+
+  @override
+  String get cloudPublicDirCleanupPending =>
+      'Aún no se ha confirmado la retirada del enlace anterior del directorio. La aplicación volverá a intentarlo.';
+
+  @override
   String get cloudNewFolder => 'Carpeta nueva';
 
   @override
