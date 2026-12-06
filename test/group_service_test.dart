@@ -33035,6 +33035,37 @@ void main() {
     },
   );
 
+  test('incomplete shared blobs remain owned by the quarantine collector',
+      () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final service = GroupService(storage, _FakeSigner(owner));
+    addTearDown(service.dispose);
+    final contentId = 'c' * 64;
+    await storage.storeFilePiece(
+      contentId,
+      0,
+      2,
+      4,
+      8,
+      Uint8List.fromList([1, 2, 3, 4]),
+    );
+    expect(await storage.hasFile(contentId), isFalse);
+    await storage.sweepSettingsGarbage();
+    expect(
+      (await storage.sharedContentReferenceSnapshot()).storedContentIds,
+      contains(contentId),
+    );
+    expect(await storage.readFileRange(contentId, 0, 4), [1, 2, 3, 4]);
+    expect((await service.sweepSharedContentGarbage(nowMs: 1000)).marked, 1);
+    final expired = await service.sweepSharedContentGarbage(
+      nowMs: 1000 + kSharedContentGcGracePeriod.inMilliseconds,
+    );
+    expect(expired.purged, 1);
+    expect(await storage.fileSize(contentId), isNull);
+  });
+
   test(
     'global content GC aborts when the durable group index is malformed',
     () async {
