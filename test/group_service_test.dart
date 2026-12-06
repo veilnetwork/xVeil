@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:veil_flutter/veil_flutter.dart' as veil;
 import 'package:hidden_volume/hidden_volume.dart' as hv;
+import 'package:xveil/data/node/device_delegation_health.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hv_kv_log_store.dart';
 import 'package:xveil/data/storage/hv_native.dart';
@@ -9012,6 +9013,31 @@ void main() {
       skip: hasVeilFfi ? false : 'native sovereign crypto required',
     );
   }
+  test('corrupt local recovery credential is not reported as absent', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'fixture', createIfMissing: true);
+    final service = GroupService(storage, _FakeSigner(bob));
+    addTearDown(() async {
+      await service.dispose();
+      await storage.close();
+    });
+    await storage.putSetting(GroupService.kSovereignBundleSetting, '%%%');
+    await expectLater(
+      service.localSovereignBundle(),
+      throwsA(isA<IdentityMaterialUnavailable>()),
+    );
+    await expectLater(
+      service.sovereignCredentialKind(),
+      throwsA(isA<IdentityMaterialUnavailable>()),
+    );
+    await expectLater(
+      service.exportRecoveryCertificate('fixture'),
+      throwsA(isA<IdentityMaterialUnavailable>()),
+    );
+    expect(await storage.getSetting(GroupService.kSovereignBundleSetting), '%%%');
+    expect(await service.deviceGroupIdHex(), isNull);
+  });
+
   for (final legacy in [false, true]) {
     test(
       'certificate recovery publication refuses corrupt existing credential legacy=$legacy',

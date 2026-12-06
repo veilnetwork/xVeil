@@ -6,6 +6,8 @@ import 'package:xveil/core/posix_file_facts.dart' show posixChmod;
 import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/domain/sovereign_secret.dart' show kMaxSovereignCredentialBytes;
 
+import 'device_delegation_health.dart';
+
 export 'package:xveil/domain/sovereign_secret.dart' show kMaxSovereignCredentialBytes;
 
 /// The per-device sovereign identity material: what `identity restore` writes
@@ -293,6 +295,17 @@ bool hasSovereignCredentialEnvelope(Uint8List bytes) {
   }
   final magic = String.fromCharCodes(bytes.take(4));
   return magic == 'XVSB' || magic == 'XVRC';
+}
+
+/// Classifies the stored envelope, not whether the secret decrypts it.
+/// Only genuine absence has no kind. A damaged envelope cannot be treated
+/// as a classic identity that the phrase alone restores.
+String? sovereignCredentialKindOf(Uint8List? bytes) {
+  if (bytes == null) return null;
+  if (!hasSovereignCredentialEnvelope(bytes)) {
+    throw const IdentityMaterialUnavailable();
+  }
+  return isRecoveryCertificate(bytes) ? 'certificate' : 'phrase';
 }
 
 /// Records a verified file export or a restore from a certificate file in this

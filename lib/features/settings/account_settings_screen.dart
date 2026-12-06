@@ -195,6 +195,11 @@ class AccountSettingsScreen extends ConsumerWidget {
                       Colors.amber,
                       l.settingsRecoveryNothing,
                     ),
+                    IdentityRecoveryState.unavailable => (
+                      Icons.warning_amber_rounded,
+                      Colors.amber,
+                      l.settingsRecoveryUnavailable,
+                    ),
                   };
                   return ListTile(
                     leading: Icon(icon, color: colour),

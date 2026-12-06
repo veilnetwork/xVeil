@@ -7652,6 +7652,12 @@ abstract class AppL10n {
   /// **'Nothing off this device restores this identity. Keep an archive with the identity in it, or export a recovery certificate.'**
   String get settingsRecoveryNothing;
 
+  /// No description provided for @settingsRecoveryUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not verify this identity’s recovery data. Do not delete this identity or rely on the recovery phrase alone. Check that your saved archive or recovery certificate and its secret are available.'**
+  String get settingsRecoveryUnavailable;
+
   /// No description provided for @settingsAnonymousRouting.
   ///
   /// In en, this message translates to:

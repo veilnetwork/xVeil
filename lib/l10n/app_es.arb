@@ -1781,6 +1781,7 @@
   "settingsRecoveryBundleNoCopy": "Tus 24 palabras abren la clave de esta identidad, pero no la reproducen: la mitad de esa clave existe solo dentro de este dispositivo. Exporta un certificado de recuperación para tener una copia que sí lo haga.",
   "settingsRecoveryPhraseOnly": "Esta identidad procede de tus 24 palabras, y esas palabras la restauran exactamente.",
   "settingsRecoveryNothing": "Nada fuera de este dispositivo restaura esta identidad. Guarda un archivo con la identidad dentro, o exporta un certificado de recuperación.",
+  "settingsRecoveryUnavailable": "No se han podido verificar los datos de recuperación de esta identidad. No elimines la identidad ni confíes solo en la frase de recuperación. Comprueba que tienes el archivo guardado o el certificado de recuperación y su secreto.",
   "settingsAnonymousRouting": "Enrutado anónimo (onion)",
   "settingsAnonymousEnabledHint": "ahora se enruta por onion; se aplica en su próximo arranque",
   "settingsAnonymousDisabledHint": "ya no se enruta por onion; se aplica en su próximo arranque",

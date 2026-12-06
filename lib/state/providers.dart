@@ -20,6 +20,8 @@ import '../data/node/embedded_node.dart' show BootstrapPeerCfg;
 import '../data/node/fake_node_controller.dart';
 import '../data/node/node_controller.dart';
 import '../data/node/proxy_routing.dart';
+import '../data/node/sovereign_identity_material.dart' as material;
+import '../data/node/device_delegation_health.dart';
 import '../data/storage/fake_kv_log_store.dart';
 import '../data/storage/async_kv_log_store.dart';
 import '../data/storage/hidden_volume_storage.dart';
@@ -255,7 +257,13 @@ final identityOriginProvider = FutureProvider.autoDispose<String?>((ref) async {
 ///  * `phraseOnly` — no credential at all and a phrase-derived config: the
 ///    classic identity, which its words DO restore exactly.
 ///  * `nothing` — no credential and no phrase behind it.
-enum IdentityRecoveryState { certificate, bundleNoCopy, phraseOnly, nothing }
+enum IdentityRecoveryState {
+  certificate,
+  bundleNoCopy,
+  phraseOnly,
+  nothing,
+  unavailable,
+}
 
 final identityRecoveryProvider =
     FutureProvider.autoDispose<({IdentityRecoveryState state, bool saved})?>((
@@ -264,17 +272,53 @@ final identityRecoveryProvider =
       final storage = ref.watch(storageProvider);
       if (!storage.isOpen) return null;
       final service = ref.watch(groupServiceProvider);
+      final stack = ref.watch(realStackProvider);
       try {
-        final kind = await service?.sovereignCredentialKind();
-        final bool saved =
-            await service?.hasSavedRecoveryCertificate() ?? false;
+        final String? kind;
+        // The encrypted file remains readable even before the network/group
+        // signer is ready. In that interval, origin alone cannot describe
+        // recovery: it can describe an Ed25519 transport key of a hybrid
+        // identity whose actual credential is already in the file store.
+        if (service == null) {
+          final read = await material.readSovereignCredential(storage);
+          if (read.corrupt) throw const IdentityMaterialUnavailable();
+          kind = material.sovereignCredentialKindOf(read.bundle);
+          if (kind == null) {
+            final gid = await storage.getSetting('devices.gid');
+            if (gid != null && gid.isNotEmpty) {
+              // The active group's credential may be its only surviving copy.
+              // Do not declare it absent before that group can be read.
+              throw const IdentityMaterialUnavailable();
+            }
+          }
+        } else {
+          kind = await service.sovereignCredentialKind();
+        }
+        final saved = await storage.getSetting(
+          material.kRecoveryCertificateSavedSetting,
+        ) == '1';
         if (kind == 'certificate') {
           return (state: IdentityRecoveryState.certificate, saved: saved);
         }
         if (kind == 'phrase') {
           return (state: IdentityRecoveryState.bundleNoCopy, saved: saved);
         }
+        // A hybrid identity without a credential is not recoverable from
+        // its transport key's origin marker. If the stack is unavailable,
+        // even an existing document must not be interpreted as standalone.
+        if ((stack != null && stack.myInvite.algo != 'ed25519') ||
+            (stack == null &&
+                (await material.readSovereignMaterial(storage, strict: true)
+                    ?? '').isNotEmpty)) {
+          throw const IdentityMaterialUnavailable();
+        }
         final origin = await storage.getSetting(kIdentityOriginSetting);
+        if (origin != null && origin.isNotEmpty &&
+            (await storage.loadNodeConfig() ?? '').trim().isEmpty) {
+          // The origin describes a previously saved key, not proof that
+          // the key is still here or that this was a phrase-only identity.
+          throw const IdentityMaterialUnavailable();
+        }
         return (
           state: origin == 'phrase'
               ? IdentityRecoveryState.phraseOnly
@@ -282,9 +326,7 @@ final identityRecoveryProvider =
           saved: saved,
         );
       } catch (_) {
-        // Unreadable: show nothing rather than a wrong claim about the one
-        // thing a person cannot check for themselves.
-        return null;
+        return (state: IdentityRecoveryState.unavailable, saved: false);
       }
     });
 

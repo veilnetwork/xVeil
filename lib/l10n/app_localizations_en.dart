@@ -4391,6 +4391,10 @@ class AppL10nEn extends AppL10n {
       'Nothing off this device restores this identity. Keep an archive with the identity in it, or export a recovery certificate.';
 
   @override
+  String get settingsRecoveryUnavailable =>
+      'Could not verify this identity’s recovery data. Do not delete this identity or rely on the recovery phrase alone. Check that your saved archive or recovery certificate and its secret are available.';
+
+  @override
   String get settingsAnonymousRouting => 'Anonymous routing (onion)';
 
   @override

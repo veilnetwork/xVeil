@@ -8,17 +8,24 @@
 // person to improvise a backup while they are holding one. Asked from the
 // field: "зачем теперь эта информация? она как будто не особо уже нужна".
 //
-// Four states now, and the credential decides three of them. Each is checked
+// Recovery states distinguish missing data from unverified data. Each is checked
 // here because each is a different promise to a person who cannot verify it
 // for themselves.
+
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/features/settings/account_settings_screen.dart';
+import 'package:xveil/data/node/sovereign_identity_material.dart';
+import 'package:xveil/data/storage/storage.dart';
+import 'package:xveil/state/group_service_providers.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/providers.dart';
+
+import 'support/fake_hv_container.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
@@ -113,6 +120,122 @@ void main() {
       saved: false,
     ));
     expect(find.text(l.settingsRecoveryNothing), findsOneWidget);
+  });
+
+  testWidgets('unverifiable recovery data is not called a backup', (
+    tester,
+  ) async {
+    final l = await pump(tester, (
+      state: IdentityRecoveryState.unavailable,
+      saved: false,
+    ));
+    expect(find.text(l.settingsRecoveryUnavailable), findsOneWidget);
+    expect(find.text(l.settingsRecoveryPhraseOnly), findsNothing);
+    expect(find.text(l.settingsRecoveryNothing), findsNothing);
+  });
+
+  group('recovery provider before the group service is available', () {
+    Future<({IdentityRecoveryState state, bool saved})?> recovery({
+      Uint8List? credential,
+      String? origin,
+      bool groupExists = false,
+      bool documentExists = false,
+      bool configExists = true,
+      bool saved = false,
+    }) async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'fixture', createIfMissing: true);
+      addTearDown(storage.close);
+      if (credential != null) {
+        await storage.storeFile(kSovereignBundleSetting, credential);
+      }
+      if (origin != null) {
+        await storage.putSetting(kIdentityOriginSetting, origin);
+        if (configExists) await storage.saveNodeConfig('fixture config');
+      }
+      if (groupExists) {
+        await storage.putSetting('devices.gid', 'fixture');
+      }
+      if (documentExists) {
+        await writeSovereignMaterial(storage, 'fixture material');
+      }
+      if (saved) {
+        await storage.putSetting(kRecoveryCertificateSavedSetting, '1');
+      }
+      final container = ProviderContainer(overrides: [
+        storageProvider.overrideWithValue(storage),
+        groupServiceProvider.overrideWithValue(null),
+      ]);
+      addTearDown(container.dispose);
+      final sub = container.listen(identityRecoveryProvider, (_, _) {});
+      try {
+        return await container.read(identityRecoveryProvider.future);
+      } finally {
+        sub.close();
+      }
+    }
+
+    test('reads a stored certificate without a group service', () async {
+      expect(
+        await recovery(
+          credential: Uint8List.fromList('XVRCfixture'.codeUnits),
+          origin: 'phrase',
+          saved: true,
+        ),
+        (state: IdentityRecoveryState.certificate, saved: true),
+      );
+    });
+
+    test('does not mistake a stored hybrid bundle for phrase-only recovery',
+        () async {
+      expect(
+        await recovery(
+          credential: Uint8List.fromList('XVSBfixture'.codeUnits),
+          origin: 'phrase',
+        ),
+        (state: IdentityRecoveryState.bundleNoCopy, saved: false),
+      );
+    });
+
+    test('a corrupt or unknown credential is not absence', () async {
+      for (final bytes in [Uint8List(0), Uint8List.fromList([1, 2, 3, 4, 5])]) {
+        expect(
+          await recovery(credential: bytes, origin: 'phrase', saved: true),
+          (state: IdentityRecoveryState.unavailable, saved: false),
+        );
+      }
+    });
+
+    test('an unread group may contain the only credential copy', () async {
+      expect(
+        await recovery(origin: 'phrase', groupExists: true),
+        (state: IdentityRecoveryState.unavailable, saved: false),
+      );
+    });
+
+    test('stored identity material requires verification before claiming phrase-only',
+        () async {
+      expect(
+        await recovery(origin: 'phrase', documentExists: true),
+        (state: IdentityRecoveryState.unavailable, saved: false),
+      );
+    });
+
+    test('origin without the previously saved config is not proof of recovery',
+        () async {
+      expect(
+        await recovery(origin: 'phrase', configExists: false),
+        (state: IdentityRecoveryState.unavailable, saved: false),
+      );
+    });
+
+    test('a genuine legacy phrase identity keeps its recovery description',
+        () async {
+      expect(
+        await recovery(origin: 'phrase'),
+        (state: IdentityRecoveryState.phraseOnly, saved: false),
+      );
+    });
   });
 
   testWidgets('an unreadable answer shows no row at all', (tester) async {

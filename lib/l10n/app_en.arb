@@ -1833,6 +1833,7 @@
   "settingsRecoveryBundleNoCopy": "Your 24 words open this identity's key, but they do not reproduce it: half of that key exists only inside this device. Export a recovery certificate to have a copy that does.",
   "settingsRecoveryPhraseOnly": "This identity comes from your 24 words, and those words restore it exactly.",
   "settingsRecoveryNothing": "Nothing off this device restores this identity. Keep an archive with the identity in it, or export a recovery certificate.",
+  "settingsRecoveryUnavailable": "Could not verify this identity’s recovery data. Do not delete this identity or rely on the recovery phrase alone. Check that your saved archive or recovery certificate and its secret are available.",
   "settingsAnonymousRouting": "Anonymous routing (onion)",
   "settingsAnonymousEnabledHint": "now routes over onion — applies on its next start",
   "settingsAnonymousDisabledHint": "no longer routes over onion — applies on its next start",

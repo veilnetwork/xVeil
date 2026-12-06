@@ -4435,6 +4435,10 @@ class AppL10nEs extends AppL10n {
       'Nada fuera de este dispositivo restaura esta identidad. Guarda un archivo con la identidad dentro, o exporta un certificado de recuperación.';
 
   @override
+  String get settingsRecoveryUnavailable =>
+      'No se han podido verificar los datos de recuperación de esta identidad. No elimines la identidad ni confíes solo en la frase de recuperación. Comprueba que tienes el archivo guardado o el certificado de recuperación y su secreto.';
+
+  @override
   String get settingsAnonymousRouting => 'Enrutado anónimo (onion)';
 
   @override

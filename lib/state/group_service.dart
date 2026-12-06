@@ -21077,8 +21077,11 @@ class GroupService implements ArchiveGroups {
       (await _storage.getSetting(material.kRecoveryCertificateSavedSetting)) ==
       '1';
 
-  Future<Uint8List?> localSovereignBundle() async =>
-      (await _readSovereignCredential()).bundle;
+  Future<Uint8List?> localSovereignBundle() async {
+    final read = await _readSovereignCredential();
+    if (read.corrupt) throw const IdentityMaterialUnavailable();
+    return read.bundle;
+  }
 
   /// Decrypt the existing owner in native RAM. Only a genuinely new identity
   /// or an explicitly supported Ed25519 upgrade may create a hybrid key.
@@ -21124,18 +21127,10 @@ class GroupService implements ArchiveGroups {
     }
   });
 
-  /// How the persisted sovereign material is unlocked. Missing/corrupt stays
-  /// null; callers must not guess that a legacy identity has a phrase.
-  Future<String?> sovereignCredentialKind() async {
-    final bundle = await localSovereignBundle();
-    if (bundle == null || bundle.length < 4) return null;
-    final magic = ascii.decode(bundle.sublist(0, 4), allowInvalid: true);
-    return switch (magic) {
-      'XVSB' => 'phrase',
-      'XVRC' => 'certificate',
-      _ => null,
-    };
-  }
+  /// How the persisted sovereign material is unlocked. Null is absence,
+  /// never an unreadable credential or an unsupported envelope.
+  Future<String?> sovereignCredentialKind() async =>
+      material.sovereignCredentialKindOf(await localSovereignBundle());
 
   /// Export a fresh XVRC + independent 256-bit code from the current XVSB or
   /// XVRC credential. Decrypted key bytes never enter Dart.
