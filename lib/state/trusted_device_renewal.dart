@@ -94,14 +94,20 @@ class TrustedRenewalAccess {
 }
 
 class TrustedDeviceRenewalStore {
-  TrustedDeviceRenewalStore(this.vault);
+  TrustedDeviceRenewalStore(
+    this.vault, {
+    this.deadline = const Duration(seconds: 10),
+  });
   final TrustedRenewalVault vault;
-  static const _deadline = Duration(seconds: 10);
+  final Duration deadline;
   static const _maxRecord = 2048;
   static final _idPattern = RegExp(r'^[a-f0-9]{32}$');
-  final _epochs = Expando<Object>();
-  final _blocked = Expando<bool>();
-  final _tails = Expando<Future<void>>();
+  // Ownership follows the open storage, not a particular provider or screen.
+  // A recreated store must observe in-flight writes and revocations too.
+  static final _epochs = Expando<Object>();
+  static final _blocked = Expando<bool>();
+  static final _tails = Expando<Future<void>>();
+  static final _pendingRecordWrites = Expando<Future<void>>();
 
   Object _epoch(Storage storage) => _epochs[storage] ??= Object();
   Object _nextEpoch(Storage storage) => _epochs[storage] = Object();
@@ -114,7 +120,27 @@ class TrustedDeviceRenewalStore {
     return result;
   }
 
-  Future<T> _wait<T>(Future<T> operation) => operation.timeout(_deadline);
+  Future<T> _wait<T>(Future<T> operation) => operation.timeout(deadline);
+
+  /// A timeout retires a logical wait, not an accepted storage write. A
+  /// second mutation must not publish a record that the first can overwrite
+  /// later. Keep the real flight until it settles; a caller may retry.
+  Future<void> _writeRecord(Storage storage, String value) {
+    if (_pendingRecordWrites[storage] != null) {
+      return Future.error(StateError('trust record write pending'));
+    }
+    late final Future<void> actual;
+    actual =
+        Future<void>.sync(
+          () => storage.putSetting(trustedDeviceRenewalSetting, value),
+        ).whenComplete(() {
+          if (identical(_pendingRecordWrites[storage], actual)) {
+            _pendingRecordWrites[storage] = null;
+          }
+        });
+    _pendingRecordWrites[storage] = actual;
+    return _wait(actual);
+  }
 
   static Uint8List _random(int count) {
     final random = Random.secure();
@@ -197,10 +223,15 @@ class TrustedDeviceRenewalStore {
     final epoch = _epoch(storage);
     bool unchanged() => current() && identical(_epoch(storage), epoch);
     try {
+      if (_pendingRecordWrites[storage] != null) {
+        return TrustedDeviceState.unavailable;
+      }
       final row = _parse(
         await _wait(storage.getSetting(trustedDeviceRenewalSetting)),
       );
-      if (!unchanged()) return TrustedDeviceState.unavailable;
+      if (!unchanged() || _pendingRecordWrites[storage] != null) {
+        return TrustedDeviceState.unavailable;
+      }
       if (row == null) return TrustedDeviceState.off;
       if (binding == null ||
           _blocked[storage] == true ||
@@ -238,7 +269,8 @@ class TrustedDeviceRenewalStore {
     bool valid() =>
         current() &&
         identical(_epoch(storage), epoch) &&
-        _blocked[storage] != true;
+        _blocked[storage] != true &&
+        _pendingRecordWrites[storage] == null;
     if (!valid()) return null;
     Uint8List? key;
     List<int>? plaintext;
@@ -279,7 +311,9 @@ class TrustedDeviceRenewalStore {
     _blocked[storage] = true;
     bool valid() => current() && identical(_epoch(storage), epoch);
     return _serialized(storage, () async {
-      if (!valid() || secret.isEmpty) return false;
+      if (!valid() || secret.isEmpty || _pendingRecordWrites[storage] != null) {
+        return false;
+      }
       final value = Uint8List.fromList(utf8.encode(secret));
       if (value.length > 1024) {
         value.fillRange(0, value.length, 0);
@@ -288,10 +322,18 @@ class TrustedDeviceRenewalStore {
       final key = _random(32);
       final id = _handle();
       var committed = false;
+      var keyWriteAttempted = false;
       try {
         final old = _parse(
           await _wait(storage.getSetting(trustedDeviceRenewalSetting)),
         );
+        if (!valid()) return false;
+        // Retire the old authority before publishing a replacement. If its
+        // key cannot be removed, preserve its disabled handle for a retry;
+        // never report a failed setup while a different new key is active.
+        if (old != null && !await _retireRecord(storage, old, valid)) {
+          return false;
+        }
         if (!valid()) return false;
         final box = await AesGcm.with256bits().encrypt(
           value,
@@ -300,7 +342,8 @@ class TrustedDeviceRenewalStore {
         );
         if (!valid()) return false;
         final encodedKey = base64Encode(key);
-        await _wait(vault.write(id, encodedKey));
+        keyWriteAttempted = true;
+        await _writeKey(id, encodedKey);
         if (!valid() || await _wait(vault.read(id)) != encodedKey) return false;
         if (!valid()) return false;
         final row = jsonEncode({
@@ -312,7 +355,7 @@ class TrustedDeviceRenewalStore {
           'tag': base64Encode(box.mac.bytes),
         });
         if (row.length > _maxRecord) return false;
-        await _wait(storage.putSetting(trustedDeviceRenewalSetting, row));
+        await _writeRecord(storage, row);
         if (!valid() ||
             await _wait(storage.getSetting(trustedDeviceRenewalSetting)) !=
                 row ||
@@ -320,17 +363,38 @@ class TrustedDeviceRenewalStore {
           return false;
         }
         committed = true;
-        if (valid()) _blocked[storage] = false;
-        final cleaned = old == null || await _forgetKey(old['id'] as String);
-        return valid() && cleaned;
+        _blocked[storage] = false;
+        return true;
       } catch (_) {
         return false;
       } finally {
         value.fillRange(0, value.length, 0);
         key.fillRange(0, key.length, 0);
-        if (!committed) await _forgetKey(id);
+        if (!committed && keyWriteAttempted) await _forgetKey(id);
       }
     });
+  }
+
+  Future<void> _writeKey(String id, String value) async {
+    final actual = Future<void>.sync(() => vault.write(id, value));
+    try {
+      await _wait(actual);
+    } on TimeoutException {
+      // The random handle was never committed to the profile. If the OS
+      // operation finishes later (even partially), retire its orphan key
+      // again then. A successful later enrollment uses a different handle.
+      unawaited(
+        actual.then<void>(
+          (_) async {
+            await _forgetKey(id);
+          },
+          onError: (Object _, StackTrace _) async {
+            await _forgetKey(id);
+          },
+        ),
+      );
+      rethrow;
+    }
   }
 
   Future<bool> _forgetKey(String id) async {
@@ -340,6 +404,29 @@ class TrustedDeviceRenewalStore {
     } catch (_) {
       return false;
     }
+  }
+
+  Future<bool> _retireRecord(
+    Storage storage,
+    Map<String, dynamic> row,
+    bool Function() valid,
+  ) async {
+    if (!valid()) return false;
+    final id = row['id'] as String;
+    final disabled = jsonEncode({'v': 1, 'id': id, 'disabled': true});
+    try {
+      await _writeRecord(storage, disabled);
+    } catch (_) {
+      // A refused local write is not a reason to retain the vault key.
+    }
+    final removed = await _forgetKey(id);
+    if (!removed || !valid()) return false;
+    // Even if the tombstone write was refused, the deleted key makes the old
+    // ciphertext unreadable. Clear the handle only after confirmed removal.
+    await _writeRecord(storage, '0');
+    return valid() &&
+        await _wait(storage.getSetting(trustedDeviceRenewalSetting)) == '0' &&
+        valid();
   }
 
   /// First retire the local ciphertext, then remove the OS key. If removal
@@ -362,26 +449,11 @@ class TrustedDeviceRenewalStore {
         } on FormatException {
           // No trustworthy vault handle. Remove the unusable local record,
           // but report that key removal could not be confirmed.
-          await _wait(storage.putSetting(trustedDeviceRenewalSetting, '0'));
+          await _writeRecord(storage, '0');
           return false;
         }
-        if (row == null) return true;
-        final id = row['id'] as String;
-        final disabled = jsonEncode({'v': 1, 'id': id, 'disabled': true});
-        try {
-          await _wait(
-            storage.putSetting(trustedDeviceRenewalSetting, disabled),
-          );
-        } catch (_) {
-          // A refused local write is not a reason to retain the vault key.
-        }
-        final removed = await _forgetKey(id);
-        if (!removed || !valid()) return false;
-        // Even if the tombstone write was refused, the deleted key makes the
-        // old ciphertext unreadable. Keep the handle only if removal failed.
-        await _wait(storage.putSetting(trustedDeviceRenewalSetting, '0'));
-        return valid() &&
-            await _wait(storage.getSetting(trustedDeviceRenewalSetting)) == '0';
+        if (row == null) return _pendingRecordWrites[storage] == null;
+        return await _retireRecord(storage, row, valid);
       } catch (_) {
         return false;
       }

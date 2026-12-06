@@ -16,6 +16,9 @@ class _Vault extends TrustedRenewalVault {
   bool failDelete = false;
   bool failWrite = false;
   Completer<void>? readGate;
+  Completer<void>? writeGate;
+  Completer<void>? writeEntered;
+  Completer<void>? removedLateKey;
 
   @override
   Future<String?> read(String id) async {
@@ -26,13 +29,48 @@ class _Vault extends TrustedRenewalVault {
   @override
   Future<void> write(String id, String value) async {
     if (failWrite) throw StateError('vault unavailable');
+    if (writeGate case final gate?) {
+      writeEntered?.complete();
+      await gate.future;
+    }
     keys[id] = value;
   }
 
   @override
   Future<void> delete(String id) async {
     if (failDelete) throw StateError('vault unavailable');
-    keys.remove(id);
+    final removed = keys.remove(id);
+    if (removed != null && removedLateKey?.isCompleted == false) {
+      removedLateKey!.complete();
+    }
+  }
+}
+
+class _RecordWriteGateStorage extends HiddenVolumeStorage {
+  _RecordWriteGateStorage() : super.fromStore(FakeKvLogStore());
+
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  final settled = Completer<void>();
+  bool gateNext = true;
+  int writes = 0;
+
+  @override
+  Future<void> putSetting(String key, String value) async {
+    if (key != trustedDeviceRenewalSetting) return super.putSetting(key, value);
+    writes++;
+    if (gateNext) {
+      gateNext = false;
+      entered.complete();
+      await release.future;
+      try {
+        await super.putSetting(key, value);
+      } finally {
+        settled.complete();
+      }
+      return;
+    }
+    return super.putSetting(key, value);
   }
 }
 
@@ -196,6 +234,123 @@ void main() {
     vault.failDelete = false;
     expect(await reopened.disable(storage, current: current), isTrue);
     expect(vault.keys, isEmpty);
+  });
+
+  test(
+    'replacement cannot publish active trust if old vault key removal fails',
+    () async {
+      expect(
+        await store.enable(storage, binding, secret, current: current),
+        isTrue,
+      );
+      final oldKey = vault.keys.keys.single;
+      final access = (await store.read(storage, binding, current: current))!;
+      vault.failDelete = true;
+      expect(
+        await store.enable(storage, binding, 'replacement', current: current),
+        isFalse,
+      );
+      expect(access.stillTrusted(), isFalse);
+      expect(vault.keys.keys, [oldKey]);
+      final reopened = TrustedDeviceRenewalStore(vault);
+      expect(await reopened.read(storage, binding, current: current), isNull);
+      expect(
+        await reopened.status(storage, binding, current: current),
+        TrustedDeviceState.unavailable,
+      );
+      final row =
+          jsonDecode((await storage.getSetting(trustedDeviceRenewalSetting))!)
+              as Map;
+      expect(row['disabled'], isTrue);
+      expect(row['id'], oldKey);
+      expect(row.containsKey('cipher'), isFalse);
+      vault.failDelete = false;
+      expect(
+        await reopened.enable(
+          storage,
+          binding,
+          'replacement',
+          current: current,
+        ),
+        isTrue,
+      );
+      expect(vault.keys, hasLength(1));
+      expect(vault.keys.containsKey(oldKey), isFalse);
+      expect(
+        (await reopened.read(storage, binding, current: current))?.secret,
+        'replacement',
+      );
+    },
+  );
+
+  test('late record write cannot overtake a replacement enrollment', () async {
+    final gated = _RecordWriteGateStorage();
+    final first = TrustedDeviceRenewalStore(
+      vault,
+      deadline: const Duration(milliseconds: 30),
+    );
+    final second = TrustedDeviceRenewalStore(
+      vault,
+      deadline: const Duration(milliseconds: 30),
+    );
+    final pending = first.enable(gated, binding, secret, current: current);
+    try {
+      await gated.entered.future.timeout(const Duration(seconds: 2));
+      expect(await pending, isFalse);
+      expect(vault.keys, isEmpty);
+      expect(
+        await second.status(gated, binding, current: current),
+        TrustedDeviceState.unavailable,
+      );
+      expect(
+        await second.enable(gated, binding, 'replacement', current: current),
+        isFalse,
+      );
+      expect(await second.disable(gated, current: current), isFalse);
+      expect(
+        gated.writes,
+        1,
+        reason: 'only the accepted old write can still complete',
+      );
+    } finally {
+      gated.release.complete();
+      await gated.settled.future;
+      await Future<void>.delayed(Duration.zero);
+    }
+    // The late record cannot authorize renewal because its key is retired.
+    expect(await second.read(gated, binding, current: current), isNull);
+    expect(
+      await second.enable(gated, binding, 'replacement', current: current),
+      isTrue,
+    );
+    expect(
+      (await first.read(gated, binding, current: current))?.secret,
+      'replacement',
+    );
+    expect(vault.keys, hasLength(1));
+    expect(await first.disable(gated, current: current), isTrue);
+  });
+
+  test('a late vault write is retired without publishing trust', () async {
+    final gate = vault.writeGate = Completer<void>();
+    final entered = vault.writeEntered = Completer<void>();
+    final retired = vault.removedLateKey = Completer<void>();
+    final bounded = TrustedDeviceRenewalStore(
+      vault,
+      deadline: const Duration(milliseconds: 30),
+    );
+    final pending = bounded.enable(storage, binding, secret, current: current);
+    try {
+      await entered.future.timeout(const Duration(seconds: 2));
+      expect(await pending, isFalse);
+      expect(await storage.getSetting(trustedDeviceRenewalSetting), isNull);
+      expect(vault.keys, isEmpty);
+    } finally {
+      gate.complete();
+    }
+    await retired.future.timeout(const Duration(seconds: 2));
+    expect(vault.keys, isEmpty);
+    expect(await bounded.read(storage, binding, current: current), isNull);
   });
 
   test('vault refusal does not publish an enrollment', () async {
