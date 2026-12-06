@@ -179,13 +179,66 @@ class CloudServiceFolderSync implements FolderSyncCloud {
     final item = (await _cloud.listItems()).where((i) => i.id == itemId);
     if (item.isEmpty) return null;
     final target = item.first;
-    // The bytes may live on another device: ask for them before reading, and
-    // let a miss be a miss — the engine simply tries again next pass rather
-    // than writing a truncated file.
-    if (!await _cloud.ensureLocal(target)) return null;
+    // As with an ordinary file export, presence is not integrity. Bind the
+    // download to the exact manifest before a folder pass can replace a
+    // local version or record its remote content identity in the base.
+    final manifest = await _cloud.prepareFileExport(target);
+    if (manifest == null) return null;
+    Uint8List? cached;
+    var cachedIndex = -1;
+    var closed = false;
+    void clearCache() {
+      cached?.fillRange(0, cached!.length, 0);
+      cached = null;
+      cachedIndex = -1;
+    }
     return RangeSource(
-      size: target.size,
-      read: (offset, length) => _cloud.readContentRange(target, offset, length),
+      size: manifest.size,
+      read: (offset, length) async {
+        if (closed ||
+            _cloud.isClosed ||
+            offset < 0 ||
+            offset > manifest.size ||
+            length < 0) {
+          clearCache();
+          return null;
+        }
+        if (length == 0 || offset == manifest.size) return Uint8List(0);
+        final index = offset ~/ manifest.pieceSize;
+        final pieceOffset = index * manifest.pieceSize;
+        if (cachedIndex != index || cached == null) {
+          clearCache();
+          final bytes = await _cloud.readContentRange(
+            target,
+            pieceOffset,
+            manifest.pieceLength(index),
+          );
+          if (closed || _cloud.isClosed || bytes == null) return null;
+          if (!manifest.verifyPiece(index, bytes)) {
+            throw const CloudFileIntegrityFailure();
+          }
+          cached = bytes;
+          cachedIndex = index;
+        }
+        final bytes = cached!;
+        final within = offset - pieceOffset;
+        final take = min(length, bytes.length - within);
+        // Default-sized pieces are handed off whole. Adaptive larger pieces
+        // are verified and decrypted once, then served as bounded slices
+        // without exposing the mutable cached buffer to the caller.
+        if (within == 0 && take == bytes.length) {
+          cached = null;
+          cachedIndex = -1;
+          return bytes;
+        }
+        return Uint8List.fromList(
+          Uint8List.sublistView(bytes, within, within + take),
+        );
+      },
+      close: () async {
+        closed = true;
+        clearCache();
+      },
     );
   }
 

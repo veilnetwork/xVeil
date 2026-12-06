@@ -324,6 +324,29 @@ void main() {
       expect(await adapter.list(null), hasLength(1));
     });
 
+    test('a folder read refuses same-length bytes that do not match the manifest',
+        () async {
+      final original = _bytes('version one');
+      final item = await uploadBytes(
+        adapter,
+        path: 'version.txt',
+        folderId: null,
+        existingItemId: null,
+        bytes: original,
+      );
+      final wrong = Uint8List.fromList(original)..[0] ^= 1;
+      // A readable, authenticated storage record of the announced size is not
+      // evidence that the content matches the advertised content ID.
+      await storage.storeFile(item.contentId, wrong);
+      final source = await adapter.openDownload(item.itemId);
+      expect(source, isNotNull);
+      addTearDown(source!.dispose);
+      await expectLater(
+        source.read(0, wrong.length),
+        throwsA(isA<CloudFileIntegrityFailure>()),
+      );
+    });
+
     test('a note is not mirrored — its branches cannot survive a file',
         () async {
       await cloud.saveTextNote(title: 'N', body: 'b');
