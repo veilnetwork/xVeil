@@ -76,6 +76,11 @@ class DiagnosticBackgroundSampler {
   }
 }
 
+enum FileTransferWork { sourceRead, transportWrite, destinationWrite }
+
+/// The application stream kind, not a claim about the underlying route.
+enum FileStreamKind { anonymous, session }
+
 /// Aggregate stream payload, never content IDs or names. Sample for a short
 /// tail after progress stops to distinguish a stalled transfer from suspend.
 /// The elapsed clock includes delays between samples, not a nominal cadence.
@@ -92,6 +97,8 @@ class DiagnosticFileActivity {
   final _elapsed = Stopwatch();
   Timer? _timer;
   int _tx = 0, _rx = 0, _quiet = 0, _active = 0;
+  int _txAnonymous = 0, _txSession = 0;
+  final _workUs = List<int>.filled(FileTransferWork.values.length, 0);
   bool _disposed = false;
 
   void enter() {
@@ -104,8 +111,33 @@ class DiagnosticFileActivity {
     if (_active > 0) _active--;
   }
 
-  void sent(int bytes) => _add(bytes, 0);
+  void sent(int bytes, {FileStreamKind? streamKind}) {
+    if (_disposed || !journal.enabled || bytes <= 0) return;
+    switch (streamKind) {
+      case FileStreamKind.anonymous:
+        _txAnonymous += bytes;
+      case FileStreamKind.session:
+        _txSession += bytes;
+      case null:
+        break;
+    }
+    _add(bytes, 0);
+  }
+
   void received(int bytes) => _add(0, bytes);
+
+  // No clock allocation or timing calls in an ordinary build. Parallel
+  // streams can accumulate more work time than the interval's wall time.
+  Stopwatch? startWork() =>
+      !_disposed && journal.enabled ? (Stopwatch()..start()) : null;
+
+  void finishWork(FileTransferWork work, Stopwatch? timer) {
+    if (timer == null || _disposed || !journal.enabled) return;
+    timer.stop();
+    _workUs[work.index] += timer.elapsedMicroseconds;
+    begin();
+  }
+
   void _add(int tx, int rx) {
     if (_disposed || !journal.enabled || tx + rx <= 0) return;
     _tx += tx;
@@ -129,13 +161,24 @@ class DiagnosticFileActivity {
       values: {
         DiagnosticMetric.fileTxBytes: _tx,
         DiagnosticMetric.fileRxBytes: _rx,
+        DiagnosticMetric.fileTxAnonymousBytes: _txAnonymous,
+        DiagnosticMetric.fileTxSessionBytes: _txSession,
+        DiagnosticMetric.fileSourceReadUs:
+            _workUs[FileTransferWork.sourceRead.index],
+        DiagnosticMetric.fileTransportWriteUs:
+            _workUs[FileTransferWork.transportWrite.index],
+        DiagnosticMetric.fileDestinationWriteUs:
+            _workUs[FileTransferWork.destinationWrite.index],
         DiagnosticMetric.durationMs: _elapsed.elapsedMilliseconds,
         DiagnosticMetric.activeFileTransfers: _active,
       },
     );
     _background.request();
-    _quiet = _tx + _rx == 0 ? _quiet + 1 : 0;
+    final hasWork = _workUs.any((value) => value > 0);
+    _quiet = _tx + _rx == 0 && !hasWork ? _quiet + 1 : 0;
     _tx = _rx = 0;
+    _txAnonymous = _txSession = 0;
+    _workUs.fillRange(0, _workUs.length, 0);
     _elapsed.reset();
     if (_quiet >= 3 && _active == 0) {
       _timer?.cancel();
@@ -147,7 +190,7 @@ class DiagnosticFileActivity {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    if (_tx + _rx > 0) _sample();
+    if (_tx + _rx > 0 || _workUs.any((value) => value > 0)) _sample();
     _timer?.cancel();
     _timer = null;
     _background.dispose();

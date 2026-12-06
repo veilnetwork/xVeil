@@ -1169,6 +1169,7 @@ extension _MessagingContentPull on MessagingService {
     Uint8List piece,
     _FetchSink? sink,
   ) async {
+    final timer = _fileActivity.startWork();
     try {
       if (sink == null) {
         await _storage.storeVerifiedFilePiece(manifest, index, piece);
@@ -1177,6 +1178,8 @@ extension _MessagingContentPull on MessagingService {
       }
     } catch (error, stack) {
       Error.throwWithStackTrace(_DownloadPieceWriteFailure(error), stack);
+    } finally {
+      _fileActivity.finishWork(FileTransferWork.destinationWrite, timer);
     }
   }
 

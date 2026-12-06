@@ -458,7 +458,8 @@ extension _MessagingContentServer on MessagingService {
     );
     _contentStreams.runServe(
       stream,
-      (shutdown) => _serveStream(peer, stream, shutdown),
+      (shutdown) =>
+          _serveStream(peer, stream, shutdown, FileStreamKind.anonymous),
     );
   }
 
@@ -499,7 +500,7 @@ extension _MessagingContentServer on MessagingService {
               'xVeil[content]: stream-accept p2p <- ${peer.short} '
               '(${provenance.name})',
         );
-        await _serveStream(peer, stream, shutdown);
+        await _serveStream(peer, stream, shutdown, FileStreamKind.session);
         return;
       }
       devLog(() => 'xVeil[content]: stream-accept p2p DENIED <- ${peer.short}');
@@ -516,6 +517,7 @@ extension _MessagingContentServer on MessagingService {
     NodeId peer,
     ReliableStream stream,
     _ContentStreamShutdown shutdown,
+    FileStreamKind streamKind,
   ) async {
     ServeSource? durable; // opened just for this serve (closed in finally)
     String? activeCid;
@@ -734,38 +736,49 @@ extension _MessagingContentServer on MessagingService {
                     : MessagingService._streamReadChunk)
                 .toInt();
         stallStage = FileServeStallStage.sourceRead;
-        final data = src == null
-            ? await _storage
-                  .readFileRange(cid, off, n)
-                  .timeout(
-                    MessagingService._streamSourceReadTimeout,
-                    onTimeout: () => throw TimeoutException(
-                      'stored blob idle at $off/$size',
+        final readTimer = _fileActivity.startWork();
+        final Uint8List? data;
+        try {
+          data = src == null
+              ? await _storage
+                    .readFileRange(cid, off, n)
+                    .timeout(
                       MessagingService._streamSourceReadTimeout,
-                    ),
-                  )
-            : await src
-                  .read(off, n)
-                  .timeout(
-                    MessagingService._streamSourceReadTimeout,
-                    onTimeout: () => throw TimeoutException(
-                      'source idle at $off/$size',
+                      onTimeout: () => throw TimeoutException(
+                        'stored blob idle at $off/$size',
+                        MessagingService._streamSourceReadTimeout,
+                      ),
+                    )
+              : await src
+                    .read(off, n)
+                    .timeout(
                       MessagingService._streamSourceReadTimeout,
-                    ),
-                  );
+                      onTimeout: () => throw TimeoutException(
+                        'source idle at $off/$size',
+                        MessagingService._streamSourceReadTimeout,
+                      ),
+                    );
+        } finally {
+          _fileActivity.finishWork(FileTransferWork.sourceRead, readTimer);
+        }
         if (data == null || data.isEmpty) {
           throw StateError('source truncated at $off/$size');
         }
         if (_disposed) throw StateError('messaging service disposed');
         recheckDeviceProof();
         stallStage = FileServeStallStage.payload;
-        await writeStreamWithIdleTimeout(
-          stream,
-          data,
-          idle: MessagingService._streamPayloadWriteTimeout,
-          timeoutLabel: 'payload write idle at $off/$size',
-        );
-        _fileActivity.sent(data.length);
+        final writeTimer = _fileActivity.startWork();
+        try {
+          await writeStreamWithIdleTimeout(
+            stream,
+            data,
+            idle: MessagingService._streamPayloadWriteTimeout,
+            timeoutLabel: 'payload write idle at $off/$size',
+          );
+        } finally {
+          _fileActivity.finishWork(FileTransferWork.transportWrite, writeTimer);
+        }
+        _fileActivity.sent(data.length, streamKind: streamKind);
         off += data.length;
         final elapsedMs = serveSw.elapsedMilliseconds;
         if (off == data.length ||
@@ -815,10 +828,7 @@ extension _MessagingContentServer on MessagingService {
     }
   }
 
-  void _recordStreamServeTimeout(
-    Object error,
-    FileServeStallStage stage,
-  ) {
+  void _recordStreamServeTimeout(Object error, FileServeStallStage stage) {
     if (error is! TimeoutException) return;
     final cause = switch (error) {
       ContentStreamCreditTimeout() => FileServeStallCause.waitingForCredit,

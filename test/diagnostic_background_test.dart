@@ -12,7 +12,65 @@ class _Private {
   String toString() => throw StateError('private object must stay unread');
 }
 
+class _WorkTimer implements Stopwatch {
+  _WorkTimer(this.elapsedMicroseconds);
+  @override
+  final int elapsedMicroseconds;
+  @override
+  void stop() {}
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
+  test('file diagnostics separate stream kinds and completed work times', () {
+    fakeAsync((clock) {
+      final journal = DiagnosticJournal(enabled: true);
+      final activity = DiagnosticFileActivity(
+        journal: journal,
+        interval: const Duration(seconds: 1),
+      );
+      activity.sent(40, streamKind: FileStreamKind.anonymous);
+      activity.sent(60, streamKind: FileStreamKind.session);
+      activity.sent(20);
+      activity.finishWork(FileTransferWork.sourceRead, _WorkTimer(320));
+      activity.finishWork(FileTransferWork.sourceRead, _WorkTimer(180));
+      activity.finishWork(FileTransferWork.transportWrite, _WorkTimer(700));
+      activity.finishWork(FileTransferWork.destinationWrite, _WorkTimer(800));
+      clock.elapse(const Duration(seconds: 1));
+      List<dynamic> samples() => (journal.toJson()['events'] as List)
+          .where((e) => e['event'] == 'fileTransferSample')
+          .toList();
+      expect(samples().single['values'], containsPair('fileTxBytes', 120));
+      expect(
+        samples().single['values'],
+        containsPair('fileTxAnonymousBytes', 40),
+      );
+      expect(
+        samples().single['values'],
+        containsPair('fileTxSessionBytes', 60),
+      );
+      expect(samples().single['values'], containsPair('fileSourceReadUs', 500));
+      expect(
+        samples().single['values'],
+        containsPair('fileTransportWriteUs', 700),
+      );
+      expect(
+        samples().single['values'],
+        containsPair('fileDestinationWriteUs', 800),
+      );
+      clock.elapse(const Duration(seconds: 1));
+      expect(samples().last['values'], containsPair('fileSourceReadUs', 0));
+      expect(samples().last['values'], containsPair('fileTxSessionBytes', 0));
+      activity.dispose();
+      final disabled = DiagnosticFileActivity(
+        journal: DiagnosticJournal(enabled: false),
+      );
+      expect(disabled.startWork(), isNull);
+      disabled.dispose();
+    });
+  });
+
   test(
     'an active but completely stalled transfer keeps diagnostic sampling',
     () {
