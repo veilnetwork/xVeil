@@ -414,8 +414,9 @@ sealed class _StorageAclReq extends _Req {
 }
 
 final class _StorageUsageReq extends _Req {
-  const _StorageUsageReq(this.approvals, super.reply);
+  const _StorageUsageReq(this.approvals, super.reply, {this.cancelControl});
   final Set<String> approvals;
+  final SendPort? cancelControl;
 }
 
 class _CommitReq extends _Req {
@@ -882,24 +883,36 @@ SendPort _serveWorker(
           mutationDebt = 0;
           maintain(force, msg.reply);
         }
-      case _StorageUsageReq(:final approvals):
+      case _StorageUsageReq(:final approvals, :final cancelControl):
         mergeStorageAclApprovals(approvals);
         // Preserve FIFO order with reads, maintenance and close while the
         // filesystem inventory yields. A caller abandoning its wait does not
         // cancel ownership or release the native lease underneath the walk.
         subscription.pause();
         unawaited(() async {
+          RawReceivePort? control;
           try {
-            msg.reply.send(
-              _Ok(
-                store is StorageUsageSource
-                    ? await (store as StorageUsageSource).storageUsage()
-                    : null,
-              ),
-            );
+            final StorageUsage? usage;
+            if (cancelControl != null &&
+                store is CancellableStorageUsageSource) {
+              final signal = StorageUsageCancellation();
+              // Independent control channel, not the paused FIFO. The
+              // inventory alone observes cancellation and unwinds before any
+              // queued read, mutation or close is permitted to proceed.
+              control = RawReceivePort((_) => signal.cancel());
+              cancelControl.send(control.sendPort);
+              usage = await (store as CancellableStorageUsageSource)
+                  .storageUsageCancellable(signal);
+            } else {
+              usage = store is StorageUsageSource
+                  ? await (store as StorageUsageSource).storageUsage()
+                  : null;
+            }
+            msg.reply.send(_Ok(usage));
           } catch (error) {
             msg.reply.send(_workerErrorReply(error, managed: managed));
           } finally {
+            control?.close();
             subscription.resume();
           }
         }());
@@ -938,7 +951,7 @@ class WorkerKvLogStore
         AsyncLogGroupReader,
         AsyncKvBatchReader,
         AsyncKvRequestFrontier,
-        StorageUsageSource {
+        CancellableStorageUsageSource {
   WorkerKvLogStore._(this._isolate, this._toWorker, this._watch);
 
   /// Assemble a store over a worker that is ALREADY up.
@@ -1188,6 +1201,33 @@ class WorkerKvLogStore
   @override
   Future<StorageUsage?> storageUsage() =>
       _call((reply) => _StorageUsageReq(storageAclApprovalsForWorker(), reply));
+
+  @override
+  Future<StorageUsage?> storageUsageCancellable(
+    StorageUsageCancellation cancellation,
+  ) async {
+    if (cancellation.isCancelled) return null;
+    SendPort? workerControl;
+    final control = RawReceivePort((message) {
+      if (message is! SendPort) return;
+      workerControl = message;
+      if (cancellation.isCancelled) message.send(null);
+    });
+    final unsubscribe = cancellation.listen(() => workerControl?.send(null));
+    try {
+      final result = await _call<StorageUsage?>(
+        (reply) => _StorageUsageReq(
+          storageAclApprovalsForWorker(),
+          reply,
+          cancelControl: control.sendPort,
+        ),
+      );
+      return cancellation.isCancelled ? null : result;
+    } finally {
+      unsubscribe();
+      control.close();
+    }
+  }
 
   @override
   Future<int> commit(List<KvLogOp> ops) {

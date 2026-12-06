@@ -14,6 +14,7 @@ import 'package:xveil/data/storage/managed_fs_platform.dart';
 import 'package:xveil/data/storage/managed_identity_catalog.dart';
 import 'package:xveil/data/storage/on_disk_blob_store.dart';
 import 'package:xveil/domain/storage_protection.dart';
+import 'package:xveil/domain/storage_usage.dart';
 
 Uint8List b(String text) => Uint8List.fromList(utf8.encode(text));
 
@@ -145,6 +146,29 @@ void main() {
   );
 
   test(
+    'cancelled accounting releases inspection without publishing partial data',
+    () async {
+      final store = create(StorageProtection.unencrypted);
+      final folder = '${root.layout.blobDirectory(id)}/AbcdEFgh_123-xy9';
+      expect(fs.createPrivateDirectory(folder), isTrue);
+      for (var i = 0; i < 128; i++) {
+        final path = '$folder/p$i';
+        fs.reserveNewFile(path);
+        File(path).writeAsBytesSync([1, 2, 3]);
+      }
+      final signal = StorageUsageCancellation();
+      final result = store.storageUsageCancellable(signal);
+      expect(store.close, throwsA(isA<ManagedIdentityFailure>()));
+      signal.cancel();
+      expect(await result, isNull);
+      expect(store.get(1, b('key')), b('value'));
+      final complete = await store.storageUsage();
+      expect(complete.blobBytes, 128 * 3);
+      store.close();
+    },
+  );
+
+  test(
     'missing required file never becomes a successful partial size',
     () async {
       final store = create(StorageProtection.unencrypted);
@@ -200,6 +224,15 @@ void main() {
       final path = '${root.layout.blobDirectory(id)}/link';
       try {
         expect((await worker.storageUsage())!.dataBytes, greaterThan(0));
+        final signal = StorageUsageCancellation();
+        final cancellable = worker as CancellableStorageUsageSource;
+        final abandoned = cancellable.storageUsageCancellable(signal);
+        // Cancel before the worker control channel has been announced. The
+        // cancellation must still reach the worker, and the next RPC must
+        // run only after the admitted scan has unwound.
+        signal.cancel();
+        expect(await abandoned, isNull);
+        expect(await worker.get(1, b('key')), b('value'));
         if (!Platform.isWindows) {
           Link(path).createSync('${fixture.path}/absent');
           await expectLater(

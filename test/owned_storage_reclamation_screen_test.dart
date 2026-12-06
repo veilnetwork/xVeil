@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xveil/data/storage/managed_fs_contract.dart';
+import 'package:xveil/domain/storage_usage.dart';
 import 'package:xveil/features/settings/storage_settings_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/app_controller.dart';
@@ -25,6 +27,25 @@ class _Controller extends AppController {
   }
 }
 
+class _UsageController extends _Controller {
+  final stopped = Completer<void>();
+  late StorageUsageCancellation signal;
+  @override
+  Future<int?> containerSizeBytes({
+    void Function(ManagedFsFailure)? onAccessFailure,
+    StorageUsageCancellation? cancellation,
+  }) async {
+    signal = cancellation!;
+    final unsubscribe = signal.listen(stopped.complete);
+    try {
+      await stopped.future;
+      return null;
+    } finally {
+      unsubscribe();
+    }
+  }
+}
+
 Future<void> frames(WidgetTester tester) async {
   for (var i = 0; i < 10; i++) {
     await tester.pump(const Duration(milliseconds: 20));
@@ -32,6 +53,37 @@ Future<void> frames(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('leaving storage settings cancels pending accounting', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final ctrl = _UsageController();
+    final app = ProviderContainer(
+      overrides: [appControllerProvider.overrideWith(() => ctrl)],
+    );
+    try {
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: app,
+          child: const MaterialApp(
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: StorageSettingsScreen(),
+          ),
+        ),
+      );
+      expect(ctrl.signal.isCancelled, isFalse);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      expect(ctrl.signal.isCancelled, isTrue);
+      expect(ctrl.stopped.isCompleted, isTrue);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      app.dispose();
+    }
+  });
+
   for (final locale in ['en', 'ru', 'es']) {
     for (final outcome in ['success', 'failure', 'unmounted']) {
       testWidgets('owned maintenance controls $locale $outcome', (

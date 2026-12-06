@@ -749,13 +749,25 @@ sealed class ManagedIdentityStore
     implements
         KvLogStore,
         SyncCommitAnchorSource,
-        StorageUsageSource,
+        CancellableStorageUsageSource,
         SyncInitializationNamespaceSource {
   ManagedIdentityStore._(this._resources);
   final _ManagedIdentityResources _resources;
   ManagedIdentityEntry get entry => _resources.entry;
   @override
   Future<StorageUsage> storageUsage() => _resources.measureUsage();
+  @override
+  Future<StorageUsage?> storageUsageCancellable(
+    StorageUsageCancellation cancellation,
+  ) async {
+    if (cancellation.isCancelled) return null;
+    try {
+      return await _resources.measureUsage(cancellation: cancellation);
+    } on _UsageCancelled {
+      return null;
+    }
+  }
+
   Future<ManagedReclaimReport> reclaim({
     bool force = false,
     void Function(StorageAclReplacement)? onAclReplaced,

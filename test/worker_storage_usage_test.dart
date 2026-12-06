@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hidden_volume/hidden_volume.dart' as hv;
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
+import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/storage/worker_death.dart';
 import 'package:xveil/domain/storage_usage.dart';
@@ -64,6 +65,29 @@ class _Store extends FakeKvLogStore implements StorageUsageSource {
   }
 }
 
+class _CancellableStore extends _Store
+    implements CancellableStorageUsageSource {
+  _CancellableStore(super.events);
+
+  @override
+  Future<StorageUsage?> storageUsageCancellable(
+    StorageUsageCancellation cancellation,
+  ) async {
+    busy = true;
+    events.send('started');
+    final stopped = Completer<void>();
+    final unsubscribe = cancellation.listen(stopped.complete);
+    try {
+      await stopped.future;
+      events.send('cancelled');
+      return null;
+    } finally {
+      unsubscribe();
+      busy = false;
+    }
+  }
+}
+
 void _fixture((SendPort, SendPort, bool) args) {
   final (boot, events, enabled) = args;
   final raw = _Store(events);
@@ -79,7 +103,102 @@ void _fixture((SendPort, SendPort, bool) args) {
   ));
 }
 
+void _cancellableFixture((SendPort, SendPort) args) {
+  final (boot, events) = args;
+  boot.send(WorkerKvLogStore.debugServeStore(_CancellableStore(events)));
+}
+
 void main() {
+  test(
+    'closing the facade cancels inventory before releasing its owner',
+    () async {
+      final boot = ReceivePort(), events = ReceivePort();
+      final watch = WorkerDeath();
+      final isolate = await Isolate.spawn(
+        _cancellableFixture,
+        (boot.sendPort, events.sendPort),
+        errorsAreFatal: true,
+        onExit: watch.exitPort.sendPort,
+        onError: watch.errorPort.sendPort,
+      );
+      final port = await boot.first as SendPort;
+      boot.close();
+      final worker = WorkerKvLogStore.overWorker(
+        isolate: isolate,
+        toWorker: port,
+        watch: watch,
+      );
+      final storage = HiddenVolumeStorage.fromAsyncStore(worker);
+      final started = Completer<void>(), cancelled = Completer<void>();
+      final listener = events.listen((message) {
+        if (message == 'started') started.complete();
+        if (message == 'cancelled') cancelled.complete();
+      });
+      try {
+        final reading = storage.storageUsage();
+        await started.future;
+        final queued = storage.storageUsage();
+        final closing = storage.close();
+        await expectLater(reading, completion(isNull));
+        await expectLater(queued, completion(isNull));
+        await cancelled.future;
+        await closing;
+        expect(storage.isOpen, isFalse);
+        expect(watch.debugWatching, isFalse);
+      } finally {
+        await listener.cancel();
+        events.close();
+        watch.dispose();
+        isolate.kill(priority: Isolate.immediate);
+      }
+    },
+  );
+
+  test(
+    'cancelled worker scan does not unblock requests before unwinding',
+    () async {
+      final boot = ReceivePort(), events = ReceivePort();
+      final watch = WorkerDeath();
+      final isolate = await Isolate.spawn(
+        _cancellableFixture,
+        (boot.sendPort, events.sendPort),
+        onExit: watch.exitPort.sendPort,
+        onError: watch.errorPort.sendPort,
+      );
+      final port = await boot.first as SendPort;
+      boot.close();
+      final worker = WorkerKvLogStore.overWorker(
+        isolate: isolate,
+        toWorker: port,
+        watch: watch,
+      );
+      final signal = StorageUsageCancellation();
+      try {
+        final usage = worker.storageUsageCancellable(signal);
+        expect(await events.first, 'started');
+        final key = Uint8List.fromList([1]), value = Uint8List.fromList([2]);
+        final writing = worker.commit([PutOp(1, key, value)]);
+        final reading = worker.get(1, key);
+        signal.cancel();
+        expect(await usage, isNull);
+        await writing;
+        expect(await reading, value);
+        final early = StorageUsageCancellation();
+        final abandoned = worker.storageUsageCancellable(early);
+        // The fake cannot finish until its independent cancellation channel
+        // is signalled: even cancellation before the handshake must arrive.
+        early.cancel();
+        expect(await abandoned, isNull);
+        await worker.close();
+      } finally {
+        signal.cancel();
+        watch.dispose();
+        isolate.kill(priority: Isolate.immediate);
+        events.close();
+      }
+    },
+  );
+
   for (final close in [false, true]) {
     test(
       'inventory serializes ${close ? 'close, including timeout' : 'reads and writes'}',

@@ -27,3 +27,39 @@ abstract interface class StorageUsageSource {
   /// Null means unsupported; errors mean no complete measurement was obtained.
   Future<StorageUsage?> storageUsage();
 }
+
+/// Cooperative cancellation for advisory accounting only. Never cancels a
+/// write or releases a native owner. Listeners unregister on completion.
+final class StorageUsageCancellation {
+  bool _cancelled = false;
+  bool get isCancelled => _cancelled;
+  final _listeners = <void Function()>{};
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    final listeners = _listeners.toList();
+    _listeners.clear();
+    for (final listener in listeners) {
+      listener();
+    }
+  }
+
+  void Function() listen(void Function() listener) {
+    if (_cancelled) {
+      listener();
+      return () {};
+    }
+    _listeners.add(listener);
+    return () => _listeners.remove(listener);
+  }
+}
+
+abstract interface class CancellableStorageUsageSource
+    implements StorageUsageSource {
+  /// Returns null when cancelled, after all admitted inspection has unwound.
+  /// A cancelled walk must never publish its partial result.
+  Future<StorageUsage?> storageUsageCancellable(
+    StorageUsageCancellation cancellation,
+  );
+}

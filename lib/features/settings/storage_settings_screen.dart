@@ -13,6 +13,7 @@ import 'compaction_offer_dialog.dart';
 import '../../domain/storage_compaction_policy.dart';
 import '../../domain/storage_locator.dart';
 import '../../domain/storage_protection.dart';
+import '../../domain/storage_usage.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/app_controller.dart';
@@ -58,6 +59,7 @@ class _StorageSettingsScreenState extends ConsumerState<StorageSettingsScreen> {
   bool _leanPadding = true;
   bool _loaded = false;
   bool _reclaimingOwned = false;
+  StorageUsageCancellation? _usageLoad;
 
   /// The two knobs behind the compaction offer. Defaults until [_load] answers,
   /// which is also what a container that will not open should show.
@@ -77,26 +79,37 @@ class _StorageSettingsScreenState extends ConsumerState<StorageSettingsScreen> {
   }
 
   Future<void> _load() async {
+    _usageLoad?.cancel();
+    final usageLoad = _usageLoad = StorageUsageCancellation();
     final ctrl = ref.read(appControllerProvider.notifier);
     final lease = ctrl.leaseIdentity();
+    bool current() =>
+        mounted && !usageLoad.isCancelled && ctrl.holdsIdentity(lease);
     ManagedFsFailure? usageFailure;
     final size = await ctrl.containerSizeBytes(
       onAccessFailure: (failure) => usageFailure = failure,
+      cancellation: usageLoad,
     );
+    if (!current()) return;
     final reclaim = await ctrl.storageReclaim();
+    if (!current()) return;
     final autoCompact = await ctrl.autoCompactEnabled();
+    if (!current()) return;
     final leanPadding = await ctrl.leanStoragePaddingEnabled();
+    if (!current()) return;
     final offer = await ctrl.compactionOfferSettings();
+    if (!current()) return;
     final offerNow = await ctrl.compactionOffer();
+    if (!current()) return;
     final hardening = await ctrl.containerHardeningWarning();
-    if (!mounted || !ctrl.holdsIdentity(lease)) return;
+    if (!current()) return;
     // Mark it the moment it is SHOWN, not when it is acted on. Otherwise the
     // period never starts, the nudge returns on every visit, and "ask no more
     // often than" is a setting that changes nothing.
     if (offerNow?.verdict == CompactionOfferVerdict.offer) {
       await ctrl.noteCompactionOffered();
     }
-    if (!mounted || !ctrl.holdsIdentity(lease)) return;
+    if (!current()) return;
     setState(() {
       _hardening = hardening;
       _size = size;
@@ -108,6 +121,12 @@ class _StorageSettingsScreenState extends ConsumerState<StorageSettingsScreen> {
       _offerNow = offerNow;
       _loaded = true;
     });
+  }
+
+  @override
+  void dispose() {
+    _usageLoad?.cancel();
+    super.dispose();
   }
 
   Future<void> _reviewUsageAccess(ManagedFsFailure failure) async {

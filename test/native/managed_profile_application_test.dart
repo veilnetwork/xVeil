@@ -153,7 +153,10 @@ void main() {
           beforeKeys.fillRange(0, beforeKeys.length, 0);
         }
 
-        await controller.lock();
+        final pendingUsage = controller.containerSizeBytes();
+        final locking = controller.lock();
+        expect(await pendingUsage, isNull);
+        await locking;
         await router.close();
         container.dispose();
         containers.remove(container);

@@ -462,6 +462,7 @@ class AppController extends Notifier<AppState> {
   String? get _activeLabel => _activeLabelValue;
   set _activeLabel(String? next) {
     if (next == _activeLabelValue) return;
+    _cancelStorageUsageReads();
     _activeLabelValue = next;
     _identityEpoch++;
   }
@@ -1877,6 +1878,7 @@ class AppController extends Notifier<AppState> {
   /// before the first await, so an in-flight boot cannot slip past it.
   void _endLifecycle() {
     _lifecycle++;
+    _cancelStorageUsageReads();
     _compactionCollectionLease = null;
     if (ref.mounted) ref.read(profileStorageRouterProvider)?.cancelSelections();
   }
@@ -2378,26 +2380,49 @@ class AppController extends Notifier<AppState> {
     }
   }
 
+  final _storageUsageReads = <StorageUsageCancellation>{};
+
+  void _cancelStorageUsageReads() {
+    for (final signal in _storageUsageReads.toList()) {
+      signal.cancel();
+    }
+  }
+
   /// Logical file lengths for the active visible identity, or the shared
   /// legacy container size. Never estimates physically reclaimable blocks.
   Future<int?> containerSizeBytes({
     void Function(ManagedFsFailure)? onAccessFailure,
+    StorageUsageCancellation? cancellation,
   }) async {
+    if (cancellation?.isCancelled == true) return null;
     if (usesManagedStorage) {
       final storage = ref.read(storageProvider);
       if (storage is! StorageUsageSource) return null;
+      final signal = StorageUsageCancellation();
+      final unsubscribe = cancellation?.listen(signal.cancel);
+      _storageUsageReads.add(signal);
       try {
-        final usage = await (storage as StorageUsageSource).storageUsage();
-        if (!ref.mounted || !identical(storage, ref.read(storageProvider))) {
+        final usage = storage is CancellableStorageUsageSource
+            ? await (storage as CancellableStorageUsageSource)
+                  .storageUsageCancellable(signal)
+            : await (storage as StorageUsageSource).storageUsage();
+        if (signal.isCancelled ||
+            !ref.mounted ||
+            !identical(storage, ref.read(storageProvider))) {
           return null;
         }
         return usage?.totalBytes;
       } catch (error) {
         if (appStorageFailure(error) case final failure?
-            when ref.mounted && identical(storage, ref.read(storageProvider))) {
+            when !signal.isCancelled &&
+                ref.mounted &&
+                identical(storage, ref.read(storageProvider))) {
           onAccessFailure?.call(failure);
         }
         return null;
+      } finally {
+        unsubscribe?.call();
+        _storageUsageReads.remove(signal);
       }
     }
     final path = ref.read(deniableBootProvider)?.storePath;
@@ -4353,6 +4378,7 @@ class AppController extends Notifier<AppState> {
         !(_pendingRoster?.any((entry) => entry.label == label) ?? false)) {
       return;
     }
+    if (label != _activeLabel) _cancelStorageUsageReads();
     final request = ++_identitySelectionRequest;
     final previous = _identityViewInFlight;
     final mutation = _identityEditInFlight;
@@ -4521,6 +4547,7 @@ class AppController extends Notifier<AppState> {
     }
     if (entry == null) return;
     edit.viewReadable = false;
+    _cancelStorageUsageReads();
     final selectedKeys = edit.copyKeys(entry.spaceKeys)!;
     _stopMediaCapture();
     await edit.step(_dropPostedNotifications);

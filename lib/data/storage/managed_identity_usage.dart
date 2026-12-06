@@ -1,15 +1,23 @@
 part of 'managed_directory_catalog.dart';
 
 extension on _ManagedIdentityResources {
-  Future<StorageUsage> measureUsage() async {
+  Future<StorageUsage> measureUsage({
+    StorageUsageCancellation? cancellation,
+  }) async {
     requireOwned();
     inspecting = true;
     try {
       validatePaths();
-      final result = await _ManagedUsageInventory(this).measure();
+      final result = await _ManagedUsageInventory(
+        this,
+        cancellation: cancellation,
+      ).measure();
+      if (cancellation?.isCancelled == true) throw const _UsageCancelled();
       validatePaths();
       lease!.requireHeld();
       return result;
+    } on _UsageCancelled {
+      rethrow;
     } on ManagedFsFailure {
       rethrow;
     } on ManagedIdentityFailure {
@@ -25,13 +33,22 @@ extension on _ManagedIdentityResources {
   }
 }
 
+final class _UsageCancelled implements Exception {
+  const _UsageCancelled();
+}
+
 /// Stream directory entries instead of materializing a list of every piece.
 /// No symlink traversal, payload read, native open, KDF or sibling scan. A
 /// replaced/unsafe path fails rather than returning a partial sum. Sizes are
 /// measured per file; this is not a filesystem-wide atomic snapshot.
 final class _ManagedUsageInventory {
-  _ManagedUsageInventory(this.resources, {this.unknownEntry});
+  _ManagedUsageInventory(
+    this.resources, {
+    this.unknownEntry,
+    this.cancellation,
+  });
   final void Function(_ManagedUnknownEntry)? unknownEntry;
+  final StorageUsageCancellation? cancellation;
   final _ManagedIdentityResources resources;
   int data = 0, blobs = 0, metadata = 0, other = 0, files = 0, unknown = 0;
   int total = 0;
@@ -50,7 +67,9 @@ final class _ManagedUsageInventory {
       name == '$base-journal' || name == '$base-wal' || name == '$base-shm';
 
   Future<StorageUsage> measure({bool requireComplete = true}) async {
+    _checkCancelled();
     await _directory(resources.path!, const [], 0, const []);
+    _checkCancelled();
     if (requireComplete &&
         !seen.containsAll({..._metadata, ..._data, 'blobs'})) {
       throw const ManagedFsFailure(ManagedFsFailureKind.changed);
@@ -63,6 +82,10 @@ final class _ManagedUsageInventory {
       files: files,
       unrecognizedEntries: unknown,
     );
+  }
+
+  void _checkCancelled() {
+    if (cancellation?.isCancelled == true) throw const _UsageCancelled();
   }
 
   ManagedPathWitness _inspect(String path, {bool requirePrivate = false}) {
@@ -112,6 +135,7 @@ final class _ManagedUsageInventory {
     if (depth > 16) {
       throw const ManagedFsFailure(ManagedFsFailureKind.unsafe);
     }
+    _checkCancelled();
     resources.validatePaths();
     final privateDirectory =
         parts.isEmpty || parts.length == 1 && parts.single == 'blobs';
@@ -120,6 +144,7 @@ final class _ManagedUsageInventory {
       throw const ManagedFsFailure(ManagedFsFailureKind.changed);
     }
     await for (final entity in Directory(path).list(followLinks: false)) {
+      _checkCancelled();
       resources.validatePaths();
       _verify(path, before, requirePrivate: privateDirectory);
       final name = entity.uri.pathSegments.where((s) => s.isNotEmpty).last;

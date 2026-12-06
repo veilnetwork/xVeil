@@ -151,7 +151,7 @@ class HiddenVolumeStorage
         StorageOpeningOwner,
         StorageRetirementOwner,
         RosterMaintenanceReader,
-        StorageUsageSource,
+        CancellableStorageUsageSource,
         OwnedStorageReclamation,
         StorageInitializationSource,
         StorageSetupInspectionSource,
@@ -8577,20 +8577,53 @@ class HiddenVolumeStorage
     });
   }
 
+  final _usageCancellations = <StorageUsageCancellation>{};
+
   @override
-  Future<StorageUsage?> storageUsage() => _fileSerialized(() async {
-    // Join the same gate as blob writers. The native worker also serializes
-    // its inventory with KV writes/repacking/close. No late file write can
-    // cross this measurement into another identity's facade.
-    final store = _store!;
-    return store is StorageUsageSource
-        ? await (store as StorageUsageSource).storageUsage()
-        : null;
-  });
+  Future<StorageUsage?> storageUsage() =>
+      storageUsageCancellable(StorageUsageCancellation());
+
+  @override
+  Future<StorageUsage?> storageUsageCancellable(
+    StorageUsageCancellation cancellation,
+  ) async {
+    // Use a per-invocation signal so retiring this identity cannot cancel a
+    // caller's unrelated operation. Keep the file gate until the worker has
+    // actually unwound, even if the settings screen no longer needs a result.
+    final local = StorageUsageCancellation();
+    final unsubscribe = cancellation.listen(local.cancel);
+    final store = _store;
+    if (store is CancellableStorageUsageSource) {
+      _usageCancellations.add(local);
+    }
+    try {
+      return await _fileSerialized(() async {
+        if (local.isCancelled) return null;
+        final current = _store!;
+        final result = current is CancellableStorageUsageSource
+            ? await (current as CancellableStorageUsageSource)
+                  .storageUsageCancellable(local)
+            : current is StorageUsageSource
+            ? await (current as StorageUsageSource).storageUsage()
+            : null;
+        return local.isCancelled ? null : result;
+      });
+    } finally {
+      unsubscribe();
+      _usageCancellations.remove(local);
+    }
+  }
+
+  void _cancelUsageMeasurements() {
+    for (final cancellation in _usageCancellations.toList()) {
+      cancellation.cancel();
+    }
+  }
 
   Future<T> _drainFileIo<T>(Future<T> Function() body) async {
     _fileIoFences++;
     _storageReadEpoch++;
+    _cancelUsageMeasurements();
     try {
       final result = _fileGate.then((_) => body());
       _fileGate = result.then<void>((_) {}, onError: (_) {});
@@ -9335,6 +9368,7 @@ class HiddenVolumeStorage
   Future<void> close() {
     final pending = _closePending;
     if (pending != null) return pending;
+    _cancelUsageMeasurements();
     late final Future<void> closing;
     closing =
         _drainConvSequenceWrites(
