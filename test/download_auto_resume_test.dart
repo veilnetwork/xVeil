@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:clock/clock.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/core/error_journal.dart';
 import 'package:xveil/data/serve_source.dart'
     show
         NewPlainDownload,
@@ -257,6 +258,7 @@ class _ObservedResumeStorage extends HiddenVolumeStorage {
   void Function()? onForbiddenRead;
   void Function(int)? beforeFilePiece;
   String? refuseSavedPathFor;
+  String? refuseGoneReadFor;
   bool refuseNextRegistryRead = false;
   int registryReads = 0;
 
@@ -266,6 +268,15 @@ class _ObservedResumeStorage extends HiddenVolumeStorage {
     final hook = afterContactLookup;
     if (hook != null) await hook(nodeId);
     return contact;
+  }
+
+  @override
+  Future<String?> getSetting(String key) async {
+    if (refuseGoneReadFor != null && key == 'gone:$refuseGoneReadFor') {
+      refuseGoneReadFor = null;
+      throw const FileSystemException('Fixture availability read failed');
+    }
+    return super.getSetting(key);
   }
 
   @override
@@ -409,6 +420,41 @@ void main() {
     tA.peer = tB;
     tB.peer = tA;
   }
+
+  test(
+    'optional download side tasks may fail while the primary file arrives',
+    () async {
+      await mB.dispose();
+      final storage = _ObservedResumeStorage(_mem());
+      await storage.open(password: 'b', createIfMissing: true);
+      sB = storage;
+      mB = _makeService(tB, sB)..start();
+      await sB.upsertContact(
+        Contact(nodeId: a, status: ContactStatus.accepted),
+      );
+      final bytes = _rnd(4096, 120);
+      final cid = await offerToB(bytes, 'side-task-refusal.bin');
+      await pumpEventQueue();
+      errorJournal.clear();
+      addTearDown(errorJournal.clear);
+      var calls = 0;
+      mB.deviceContentPull = (_) async {
+        calls++;
+        throw StateError('fixture optional device read refused');
+      };
+      storage.refuseGoneReadFor = cid;
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+      expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+      await received.timeout(const Duration(seconds: 10));
+      expect(await sB.loadFile(cid), bytes);
+      expect(calls, 1);
+      expect(storage.refuseGoneReadFor, isNull);
+      expect(
+        errorJournal.entries.map((e) => e.kind),
+        containsAll(['device-content-pull', 'download-availability-clear']),
+      );
+    },
+  );
 
   for (final (manifestStored, damaged, onDiskWithoutOffer) in [
     (true, false, false),

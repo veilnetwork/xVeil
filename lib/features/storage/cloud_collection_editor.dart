@@ -7,6 +7,18 @@ import '../../domain/cloud_document.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/cloud_document_replication_service.dart';
 
+enum _CollectionDraftResult { saved, retry, obsolete }
+
+typedef _TaskDraft = ({String title, String notes, int? due});
+typedef _EventDraft = ({
+  String title,
+  String notes,
+  String location,
+  int start,
+  int end,
+  bool allDay,
+});
+
 class CloudCollectionEditor extends StatefulWidget {
   const CloudCollectionEditor({
     super.key,
@@ -95,8 +107,9 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
   }
 
   Future<bool> _mutate(
-    Future<CloudDocumentMutationResult?> Function() mutation,
-  ) async {
+    Future<CloudDocumentMutationResult?> Function() mutation, {
+    bool showFailure = true,
+  }) async {
     if (!_canEdit) return false;
     final binding = _binding;
     setState(() => _busy = true);
@@ -113,13 +126,15 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
     }
     if (!mounted || !_stillOpen(binding)) return false;
     final l = AppL10n.of(context);
-    _notice(
-      result == null
-          ? l.cloudCollectionFailed
-          : result.fullyQueued
-          ? l.cloudCollectionSaved
-          : l.cloudSharedPartial,
-    );
+    if (result != null || showFailure) {
+      _notice(
+        result == null
+            ? l.cloudCollectionFailed
+            : result.fullyQueued
+            ? l.cloudCollectionSaved
+            : l.cloudSharedPartial,
+      );
+    }
     setState(() => _busy = false);
     return result != null;
   }
@@ -134,45 +149,61 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
     );
   }
 
+  Future<_CollectionDraftResult> _saveDraft(
+    int binding,
+    CloudCollectionDocumentState base,
+    CloudCollectionEdit edit,
+  ) async {
+    if (!_stillOpen(binding)) return _CollectionDraftResult.obsolete;
+    if (!_canEdit) return _CollectionDraftResult.retry;
+    if (edit.kind == CloudCollectionEditKind.patch && edit.fields.isEmpty) {
+      return _CollectionDraftResult.saved;
+    }
+    final saved = await _mutate(
+      () => widget.service.appendCollectionEdits(widget.documentId, [
+        edit,
+      ], parentOperationIds: base.snapshot.headOperationIds),
+      showFailure: false,
+    );
+    if (!_stillOpen(binding)) return _CollectionDraftResult.obsolete;
+    return saved ? _CollectionDraftResult.saved : _CollectionDraftResult.retry;
+  }
+
   Future<void> _editTask([CloudTask? task]) async {
     final state = _state;
     if (state == null || !_canEdit) return;
     final binding = _binding;
     final l = AppL10n.of(context);
-    final submitted =
-        await showDialog<({String title, String notes, int? due})>(
-          context: context,
-          builder: (context) => _TaskDialog(l: l, task: task),
-        );
-    if (submitted == null || !_stillOpen(binding) || !_canEdit) return;
-    final CloudCollectionEdit edit;
-    if (task == null) {
-      final id = widget.service.newCollectionEntityId();
-      edit = CloudCollectionEdit.create(
-        id,
-        CloudTask(
-          id: id,
-          title: submitted.title,
-          notes: submitted.notes,
-          completed: false,
-          dueAtMs: submitted.due,
-          position: state.tasks.length,
-        ).toFields(),
-      );
-    } else {
-      edit = CloudCollectionEdit.patch(task.id, {
-        if (submitted.title != task.title) 'title': submitted.title,
-        if (submitted.notes != task.notes) 'notes': submitted.notes,
-        if (submitted.due != task.dueAtMs) 'due': submitted.due,
-      });
-    }
-    if (edit.kind == CloudCollectionEditKind.patch && edit.fields.isEmpty) {
-      return;
-    }
-    await _mutate(
-      () => widget.service.appendCollectionEdits(widget.documentId, [
-        edit,
-      ], parentOperationIds: state.snapshot.headOperationIds),
+    // A retry of a new row keeps its initial local entity id, rather than
+    // constructing another task after an ambiguous storage response.
+    final id = task?.id ?? widget.service.newCollectionEntityId();
+    await showDialog<void>(
+      context: context,
+      builder: (context) => _TaskDialog(
+        l: l,
+        task: task,
+        save: (submitted) => _saveDraft(
+          binding,
+          state,
+          task == null
+              ? CloudCollectionEdit.create(
+                  id,
+                  CloudTask(
+                    id: id,
+                    title: submitted.title,
+                    notes: submitted.notes,
+                    completed: false,
+                    dueAtMs: submitted.due,
+                    position: state.tasks.length,
+                  ).toFields(),
+                )
+              : CloudCollectionEdit.patch(id, {
+                  if (submitted.title != task.title) 'title': submitted.title,
+                  if (submitted.notes != task.notes) 'notes': submitted.notes,
+                  if (submitted.due != task.dueAtMs) 'due': submitted.due,
+                }),
+        ),
+      ),
     );
   }
 
@@ -181,54 +212,41 @@ class _CloudCollectionEditorState extends State<CloudCollectionEditor> {
     if (state == null || !_canEdit) return;
     final binding = _binding;
     final l = AppL10n.of(context);
-    final submitted =
-        await showDialog<
-          ({
-            String title,
-            String notes,
-            String location,
-            int start,
-            int end,
-            bool allDay,
-          })
-        >(
-          context: context,
-          builder: (context) => _EventDialog(l: l, event: event),
-        );
-    if (submitted == null || !_stillOpen(binding) || !_canEdit) return;
-    final CloudCollectionEdit edit;
-    if (event == null) {
-      final id = widget.service.newCollectionEntityId();
-      edit = CloudCollectionEdit.create(
-        id,
-        CloudCalendarEvent(
-          id: id,
-          title: submitted.title,
-          notes: submitted.notes,
-          startAtMs: submitted.start,
-          endAtMs: submitted.end,
-          allDay: submitted.allDay,
-          location: submitted.location,
-        ).toFields(),
-      );
-    } else {
-      edit = CloudCollectionEdit.patch(event.id, {
-        if (submitted.title != event.title) 'title': submitted.title,
-        if (submitted.notes != event.notes) 'notes': submitted.notes,
-        if (submitted.start != event.startAtMs) 'start': submitted.start,
-        if (submitted.end != event.endAtMs) 'end': submitted.end,
-        if (submitted.allDay != event.allDay) 'allDay': submitted.allDay,
-        if (submitted.location != event.location)
-          'location': submitted.location,
-      });
-    }
-    if (edit.kind == CloudCollectionEditKind.patch && edit.fields.isEmpty) {
-      return;
-    }
-    await _mutate(
-      () => widget.service.appendCollectionEdits(widget.documentId, [
-        edit,
-      ], parentOperationIds: state.snapshot.headOperationIds),
+    final id = event?.id ?? widget.service.newCollectionEntityId();
+    await showDialog<void>(
+      context: context,
+      builder: (context) => _EventDialog(
+        l: l,
+        event: event,
+        save: (submitted) => _saveDraft(
+          binding,
+          state,
+          event == null
+              ? CloudCollectionEdit.create(
+                  id,
+                  CloudCalendarEvent(
+                    id: id,
+                    title: submitted.title,
+                    notes: submitted.notes,
+                    startAtMs: submitted.start,
+                    endAtMs: submitted.end,
+                    allDay: submitted.allDay,
+                    location: submitted.location,
+                  ).toFields(),
+                )
+              : CloudCollectionEdit.patch(id, {
+                  if (submitted.title != event.title) 'title': submitted.title,
+                  if (submitted.notes != event.notes) 'notes': submitted.notes,
+                  if (submitted.start != event.startAtMs)
+                    'start': submitted.start,
+                  if (submitted.end != event.endAtMs) 'end': submitted.end,
+                  if (submitted.allDay != event.allDay)
+                    'allDay': submitted.allDay,
+                  if (submitted.location != event.location)
+                    'location': submitted.location,
+                }),
+        ),
+      ),
     );
   }
 
@@ -529,17 +547,31 @@ class _EventList extends StatelessWidget {
   }
 }
 
+/// Existing dates can predate the picker window (including the local date
+/// corresponding to UTC epoch zero) or postdate it. Opening a picker must
+/// not assert or alter that saved value; only a confirmed selection changes it.
+Future<DateTime?> _pickCollectionDate(BuildContext context, DateTime initial) {
+  final first = DateTime(1970);
+  final last = DateTime(2200, 12, 31);
+  final day = DateUtils.dateOnly(initial);
+  return showDatePicker(
+    context: context,
+    initialDate: day.isBefore(first)
+        ? first
+        : day.isAfter(last)
+        ? last
+        : day,
+    firstDate: first,
+    lastDate: last,
+  );
+}
+
 Future<DateTime?> _pickDateTime(
   BuildContext context,
   DateTime initial, {
   required bool allDay,
 }) async {
-  final date = await showDatePicker(
-    context: context,
-    initialDate: initial,
-    firstDate: DateTime(1970),
-    lastDate: DateTime(2200),
-  );
+  final date = await _pickCollectionDate(context, initial);
   if (date == null || !context.mounted) return null;
   if (allDay) return DateTime(date.year, date.month, date.day);
   final time = await showTimePicker(
@@ -561,6 +593,111 @@ String _formatDateTime(BuildContext context, DateTime value, bool allDay) {
       : '$date ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(value))}';
 }
 
+/// The draft belongs to the dialog until local persistence confirms it.
+/// A refused mutation leaves the same controllers in place. The parent
+/// supplies a binding-aware save callback, so an obsolete dialog just closes.
+class _CollectionDraftDialog extends StatefulWidget {
+  const _CollectionDraftDialog({
+    required this.l,
+    required this.title,
+    required this.content,
+    required this.submit,
+    this.valid = true,
+  });
+
+  final AppL10n l;
+  final String title;
+  final Widget content;
+  final Future<_CollectionDraftResult>? Function() submit;
+  final bool valid;
+
+  @override
+  State<_CollectionDraftDialog> createState() => _CollectionDraftDialogState();
+}
+
+class _CollectionDraftDialogState extends State<_CollectionDraftDialog> {
+  bool _saving = false;
+  bool _failed = false;
+
+  Future<void> _save() async {
+    if (_saving || !widget.valid) return;
+    final Future<_CollectionDraftResult>? operation;
+    try {
+      operation = widget.submit();
+    } catch (_) {
+      setState(() => _failed = true);
+      return;
+    }
+    if (operation == null) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _saving = true;
+      _failed = false;
+    });
+    _CollectionDraftResult result;
+    try {
+      result = await operation;
+    } catch (_) {
+      result = _CollectionDraftResult.retry;
+    }
+    if (!mounted) return;
+    if (result != _CollectionDraftResult.retry) {
+      final route = ModalRoute.of(context);
+      if (route?.isCurrent == true) {
+        Navigator.pop(context);
+      } else if (route != null && route.isActive) {
+        Navigator.of(context).removeRoute(route);
+      }
+      return;
+    }
+    setState(() {
+      _saving = false;
+      _failed = true;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !_saving,
+      child: AlertDialog(
+        title: Text(widget.title),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ExcludeFocus(
+                excluding: _saving,
+                child: IgnorePointer(ignoring: _saving, child: widget.content),
+              ),
+              if (_failed)
+                Text(
+                  widget.l.cloudCollectionFailed,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: _saving ? null : () => Navigator.pop(context),
+            child: Text(widget.l.actionCancel),
+          ),
+          FilledButton(
+            onPressed: _saving || !widget.valid ? null : _save,
+            child: _saving
+                ? const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Text(widget.l.actionSave),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// A task, owning the three pieces of state its dialog edits.
 ///
 /// This used to be a `StatefulBuilder` beside two controllers the caller
@@ -572,10 +709,11 @@ String _formatDateTime(BuildContext context, DateTime value, bool allDay) {
 /// different `pageTransitionsTheme` and the crash is back. A controller owned
 /// by the widget that renders it needs no bet.
 class _TaskDialog extends StatefulWidget {
-  const _TaskDialog({required this.l, this.task});
+  const _TaskDialog({required this.l, required this.save, this.task});
 
   final AppL10n l;
   final CloudTask? task;
+  final Future<_CollectionDraftResult> Function(_TaskDraft) save;
 
   @override
   State<_TaskDialog> createState() => _TaskDialogState();
@@ -602,71 +740,59 @@ class _TaskDialogState extends State<_TaskDialog> {
   @override
   Widget build(BuildContext context) {
     final l = widget.l;
-    return AlertDialog(
-      title: Text(widget.task == null ? l.cloudTaskAdd : l.cloudTaskEdit),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              key: const ValueKey('cloud-task-title'),
-              controller: _title,
-              autofocus: true,
-              maxLength: 256,
-              decoration: InputDecoration(labelText: l.cloudTaskTitle),
+    return _CollectionDraftDialog(
+      l: l,
+      title: widget.task == null ? l.cloudTaskAdd : l.cloudTaskEdit,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            key: const ValueKey('cloud-task-title'),
+            controller: _title,
+            autofocus: true,
+            maxLength: 256,
+            decoration: InputDecoration(labelText: l.cloudTaskTitle),
+          ),
+          TextField(
+            key: const ValueKey('cloud-task-notes'),
+            controller: _notes,
+            maxLines: 4,
+            decoration: InputDecoration(labelText: l.cloudTaskNotes),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.event_outlined),
+            title: Text(l.cloudTaskDue),
+            subtitle: Text(
+              _due == null ? l.cloudTaskNoDue : _formatDate(context, _due!),
             ),
-            TextField(
-              key: const ValueKey('cloud-task-notes'),
-              controller: _notes,
-              maxLines: 4,
-              decoration: InputDecoration(labelText: l.cloudTaskNotes),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.event_outlined),
-              title: Text(l.cloudTaskDue),
-              subtitle: Text(
-                _due == null ? l.cloudTaskNoDue : _formatDate(context, _due!),
-              ),
-              trailing: _due == null
-                  ? null
-                  : IconButton(
-                      onPressed: () => setState(() => _due = null),
-                      icon: const Icon(Icons.clear),
-                    ),
-              onTap: () async {
-                final picked = await showDatePicker(
-                  context: context,
-                  initialDate: _due ?? DateTime.now(),
-                  firstDate: DateTime(1970),
-                  lastDate: DateTime(2200),
-                );
-                if (picked != null && mounted) {
-                  setState(() => _due = picked);
-                }
-              },
-            ),
-          ],
-        ),
+            trailing: _due == null
+                ? null
+                : IconButton(
+                    onPressed: () => setState(() => _due = null),
+                    icon: const Icon(Icons.clear),
+                  ),
+            onTap: () async {
+              final picked = await _pickCollectionDate(
+                context,
+                _due ?? DateTime.now(),
+              );
+              if (picked != null && mounted) {
+                setState(() => _due = picked);
+              }
+            },
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(l.actionCancel),
-        ),
-        FilledButton(
-          onPressed: () {
-            final value = _title.text.trim();
-            if (value.isEmpty) return;
-            Navigator.pop(context, (
-              title: value,
-              notes: _notes.text,
-              due: _due?.millisecondsSinceEpoch,
-            ));
-          },
-          child: Text(l.actionSave),
-        ),
-      ],
+      submit: () {
+        final value = _title.text.trim();
+        if (value.isEmpty) return null;
+        return widget.save((
+          title: value,
+          notes: _notes.text,
+          due: _due?.millisecondsSinceEpoch,
+        ));
+      },
     );
   }
 }
@@ -675,10 +801,11 @@ class _TaskDialogState extends State<_TaskDialog> {
 ///
 /// Same history as [`_TaskDialog`]: three controllers and a 250 ms sleep.
 class _EventDialog extends StatefulWidget {
-  const _EventDialog({required this.l, this.event});
+  const _EventDialog({required this.l, required this.save, this.event});
 
   final AppL10n l;
   final CloudCalendarEvent? event;
+  final Future<_CollectionDraftResult> Function(_EventDraft) save;
 
   @override
   State<_EventDialog> createState() => _EventDialogState();
@@ -722,95 +849,86 @@ class _EventDialogState extends State<_EventDialog> {
   Widget build(BuildContext context) {
     final l = widget.l;
     final invalid = _end.isBefore(_start);
-    return AlertDialog(
-      title: Text(widget.event == null ? l.cloudEventAdd : l.cloudEventEdit),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              key: const ValueKey('cloud-event-title'),
-              controller: _title,
-              autofocus: true,
-              maxLength: 256,
-              decoration: InputDecoration(labelText: l.cloudEventTitle),
+    return _CollectionDraftDialog(
+      l: l,
+      title: widget.event == null ? l.cloudEventAdd : l.cloudEventEdit,
+      valid: !invalid,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            key: const ValueKey('cloud-event-title'),
+            controller: _title,
+            autofocus: true,
+            maxLength: 256,
+            decoration: InputDecoration(labelText: l.cloudEventTitle),
+          ),
+          TextField(
+            key: const ValueKey('cloud-event-notes'),
+            controller: _notes,
+            maxLines: 3,
+            decoration: InputDecoration(labelText: l.cloudTaskNotes),
+          ),
+          TextField(
+            key: const ValueKey('cloud-event-location'),
+            controller: _location,
+            decoration: InputDecoration(labelText: l.cloudEventLocation),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(l.cloudEventAllDay),
+            value: _allDay,
+            onChanged: (value) => setState(() => _allDay = value),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(l.cloudEventStart),
+            subtitle: Text(_formatDateTime(context, _start, _allDay)),
+            onTap: () async {
+              final picked = await _pickDateTime(
+                context,
+                _start,
+                allDay: _allDay,
+              );
+              if (picked != null && mounted) {
+                setState(() => _start = picked);
+              }
+            },
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(l.cloudEventEnd),
+            subtitle: Text(_formatDateTime(context, _end, _allDay)),
+            onTap: () async {
+              final picked = await _pickDateTime(
+                context,
+                _end,
+                allDay: _allDay,
+              );
+              if (picked != null && mounted) {
+                setState(() => _end = picked);
+              }
+            },
+          ),
+          if (invalid)
+            Text(
+              l.cloudCollectionInvalidRange,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
-            TextField(
-              controller: _notes,
-              maxLines: 3,
-              decoration: InputDecoration(labelText: l.cloudTaskNotes),
-            ),
-            TextField(
-              controller: _location,
-              decoration: InputDecoration(labelText: l.cloudEventLocation),
-            ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(l.cloudEventAllDay),
-              value: _allDay,
-              onChanged: (value) => setState(() => _allDay = value),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(l.cloudEventStart),
-              subtitle: Text(_formatDateTime(context, _start, _allDay)),
-              onTap: () async {
-                final picked = await _pickDateTime(
-                  context,
-                  _start,
-                  allDay: _allDay,
-                );
-                if (picked != null && mounted) {
-                  setState(() => _start = picked);
-                }
-              },
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(l.cloudEventEnd),
-              subtitle: Text(_formatDateTime(context, _end, _allDay)),
-              onTap: () async {
-                final picked = await _pickDateTime(
-                  context,
-                  _end,
-                  allDay: _allDay,
-                );
-                if (picked != null && mounted) {
-                  setState(() => _end = picked);
-                }
-              },
-            ),
-            if (invalid)
-              Text(
-                l.cloudCollectionInvalidRange,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-          ],
-        ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(l.actionCancel),
-        ),
-        FilledButton(
-          onPressed: invalid
-              ? null
-              : () {
-                  final value = _title.text.trim();
-                  if (value.isEmpty) return;
-                  Navigator.pop(context, (
-                    title: value,
-                    notes: _notes.text,
-                    location: _location.text,
-                    start: _start.millisecondsSinceEpoch,
-                    end: _end.millisecondsSinceEpoch,
-                    allDay: _allDay,
-                  ));
-                },
-          child: Text(l.actionSave),
-        ),
-      ],
+      submit: () {
+        final value = _title.text.trim();
+        if (value.isEmpty) return null;
+        return widget.save((
+          title: value,
+          notes: _notes.text,
+          location: _location.text,
+          start: _start.millisecondsSinceEpoch,
+          end: _end.millisecondsSinceEpoch,
+          allDay: _allDay,
+        ));
+      },
     );
   }
 }

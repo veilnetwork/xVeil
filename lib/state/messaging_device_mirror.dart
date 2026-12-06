@@ -944,7 +944,7 @@ class _MessagingDeviceMirror {
         (_owner._filePolicy.allowsAuto(fileSize, fileName) ||
             await _heavyHistoryWanted()) &&
         !await _owner._storage.hasFile(cid)) {
-      unawaited(deviceContentPull?.call(cid));
+      unawaited(_owner._tryDeviceContentPull(cid));
     }
     return true;
   }

@@ -111,6 +111,14 @@ class _PieceStore extends HiddenVolumeStorage {
   StateError? nextContactReadError;
   StateError? outgoingFileError;
   Future<void> Function(String)? beforeFilePresence;
+  Future<void> Function(String, int?)? afterFileSize;
+
+  @override
+  Future<int?> fileSize(String fileId) async {
+    final size = await super.fileSize(fileId);
+    await afterFileSize?.call(fileId, size);
+    return size;
+  }
 
   @override
   Future<bool> hasFile(String fileId) async {
@@ -499,8 +507,13 @@ void main() {
       sA.rejectManifest = true;
       final entered = Completer<void>();
       final release = Completer<void>();
-      sA.beforeFilePresence = (fileId) async {
+      // The shared collector now looks for even incomplete durable blob
+      // descriptors via fileSize, rather than checking complete hasFile.
+      // Pause after it has observed the absent descriptor, before deleting
+      // the orphaned source it found in the earlier settings snapshot.
+      sA.afterFileSize = (fileId, size) async {
         if (fileId != cid || entered.isCompleted) return;
+        expect(size, isNull);
         entered.complete();
         await release.future;
       };

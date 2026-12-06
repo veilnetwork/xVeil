@@ -11,6 +11,7 @@ import 'package:xveil/state/device_history_backfill.dart'
     show deviceMirrorOf, prepareDeviceMirror;
 import 'package:xveil/domain/device_history_ask.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/core/error_journal.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
@@ -690,6 +691,52 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(pulled, ['c0ffee01']);
   });
+
+  test(
+    'optional device fetch failure does not undo a mirrored attachment',
+    () async {
+      final me = _id(1), peer = _id(2);
+      final storage = await _openStorage();
+      await storage.upsertContact(
+        Contact(nodeId: peer, status: ContactStatus.accepted),
+      );
+      final svc = MessagingService(_Noop(me), storage)..start();
+      addTearDown(svc.dispose);
+      await svc.setFileDownloadPolicy(
+        svc.fileDownloadPolicy.copyWith(autoMaxBytes: 50000),
+      );
+      errorJournal.clear();
+      addTearDown(errorJournal.clear);
+      var attempts = 0;
+      svc.deviceContentPull = (_) async {
+        attempts++;
+        throw StateError('fixture device storage temporarily unavailable');
+      };
+      expect(
+        await svc.applyMirroredMessage(
+          peer: peer,
+          msgId: 'mirror-with-file',
+          direction: MessageDirection.incoming,
+          body: 'report.pdf',
+          tsMs: 7000,
+          fileContentId: 'c0ffee03',
+          fileName: 'report.pdf',
+          fileSize: 20000,
+        ),
+        isTrue,
+      );
+      await pumpEventQueue();
+      expect(attempts, 1);
+      expect(
+        (await storage.loadMessages(peer.hex)).single.id,
+        'mirror-with-file',
+      );
+      expect(
+        errorJournal.entries.map((e) => e.kind),
+        contains('device-content-pull'),
+      );
+    },
+  );
 
   test('heavy history media the person asked for at the link is fetched '
       'too, and only while that answer holds', () async {

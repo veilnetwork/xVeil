@@ -857,6 +857,7 @@ class _MessagingContentAvailability {
   }
 
   Future<void> clearContentGone(String contentId, {NodeId? peer}) async {
+    if (_owner._disposed) return;
     if (peer == null) {
       _goneSources.remove(contentId);
     } else {
@@ -864,10 +865,23 @@ class _MessagingContentAvailability {
       gone?.remove(peer.hex);
       if (gone?.isEmpty == true) _goneSources.remove(contentId);
     }
-    if (((await _owner._storage.getSetting('gone:$contentId')) ?? '')
-        .isNotEmpty) {
+    try {
+      final mark = await _owner._storage.getSetting('gone:$contentId') ?? '';
+      if (_owner._disposed || mark.isEmpty) return;
       await _owner._storage.putSetting('gone:$contentId', '');
-      _owner._signal();
+      if (!_owner._disposed) _owner._signal();
+    } catch (error, stack) {
+      // This housekeeping runs alongside offers and explicit retries, not
+      // in their durable admission lane. Preserve the real download and
+      // report the metadata refusal; do not escape the detached Future.
+      if (!_owner._disposed) {
+        errorJournal.record(
+          kind: 'download-availability-clear',
+          error: error,
+          stack: stack,
+          atMs: _owner._now().millisecondsSinceEpoch,
+        );
+      }
     }
   }
 

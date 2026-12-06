@@ -18,6 +18,9 @@ class _Documents implements CloudDocumentReplicationService {
   final notices = StreamController<void>.broadcast();
   final saved = <({String id, String base, String text})>[];
   final changedCollections = <String>[];
+  final collectionEdits = <CloudCollectionEdit>[];
+  Future<CloudDocumentMutationResult?> Function(String)? onAppendCollection;
+  int newIds = 0;
 
   @override
   Stream<void> get changes => notices.stream;
@@ -31,7 +34,8 @@ class _Documents implements CloudDocumentReplicationService {
       onLoadCollection!(documentId);
 
   @override
-  String newCollectionEntityId() => '42' * 16;
+  String newCollectionEntityId() =>
+      (++newIds).toRadixString(16).padLeft(64, '0');
 
   @override
   Future<CloudDocumentMutationResult?> appendCollectionEdits(
@@ -40,6 +44,9 @@ class _Documents implements CloudDocumentReplicationService {
     List<String>? parentOperationIds,
   }) async {
     changedCollections.add(documentId);
+    collectionEdits.addAll(edits);
+    final attempt = onAppendCollection;
+    if (attempt != null) return await attempt(documentId);
     return CloudDocumentMutationResult(documentId: documentId);
   }
 
@@ -100,18 +107,20 @@ Widget _collectionEditor(_Documents documents, String id) => MaterialApp(
   ),
 );
 
-CloudCollectionDocumentState _collection(CloudDocumentKind kind) =>
-    CloudCollectionDocumentState(
-      kind: kind,
-      snapshot: const CloudCollectionSnapshot(
-        rows: [],
-        headOperationIds: [],
-        invalidOperationIds: [],
-        unavailableOperationIds: [],
-      ),
-      currentEpoch: 0,
-      localRole: CloudDocumentRole.owner,
-    );
+CloudCollectionDocumentState _collection(
+  CloudDocumentKind kind, {
+  List<CloudCollectionRow> rows = const [],
+}) => CloudCollectionDocumentState(
+  kind: kind,
+  snapshot: CloudCollectionSnapshot(
+    rows: rows,
+    headOperationIds: [],
+    invalidOperationIds: [],
+    unavailableOperationIds: [],
+  ),
+  currentEpoch: 0,
+  localRole: CloudDocumentRole.owner,
+);
 
 final _field = find.byKey(const ValueKey('cloud-rich-editor'));
 final _save = find.byKey(const ValueKey('cloud-rich-save'));
@@ -258,6 +267,99 @@ void main() {
       expect(documents.changedCollections, ['b']);
     },
   );
+
+  for (final kind in [CloudDocumentKind.taskList, CloudDocumentKind.calendar]) {
+    testWidgets('a refused ${kind.name} save retains its dialog draft', (
+      tester,
+    ) async {
+      final documents = _Documents((_) async => null)
+        ..onLoadCollection = (_) async => _collection(kind);
+      addTearDown(() => unawaited(documents.notices.close()));
+      final gate = Completer<CloudDocumentMutationResult?>();
+      documents.onAppendCollection = (_) => gate.future;
+      final prefix = kind == CloudDocumentKind.taskList
+          ? 'cloud-task'
+          : 'cloud-event';
+      final add = find.byKey(ValueKey('$prefix-add'));
+      final title = find.byKey(ValueKey('$prefix-title'));
+      final notes = find.byKey(ValueKey('$prefix-notes'));
+      final confirm = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(FilledButton),
+      );
+      await tester.pumpWidget(_collectionEditor(documents, 'a'));
+      await tester.pumpAndSettle();
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+      await tester.enterText(title, 'Draft title');
+      await tester.enterText(notes, 'Draft notes');
+      await tester.tap(confirm);
+      await tester.pump();
+      expect(documents.changedCollections, ['a']);
+      expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      gate.complete(null);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(tester.widget<TextField>(title).controller!.text, 'Draft title');
+      expect(tester.widget<TextField>(notes).controller!.text, 'Draft notes');
+      expect(
+        find.text('Could not update this shared collection'),
+        findsOneWidget,
+      );
+      documents.onAppendCollection = (id) async =>
+          CloudDocumentMutationResult(documentId: id);
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(documents.changedCollections, ['a', 'a']);
+      expect(documents.newIds, 1);
+      expect(
+        documents.collectionEdits.map((e) => e.entityId).toSet(),
+        hasLength(1),
+      );
+      expect(documents.collectionEdits.last.fields['title'], 'Draft title');
+      expect(documents.collectionEdits.last.fields['notes'], 'Draft notes');
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('opening and cancelling a distant saved due date preserves it', (
+    tester,
+  ) async {
+    final originalDue = DateTime(2201, 3, 4).millisecondsSinceEpoch;
+    final row = CloudTask(
+      id: '01' * 32,
+      title: 'Distant task',
+      notes: '',
+      completed: false,
+      position: 0,
+      dueAtMs: originalDue,
+    ).toRow();
+    final documents = _Documents((_) async => null)
+      ..onLoadCollection = (_) async =>
+          _collection(CloudDocumentKind.taskList, rows: [row]);
+    addTearDown(() => unawaited(documents.notices.close()));
+    await tester.pumpWidget(_collectionEditor(documents, 'a'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Distant task'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Due date'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DatePickerDialog), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('cloud-task-title')),
+      'Renamed task',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(documents.collectionEdits.single.fields, {'title': 'Renamed task'});
+  });
 
   testWidgets('a lost grant stops editing without erasing an unsaved draft', (
     tester,

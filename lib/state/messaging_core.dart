@@ -767,6 +767,26 @@ class MessagingService {
     _deviceMirror.deviceContentPull = callback;
   }
 
+  /// Optional fallback, not the owner of the download or mirrored post.
+  /// Refusal must not become an unhandled root-zone error while the normal
+  /// conversation peer is still able to deliver the bytes.
+  Future<void> _tryDeviceContentPull(String contentId) async {
+    final pull = deviceContentPull;
+    if (_disposed || pull == null) return;
+    try {
+      await pull(contentId);
+    } catch (error, stack) {
+      if (!_disposed) {
+        errorJournal.record(
+          kind: 'device-content-pull',
+          error: error,
+          stack: stack,
+          atMs: _now().millisecondsSinceEpoch,
+        );
+      }
+    }
+  }
+
   /// Receives local sync-worthy contact preference changes.
   void Function(Contact updated)? get onContactPrefsChanged =>
       _deviceMirror.onContactPrefsChanged;
@@ -3831,7 +3851,7 @@ class MessagingService {
       // membership pull (no-op unless this cid is a mirrored attachment). The
       // conversation peer may be unreachable — or, for a mirrored OUTGOING
       // file, may never have had the blob at all.
-      unawaited(deviceContentPull?.call(contentId));
+      unawaited(_tryDeviceContentPull(contentId));
       _warmStreamPeer(peer, contentId: contentId);
       // An explicit user retry overrides a terminal "gone" mark — if the bytes
       // are still gone everywhere, the next reoffer round re-marks it.
