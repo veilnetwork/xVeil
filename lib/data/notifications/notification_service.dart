@@ -66,7 +66,11 @@ class NotificationService {
   int _permissionGeneration = 0;
   NotificationPermissionIssue? get permissionIssue => _permissionIssue;
 
+  static const _backendDeadline = Duration(seconds: 5);
   final Map<int, Future<void>> _posts = {};
+  final Map<int, int> _timedOutPosts = {};
+  final Map<int, ({Future<void> tail, Future<void> result})>
+  _pendingCancellations = {};
 
   /// Post only while the originating session/ticket is current. Operations for
   /// one OS id are ordered through late completion and any required take-down;
@@ -100,21 +104,27 @@ class NotificationService {
     required NotificationPost Function() prepare,
     Future<bool> Function()? checkPolicy,
   }) {
+    // A lost native acknowledgement must not retain every later preview
+    // for this ID. Do not admit new work until the late operation and its
+    // withdrawal have really finished.
+    if (_timedOutPosts.containsKey(id)) return Future.value(false);
+    var observing = true;
+    bool current() => observing && isCurrent();
     final result = (_posts[id] ?? Future<void>.value()).then((_) async {
-      if (!isCurrent()) return false;
+      if (!current()) return false;
       // The first call/message can arrive while the OS backend is starting.
       // Join that owned initialization instead of permanently losing its post.
       final startup = _initializing;
       if (startup != null) await startup;
-      if (!isCurrent()) return false;
+      if (!current()) return false;
       // Readiness checked by a caller can precede metadata/queue waits. A
       // global clear requested meanwhile must finish before this post, across
       // every OS id; otherwise a queued clear can erase a fresh accepted alert.
       do {
         await _waitForNativeClears();
-        if (!isCurrent() || _clearWanted) return false;
+        if (!current() || _clearWanted) return false;
         if (checkPolicy != null) {
-          if (!await checkPolicy() || !isCurrent() || _clearWanted) {
+          if (!await checkPolicy() || !current() || _clearWanted) {
             return false;
           }
         }
@@ -131,12 +141,12 @@ class NotificationService {
           replyLabel: post.replyLabel,
           replyHint: post.replyHint,
         );
-        return posted && isCurrent();
+        return posted && current();
       } finally {
         // Failure is not proof that the OS was untouched. A retired ticket
         // must withdraw even after a false/exceptional completion, before a
         // successor using this id can enter the backend.
-        if (!isCurrent()) await cancel(id);
+        if (!current()) await cancel(id);
       }
     });
     late final Future<void> tail;
@@ -149,12 +159,36 @@ class NotificationService {
       onError: (Object error, StackTrace trace) => release(),
     );
     _posts[id] = tail;
-    return result;
+    return result.timeout(
+      _backendDeadline,
+      onTimeout: () {
+        observing = false;
+        _timedOutPosts.update(id, (count) => count + 1, ifAbsent: () => 1);
+        // Keep the original tail as the owner. A late post must be cancelled
+        // before another alert may reuse its ID, even after the caller gives up.
+        unawaited(
+          tail.then((_) {
+            final count = _timedOutPosts[id]!;
+            if (count == 1) {
+              _timedOutPosts.remove(id);
+            } else {
+              _timedOutPosts[id] = count - 1;
+            }
+          }),
+        );
+        devLog(() => 'xVeil[notify]: post observation timed out');
+        return false;
+      },
+    );
   }
 
   /// Order teardown against posts for the same OS id. Queue immediately when
   /// an owner retires, so its late cancellation cannot erase a successor post.
   Future<void> cancelAfterPosts(int id) {
+    final previous = _pendingCancellations[id];
+    if (previous != null && identical(_posts[id], previous.tail)) {
+      return previous.result;
+    }
     final result = (_posts[id] ?? Future<void>.value()).then((_) async {
       await _initializing;
       await cancel(id);
@@ -162,6 +196,9 @@ class NotificationService {
     late final Future<void> tail;
     void release() {
       if (identical(_posts[id], tail)) _posts.remove(id);
+      if (identical(_pendingCancellations[id]?.tail, tail)) {
+        _pendingCancellations.remove(id);
+      }
     }
 
     tail = result.then<void>(
@@ -169,6 +206,7 @@ class NotificationService {
       onError: (Object error, StackTrace stack) => release(),
     );
     _posts[id] = tail;
+    _pendingCancellations[id] = (tail: tail, result: result);
     return result;
   }
 
@@ -182,10 +220,32 @@ class NotificationService {
   /// it instead of being answered "not ready" and going away.
   Future<void>? _initializing;
   Future<void>? _nativeClear;
+  Future<bool>? _readinessObservation;
+  Future<void>? _timedOutConfirmedClear;
 
   /// A call may arrive before the notification backend finishes startup.
   /// Waiting here does not initialize a backend with missing response handlers.
-  Future<bool> waitUntilReady() async {
+  Future<bool> waitUntilReady() {
+    final observing = _readinessObservation;
+    if (observing != null) return observing;
+    final work = _readiness();
+    final result = work.timeout(_backendDeadline, onTimeout: () => false);
+    _readinessObservation = result;
+    // Never restart initialization or pile up waiters while the native
+    // backend is hung. A late completion makes the next check fresh.
+    void release() {
+      if (identical(_readinessObservation, result)) {
+        _readinessObservation = null;
+      }
+    }
+
+    unawaited(
+      work.then<void>((_) => release(), onError: (Object _) => release()),
+    );
+    return result;
+  }
+
+  Future<bool> _readiness() async {
     final running = _initializing;
     if (running != null) await running;
     await _waitForNativeClears();
@@ -590,6 +650,45 @@ class NotificationService {
       }),
     );
     await work;
+  }
+
+  /// Privacy-critical callers need to distinguish a confirmed clear from a
+  /// refused or still pending OS operation. The service retains any late
+  /// native work; timing out here never admits a new post ahead of it.
+  Future<void> cancelAllConfirmed() async {
+    const deadline = Duration(seconds: 3);
+    if (_timedOutConfirmedClear != null) {
+      // A retry while the native clear is still outstanding cannot certify
+      // a different result. Keep the original owner and do not queue another
+      // OS clear every time the user retries a lock or a failed wipe.
+      throw TimeoutException(
+        'System notification cleanup still pending',
+        deadline,
+      );
+    }
+    final work = cancelAll();
+    await work.timeout(
+      deadline,
+      onTimeout: () {
+        _timedOutConfirmedClear = work;
+        void release() {
+          if (identical(_timedOutConfirmedClear, work)) {
+            _timedOutConfirmedClear = null;
+          }
+        }
+
+        unawaited(
+          work.then<void>((_) => release(), onError: (Object _) => release()),
+        );
+        throw TimeoutException(
+          'System notification cleanup did not finish',
+          deadline,
+        );
+      },
+    );
+    if (_clearWanted || _nativeClear != null) {
+      throw StateError('System notification cleanup not confirmed');
+    }
   }
 
   /// Take ONE alert down, by the id it was posted with.

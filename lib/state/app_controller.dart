@@ -4166,10 +4166,7 @@ class AppController extends Notifier<AppState> {
     try {
       // The service still owns any late native clear and orders new posts
       // behind it. The OS response must not block a lock or identity switch.
-      await ref
-          .read(notificationServiceProvider)
-          .cancelAll()
-          .timeout(const Duration(seconds: 3));
+      await ref.read(notificationServiceProvider).cancelAllConfirmed();
       return true;
     } catch (error, stack) {
       errorJournal.record(
@@ -7494,15 +7491,15 @@ class AppController extends Notifier<AppState> {
               }
             }
 
-            await leg('vpn', _stopVpnTunnelRecorded);
-            await leg(
-              'notifications',
-              () => ref.read(notificationServiceProvider).cancelAll(),
-            );
             ref.read(opaqueNotificationPayloadsProvider).clear();
             ref.read(notificationOwnersProvider).clear();
             ref.read(screenLockProvider.notifier).forgetSession();
             takePendingIdentityPhrase();
+            await leg('vpn', _stopVpnTunnelRecorded);
+            await leg(
+              'notifications',
+              () => ref.read(notificationServiceProvider).cancelAllConfirmed(),
+            );
             await leg('session', _teardownSession);
             await leg('node', _teardownRealStack);
             await leg('accepted-work', waitForCompaction);
