@@ -110,3 +110,33 @@ identity is not prompted, and a dialog shown before a peer connects is
 retired automatically once the peer arrives. The discovery preference
 remains unchanged. Logs: `reoffer-connected-early.log` and
 `reoffer-connected-late.log`.
+
+## Opt-in native durability and multi-node tests
+
+Source held at `85298b513`, with all three native library hashes
+rechecked before execution. Three additional opt-in tests that the
+default run gates out passed on the integrated application:
+
+- `XVEIL_NATIVE_DOWNLOAD_RESUME=1`: all 24 acknowledged download
+  intents survived an immediate kill of the owned synthetic writer
+  process. Reopening the real container recovered all 24, with no
+  graceful shutdown and no network traffic. The child process group
+  exited.
+- `XVEIL_E2E_STORAGE_TIMELINE=1` with `flutter test --enable-vmservice`:
+  the real worker reported exactly 40 requests and 40 corresponding
+  handler executions (4 commits, 32 reads and 4 grouped-log reads);
+  no missing or negative reply tails. A preliminary invocation without
+  the required VM-service flag failed at profiler initialization, not
+  at a storage operation.
+- `GROUP_OVERLAY_LIVE=1`: twelve real embedded native nodes with
+  independent encrypted stores, local TCP and public discovery
+  disabled converged in the four group-message samples. The test
+  completed in 2m53s, verified all twelve listeners could be rebound,
+  and reported no cleanup errors, all nodes stopped and zero dropped
+  timing records. This does not measure production seed or cellular
+  network performance.
+
+Logs and synthetic test results:
+`/private/tmp/xveil-stability-opt-in.ItjGp0/` (private, not shipped).
+All owned test processes exited. No Windows/Android hardware
+qualification or production changes were performed in this run.
