@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/core/ids.dart';
@@ -55,6 +56,61 @@ class _NoSpeech extends WhisperModelController {
 }
 
 void main() {
+  test(
+    'silent renewal is retried but manual prompts remain once per certificate',
+    () {
+      final schedule = DelegationRenewalSchedule<String>();
+      const expiring = (
+        state: DeviceDelegationState.expiring,
+        validUntilUnix: 100,
+      );
+      const expired = (
+        state: DeviceDelegationState.expired,
+        validUntilUnix: 100,
+      );
+      DelegationRenewalOffer choose(
+        DeviceDelegationHealth health,
+        int minutes, {
+        bool canPrompt = true,
+        String lease = 'one',
+      }) => schedule.choose(
+        lease: lease,
+        health: health,
+        canPrompt: canPrompt,
+        now: Duration(minutes: minutes),
+      );
+      expect(choose(expiring, 0), DelegationRenewalOffer.automaticOnly);
+      expect(choose(expiring, 29), DelegationRenewalOffer.none);
+      expect(choose(expiring, 30), DelegationRenewalOffer.automaticOnly);
+      // An active chat can use trust without opening a recovery dialog.
+      expect(
+        choose(expired, 31, canPrompt: false),
+        DelegationRenewalOffer.automaticOnly,
+      );
+      // The earlier silent attempt does not consume the manual opportunity.
+      expect(choose(expired, 32), DelegationRenewalOffer.interactive);
+      expect(choose(expired, 33), DelegationRenewalOffer.none);
+      expect(choose(expired, 62), DelegationRenewalOffer.automaticOnly);
+      expect(
+        choose(expired, 63, lease: 'two'),
+        DelegationRenewalOffer.interactive,
+      );
+      schedule.interrupted();
+      expect(
+        choose(expired, 64, lease: 'two'),
+        DelegationRenewalOffer.interactive,
+      );
+      expect(
+        choose(
+          (state: DeviceDelegationState.expired, validUntilUnix: 200),
+          65,
+          lease: 'two',
+        ),
+        DelegationRenewalOffer.interactive,
+      );
+    },
+  );
+
   test(
     'durable renewal and live-node acknowledgement are different outcomes',
     () async {
@@ -260,4 +316,88 @@ void main() {
     await stack.dispose();
     await storage.close();
   });
+  testWidgets(
+    'expiry behind another route does not consume the recovery prompt',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'network.background_permission.offer_suppressed.v1': true,
+      });
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'fixture', createIfMissing: true);
+      final stack = RealVeilStack.overParts(
+        controller: StaticNodeController(
+          const NodeStatus(phase: NodePhase.connected),
+        ),
+        transport: LoopbackTransport(),
+        myInvite: BootstrapInvite(
+          publicKey: Uint8List(32),
+          nonce: Uint8List(0),
+        ),
+      );
+      final fixtureHealth = StateProvider<DeviceDelegationHealth>(
+        (_) => (state: DeviceDelegationState.current, validUntilUnix: 100),
+      );
+      final navigation = GlobalKey<NavigatorState>();
+      late ProviderContainer container;
+      Future<void> frame() async {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump();
+      }
+      try {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              appControllerProvider.overrideWith(_UnlockedApp.new),
+              singleSpaceStorageProvider.overrideWithValue(storage),
+              realStackProvider.overrideWith((_) => stack),
+              groupServiceProvider.overrideWithValue(null),
+              appUpdateProvider.overrideWith(_NoUpdates.new),
+              whisperModelControllerProvider.overrideWith(_NoSpeech.new),
+              deviceDelegationHealthProvider.overrideWith(
+                (ref) => ref.watch(fixtureHealth),
+              ),
+            ],
+            child: Consumer(
+              builder: (context, ref, _) {
+                container = ProviderScope.containerOf(context);
+                return MaterialApp(
+                  navigatorKey: navigation,
+                  localizationsDelegates: AppL10n.localizationsDelegates,
+                  supportedLocales: AppL10n.supportedLocales,
+                  home: const HomeShell(),
+                );
+              },
+            ),
+          ),
+        );
+        await frame();
+        expect(find.byType(SovereignSecretDialog), findsNothing);
+        unawaited(
+          navigation.currentState!.push<void>(
+            MaterialPageRoute(
+              builder: (_) => const Scaffold(body: Text('active chat')),
+            ),
+          ),
+        );
+        await frame();
+        container.read(fixtureHealth.notifier).state = (
+          state: DeviceDelegationState.expired,
+          validUntilUnix: 100,
+        );
+        await frame();
+        expect(find.text('active chat'), findsOneWidget);
+        expect(find.byType(SovereignSecretDialog), findsNothing);
+        navigation.currentState!.pop();
+        await frame();
+        await tester.pump(const Duration(minutes: 1));
+        await frame();
+        expect(find.byType(SovereignSecretDialog), findsOneWidget);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await stack.dispose();
+        await storage.close();
+      }
+    },
+  );
 }

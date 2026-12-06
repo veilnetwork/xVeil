@@ -31,3 +31,58 @@ final deviceDelegationHealthProvider =
       ref.onDispose(timer.cancel);
       return stack.ownDeviceDelegationHealth();
     });
+
+enum DelegationRenewalOffer { none, automaticOnly, interactive }
+
+/// Each certificate gets at most one interactive prompt per admitted session.
+/// A transient vault/refresh failure must not suppress automatic renewal for
+/// the entire remainder of a 30-day window. The caller supplies monotonic
+/// time so device clock corrections cannot postpone a retry indefinitely.
+class DelegationRenewalSchedule<T> {
+  DelegationRenewalSchedule({this.retryInterval = const Duration(minutes: 30)});
+
+  final Duration retryInterval;
+  ({T lease, int? validUntil})? _prompted;
+  ({T lease, int? validUntil, bool expired})? _attempted;
+  Duration _retryAt = Duration.zero;
+
+  DelegationRenewalOffer choose({
+    required T lease,
+    required DeviceDelegationHealth health,
+    required bool canPrompt,
+    required Duration now,
+  }) {
+    final expired = health.state == DeviceDelegationState.expired;
+    if (!expired && health.state != DeviceDelegationState.expiring) {
+      return DelegationRenewalOffer.none;
+    }
+    final prompt = (lease: lease, validUntil: health.validUntilUnix);
+    final attempt = (
+      lease: lease,
+      validUntil: health.validUntilUnix,
+      expired: expired,
+    );
+    // A user's manual opportunity is independent of a previous silent
+    // attempt made while they were writing a message or in another dialog.
+    if (expired && canPrompt && _prompted != prompt) {
+      _prompted = prompt;
+      _attempted = attempt;
+      _retryAt = now + retryInterval;
+      return DelegationRenewalOffer.interactive;
+    }
+    if (_attempted == attempt && now < _retryAt) {
+      return DelegationRenewalOffer.none;
+    }
+    _attempted = attempt;
+    _retryAt = now + retryInterval;
+    return DelegationRenewalOffer.automaticOnly;
+  }
+
+  /// A cover can retire either the secret dialog or its in-flight renewal
+  /// before it completed. No answer from that attempt survives the cover.
+  void interrupted() {
+    _prompted = null;
+    _attempted = null;
+    _retryAt = Duration.zero;
+  }
+}

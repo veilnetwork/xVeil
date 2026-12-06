@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/log.dart';
+
 import '../../state/app_update_controller.dart';
 import '../../state/whisper_model_controller.dart';
 import '../../l10n/app_localizations.dart';
@@ -49,8 +51,9 @@ class HomeShell extends ConsumerStatefulWidget {
 class _HomeShellState extends ConsumerState<HomeShell> {
   int _tab = 0;
   final _scaffoldKey = GlobalKey<ScaffoldState>();
-  ({IdentityLease lease, int? validUntil})? _delegationPromptedFor;
-  ({IdentityLease lease, int? validUntil})? _delegationAutomaticAttempt;
+  final _delegationSchedule = DelegationRenewalSchedule<IdentityLease>();
+  final _delegationClock = Stopwatch()..start();
+  Timer? _delegationRetryTimer;
   bool _delegationPromptRunning = false;
   bool _startupDialogsRunning = false;
 
@@ -92,7 +95,31 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     });
   }
 
-  Future<void> _offerExpiredDelegation() async {
+  @override
+  void dispose() {
+    _delegationRetryTimer?.cancel();
+    _delegationClock.stop();
+    super.dispose();
+  }
+
+  void _stopDelegationRetry() {
+    _delegationRetryTimer?.cancel();
+    _delegationRetryTimer = null;
+  }
+
+  void _checkDelegationLater() {
+    // Health's provider refreshes on time, but equal health observations do
+    // not emit new events. Recheck only while there is a renewal issue; the
+    // scheduler separately throttles actual vault/renewal attempts.
+    _delegationRetryTimer ??= Timer.periodic(
+      const Duration(minutes: 1),
+      (_) => unawaited(
+        _offerExpiredDelegation(allowInteractive: !_startupDialogsRunning),
+      ),
+    );
+  }
+
+  Future<void> _offerExpiredDelegation({bool allowInteractive = true}) async {
     if (!mounted ||
         _delegationPromptRunning ||
         ref.read(sessionWorkIdentityProvider) == null ||
@@ -102,25 +129,34 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     }
     final health = ref.read(deviceDelegationHealthProvider);
     final expired = health.state == DeviceDelegationState.expired;
-    if (!expired && health.state != DeviceDelegationState.expiring) return;
-    final controller = ref.read(appControllerProvider.notifier);
-    final lease = controller.leaseIdentity();
-    final attempt = (lease: lease, validUntil: health.validUntilUnix);
-    if (expired) {
-      if (_delegationPromptedFor == attempt) return;
-      _delegationPromptedFor = attempt;
-    } else {
-      if (_delegationAutomaticAttempt == attempt) return;
-      _delegationAutomaticAttempt = attempt;
+    if (!expired && health.state != DeviceDelegationState.expiring) {
+      _stopDelegationRetry();
+      return;
     }
+    _checkDelegationLater();
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+
+    final offer = _delegationSchedule.choose(
+      lease: ref.read(appControllerProvider.notifier).leaseIdentity(),
+      health: health,
+      canPrompt: allowInteractive && ModalRoute.of(context)?.isCurrent == true,
+      now: _delegationClock.elapsed,
+    );
+    if (offer == DelegationRenewalOffer.none) return;
+
     _delegationPromptRunning = true;
     try {
       await offerDeviceDelegationRenewal(
         context,
         ref,
         expired: expired,
-        automaticOnly: !expired,
+        automaticOnly: offer == DelegationRenewalOffer.automaticOnly,
       );
+    } catch (error) {
+      // A periodic offer must never leave an unhandled zone error. The same
+      // certificate can be retried, and no recovery material goes to logs.
+      devLog(() => 'delegation renewal offer failed (${error.runtimeType})');
     } finally {
       _delegationPromptRunning = false;
     }
@@ -175,7 +211,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       _startupDialogsRunning = false;
       if (mounted && !controller.holdsIdentity(lease)) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+          if (mounted) {
             unawaited(_offerExpiredDelegation());
           }
         });
@@ -362,18 +398,21 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       // An all-online identity switch need not remount HomeShell. It still
       // gets its own prompt, without reusing the previous identity's answer.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted &&
-            !_startupDialogsRunning &&
-            ModalRoute.of(context)?.isCurrent == true) {
-          unawaited(_offerExpiredDelegation());
+        if (mounted) {
+          unawaited(
+            _offerExpiredDelegation(allowInteractive: !_startupDialogsRunning),
+          );
         }
       });
+      WidgetsBinding.instance.ensureVisualUpdate();
     }
 
     ref.listen(deviceDelegationHealthProvider, (previous, next) {
       if (next.state == DeviceDelegationState.expired ||
           next.state == DeviceDelegationState.expiring) {
         scheduleDelegationOffer();
+      } else {
+        _stopDelegationRetry();
       }
     });
     ref.listen(trustedDeviceEnrollmentIssueProvider, (_, next) {
@@ -384,16 +423,19 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       }
     });
     ref.listen(sessionWorkIdentityProvider, (previous, next) {
-      if (next != null && next != previous) scheduleDelegationOffer();
+      if (next == null) {
+        _stopDelegationRetry();
+      } else if (next != previous) {
+        scheduleDelegationOffer();
+      }
     });
     ref.listen(
       screenLockProvider.select((s) => s.locked || s.backgroundReentry),
       (previous, covered) {
-        if (covered && _delegationPromptRunning) {
-          // The cover can close a secret dialog before the person answered.
-          _delegationPromptedFor = null;
-          _delegationAutomaticAttempt = null;
-        } else if (!covered) {
+        if (covered) {
+          _stopDelegationRetry();
+          if (_delegationPromptRunning) _delegationSchedule.interrupted();
+        } else {
           scheduleDelegationOffer();
         }
       },
