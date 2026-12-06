@@ -3457,6 +3457,15 @@ class AppL10nRu extends AppL10n {
   String get chatDeleteConfirm => 'Удалить';
 
   @override
+  String chatDeleteIncomplete(int count) {
+    return 'Не удалось подтвердить завершение удаления сообщений: $count. Локальные копии могли быть уже удалены, а очистка или синхронизация ещё не завершена.';
+  }
+
+  @override
+  String get chatEditUnconfirmed =>
+      'Не удалось подтвердить сохранение и постановку правки в очередь. Проверьте сообщение перед повтором.';
+
+  @override
   String get chatEdited => 'изменено';
 
   @override

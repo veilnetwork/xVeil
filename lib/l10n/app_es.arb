@@ -1403,6 +1403,8 @@
   "chatDeleteForMeBody": "Se borra de forma permanente aquí y en tus otros dispositivos.",
   "chatDeleteForEveryoneBody": "Se borra aquí y se envía una petición de borrado a la otra persona, pero es posible que ya lo haya visto o copiado.",
   "chatDeleteConfirm": "Eliminar",
+  "chatDeleteIncomplete": "No se pudo confirmar que se completaron {count} eliminaciones. Es posible que las copias locales ya se hayan borrado y que falte la limpieza o sincronización.",
+  "chatEditUnconfirmed": "No se pudo confirmar que se guardó y encoló la edición. Comprueba el mensaje antes de intentarlo de nuevo.",
   "chatEdited": "editado",
   "chatMenuRetention": "Borrado automático",
   "retentionUnlimited": "Nunca",

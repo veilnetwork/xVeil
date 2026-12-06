@@ -108,6 +108,62 @@ void main() {
     container.dispose();
   });
 
+  testWidgets('a pending edit dialog retires on identity switch', (tester) async {
+    final a = await _opened('a');
+    final b = await _opened('b');
+    var active = a;
+    final message = Message(
+      id: 'draft-edit',
+      conversationId: _hex,
+      direction: MessageDirection.outgoing,
+      body: 'original of A',
+      timestamp: DateTime.utc(2026, 8, 27),
+    );
+    await a.upsertContact(Contact(nodeId: NodeId.fromHex(_hex)));
+    await a.appendMessage(message);
+    final container = ProviderContainer(overrides: [
+      storageProvider.overrideWith((ref) => active),
+      contactProvider(_hex).overrideWith((ref) => Stream.value(
+        Contact(nodeId: NodeId.fromHex(_hex), status: ContactStatus.accepted),
+      )),
+      messagesProvider(_hex).overrideWith((ref) => Stream.value([message])),
+    ]);
+    try {
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+          home: ChatScreen(peerHex: _hex),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      final l = AppL10n.of(tester.element(find.byType(ChatScreen)));
+      await tester.longPress(find.text('original of A'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.chatMsgEdit));
+      await tester.pumpAndSettle();
+      final field = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
+      await tester.enterText(field, 'unconfirmed edit from A');
+      await tester.pump();
+      expect(find.text('unconfirmed edit from A'), findsOneWidget);
+
+      active = b;
+      container.invalidate(storageProvider);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('unconfirmed edit from A'), findsNothing);
+      expect((await a.loadMessageById(_hex, message.id))!.body, 'original of A');
+      expect(await b.loadMessageById(_hex, message.id), isNull);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+      await a.close();
+      await b.close();
+    }
+  });
+
   test('nothing in the screen resolves the identity after it opened', () {
     // The behaviour above is one frame. This is the property that makes every
     // path in a 2500-line screen safe: the storage and the messaging pipeline

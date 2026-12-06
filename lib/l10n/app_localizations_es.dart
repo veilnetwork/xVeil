@@ -3455,6 +3455,15 @@ class AppL10nEs extends AppL10n {
   String get chatDeleteConfirm => 'Eliminar';
 
   @override
+  String chatDeleteIncomplete(int count) {
+    return 'No se pudo confirmar que se completaron $count eliminaciones. Es posible que las copias locales ya se hayan borrado y que falte la limpieza o sincronización.';
+  }
+
+  @override
+  String get chatEditUnconfirmed =>
+      'No se pudo confirmar que se guardó y encoló la edición. Comprueba el mensaje antes de intentarlo de nuevo.';
+
+  @override
   String get chatEdited => 'editado';
 
   @override

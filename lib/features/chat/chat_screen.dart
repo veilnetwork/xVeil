@@ -193,6 +193,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// switches to the selection bar (count + bulk copy/forward/delete).
   final Set<String> _selected = <String>{};
   bool _forwarding = false;
+  bool _mutatingMessage = false;
   bool get _selecting => _selected.isNotEmpty;
 
   /// Whether the user has scrolled far enough up that a "jump to latest"
@@ -1725,6 +1726,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 ),
               if (own && !m.isFile && !recommendation)
                 ListTile(
+                  enabled: !_mutatingMessage,
                   leading: const Icon(Icons.edit_outlined),
                   title: Text(l.chatMsgEdit),
                   onTap: () {
@@ -1734,6 +1736,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 ),
               if (own)
                 ListTile(
+                  enabled: !_mutatingMessage,
                   leading: const Icon(Icons.delete_forever_outlined),
                   title: Text(l.chatMsgDeleteForEveryone),
                   onTap: () {
@@ -1742,6 +1745,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   },
                 ),
               ListTile(
+                enabled: !_mutatingMessage,
                 leading: const Icon(Icons.delete_outline),
                 title: Text(l.chatMsgDeleteForMe),
                 onTap: () {
@@ -2006,60 +2010,144 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     );
   }
 
+  /// Capture the identity and conversation before a mutation confirmation.
+  /// The service/storage are already captured by this screen; do not apply
+  /// a choice belonging to an old, locked or replaced conversation.
+  bool Function() _messageMutationOwner() {
+    final app = ref.read(appControllerProvider.notifier);
+    final lease = app.leaseIdentity();
+    final peerHex = widget.peerHex;
+    return () =>
+        _stillOurs() && app.holdsIdentity(lease) && widget.peerHex == peerHex;
+  }
+
+  Future<T?> _messageMutationDialog<T>(
+    bool Function() current,
+    WidgetBuilder builder,
+  ) => showDialog<T>(
+    context: context,
+    builder: (_) => Consumer(
+      builder: (dialog, dialogRef, _) {
+        dialogRef.watch(appControllerProvider);
+        dialogRef.watch(storageProvider);
+        if (!current()) {
+          final route = ModalRoute.of(dialog);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (dialog.mounted && !current() && route?.isActive == true) {
+              Navigator.of(dialog).removeRoute(route!);
+            }
+          });
+          return const SizedBox.shrink();
+        }
+        return builder(dialog);
+      },
+    ),
+  );
+
   /// Delete every selected message. Own messages offer "for everyone"; others
-  /// only "for me". A mixed selection asks once and applies the broadest each
-  /// message allows (own → for-everyone when chosen; incoming → for-me).
+  /// only "for me". Confirm once, then retain selection for rows still present.
   Future<void> _deleteSelected(List<Message> all) async {
+    if (_mutatingMessage || !_stillOurs()) return;
     final l = AppL10n.of(context);
     final chosen = all
         .where((m) => _selected.contains(m.id))
         .toList(growable: false);
     if (chosen.isEmpty) return;
+    final current = _messageMutationOwner();
+    if (!current()) return;
     final anyOwn = chosen.any((m) => m.direction == MessageDirection.outgoing);
-    final forEveryone = await showDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l.chatMsgDeleteTitle),
-        content: Text(l.chatMsgDeleteSelectedBody(chosen.length)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialog).pop(null),
-            child: Text(l.actionCancel),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(dialog).pop(false),
-            child: Text(l.chatMsgDeleteForMe),
-          ),
-          if (anyOwn)
-            FilledButton(
-              onPressed: () => Navigator.of(dialog).pop(true),
-              child: Text(l.chatMsgDeleteForEveryone),
+    setState(() => _mutatingMessage = true);
+    try {
+      final forEveryone = await _messageMutationDialog<bool>(
+        current,
+        (dialog) => AlertDialog(
+          title: Text(l.chatMsgDeleteTitle),
+          content: Text(l.chatMsgDeleteSelectedBody(chosen.length)),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialog).pop(null),
+              child: Text(l.actionCancel),
             ),
-        ],
-      ),
-    );
-    if (forEveryone == null) return;
-    final svc = _messaging;
-    for (final m in chosen) {
-      if (forEveryone && m.direction == MessageDirection.outgoing) {
-        await _deleteForEveryone(m, svc);
-      } else {
-        await svc.deleteMessageLocally(m.id, conversationId: m.conversationId);
-      }
+            TextButton(
+              onPressed: () => Navigator.of(dialog).pop(false),
+              child: Text(l.chatMsgDeleteForMe),
+            ),
+            if (anyOwn)
+              FilledButton(
+                onPressed: () => Navigator.of(dialog).pop(true),
+                child: Text(l.chatMsgDeleteForEveryone),
+              ),
+          ],
+        ),
+      );
+      if (forEveryone == null || !current()) return;
+      await _deleteMessages(chosen, forEveryone: forEveryone, current: current);
+    } catch (error) {
+      devLog(() => 'chat: delete batch failed (${error.runtimeType})');
+      if (current()) _snack(l.chatDeleteIncomplete(chosen.length));
+    } finally {
+      if (mounted) setState(() => _mutatingMessage = false);
     }
-    _clearSelection();
   }
 
-  Future<void> _deleteForEveryone(
+  Future<void> _deleteMessages(
+    List<Message> messages, {
+    required bool forEveryone,
+    required bool Function() current,
+  }) async {
+    var incomplete = 0;
+    for (final message in messages) {
+      if (!current()) return;
+      var completed = false;
+      try {
+        if (forEveryone && message.direction == MessageDirection.outgoing) {
+          completed = await _deleteForEveryone(message, _messaging, current);
+        } else {
+          await _messaging.deleteMessageLocally(
+            message.id,
+            conversationId: message.conversationId,
+          );
+          completed = true;
+        }
+      } catch (error) {
+        // A thrown cleanup or publication can follow a committed tombstone.
+        // Do not claim either successful removal or a wholly unchanged row.
+        devLog(() => 'chat: delete failed (${error.runtimeType})');
+      }
+      if (!current()) return;
+      var removed = false;
+      try {
+        removed =
+            await _storage
+                .loadMessageById(message.conversationId, message.id)
+                .timeout(const Duration(seconds: 5)) ==
+            null;
+      } catch (error) {
+        devLog(() => 'chat: delete verification failed (${error.runtimeType})');
+      }
+      if (!current()) return;
+      if (removed) setState(() => _selected.remove(message.id));
+      if (!completed || !removed) incomplete++;
+    }
+    if (incomplete > 0 && mounted && current()) {
+      // A local commit may have preceded a lost reply or later failure.
+      ref.invalidate(messagesProvider(widget.peerHex));
+      _snack(AppL10n.of(context).chatDeleteIncomplete(incomplete));
+    }
+  }
+
+  Future<bool> _deleteForEveryone(
     Message message,
     MessagingService messaging,
+    bool Function() current,
   ) async {
+    if (!current()) return false;
     if (parseSpaceRecommendationMessage(message.body) == null) {
       await messaging.deleteForEveryone(
         message.id,
         conversationId: message.conversationId,
       );
-      return;
+      return true;
     }
     final groups = ref.read(groupServiceProvider);
     if (groups == null) {
@@ -2067,12 +2155,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         message.id,
         conversationId: message.conversationId,
       );
-      return;
+      return true;
     }
     final result = await groups.revokeSentSpaceRecommendation(message.id);
+    if (!current()) return false;
     if (result == SpaceRecommendationRevokeResult.revoked ||
         result == SpaceRecommendationRevokeResult.alreadyRevoked) {
-      return;
+      return true;
     }
     if (result == SpaceRecommendationRevokeResult.notFound ||
         result == SpaceRecommendationRevokeResult.unavailable) {
@@ -2081,69 +2170,95 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         message.id,
         conversationId: message.conversationId,
       );
-      return;
+      return true;
     }
-    if (mounted) _snack(AppL10n.of(context).spaceOperationFailed);
+    return false;
   }
 
   Future<void> _editMessage(Message m) async {
+    if (_mutatingMessage || !_stillOurs()) return;
     final l = AppL10n.of(context);
-    // The dialog owns its TextEditingController via a StatefulWidget so it is
-    // disposed in State.dispose() (after the close transition), not inline
-    // right after showDialog returns. Inline disposal races the exit animation:
-    // a teardown-driven rebuild (compaction / identity-switch / lock) can
-    // rebuild the still-animating TextField against a disposed controller —
-    // the "used after being disposed" + _dependents.isEmpty red screen.
-    final edited = await showDialog<CustomEmojiWireValue>(
-      context: context,
-      builder: (_) => _EditCustomEmojiDialog(
-        message: m,
-        title: l.chatEditTitle,
-        saveLabel: l.chatEditSave,
-        cancelLabel: l.actionCancel,
-      ),
-    );
-    if (edited == null || edited.body.isEmpty) return;
-    if (edited.body == m.body &&
-        _sameCustomEmoji(edited.customEmoji, m.customEmoji)) {
-      return;
+    final current = _messageMutationOwner();
+    if (!current()) return;
+    setState(() => _mutatingMessage = true);
+    try {
+      // The dialog owns the editing controller until its close animation
+      // finishes; do not dispose it when showDialog first returns.
+      final edited = await _messageMutationDialog<CustomEmojiWireValue>(
+        current,
+        (_) => _EditCustomEmojiDialog(
+          message: m,
+          title: l.chatEditTitle,
+          saveLabel: l.chatEditSave,
+          cancelLabel: l.actionCancel,
+        ),
+      );
+      if (edited == null || edited.body.isEmpty || !current()) return;
+      if (edited.body == m.body &&
+          _sameCustomEmoji(edited.customEmoji, m.customEmoji)) {
+        return;
+      }
+      await _messaging.editOwnMessage(
+        m.id,
+        edited.body,
+        conversationId: m.conversationId,
+        customEmoji: edited.customEmoji,
+      );
+      if (!current()) return;
+      final actual = await _storage
+          .loadMessageById(m.conversationId, m.id)
+          .timeout(const Duration(seconds: 5));
+      if (!current()) return;
+      if (actual == null ||
+          actual.body != edited.body.trim() ||
+          !_sameCustomEmoji(actual.customEmoji, edited.customEmoji)) {
+        ref.invalidate(messagesProvider(m.conversationId));
+        _snack(l.chatEditUnconfirmed);
+      }
+    } catch (error) {
+      devLog(() => 'chat: edit failed (${error.runtimeType})');
+      if (current()) {
+        ref.invalidate(messagesProvider(m.conversationId));
+        _snack(l.chatEditUnconfirmed);
+      }
+    } finally {
+      if (mounted) setState(() => _mutatingMessage = false);
     }
-    if (!mounted) return; // teardown may have unmounted us during the dialog
-    await _messaging.editOwnMessage(
-      m.id,
-      edited.body,
-      conversationId: m.conversationId,
-      customEmoji: edited.customEmoji,
-    );
   }
 
   Future<void> _deleteMessage(Message m, {required bool forEveryone}) async {
+    if (_mutatingMessage || !_stillOurs()) return;
     final l = AppL10n.of(context);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(l.chatDeleteTitle),
-        content: Text(
-          forEveryone ? l.chatDeleteForEveryoneBody : l.chatDeleteForMeBody,
+    final current = _messageMutationOwner();
+    if (!current()) return;
+    setState(() => _mutatingMessage = true);
+    try {
+      final confirmed = await _messageMutationDialog<bool>(
+        current,
+        (dialog) => AlertDialog(
+          title: Text(l.chatDeleteTitle),
+          content: Text(
+            forEveryone ? l.chatDeleteForEveryoneBody : l.chatDeleteForMeBody,
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialog).pop(false),
+              child: Text(l.actionCancel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialog).pop(true),
+              child: Text(l.chatDeleteConfirm),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialog).pop(false),
-            child: Text(l.actionCancel),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialog).pop(true),
-            child: Text(l.chatDeleteConfirm),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
-    final svc = _messaging;
-    if (forEveryone) {
-      await _deleteForEveryone(m, svc);
-    } else {
-      await svc.deleteMessageLocally(m.id, conversationId: m.conversationId);
+      );
+      if (confirmed != true || !current()) return;
+      await _deleteMessages([m], forEveryone: forEveryone, current: current);
+    } catch (error) {
+      devLog(() => 'chat: delete action failed (${error.runtimeType})');
+      if (current()) _snack(l.chatDeleteIncomplete(1));
+    } finally {
+      if (mounted) setState(() => _mutatingMessage = false);
     }
   }
 
@@ -2480,6 +2595,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (mounted) _noteShownWhileOpen(messages.value);
     });
 
+    // The actions below can only operate on the loaded rows. Reconcile
+    // selection after a successful snapshot (e.g. another device erased a
+    // selected message), never on a loading/error placeholder.
+    final selectionReady =
+        !messages.isLoading && !messages.hasError && messages.asData != null;
+    if (_selected.isNotEmpty && selectionReady) {
+      final rows = messages.asData?.value;
+      if (rows != null) {
+        final visibleIds = {for (final row in rows) row.id};
+        _selected.retainAll(visibleIds);
+      }
+    }
     final selectionBar = _selecting
         ? AppBar(
             leading: IconButton(
@@ -2491,12 +2618,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               IconButton(
                 tooltip: l.chatMsgCopy,
                 icon: const Icon(Icons.copy_outlined),
-                onPressed: () => _copySelected(messages.value ?? const []),
+                onPressed: selectionReady
+                    ? () => _copySelected(messages.value ?? const [])
+                    : null,
               ),
               IconButton(
                 tooltip: l.chatMsgForward,
                 icon: const Icon(Icons.forward_outlined),
-                onPressed: _forwarding
+                onPressed: _forwarding || !selectionReady
                     ? null
                     : () => _forwardMessages(
                         (messages.value ?? const [])
@@ -2507,7 +2636,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               IconButton(
                 tooltip: l.chatMsgDelete,
                 icon: const Icon(Icons.delete_outline),
-                onPressed: () => _deleteSelected(messages.value ?? const []),
+                onPressed: _mutatingMessage || !selectionReady
+                    ? null
+                    : () => _deleteSelected(messages.value ?? const []),
               ),
             ],
           )

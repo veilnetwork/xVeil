@@ -5906,6 +5906,18 @@ abstract class AppL10n {
   /// **'Delete'**
   String get chatDeleteConfirm;
 
+  /// No description provided for @chatDeleteIncomplete.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not confirm completion of {count} deletions. Local copies may already be removed; cleanup or synchronization may be incomplete.'**
+  String chatDeleteIncomplete(int count);
+
+  /// No description provided for @chatEditUnconfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not confirm the edit was saved and queued. Check the current message before trying again.'**
+  String get chatEditUnconfirmed;
+
   /// No description provided for @chatEdited.
   ///
   /// In en, this message translates to:

@@ -19,6 +19,7 @@ import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/loopback_transport.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/inline_custom_emoji.dart';
+import 'package:xveil/domain/message_deletion.dart';
 import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/domain/file_download_policy.dart';
 import 'package:xveil/features/chat/cancelable_download_progress.dart';
@@ -36,6 +37,7 @@ Widget _host(
   Contact? contact, {
   List<Message> messages = const [],
   Stream<List<Message>>? messagesStream,
+  bool useStoredMessages = false,
   HiddenVolumeStorage? storage,
   MessagingService? messaging,
   Stream<Map<String, ContentResumeState>>? resumeState,
@@ -45,9 +47,10 @@ Widget _host(
 }) => ProviderScope(
   overrides: [
     contactProvider(_hex).overrideWith((ref) => Stream.value(contact)),
-    messagesProvider(
-      _hex,
-    ).overrideWith((ref) => messagesStream ?? Stream.value(messages)),
+    if (!useStoredMessages)
+      messagesProvider(
+        _hex,
+      ).overrideWith((ref) => messagesStream ?? Stream.value(messages)),
     if (storage != null) singleSpaceStorageProvider.overrideWithValue(storage),
     if (messaging != null)
       messagingServiceProvider.overrideWithValue(messaging),
@@ -171,6 +174,48 @@ class _CountingStorage extends HiddenVolumeStorage {
   Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) {
     fileLoads.update(fileId, (count) => count + 1, ifAbsent: () => 1);
     return super.loadFile(fileId, maxBytes: maxBytes);
+  }
+}
+
+class _MutationStorage extends _CountingStorage {
+  _MutationStorage() : super(FakeKvLogStore());
+  final deletionAttempts = <String>[];
+  bool refuseRemaining = true;
+  bool loseDeleteReply = true;
+  bool? failEditAfterCommit;
+
+  @override
+  Future<void> deleteMessage(
+    String conversationId,
+    String messageId, {
+    MessageDeletionIntent? intent,
+  }) async {
+    deletionAttempts.add(messageId);
+    if (messageId == 'm-refused' && refuseRemaining) {
+      throw StateError('fixture delete refused');
+    }
+    await super.deleteMessage(conversationId, messageId, intent: intent);
+    if (messageId == 'm-removed' && loseDeleteReply) {
+      throw StateError('fixture delete reply lost');
+    }
+  }
+
+  @override
+  Future<int?> editMessage(
+    String conversationId,
+    String messageId,
+    String newBody, {
+    int? seq,
+    List<InlineCustomEmoji> customEmoji = const [],
+    bool reflected = false,
+  }) async {
+    if (failEditAfterCommit == false) throw StateError('fixture edit refused');
+    final result = await super.editMessage(
+      conversationId, messageId, newBody,
+      seq: seq, customEmoji: customEmoji, reflected: reflected,
+    );
+    if (failEditAfterCommit == true) throw StateError('fixture edit reply lost');
+    return result;
   }
 }
 
@@ -786,6 +831,135 @@ void main() {
     timestamp: DateTime(2026, 1, 1),
     edited: edited,
   );
+
+  testWidgets('batch deletion reports incomplete effects and retains only unremoved rows', (tester) async {
+    final storage = _MutationStorage();
+    final transport = LoopbackTransport();
+    final messaging = MessagingService(transport, storage);
+    final peer = _c(ContactStatus.accepted);
+    await storage.open(password: 'fixture', createIfMissing: true);
+    await storage.upsertContact(peer);
+    for (final body in ['removed', 'refused', 'success']) {
+      await storage.appendMessage(txt(body, dir: MessageDirection.incoming));
+    }
+    try {
+      await tester.pumpWidget(_host(
+        peer, storage: storage, messaging: messaging, useStoredMessages: true,
+      ));
+      await tester.pumpAndSettle();
+      final l = AppL10n.of(tester.element(find.byType(ChatScreen)));
+      await tester.longPress(find.text('removed'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.chatMsgSelect));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('refused'));
+      await tester.tap(find.text('success'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, '3'), findsOneWidget);
+      await tester.tap(find.byTooltip(l.chatMsgDelete));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.chatMsgDeleteForMe));
+      await tester.pumpAndSettle();
+
+      expect(find.text(l.chatDeleteIncomplete(2)), findsOneWidget);
+      expect(find.widgetWithText(AppBar, '1'), findsOneWidget);
+      expect((await storage.loadMessages(_hex)).map((m) => m.body), ['refused']);
+      expect(storage.deletionAttempts.toSet(), {'m-removed', 'm-refused', 'm-success'});
+      expect(storage.deletionAttempts.length, 3);
+      expect(tester.takeException(), isNull);
+
+      storage.refuseRemaining = false;
+      await tester.tap(find.byTooltip(l.chatMsgDelete));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.chatMsgDeleteForMe));
+      await tester.pumpAndSettle();
+      expect(await storage.loadMessages(_hex), isEmpty);
+      expect(storage.deletionAttempts.last, 'm-refused');
+      expect(storage.deletionAttempts.length, 4);
+      expect(find.widgetWithText(AppBar, '1'), findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await messaging.dispose();
+      await transport.dispose();
+      await storage.close();
+    }
+  });
+
+  testWidgets('a removed selected message does not leave a stale selection bar', (tester) async {
+    final storage = _CountingStorage(FakeKvLogStore());
+    final transport = LoopbackTransport();
+    final messaging = MessagingService(transport, storage);
+    final peer = _c(ContactStatus.accepted);
+    await storage.open(password: 'fixture', createIfMissing: true);
+    await storage.upsertContact(peer);
+    await storage.appendMessage(txt('selected row', dir: MessageDirection.incoming));
+    try {
+      await tester.pumpWidget(_host(
+        peer, storage: storage, messaging: messaging, useStoredMessages: true,
+      ));
+      await tester.pumpAndSettle();
+      final l = AppL10n.of(tester.element(find.byType(ChatScreen)));
+      await tester.longPress(find.text('selected row'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.chatMsgSelect));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, '1'), findsOneWidget);
+
+      // The row disappeared while the selection was open.
+      await messaging.deleteMessageLocally('m-selected row', conversationId: _hex);
+      expect(await storage.loadMessageById(_hex, 'm-selected row'), isNull);
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, '1'), findsNothing);
+      expect(find.text('selected row'), findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await messaging.dispose();
+      await transport.dispose();
+      await storage.close();
+    }
+  });
+
+  for (final afterCommit in [false, true, null]) {
+    testWidgets('edit outcome matches committed row, afterCommit=$afterCommit', (tester) async {
+      final storage = _MutationStorage()..failEditAfterCommit = afterCommit;
+      final transport = LoopbackTransport();
+      final messaging = MessagingService(transport, storage);
+      final peer = _c(ContactStatus.accepted);
+      await storage.open(password: 'fixture', createIfMissing: true);
+      await storage.upsertContact(peer);
+      await storage.appendMessage(txt('original', dir: MessageDirection.outgoing));
+      try {
+        await tester.pumpWidget(_host(
+          peer, storage: storage, messaging: messaging, useStoredMessages: true,
+        ));
+        await tester.pumpAndSettle();
+        final l = AppL10n.of(tester.element(find.byType(ChatScreen)));
+        await tester.longPress(find.text('original'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(l.chatMsgEdit));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField)),
+          'changed',
+        );
+        await tester.tap(find.text(l.chatEditSave));
+        await tester.pumpAndSettle();
+        expect(find.text(l.chatEditUnconfirmed), afterCommit == null ? findsNothing : findsOneWidget);
+        final expected = afterCommit == false ? 'original' : 'changed';
+        expect((await storage.loadMessageById(_hex, 'm-original'))!.body, expected);
+        expect(find.text(expected), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await messaging.dispose();
+        await transport.dispose();
+        await storage.close();
+      }
+    });
+  }
 
   testWidgets('partial forwarding keeps only unsaved items selected', (tester) async {
     final storage = _CountingStorage(FakeKvLogStore());

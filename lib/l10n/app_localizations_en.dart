@@ -3421,6 +3421,15 @@ class AppL10nEn extends AppL10n {
   String get chatDeleteConfirm => 'Delete';
 
   @override
+  String chatDeleteIncomplete(int count) {
+    return 'Could not confirm completion of $count deletions. Local copies may already be removed; cleanup or synchronization may be incomplete.';
+  }
+
+  @override
+  String get chatEditUnconfirmed =>
+      'Could not confirm the edit was saved and queued. Check the current message before trying again.';
+
+  @override
   String get chatEdited => 'edited';
 
   @override
