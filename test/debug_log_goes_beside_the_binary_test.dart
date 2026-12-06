@@ -107,7 +107,15 @@ void main() {
     final source = File('lib/core/log.dart').readAsStringSync();
     final at = source.indexOf('_writeLogFile(stamped)');
     expect(at, isNot(-1), reason: 'the file sink is no longer called');
-    final gate = source.substring(0, at).lastIndexOf('if (!_productMode');
+    final gate = source.substring(0, at).lastIndexOf('if (devLogEnabled)');
+    expect(
+      source,
+      contains('const devLogEnabled = !_productMode || _releaseDiagnosticLog;'),
+    );
+    expect(
+      source,
+      contains('if (_productMode && !_releaseDiagnosticLog) return null;'),
+    );
     expect(
       gate,
       isNot(-1),
@@ -133,17 +141,18 @@ void main() {
       );
     });
 
-    test('and the path reaches the node config', () {
+    test('and the same path reaches both deferred boot and promotion', () {
       // A patcher nobody calls is the shape of this morning's lanListen: the
       // value is computed correctly and never handed on.
       final source = File('lib/data/veil_stack.dart').readAsStringSync();
       expect(
         source,
-        contains('logFile: debugNodeLogPath()'),
+        contains('final nodeLogFile = debugNodeLogPath();'),
         reason:
             'the stack composes the node config without a log file, so '
             'the node keeps writing to a stderr nobody can read',
       );
+      expect('logFile: nodeLogFile'.allMatches(source), hasLength(2));
     });
 
     test('the key lands in [global], where veil reads it', () {

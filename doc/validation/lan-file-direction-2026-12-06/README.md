@@ -29,3 +29,20 @@ The isolated trial increased Dart native progress-call granularity from 2 KiB to
 The next useful measurement is the Windows native admission/carrier path: distinguish SDK-to-node credit latency, reliable source admission, and the carrier's drain/transport progress. The native trace toggle succeeded on the stand, but no Windows node log file appeared during deferred node startup; investigate the logging sink before depending on that trace. Do not infer a specific native bottleneck from these data alone.
 
 The test apps were locked and stopped, their debug listeners closed, and the temporary relay island and loopback forwarding stopped. No public seed or production deployment was modified.
+
+## Diagnostic sink follow-up
+
+Veil `25c3181b` selects the opt-in file sink at deferred startup; the old
+entry point remains available and the ordinary distribution path supplies no
+file. The applied configuration alone could not replace the live logger.
+Unopenable diagnostic files fall back to the console instead of preventing
+the identity from opening.
+
+The native startup test passed on macOS and on the actual Windows 11 stand
+(authenticated loopback admin health, file records at start/stop, and fallback
+when the log directory is missing). The native promotion test also passed on
+macOS, as did the Dart/FFI long-endpoint test with the newly built library
+(`node.start` and `node.reload` in the same file). Compiled Dart AOT probes
+confirmed logging absent by default and present only with the explicit
+release-log define. The native diagnostic file is now available for the next
+Windows sender profiling run; no subsequent throughput result is claimed here.

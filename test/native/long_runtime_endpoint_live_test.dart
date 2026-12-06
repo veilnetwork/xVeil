@@ -44,6 +44,7 @@ void main() {
         oldListener.listen((socket) => socket.destroy());
         await File('${dir.path}/ipc.port').writeAsString('${oldListener.port}');
         await File('${dir.path}/ipc.token').writeAsString('00' * 32);
+        final logFile = File('${base.path}/node-diagnostic.log');
         final config = EmbeddedNode.composeConfig(
           identityToml: identity,
           listenTransport: 'quic://127.0.0.1:0',
@@ -51,6 +52,7 @@ void main() {
           adminSocket: plan.adminEndpoint(dir.path),
           useBundledSeeds: false,
           meetingPoints: const [],
+          logFile: logFile.path,
           lib: lib,
         );
         controller = EmbeddedNodeController(
@@ -59,6 +61,7 @@ void main() {
           starter: () => createThenPromote(
             create: () => EmbeddedNode.startDeferred(
               plan.adminEndpoint(dir.path),
+              logFile: logFile.path,
               lib: lib,
             ),
             promote: (node) => node.applyConfig(config),
@@ -67,6 +70,11 @@ void main() {
         );
         await controller.start();
         expect(controller.current.phase, NodePhase.connected);
+        // The sink must be armed before promotion, and remain the same
+        // afterward. A path only in composeConfig never reaches the live logger.
+        final nodeLog = await logFile.readAsString();
+        expect(nodeLog, contains('node.start'));
+        expect(nodeLog, contains('node.reload'));
         for (final name in sidecars) {
           expect(await File('${dir.path}/$name').exists(), isTrue);
         }

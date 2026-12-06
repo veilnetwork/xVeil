@@ -107,6 +107,24 @@ typedef _StartDeferredNative =
     );
 typedef _StartDeferredDart =
     Pointer<Void> Function(Pointer<Uint8>, int, bool, Pointer<Pointer<Utf8>>);
+typedef _StartDeferredWithLogNative =
+    Pointer<Void> Function(
+      Pointer<Uint8>,
+      IntPtr,
+      Bool,
+      Pointer<Uint8>,
+      IntPtr,
+      Pointer<Pointer<Utf8>>,
+    );
+typedef _StartDeferredWithLogDart =
+    Pointer<Void> Function(
+      Pointer<Uint8>,
+      int,
+      bool,
+      Pointer<Uint8>,
+      int,
+      Pointer<Pointer<Utf8>>,
+    );
 typedef _StopNative = Void Function(Pointer<Void>);
 typedef _StopDart = void Function(Pointer<Void>);
 // int veil_node_stop_timeout(VeilNode*, uint64_t ms):
@@ -2811,15 +2829,15 @@ class EmbeddedNode {
   /// must be set here, not via [applyConfig]: veil pins anonymity at boot and a
   /// later reload does not re-apply it. The published onion descriptor is sealed
   /// against the live identity, so it resolves to the real identity post-[applyConfig].
+  /// [logFile] is an opt-in diagnostic sink: it too must be supplied at boot,
+  /// before the native runtime creates its logger. Null leaves logging unchanged.
   static EmbeddedNode startDeferred(
     String adminEndpoint, {
     bool anonymous = false,
+    String? logFile,
     DynamicLibrary? lib,
   }) {
     final dl = lib ?? _veilLib();
-    final startFn = dl.lookupFunction<_StartDeferredNative, _StartDeferredDart>(
-      'veil_node_start_deferred',
-    );
     final freeStr = dl.lookupFunction<_FreeStrNative, _FreeStrDart>(
       'veil_free_string',
     );
@@ -2827,9 +2845,35 @@ class EmbeddedNode {
     final bytes = utf8.encode(adminEndpoint);
     final sockPtr = calloc<Uint8>(bytes.length);
     final errOut = calloc<Pointer<Utf8>>();
+    final logBytes = logFile == null || logFile.isEmpty
+        ? null
+        : utf8.encode(logFile);
+    final logPtr = logBytes == null ? nullptr : calloc<Uint8>(logBytes.length);
     try {
       sockPtr.asTypedList(bytes.length).setAll(0, bytes);
-      final handle = startFn(sockPtr, bytes.length, anonymous, errOut);
+      final Pointer<Void> handle;
+      if (logBytes == null) {
+        final startFn = dl
+            .lookupFunction<_StartDeferredNative, _StartDeferredDart>(
+              'veil_node_start_deferred',
+            );
+        handle = startFn(sockPtr, bytes.length, anonymous, errOut);
+      } else {
+        logPtr.asTypedList(logBytes.length).setAll(0, logBytes);
+        final startFn = dl
+            .lookupFunction<
+              _StartDeferredWithLogNative,
+              _StartDeferredWithLogDart
+            >('veil_node_start_deferred_with_log');
+        handle = startFn(
+          sockPtr,
+          bytes.length,
+          anonymous,
+          logPtr,
+          logBytes.length,
+          errOut,
+        );
+      }
       if (handle == nullptr) {
         final err = errOut.value;
         final msg = err == nullptr ? 'unknown error' : err.toDartString();
@@ -2838,6 +2882,7 @@ class EmbeddedNode {
       }
       return EmbeddedNode._(handle, dl);
     } finally {
+      if (logPtr != nullptr) calloc.free(logPtr);
       calloc.free(sockPtr);
       calloc.free(errOut);
     }

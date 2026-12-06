@@ -3440,6 +3440,7 @@ class RealVeilStack {
     // is a reload that does not re-apply it but DOES warn `config.anonymity.
     // reload_ignored` if its [anonymity] differs from the boot state. Keeping the
     // applied config's anonymity consistent with the stub's avoids that warning.
+    final nodeLogFile = debugNodeLogPath();
     var fullConfig = EmbeddedNode.composeConfig(
       identityToml: identityToml,
       listenTransport: listen,
@@ -3467,7 +3468,7 @@ class RealVeilStack {
       // Debug builds only, and null in every other: the node's own log, beside
       // the app's, so a person hitting a crash has both halves in one folder
       // and needs no instruction beyond "next to the exe".
-      logFile: debugNodeLogPath(),
+      logFile: nodeLogFile,
     );
     // THE ADDRESSES THIS DEVICE REACHED BEFORE.
     //
@@ -3586,6 +3587,7 @@ class RealVeilStack {
         final node = embeddedNode = EmbeddedNode.startDeferred(
           adminEndpoint,
           anonymous: anonymous,
+          logFile: nodeLogFile,
           lib: lib,
         );
         devLog(
