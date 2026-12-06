@@ -328,6 +328,10 @@ class CloudDocumentReplicationService {
   final _localWrites = AsyncTasks();
   final _waitingActions = <Completer<void>>{};
   final _pendingSends = <Completer<void>>{};
+  final _pendingPublicationDocuments = <String>{};
+  Timer? _publicationRetryTimer;
+  bool _publicationDiscoveryNeeded = true;
+  bool _publicationRetryRunning = false;
   final LinkedHashMap<String, _OwnerQuiescenceRound> _ownerRounds =
       LinkedHashMap();
   final Map<String, _MemberQuiescenceFreeze> _memberFreezes = {};
@@ -422,12 +426,185 @@ class CloudDocumentReplicationService {
     return result;
   }
 
-  Future<void> _saveDocument(
+  /// Include local delivery intent in the same A/B generation as the edit.
+  /// A subsequent edit coalesces unpublished state without losing a pending
+  /// invitation or a root-transition snapshot. Inbound state preserves the
+  /// outstanding intent but never creates new recipients.
+  Future<CloudDocumentStoredBundle> _saveDocument(
     CloudDocumentStoredBundle bundle, {
     required CloudDocumentStoredBundle? previous,
-  }) => _localWrites.runRequired(
-    () => _store.saveReplacing(bundle, previous: previous),
-  );
+    Map<String, CloudDocumentFrameKind> publish = const {},
+  }) async {
+    final pending = Map<String, CloudDocumentFrameKind>.of(
+      previous?.pendingPublications ?? const {},
+    );
+    for (final entry in publish.entries) {
+      final prior = pending[entry.key];
+      pending[entry.key] = prior == CloudDocumentFrameKind.invite
+          ? prior!
+          : prior == CloudDocumentFrameKind.snapshot &&
+                entry.value == CloudDocumentFrameKind.delta
+          ? prior!
+          : entry.value;
+    }
+    if (pending.isNotEmpty) {
+      final frame = _frameFromStored(CloudDocumentFrameKind.snapshot, bundle);
+      final fold = _fold(frame);
+      if (!_completeAndValid(frame, fold)) {
+        throw StateError('document publication state rejected');
+      }
+      final latest = fold.epochs.keys.reduce((a, b) => a > b ? a : b);
+      final members = fold.epochs[latest]!.members;
+      pending.removeWhere(
+        (peer, kind) =>
+            peer == localNodeId.hex ||
+            !members.containsKey(peer) ||
+            !members.containsKey(localNodeId.hex) ||
+            (kind == CloudDocumentFrameKind.invite &&
+                bundle.root.owner != localNodeId),
+      );
+    }
+    final saved = bundle.withPendingPublications(pending);
+    // Track before the write: the write may commit its document generation
+    // even if index publication subsequently fails.
+    final id = bundle.root.documentId.hex;
+    if (pending.isNotEmpty) _pendingPublicationDocuments.add(id);
+    await _localWrites.runRequired(
+      () => _store.saveReplacing(saved, previous: previous),
+    );
+    if (pending.isEmpty) _pendingPublicationDocuments.remove(id);
+    return saved;
+  }
+
+  Map<String, CloudDocumentFrameKind> _publishToMembers(
+    Iterable<String> members,
+    CloudDocumentFrameKind kind,
+  ) => {
+    for (final peer in members)
+      if (peer != localNodeId.hex) peer: kind,
+  };
+
+  Future<List<NodeId>> _dispatchPublications(
+    CloudDocumentStoredBundle bundle, {
+    Set<String> recoveryInvites = const {},
+  }) async {
+    final id = bundle.root.documentId.hex;
+    final failed = <NodeId>[];
+    final queued = <String>{};
+    for (final entry in bundle.pendingPublications.entries) {
+      final peer = NodeId.fromHex(entry.key);
+      try {
+        if (!await _acceptedContact(peer)) {
+          throw StateError('document recipient not accepted');
+        }
+        await _send(
+          peer,
+          entry.value,
+          bundle,
+          requireOwner: entry.value == CloudDocumentFrameKind.invite,
+        );
+        if (entry.value == CloudDocumentFrameKind.invite &&
+            recoveryInvites.contains(entry.key)) {
+          // The invite might already have been adopted before its admission
+          // receipt was lost. Existing members ignore same-epoch invitations;
+          // the accompanying snapshot merges updates into an adopted replica.
+          await sendSnapshot(peer, bundle);
+        }
+        queued.add(entry.key);
+      } catch (_) {
+        failed.add(peer);
+      }
+    }
+    if (queued.isNotEmpty) {
+      try {
+        await _localWrites.runRequired(
+          () => _store.markPublicationsQueued(bundle, queued),
+        );
+      } catch (error, stack) {
+        // Delivery was admitted but its local receipt was not confirmed.
+        // Keep the intent for a safe, idempotent retry.
+        errorJournal.record(
+          kind: 'cloud-document-publication-receipt',
+          error: error,
+          stack: stack,
+          atMs: _now().millisecondsSinceEpoch,
+        );
+        return [...failed, for (final peer in queued) NodeId.fromHex(peer)];
+      }
+    }
+    if (failed.isEmpty) _pendingPublicationDocuments.remove(id);
+    return failed;
+  }
+
+  /// Only hosted application services schedule periodic recovery. Tests and
+  /// other callers may explicitly run a pass. No new full-state fanout is
+  /// generated for documents with no outstanding admission intent.
+  void startPublicationRetry() {
+    if (_memberHostsClosed || _publicationRetryTimer != null) return;
+    _publicationRetryTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      unawaited(retryPendingPublications());
+    });
+    unawaited(retryPendingPublications());
+  }
+
+  Future<void> retryPendingPublications() async {
+    if (_memberHostsClosed || _publicationRetryRunning) return;
+    _publicationRetryRunning = true;
+    try {
+      if (_publicationDiscoveryNeeded) {
+        _pendingPublicationDocuments.addAll(
+          await _store.listDocumentIds(requireCurrent: true),
+        );
+        _publicationDiscoveryNeeded = false;
+      }
+      for (final id in _pendingPublicationDocuments.toList()) {
+        if (_memberHostsClosed) break;
+        try {
+          await _serialized(() async {
+            final bundle = await _store.load(id, requireCurrent: true);
+            if (bundle == null) {
+              _pendingPublicationDocuments.remove(id);
+              return;
+            }
+            try {
+              final failed = await _dispatchPublications(
+                bundle,
+                recoveryInvites: bundle.pendingPublications.keys.toSet(),
+              );
+              if (bundle.pendingPublications.isNotEmpty && failed.isEmpty) {
+                _scheduleAutomaticQuiescence(
+                  id,
+                  entryCount: bundle.controls.length + bundle.operations.length,
+                );
+              }
+            } finally {
+              bundle.wipeLocalEpochKeys();
+            }
+          });
+        } catch (error, stack) {
+          if (!_memberHostsClosed) {
+            errorJournal.record(
+              kind: 'cloud-document-publication-retry',
+              error: error,
+              stack: stack,
+              atMs: _now().millisecondsSinceEpoch,
+            );
+          }
+        }
+      }
+    } catch (error, stack) {
+      if (!_memberHostsClosed) {
+        errorJournal.record(
+          kind: 'cloud-document-publication-discovery',
+          error: error,
+          stack: stack,
+          atMs: _now().millisecondsSinceEpoch,
+        );
+      }
+    } finally {
+      _publicationRetryRunning = false;
+    }
+  }
 
   Future<void> _retireInvite(String id) =>
       _localWrites.runRequired(() => _store.removePendingInvite(id));
@@ -476,6 +653,7 @@ class CloudDocumentReplicationService {
     _memberReads.close();
     _memberReturnEndpoints.stopReceiving();
     _memberHostTimer?.cancel();
+    _publicationRetryTimer?.cancel();
     for (final id in _memberHosts.keys.toList()) {
       unawaited(_retireMemberHost(id));
     }
@@ -819,18 +997,19 @@ class CloudDocumentReplicationService {
           snapshot.invalidOperationIds.any(newCleartexts.containsKey)) {
         return null;
       }
-      await _saveDocument(bundle, previous: stored);
+      final saved = await _saveDocument(
+        bundle,
+        previous: stored,
+        publish: _publishToMembers(
+          state.members.keys,
+          CloudDocumentFrameKind.delta,
+        ),
+      );
       _emit();
-      final failed = <NodeId>[];
-      for (final member in state.members.keys) {
-        if (member == localNodeId.hex) continue;
-        final peer = NodeId.fromHex(member);
-        try {
-          await sendDelta(peer, bundle);
-        } catch (_) {
-          failed.add(peer);
-        }
-      }
+      final failed = await _dispatchPublications(
+        saved,
+        recoveryInvites: stored.pendingPublications.keys.toSet(),
+      );
       _scheduleAutomaticQuiescence(
         documentId,
         entryCount: bundle.controls.length + bundle.operations.length,
@@ -990,18 +1169,19 @@ class CloudDocumentReplicationService {
           snapshot.invalidOperationIds.any(newCleartexts.containsKey)) {
         return null;
       }
-      await _saveDocument(bundle, previous: stored);
+      final saved = await _saveDocument(
+        bundle,
+        previous: stored,
+        publish: _publishToMembers(
+          state.members.keys,
+          CloudDocumentFrameKind.delta,
+        ),
+      );
       _emit();
-      final failed = <NodeId>[];
-      for (final member in state.members.keys) {
-        if (member == localNodeId.hex) continue;
-        final peer = NodeId.fromHex(member);
-        try {
-          await sendDelta(peer, bundle);
-        } catch (_) {
-          failed.add(peer);
-        }
-      }
+      final failed = await _dispatchPublications(
+        saved,
+        recoveryInvites: stored.pendingPublications.keys.toSet(),
+      );
       _scheduleAutomaticQuiescence(
         documentId,
         entryCount: bundle.controls.length + bundle.operations.length,
@@ -2075,6 +2255,13 @@ class CloudDocumentReplicationService {
     return true;
   }
 
+  // Do not skip an unpublished root transition: an existing replica accepts
+  // only a direct successor root. An unpublished delta can be represented by
+  // a checkpoint instead, and a pending invite can explicitly adopt it.
+  bool _hasUnpublishedRootTransition(CloudDocumentStoredBundle bundle) =>
+      bundle.root.generation > 0 &&
+      bundle.pendingPublications.containsValue(CloudDocumentFrameKind.snapshot);
+
   Future<_QuiescenceDispatch?> _prepareQuiescence(
     String documentId, {
     required bool ignoreThreshold,
@@ -2084,6 +2271,8 @@ class CloudDocumentReplicationService {
     final stored = await _store.load(documentId, requireCurrent: true);
     if (stored == null || stored.root.owner != localNodeId) return null;
     try {
+      // Do not freeze editors for a compaction which cannot yet take place.
+      if (_hasUnpublishedRootTransition(stored)) return null;
       final frame = _frameFromStored(CloudDocumentFrameKind.snapshot, stored);
       final fold = _fold(frame);
       if (!_completeAndValid(frame, fold)) return null;
@@ -2451,6 +2640,7 @@ class CloudDocumentReplicationService {
     if (stored == null || stored.root.owner != localNodeId) return null;
     final cleartexts = <Uint8List>[];
     try {
+      if (_hasUnpublishedRootTransition(stored)) return null;
       final oldFrame = _frameFromStored(
         CloudDocumentFrameKind.snapshot,
         stored,
@@ -2620,20 +2810,21 @@ class CloudDocumentReplicationService {
             return null;
           }
         }
-        await _saveDocument(bundle, previous: stored);
+        final saved = await _saveDocument(
+          bundle,
+          previous: stored,
+          publish: _publishToMembers(
+            current.members.keys,
+            CloudDocumentFrameKind.snapshot,
+          ),
+        );
         _ownerRounds.remove(documentId);
         _automaticQuiescenceTimers.remove(documentId)?.cancel();
         _emit();
-        final failed = <NodeId>[];
-        for (final member in current.members.keys) {
-          if (member == localNodeId.hex) continue;
-          final peer = NodeId.fromHex(member);
-          try {
-            await sendSnapshot(peer, bundle);
-          } catch (_) {
-            failed.add(peer);
-          }
-        }
+        final failed = await _dispatchPublications(
+          saved,
+          recoveryInvites: stored.pendingPublications.keys.toSet(),
+        );
         return CloudDocumentCompactionResult(
           documentId: documentId,
           generation: root.generation,
@@ -2869,18 +3060,33 @@ class CloudDocumentReplicationService {
           if (!_completeAndValid(frame, fold) || !bundle.isStructurallyValid) {
             return null;
           }
-          await _saveDocument(bundle, previous: stored);
+          final publish = _publishToMembers(
+            nextMembers.keys,
+            CloudDocumentFrameKind.snapshot,
+          );
+          if (op == CloudDocumentControlOp.grant && target != null) {
+            publish[target.hex] = CloudDocumentFrameKind.invite;
+          }
+          final saved = await _saveDocument(
+            bundle,
+            previous: stored,
+            publish: publish,
+          );
           // The epoch just rotated: kill the old-key host NOW, before any
           // fanout or debounce — this is what makes revocation instant.
           _closeMemberHostFor(documentId);
           _emit();
-          final failed = await _fanoutAclMutation(
-            bundle: bundle,
-            oldMembers: current.members,
-            newMembers: nextMembers,
-            op: op,
-            target: target,
+          final failed = await _dispatchPublications(
+            saved,
+            recoveryInvites: stored.pendingPublications.keys.toSet(),
           );
+          if (op == CloudDocumentControlOp.revoke && target != null) {
+            try {
+              await _sendWhileOpen(target, documentId, frame.encode());
+            } catch (_) {
+              failed.add(target);
+            }
+          }
           _scheduleAutomaticQuiescence(
             documentId,
             entryCount: bundle.controls.length + bundle.operations.length,
@@ -2904,41 +3110,6 @@ class CloudDocumentReplicationService {
       stored.wipeLocalEpochKeys();
     }
   });
-
-  Future<List<NodeId>> _fanoutAclMutation({
-    required CloudDocumentStoredBundle bundle,
-    required Map<String, CloudDocumentRole> oldMembers,
-    required Map<String, CloudDocumentRole> newMembers,
-    required CloudDocumentControlOp op,
-    required NodeId? target,
-  }) async {
-    final recipients = {...oldMembers.keys, ...newMembers.keys}
-      ..remove(localNodeId.hex);
-    final failed = <NodeId>[];
-    for (final id in recipients) {
-      final peer = NodeId.fromHex(id);
-      try {
-        if (op == CloudDocumentControlOp.grant && peer == target) {
-          await sendInvite(peer, bundle);
-        } else if (newMembers.containsKey(id)) {
-          await sendSnapshot(peer, bundle);
-        } else if (op == CloudDocumentControlOp.revoke && peer == target) {
-          final frame = _frameFromStored(
-            CloudDocumentFrameKind.snapshot,
-            bundle,
-          );
-          await _sendWhileOpen(
-            peer,
-            bundle.root.documentId.hex,
-            frame.encode(),
-          );
-        }
-      } catch (_) {
-        failed.add(peer);
-      }
-    }
-    return failed;
-  }
 
   Uint8List _randomBytes(int count) {
     final bytes = Uint8List(count);
@@ -3329,10 +3500,25 @@ class CloudDocumentReplicationService {
       throw StateError('document frame rejected');
     }
     final latest = fold.epochs.keys.reduce((a, b) => a > b ? a : b);
-    if (!fold.epochs[latest]!.members.containsKey(peer.hex)) {
-      throw StateError('document recipient is not a current member');
+    final members = fold.epochs[latest]!.members;
+    if (!members.containsKey(peer.hex) ||
+        !members.containsKey(localNodeId.hex)) {
+      throw StateError('document sender or recipient is not a current member');
     }
-    await _sendWhileOpen(peer, frame.root.documentId.hex, frame.encode());
+    final encoded = frame.encode();
+    if (encoded.length > maxCloudDocumentFrameEncodedChars ||
+        frame.payloads.fold<int>(
+              0,
+              (size, payload) =>
+                  size +
+                  payload.nonce.length +
+                  payload.cipherText.length +
+                  payload.mac.length,
+            ) >
+            maxCloudDocumentFramePayloadBytes) {
+      throw StateError('document frame exceeds receiver bounds');
+    }
+    await _sendWhileOpen(peer, frame.root.documentId.hex, encoded);
   }
 
   CloudDocumentFrame _frameFromStored(

@@ -140,6 +140,19 @@ lanes; saturation leaves the already committed rows for ordinary retry. The
 sender also enforces the receiver's reassembly size bound. Session retirement
 joins admitted outbox writes before closing storage.
 
+For local document edits, ACL changes to current members, invitations and
+compaction snapshots, the committed document generation also records a
+local-only pending-publication map. A compact, revision-bound receipt clears
+only recipients whose complete state was admitted to the durable outbox,
+without replacing the preceding document recovery slot. A hosted identity
+discovers outstanding intents at startup and retries them once per minute;
+already admitted recipients are not periodically rebroadcast. Later edits
+coalesce outstanding state, keeping necessary invitation and snapshot kinds.
+An uncertain invitation is retried alongside a snapshot so an already adopted
+replica can converge too. Retry only targets current members and accepted
+contacts. Pending root-transition snapshots prevent a further compaction
+from skipping the unpublished predecessor.
+
 An invite from the signed root owner is persisted as an A/B pending record in
 the deniable hidden volume. It is inert: receiving or restarting with it does
 not materialize a document and does not decrypt an epoch key. Explicit local

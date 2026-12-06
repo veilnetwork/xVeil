@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart' show sha256;
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/transport/veil_mailbox.dart';
@@ -234,6 +235,326 @@ void main() {
     expect(CloudDocumentFrame.fromJson(proposalWithAck), isNull);
     fixture.bundle.wipeLocalEpochKeys();
   });
+
+  test(
+    'unadmitted invite and later edit converge after storage restart',
+    () async {
+      final container = FakeHvContainer();
+      final storage = container.storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final store = CloudDocumentStore(storage);
+      final owner = _id(1), editor = _id(2);
+      final envelopes = CloudDocumentEnvelopeService(
+        LoopbackMailboxCrypto(senderForOpen: owner),
+      );
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      final first = _service(
+        self: owner,
+        store: store,
+        envelopes: envelopes,
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(171),
+        frameSender: (_, _, _) async => throw StateError('queue full'),
+      );
+      final id = (await first.createDocument())!.documentId;
+      expect(
+        (await first.grant(
+          id,
+          editor,
+          CloudDocumentRole.editor,
+        ))!.failedRecipients,
+        [editor],
+      );
+      final result = await first.appendRichTextEdits(id, [
+        CloudRichTextEdit.insert(afterAtomId: null, text: 'while queued'),
+      ]);
+      expect(result!.failedRecipients, [editor]);
+      final before = (await store.load(id))!;
+      expect(before.pendingPublications, {
+        editor.hex: CloudDocumentFrameKind.invite,
+      });
+      before.wipeLocalEpochKeys();
+      await first.close();
+      await storage.close();
+
+      final reopened = container.storage();
+      await reopened.open(password: 'pw');
+      final reopenedStore = CloudDocumentStore(reopened);
+      final restarted = _service(
+        self: owner,
+        store: reopenedStore,
+        envelopes: envelopes,
+        sent: sent,
+        signer: _Signer(owner, 1),
+      );
+      final recipientStorage = FakeHvContainer().storage();
+      await recipientStorage.open(password: 'pw', createIfMissing: true);
+      final recipient = _service(
+        self: editor,
+        store: CloudDocumentStore(recipientStorage),
+        envelopes: envelopes,
+        sent: [],
+      );
+      addTearDown(() async {
+        await restarted.close();
+        await recipient.close();
+        await reopened.close();
+        await recipientStorage.close();
+      });
+      await restarted.retryPendingPublications();
+      expect(sent.map((row) => CloudDocumentFrame.decode(row.json)!.kind), [
+        CloudDocumentFrameKind.invite,
+        CloudDocumentFrameKind.snapshot,
+      ]);
+      expect(await recipient.ingest(owner, sent.first.json), isTrue);
+      expect(await recipient.adopt(id), isTrue);
+      expect((await recipient.loadRichText(id))!.snapshot.text, 'while queued');
+      final after = (await reopenedStore.load(id))!;
+      expect(after.pendingPublications, isEmpty);
+      after.wipeLocalEpochKeys();
+      await restarted.retryPendingPublications();
+      expect(
+        sent,
+        hasLength(2),
+        reason: 'no repeat once queue admission is recorded',
+      );
+    },
+  );
+
+  test(
+    'scheduled publication recovery runs after refusal and stops on close',
+    () {
+      fakeAsync((clock) {
+        final storage = FakeHvContainer().storage();
+        final owner = _id(1), peer = _id(2);
+        final sent = <({NodeId peer, String documentId, String json})>[];
+        var refused = true;
+        var attempts = 0;
+        final service = _service(
+          self: owner,
+          store: CloudDocumentStore(storage),
+          envelopes: CloudDocumentEnvelopeService(
+            LoopbackMailboxCrypto(senderForOpen: owner),
+          ),
+          sent: sent,
+          signer: _Signer(owner, 1),
+          random: Random(175),
+          frameSender: (peer, id, json) async {
+            attempts++;
+            if (refused) throw StateError('queue full');
+            sent.add((peer: peer, documentId: id, json: json));
+          },
+        );
+        unawaited(storage.open(password: 'pw', createIfMissing: true));
+        clock.flushMicrotasks();
+        String? id;
+        unawaited(
+          service.createDocument().then((result) => id = result!.documentId),
+        );
+        clock.flushMicrotasks();
+        expect(id, isNotNull);
+        unawaited(service.grant(id!, peer, CloudDocumentRole.editor));
+        clock.flushMicrotasks();
+        expect(attempts, 1);
+        service.startPublicationRetry();
+        clock.flushMicrotasks();
+        expect(attempts, 2);
+        refused = false;
+        clock.elapse(const Duration(minutes: 1));
+        expect(attempts, 4);
+        expect(sent, hasLength(2));
+        clock.elapse(const Duration(minutes: 2));
+        expect(
+          attempts,
+          4,
+          reason: 'settled intent is not periodically rebroadcast',
+        );
+        unawaited(service.close());
+        clock.flushMicrotasks();
+        clock.elapse(const Duration(minutes: 2));
+        expect(clock.periodicTimerCount, 0);
+        unawaited(storage.close());
+        clock.flushMicrotasks();
+      });
+    },
+  );
+
+  test(
+    'lost invite receipt cannot hide later edits from an adopted replica',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final recipientStorage = FakeHvContainer().storage();
+      await recipientStorage.open(password: 'pw', createIfMissing: true);
+      final owner = _id(1), peer = _id(2);
+      final envelopes = CloudDocumentEnvelopeService(
+        LoopbackMailboxCrypto(senderForOpen: owner),
+      );
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      final service = _service(
+        self: owner,
+        store: CloudDocumentStore(storage),
+        envelopes: envelopes,
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(174),
+      );
+      final recipient = _service(
+        self: peer,
+        store: CloudDocumentStore(recipientStorage),
+        envelopes: envelopes,
+        sent: [],
+      );
+      addTearDown(() async {
+        await service.close();
+        await recipient.close();
+        await storage.close();
+        await recipientStorage.close();
+      });
+      final id = (await service.createDocument())!.documentId;
+      await service.grant(id, peer, CloudDocumentRole.editor);
+      expect(await recipient.ingest(owner, sent.single.json), isTrue);
+      expect(await recipient.adopt(id), isTrue);
+      // The admitted invite was delivered, but its local receipt is missing.
+      await storage.putSetting('cloud.document.v1.$id.published', '');
+      sent.clear();
+      expect(
+        (await service.appendRichTextEdits(id, [
+          CloudRichTextEdit.insert(afterAtomId: null, text: 'after adopt'),
+        ]))!.fullyQueued,
+        isTrue,
+      );
+      expect(sent.map((row) => CloudDocumentFrame.decode(row.json)!.kind), [
+        CloudDocumentFrameKind.invite,
+        CloudDocumentFrameKind.snapshot,
+      ]);
+      expect(await recipient.ingest(owner, sent.first.json), isFalse);
+      expect(await recipient.ingest(owner, sent.last.json), isTrue);
+      expect((await recipient.loadRichText(id))!.snapshot.text, 'after adopt');
+    },
+  );
+
+  test(
+    'only unadmitted recipients are retried and revocation removes stale intent',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final store = CloudDocumentStore(storage);
+      final owner = _id(1), first = _id(2), second = _id(3);
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      var rejectSecond = false;
+      final service = _service(
+        self: owner,
+        store: store,
+        envelopes: CloudDocumentEnvelopeService(
+          LoopbackMailboxCrypto(senderForOpen: owner),
+        ),
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(172),
+        frameSender: (peer, id, json) async {
+          if (peer == second && rejectSecond) throw StateError('queue full');
+          sent.add((peer: peer, documentId: id, json: json));
+        },
+      );
+      addTearDown(() async {
+        await service.close();
+        await storage.close();
+      });
+      final id = (await service.createDocument())!.documentId;
+      expect(
+        (await service.grant(id, first, CloudDocumentRole.editor))!.fullyQueued,
+        isTrue,
+      );
+      expect(
+        (await service.grant(
+          id,
+          second,
+          CloudDocumentRole.viewer,
+        ))!.fullyQueued,
+        isTrue,
+      );
+      sent.clear();
+      rejectSecond = true;
+      final mutation = await service.appendRichTextEdits(id, [
+        CloudRichTextEdit.insert(afterAtomId: null, text: 'fixture'),
+      ]);
+      expect(mutation!.failedRecipients, [second]);
+      expect(sent.map((row) => row.peer), [first]);
+      rejectSecond = false;
+      sent.clear();
+      await service.retryPendingPublications();
+      expect(sent.map((row) => row.peer), [second]);
+      expect(
+        CloudDocumentFrame.decode(sent.single.json)!.kind,
+        CloudDocumentFrameKind.delta,
+      );
+      rejectSecond = true;
+      await service.appendRichTextEdits(id, [
+        CloudRichTextEdit.insert(afterAtomId: null, text: 'new'),
+      ]);
+      expect((await service.revoke(id, second))!.failedRecipients, [second]);
+      rejectSecond = false;
+      sent.clear();
+      await service.retryPendingPublications();
+      expect(
+        sent,
+        isEmpty,
+        reason: 'do not retry current state to a revoked member',
+      );
+    },
+  );
+
+  test(
+    'unadmitted root transition cannot be skipped by another compaction',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final store = CloudDocumentStore(storage);
+      final owner = _id(1), peer = _id(2);
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      var refuse = false;
+      final service = _service(
+        self: owner,
+        store: store,
+        envelopes: CloudDocumentEnvelopeService(
+          LoopbackMailboxCrypto(senderForOpen: owner),
+        ),
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(173),
+        frameSender: (peer, id, json) async {
+          if (refuse) throw StateError('queue full');
+          sent.add((peer: peer, documentId: id, json: json));
+        },
+      );
+      addTearDown(() async {
+        await service.close();
+        await storage.close();
+      });
+      final id = (await service.createDocument())!.documentId;
+      await service.grant(id, peer, CloudDocumentRole.viewer);
+      refuse = true;
+      final compacted = await service.compactDocument(id);
+      expect(compacted!.generation, 1);
+      expect(compacted.failedRecipients, [peer]);
+      expect(await service.compactDocument(id), isNull);
+      expect(await service.requestQuiescence(id, ignoreThreshold: true), isFalse);
+      expect(service.quiescenceStatus(id), isNull);
+      await service.appendRichTextEdits(id, [
+        CloudRichTextEdit.insert(afterAtomId: null, text: 'after transition'),
+      ]);
+      refuse = false;
+      sent.clear();
+      await service.retryPendingPublications();
+      final frame = CloudDocumentFrame.decode(sent.single.json)!;
+      expect(frame.root.generation, 1);
+      expect(frame.kind, CloudDocumentFrameKind.snapshot);
+      final next = await service.compactDocument(id);
+      expect(next!.generation, 2);
+    },
+  );
 
   test('concurrent document service instances cannot replace newer edits', () async {
     final storage = FakeHvContainer().storage();

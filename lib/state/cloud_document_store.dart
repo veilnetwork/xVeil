@@ -23,19 +23,39 @@ class CloudDocumentStoredBundle {
     required List<CloudDocumentEpochEnvelopeBundle> envelopes,
     required Map<int, Uint8List> localEpochKeys,
     List<CloudDocumentEncryptedPayload> payloads = const [],
+    Map<String, CloudDocumentFrameKind> pendingPublications = const {},
     this.recovered = false,
     this.storageRevision,
   }) : controls = List.unmodifiable(controls),
        operations = List.unmodifiable(operations),
        envelopes = List.unmodifiable(envelopes),
        localEpochKeys = Map.unmodifiable(localEpochKeys),
-       payloads = List.unmodifiable(payloads);
+       payloads = List.unmodifiable(payloads),
+       pendingPublications = Map.unmodifiable(pendingPublications);
 
   final CloudDocumentRoot root;
   final List<CloudDocumentControlEntry> controls;
   final List<CloudDocumentOperation> operations;
   final List<CloudDocumentEpochEnvelopeBundle> envelopes;
   final List<CloudDocumentEncryptedPayload> payloads;
+
+  /// Local-only intent to admit the current signed state to the outbox.
+  /// Never encoded in a network frame.
+  final Map<String, CloudDocumentFrameKind> pendingPublications;
+
+  CloudDocumentStoredBundle withPendingPublications(
+    Map<String, CloudDocumentFrameKind> pending,
+  ) => CloudDocumentStoredBundle(
+    root: root,
+    controls: controls,
+    operations: operations,
+    envelopes: envelopes,
+    localEpochKeys: localEpochKeys,
+    payloads: payloads,
+    pendingPublications: pending,
+    recovered: recovered,
+    storageRevision: storageRevision,
+  );
 
   /// Read-only recovery from a prior valid A/B generation.
   final bool recovered;
@@ -61,6 +81,11 @@ class CloudDocumentStoredBundle {
     'operations': operations.map((entry) => entry.toJson()).toList(),
     'envelopes': envelopes.map((entry) => entry.toJson()).toList(),
     'payloads': payloads.map((entry) => entry.toJson()).toList(),
+    if (pendingPublications.isNotEmpty)
+      'publications': {
+        for (final peer in pendingPublications.keys.toList()..sort())
+          peer: pendingPublications[peer]!.name,
+      },
     'keys': {
       for (final epoch in (localEpochKeys.keys.toList()..sort()))
         '$epoch': base64Encode(localEpochKeys[epoch]!),
@@ -74,6 +99,10 @@ class CloudDocumentStoredBundle {
         envelopes.length > _maxDocumentEpochs ||
         payloads.length > _maxDocumentOperations ||
         localEpochKeys.length > _maxDocumentEpochs ||
+        pendingPublications.length > 256 ||
+        pendingPublications.entries.any(
+          (entry) => !_validPublication(entry.key, entry.value),
+        ) ||
         controls.any(
           (entry) =>
               entry.documentId != root.documentId ||
@@ -146,6 +175,19 @@ class CloudDocumentStoredBundle {
     return true;
   }
 
+  static bool _validPublication(String peer, CloudDocumentFrameKind kind) {
+    if (kind != CloudDocumentFrameKind.invite &&
+        kind != CloudDocumentFrameKind.snapshot &&
+        kind != CloudDocumentFrameKind.delta) {
+      return false;
+    }
+    try {
+      return NodeId.fromHex(peer).hex == peer;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static CloudDocumentStoredBundle? fromJson(Object? value) {
     if (value is! Map || (value['v'] != 1 && value['v'] != 2)) return null;
     final root = CloudDocumentRoot.fromJson(value['root']);
@@ -189,6 +231,18 @@ class CloudDocumentStoredBundle {
         payloads.length != rawPayloads.length) {
       return null;
     }
+    final publications = <String, CloudDocumentFrameKind>{};
+    if (value.containsKey('publications')) {
+      final raw = value['publications'];
+      if (raw is! Map || raw.length > 256) return null;
+      for (final entry in raw.entries) {
+        if (entry.key is! String || entry.value is! String) return null;
+        final kind = CloudDocumentFrameKind.fromName(entry.value as String);
+        final peer = entry.key as String;
+        if (kind == null || !_validPublication(peer, kind)) return null;
+        publications[peer] = kind;
+      }
+    }
     final keys = <int, Uint8List>{};
     CloudDocumentStoredBundle? reject([Uint8List? extra]) {
       extra?.fillRange(0, extra.length, 0);
@@ -222,6 +276,7 @@ class CloudDocumentStoredBundle {
       envelopes: envelopes,
       localEpochKeys: keys,
       payloads: payloads,
+      pendingPublications: publications,
     );
     if (!bundle.isStructurallyValid) {
       return reject();
@@ -498,10 +553,82 @@ class CloudDocumentStore {
       envelopes: bundle.envelopes,
       localEpochKeys: bundle.localEpochKeys,
       payloads: bundle.payloads,
+      pendingPublications: read.recovered
+          ? const {}
+          : await _pendingPublications(documentId, read),
       recovered: read.recovered,
       storageRevision: read.revision,
     );
   }
+
+  String _publicationReceiptKey(String id) => '${_documentKey(id)}.published';
+
+  /// A bounded receipt for one exact bundle revision. Invalid/unreadable
+  /// receipts cannot suppress a publication. Re-delivery is idempotent.
+  Future<Set<String>> _published(
+    String id,
+    _AtomicRead<CloudDocumentStoredBundle> read,
+  ) async {
+    if (read.value.pendingPublications.isEmpty) return {};
+    try {
+      final raw = await _storage.getSetting(_publicationReceiptKey(id));
+      if (raw == null || !raw.startsWith('${read.revision}:')) return {};
+      final peers = read.value.pendingPublications.keys.toList()..sort();
+      final bits = raw.substring(read.revision.length + 1);
+      if (bits.length != peers.length || !RegExp(r'^[01]+$').hasMatch(bits)) {
+        return {};
+      }
+      return {
+        for (var i = 0; i < peers.length; i++)
+          if (bits[i] == '1') peers[i],
+      };
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<Map<String, CloudDocumentFrameKind>> _pendingPublications(
+    String id,
+    _AtomicRead<CloudDocumentStoredBundle> read,
+  ) async {
+    final published = await _published(id, read);
+    return Map.of(read.value.pendingPublications)
+      ..removeWhere((peer, _) => published.contains(peer));
+  }
+
+  /// Retire only admissions belonging to the exact committed generation.
+  /// Receipt updates do not consume the previous recovery slot. If another
+  /// edit won the race, it retains its pending intent and may re-drive it.
+  Future<void> markPublicationsQueued(
+    CloudDocumentStoredBundle bundle,
+    Set<String> peers,
+  ) => _serialized(() async {
+    if (peers.isEmpty) return;
+    final id = bundle.root.documentId.hex;
+    final revision =
+        bundle.storageRevision ??
+        crypto.sha256
+            .convert(utf8.encode(jsonEncode(bundle.toJson())))
+            .toString();
+    final read = await _readAtomic(
+      _documentKey(id),
+      (decoded) => _decodeDocument(id, decoded),
+      requireCurrent: true,
+    );
+    if (read == null) throw const CloudDocumentRevisionChanged();
+    try {
+      if (read.revision != revision) throw const CloudDocumentRevisionChanged();
+      final published = await _published(id, read);
+      published.addAll(peers);
+      final ordered = read.value.pendingPublications.keys.toList()..sort();
+      final bits = ordered
+          .map((peer) => published.contains(peer) ? '1' : '0')
+          .join();
+      await _commitSetting(_publicationReceiptKey(id), '$revision:$bits');
+    } finally {
+      read.value.wipeLocalEpochKeys();
+    }
+  });
 
   static List<String>? _decodeIndex(Object? decoded) {
     if (decoded is! Map || decoded['v'] != 1 || decoded['ids'] is! List) {

@@ -173,6 +173,7 @@ final cloudDocumentReplicationServiceProvider =
         );
         messaging.onCloudDocumentFrame = handler;
         unawaited(service.reconcileMemberHosting());
+        service.startPublicationRetry();
         return service;
       }
 

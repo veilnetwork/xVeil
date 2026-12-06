@@ -89,6 +89,51 @@ CloudDocumentStoredBundle _bundle({int operationCount = 0, int keyByte = 7, int 
 
 void main() {
   test(
+    'publication receipt is revision-bound and retains recovery slot',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final store = CloudDocumentStore(storage);
+      final pending = {
+        _id(2).hex: CloudDocumentFrameKind.invite,
+        _id(3).hex: CloudDocumentFrameKind.delta,
+      };
+      final first = _bundle().withPendingPublications(pending);
+      final id = first.root.documentId.hex;
+      await store.save(first);
+      final older = (await store.load(id))!;
+      await store.save(
+        _bundle(operationCount: 1).withPendingPublications(pending),
+      );
+      final key = 'cloud.document.v1.$id';
+      final active = await storage.getSetting('$key.active');
+      final other = active == 'a' ? 'b' : 'a';
+      final predecessor = await storage.loadFile('$key.$other');
+      await expectLater(
+        store.markPublicationsQueued(older, {_id(2).hex}),
+        throwsA(isA<CloudDocumentRevisionChanged>()),
+      );
+      final current = (await store.load(id))!;
+      expect(current.pendingPublications, pending);
+      await store.markPublicationsQueued(current, {_id(2).hex});
+      final after = (await store.load(id))!;
+      expect(after.pendingPublications, {
+        _id(3).hex: CloudDocumentFrameKind.delta,
+      });
+      await store.markPublicationsQueued(after, {_id(3).hex});
+      expect((await store.load(id))!.pendingPublications, isEmpty);
+      expect(await storage.getSetting('$key.active'), active);
+      expect(await storage.loadFile('$key.$other'), predecessor);
+      await storage.putSetting('$key.published', 'malformed receipt');
+      expect((await store.load(id))!.pendingPublications, pending);
+      older.wipeLocalEpochKeys();
+      current.wipeLocalEpochKeys();
+      after.wipeLocalEpochKeys();
+    },
+  );
+
+  test(
     'deniable document bundle survives restart beyond setting-record size',
     () async {
       final container = FakeHvContainer();
