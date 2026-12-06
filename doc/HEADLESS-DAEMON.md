@@ -46,7 +46,7 @@ that safely). A bot should normally use its own identity/store.
 Environment overrides for public configuration are `XVEIL_CONFIG`,
 `XVEIL_STORE`, `XVEIL_RUNTIME_DIR`, `XVEIL_BLOB_DIR`, `XVEIL_LISTEN_PORT`,
 `XVEIL_API_PORT`, `XVEIL_ANONYMOUS`, `XVEIL_OBFS4_PSK_FILE`,
-`XVEIL_USE_BUNDLED_SEEDS`. Secret file paths
+`XVEIL_USE_BUNDLED_SEEDS`, `XVEIL_MEETING_POINTS`. Secret file paths
 may be supplied as `XVEIL_PASSWORD_FILE`, `XVEIL_IDENTITY_PHRASE_FILE`, and
 `XVEIL_API_TOKEN_FILE`; secret values themselves have no environment option.
 
@@ -72,6 +72,19 @@ does not have, and reading it would drag `package:shared_preferences` — and so
 `package:flutter`, and so `dart:ui` — into an AOT binary that cannot have it.
 That import is exactly what stopped this daemon building at all in `709f3b9`,
 with every app build and the Flutter-free gate still green.
+
+### `meeting_points`: how the daemon discovers peers
+
+The shared seed list and discovery are independent decisions, as in the app.
+An absent or JSON `null` value inherits the identity's stored choice and, for
+a new identity, the existing default. An array restricts discovery to its
+named points: `dht_bit_torrent`, `local_network`, and `nostr`. An empty array
+disables discovery. The environment override `XVEIL_MEETING_POINTS` accepts
+comma-separated names or `off`; an empty environment variable is unset.
+
+For an isolated stand, set both `"use_bundled_seeds": false` and
+`"meeting_points": []`, then supply the stand's explicit `bootstrap_peers`.
+Disabling only the shared seed list does not disable discovery.
 
 ### Joining an identity that already exists
 

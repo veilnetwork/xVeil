@@ -76,6 +76,95 @@ void main() {
     );
   });
 
+  group('explicit discovery choice, independent of shared seeds', () {
+    Future<HeadlessConfig> load(
+      Map<String, Object?> fields, {
+      Map<String, String> environment = const {},
+    }) async {
+      final file = File('${temp.path}/meeting-points.json');
+      await file.writeAsString(
+        jsonEncode({
+          'store': '${temp.path}/store.hv',
+          'runtime_dir': '${temp.path}/runtime',
+          'blob_dir': '${temp.path}/blobs',
+          ...fields,
+        }),
+      );
+      return HeadlessConfig.load(file.path, environment: environment);
+    }
+
+    test(
+      'absent and null inherit; empty list explicitly disables discovery',
+      () async {
+        expect((await load({})).meetingPoints, isNull);
+        expect((await load({'meeting_points': null})).meetingPoints, isNull);
+        final isolated = await load({
+          'use_bundled_seeds': false,
+          'meeting_points': [],
+        });
+        expect(isolated.useBundledSeeds, isFalse);
+        expect(isolated.meetingPoints, isEmpty);
+        expect(
+          (await load({'use_bundled_seeds': false})).meetingPoints,
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'environment overrides only when stated, with strict validation',
+      () async {
+        final settings = {
+          'meeting_points': ['local_network', 'nostr'],
+        };
+        expect((await load(settings)).meetingPoints, [
+          'local_network',
+          'nostr',
+        ]);
+        expect(
+          (await load(
+            settings,
+            environment: {'XVEIL_MEETING_POINTS': 'off'},
+          )).meetingPoints,
+          isEmpty,
+        );
+        expect(
+          (await load(
+            settings,
+            environment: {'XVEIL_MEETING_POINTS': ' '},
+          )).meetingPoints,
+          ['local_network', 'nostr'],
+        );
+        expect(
+          (await load(
+            settings,
+            environment: {'XVEIL_MEETING_POINTS': 'nostr, local_network,nostr'},
+          )).meetingPoints,
+          ['nostr', 'local_network'],
+        );
+        for (final invalid in [
+          'all',
+          ['wrong'],
+          [true],
+          [''],
+        ]) {
+          await expectLater(
+            load({'meeting_points': invalid}),
+            throwsFormatException,
+          );
+        }
+        await expectLater(
+          load(
+            settings,
+            environment: {'XVEIL_MEETING_POINTS': 'nostr,unknown'},
+          ),
+          throwsFormatException,
+        );
+        expect(HeadlessConfig.example.containsKey('meeting_points'), isTrue);
+      },
+    );
+  });
+
   group('the shared seed nodes, for a node with no app profile', () {
     // A daemon has no SharedPreferences and no onboarding screen, so the file
     // it composes its node from is where it states this — and the key has to

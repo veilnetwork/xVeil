@@ -18,6 +18,7 @@ class HeadlessConfig {
     this.udpReflectors = const [],
     this.obfs4PskFile,
     this.useBundledSeeds,
+    this.meetingPoints,
   });
 
   final String storePath;
@@ -54,6 +55,11 @@ class HeadlessConfig {
   /// exactly what stopped this daemon building at all in 709f3b9. "No answer
   /// here" is the truth for a headless node, not a gap to be papered over.
   final bool? useBundledSeeds;
+
+  /// The operator's discovery choice, independent of the shared seed list.
+  /// Null inherits the identity's stored choice, an empty list searches
+  /// nowhere, and a nonempty list names only the allowed meeting points.
+  final List<String>? meetingPoints;
 
   static Future<HeadlessConfig> load(
     String path, {
@@ -122,6 +128,22 @@ class HeadlessConfig {
       return parseFlag(raw as Object, jsonKey);
     }
 
+    List<String>? readMeetingPoints() {
+      final override = env['XVEIL_MEETING_POINTS']?.trim();
+      final Object? raw = override != null && override.isNotEmpty
+          ? (override == 'off' ? const <String>[] : override.split(','))
+          : decoded['meeting_points'];
+      if (raw == null) return null;
+      if (raw is! List || raw.any((point) => point is! String)) {
+        throw const FormatException('meeting_points must be an array of names');
+      }
+      final points = raw.cast<String>().map((p) => p.trim()).toSet();
+      if (points.any((p) => !EmbeddedNode.meetingPoints.contains(p))) {
+        throw const FormatException('meeting_points contains an unknown name');
+      }
+      return List<String>.unmodifiable(points);
+    }
+
     final peersRaw = decoded['bootstrap_peers'] ?? const <dynamic>[];
     if (peersRaw is! List) {
       throw const FormatException('bootstrap_peers must be an array');
@@ -163,10 +185,11 @@ class HeadlessConfig {
         'XVEIL_USE_BUNDLED_SEEDS',
         'use_bundled_seeds',
       ),
+      meetingPoints: readMeetingPoints(),
     );
   }
 
-  static const example = <String, Object>{
+  static const example = <String, Object?>{
     'store': '/var/lib/xveil/xveil.hv',
     'runtime_dir': '/run/xveil',
     'blob_dir': '/var/lib/xveil/blobs',
@@ -179,6 +202,7 @@ class HeadlessConfig {
     // learning that a daemon dials operator-run seed nodes by reading its
     // traffic.
     'use_bundled_seeds': true,
+    'meeting_points': null,
     'bootstrap_peers': <Object>[],
   };
 }

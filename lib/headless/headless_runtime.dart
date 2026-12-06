@@ -244,6 +244,7 @@ class HeadlessRuntime {
         // passed from here rather than resolved down there
         // ([HeadlessConfig.useBundledSeeds]).
         useBundledSeeds: config.useBundledSeeds,
+        meetingPoints: config.meetingPoints,
         lib: _veilNativeHandle(),
       );
       final nodeId = await stack.transport.nodeId();
