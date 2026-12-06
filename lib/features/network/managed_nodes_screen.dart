@@ -409,54 +409,36 @@ class _NodeEditSheetState extends ConsumerState<_NodeEditSheet> {
     final sshUser = user.isEmpty ? null : user;
     final sshHost = host.isEmpty ? null : host;
 
-    // Carry the pinned SSH host key across an edit — but ONLY when the SSH
-    // endpoint is unchanged. Rebuilding the node from the form (the old code)
-    // dropped sshHostFingerprint, silently downgrading a pinned node back to
-    // trust-on-first-use on the next connect (a MITM could then re-pin itself).
-    // Read the CURRENT persisted node, not the possibly-stale widget.existing
-    // (a connect-and-check may have just pinned it). Editing host/port/user
-    // points at a different server, so the old pin must NOT carry over.
+    // Build an edited record from the snapshot in the serialized mutation,
+    // not a loading/stale provider value read before the mutation queues.
     final existingId = widget.existing?.id;
-    String? pin;
-    ManagedNode? current;
-    if (existingId != null) {
-      final nodes =
-          ref.read(managedNodesProvider).value ?? const <ManagedNode>[];
-      for (final n in nodes) {
-        if (n.id == existingId) {
-          current = n;
-          break;
-        }
-      }
-    }
-    // Everything this form does NOT ask about belongs to the machine at the
-    // other end, and survives an edit of the label. It used to be rebuilt from
-    // the form alone, so renaming a server silently set `autoUpdate` back to
-    // false while a root timer kept updating it on a schedule — and the screen
-    // then said unattended updates were off.
-    final sameEndpoint =
-        current != null &&
-        current.sshHost == sshHost &&
-        current.sshPort == port &&
-        current.sshUser == sshUser;
-    if (sameEndpoint) pin = current.sshHostFingerprint;
+    final originalNodeId = widget.existing?.nodeId ?? '';
+    final id = existingId ?? const Uuid().v4();
+    ManagedNode edited(ManagedNode? current) {
+      final sameEndpoint =
+          current != null &&
+          current.sshHost == sshHost &&
+          current.sshPort == port &&
+          current.sshUser == sshUser;
 
-    final node = ManagedNode(
-      id: existingId ?? const Uuid().v4(),
-      label: label,
-      nodeId: nodeId.isEmpty ? null : nodeId,
-      sshHost: sshHost,
-      sshPort: port,
-      sshUser: sshUser,
-      sshHostFingerprint: pin,
-      connectEndpoint: sameEndpoint ? current.connectEndpoint : null,
-      // Pointed at a different machine, these describe the previous one: the
-      // host key, the version it reported, the timer somebody enabled there.
-      // Carrying them over would claim things about a server nobody has asked
-      // anything yet.
-      autoUpdate: sameEndpoint && current.autoUpdate,
-      veilVersion: sameEndpoint ? current.veilVersion : null,
-    );
+      return ManagedNode(
+        id: id,
+        label: label,
+        nodeId: sameEndpoint && nodeId == originalNodeId
+            ? current.nodeId
+            : (nodeId.isEmpty ? null : nodeId),
+        sshHost: sshHost,
+        sshPort: port,
+        sshUser: sshUser,
+        // Keep metadata not editable in this form when the endpoint is the
+        // same. A new endpoint must not inherit the old machine's metadata.
+        sshHostFingerprint: sameEndpoint ? current.sshHostFingerprint : null,
+        connectEndpoint: sameEndpoint ? current.connectEndpoint : null,
+        autoUpdate: sameEndpoint && current.autoUpdate,
+        veilVersion: sameEndpoint ? current.veilVersion : null,
+      );
+    }
+
     // The sheet outlived the identity that opened it, so these secrets and
     // this endpoint belong to a container that is no longer current.
     if (!ref.holdsIdentity(_lease)) return;
@@ -466,9 +448,15 @@ class _NodeEditSheetState extends ConsumerState<_NodeEditSheet> {
       // CHECKED: this dialog used to pop with the node as if it were saved
       // while the commit had failed, and the user found out at the next
       // launch (report9 X-05).
-      final registryError = await ref
-          .read(managedNodesProvider.notifier)
-          .upsert(node);
+      final registry = ref.read(managedNodesProvider.notifier);
+      late ManagedNode node;
+      final registryError = existingId == null
+          ? await registry.upsert(node = edited(null))
+          : await registry.updateById(
+              existingId,
+              (current) => node = edited(current),
+              requireExisting: true,
+            );
       if (registryError != null) {
         if (!mounted) return;
         setState(() => _saving = false);
@@ -479,7 +467,7 @@ class _NodeEditSheetState extends ConsumerState<_NodeEditSheet> {
       }
       // Re-checked: the registry write above is awaited, and the secrets are
       // the half that must not land in the wrong container.
-      if (!ref.holdsIdentity(_lease)) return;
+      if (!mounted || !ref.holdsIdentity(_lease)) return;
       await ref
           .read(sshCredentialsRepositoryProvider)
           .save(node.id, _credentials);
@@ -508,9 +496,20 @@ class _NodeEditSheetState extends ConsumerState<_NodeEditSheet> {
         ex.sshUser != (_user.text.trim().isEmpty ? null : _user.text.trim())) {
       return; // endpoint edited since save — don't pin onto a mismatched node
     }
-    final failed = await ref
-        .read(managedNodesProvider.notifier)
-        .upsert(ex.copyWith(sshHostFingerprint: fingerprint));
+    if (!mounted || !ref.holdsIdentity(_lease)) return;
+    final failed = await ref.read(managedNodesProvider.notifier).updateById(
+      ex.id,
+      (current) {
+        if (current.sshHost != ex.sshHost ||
+            current.sshPort != ex.sshPort ||
+            current.sshUser != ex.sshUser ||
+            current.sshHostFingerprint != null) {
+          return current;
+        }
+        return current.copyWith(sshHostFingerprint: fingerprint);
+      },
+      requireExisting: true,
+    );
     if (failed != null && mounted) {
       // Same reason as the two dialogs: a pin nobody saved is a first contact
       // nobody expects.

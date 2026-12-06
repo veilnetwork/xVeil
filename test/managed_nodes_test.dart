@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dartssh2/dartssh2.dart';
@@ -54,6 +55,17 @@ class _RegistryWriteFails extends HiddenVolumeStorage {
     if (key == 'managed_nodes') {
       throw StateError('container is full');
     }
+    return super.putSetting(key, value);
+  }
+}
+
+class _GatedRegistryWrite extends HiddenVolumeStorage {
+  _GatedRegistryWrite(super.opener, {super.keysOpener});
+  Completer<void>? gate;
+
+  @override
+  Future<void> putSetting(String key, String value) async {
+    if (key == 'managed_nodes' && gate != null) await gate!.future;
     return super.putSetting(key, value);
   }
 }
@@ -488,6 +500,79 @@ void main() {
     expect(find.text(l.nodeServices), findsOneWidget);
     await tester.scrollUntilVisible(find.text('oproxy-server'), 200);
     expect(find.text('oproxy-server'), findsWidgets);
+  });
+
+  testWidgets('an edit waiting behind another saved change preserves it', (
+    tester,
+  ) async {
+    final backing = FakeHvContainer();
+    final storage = _GatedRegistryWrite(
+      backing.passwordOpener,
+      keysOpener: backing.keysOpener,
+    );
+    await storage.open(password: 'pw', createIfMissing: true);
+    await tester.pumpWidget(_host(storage: storage));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ManagedNodesScreen)),
+    );
+    final registry = container.read(managedNodesProvider.notifier);
+    expect(await registry.upsert(const ManagedNode(
+      id: 'p', label: 'Original', sshHost: 'srv.example', sshUser: 'u',
+    )), isNull);
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(ManagedNodesScreen)));
+    await tester.tap(find.byIcon(Icons.edit_outlined).last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, l.nodeLabelLabel), 'Renamed');
+    await tester.ensureVisible(find.text(l.actionSave));
+    await tester.pumpAndSettle();
+
+    final gate = storage.gate = Completer<void>();
+    final concurrent = registry.updateById('p', (node) =>
+        node.copyWith(autoUpdate: true, veilVersion: '0.8.1', nodeId: _exit));
+    await tester.pump();
+    await tester.ensureVisible(find.text(l.actionSave));
+    await tester.pump();
+    await tester.tap(find.text(l.actionSave));
+    await tester.pump();
+    gate.complete();
+    expect(await concurrent, isNull);
+    await tester.pumpAndSettle();
+
+    final saved = container.read(managedNodesProvider).requireValue.single;
+    expect(saved.label, 'Renamed');
+    expect(saved.autoUpdate, isTrue);
+    expect(saved.veilVersion, '0.8.1');
+    expect(saved.nodeId, _exit);
+  });
+
+  testWidgets('a removed node is not recreated by an old edit sheet', (
+    tester,
+  ) async {
+    final credentials = _MemorySshCredentialsStore();
+    await tester.pumpWidget(_host(storage: await _openStorage(), credentials: credentials));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ManagedNodesScreen)),
+    );
+    final registry = container.read(managedNodesProvider.notifier);
+    expect(await registry.upsert(const ManagedNode(
+      id: 'p', label: 'Original', sshHost: 'srv.example', sshUser: 'u',
+    )), isNull);
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(ManagedNodesScreen)));
+    await tester.tap(find.byIcon(Icons.edit_outlined).last);
+    await tester.pumpAndSettle();
+    expect(await registry.remove('p'), isNull);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text(l.actionSave));
+    await tester.tap(find.text(l.actionSave));
+    await tester.pumpAndSettle();
+    expect(container.read(managedNodesProvider).requireValue, isEmpty);
+    expect(credentials.values, isEmpty);
+    expect(find.text(l.actionSave), findsOneWidget);
+    expect(find.byType(SnackBar), findsOneWidget);
   });
 
   testWidgets('editing a node keeps its pinned SSH host key (SSH-MITM)', (

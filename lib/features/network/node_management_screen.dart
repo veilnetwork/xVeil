@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../common/safe_modal_sheet.dart';
+import '../common/async_error_view.dart';
 import '../../data/node/managed_node.dart';
 import '../../data/node/node_auto_update.dart';
 import '../../data/node/node_lifecycle.dart';
@@ -23,9 +24,8 @@ class NodeManagementScreen extends ConsumerWidget {
 
   final String nodeId;
 
-  ManagedNode? _node(WidgetRef ref) {
-    for (final node
-        in ref.watch(managedNodesProvider).value ?? const <ManagedNode>[]) {
+  ManagedNode? _node(List<ManagedNode> nodes) {
+    for (final node in nodes) {
       if (node.id == nodeId) return node;
     }
     return null;
@@ -207,7 +207,21 @@ class NodeManagementScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l = AppL10n.of(context);
-    final node = _node(ref);
+    final registry = ref.watch(managedNodesProvider);
+    if (knownManagedNodeCount(registry) == null) {
+      return Scaffold(
+        appBar: AppBar(title: Text(l.nodeManage)),
+        body: registry.isLoading
+            ? const Center(child: CircularProgressIndicator())
+            : AsyncErrorView(
+                error: registry.error ?? StateError('Registry unavailable'),
+                stack: registry.stackTrace,
+                where: 'node-management',
+                onRetry: () => ref.invalidate(managedNodesProvider),
+              ),
+      );
+    }
+    final node = _node(registry.asData!.value);
     if (node == null) {
       return Scaffold(
         appBar: AppBar(title: Text(l.nodeManage)),

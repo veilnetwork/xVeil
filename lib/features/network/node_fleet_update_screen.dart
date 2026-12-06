@@ -12,6 +12,7 @@ import '../../state/app_controller.dart' show IdentityLease;
 import '../../state/identity_guard.dart';
 import '../../state/managed_nodes_controller.dart';
 import '../common/shown_cause.dart';
+import '../common/async_error_view.dart';
 import 'ssh_command_dialog.dart';
 
 /// Update every node from one screen, and say what would change.
@@ -51,10 +52,13 @@ class _NodeFleetUpdateScreenState extends ConsumerState<NodeFleetUpdateScreen> {
   bool _asked = false;
   String? _notice;
 
-  List<ManagedNode> get _nodes =>
-      (ref.read(managedNodesProvider).value ?? const <ManagedNode>[])
-          .where((node) => node.hasManagement)
-          .toList(growable: false);
+  List<ManagedNode>? get _nodes {
+    final registry = ref.read(managedNodesProvider);
+    if (knownManagedNodeCount(registry) == null) return null;
+    return registry.asData!.value
+        .where((node) => node.hasManagement)
+        .toList(growable: false);
+  }
 
   Future<SshResult?> _run(
     ManagedNode node,
@@ -76,8 +80,12 @@ class _NodeFleetUpdateScreenState extends ConsumerState<NodeFleetUpdateScreen> {
   }
 
   Future<void> _checkAll() async {
+    if (!_current || _nodes == null || _busy) return;
     setState(() {
       _busy = true;
+      _asked = false;
+      _reported.clear();
+      _latestTag = null;
       _notice = null;
     });
     try {
@@ -96,9 +104,14 @@ class _NodeFleetUpdateScreenState extends ConsumerState<NodeFleetUpdateScreen> {
       return;
     }
     if (!mounted || !_current) return;
+    final nodes = _nodes;
+    if (nodes == null) {
+      setState(() => _busy = false);
+      return;
+    }
     final inventoryTitle = AppL10n.of(context).nodeInventory;
-    for (final node in _nodes) {
-      if (!_current) break;
+    for (final node in nodes) {
+      if (!_current || _nodes == null) break;
       final result = await _run(
         node,
         inventoryTitle,
@@ -130,12 +143,13 @@ class _NodeFleetUpdateScreenState extends ConsumerState<NodeFleetUpdateScreen> {
     if (mounted) {
       setState(() {
         _busy = false;
-        _asked = true;
+        _asked = _current && _nodes != null;
       });
     }
   }
 
   Future<void> _applyAll(NodeUpdatePlan plan) async {
+    if (!_current || _nodes == null || _busy) return;
     setState(() {
       _busy = true;
       _notice = null;
@@ -203,10 +217,28 @@ class _NodeFleetUpdateScreenState extends ConsumerState<NodeFleetUpdateScreen> {
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final nodes =
-        (ref.watch(managedNodesProvider).value ?? const <ManagedNode>[])
-            .where((node) => node.hasManagement)
-            .toList(growable: false);
+    final registry = ref.watch(managedNodesProvider);
+    if (knownManagedNodeCount(registry) == null) {
+      return Scaffold(
+        appBar: AppBar(title: Text(l.fleetUpdateTitle)),
+        body: registry.isLoading
+            ? const Center(child: CircularProgressIndicator())
+            : AsyncErrorView(
+                error: registry.error ?? StateError('Registry unavailable'),
+                stack: registry.stackTrace,
+                where: 'node-fleet',
+                onRetry: () {
+                  _reported.clear();
+                  _latestTag = null;
+                  _asked = false;
+                  ref.invalidate(managedNodesProvider);
+                },
+              ),
+      );
+    }
+    final nodes = registry.asData!.value
+        .where((node) => node.hasManagement)
+        .toList(growable: false);
     final plan = planNodeUpdates(
       nodes: nodes,
       reported: _reported,
@@ -250,7 +282,7 @@ class _NodeFleetUpdateScreenState extends ConsumerState<NodeFleetUpdateScreen> {
                 subtitle: Text(l.fleetUpdateUnreachable),
               ),
           ],
-          if (_asked && !plan.isWorthShowing)
+          if (_asked && !plan.isWorthShowing && plan.unreachable.isEmpty)
             ListTile(
               leading: const Icon(Icons.done_all),
               title: Text(l.fleetUpdateNothing),

@@ -211,13 +211,19 @@ class NetworkScreen extends ConsumerWidget {
             ),
           Consumer(
             builder: (context, ref, _) {
-              final count =
-                  knownManagedNodeCount(ref.watch(managedNodesProvider)) ?? 0;
+              final registry = ref.watch(managedNodesProvider);
+              final count = knownManagedNodeCount(registry);
               return ListTile(
                 leading: const Icon(Icons.dns_outlined),
                 title: Text(l.networkNodesTitle),
                 subtitle: Text(
-                  count > 0 ? l.networkNodesSubCount(count) : l.networkNodesSub,
+                  count == null
+                      ? registry.isLoading
+                          ? l.networkNodesSub
+                          : l.errorLoadFailed
+                      : count > 0
+                          ? l.networkNodesSubCount(count)
+                          : l.networkNodesSub,
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => context.push('/nodes'),

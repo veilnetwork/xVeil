@@ -162,7 +162,8 @@ class ManagedNodesController extends AsyncNotifier<List<ManagedNode>> {
   /// Change the node with [id] by applying [change] to the record as it stands
   /// NOW. Null on success, the failure text otherwise — and null when there is
   /// no such node any more, because a record somebody deleted is not a failure
-  /// to write one.
+  /// to write one. Interactive editors can opt into a missing-record error
+  /// with [requireExisting], rather than resurrecting a deleted entry.
   ///
   /// This exists because [upsert] takes a whole record, and every caller had
   /// one it captured earlier. The SSH dialog pins a host key on first contact
@@ -179,14 +180,21 @@ class ManagedNodesController extends AsyncNotifier<List<ManagedNode>> {
   /// Take the current record, change what you mean to change, leave the rest.
   Future<String?> updateById(
     String id,
-    ManagedNode Function(ManagedNode current) change,
-  ) => _serialized((cur) {
-    final idx = cur.indexWhere((n) => n.id == id);
-    if (idx < 0) return null;
-    final next = [...cur];
-    next[idx] = change(cur[idx]);
-    return next;
-  });
+    ManagedNode Function(ManagedNode current) change, {
+    bool requireExisting = false,
+  }) async {
+    var found = false;
+    final error = await _serialized((cur) {
+      final idx = cur.indexWhere((n) => n.id == id);
+      if (idx < 0) return null;
+      found = true;
+      final next = [...cur];
+      next[idx] = change(cur[idx]);
+      return next;
+    });
+    return error ??
+        (requireExisting && !found ? 'Managed node no longer exists' : null);
+  }
 
   /// Drop the node with [id]. Null on success, the failure text otherwise.
   Future<String?> remove(String id) =>
