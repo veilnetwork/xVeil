@@ -2318,6 +2318,48 @@ void main() {
     await storage.close();
   });
 
+  test('public directory revokes a pruned folder durably', () async {
+    final network = _Network();
+    final box = FakeHvContainer();
+    final storage = box.storage();
+    await storage.open(password: 'o', createIfMissing: true);
+    addTearDown(storage.close);
+    var now = DateTime(2030);
+    CloudCapabilityService open() {
+      final service = CloudCapabilityService(storage, network, now: () => now);
+      addTearDown(service.close);
+      return service;
+    }
+
+    final first = open();
+    final share = await first.createFolderShare(
+      folderId: 'expired-directory',
+      folderName: 'Fixture',
+      entries: [],
+      lifetime: const Duration(minutes: 1),
+    );
+    final registry = await storage.loadFile(
+      'cloud.folder.capabilities.registry.v1',
+    );
+    expect(registry, isNotNull);
+    await first.close();
+    now = now.add(const Duration(minutes: 2));
+    final second = open();
+    await second.start();
+    expect(second.listFolderShares(), isEmpty);
+    expect(await second.revokeFolderShare(share.shareId), isFalse);
+    expect(await second.revokePublishedFolderShare(share.shareId), isTrue);
+    await second.close();
+
+    // A clock correction and a stale registry do not resurrect the share.
+    now = DateTime(2030);
+    await storage.storeFile('cloud.folder.capabilities.registry.v1', registry!);
+    final third = open();
+    await third.start();
+    expect(third.listFolderShares(), isEmpty);
+    expect(await third.revokeFolderShare(share.shareId), isTrue);
+  });
+
   test('a revoked folder share stays revoked across a restart', () async {
     // The registry says what was last written; the event log says what was
     // revoked. The folder path used to tear the share out of memory and

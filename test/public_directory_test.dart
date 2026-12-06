@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/crypto/blake3.dart';
 import 'package:xveil/data/node/space_discovery_transport.dart';
+import 'package:xveil/domain/cloud_capability.dart';
 import 'package:xveil/domain/public_directory_pointer.dart';
 import 'package:xveil/domain/space_discovery_carrier.dart';
 import 'package:xveil/state/public_directory_service.dart';
@@ -86,6 +87,144 @@ class _FakeDiscoveryTransport implements SpaceDiscoveryTransport {
 }
 
 void main() {
+  group('public directory capability lifetime', () {
+    const key = 'publicdir.published.v1';
+    final owner = _FakeIdentity(42);
+    const expiry = 200000;
+    var clock = 100000;
+    Future<({String link, String shareId})> folderLink() async {
+      final link = await CloudCapabilityCodec.createFolder(
+        folderName: 'Fixture',
+        listingRevision: 1,
+        expiresAtMs: expiry,
+        servicePublicKey: Uint8List(32),
+        appId: Uint8List(32),
+        endpointId: 42,
+      );
+      final parsed =
+          await CloudCapabilityCodec.parseLink(link) as ParsedCloudFolderLink;
+      return (
+        link: link,
+        shareId: base64Url
+            .encode(parsed.capability.shareId)
+            .replaceAll('=', ''),
+      );
+    }
+
+    PublicDirectoryService open(
+      _FakeDiscoveryTransport transport,
+      Map<String, String> kv,
+      Future<bool> Function(String) revoke,
+    ) {
+      final service = PublicDirectoryService(
+        transport: transport,
+        selfId: owner.nodeId,
+        selfPublicKey: owner.publicKey,
+        sign: owner.sign,
+        verify: _fakeVerify,
+        putSetting: (k, v) async => kv[k] = v,
+        getSetting: (k) async => kv[k],
+        resolveNickname: (_) async => owner.nodeId,
+        revokeShare: revoke,
+        now: () => DateTime.fromMillisecondsSinceEpoch(clock),
+        republishEvery: null,
+      );
+      addTearDown(service.close);
+      return service;
+    }
+
+    setUp(() => clock = 100000);
+
+    test('carrier expires with folder; expired directory withdraws', () async {
+      final transport = _FakeDiscoveryTransport();
+      final kv = <String, String>{};
+      final revoked = <String>[];
+      final service = open(transport, kv, (id) async {
+        revoked.add(id);
+        return true;
+      });
+      final folder = await folderLink();
+      expect(
+        await service.publish(
+          folderId: 'folder',
+          shareId: folder.shareId,
+          link: folder.link,
+          title: 'Fixture',
+        ),
+        isTrue,
+      );
+      expect(
+        (await service.resolveByNodeId(owner.nodeId))!.expiresAtUnixMs,
+        expiry,
+      );
+      clock = expiry;
+      await service.republishNow();
+      expect(revoked, [folder.shareId]);
+      expect(transport.publishCount, 1);
+      expect(await service.resolveByNodeId(owner.nodeId), isNull);
+      expect(service.status.isPublished, isFalse);
+      expect(kv[key], '{}');
+    });
+
+    test('expired pending publication never sends after restart', () async {
+      final transport = _FakeDiscoveryTransport();
+      final folder = await folderLink();
+      final kv = <String, String>{
+        key: jsonEncode(
+          PublicDirectoryStatus(
+            folderId: 'folder',
+            shareId: folder.shareId,
+            link: folder.link,
+            publicationPending: true,
+          ).toJson(),
+        ),
+      };
+      var revokeWorks = false;
+      final service = open(transport, kv, (_) async => revokeWorks);
+      clock = expiry;
+      await service.start();
+      expect(transport.publishCount, 0);
+      expect(service.status.withdrawalPending, isTrue);
+      expect(service.status.shareId, folder.shareId);
+      expect((jsonDecode(kv[key]!) as Map)['withdrawalPending'], isTrue);
+      revokeWorks = true;
+      await service.republishNow();
+      expect(kv[key], '{}');
+      expect(transport.publishCount, 0);
+    });
+
+    test('legacy carrier with longer lifetime hides expired link', () async {
+      final transport = _FakeDiscoveryTransport();
+      final folder = await folderLink();
+      await transport.publish(
+        signPublicDirectoryRecord(
+          owner: owner.nodeId,
+          ownerPublicKey: owner.publicKey,
+          title: 'Fixture',
+          link: folder.link,
+          issuedAtUnixMs: clock,
+          expiresAtUnixMs:
+              clock + kSpaceDiscoveryCarrierLifetime.inMilliseconds,
+          sign: owner.sign,
+        ),
+      );
+      final service = open(transport, {}, (_) async => true);
+      expect(await service.resolveByNodeId(owner.nodeId), isNotNull);
+      clock = expiry;
+      expect(await service.resolveByNodeId(owner.nodeId), isNull);
+      expect(
+        (await service.publishWithStatus(
+          folderId: 'folder',
+          shareId: folder.shareId,
+          link: folder.link,
+          title: 'Fixture',
+        )).accepted,
+        isFalse,
+      );
+      expect(transport.publishCount, 1);
+    });
+  });
+
   group('durable directory replacement', () {
     const key = 'publicdir.published.v1';
     const old =

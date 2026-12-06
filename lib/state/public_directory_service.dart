@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import '../core/ids.dart';
 import '../core/error_journal.dart';
 import '../data/node/space_discovery_transport.dart';
+import '../domain/cloud_capability.dart';
 import '../domain/public_directory_pointer.dart';
 import '../domain/space_discovery.dart' show SpacePublicSignatureVerifier;
 import '../domain/space_discovery_carrier.dart'
@@ -304,7 +305,7 @@ class PublicDirectoryService {
     _publicationIntentCommitted = restored.publicationPending;
     _started = true;
     if (_status.isPublished) {
-      if (_status.withdrawalPending) {
+      if (_status.withdrawalPending || await _linkExpired(_status.link)) {
         try {
           await _withdrawLocked();
         } catch (error, stack) {
@@ -347,6 +348,8 @@ class PublicDirectoryService {
       published: false,
     );
     if (_closed) return rejected;
+    if (await _linkExpired(_status.link)) await _withdrawLocked();
+    if (_closed || await _linkExpired(link)) return rejected;
     final same = _status.shareId == shareId && _status.link == link;
     if (_status.withdrawalPending) {
       return same
@@ -415,6 +418,10 @@ class PublicDirectoryService {
       return pending;
     }
     try {
+      if (await _linkExpired(_status.link)) {
+        await _withdrawLocked();
+        return pending;
+      }
       if (!_publicationIntentCommitted) {
         await _persistStatus(_status);
         _publicationIntentCommitted = true;
@@ -428,6 +435,10 @@ class PublicDirectoryService {
           return pending;
         }
         _publicationSentAtMs = _now().millisecondsSinceEpoch;
+      }
+      if (await _linkExpired(_status.link)) {
+        await _withdrawLocked();
+        return pending;
       }
       final confirmed = _status.confirmedPublication(_publicationSentAtMs!);
       await _persistStatus(confirmed);
@@ -555,7 +566,7 @@ class PublicDirectoryService {
       final wasStarted = _started;
       await _startLocked();
       if (!wasStarted || _closed || !_status.isPublished) return;
-      if (_status.withdrawalPending) {
+      if (_status.withdrawalPending || await _linkExpired(_status.link)) {
         await _withdrawLocked();
       } else if (_status.publicationPending) {
         await _finishPublicationLocked();
@@ -603,7 +614,7 @@ class PublicDirectoryService {
         nowMs: nowMs,
         verify: _verify,
       );
-      if (pointer == null) continue;
+      if (pointer == null || await _linkExpired(pointer.link)) continue;
       if (best == null || pointer.issuedAtUnixMs > best.issuedAtUnixMs) {
         best = pointer;
       }
@@ -628,6 +639,10 @@ class PublicDirectoryService {
     final current = _status;
     if (!current.isPublished || current.withdrawalPending) return;
     if (current.publicationPending) return;
+    if (await _linkExpired(current.link)) {
+      await _withdrawLocked();
+      return;
+    }
     final refreshed = current.confirmedPublication(
       _now().millisecondsSinceEpoch,
     );
@@ -656,18 +671,45 @@ class PublicDirectoryService {
     }
   }
 
+  // Older saved pointers may contain a link whose format we cannot decode.
+  // Such a link cannot establish an expiry; retain the previous retry
+  // semantics, and never use its contents as evidence of revocation.
+  Future<int?> _linkExpiry(String? link) async {
+    if (link == null) return null;
+    try {
+      final parsed = await CloudCapabilityCodec.parseLink(link);
+      return parsed is ParsedCloudFolderLink
+          ? parsed.capability.expiresAtMs
+          : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> _linkExpired(String? link) async {
+    final expiry = await _linkExpiry(link);
+    return expiry != null && expiry <= _now().millisecondsSinceEpoch;
+  }
+
   Future<bool> _publishRecord(PublicDirectoryStatus state) async {
     final link = state.link;
     if (link == null) return false;
     try {
+      final linkExpiry = await _linkExpiry(link);
       final issued = _now().millisecondsSinceEpoch;
+      final carrierExpiry =
+          issued + kSpaceDiscoveryCarrierLifetime.inMilliseconds;
+      final expiry = linkExpiry != null && linkExpiry < carrierExpiry
+          ? linkExpiry
+          : carrierExpiry;
+      if (expiry <= issued || _closed) return false;
       final record = signPublicDirectoryRecord(
         owner: _selfId,
         ownerPublicKey: _selfPublicKey,
         title: state.title ?? '',
         link: link,
         issuedAtUnixMs: issued,
-        expiresAtUnixMs: issued + kSpaceDiscoveryCarrierLifetime.inMilliseconds,
+        expiresAtUnixMs: expiry,
         sign: _sign,
       );
       if (_publishPending != null) return false;

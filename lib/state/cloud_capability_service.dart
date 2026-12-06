@@ -1375,9 +1375,28 @@ class CloudCapabilityService implements ArchiveCloud {
     String shareId,
   ) => _revokeLocally(shareId, folder: true);
 
+  /// Finalize the withdrawal of a share owned by the durable public
+  /// directory record. The registry may have already pruned an expired
+  /// folder during restore. Still persist a tombstone: absence alone does
+  /// not establish withdrawal, particularly if the system clock changes.
+  Future<bool> revokePublishedFolderShare(String shareId) async {
+    try {
+      final bytes = base64Url.decode(base64Url.normalize(shareId));
+      if (bytes.length != 32 || _base64(bytes) != shareId) return false;
+    } catch (_) {
+      return false;
+    }
+    return (await _revokeLocally(
+      shareId,
+      folder: true,
+      publishedDirectory: true,
+    )).revoked;
+  }
+
   Future<CloudShareRevocationResult> _revokeLocally(
     String shareId, {
     required bool folder,
+    bool publishedDirectory = false,
   }) async {
     await start();
     return _serialized(() async {
@@ -1393,7 +1412,10 @@ class CloudCapabilityService implements ArchiveCloud {
         final exists = folder
             ? _folderRows.containsKey(shareId)
             : _rows.containsKey(shareId);
-        if (!exists || !await _recordCapabilityEvent(shareId, deleted: true)) {
+        final mayFinalizePrunedFolder =
+            publishedDirectory && folder && !_rows.containsKey(shareId);
+        if ((!exists && !mayFinalizePrunedFolder) ||
+            !await _recordCapabilityEvent(shareId, deleted: true)) {
           return const CloudShareRevocationResult(revoked: false);
         }
       }
