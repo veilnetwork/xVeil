@@ -42,15 +42,24 @@ class ManagedNodesScreen extends ConsumerWidget {
         leading: const RootedBackButton(),
         title: Text(l.nodesTitle),
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        heroTag: 'xveil-managed-nodes-add',
-        onPressed: () => _showManagedNodeCreateChooser(context),
-        icon: const Icon(Icons.add),
-        label: Text(l.nodesAdd),
-      ),
+      floatingActionButton: nodesAsync.isLoading || nodesAsync.hasError
+          ? null
+          : FloatingActionButton.extended(
+              heroTag: 'xveil-managed-nodes-add',
+              onPressed: () => _showManagedNodeCreateChooser(context),
+              icon: const Icon(Icons.add),
+              label: Text(l.nodesAdd),
+            ),
       body: nodesAsync.when(
+        skipLoadingOnRefresh: false,
+        skipLoadingOnReload: false,
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, st) => AsyncErrorView(error: e, stack: st, where: 'nodes'),
+        error: (e, st) => AsyncErrorView(
+          error: e,
+          stack: st,
+          where: 'nodes',
+          onRetry: () => ref.invalidate(managedNodesProvider),
+        ),
         data: (nodes) {
           if (nodes.isEmpty) {
             return _Empty(message: l.nodesEmpty, hint: l.nodesEmptyHint);

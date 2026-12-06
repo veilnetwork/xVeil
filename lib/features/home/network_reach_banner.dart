@@ -63,8 +63,8 @@ NetworkReach networkReach({
   required NodePhase phase,
   required int peers,
   required bool useBundledSeeds,
-  required int ownNodeCount,
-  required int configuredPeerCount,
+  required int? ownNodeCount,
+  required int? configuredPeerCount,
   required bool canBeReachedFirst,
   required Duration? connectedFor,
   DeviceDelegationState delegation = DeviceDelegationState.notApplicable,
@@ -251,9 +251,9 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
       phase: phase,
       peers: peers,
       useBundledSeeds: ref.watch(bundledSeedsChoiceProvider),
-      ownNodeCount: ref.watch(managedNodesProvider).asData?.value.length ?? 0,
+      ownNodeCount: knownManagedNodeCount(ref.watch(managedNodesProvider)),
       configuredPeerCount:
-          ref.watch(deniableBootProvider)?.bootstrapPeers.length ?? 0,
+          ref.watch(deniableBootProvider)?.bootstrapPeers.length,
       // Read, not watched: registration has no stream, and the peer count
       // above ticks often enough to carry this along with it.
       canBeReachedFirst:

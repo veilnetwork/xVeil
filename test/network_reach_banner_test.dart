@@ -17,8 +17,8 @@ void main() {
     NodePhase phase = NodePhase.connected,
     int peers = 0,
     bool useBundledSeeds = true,
-    int ownNodeCount = 0,
-    int configuredPeerCount = 0,
+    int? ownNodeCount = 0,
+    int? configuredPeerCount = 0,
     bool canBeReachedFirst = true,
     // Long enough that the "still looking" grace is not in the way of the
     // cases below, which are about WHAT the silence is rather than when.
@@ -88,6 +88,13 @@ void main() {
       reach(useBundledSeeds: false, configuredPeerCount: 1),
       NetworkReach.searching,
     );
+  });
+
+  test('an unknown count cannot prove that no entry point exists', () {
+    expect(reach(useBundledSeeds: false, ownNodeCount: null),
+        NetworkReach.searching);
+    expect(reach(useBundledSeeds: false, configuredPeerCount: null),
+        NetworkReach.searching);
   });
 
   test('a node that is up, has a way in, and has found nobody is offline', () {

@@ -20,23 +20,22 @@ class ManagedNodesController extends AsyncNotifier<List<ManagedNode>> {
   /// B's storage. A's server list is not something B is meant to know
   /// (report17 XV17-H3).
   late Storage _storage;
+  int _buildGeneration = 0;
 
   @override
   Future<List<ManagedNode>> build() async {
     // WATCHED: a switch rebuilds this notifier against the identity now shown.
-    _storage = ref.watch(storageProvider);
+    final storage = _storage = ref.watch(storageProvider);
+    _buildGeneration++;
     // The instance survives a rebuild, so this cache must not. It records what
     // was last written to the PREVIOUS identity's storage, and B's disk holds
     // something else entirely: left standing, it would suppress a real write
     // to B as "unchanged on disk".
     _lastPersisted = null;
-    try {
-      final raw = await _storage.getSetting(_kManagedNodesKey);
-      return ManagedNode.decodeList(raw);
-    } catch (_) {
-      // Storage not open (tests / pre-unlock) — empty registry.
-      return const [];
-    }
+    // Distinguish an absent registry from a failed or partial read. In the
+    // latter case AsyncError drives the retry view, not an editable empty list.
+    final raw = await storage.getSetting(_kManagedNodesKey);
+    return ManagedNode.decodeListForUpdate(raw);
   }
 
   /// Commit [nodes], then show them. Null on success, the failure text
@@ -53,7 +52,20 @@ class ManagedNodesController extends AsyncNotifier<List<ManagedNode>> {
   /// callers upsert from inside SSH flows that catch `SshException` and
   /// nothing else — making this throw would turn a settings write into an
   /// unhandled error in three places that have nothing to do with settings.
-  Future<String?> _persist(List<ManagedNode> nodes) async {
+  bool _current(Storage storage, int generation) =>
+      ref.mounted &&
+      _buildGeneration == generation &&
+      identical(_storage, storage) &&
+      identical(ref.read(storageProvider), storage);
+
+  Future<String?> _persist(
+    List<ManagedNode> nodes,
+    Storage storage,
+    int generation,
+  ) async {
+    if (!_current(storage, generation)) {
+      return 'Managed node registry changed before saving';
+    }
     final json = ManagedNode.encodeList(nodes);
     if (json == _lastPersisted) {
       state = AsyncData(nodes); // unchanged on disk; still the current list
@@ -61,12 +73,11 @@ class ManagedNodesController extends AsyncNotifier<List<ManagedNode>> {
     }
     // The storage this build belongs to, not whichever is active by the time
     // a queued mutation reaches the front.
-    final storage = _storage;
     try {
       await storage.putSetting(_kManagedNodesKey, json);
     } catch (e) {
       // Only OUR cache. See the guard below for why this is conditional.
-      if (identical(_storage, storage)) _lastPersisted = null;
+      if (_current(storage, generation)) _lastPersisted = null;
       return '$e';
     }
     // The write above went where it belonged: to the storage this operation
@@ -80,7 +91,7 @@ class ManagedNodesController extends AsyncNotifier<List<ManagedNode>> {
     // now belong to B, and publishing A's list into them put A's hosts, users
     // and TOFU host-key fingerprints on B's screen and, at the next B
     // mutation, into B's container (report18 XV18-H4).
-    if (!identical(_storage, storage)) return null;
+    if (!_current(storage, generation)) return null;
     _lastPersisted = json;
     state = AsyncData(nodes);
     return null;
@@ -104,16 +115,32 @@ class ManagedNodesController extends AsyncNotifier<List<ManagedNode>> {
   /// them does not matter, and every caller already awaits its own answer.
   Future<void> _tail = Future<void>.value();
 
-  Future<String?> _serialized(Future<String?> Function() mutate) {
-    // The storage this mutation was ASKED for. A queued one can reach the
-    // front after a switch, and a list read from A must not be written to B.
+  Future<String?> _serialized(
+    List<ManagedNode>? Function(List<ManagedNode>) mutate,
+  ) {
     final asked = _storage;
-    final next = _tail.then((_) {
-      if (!identical(_storage, asked)) return null;
-      return mutate();
+    final generation = _buildGeneration;
+    final next = _tail.then((_) async {
+      if (!_current(asked, generation)) return 'Managed node registry changed';
+      // A command can reach the queue before the asynchronous first read.
+      // Wait for that snapshot, never use Riverpod's previous/loading value
+      // (which can belong to a different identity after a rebuild).
+      try {
+        if (state.isLoading) {
+          await future.timeout(const Duration(seconds: 10));
+        }
+      } catch (_) {
+        return 'Managed node registry could not be read; existing records preserved';
+      }
+      if (!_current(asked, generation)) return 'Managed node registry changed';
+      final data = state.asData;
+      if (state.isLoading || state.hasError || data == null) {
+        return 'Managed node registry could not be read; existing records preserved';
+      }
+      final nodes = mutate(data.value);
+      if (nodes == null) return null;
+      return _persist(nodes, asked, generation);
     });
-    // The chain must not break on a failure, or one failed write stops every
-    // later one. Errors reach the caller through `next`.
     _tail = next.then((_) {}, onError: (Object _) {});
     return next;
   }
@@ -121,8 +148,7 @@ class ManagedNodesController extends AsyncNotifier<List<ManagedNode>> {
   /// Add a new node, or replace the existing one with the same id. Null on
   /// success, the failure text otherwise — see [_persist] for why this is
   /// returned and not thrown.
-  Future<String?> upsert(ManagedNode node) => _serialized(() async {
-    final cur = state.value ?? const [];
+  Future<String?> upsert(ManagedNode node) => _serialized((cur) {
     final idx = cur.indexWhere((n) => n.id == node.id);
     final next = [...cur];
     if (idx >= 0) {
@@ -130,7 +156,7 @@ class ManagedNodesController extends AsyncNotifier<List<ManagedNode>> {
     } else {
       next.add(node);
     }
-    return _persist(next);
+    return next;
   });
 
   /// Change the node with [id] by applying [change] to the record as it stands
@@ -154,23 +180,24 @@ class ManagedNodesController extends AsyncNotifier<List<ManagedNode>> {
   Future<String?> updateById(
     String id,
     ManagedNode Function(ManagedNode current) change,
-  ) => _serialized(() async {
-    final cur = state.value ?? const [];
+  ) => _serialized((cur) {
     final idx = cur.indexWhere((n) => n.id == id);
     if (idx < 0) return null;
     final next = [...cur];
     next[idx] = change(cur[idx]);
-    return _persist(next);
+    return next;
   });
 
   /// Drop the node with [id]. Null on success, the failure text otherwise.
-  Future<String?> remove(String id) => _serialized(() async {
-    final cur = state.value ?? const [];
-    return _persist(cur.where((n) => n.id != id).toList());
-  });
+  Future<String?> remove(String id) =>
+      _serialized((cur) => cur.where((n) => n.id != id).toList());
 }
 
 final managedNodesProvider =
     AsyncNotifierProvider<ManagedNodesController, List<ManagedNode>>(
       ManagedNodesController.new,
     );
+
+/// Only a completed, successful read can establish that the registry is empty.
+int? knownManagedNodeCount(AsyncValue<List<ManagedNode>> value) =>
+    value.isLoading || value.hasError ? null : value.asData?.value.length;

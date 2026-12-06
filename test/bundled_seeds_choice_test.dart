@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:xveil/core/ids.dart';
@@ -62,10 +63,11 @@ const _mine = BootstrapPeerCfg(
 
 /// A managed-nodes registry that answers a fixed list without a container.
 class _FakeManagedNodes extends ManagedNodesController {
-  _FakeManagedNodes(this._nodes);
+  _FakeManagedNodes(this._nodes, [this.readNodes]);
+  final Future<List<ManagedNode>> Function()? readNodes;
   final List<ManagedNode> _nodes;
   @override
-  Future<List<ManagedNode>> build() async => _nodes;
+  Future<List<ManagedNode>> build() async => readNodes == null ? _nodes : await readNodes!();
 }
 
 Widget _host({
@@ -73,11 +75,19 @@ Widget _host({
   List<ManagedNode> ownNodes = const [],
   List<BootstrapPeerCfg> configuredPeers = const [],
   Stream<int>? liveSessions,
+  Storage? storage,
+  StateProvider<Storage>? storageSelector,
+  Future<List<ManagedNode>> Function()? readNodes,
   required void Function(BuildContext, WidgetRef) onReady,
 }) => ProviderScope(
   overrides: [
     bundledSeedsChoiceProvider.overrideWith((ref) => useBundledSeeds),
-    managedNodesProvider.overrideWith(() => _FakeManagedNodes(ownNodes)),
+    managedNodesProvider.overrideWith(() => _FakeManagedNodes(ownNodes, readNodes)),
+    if (storageSelector != null)
+      storageProvider.overrideWith((ref) => ref.watch(storageSelector))
+    else
+      storageProvider.overrideWithValue(storage ?? _OpenSettingStorage()),
+    appControllerProvider.overrideWith(_RebootRefusingAppController.new),
     if (liveSessions != null)
       sessionCountProvider.overrideWith((_) => liveSessions),
     deniableBootProvider.overrideWithValue(
@@ -818,6 +828,66 @@ void main() {
       expect(await bundledSeedsAllowed(), isFalse);
     });
 
+    testWidgets('a failed registry read does not claim no nodes exist', (tester) async {
+      await setBundledSeedsAllowed(false);
+      await tester.pumpWidget(_host(
+        useBundledSeeds: false,
+        readNodes: () async => throw StateError('read failed'),
+        onReady: (context, ref) => maybeOfferBundledSeeds(context, ref),
+      ));
+      await tester.tap(find.text('go'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 10));
+      await tester.pumpAndSettle();
+      expect(find.byType(BundledSeedsReofferDialog), findsNothing);
+      expect(await bundledSeedsAllowed(), isFalse);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('a pending registry read cannot create a late prompt', (tester) async {
+      final pending = Completer<List<ManagedNode>>();
+      await tester.pumpWidget(_host(
+        useBundledSeeds: false,
+        readNodes: () => pending.future,
+        onReady: (context, ref) => maybeOfferBundledSeeds(context, ref),
+      ));
+      await tester.tap(find.text('go'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 6));
+      expect(find.byType(BundledSeedsReofferDialog), findsNothing);
+      pending.complete(const []);
+      await tester.pumpAndSettle();
+      expect(find.byType(BundledSeedsReofferDialog), findsNothing);
+    });
+
+    testWidgets('changing the active storage retires the old prompt', (tester) async {
+      final original = _OpenSettingStorage();
+      final replacement = _OpenSettingStorage();
+      await original.putSetting(kBundledSeedsSettingKey, 'false');
+      await replacement.putSetting(kBundledSeedsSettingKey, 'false');
+      final selector = StateProvider<Storage>((_) => original);
+      late WidgetRef captured;
+      await tester.pumpWidget(_host(
+        useBundledSeeds: false,
+        storageSelector: selector,
+        onReady: (context, ref) {
+          captured = ref;
+          maybeOfferBundledSeeds(context, ref);
+        },
+      ));
+      await tester.tap(find.text('go'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 10));
+      await tester.pumpAndSettle();
+      expect(find.byType(BundledSeedsReofferDialog), findsOneWidget);
+      captured.read(selector.notifier).state = replacement;
+      await tester.pumpAndSettle();
+      expect(find.byType(BundledSeedsReofferDialog), findsNothing);
+      expect(await original.getSetting(kBundledSeedsSettingKey), 'false');
+      expect(await replacement.getSetting(kBundledSeedsSettingKey), 'false');
+      expect(captured.read(bundledSeedsChoiceProvider), isFalse);
+    });
+
     testWidgets('declining without peers does prompt', (tester) async {
       await setBundledSeedsAllowed(false);
       await tester.pumpWidget(
@@ -956,10 +1026,13 @@ void main() {
       tester,
     ) async {
       await setBundledSeedsAllowed(false);
+      final storage = _OpenSettingStorage();
+      await storage.putSetting(kBundledSeedsSettingKey, 'false');
       late WidgetRef captured;
       await tester.pumpWidget(
         _host(
           useBundledSeeds: false,
+          storage: storage,
           onReady: (context, ref) {
             captured = ref;
             maybeOfferBundledSeeds(context, ref);
@@ -982,7 +1055,8 @@ void main() {
 
       // Both halves: what survives a restart, and what the boot config is
       // rebuilt from without waiting for one.
-      expect(await bundledSeedsAllowed(), isTrue);
+      expect(await storage.getSetting(kBundledSeedsSettingKey), 'true');
+      expect(await bundledSeedsAllowed(), isFalse);
       expect(captured.read(bundledSeedsChoiceProvider), isTrue);
     });
 

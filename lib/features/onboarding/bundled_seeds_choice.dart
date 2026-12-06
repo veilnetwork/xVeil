@@ -258,7 +258,9 @@ class _SeedsOption extends StatelessWidget {
 /// Only reached through [shouldOfferBundledSeeds], which is where the three
 /// states are decided. This is the surface for the one state that speaks.
 class BundledSeedsReofferDialog extends ConsumerStatefulWidget {
-  const BundledSeedsReofferDialog({super.key});
+  const BundledSeedsReofferDialog({super.key, this.lease});
+
+  final IdentityLease? lease;
 
   @override
   ConsumerState<BundledSeedsReofferDialog> createState() =>
@@ -271,15 +273,24 @@ class _BundledSeedsReofferDialogState
   bool _busy = false;
   bool _dismissScheduled = false;
 
+  late final _app = ref.read(appControllerProvider.notifier);
+  late final _lease = widget.lease ?? _app.leaseIdentity();
+  late final _storage = ref.read(storageProvider);
+
+  bool get _current =>
+      mounted &&
+      _app.holdsIdentity(_lease) &&
+      identical(ref.read(storageProvider), _storage);
+
   bool get _hasLivePeer =>
       (ref.read(sessionCountProvider).asData?.value ?? 0) > 0;
 
-  void _dismissIfConnected() {
+  void _dismissIfObsolete() {
     if (_busy || _dismissScheduled) return;
     _dismissScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _dismissScheduled = false;
-      if (!mounted || _busy || !_hasLivePeer) return;
+      if (!mounted || _busy || (_current && !_hasLivePeer)) return;
       final route = ModalRoute.of(context);
       if (route != null && route.isActive) {
         // Retire this exact dialog, not a newer route. This is not a change
@@ -296,9 +307,13 @@ class _BundledSeedsReofferDialogState
   /// branch is exactly how a "don't show this again" comes back next launch.
   Future<void> _keep() async {
     if (_busy) return;
+    if (!_current || _hasLivePeer) {
+      _dismissIfObsolete();
+      return;
+    }
     setState(() => _busy = true);
     if (_dontAsk) await setBundledSeedsReofferSuppressed(true);
-    if (mounted) Navigator.of(context).pop(false);
+    if (mounted) _finish(false);
   }
 
   /// Accept the shared seeds after all — and REBOOT the node onto them.
@@ -360,8 +375,8 @@ class _BundledSeedsReofferDialogState
   /// master, none of which was asked.
   Future<void> _accept() async {
     if (_busy) return;
-    if (_hasLivePeer) {
-      _dismissIfConnected();
+    if (!_current || _hasLivePeer) {
+      _dismissIfObsolete();
       return;
     }
     setState(() => _busy = true);
@@ -371,24 +386,23 @@ class _BundledSeedsReofferDialogState
     // failure notice.
     final l = AppL10n.of(context);
     final messenger = ScaffoldMessenger.of(context);
-    final navigator = Navigator.of(context);
-    final app = ref.read(appControllerProvider.notifier);
-    final saved = await setBundledSeedsAllowedFor(
-      ref.read(storageProvider),
-      true,
-    );
+    final saved = await setBundledSeedsAllowedInSpace(_storage, true);
     if (!mounted) return;
+    if (!_current) {
+      _finish(false);
+      return;
+    }
     if (!saved) {
       // Nothing was recorded, so nothing is applied and nothing is rebooted.
       // The refusal stands, which also means the prompt is still allowed to
       // speak next launch — the dead end only exists when the write succeeds.
       messenger.showSnackBar(SnackBar(content: Text(l.seedsSwitchSaveFailed)));
-      navigator.pop(false);
+      _finish(false);
       return;
     }
     ref.read(bundledSeedsChoiceProvider.notifier).state = true;
-    navigator.pop(true);
-    if (!await app.rebootHostedNodes()) {
+    _finish(true);
+    if (!await _app.rebootHostedNodes() && messenger.mounted) {
       // Recorded but not live. Long, because it is the only thing standing
       // between the person and an app that looks accepted and still does
       // nothing.
@@ -401,11 +415,24 @@ class _BundledSeedsReofferDialogState
     }
   }
 
+  void _finish(bool accepted) {
+    final route = ModalRoute.of(context);
+    final navigator = Navigator.of(context);
+    if (route?.isCurrent == true) {
+      navigator.pop(accepted);
+    } else if (route != null && route.isActive) {
+      navigator.removeRoute(route, accepted);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
-    if ((ref.watch(sessionCountProvider).asData?.value ?? 0) > 0) {
-      _dismissIfConnected();
+    ref.watch(appControllerProvider);
+    ref.watch(storageProvider);
+    final livePeers = ref.watch(sessionCountProvider).asData?.value ?? 0;
+    if (!_current || livePeers > 0) {
+      _dismissIfObsolete();
     }
     return AlertDialog(
       // The body has to say what BOTH answers cost, which is several lines, and
@@ -460,25 +487,36 @@ Future<void> maybeOfferBundledSeeds(BuildContext context, WidgetRef ref) async {
   // that never touched this — does no I/O at all for a prompt it cannot get.
   final useBundledSeeds = ref.read(bundledSeedsChoiceProvider);
   if (useBundledSeeds) return;
-  final suppressed = await bundledSeedsReofferSuppressed();
-  if (!context.mounted) return;
-  // Bounded, and the bound falls back to "nothing here". An identity that
-  // declined and has no entry point has an app that cannot work at all, so a
-  // registry read that will not answer must not be the reason nobody is told.
-  final ownNodes = await ref
-      .read(managedNodesProvider.future)
-      .then((list) => list.length)
-      .catchError((_) => 0);
-  if (!context.mounted) return;
+  final app = ref.read(appControllerProvider.notifier);
+  final lease = app.leaseIdentity();
+  final storage = ref.read(storageProvider);
+  bool current() =>
+      context.mounted &&
+      app.holdsIdentity(lease) &&
+      identical(ref.read(storageProvider), storage);
+  try {
+    final suppressed = await bundledSeedsReofferSuppressed().timeout(
+      const Duration(seconds: 5),
+      onTimeout: () => true,
+    );
+    if (suppressed) return;
+    if (!current()) return;
+    await ref
+        .read(managedNodesProvider.future)
+        .timeout(const Duration(seconds: 5));
+  } catch (_) {
+    // Unknown is not empty. The registry screen can report a read failure.
+    return;
+  }
+  if (!current()) return;
   if (!shouldOfferBundledSeeds(
-    useBundledSeeds: useBundledSeeds,
-    reofferSuppressed: suppressed,
-    ownNodeCount: ownNodes,
+    useBundledSeeds: ref.read(bundledSeedsChoiceProvider),
+    reofferSuppressed: false,
+    ownNodeCount: knownManagedNodeCount(ref.read(managedNodesProvider)),
     // What the boot config actually handed the node. The bundled seeds are not
     // in it for an identity that declined, so anything left here is an entry
     // point named by the operator, and it survives a restart.
-    configuredPeerCount:
-        ref.read(deniableBootProvider)?.bootstrapPeers.length ?? 0,
+    configuredPeerCount: ref.read(deniableBootProvider)?.bootstrapPeers.length,
     connectedPeerCount: ref.read(sessionCountProvider).asData?.value ?? 0,
   )) {
     return;
@@ -487,6 +525,6 @@ Future<void> maybeOfferBundledSeeds(BuildContext context, WidgetRef ref) async {
   await showDialog<bool>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => const BundledSeedsReofferDialog(),
+    builder: (_) => BundledSeedsReofferDialog(lease: lease),
   );
 }

@@ -212,7 +212,7 @@ class NetworkScreen extends ConsumerWidget {
           Consumer(
             builder: (context, ref, _) {
               final count =
-                  ref.watch(managedNodesProvider).asData?.value.length ?? 0;
+                  knownManagedNodeCount(ref.watch(managedNodesProvider)) ?? 0;
               return ListTile(
                 leading: const Icon(Icons.dns_outlined),
                 title: Text(l.networkNodesTitle),
@@ -820,10 +820,9 @@ class _NoWayToTheNetworkCard extends ConsumerWidget {
       // The card answers "why is nothing working", which a silenced prompt does
       // not stop being a fair question — so suppression is not consulted.
       reofferSuppressed: false,
-      ownNodeCount: ref.watch(managedNodesProvider).asData?.value.length ?? 0,
-      configuredPeerCount:
-          (ref.watch(deniableBootProvider)?.bootstrapPeers.length ?? 0) +
-          livePeers,
+      ownNodeCount: knownManagedNodeCount(ref.watch(managedNodesProvider)),
+      configuredPeerCount: ref.watch(deniableBootProvider)?.bootstrapPeers.length,
+      connectedPeerCount: livePeers,
     )) {
       return const SizedBox.shrink();
     }

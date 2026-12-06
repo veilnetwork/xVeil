@@ -135,6 +135,40 @@ class ManagedNode {
   static String encodeList(List<ManagedNode> nodes) =>
       jsonEncode([for (final n in nodes) n.toJson()]);
 
+  /// Read a registry that may subsequently be rewritten in full. Unlike
+  /// [decodeList], a partially decoded registry is not an editable snapshot:
+  /// writing it back would discard the records that could not be decoded.
+  static List<ManagedNode> decodeListForUpdate(String? raw) {
+    if (raw == null || raw.isEmpty) return const [];
+    final Object? parsed;
+    try {
+      parsed = jsonDecode(raw);
+    } catch (_) {
+      throw const FormatException('Invalid managed node registry JSON');
+    }
+    if (parsed is! List) {
+      throw const FormatException('Managed node registry is not a list');
+    }
+    final out = <ManagedNode>[];
+    final ids = <String>{};
+    for (final entry in parsed) {
+      if (entry is! Map<String, dynamic>) {
+        throw const FormatException('Invalid managed node record');
+      }
+      final ManagedNode node;
+      try {
+        node = ManagedNode.fromJson(entry);
+      } catch (_) {
+        throw const FormatException('Invalid managed node record');
+      }
+      if (node.id.isEmpty || !ids.add(node.id)) {
+        throw const FormatException('Missing or duplicate managed node id');
+      }
+      out.add(node);
+    }
+    return out;
+  }
+
   /// Decode the registry, QUARANTINING a record rather than the whole list.
   ///
   /// `fromJson` throws on a record with no `id`, and the throw used to escape

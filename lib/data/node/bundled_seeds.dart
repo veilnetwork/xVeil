@@ -152,6 +152,9 @@ List<BootstrapPeerCfg> resolveBootstrapPeers({
 ///     list by construction, so anything left is an entry point the operator
 ///     named themselves (`XVEIL_BOOTSTRAP_PEERS`).
 ///
+/// Unknown counts (null) are not evidence that the operator configured
+/// nothing. Never turn a read or initialization fault into a privacy-choice
+/// re-offer.
 /// A live peer is not a persistent bootstrap choice. It can nevertheless
 /// disprove this warning for the current session: a manually added runtime
 /// peer can already have connected, and the connection may appear after the
@@ -159,8 +162,8 @@ List<BootstrapPeerCfg> resolveBootstrapPeers({
 bool shouldOfferBundledSeeds({
   required bool useBundledSeeds,
   required bool reofferSuppressed,
-  required int ownNodeCount,
-  required int configuredPeerCount,
+  required int? ownNodeCount,
+  required int? configuredPeerCount,
   int connectedPeerCount = 0,
 }) {
   if (useBundledSeeds) return false;
