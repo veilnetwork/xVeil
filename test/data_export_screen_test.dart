@@ -32,6 +32,11 @@ import 'package:xveil/state/providers.dart';
 
 class _App extends AppController {
   bool ours = true;
+  void invalidateIdentity() {
+    ours = false;
+    state = state.copyWith();
+  }
+
   @override
   AppState build() => AppState(
     AppPhase.ready,
@@ -380,10 +385,12 @@ void main() {
         'not-downloaded.bin',
         Uint8List.fromList([1, 2, 3]),
       );
-      await container.read(storageProvider).storeFile(
-        '$kContentManifestFilePrefix${manifest.contentId}',
-        utf8.encode(jsonEncode(manifest.toJson())),
-      );
+      await container
+          .read(storageProvider)
+          .storeFile(
+            '$kContentManifestFilePrefix${manifest.contentId}',
+            utf8.encode(jsonEncode(manifest.toJson())),
+          );
 
       await tester.tap(find.text(l.transferExportOpen));
       await tester.pumpAndSettle();
@@ -445,6 +452,35 @@ void main() {
         final header = await DataImporter.inspect(Stream.value(data.bytes));
         expect(header.includesIdentity, isFalse);
       });
+      await tester.pumpWidget(const SizedBox());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    'identity change aborts destination without waiting for its pending finish',
+    (tester) async {
+      final document = _Document();
+      await mount(tester, (_) async => document);
+      await tester.tap(find.text(l.transferExportOpen));
+      for (var i = 0; i < 40 && !document.finishing.isCompleted; i++) {
+        await tester.pump();
+      }
+      expect(document.finishing.isCompleted, isTrue);
+      app.invalidateIdentity();
+      await tester.pump();
+      expect(document.aborts, 1);
+      document.release.complete();
+      await tester.pumpAndSettle();
+      expect(document.aborts, 1);
+      expect(find.text(l.transferIdentitySwitched), findsWidgets);
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is Text && (w.data ?? '').startsWith('Written:'),
+        ),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),

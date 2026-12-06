@@ -147,6 +147,22 @@ class DataExportReport {
   final int contentManifests;
 }
 
+/// Seal each awaited source read to the captured operation. In particular a
+/// sealed archive can buffer many records before its next output callback.
+class _ExportReadFence {
+  const _ExportReadFence(this.checkCurrent);
+  final void Function()? checkCurrent;
+
+  void check() => checkCurrent?.call();
+
+  Future<T> read<T>(Future<T> Function() load) async {
+    check();
+    final value = await load();
+    check();
+    return value;
+  }
+}
+
 /// Reads an open space and writes it as an archive.
 class DataExporter {
   DataExporter({
@@ -211,18 +227,19 @@ class DataExporter {
   /// settingsKeys enumerates the raw namespace, including file metadata and
   /// cursors. getSetting and the transfer allowlists take the logical name
   /// beneath exactly one set: prefix instead.
-  Future<List<String>> _storedSettingNames() async => [
-    for (final key in await _storage.settingsKeys())
+  Future<List<String>> _storedSettingNames(_ExportReadFence fence) async => [
+    for (final key in await fence.read(_storage.settingsKeys))
       if (key.startsWith('set:')) key.substring('set:'.length),
   ];
 
   /// Count what is there without reading attachment payloads.
-  Future<DataExportPlan> plan() async {
-    final conversations = await _storage.loadConversations();
+  Future<DataExportPlan> plan({void Function()? checkCurrent}) async {
+    final fence = _ExportReadFence(checkCurrent);
+    final conversations = await fence.read(_storage.loadConversations);
     var messages = 0;
     final attachments = <String>{};
     for (final c in conversations) {
-      final rows = await _storage.loadMessages(c.id);
+      final rows = await fence.read(() => _storage.loadMessages(c.id));
       messages += rows.length;
       for (final row in rows) {
         attachments.addAll(_attachmentIds(row));
@@ -232,28 +249,30 @@ class DataExporter {
     // the preview promise settings the export then dropped in silence — and a
     // count is exactly what a person checks the archive against afterwards
     // (report24 CH-W1).
-    final settings = (await _storedSettingNames())
+    final settings = (await _storedSettingNames(fence))
         .where(
           (k) => _syncedSettingKeys.contains(k) || isTransferableSetting(k),
         )
         .toList();
-    final calls = await _storage.callLogEntries();
+    final calls = await fence.read(_storage.callLogEntries);
 
     var files = 0;
     var oversize = 0;
     var fileBytes = 0;
-    final snapshot = await _storage.sharedContentReferenceSnapshot();
+    final snapshot = await fence.read(_storage.sharedContentReferenceSnapshot);
     for (final id in {
       ...snapshot.storedContentIds,
       ...attachments,
     }.where(isTransferableFileId)) {
-      final size = await _storage.fileSize(id);
-      if (size == null || !await _storage.hasFile(id)) continue;
+      final size = await fence.read(() => _storage.fileSize(id));
+      if (size == null || !await fence.read(() => _storage.hasFile(id))) {
+        continue;
+      }
       if (size > _fileCeiling) {
         oversize++;
         continue;
       }
-      if (!_canExportPayload(size, await _readManifest(id))) continue;
+      if (!_canExportPayload(size, await _readManifest(id, fence))) continue;
       files++;
       fileBytes += size;
     }
@@ -262,12 +281,12 @@ class DataExporter {
     var groupCount = 0;
     var groupBytes = 0;
     if (groups != null) {
-      groupCount = (await groups.archivableGroupIds()).length;
-      groupBytes = await groups.archivableGroupBytes();
+      groupCount = (await fence.read(groups.archivableGroupIds)).length;
+      groupBytes = await fence.read(groups.archivableGroupBytes);
     }
     var cloudRows = 0;
     for (final layer in _cloud) {
-      cloudRows += (await layer.archivableCloudEvents()).length;
+      cloudRows += (await fence.read(layer.archivableCloudEvents)).length;
     }
 
     return DataExportPlan(
@@ -297,9 +316,12 @@ class DataExporter {
     String? label,
     void Function(int done, int total)? onProgress,
     TransferSeal? cost,
+    void Function()? checkCurrent,
   }) async {
-    final identity = includeIdentity ? await _readIdentity() : null;
-    final counted = await plan();
+    final fence = _ExportReadFence(checkCurrent);
+    fence.check();
+    final identity = includeIdentity ? await _readIdentity(fence) : null;
+    final counted = await plan(checkCurrent: checkCurrent);
     var written = 0;
     var total =
         counted.contacts * 2 +
@@ -313,8 +335,10 @@ class DataExporter {
 
     final writer = await DataTransferWriter.open(
       sink: (b) async {
+        fence.check();
         bytes += b.length;
         await sink(b);
+        fence.check();
       },
       header: TransferHeader(
         createdMs: _now(),
@@ -337,6 +361,7 @@ class DataExporter {
 
     var records = 0;
     void step() {
+      fence.check();
       written++;
       onProgress?.call(written, total);
     }
@@ -360,6 +385,7 @@ class DataExporter {
     int nextArchiveStamp() => ++archiveOrder;
 
     Future<void> emit(DeviceSyncEvent e) async {
+      fence.check();
       await writer.add(
         TransferRecord(kind: TransferRecordKind.sync, meta: {'b': e.toBody()}),
       );
@@ -367,7 +393,7 @@ class DataExporter {
     }
 
     // 1. Who this is.
-    final profile = await _storage.loadProfile();
+    final profile = await fence.read(_storage.loadProfile);
     if (profile != null) {
       await writer.add(
         TransferRecord(
@@ -406,10 +432,7 @@ class DataExporter {
       // even when it is not sealed.
       if (identity.credential case final bundle?) {
         await writer.add(
-          TransferRecord(
-            kind: TransferRecordKind.credential,
-            payload: bundle,
-          ),
+          TransferRecord(kind: TransferRecordKind.credential, payload: bundle),
         );
         records++;
       }
@@ -418,8 +441,8 @@ class DataExporter {
 
     // 3. Settings. Keys registered with device-group sync travel as events, so
     //    they merge by the same rule online sync uses; the rest travel raw.
-    for (final key in await _storedSettingNames()) {
-      final value = await _storage.getSetting(key);
+    for (final key in await _storedSettingNames(fence)) {
+      final value = await fence.read(() => _storage.getSetting(key));
       if (value == null) continue;
       if (_syncedSettingKeys.contains(key)) {
         await emit(
@@ -449,7 +472,7 @@ class DataExporter {
     // legacy message files use UUIDs. Keep GC policy out of backup policy.
     final attachments = <String>{};
     // 4. Conversations: the contact, where it was read to, and the messages.
-    for (final conversation in await _storage.loadConversations()) {
+    for (final conversation in await fence.read(_storage.loadConversations)) {
       final contact = conversation.peer;
       final peerHex = contact.nodeId.hex;
       {
@@ -482,7 +505,9 @@ class DataExporter {
       }
       step();
 
-      final readAt = await _storage.readMarker(conversation.id);
+      final readAt = await fence.read(
+        () => _storage.readMarker(conversation.id),
+      );
       if (readAt > 0) {
         await emit(
           DeviceSyncEvent(
@@ -497,7 +522,9 @@ class DataExporter {
       }
       step();
 
-      for (final message in await _storage.loadMessages(conversation.id)) {
+      for (final message in await fence.read(
+        () => _storage.loadMessages(conversation.id),
+      )) {
         attachments.addAll(_attachmentIds(message));
         await emit(_mirrorOf(peerHex, message));
         step();
@@ -505,7 +532,7 @@ class DataExporter {
     }
 
     // 5. The call journal.
-    for (final entry in await _storage.callLogEntries()) {
+    for (final entry in await fence.read(_storage.callLogEntries)) {
       await emit(
         DeviceSyncEvent(
           kind: DeviceSyncKind.callLog,
@@ -528,8 +555,8 @@ class DataExporter {
     final skippedGroups = <String>[];
     final groups = _groups;
     if (groups != null) {
-      for (final gid in await groups.archivableGroupIds()) {
-        final snapshot = await groups.archiveSnapshot(gid);
+      for (final gid in await fence.read(groups.archivableGroupIds)) {
+        final snapshot = await fence.read(() => groups.archiveSnapshot(gid));
         if (snapshot == null) continue;
         final payload = Uint8List.fromList(utf8.encode(snapshot));
         if (payload.length > kTransferMaxRecordBytes) {
@@ -560,7 +587,7 @@ class DataExporter {
     //    they ride the same `sync` record every conversation does.
     var cloudRows = 0;
     for (final layer in _cloud) {
-      for (final event in await layer.archivableCloudEvents()) {
+      for (final event in await fence.read(layer.archivableCloudEvents)) {
         await emit(event);
         cloudRows++;
         step();
@@ -579,12 +606,12 @@ class DataExporter {
     final skipped = <String>[];
     var files = 0;
     var manifests = 0;
-    final snapshot = await _storage.sharedContentReferenceSnapshot();
+    final snapshot = await fence.read(_storage.sharedContentReferenceSnapshot);
     for (final id in {
       ...snapshot.storedContentIds,
       ...attachments,
     }.where(isTransferableFileId)) {
-      final descriptor = await _readManifest(id);
+      final descriptor = await _readManifest(id, fence);
       if (descriptor.bytes case final bytes?) {
         await writer.add(
           TransferRecord(
@@ -600,10 +627,10 @@ class DataExporter {
         step();
         continue;
       }
-      final size = await _storage.fileSize(id);
+      final size = await fence.read(() => _storage.fileSize(id));
       if (size == null ||
           size > _fileCeiling ||
-          !await _storage.hasFile(id) ||
+          !await fence.read(() => _storage.hasFile(id)) ||
           !_canExportPayload(size, descriptor)) {
         skipped.add(id);
         continue;
@@ -612,14 +639,16 @@ class DataExporter {
         kind: TransferRecordKind.file,
         meta: {'id': id},
         length: size,
-        payload: _fileChunks(id, size, descriptor.manifest),
+        payload: _fileChunks(id, size, descriptor.manifest, fence),
       );
       records++;
       files++;
       step();
     }
 
+    fence.check();
     await writer.close();
+    fence.check();
     return DataExportReport(
       records: records,
       files: files,
@@ -658,12 +687,16 @@ class DataExporter {
     ?message.fileContentId,
   }.where((id) => _attachmentFileId.hasMatch(id));
 
-  Future<({String config, Uint8List? credential})> _readIdentity() async {
-    final config = await _storage.loadNodeConfig();
+  Future<({String config, Uint8List? credential})> _readIdentity(
+    _ExportReadFence fence,
+  ) async {
+    final config = await fence.read(_storage.loadNodeConfig);
     if (config == null || config.trim().isEmpty) {
       throw const DocumentExportException('archive-identity');
     }
-    final credential = await readSovereignCredential(_storage);
+    final credential = await fence.read(
+      () => readSovereignCredential(_storage),
+    );
     final bundle = credential.bundle;
     // A linked device's transport config cannot recreate its public identity.
     final deviceId = _localDeviceNodeIdHex;
@@ -675,14 +708,19 @@ class DataExporter {
     return (config: config, credential: bundle);
   }
 
-  Future<_ArchiveManifest> _readManifest(String id) async {
+  Future<_ArchiveManifest> _readManifest(
+    String id,
+    _ExportReadFence fence,
+  ) async {
     final key = '$kContentManifestFilePrefix$id';
-    final bytes = await _storage.loadFile(key, maxBytes: kMaxStoredFileBytes);
+    final bytes = await fence.read(
+      () => _storage.loadFile(key, maxBytes: kMaxStoredFileBytes),
+    );
     final manifest = archivedFileManifest(id, bytes);
     final recorded =
         bytes != null ||
-        await _storage.fileSize(key) != null ||
-        await _storage.hasFile(key);
+        await fence.read(() => _storage.fileSize(key)) != null ||
+        await fence.read(() => _storage.hasFile(key));
     return (
       bytes: manifest == null ? null : bytes,
       manifest: manifest,
@@ -700,13 +738,16 @@ class DataExporter {
     String id,
     int size,
     ContentManifest? manifest,
+    _ExportReadFence fence,
   ) async* {
     const window = 1 << 20;
     var offset = 0;
     final blockSize = manifest?.pieceSize ?? window;
     while (offset < size) {
       final want = (size - offset).clamp(0, blockSize);
-      final chunk = await _storage.readFileRange(id, offset, want);
+      final chunk = await fence.read(
+        () => _storage.readFileRange(id, offset, want),
+      );
       if (chunk == null || chunk.length != want) {
         throw const DocumentExportException('source-integrity');
       }

@@ -70,6 +70,7 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
   String? _result;
   String? _error;
   DataExportCancellation? _exportCancellation;
+  IdentityLease? _exportLease;
   DataTransferReader? _importPreview;
   bool _exporting = false;
   bool _importing = false;
@@ -83,20 +84,31 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
       ..showSnackBar(SnackBar(content: Text(text)));
   }
 
-  @override
-  void dispose() {
-    unawaited(_importPreview?.close(ignoreFailure: true));
+  void _cancelExport() {
     unawaited(
       _exportCancellation?.cancel().catchError((Object error) {
         devLog(() => 'transfer: export cleanup failed (${error.runtimeType})');
       }),
     );
+  }
+
+  @override
+  void dispose() {
+    unawaited(_importPreview?.close(ignoreFailure: true));
+    _cancelExport();
     super.dispose();
   }
 
   @override
   void initState() {
     super.initState();
+    ref.listenManual(appControllerProvider, (_, _) {
+      final lease = _exportLease;
+      if (lease != null && !ref.holdsIdentity(lease)) _cancelExport();
+    });
+    ref.listenManual(storageProvider, (previous, next) {
+      if (previous != null && !identical(previous, next)) _cancelExport();
+    });
     unawaited(_loadPlan());
     unawaited(_loadCredentialKind());
   }
@@ -141,11 +153,16 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
   }
 
   Future<void> _loadCredentialKind() async {
+    final lease = ref.leaseIdentity();
     final svc = ref.read(groupServiceProvider);
     if (svc == null) return;
     try {
       final kind = await svc.sovereignCredentialKind();
-      if (mounted) setState(() => _credentialKind = kind);
+      if (mounted &&
+          ref.holdsIdentity(lease) &&
+          identical(ref.read(groupServiceProvider), svc)) {
+        setState(() => _credentialKind = kind);
+      }
     } catch (_) {
       // Unknown stays unknown: a wrong instruction here is worse than none,
       // because the person acts on it and finds out a year later.
@@ -172,18 +189,30 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
   ];
 
   Future<void> _loadPlan() async {
+    final lease = ref.leaseIdentity();
+    final storage = _storage;
+    bool current() =>
+        mounted &&
+        ref.holdsIdentity(lease) &&
+        identical(ref.read(storageProvider), storage);
+    void check() {
+      if (!current()) throw const DataExportCancelled();
+    }
+
     try {
+      final self = await _selfHex();
+      check();
       final plan = await DataExporter(
-        storage: _storage,
-        nodeIdHex: await _selfHex(),
+        storage: storage,
+        nodeIdHex: self,
         syncedSettingKeys: ref
             .read(deviceSettingsSyncHubProvider)
             .syncedKeys
             .toSet(),
-      ).plan();
-      if (mounted) setState(() => _plan = plan);
+      ).plan(checkCurrent: check);
+      if (current()) setState(() => _plan = plan);
     } catch (e) {
-      if (mounted) setState(() => _error = shownCause(e, kind: 'transfer'));
+      if (current()) setState(() => _error = shownCause(e, kind: 'transfer'));
     }
   }
 
@@ -200,6 +229,7 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
     IdentityLease? lease;
     final cancellation = DataExportCancellation();
     _exportCancellation = cancellation;
+    _exportLease = ref.leaseIdentity();
     try {
       final owner = await _operationOwner();
       lease = owner.lease;
@@ -276,6 +306,7 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
       }
     } finally {
       _exportCancellation = null;
+      _exportLease = null;
       if (mounted) {
         setState(() {
           _busy = null;

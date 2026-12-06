@@ -20,6 +20,7 @@ import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/chat_file_export.dart';
 import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/domain/data_transfer.dart';
+import 'package:xveil/domain/identity.dart';
 import 'package:xveil/state/data_export.dart';
 import 'package:xveil/state/data_export_destination.dart';
 
@@ -60,19 +61,45 @@ Future<ExportDocument?> _openTestExport(
   // The actual picker lets users review inherited directory access.
   reviewAccess: Platform.isWindows
       ? (failure) async =>
-          failure.aclWarnings.isNotEmpty &&
-          failure.aclWarnings.every((warning) => warning.directory)
+            failure.aclWarnings.isNotEmpty &&
+            failure.aclWarnings.every((warning) => warning.directory)
       : null,
 );
 
 class _HeldStorage extends HiddenVolumeStorage {
   _HeldStorage() : super.fromStore(FakeKvLogStore());
   final entered = Completer<void>(), release = Completer<void>();
+  int messageReads = 0;
+  @override
+  Future<List<Message>> loadMessages(String conversationId, {int? limit}) {
+    messageReads++;
+    return super.loadMessages(conversationId, limit: limit);
+  }
+
   @override
   Future<List<Conversation>> loadConversations() async {
     if (!entered.isCompleted) entered.complete();
     await release.future;
     return super.loadConversations();
+  }
+}
+
+class _HeldProfileStorage extends HiddenVolumeStorage {
+  _HeldProfileStorage() : super.fromStore(FakeKvLogStore());
+  final entered = Completer<void>(), release = Completer<void>();
+  int settingReads = 0;
+
+  @override
+  Future<UserProfile?> loadProfile() async {
+    entered.complete();
+    await release.future;
+    return super.loadProfile();
+  }
+
+  @override
+  Future<List<String>> settingsKeys() {
+    settingReads++;
+    return super.settingsKeys();
   }
 }
 
@@ -424,6 +451,42 @@ void main() {
       source.release.complete();
       await assertion;
       expect(aborts, 1, reason: 'abort is idempotent');
+      expect(source.messageReads, 0, reason: 'stop counting after retirement');
+    },
+  );
+
+  test(
+    'sealed export checks retirement before reading another record',
+    () async {
+      final source = _HeldProfileStorage();
+      final writer = await exporter(storage: source);
+      var cancelled = false, writes = 0, steps = 0;
+      final result = writer.run(
+        sink: (_) async => writes++,
+        password: 'fixture',
+        includeFiles: false,
+        cost: TransferSeal(
+          salt: Uint8List(16),
+          memoryKib: 1024,
+          iterations: 1,
+          parallelism: 1,
+          chunkBytes: 64 * 1024,
+        ),
+        checkCurrent: () {
+          if (cancelled) throw const DataExportCancelled();
+        },
+        onProgress: (_, _) => steps++,
+      );
+      final failed = expectLater(result, throwsA(isA<DataExportCancelled>()));
+      await source.entered.future;
+      final initialSettingReads = source.settingReads;
+      final initialWrites = writes;
+      cancelled = true;
+      source.release.complete();
+      await failed;
+      expect(source.settingReads, initialSettingReads);
+      expect(writes, initialWrites);
+      expect(steps, 0);
     },
   );
 
@@ -629,7 +692,11 @@ void main() {
         'xveil-export-integrity-',
       );
       addTearDown(() => dir.deleteSync(recursive: true));
-      final target = _existingExport(dir, 'attachment.bin', 'previous document');
+      final target = _existingExport(
+        dir,
+        'attachment.bin',
+        'previous document',
+      );
       FilePickerPlatform.instance = _LocalPicker(target.path);
       final storage = HiddenVolumeStorage.fromStore(FakeKvLogStore());
       addTearDown(storage.close);
