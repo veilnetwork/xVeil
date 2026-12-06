@@ -389,6 +389,24 @@ void main() {
     expect(h.punchCalls, isEmpty);
     expect(h.admitted, isTrue);
   });
+  test('same-LAN candidate beats virtual adapters without a public address',
+      () async {
+    final h = _Harness(addresses: ['192.168.1.54', '10.9.5.82']);
+    addTearDown(h.svc.dispose);
+    final peer = _peer(9);
+    final uris = [
+      _inviteUri(9, host: '172.27.64.1'),
+      _inviteUri(9, host: '192.168.1.46'),
+      _inviteUri(9, host: '172.27.16.1'),
+    ];
+    h.joinHandler = (uri) async {
+      if (uri == uris[1]) h.admitted = true;
+    };
+    h.messaging.onP2PEndpoints!(peer, jsonEncode({'v': 1, 'ts': 1, 'e': uris}));
+    await pumpEventQueue();
+    expect(h.joined, [uris[1]]);
+    expect(await h.svc.ensureReady(peer), isTrue);
+  });
   test('contact list failure preserves own-device announcements', () async {
     final h = _Harness()
       ..acceptedError = StateError('contact read unavailable')

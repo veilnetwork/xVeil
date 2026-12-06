@@ -1390,7 +1390,11 @@ class P2PEndpointService {
     final public = uris.where(
       (uri) => hosts[uri] != null && !_isPrivateV4(hosts[uri]!),
     );
-    if (private.isEmpty || public.isEmpty) return uris;
+    // Do not require a public candidate to rank LAN addresses. A desktop
+    // commonly advertises only private addresses, including unrelated VM and
+    // VPN adapters. In that case preserving interface order can replace a
+    // viable LAN dial with an unreachable virtual-adapter address.
+    if (private.isEmpty) return uris;
     final local = await _readLocalAddresses(const Duration(milliseconds: 200));
     String subnet(String ip) => ip.split('.').take(3).join('.');
     final subnets = local.map(subnet).toSet();
