@@ -20,6 +20,7 @@ import '../../domain/public_directory_pointer.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/public_directory_providers.dart';
 import '../../state/public_directory_service.dart';
+import '../../state/providers.dart' show storageProvider;
 import '../../domain/chat.dart';
 import '../../domain/cloud_collection_crdt.dart';
 import '../../domain/cloud_document.dart';
@@ -164,9 +165,20 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
     final directory = ref.read(publicDirectoryServiceProvider);
     if (directory != null) {
       unawaited(
-        directory.start().then((_) {
-          if (mounted) setState(() {});
-        }),
+        directory.start().then<void>(
+          (_) {
+            if (mounted && identical(_publicDirectory, directory)) {
+              setState(() {});
+            }
+          },
+          onError: (Object _, StackTrace _) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && identical(_publicDirectory, directory)) {
+                _notice(AppL10n.of(context).cloudPublicDirStateUnavailable);
+              }
+            });
+          },
+        ),
       );
     }
   }
@@ -627,9 +639,17 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
     try {
       await directory.start();
       await directory.withdraw();
-      if (mounted) _notice(l.cloudPublicDirUnpublished);
+      if (mounted && identical(_publicDirectory, directory)) {
+        _notice(
+          directory.status.isPublished
+              ? l.cloudPublicDirWithdrawPending
+              : l.cloudPublicDirUnpublished,
+        );
+      }
     } catch (_) {
-      if (mounted) _notice(AppL10n.of(context).cloudPublicDirFailed);
+      if (mounted && identical(_publicDirectory, directory)) {
+        _notice(l.cloudPublicDirWithdrawPending);
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -707,6 +727,7 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
 
   Future<void> _deleteFolder(CloudFolder folder) async {
     final service = _service;
+    final directory = _publicDirectory;
     if (service == null) return;
     final l = AppL10n.of(context);
     final confirmed = await showDialog<bool>(
@@ -726,7 +747,12 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true ||
+        !mounted ||
+        !identical(_service, service) ||
+        !identical(_publicDirectory, directory)) {
+      return;
+    }
     try {
       // Deleting the folder that is currently published as a public directory
       // must also stop publishing + revoke its share — otherwise it would keep
@@ -739,7 +765,33 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
       // said "nothing published" for a folder that was. The delete went
       // through, the late restore republished the pointer, and the bearer
       // share kept serving for its seven days.
-      await _publicDirectory?.withdrawIfFolder(folder.id);
+      if (directory == null) {
+        final saved = await PublicDirectoryService.readSavedStatus(
+          ref.read(storageProvider).getSetting,
+        );
+        if (!mounted ||
+            !identical(_service, service) ||
+            !identical(_publicDirectory, directory)) {
+          return;
+        }
+        if (saved.isPublished &&
+            (saved.folderId == null || saved.folderId == folder.id)) {
+          _notice(l.cloudPublicDirWithdrawPending);
+          return;
+        }
+      } else {
+        await directory.withdrawIfFolder(folder.id);
+      }
+      if (!mounted ||
+          !identical(_service, service) ||
+          !identical(_publicDirectory, directory)) {
+        return;
+      }
+      if (directory?.status.folderId == folder.id &&
+          directory!.status.isPublished) {
+        _notice(l.cloudPublicDirWithdrawPending);
+        return;
+      }
       final fallback = service.effectiveFolderParents()[folder.id];
       await service.deleteFolder(folder.id);
       if (mounted && _openFolderId == folder.id) {

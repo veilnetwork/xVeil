@@ -4692,6 +4692,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
           return _json(req, {
             'ok': true,
             'published': s.isPublished,
+            'withdrawalPending': s.withdrawalPending,
             if (s.title != null) 'title': s.title,
             if (s.shareId != null) 'shareId': s.shareId,
             if (s.lastPublishedAtMs != null) 'ts': s.lastPublishedAtMs,
@@ -4728,7 +4729,10 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
           return _json(req, {'ok': ok, 'shareId': share.shareId});
         case 'withdraw':
           await dir.withdraw();
-          return _json(req, {'ok': true});
+          return _json(req, {
+            'ok': !dir.status.isPublished,
+            'withdrawalPending': dir.status.withdrawalPending,
+          });
         case 'resolve':
           final pointer = q['node'] != null
               ? await dir.resolveByNodeId(NodeId.fromHex(q['node']!))

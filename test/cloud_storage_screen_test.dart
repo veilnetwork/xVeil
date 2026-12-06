@@ -27,6 +27,9 @@ import 'package:xveil/domain/cloud_document_replication.dart';
 import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/domain/device_sync.dart';
 import 'package:xveil/state/cloud_capability_service.dart';
+import 'package:xveil/state/public_directory_service.dart';
+import 'package:xveil/state/public_directory_providers.dart';
+import 'package:xveil/state/providers.dart' show storageProvider;
 import 'package:xveil/features/storage/cloud_item_actions.dart';
 import 'package:xveil/features/storage/cloud_storage_screen.dart';
 import 'package:xveil/features/storage/cloud_note_editor.dart';
@@ -195,6 +198,34 @@ class _CapNetwork implements CloudCapabilityNetworkPort {
     required int endpointId,
   }) async =>
       Uint8List.fromList(crypto.sha256.convert(utf8.encode(alias)).bytes);
+}
+
+class _DirectoryFixture implements PublicDirectoryService {
+  _DirectoryFixture(this.status);
+  @override
+  PublicDirectoryStatus status;
+  bool withdrawalSucceeds = false;
+  int attempts = 0;
+
+  @override
+  Future<void> start() async {}
+
+  @override
+  Future<PublicDirectoryStatus> withdraw() async {
+    attempts++;
+    final previous = status;
+    status = withdrawalSucceeds
+        ? const PublicDirectoryStatus()
+        : previous.pendingWithdrawal();
+    return previous;
+  }
+
+  @override
+  Future<PublicDirectoryStatus?> withdrawIfFolder(String folderId) async =>
+      status.folderId == folderId ? withdraw() : null;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _ShareFixture implements CloudCapabilityService {
@@ -431,11 +462,20 @@ void main() {
     return (service: service, folder: folder, item: item, close: close);
   }
 
-  Future<AppL10n> showShareCloud(WidgetTester tester, CloudService cloud, _ShareFixture capabilities) async {
+  Future<AppL10n> showShareCloud(
+    WidgetTester tester,
+    CloudService cloud,
+    _ShareFixture capabilities, {
+    PublicDirectoryService? directory,
+    HiddenVolumeStorage? localStorage,
+  }) async {
     await tester.pumpWidget(ProviderScope(
       overrides: [
         cloudServiceProvider.overrideWithValue(cloud),
         cloudCapabilityServiceProvider.overrideWithValue(capabilities),
+        if (directory != null)
+          publicDirectoryServiceProvider.overrideWithValue(directory),
+        if (localStorage != null) storageProvider.overrideWithValue(localStorage),
       ],
       child: const MaterialApp(
         locale: Locale('en'),
@@ -454,6 +494,113 @@ void main() {
     await tester.tap(find.text(folder ? l.cloudFolderShare : l.cloudPublicLink));
     await tester.pump();
   }
+
+  testWidgets(
+    'unconfirmed directory withdrawal is not success or permission to delete',
+    (tester) async {
+      final fixture = await shareCloud(tester, fileInsideFolder: true);
+      final directory = _DirectoryFixture(
+        PublicDirectoryStatus(
+          folderId: fixture.folder.id,
+          shareId: 'fixture-directory',
+          link: 'fixture://directory',
+          title: 'Fixture',
+        ),
+      );
+      final l = await showShareCloud(
+        tester,
+        fixture.service,
+        _ShareFixture(),
+        directory: directory,
+      );
+      final menu = find.byKey(
+        ValueKey('cloud-folder-menu-${fixture.folder.id}'),
+      );
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.cloudPublicDirUnpublish));
+      await tester.pumpAndSettle();
+      expect(find.text(l.cloudPublicDirWithdrawPending), findsOneWidget);
+      expect(find.text(l.cloudPublicDirUnpublished), findsNothing);
+      expect(directory.attempts, 1);
+
+      Future<void> delete() async {
+        await tester.tap(menu);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(l.cloudFolderDelete));
+        await _pumpTransition(tester);
+        await tester.tap(
+          find.widgetWithText(FilledButton, l.cloudFolderDelete),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await delete();
+      expect(
+        fixture.service.listFolders().any(
+          (folder) => folder.id == fixture.folder.id,
+        ),
+        isTrue,
+      );
+      expect(directory.attempts, 2);
+      directory.withdrawalSucceeds = true;
+      await delete();
+      expect(
+        fixture.service.listFolders().any(
+          (folder) => folder.id == fixture.folder.id,
+        ),
+        isFalse,
+      );
+      expect(directory.attempts, 3);
+      await tester.pumpWidget(const SizedBox());
+      unawaited(fixture.close());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'saved published folder is protected before directory service exists',
+    (tester) async {
+      final fixture = await shareCloud(tester);
+      final local = FakeHvContainer().storage();
+      await local.open(password: 'fixture-local', createIfMissing: true);
+      addTearDown(() => unawaited(local.close()));
+      await local.putSetting(
+        'publicdir.published.v1',
+        jsonEncode({
+          'folderId': fixture.folder.id,
+          'shareId': 'fixture-directory',
+          'link': 'fixture://directory',
+          'title': 'Fixture',
+        }),
+      );
+      final l = await showShareCloud(
+        tester,
+        fixture.service,
+        _ShareFixture(),
+        localStorage: local,
+      );
+      await tester.tap(
+        find.byKey(ValueKey('cloud-folder-menu-${fixture.folder.id}')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.cloudFolderDelete));
+      await _pumpTransition(tester);
+      await tester.tap(find.widgetWithText(FilledButton, l.cloudFolderDelete));
+      await tester.pumpAndSettle();
+      expect(find.text(l.cloudPublicDirWithdrawPending), findsOneWidget);
+      expect(
+        fixture.service.listFolders().any(
+          (folder) => folder.id == fixture.folder.id,
+        ),
+        isTrue,
+      );
+      await tester.pumpWidget(const SizedBox());
+      unawaited(fixture.close());
+      unawaited(local.close());
+      await tester.pump();
+    },
+  );
 
   testWidgets('folder share awaits restoration and does not claim a refused update', (tester) async {
     final fixture = await shareCloud(tester);
@@ -1631,7 +1778,10 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [cloudServiceProvider.overrideWithValue(service)],
+        overrides: [
+          cloudServiceProvider.overrideWithValue(service),
+          storageProvider.overrideWithValue(storage),
+        ],
         child: const MaterialApp(
           localizationsDelegates: AppL10n.localizationsDelegates,
           supportedLocales: AppL10n.supportedLocales,

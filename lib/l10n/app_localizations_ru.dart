@@ -2959,6 +2959,14 @@ class AppL10nRu extends AppL10n {
   String get cloudPublicDirUnpublished => 'Директория снята с публикации';
 
   @override
+  String get cloudPublicDirStateUnavailable =>
+      'Не удалось прочитать сохранённую публичную директорию. Новые настройки публикации не записаны.';
+
+  @override
+  String get cloudPublicDirWithdrawPending =>
+      'Снятие публичной директории с публикации пока не подтверждено. Повторите попытку перед удалением папки.';
+
+  @override
   String get cloudNewFolder => 'Новая папка';
 
   @override

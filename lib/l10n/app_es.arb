@@ -1174,6 +1174,8 @@
   "cloudPublicDirNotFound": "No hay ningún directorio público con ese apodo",
   "cloudPublicDirUnpublish": "Dejar de publicar",
   "cloudPublicDirUnpublished": "Directorio despublicado",
+  "cloudPublicDirStateUnavailable": "No se pudo leer el directorio público guardado. No se escribió un nuevo estado de publicación.",
+  "cloudPublicDirWithdrawPending": "La retirada del directorio público aún no se ha confirmado. Inténtalo de nuevo antes de borrar la carpeta.",
   "cloudNewFolder": "Carpeta nueva",
   "cloudFolderNameHint": "Nombre de la carpeta",
   "cloudFolderCreate": "Crear",

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../core/ids.dart';
+import '../core/error_journal.dart';
 import '../data/node/space_discovery_transport.dart';
 import '../domain/public_directory_pointer.dart';
 import '../domain/space_discovery.dart' show SpacePublicSignatureVerifier;
@@ -17,6 +18,7 @@ class PublicDirectoryStatus {
     this.link,
     this.title,
     this.lastPublishedAtMs,
+    this.withdrawalPending = false,
   });
 
   final String? folderId;
@@ -24,6 +26,9 @@ class PublicDirectoryStatus {
   final String? link;
   final String? title;
   final int? lastPublishedAtMs;
+
+  /// A durable intent to stop republishing and finish the local withdrawal.
+  final bool withdrawalPending;
 
   bool get isPublished => link != null;
 
@@ -33,18 +38,51 @@ class PublicDirectoryStatus {
     if (link != null) 'link': link,
     if (title != null) 'title': title,
     if (lastPublishedAtMs != null) 'ts': lastPublishedAtMs,
+    if (withdrawalPending) 'withdrawalPending': true,
   };
+
+  PublicDirectoryStatus pendingWithdrawal() => PublicDirectoryStatus(
+    folderId: folderId,
+    shareId: shareId,
+    link: link,
+    title: title,
+    lastPublishedAtMs: lastPublishedAtMs,
+    withdrawalPending: true,
+  );
 
   static PublicDirectoryStatus? fromJson(Object? value) {
     if (value is! Map) return null;
+    if (value.isEmpty) return const PublicDirectoryStatus();
+    if (value.keys.any(
+      (key) => !const {
+        'folderId',
+        'shareId',
+        'link',
+        'title',
+        'ts',
+        'withdrawalPending',
+      }.contains(key),
+    )) {
+      return null;
+    }
     final link = value['link'];
-    if (link is! String) return null;
+    if (link is! String ||
+        link.isEmpty ||
+        (value['folderId'] != null && value['folderId'] is! String) ||
+        (value['shareId'] != null && value['shareId'] is! String) ||
+        (value['title'] != null && value['title'] is! String) ||
+        (value['ts'] != null && value['ts'] is! int) ||
+        (value['withdrawalPending'] != null &&
+            value['withdrawalPending'] is! bool)) {
+      return null;
+    }
     return PublicDirectoryStatus(
       folderId: value['folderId'] as String?,
       shareId: value['shareId'] as String?,
       link: link,
       title: value['title'] as String?,
       lastPublishedAtMs: value['ts'] as int?,
+      withdrawalPending: value['withdrawalPending'] == true,
     );
   }
 }
@@ -118,6 +156,7 @@ class PublicDirectoryService {
   Timer? _timer;
   bool _started = false;
   bool _closed = false;
+  bool _withdrawalIntentCommitted = false;
 
   /// ONE queue for start, publish, republish, withdraw and close.
   ///
@@ -157,21 +196,53 @@ class PublicDirectoryService {
   /// was still in flight.
   Future<void> start() {
     if (_closed) return Future<void>.value();
-    return _startFuture ??= _serial(_startLocked);
+    return _startFuture ??= _serial(() => _startLocked());
   }
 
-  Future<void> _startLocked() async {
-    if (_started || _closed) return;
-    _started = true;
-    final raw = await _getSetting(_settingKey);
-    if (raw != null) {
-      try {
-        final restored = PublicDirectoryStatus.fromJson(jsonDecode(raw));
-        if (restored != null) _status = restored;
-      } catch (_) {}
+  /// Read a local snapshot without starting publication. Used also when
+  /// the directory service is not ready but a caller needs to protect a
+  /// potentially published folder from deletion.
+  static Future<PublicDirectoryStatus> readSavedStatus(
+    Future<String?> Function(String key) getSetting,
+  ) async {
+    final raw = await getSetting(
+      _settingKey,
+    ).timeout(const Duration(seconds: 5));
+    if (raw == null) return const PublicDirectoryStatus();
+    try {
+      final parsed = PublicDirectoryStatus.fromJson(jsonDecode(raw));
+      if (parsed == null) throw const FormatException('public directory state');
+      return parsed;
+    } on FormatException {
+      // JSON errors can contain the original link.
+      throw const FormatException('public directory state');
     }
+  }
+
+  Future<void> _startLocked({bool republishOnStart = true}) async {
+    if (_started || _closed) return;
+    final PublicDirectoryStatus restored;
+    try {
+      restored = await readSavedStatus(_getSetting);
+    } catch (_) {
+      // Never let an unreadable snapshot become an editable empty one.
+      _startFuture = null;
+      rethrow;
+    }
+    if (_closed) return;
+    _status = restored;
+    _withdrawalIntentCommitted = restored.withdrawalPending;
+    _started = true;
     if (_status.isPublished) {
-      await _republish();
+      if (_status.withdrawalPending) {
+        try {
+          await _withdrawLocked();
+        } catch (error, stack) {
+          _recordFailure('public-directory-withdraw', error, stack);
+        }
+      } else if (republishOnStart) {
+        await _republish();
+      }
       _armTimer();
     }
   }
@@ -201,7 +272,8 @@ class PublicDirectoryService {
     required String link,
     required String title,
   }) async {
-    if (_closed) return false;
+    await _startLocked(republishOnStart: false);
+    if (_closed || _status.withdrawalPending) return false;
     final previous = _status;
     final next = PublicDirectoryStatus(
       folderId: folderId,
@@ -213,7 +285,7 @@ class PublicDirectoryService {
     final ok = await _publishRecord(next);
     if (!ok) return false;
     _status = next;
-    await _persist();
+    await _persistStatus(next);
     _armTimer();
     if (previous.shareId != null && previous.shareId != shareId) {
       await _revoke(previous.shareId!);
@@ -224,7 +296,10 @@ class PublicDirectoryService {
   /// Stop publishing and revoke the underlying folder share so it no longer
   /// serves bytes. The DHT pointer record itself simply expires (there is no
   /// delete) within its ≤2h lifetime; nothing re-publishes it after this.
-  Future<PublicDirectoryStatus> withdraw() => _serial(_withdrawLocked);
+  Future<PublicDirectoryStatus> withdraw() => _serial(() async {
+    await _startLocked(republishOnStart: false);
+    return _withdrawLocked();
+  });
 
   /// Withdraw ONLY if what is published is [folderId], as one queued step.
   ///
@@ -234,26 +309,50 @@ class PublicDirectoryService {
   /// happen in the same slot, after any pending restore.
   Future<PublicDirectoryStatus?> withdrawIfFolder(String folderId) =>
       _serial(() async {
+        await _startLocked(republishOnStart: false);
         if (_status.folderId != folderId) return null;
         return _withdrawLocked();
       });
 
   Future<PublicDirectoryStatus> _withdrawLocked() async {
     final previous = _status;
-    // REVOKE FIRST. Clearing the state and then revoking meant that a failed
-    // revocation left nothing behind to retry with: `withdrawIfFolder` no
-    // longer matched the folder, the ordinary withdraw no longer knew the
-    // share id, and the link kept working while every screen said it had been
-    // withdrawn (report24 G3-3).
-    if (previous.shareId != null && !await _revoke(previous.shareId!)) {
-      // Keep the published state exactly as it was: it is the only handle on
-      // a capability that is still live.
+    if (_closed || !previous.isPublished) return previous;
+    if (!previous.withdrawalPending) {
+      // Stop refreshing the pointer immediately, but do not revoke until
+      // the intent is confirmed durable. An unconfirmed write must not
+      // accidentally cause another republish.
+      _status = previous.pendingWithdrawal();
+      _withdrawalIntentCommitted = false;
+      _timer?.cancel();
+      _timer = null;
+    }
+    if (!_withdrawalIntentCommitted) {
+      try {
+        await _persistStatus(_status);
+        _withdrawalIntentCommitted = true;
+      } catch (error, stack) {
+        _recordFailure('public-directory-withdraw-intent', error, stack);
+        _armTimer();
+        return previous;
+      }
+    }
+    if ((previous.shareId == null && _revokeShare != null) ||
+        (previous.shareId != null && !await _revoke(previous.shareId!))) {
+      _armTimer();
       return previous;
     }
-    _timer?.cancel();
-    _timer = null;
-    _status = const PublicDirectoryStatus();
-    await _persist();
+    // Revocation is idempotent. If clearing the intent fails, retain it
+    // and never republish; the next retry can finish the same withdrawal.
+    try {
+      await _persistStatus(const PublicDirectoryStatus());
+      _status = const PublicDirectoryStatus();
+      _withdrawalIntentCommitted = false;
+      _timer?.cancel();
+      _timer = null;
+    } catch (error, stack) {
+      _recordFailure('public-directory-withdraw-clear', error, stack);
+      _armTimer();
+    }
     return previous;
   }
 
@@ -262,7 +361,14 @@ class PublicDirectoryService {
   Future<void> republishNow() {
     if (_closed || _publishPending != null) return Future.value();
     return _republishFlight ??= _serial(() async {
-      if (_status.isPublished) await _republish();
+      final wasStarted = _started;
+      await _startLocked();
+      if (!wasStarted || _closed || !_status.isPublished) return;
+      if (_status.withdrawalPending) {
+        await _withdrawLocked();
+      } else {
+        await _republish();
+      }
     }).whenComplete(() => _republishFlight = null);
   }
 
@@ -317,7 +423,7 @@ class PublicDirectoryService {
   Future<void> _republish() async {
     if (_closed) return;
     final current = _status;
-    if (!current.isPublished) return;
+    if (!current.isPublished || current.withdrawalPending) return;
     final refreshed = PublicDirectoryStatus(
       folderId: current.folderId,
       shareId: current.shareId,
@@ -326,8 +432,12 @@ class PublicDirectoryService {
       lastPublishedAtMs: _now().millisecondsSinceEpoch,
     );
     if (await _publishRecord(refreshed)) {
-      _status = refreshed;
-      await _persist();
+      try {
+        await _persistStatus(refreshed);
+        _status = refreshed;
+      } catch (error, stack) {
+        _recordFailure('public-directory-refresh-write', error, stack);
+      }
     }
   }
 
@@ -375,13 +485,49 @@ class PublicDirectoryService {
     }
   }
 
-  void _armTimer() {
-    _timer?.cancel();
-    final every = _republishEvery;
-    if (every == null || _closed) return;
-    _timer = Timer.periodic(every, (_) => unawaited(republishNow()));
+  void _recordFailure(String kind, Object error, StackTrace stack) {
+    if (_closed) return;
+    errorJournal.record(
+      kind: kind,
+      error: error,
+      stack: stack,
+      atMs: _now().millisecondsSinceEpoch,
+    );
   }
 
-  Future<void> _persist() =>
-      _putSetting(_settingKey, jsonEncode(_status.toJson()));
+  void _armTimer() {
+    _timer?.cancel();
+    _timer = null;
+    final every = _republishEvery;
+    if (every == null || _closed || !_status.isPublished) return;
+    final interval = _status.withdrawalPending
+        ? const Duration(seconds: 30)
+        : every;
+    _timer = Timer.periodic(interval, (_) {
+      unawaited(
+        republishNow().then<void>(
+          (_) {},
+          onError: (Object error, StackTrace stack) =>
+              _recordFailure('public-directory-timer', error, stack),
+        ),
+      );
+    });
+  }
+
+  Future<void> _persistStatus(PublicDirectoryStatus status) async {
+    final value = jsonEncode(status.toJson());
+    try {
+      await _putSetting(_settingKey, value);
+    } catch (error, stack) {
+      try {
+        if (await _getSetting(
+              _settingKey,
+            ).timeout(const Duration(seconds: 5)) ==
+            value) {
+          return;
+        }
+      } catch (_) {}
+      Error.throwWithStackTrace(error, stack);
+    }
+  }
 }

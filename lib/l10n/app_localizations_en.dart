@@ -2927,6 +2927,14 @@ class AppL10nEn extends AppL10n {
   String get cloudPublicDirUnpublished => 'Directory unpublished';
 
   @override
+  String get cloudPublicDirStateUnavailable =>
+      'Could not read the saved public directory. No new directory state was written.';
+
+  @override
+  String get cloudPublicDirWithdrawPending =>
+      'Withdrawal of the public directory is not yet confirmed. Try again before deleting the folder.';
+
+  @override
   String get cloudNewFolder => 'New folder';
 
   @override

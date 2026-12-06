@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -85,6 +86,236 @@ class _FakeDiscoveryTransport implements SpaceDiscoveryTransport {
 }
 
 void main() {
+  group('durable directory restore and withdrawal', () {
+    const key = 'publicdir.published.v1';
+    const saved =
+        '{"folderId":"folder","shareId":"share",'
+        '"link":"xveil://cloud/v1#saved","title":"Files","ts":1}';
+
+    PublicDirectoryService build({
+      required _FakeDiscoveryTransport transport,
+      required Future<String?> Function(String) read,
+      required Future<void> Function(String, String) write,
+      required Future<bool> Function(String) revoke,
+    }) {
+      final owner = _FakeIdentity(21);
+      final service = PublicDirectoryService(
+        transport: transport,
+        selfId: owner.nodeId,
+        selfPublicKey: owner.publicKey,
+        sign: owner.sign,
+        verify: _fakeVerify,
+        putSetting: write,
+        getSetting: read,
+        resolveNickname: (_) async => null,
+        revokeShare: revoke,
+        now: () => DateTime.fromMillisecondsSinceEpoch(100000),
+        republishEvery: null,
+      );
+      addTearDown(service.close);
+      return service;
+    }
+
+    test(
+      'failed read is retryable and direct operations cannot overwrite it',
+      () async {
+        final transport = _FakeDiscoveryTransport();
+        final kv = <String, String>{key: saved};
+        var readable = false;
+        var writes = 0;
+        final revokes = <String>[];
+        final service = build(
+          transport: transport,
+          read: (k) async {
+            if (!readable) throw StateError('fixture storage unavailable');
+            return kv[k];
+          },
+          write: (k, v) async {
+            writes++;
+            kv[k] = v;
+          },
+          revoke: (id) async {
+            revokes.add(id);
+            return true;
+          },
+        );
+        await expectLater(service.start(), throwsStateError);
+        await expectLater(
+          service.publish(
+            folderId: 'new',
+            shareId: 'new',
+            link: 'xveil://cloud/v1#new',
+            title: 'New',
+          ),
+          throwsStateError,
+        );
+        await expectLater(service.withdrawIfFolder('folder'), throwsStateError);
+        expect(kv[key], saved);
+        expect(writes, 0);
+        expect(revokes, isEmpty);
+        expect(transport.publishCount, 0);
+        readable = true;
+        await service.start();
+        expect(service.status.shareId, 'share');
+        expect(transport.publishCount, 1);
+      },
+    );
+
+    for (final raw in ['{', '{"folderId":"folder"}', '{"link":42}']) {
+      test('malformed state is preserved: ${raw.length}', () async {
+        final transport = _FakeDiscoveryTransport();
+        final kv = <String, String>{key: raw};
+        final service = build(
+          transport: transport,
+          read: (k) async => kv[k],
+          write: (k, v) async => kv[k] = v,
+          revoke: (_) async => true,
+        );
+        await expectLater(service.start(), throwsFormatException);
+        await expectLater(
+          service.publish(
+            folderId: 'new',
+            shareId: 'new',
+            link: 'xveil://cloud/v1#new',
+            title: 'New',
+          ),
+          throwsFormatException,
+        );
+        expect(kv[key], raw);
+        expect(transport.publishCount, 0);
+        kv[key] = '{}';
+        await service.start();
+        expect(service.status.isPublished, isFalse);
+      });
+    }
+
+    test('direct withdrawal loads the saved folder before deciding', () async {
+      final transport = _FakeDiscoveryTransport();
+      final kv = <String, String>{key: saved};
+      final revokes = <String>[];
+      final service = build(
+        transport: transport,
+        read: (k) async => kv[k],
+        write: (k, v) async => kv[k] = v,
+        revoke: (id) async {
+          revokes.add(id);
+          return true;
+        },
+      );
+      expect((await service.withdrawIfFolder('folder'))?.shareId, 'share');
+      expect(revokes, ['share']);
+      expect(transport.publishCount, 0);
+      expect(service.status.isPublished, isFalse);
+      expect(kv[key], '{}');
+    });
+
+    test(
+      'refused intent does not revoke or republish and can be retried',
+      () async {
+        final transport = _FakeDiscoveryTransport();
+        final kv = <String, String>{key: saved};
+        final revokes = <String>[];
+        var refuse = false;
+        final service = build(
+          transport: transport,
+          read: (k) async => kv[k],
+          write: (k, v) async {
+            if (refuse && (jsonDecode(v) as Map)['withdrawalPending'] == true) {
+              throw StateError('fixture intent refused');
+            }
+            kv[k] = v;
+          },
+          revoke: (id) async {
+            revokes.add(id);
+            return true;
+          },
+        );
+        await service.start();
+        final before = transport.publishCount;
+        refuse = true;
+        await service.withdraw();
+        expect(service.status.withdrawalPending, isTrue);
+        expect(revokes, isEmpty);
+        await service.republishNow();
+        expect(transport.publishCount, before);
+        expect(revokes, isEmpty);
+        refuse = false;
+        await service.withdraw();
+        expect(revokes, ['share']);
+        expect(service.status.isPublished, isFalse);
+        expect(kv[key], '{}');
+      },
+    );
+
+    test(
+      'failed final clear keeps durable withdrawal and restart never republishes',
+      () async {
+        final transport = _FakeDiscoveryTransport();
+        final kv = <String, String>{key: saved};
+        final revokes = <String>[];
+        var refuseClear = true;
+        PublicDirectoryService open() => build(
+          transport: transport,
+          read: (k) async => kv[k],
+          write: (k, v) async {
+            if (refuseClear && v == '{}') {
+              throw StateError('fixture clear refused');
+            }
+            kv[k] = v;
+          },
+          revoke: (id) async {
+            revokes.add(id);
+            return true;
+          },
+        );
+        final service = open();
+        await service.start();
+        final before = transport.publishCount;
+        await service.withdraw();
+        expect(service.status.withdrawalPending, isTrue);
+        expect((jsonDecode(kv[key]!) as Map)['withdrawalPending'], isTrue);
+        expect(revokes, ['share']);
+        await service.close();
+        refuseClear = false;
+        final reopened = open();
+        await reopened.start();
+        expect(transport.publishCount, before);
+        expect(revokes, ['share', 'share']);
+        expect(reopened.status.isPublished, isFalse);
+        expect(kv[key], '{}');
+      },
+    );
+
+    test(
+      'lost acknowledgements of intent and clear are confirmed by readback',
+      () async {
+        final transport = _FakeDiscoveryTransport();
+        final kv = <String, String>{key: saved};
+        final revokes = <String>[];
+        var loseAck = false;
+        final service = build(
+          transport: transport,
+          read: (k) async => kv[k],
+          write: (k, v) async {
+            kv[k] = v;
+            if (loseAck) throw StateError('fixture acknowledgement lost');
+          },
+          revoke: (id) async {
+            expect((jsonDecode(kv[key]!) as Map)['withdrawalPending'], isTrue);
+            revokes.add(id);
+            return true;
+          },
+        );
+        await service.start();
+        loseAck = true;
+        await service.withdraw();
+        expect(revokes, ['share']);
+        expect(service.status.isPublished, isFalse);
+        expect(kv[key], '{}');
+      },
+    );
+  });
+
   test(
     'directory publication deadline releases the serial lane without repeating raw send',
     () async {

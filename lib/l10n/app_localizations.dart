@@ -5036,6 +5036,18 @@ abstract class AppL10n {
   /// **'Directory unpublished'**
   String get cloudPublicDirUnpublished;
 
+  /// No description provided for @cloudPublicDirStateUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read the saved public directory. No new directory state was written.'**
+  String get cloudPublicDirStateUnavailable;
+
+  /// No description provided for @cloudPublicDirWithdrawPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Withdrawal of the public directory is not yet confirmed. Try again before deleting the folder.'**
+  String get cloudPublicDirWithdrawPending;
+
   /// No description provided for @cloudNewFolder.
   ///
   /// In en, this message translates to:

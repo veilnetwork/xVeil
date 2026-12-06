@@ -2958,6 +2958,14 @@ class AppL10nEs extends AppL10n {
   String get cloudPublicDirUnpublished => 'Directorio despublicado';
 
   @override
+  String get cloudPublicDirStateUnavailable =>
+      'No se pudo leer el directorio público guardado. No se escribió un nuevo estado de publicación.';
+
+  @override
+  String get cloudPublicDirWithdrawPending =>
+      'La retirada del directorio público aún no se ha confirmado. Inténtalo de nuevo antes de borrar la carpeta.';
+
+  @override
   String get cloudNewFolder => 'Carpeta nueva';
 
   @override

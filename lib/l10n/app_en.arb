@@ -1202,6 +1202,8 @@
   "cloudPublicDirNotFound": "No public directory for that nickname",
   "cloudPublicDirUnpublish": "Stop publishing",
   "cloudPublicDirUnpublished": "Directory unpublished",
+  "cloudPublicDirStateUnavailable": "Could not read the saved public directory. No new directory state was written.",
+  "cloudPublicDirWithdrawPending": "Withdrawal of the public directory is not yet confirmed. Try again before deleting the folder.",
   "cloudNewFolder": "New folder",
   "cloudFolderNameHint": "Folder name",
   "cloudFolderCreate": "Create",

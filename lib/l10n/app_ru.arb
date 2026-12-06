@@ -1174,6 +1174,8 @@
   "cloudPublicDirNotFound": "У этого ника нет публичной директории",
   "cloudPublicDirUnpublish": "Снять с публикации",
   "cloudPublicDirUnpublished": "Директория снята с публикации",
+  "cloudPublicDirStateUnavailable": "Не удалось прочитать сохранённую публичную директорию. Новые настройки публикации не записаны.",
+  "cloudPublicDirWithdrawPending": "Снятие публичной директории с публикации пока не подтверждено. Повторите попытку перед удалением папки.",
   "cloudNewFolder": "Новая папка",
   "cloudFolderNameHint": "Название папки",
   "cloudFolderCreate": "Создать",

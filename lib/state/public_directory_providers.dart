@@ -33,7 +33,7 @@ final publicDirectoryServiceProvider = Provider<PublicDirectoryService?>((ref) {
     putSetting: storage.putSetting,
     getSetting: storage.getSetting,
     revokeShare: capabilities == null
-        ? null
+        ? (_) async => false
         // The bool is the whole point: it says whether the tombstone was
         // durably recorded and the host stopped. Dropping it here is what let
         // a failed revoke look like a finished one.
