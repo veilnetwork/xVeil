@@ -402,6 +402,99 @@ void main() {
     expect(await storage.hasFile('cloud.document.quiescence.v1.$id.a'), isTrue);
   });
 
+  test(
+    'interrupted index publication cannot lose a prior committed document',
+    () async {
+      final storage = _FaultStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final store = CloudDocumentStore(storage);
+      final first = _bundle(documentByte: 20);
+      final second = _bundle(documentByte: 21);
+      final third = _bundle(documentByte: 22);
+      await store.save(first);
+      storage.refuseSetting = 'cloud.documents.index.v1.active';
+      // The second document is committed and remains discoverable through the marker.
+      await store.save(second);
+      expect(await store.listDocumentIds(), [
+        first.root.documentId.hex,
+        second.root.documentId.hex,
+      ]);
+      expect(
+        await storage.getSetting('cloud.documents.pending.v1'),
+        second.root.documentId.hex,
+      );
+      // A different document must not consume that marker before the prior
+      // orphan is indexed; simulating another failed index write leaves it intact.
+      await expectLater(store.save(third), throwsStateError);
+      expect(
+        await storage.getSetting('cloud.documents.pending.v1'),
+        second.root.documentId.hex,
+      );
+      expect(await store.listDocumentIds(), [
+        first.root.documentId.hex,
+        second.root.documentId.hex,
+      ]);
+      storage.refuseSetting = null;
+      await store.save(third);
+      expect(await store.listDocumentIds(), [
+        first.root.documentId.hex,
+        second.root.documentId.hex,
+        third.root.documentId.hex,
+      ]);
+    },
+  );
+
+  test(
+    'interrupted invite index cannot lose the preceding pending offer',
+    () async {
+      final storage = _FaultStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final store = CloudDocumentStore(storage);
+      CloudDocumentPendingInvite offer(int byte) {
+        final bundle = _bundle(documentByte: byte);
+        return CloudDocumentPendingInvite(
+          sender: bundle.root.owner,
+          receivedAtMs: byte,
+          frame: CloudDocumentFrame(
+            kind: CloudDocumentFrameKind.invite,
+            root: bundle.root,
+            controls: bundle.controls,
+            operations: bundle.operations,
+            envelopes: bundle.envelopes,
+            payloads: bundle.payloads,
+          ),
+        );
+      }
+
+      final first = offer(20), second = offer(21), third = offer(22);
+      await store.savePendingInvite(first);
+      storage.refuseSetting = 'cloud.document.invites.index.v1.active';
+      await expectLater(store.savePendingInvite(second), throwsStateError);
+      expect(await store.listPendingInviteIds(), [
+        first.frame.root.documentId.hex,
+        second.frame.root.documentId.hex,
+      ]);
+      await expectLater(store.savePendingInvite(third), throwsStateError);
+      expect(
+        await storage.getSetting('cloud.document.invites.pending.v1'),
+        second.frame.root.documentId.hex,
+      );
+      expect(await store.listPendingInviteIds(), [
+        first.frame.root.documentId.hex,
+        second.frame.root.documentId.hex,
+      ]);
+      storage.refuseSetting = null;
+      await store.savePendingInvite(third);
+      expect(await store.listPendingInviteIds(), [
+        first.frame.root.documentId.hex,
+        second.frame.root.documentId.hex,
+        third.frame.root.documentId.hex,
+      ]);
+    },
+  );
+
   test('pending marker recovers a fully written pre-index document', () async {
     final storage = FakeHvContainer().storage();
     await storage.open(password: 'pw', createIfMissing: true);
@@ -554,7 +647,7 @@ void main() {
 
 class _FaultStorage extends HiddenVolumeStorage {
   _FaultStorage() : super(({required password, required create}) => FakeKvLogStore());
-  String? lostFileAck, lostSettingAck;
+  String? lostFileAck, lostSettingAck, refuseSetting;
   bool refuseDelete = false;
 
   @override
@@ -569,6 +662,7 @@ class _FaultStorage extends HiddenVolumeStorage {
   }
   @override
   Future<void> putSetting(String key, String value) async {
+    if (key == refuseSetting) throw StateError('fixture pointer refused');
     await super.putSetting(key, value);
     if (lostSettingAck == key) {
       lostSettingAck = null;

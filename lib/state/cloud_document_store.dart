@@ -24,6 +24,7 @@ class CloudDocumentStoredBundle {
     required Map<int, Uint8List> localEpochKeys,
     List<CloudDocumentEncryptedPayload> payloads = const [],
     Map<String, CloudDocumentFrameKind> pendingPublications = const {},
+    Map<String, String> pendingRevocations = const {},
     this.recovered = false,
     this.storageRevision,
   }) : controls = List.unmodifiable(controls),
@@ -31,7 +32,8 @@ class CloudDocumentStoredBundle {
        envelopes = List.unmodifiable(envelopes),
        localEpochKeys = Map.unmodifiable(localEpochKeys),
        payloads = List.unmodifiable(payloads),
-       pendingPublications = Map.unmodifiable(pendingPublications);
+       pendingPublications = Map.unmodifiable(pendingPublications),
+       pendingRevocations = Map.unmodifiable(pendingRevocations);
 
   final CloudDocumentRoot root;
   final List<CloudDocumentControlEntry> controls;
@@ -43,9 +45,17 @@ class CloudDocumentStoredBundle {
   /// Never encoded in a network frame.
   final Map<String, CloudDocumentFrameKind> pendingPublications;
 
+  /// Peer -> digest of the exact archived snapshot at revocation. Unlike
+  /// current-member publications, these must never follow later edits.
+  final Map<String, String> pendingRevocations;
+
+  List<String> get publicationPeers =>
+      [...pendingPublications.keys, ...pendingRevocations.keys]..sort();
+
   CloudDocumentStoredBundle withPendingPublications(
-    Map<String, CloudDocumentFrameKind> pending,
-  ) => CloudDocumentStoredBundle(
+    Map<String, CloudDocumentFrameKind> pending, {
+    Map<String, String>? revocations,
+  }) => CloudDocumentStoredBundle(
     root: root,
     controls: controls,
     operations: operations,
@@ -53,6 +63,7 @@ class CloudDocumentStoredBundle {
     localEpochKeys: localEpochKeys,
     payloads: payloads,
     pendingPublications: pending,
+    pendingRevocations: revocations ?? pendingRevocations,
     recovered: recovered,
     storageRevision: storageRevision,
   );
@@ -86,6 +97,11 @@ class CloudDocumentStoredBundle {
         for (final peer in pendingPublications.keys.toList()..sort())
           peer: pendingPublications[peer]!.name,
       },
+    if (pendingRevocations.isNotEmpty)
+      'revocations': {
+        for (final peer in pendingRevocations.keys.toList()..sort())
+          peer: pendingRevocations[peer]!,
+      },
     'keys': {
       for (final epoch in (localEpochKeys.keys.toList()..sort()))
         '$epoch': base64Encode(localEpochKeys[epoch]!),
@@ -100,6 +116,13 @@ class CloudDocumentStoredBundle {
         payloads.length > _maxDocumentOperations ||
         localEpochKeys.length > _maxDocumentEpochs ||
         pendingPublications.length > 256 ||
+        pendingRevocations.length > _maxDocumentControls ||
+        pendingRevocations.entries.any(
+          (entry) =>
+              !_validPeer(entry.key) ||
+              !_digestPattern.hasMatch(entry.value) ||
+              pendingPublications.containsKey(entry.key),
+        ) ||
         pendingPublications.entries.any(
           (entry) => !_validPublication(entry.key, entry.value),
         ) ||
@@ -181,6 +204,12 @@ class CloudDocumentStoredBundle {
         kind != CloudDocumentFrameKind.delta) {
       return false;
     }
+    return _validPeer(peer);
+  }
+
+  static final _digestPattern = RegExp(r'^[0-9a-f]{64}$');
+
+  static bool _validPeer(String peer) {
     try {
       return NodeId.fromHex(peer).hex == peer;
     } catch (_) {
@@ -243,6 +272,21 @@ class CloudDocumentStoredBundle {
         publications[peer] = kind;
       }
     }
+    final revocations = <String, String>{};
+    if (value.containsKey('revocations')) {
+      final raw = value['revocations'];
+      if (raw is! Map || raw.length > _maxDocumentControls) return null;
+      for (final entry in raw.entries) {
+        if (entry.key is! String ||
+            entry.value is! String ||
+            !_validPeer(entry.key as String) ||
+            !_digestPattern.hasMatch(entry.value as String) ||
+            publications.containsKey(entry.key)) {
+          return null;
+        }
+        revocations[entry.key as String] = entry.value as String;
+      }
+    }
     final keys = <int, Uint8List>{};
     CloudDocumentStoredBundle? reject([Uint8List? extra]) {
       extra?.fillRange(0, extra.length, 0);
@@ -277,6 +321,7 @@ class CloudDocumentStoredBundle {
       localEpochKeys: keys,
       payloads: payloads,
       pendingPublications: publications,
+      pendingRevocations: revocations,
     );
     if (!bundle.isStructurallyValid) {
       return reject();
@@ -505,8 +550,17 @@ class CloudDocumentStore {
   Future<void> _saveAtomicTo(String key, String slot, String value) async {
     final file = '$key.$slot';
     final bytes = Uint8List.fromList(utf8.encode(value));
+    await _writeFileConfirmed(file, bytes, name: 'cloud-document-log');
+    await _commitSetting('$key.active', slot);
+  }
+
+  Future<void> _writeFileConfirmed(
+    String file,
+    Uint8List bytes, {
+    required String name,
+  }) async {
     try {
-      await _storage.storeFile(file, bytes, name: 'cloud-document-log');
+      await _storage.storeFile(file, bytes, name: name);
     } catch (error, stack) {
       // A lost write acknowledgement does not by itself mean the new slot
       // is incomplete. Confirm exact bytes before advancing its pointer.
@@ -523,7 +577,6 @@ class CloudDocumentStore {
         Error.throwWithStackTrace(error, stack);
       }
     }
-    await _commitSetting('$key.active', slot);
   }
 
   CloudDocumentStoredBundle? _decodeDocument(String id, Object? decoded) {
@@ -546,6 +599,9 @@ class CloudDocumentStore {
     );
     if (read == null) return null;
     final bundle = read.value;
+    final published = read.recovered
+        ? const <String>{}
+        : await _published(documentId, read);
     return CloudDocumentStoredBundle(
       root: bundle.root,
       controls: bundle.controls,
@@ -555,7 +611,12 @@ class CloudDocumentStore {
       payloads: bundle.payloads,
       pendingPublications: read.recovered
           ? const {}
-          : await _pendingPublications(documentId, read),
+          : (Map.of(bundle.pendingPublications)
+              ..removeWhere((peer, _) => published.contains(peer))),
+      pendingRevocations: read.recovered
+          ? const {}
+          : (Map.of(bundle.pendingRevocations)
+              ..removeWhere((peer, _) => published.contains(peer))),
       recovered: read.recovered,
       storageRevision: read.revision,
     );
@@ -569,12 +630,25 @@ class CloudDocumentStore {
     String id,
     _AtomicRead<CloudDocumentStoredBundle> read,
   ) async {
-    if (read.value.pendingPublications.isEmpty) return {};
+    final peers = read.value.publicationPeers;
+    if (peers.isEmpty) return {};
     try {
       final raw = await _storage.getSetting(_publicationReceiptKey(id));
       if (raw == null || !raw.startsWith('${read.revision}:')) return {};
-      final peers = read.value.pendingPublications.keys.toList()..sort();
       final bits = raw.substring(read.revision.length + 1);
+      if (bits.startsWith('b')) {
+        // Compact bitset for many historical withdrawals. Old ASCII receipts
+        // remain readable; malformed lengths or padding are never accepted.
+        final mask = base64Decode(bits.substring(1));
+        if (mask.length != (peers.length + 7) ~/ 8 ||
+            (peers.length % 8 != 0 && mask.last >> (peers.length % 8) != 0)) {
+          return {};
+        }
+        return {
+          for (var i = 0; i < peers.length; i++)
+            if (mask[i ~/ 8] & (1 << (i % 8)) != 0) peers[i],
+        };
+      }
       if (bits.length != peers.length || !RegExp(r'^[01]+$').hasMatch(bits)) {
         return {};
       }
@@ -585,15 +659,6 @@ class CloudDocumentStore {
     } catch (_) {
       return {};
     }
-  }
-
-  Future<Map<String, CloudDocumentFrameKind>> _pendingPublications(
-    String id,
-    _AtomicRead<CloudDocumentStoredBundle> read,
-  ) async {
-    final published = await _published(id, read);
-    return Map.of(read.value.pendingPublications)
-      ..removeWhere((peer, _) => published.contains(peer));
   }
 
   /// Retire only admissions belonging to the exact committed generation.
@@ -620,11 +685,22 @@ class CloudDocumentStore {
       if (read.revision != revision) throw const CloudDocumentRevisionChanged();
       final published = await _published(id, read);
       published.addAll(peers);
-      final ordered = read.value.pendingPublications.keys.toList()..sort();
-      final bits = ordered
-          .map((peer) => published.contains(peer) ? '1' : '0')
-          .join();
-      await _commitSetting(_publicationReceiptKey(id), '$revision:$bits');
+      final ordered = read.value.publicationPeers;
+      if (read.value.pendingRevocations.isEmpty) {
+        final bits = ordered
+            .map((peer) => published.contains(peer) ? '1' : '0')
+            .join();
+        await _commitSetting(_publicationReceiptKey(id), '$revision:$bits');
+        return;
+      }
+      final mask = Uint8List((ordered.length + 7) ~/ 8);
+      for (var i = 0; i < ordered.length; i++) {
+        if (published.contains(ordered[i])) mask[i ~/ 8] |= 1 << (i % 8);
+      }
+      await _commitSetting(
+        _publicationReceiptKey(id),
+        '$revision:b${base64Encode(mask)}',
+      );
     } finally {
       read.value.wipeLocalEpochKeys();
     }
@@ -801,6 +877,35 @@ class CloudDocumentStore {
     return ids.toList()..sort();
   }
 
+  /// Before reusing the one-slot discovery journal for a different document,
+  /// fold the previous committed orphan into the durable index. A second
+  /// interrupted write must not make the first committed object unreachable.
+  Future<void> _protectPendingIndex(
+    String id,
+    Set<String> discovered, {
+    required String pendingKey,
+    required String indexKey,
+  }) async {
+    final pending = await _readSetting(pendingKey);
+    if (pending == null ||
+        pending.isEmpty ||
+        pending == id ||
+        !discovered.contains(pending)) {
+      return;
+    }
+    final index = await _readAtomic(
+      indexKey,
+      _decodeIndex,
+      requireCurrent: true,
+    );
+    if (index?.value.contains(pending) == true) return;
+    await _saveAtomicTo(
+      indexKey,
+      index?.slot == 'a' ? 'b' : 'a',
+      jsonEncode({'v': 1, 'ids': (discovered.toList()..sort())}),
+    );
+  }
+
   Future<void> savePendingInvite(CloudDocumentPendingInvite invite) =>
       _saveInvite(invite, compareRevision: false);
 
@@ -836,8 +941,14 @@ class CloudDocumentStore {
     if (compareRevision && current?.revision != expectedRevision) {
       throw const CloudDocumentRevisionChanged();
     }
-    final ids = (await listPendingInviteIds(requireCurrent: true)).toSet()
-      ..add(id);
+    final ids = (await listPendingInviteIds(requireCurrent: true)).toSet();
+    await _protectPendingIndex(
+      id,
+      ids,
+      pendingKey: _invitePendingKey,
+      indexKey: _inviteIndexKey,
+    );
+    ids.add(id);
     final key = _inviteKey(id);
     final slot = current?.slot == 'a' ? 'b' : 'a';
     final indexSlot = await _nextSlot(_inviteIndexKey, _decodeIndex);
@@ -917,6 +1028,66 @@ class CloudDocumentStore {
     );
   }
 
+  static String revocationDigest(String encoded) =>
+      crypto.sha256.convert(utf8.encode(encoded)).toString();
+
+  String _revocationFile(String id, String peer) =>
+      'cloud.document.revocation.v1.${revocationDigest('$id:$peer')}';
+
+  Future<String> loadRevocationNotice(
+    CloudDocumentStoredBundle bundle,
+    String peer,
+  ) async {
+    final expected = bundle.pendingRevocations[peer];
+    if (bundle.recovered || expected == null) {
+      throw const CloudDocumentMetadataUnreadable();
+    }
+    final bytes = await _storage.loadFile(
+      _revocationFile(bundle.root.documentId.hex, peer),
+      maxBytes: maxCloudDocumentFrameEncodedChars,
+    );
+    if (bytes == null || crypto.sha256.convert(bytes).toString() != expected) {
+      throw const CloudDocumentMetadataUnreadable();
+    }
+    return utf8.decode(bytes);
+  }
+
+  /// Archive only the immutable cut being committed. Its stable name can be
+  /// reused after a failed attempt, but never while a current bundle refers
+  /// to another cut for this peer. The document pointer commits the intent.
+  Future<void> saveRevoking(
+    CloudDocumentStoredBundle bundle, {
+    required CloudDocumentStoredBundle previous,
+    required String peer,
+    required String encoded,
+  }) {
+    if (previous.recovered ||
+        previous.storageRevision == null ||
+        previous.root.documentId != bundle.root.documentId ||
+        bundle.pendingRevocations[peer] != revocationDigest(encoded)) {
+      return Future.error(const CloudDocumentRevisionChanged());
+    }
+    return _save(
+      bundle,
+      compareRevision: true,
+      expectedRevision: previous.storageRevision,
+      revocation: (peer: peer, encoded: encoded),
+    );
+  }
+
+  Future<void> _retireRevocation(String id, String peer) async {
+    try {
+      await _storage.deleteStoredFile(_revocationFile(id, peer));
+    } catch (error, stack) {
+      errorJournal.record(
+        kind: 'cloud-document-revocation-retire',
+        error: error,
+        stack: stack,
+        atMs: DateTime.now().millisecondsSinceEpoch,
+      );
+    }
+  }
+
   /// Check the exact pending invitation in the same storage lane as the
   /// document commit, after opening keys but before publishing local state.
   Future<void> saveAdopting(
@@ -947,6 +1118,7 @@ class CloudDocumentStore {
     required bool compareRevision,
     String? expectedRevision,
     String? expectedInviteRevision,
+    ({String peer, String encoded})? revocation,
   }) => _serialized(() async {
     if (!bundle.isStructurallyValid || bundle.recovered) {
       throw ArgumentError('invalid or recovered cloud document bundle');
@@ -963,7 +1135,7 @@ class CloudDocumentStore {
     // Prove that both editable snapshots are current before replacing the
     // pending marker or writing either slot. Never overwrite the only good
     // predecessor after the active slot has become unreadable.
-    final ids = (await listDocumentIds(requireCurrent: true)).toSet()..add(id);
+    final ids = (await listDocumentIds(requireCurrent: true)).toSet();
     final key = _documentKey(id);
     final current = await _readAtomic(
       key,
@@ -974,15 +1146,89 @@ class CloudDocumentStore {
     if (compareRevision && current?.revision != expectedRevision) {
       throw const CloudDocumentRevisionChanged();
     }
+    final priorRevocations =
+        current?.value.pendingRevocations ?? const <String, String>{};
+    for (final entry in bundle.pendingRevocations.entries) {
+      if (entry.key == revocation?.peer) {
+        if (priorRevocations.containsKey(entry.key) &&
+            priorRevocations[entry.key] != entry.value) {
+          throw const CloudDocumentRevisionChanged();
+        }
+      } else if (priorRevocations[entry.key] != entry.value) {
+        throw const CloudDocumentRevisionChanged();
+      }
+    }
+    await _protectPendingIndex(
+      id,
+      ids,
+      pendingKey: _pendingKey,
+      indexKey: _indexKey,
+    );
+    ids.add(id);
     final slot = current?.slot == 'a' ? 'b' : 'a';
     final indexSlot = await _nextSlot(_indexKey, _decodeIndex);
-    await _commitSetting(_pendingKey, id);
-    await _saveAtomicTo(key, slot, jsonEncode(bundle.toJson()));
-    await _saveAtomicTo(
-      _indexKey,
-      indexSlot,
-      jsonEncode({'v': 1, 'ids': (ids.toList()..sort())}),
-    );
-    await _commitSetting(_pendingKey, '');
+    final encodedBundle = jsonEncode(bundle.toJson());
+    try {
+      if (revocation != null) {
+        await _writeFileConfirmed(
+          _revocationFile(id, revocation.peer),
+          Uint8List.fromList(utf8.encode(revocation.encoded)),
+          name: 'cloud-document-revocation',
+        );
+      }
+      await _commitSetting(_pendingKey, id);
+      await _saveAtomicTo(key, slot, encodedBundle);
+      await _saveAtomicTo(
+        _indexKey,
+        indexSlot,
+        jsonEncode({'v': 1, 'ids': (ids.toList()..sort())}),
+      );
+      await _commitSetting(_pendingKey, '');
+    } catch (error, stack) {
+      // Index publication happens after the document pointer. A failed reply
+      // is not proof that the ACL/edit didn't commit. The pending marker can
+      // make the exact committed generation discoverable despite that error.
+      var committed = false;
+      var noticeUnreferenced = false;
+      try {
+        final after = await _readAtomic(
+          key,
+          (decoded) => _decodeDocument(id, decoded),
+          requireCurrent: true,
+        );
+        try {
+          noticeUnreferenced =
+              revocation != null &&
+              after != null &&
+              !after.value.pendingRevocations.containsKey(revocation.peer);
+          committed =
+              after?.revision == revocationDigest(encodedBundle) &&
+              (await listDocumentIds(requireCurrent: true)).contains(id);
+        } finally {
+          after?.value.wipeLocalEpochKeys();
+        }
+      } catch (_) {
+        // Uncertain state retains any staged notice for recovery.
+      }
+      if (!committed) {
+        if (revocation != null &&
+            noticeUnreferenced &&
+            !priorRevocations.containsKey(revocation.peer)) {
+          await _retireRevocation(id, revocation.peer);
+        }
+        Error.throwWithStackTrace(error, stack);
+      }
+      errorJournal.record(
+        kind: 'cloud-document-index-publish',
+        error: error,
+        stack: stack,
+        atMs: DateTime.now().millisecondsSinceEpoch,
+      );
+    }
+    for (final peer in priorRevocations.keys) {
+      if (!bundle.pendingRevocations.containsKey(peer)) {
+        await _retireRevocation(id, peer);
+      }
+    }
   });
 }

@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart' show sha256;
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/veil_mailbox.dart';
 import 'package:xveil/domain/cloud_capability.dart';
 import 'package:xveil/domain/cloud_collection_crdt.dart';
@@ -673,7 +674,7 @@ void main() {
   );
 
   test(
-    'only unadmitted recipients are retried and revocation removes stale intent',
+    'only unadmitted recipients are retried and withdrawal replaces stale intent',
     () async {
       final storage = FakeHvContainer().storage();
       await storage.open(password: 'pw', createIfMissing: true);
@@ -735,11 +736,287 @@ void main() {
       rejectSecond = false;
       sent.clear();
       await service.retryPendingPublications();
+      expect(sent.map((row) => row.peer), [second]);
+      final notice = CloudDocumentFrame.decode(sent.single.json)!;
+      expect(notice.controls.last.op, CloudDocumentControlOp.revoke);
+      expect(notice.controls.last.target, second);
       expect(
-        sent,
-        isEmpty,
-        reason: 'do not retry current state to a revoked member',
+        notice.operations.every(
+          (op) => op.membershipEpoch < notice.controls.last.nextEpoch,
+        ),
+        isTrue,
       );
+      sent.clear();
+      await service.retryPendingPublications();
+      expect(sent, isEmpty);
+    },
+  );
+
+  test(
+    'withdrawal retries the exact committed cut after later edits, compaction and restart',
+    () async {
+      final container = FakeHvContainer();
+      final storage = container.storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final recipientStorage = FakeHvContainer().storage();
+      await recipientStorage.open(password: 'pw', createIfMissing: true);
+      final store = CloudDocumentStore(storage);
+      final owner = _id(1), peer = _id(2);
+      final envelopes = CloudDocumentEnvelopeService(
+        LoopbackMailboxCrypto(senderForOpen: owner),
+      );
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      final attempts = <String>[];
+      var refuse = false;
+      final service = _service(
+        self: owner,
+        store: store,
+        envelopes: envelopes,
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(191),
+        frameSender: (peer, id, json) async {
+          attempts.add(json);
+          if (refuse) throw StateError('queue full');
+          sent.add((peer: peer, documentId: id, json: json));
+        },
+      );
+      final recipient = _service(
+        self: peer,
+        store: CloudDocumentStore(recipientStorage),
+        envelopes: envelopes,
+        sent: [],
+      );
+      addTearDown(() async {
+        await recipient.close();
+        await recipientStorage.close();
+      });
+      final id = (await service.createDocument())!.documentId;
+      await service.grant(id, peer, CloudDocumentRole.viewer);
+      expect(await recipient.ingest(owner, sent.removeLast().json), isTrue);
+      expect(await recipient.adopt(id), isTrue);
+      refuse = true;
+      attempts.clear();
+      final revoked = await service.revoke(id, peer);
+      expect(revoked!.failedRecipients, [peer]);
+      final cut = attempts.single;
+      final held = (await store.load(id))!;
+      expect(held.pendingPublications, isEmpty);
+      expect(
+        held.pendingRevocations[peer.hex],
+        CloudDocumentStore.revocationDigest(cut),
+      );
+      expect(await store.loadRevocationNotice(held, peer.hex), cut);
+      held.wipeLocalEpochKeys();
+      final fileId =
+          'cloud.document.revocation.v1.${CloudDocumentStore.revocationDigest('$id:${peer.hex}')}';
+      expect(await storage.hasFile(fileId), isTrue);
+      await service.appendRichTextEdits(id, [
+        CloudRichTextEdit.insert(afterAtomId: null, text: 'after removal'),
+      ]);
+      expect(await service.rotateEpoch(id), isNotNull);
+      expect((await service.compactDocument(id))!.generation, 1);
+      expect(attempts, isNotEmpty);
+      expect(attempts.every((json) => json == cut), isTrue);
+      await service.close();
+      await storage.close();
+      final reopened = container.storage();
+      await reopened.open(password: 'pw');
+      final reopenedStore = CloudDocumentStore(reopened);
+      final restarted = _service(
+        self: owner,
+        store: reopenedStore,
+        envelopes: envelopes,
+        sent: sent,
+        signer: _Signer(owner, 1),
+      );
+      addTearDown(() async {
+        await restarted.close();
+        await reopened.close();
+      });
+      sent.clear();
+      await restarted.retryPendingPublications();
+      expect(sent.single.json, cut);
+      expect(await recipient.ingest(owner, cut), isTrue);
+      expect((await recipient.listDocuments()).single.localRole, isNull);
+      expect(
+        (await recipient.loadRichText(id))!.snapshot.text,
+        isNot(contains('after removal')),
+      );
+      final settled = (await reopenedStore.load(id))!;
+      expect(settled.pendingRevocations, isEmpty);
+      settled.wipeLocalEpochKeys();
+      sent.clear();
+      await restarted.retryPendingPublications();
+      expect(sent, isEmpty);
+      // Keep the immutable archive while its raw committed generation refers
+      // to it. The following generation removes the confirmed reference.
+      expect(await reopened.hasFile(fileId), isTrue);
+      expect(await restarted.rotateEpoch(id), isNotNull);
+      expect(await reopened.hasFile(fileId), isFalse);
+    },
+  );
+
+  test(
+    'a regrant supersedes an unadmitted withdrawal without sending it later',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final store = CloudDocumentStore(storage);
+      final owner = _id(1), peer = _id(2);
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      var refuse = false;
+      final service = _service(
+        self: owner,
+        store: store,
+        envelopes: CloudDocumentEnvelopeService(
+          LoopbackMailboxCrypto(senderForOpen: owner),
+        ),
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(192),
+        frameSender: (peer, id, json) async {
+          if (refuse) throw StateError('queue full');
+          sent.add((peer: peer, documentId: id, json: json));
+        },
+      );
+      addTearDown(() async {
+        await service.close();
+        await storage.close();
+      });
+      final id = (await service.createDocument())!.documentId;
+      await service.grant(id, peer, CloudDocumentRole.viewer);
+      refuse = true;
+      expect((await service.revoke(id, peer))!.failedRecipients, [peer]);
+      final fileId =
+          'cloud.document.revocation.v1.${CloudDocumentStore.revocationDigest('$id:${peer.hex}')}';
+      expect(await storage.hasFile(fileId), isTrue);
+      refuse = false;
+      sent.clear();
+      // Unreadable or replaced archive bytes are not valid admission. Never
+      // regenerate a current-state message for this former member.
+      await storage.storeFile(fileId, Uint8List.fromList([0xff]));
+      await service.retryPendingPublications();
+      expect(sent, isEmpty);
+      final retained = (await store.load(id))!;
+      expect(retained.pendingRevocations.keys, [peer.hex]);
+      retained.wipeLocalEpochKeys();
+      expect(
+        (await service.grant(id, peer, CloudDocumentRole.editor))!.fullyQueued,
+        isTrue,
+      );
+      expect(
+        CloudDocumentFrame.decode(sent.single.json)!.kind,
+        CloudDocumentFrameKind.invite,
+      );
+      expect(await storage.hasFile(fileId), isFalse);
+      final loaded = (await store.load(id))!;
+      expect(loaded.pendingRevocations, isEmpty);
+      loaded.wipeLocalEpochKeys();
+      sent.clear();
+      await service.retryPendingPublications();
+      expect(sent, isEmpty);
+    },
+  );
+
+  test(
+    'withdrawal archive refusal cannot publish an incomplete ACL mutation',
+    () async {
+      final storage = _PublicationFaultStorage(FakeHvContainer());
+      await storage.open(password: 'pw', createIfMissing: true);
+      final store = CloudDocumentStore(storage);
+      final owner = _id(1), peer = _id(2);
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      final service = _service(
+        self: owner,
+        store: store,
+        envelopes: CloudDocumentEnvelopeService(
+          LoopbackMailboxCrypto(senderForOpen: owner),
+        ),
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(193),
+      );
+      addTearDown(() async {
+        await service.close();
+        await storage.close();
+      });
+      final id = (await service.createDocument())!.documentId;
+      await service.grant(id, peer, CloudDocumentRole.viewer);
+      final fileId =
+          'cloud.document.revocation.v1.${CloudDocumentStore.revocationDigest('$id:${peer.hex}')}';
+      sent.clear();
+      storage.refuseArchive = true;
+      expect(await service.revoke(id, peer), isNull);
+      expect(
+        (await service.listDocuments()).single.members[peer.hex],
+        CloudDocumentRole.viewer,
+      );
+      expect(await storage.hasFile(fileId), isFalse);
+      expect(sent, isEmpty);
+      storage.refuseArchive = false;
+      storage.refuseSetting = 'cloud.document.v1.$id.active';
+      expect(await service.revoke(id, peer), isNull);
+      expect(
+        (await service.listDocuments()).single.members[peer.hex],
+        CloudDocumentRole.viewer,
+      );
+      expect(await storage.hasFile(fileId), isFalse);
+      storage.refuseSetting = null;
+      expect((await service.revoke(id, peer))!.fullyQueued, isTrue);
+      expect(sent, hasLength(1));
+    },
+  );
+
+  test(
+    'failed index publication after ACL commit preserves the withdrawal and its result',
+    () async {
+      final storage = _PublicationFaultStorage(FakeHvContainer());
+      await storage.open(password: 'pw', createIfMissing: true);
+      final store = CloudDocumentStore(storage);
+      final owner = _id(1), peer = _id(2);
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      var refuse = false;
+      final service = _service(
+        self: owner,
+        store: store,
+        envelopes: CloudDocumentEnvelopeService(
+          LoopbackMailboxCrypto(senderForOpen: owner),
+        ),
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(194),
+        frameSender: (peer, id, json) async {
+          if (refuse) throw StateError('queue full');
+          sent.add((peer: peer, documentId: id, json: json));
+        },
+      );
+      addTearDown(() async {
+        await service.close();
+        await storage.close();
+      });
+      final id = (await service.createDocument())!.documentId;
+      await service.grant(id, peer, CloudDocumentRole.viewer);
+      storage.refuseSetting = 'cloud.documents.index.v1.active';
+      refuse = true;
+      final result = await service.revoke(id, peer);
+      expect(result, isNotNull);
+      expect(result!.failedRecipients, [peer]);
+      expect(
+        (await service.listDocuments()).single.members.containsKey(peer.hex),
+        isFalse,
+      );
+      final pending = (await store.load(id))!;
+      expect(pending.pendingRevocations.keys, [peer.hex]);
+      final cut = await store.loadRevocationNotice(pending, peer.hex);
+      pending.wipeLocalEpochKeys();
+      storage.refuseSetting = null;
+      refuse = false;
+      sent.clear();
+      await service.retryPendingPublications();
+      expect(sent.single.json, cut);
+      expect(await service.rotateEpoch(id), isNotNull);
+      expect(await storage.getSetting('cloud.documents.pending.v1'), isEmpty);
     },
   );
 
@@ -3689,5 +3966,31 @@ class _RefusedInviteCleanupStore extends CloudDocumentStore {
     CloudDocumentPendingInvite previous,
   ) async {
     throw StateError('fixture cleanup refused');
+  }
+}
+
+class _PublicationFaultStorage extends HiddenVolumeStorage {
+  _PublicationFaultStorage(FakeHvContainer container)
+    : super(container.passwordOpener, keysOpener: container.keysOpener);
+  bool refuseArchive = false;
+  String? refuseSetting;
+
+  @override
+  Future<void> storeFile(
+    String fileId,
+    Uint8List bytes, {
+    String? name,
+    List<String> retireHints = const [],
+  }) async {
+    if (refuseArchive && fileId.startsWith('cloud.document.revocation.v1.')) {
+      throw StateError('fixture archive refused');
+    }
+    await super.storeFile(fileId, bytes, name: name, retireHints: retireHints);
+  }
+
+  @override
+  Future<void> putSetting(String key, String value) async {
+    if (key == refuseSetting) throw StateError('fixture pointer refused');
+    await super.putSetting(key, value);
   }
 }

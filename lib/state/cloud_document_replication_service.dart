@@ -435,7 +435,16 @@ class CloudDocumentReplicationService {
     required CloudDocumentStoredBundle? previous,
     Map<String, CloudDocumentFrameKind> publish = const {},
     CloudDocumentPendingInvite? adopting,
+    ({String peer, String encoded})? revocation,
   }) async {
+    final revocations = Map<String, String>.of(
+      previous?.pendingRevocations ?? const {},
+    );
+    if (revocation != null) {
+      revocations[revocation.peer] = CloudDocumentStore.revocationDigest(
+        revocation.encoded,
+      );
+    }
     final pending = Map<String, CloudDocumentFrameKind>.of(
       previous?.pendingPublications ?? const {},
     );
@@ -448,7 +457,7 @@ class CloudDocumentReplicationService {
           ? prior!
           : entry.value;
     }
-    if (pending.isNotEmpty) {
+    if (pending.isNotEmpty || revocations.isNotEmpty) {
       final frame = _frameFromStored(CloudDocumentFrameKind.snapshot, bundle);
       final fold = _fold(frame);
       if (!_completeAndValid(frame, fold)) {
@@ -464,18 +473,35 @@ class CloudDocumentReplicationService {
             (kind == CloudDocumentFrameKind.invite &&
                 bundle.root.owner != localNodeId),
       );
+      // A later grant supersedes a not-yet-admitted withdrawal. Never
+      // replay a historical cut to somebody who is a current member again.
+      revocations.removeWhere(
+        (peer, _) =>
+            bundle.root.owner != localNodeId || members.containsKey(peer),
+      );
     }
-    final saved = bundle.withPendingPublications(pending);
+    final saved = bundle.withPendingPublications(
+      pending,
+      revocations: revocations,
+    );
     // Track before the write: the write may commit its document generation
     // even if index publication subsequently fails.
     final id = bundle.root.documentId.hex;
-    if (pending.isNotEmpty) _pendingPublicationDocuments.add(id);
-    await _localWrites.runRequired(
-      () => adopting == null
+    if (saved.publicationPeers.isNotEmpty) _pendingPublicationDocuments.add(id);
+    await _localWrites.runRequired(() {
+      if (revocation != null) {
+        return _store.saveRevoking(
+          saved,
+          previous: previous!,
+          peer: revocation.peer,
+          encoded: revocation.encoded,
+        );
+      }
+      return adopting == null
           ? _store.saveReplacing(saved, previous: previous)
-          : _store.saveAdopting(saved, previous: previous, invite: adopting),
-    );
-    if (pending.isEmpty) _pendingPublicationDocuments.remove(id);
+          : _store.saveAdopting(saved, previous: previous, invite: adopting);
+    });
+    if (saved.publicationPeers.isEmpty) _pendingPublicationDocuments.remove(id);
     return saved;
   }
 
@@ -518,6 +544,26 @@ class CloudDocumentReplicationService {
         failed.add(peer);
       }
     }
+    for (final peerHex in bundle.pendingRevocations.keys) {
+      final peer = NodeId.fromHex(peerHex);
+      try {
+        if (!await _acceptedContact(peer)) {
+          throw StateError('document withdrawal recipient not accepted');
+        }
+        await _sendArchivedRevocation(bundle, peer);
+        queued.add(peerHex);
+      } catch (error, stack) {
+        failed.add(peer);
+        if (!_memberHostsClosed) {
+          errorJournal.record(
+            kind: 'cloud-document-withdrawal-admission',
+            error: error,
+            stack: stack,
+            atMs: _now().millisecondsSinceEpoch,
+          );
+        }
+      }
+    }
     if (queued.isNotEmpty) {
       try {
         await _localWrites.runRequired(
@@ -537,6 +583,48 @@ class CloudDocumentReplicationService {
     }
     if (failed.isEmpty) _pendingPublicationDocuments.remove(id);
     return failed;
+  }
+
+  Future<void> _sendArchivedRevocation(
+    CloudDocumentStoredBundle bundle,
+    NodeId peer,
+  ) async {
+    final current = _frameFromStored(CloudDocumentFrameKind.snapshot, bundle);
+    final currentFold = _fold(current);
+    if (bundle.root.owner != localNodeId ||
+        !_completeAndValid(current, currentFold)) {
+      throw StateError('document withdrawal has no current owner state');
+    }
+    final epoch = currentFold.epochs.keys.reduce((a, b) => a > b ? a : b);
+    if (currentFold.epochs[epoch]!.members.containsKey(peer.hex)) {
+      throw StateError('document withdrawal superseded by membership');
+    }
+    final encoded = await _store.loadRevocationNotice(bundle, peer.hex);
+    final frame = CloudDocumentFrame.decode(encoded);
+    if (frame == null ||
+        frame.kind != CloudDocumentFrameKind.snapshot ||
+        frame.root.owner != localNodeId ||
+        frame.root.documentId != bundle.root.documentId) {
+      throw StateError('document withdrawal frame rejected');
+    }
+    final fold = _fold(frame);
+    if (!_completeAndValid(frame, fold) || fold.acceptedControls.isEmpty) {
+      throw StateError('document withdrawal frame rejected');
+    }
+    final revoke = fold.acceptedControls.last;
+    final latest = fold.epochs.keys.reduce((a, b) => a > b ? a : b);
+    // The archived cut must end at the exact signed removal. No post-removal
+    // payloads or later epoch material may be carried by this retry.
+    if (revoke.op != CloudDocumentControlOp.revoke ||
+        revoke.target != peer ||
+        revoke.nextEpoch != latest ||
+        fold.epochs[latest]!.members.containsKey(peer.hex) ||
+        fold.epochs[revoke.membershipEpoch]?.members.containsKey(peer.hex) !=
+            true ||
+        frame.operations.any((entry) => entry.membershipEpoch >= latest)) {
+      throw StateError('document withdrawal cut rejected');
+    }
+    await _sendWhileOpen(peer, frame.root.documentId.hex, encoded);
   }
 
   /// Only hosted application services schedule periodic recovery. Tests and
@@ -574,7 +662,7 @@ class CloudDocumentReplicationService {
                 bundle,
                 recoveryInvites: bundle.pendingPublications.keys.toSet(),
               );
-              if (bundle.pendingPublications.isNotEmpty && failed.isEmpty) {
+              if (bundle.publicationPeers.isNotEmpty && failed.isEmpty) {
                 _scheduleAutomaticQuiescence(
                   id,
                   entryCount: bundle.controls.length + bundle.operations.length,
@@ -3070,26 +3158,29 @@ class CloudDocumentReplicationService {
           if (op == CloudDocumentControlOp.grant && target != null) {
             publish[target.hex] = CloudDocumentFrameKind.invite;
           }
-          final saved = await _saveDocument(
-            bundle,
-            previous: stored,
-            publish: publish,
-          );
-          // The epoch just rotated: kill the old-key host NOW, before any
-          // fanout or debounce — this is what makes revocation instant.
-          _closeMemberHostFor(documentId);
+          final CloudDocumentStoredBundle saved;
+          try {
+            saved = await _saveDocument(
+              bundle,
+              previous: stored,
+              publish: publish,
+              revocation: op == CloudDocumentControlOp.revoke && target != null
+                  ? (peer: target.hex, encoded: frame.encode())
+                  : null,
+            );
+          } finally {
+            // A storage/index failure after publishing the new document
+            // pointer is an uncertain commit, not proof the old epoch is
+            // still active. Retire its host even on that path; reconciliation
+            // will use the authoritative committed snapshot.
+            _closeMemberHostFor(documentId);
+            _scheduleMemberHostReconcile();
+          }
           _emit();
           final failed = await _dispatchPublications(
             saved,
             recoveryInvites: stored.pendingPublications.keys.toSet(),
           );
-          if (op == CloudDocumentControlOp.revoke && target != null) {
-            try {
-              await _sendWhileOpen(target, documentId, frame.encode());
-            } catch (_) {
-              failed.add(target);
-            }
-          }
           _scheduleAutomaticQuiescence(
             documentId,
             entryCount: bundle.controls.length + bundle.operations.length,

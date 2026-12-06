@@ -118,7 +118,12 @@ write lane; retired session services stop admission and join admitted local
 writes without waiting for peer delivery acknowledgments. A single serialized pending marker closes
 the document-written/index-not-yet-published crash window: a fully written
 orphan is discoverable after restart and folded into the index by the next
-write. Local keys are commitment-checked before persistence and have an
+write. Before reusing that marker for another document or invitation, publish
+the previous committed orphan into its index. A failed index write cannot
+hide the earlier object. When the exact requested document revision and its
+discoverability are confirmed after a lost write result, the document mutation
+is committed even if index repair remains pending. Local keys are
+commitment-checked before persistence and have an
 explicit RAM wipe method.
 
 ## Implemented: CLOUD-3B2/3 replication and explicit adoption
@@ -149,9 +154,18 @@ discovers outstanding intents at startup and retries them once per minute;
 already admitted recipients are not periodically rebroadcast. Later edits
 coalesce outstanding state, keeping necessary invitation and snapshot kinds.
 An uncertain invitation is retried alongside a snapshot so an already adopted
-replica can converge too. Retry only targets current members and accepted
-contacts. Pending root-transition snapshots prevent a further compaction
+replica can converge too. Current-state retry only targets current members and
+accepted contacts. Pending root-transition snapshots prevent a further compaction
 from skipping the unpublished predecessor.
+
+Revocation uses a separate immutable, digest-bound archived snapshot ending at
+the exact signed removal. Archive its bytes before committing the document's
+local pending reference. A transport admission failure leaves the reference in
+the same durable retry mechanism, including across later edits, compaction and
+restarts; it never regenerates a snapshot from the newer document for a removed
+member. Re-grant cancels the obsolete reference. Confirmed admissions remove
+the pending intent logically; the next document generation retires archives
+whose raw reference is no longer needed. No wire format change is required.
 
 An invite from the signed root owner is persisted as an A/B pending record in
 the deniable hidden volume. It is inert: receiving or restarting with it does
