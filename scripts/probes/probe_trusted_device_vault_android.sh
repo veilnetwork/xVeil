@@ -7,7 +7,7 @@ export TMPDIR=/private/tmp/
 SERIAL="$1"
 ADB="$(command -v adb)"
 "$ADB" -s "$SERIAL" get-state | grep -qx device
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 REPORT="$(mktemp -d /private/tmp/xveil-android-vault-probe.XXXXXXXX)"
 SOURCE="$REPORT/source"
 PACKAGE=network.veil.test.xveil_vault_probe

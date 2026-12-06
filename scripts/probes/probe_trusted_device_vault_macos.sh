@@ -5,7 +5,7 @@
 set -euo pipefail
 [[ "$(uname -s)" == Darwin ]] || { echo 'macOS required' >&2; exit 2; }
 export TMPDIR=/private/tmp/
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 REPORT="$(mktemp -d /private/tmp/xveil-vault-probe.XXXXXXXX)"
 SOURCE="$REPORT/source"
 printf 'Probe report: %s\n' "$REPORT"

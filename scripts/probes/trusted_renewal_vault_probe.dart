@@ -80,6 +80,14 @@ Future<void> _report(String message, bool ok) async {
     await _androidProbe.invokeMethod<void>('complete', message);
     return;
   }
+  if (Platform.isWindows) {
+    final path = Platform.environment['XVEIL_VAULT_PROBE_RESULT'];
+    if (path == null || !RegExp(r'^[YZ]:[\\/]').hasMatch(path)) {
+      exit(2);
+    }
+    await File(path).writeAsString('$message\n', flush: true);
+    exit(ok ? 0 : 1);
+  }
   final output = ok ? stdout : stderr;
   output.writeln(message);
   await output.flush();
