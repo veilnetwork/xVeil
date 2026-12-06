@@ -2696,6 +2696,10 @@
     }
   },
   "cloudDocumentAdopted": "Documento compartido añadido",
+  "cloudDocumentReplaceHistoryTitle": "¿Reemplazar la versión local?",
+  "cloudDocumentReplaceHistoryBody": "La invitación no contiene todos los cambios guardados en este dispositivo. Cancela para conservar la versión local y copiar los datos importantes antes de aceptarla. Al reemplazarla se perderán estos cambios locales.",
+  "cloudDocumentReplaceHistory": "Reemplazar versión local",
+  "cloudRichGrantSuspended": "Cambió el acceso o el estado guardado. El borrador sin guardar sigue aquí; cópialo antes de cerrar.",
   "cloudDocumentAdoptFailed": "No se pudo verificar la invitación",
   "cloudDocumentRejected": "Invitación eliminada",
   "cloudSharedNew": "Nuevo documento compartido",

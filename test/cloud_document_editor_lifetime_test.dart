@@ -58,7 +58,11 @@ class _Documents implements CloudDocumentReplicationService {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-CloudRichTextDocumentState _note(String text, {bool recovered = false}) => CloudRichTextDocumentState(
+CloudRichTextDocumentState _note(
+  String text, {
+  bool recovered = false,
+  CloudDocumentRole? role = CloudDocumentRole.owner,
+}) => CloudRichTextDocumentState(
   recovered: recovered,
   snapshot: CloudRichTextSnapshot(
     atoms: [
@@ -77,7 +81,7 @@ CloudRichTextDocumentState _note(String text, {bool recovered = false}) => Cloud
     hasConcurrentRecovery: false,
   ),
   currentEpoch: 0,
-  localRole: CloudDocumentRole.owner,
+  localRole: role,
 );
 
 Widget _editor(_Documents documents, [String id = 'a']) => MaterialApp(
@@ -254,6 +258,27 @@ void main() {
       expect(documents.changedCollections, ['b']);
     },
   );
+
+  testWidgets('a lost grant stops editing without erasing an unsaved draft', (
+    tester,
+  ) async {
+    final documents = _Documents((_) async => _note('Initial'));
+    addTearDown(() => unawaited(documents.notices.close()));
+    await tester.pumpWidget(_editor(documents));
+    await tester.pumpAndSettle();
+    await tester.enterText(_field, 'Unsaved draft');
+    documents.onLoad = (_) async => _note('Historical', role: null);
+    documents.notices.add(null);
+    await tester.pumpAndSettle();
+    expect(_text(tester), 'Unsaved draft');
+    expect(tester.widget<TextField>(_field).readOnly, isTrue);
+    expect(
+      find.textContaining('Your unsaved draft is kept here'),
+      findsOneWidget,
+    );
+    expect(tester.widget<IconButton>(_save).onPressed, isNull);
+    expect(documents.saved, isEmpty);
+  });
 
   testWidgets(
     'a remote reload cannot replace a draft created while it was pending',

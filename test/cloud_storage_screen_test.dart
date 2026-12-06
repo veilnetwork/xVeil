@@ -1290,6 +1290,89 @@ void main() {
     expect(await documentStore.listPendingInviteIds(), isEmpty);
   });
 
+  testWidgets(
+    'conflicting invitation needs explicit revision-bound replacement consent',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final cloud = CloudService(
+        storage,
+        _Sync(),
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      final owner = NodeId(Uint8List(32)..[0] = 9);
+      final root = CloudDocumentRoot(
+        documentId: NodeId(Uint8List(32)..[0] = 10),
+        owner: owner,
+        ownerPubKey: Uint8List(32),
+        kind: CloudDocumentKind.note,
+        codec: 'xveil.note.rga.v1',
+        epochKeyCommitment: _hexFill(0x11),
+        epochEnvelopeHash: _hexFill(0x22),
+        controlLogRoot: _hexFill(0x33),
+        createdAtMs: 1,
+        signature: Uint8List(64),
+      );
+      final documents = _ConflictingInviteService(
+        CloudDocumentPendingInvite(
+          sender: owner,
+          receivedAtMs: 2,
+          frame: CloudDocumentFrame(
+            kind: CloudDocumentFrameKind.invite,
+            root: root,
+            controls: const [],
+            operations: const [],
+            envelopes: const [],
+          ),
+        ),
+      );
+      addTearDown(() {
+        unawaited(documents.notices.close());
+        unawaited(cloud.close());
+        unawaited(storage.close());
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            cloudServiceProvider.overrideWithValue(cloud),
+            cloudDocumentReplicationServiceProvider.overrideWithValue(
+              documents,
+            ),
+          ],
+          child: const MaterialApp(
+            locale: Locale('ru'),
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: CloudStorageScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.text('Принять'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('Заменить локальную версию?'), findsOneWidget);
+      expect(documents.approved, isEmpty);
+      await tester.tap(find.text('Отмена'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(documents.approved, isEmpty);
+      expect(find.text('Приглашения в общие документы (1)'), findsOneWidget);
+      await tester.tap(find.text('Принять'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.text('Заменить локальную версию'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(documents.approved, [documents.conflict]);
+      expect(find.text('Приглашения в общие документы (1)'), findsNothing);
+    },
+  );
+
   testWidgets('owner creates a shared document and manages ACL through UI', (
     tester,
   ) async {
@@ -2998,4 +3081,41 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('/512'), findsOneWidget);
   });
+}
+
+class _ConflictingInviteService implements CloudDocumentReplicationService {
+  _ConflictingInviteService(this.invite)
+    : conflict = CloudDocumentAdoptionConflict(
+        invite.frame.root.documentId.hex,
+        'local',
+        'offer',
+      );
+  final CloudDocumentPendingInvite invite;
+  final CloudDocumentAdoptionConflict conflict;
+  final notices = StreamController<void>.broadcast();
+  final approved = <CloudDocumentAdoptionConflict>[];
+  bool settled = false;
+  @override
+  bool get canMutate => false;
+  @override
+  Stream<void> get changes => notices.stream;
+  @override
+  Future<List<CloudDocumentPendingInvite>> pendingInvites() async =>
+      settled ? [] : [invite];
+  @override
+  Future<List<CloudDocumentView>> listDocuments() async => [];
+  @override
+  Future<bool> adopt(
+    String documentId, {
+    CloudDocumentAdoptionConflict? replaceHistory,
+  }) async {
+    if (replaceHistory == null) throw conflict;
+    approved.add(replaceHistory);
+    settled = true;
+    notices.add(null);
+    return true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

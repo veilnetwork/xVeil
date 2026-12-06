@@ -6748,6 +6748,20 @@ class AppL10nRu extends AppL10n {
   String get cloudDocumentAdopted => 'Общий документ добавлен';
 
   @override
+  String get cloudDocumentReplaceHistoryTitle => 'Заменить локальную версию?';
+
+  @override
+  String get cloudDocumentReplaceHistoryBody =>
+      'Приглашение не содержит всех изменений, сохранённых на этом устройстве. Отмените действие, чтобы сохранить локальную версию и скопировать нужные данные перед принятием. При замене эти локальные изменения будут потеряны.';
+
+  @override
+  String get cloudDocumentReplaceHistory => 'Заменить локальную версию';
+
+  @override
+  String get cloudRichGrantSuspended =>
+      'Доступ или сохранённое состояние изменились. Несохранённый черновик остался здесь; скопируйте его перед закрытием.';
+
+  @override
   String get cloudDocumentAdoptFailed => 'Не удалось проверить приглашение';
 
   @override

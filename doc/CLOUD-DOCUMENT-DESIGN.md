@@ -190,6 +190,17 @@ proves uninterrupted membership, including a direct proven root transition.
 A removed/re-granted membership interval requires its own explicit offer.
 Previously adopted, already withdrawn replicas likewise keep newer owner
 state inert until another explicit adoption, without opening the new keys.
+If an adopted replica missed a removal/re-grant interval, newer verified
+owner state closes its previous grant even when its local operation branch
+cannot merge. The pending owner record fences the historical copy across
+restart and dismissal: it remains readable, but edits, new publication
+attempts and member-content hosting/fetches stop on the stale grant.
+Non-owner edits compare both the saved document revision and the pending
+owner-state revision within the shared storage write lane. Adoption verifies
+that the offered operation frontier includes the locally known history; if
+replacement would lose a local branch, the user must explicitly approve
+replacement of those exact document and invitation revisions. Editor drafts
+remain visible and copyable when access is suspended.
 The provider is wired eagerly for every unlocked identity, including every
 hosted pipeline in all-online mode rather than only the identity visible in the
 UI. This matters because a durable frame must never be acknowledged and then

@@ -11648,6 +11648,30 @@ abstract class AppL10n {
   /// **'Shared document added'**
   String get cloudDocumentAdopted;
 
+  /// No description provided for @cloudDocumentReplaceHistoryTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace the local version?'**
+  String get cloudDocumentReplaceHistoryTitle;
+
+  /// No description provided for @cloudDocumentReplaceHistoryBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The invitation does not contain all changes saved on this device. Cancel to keep the local version and copy any important content before accepting. Replacing it discards these local changes.'**
+  String get cloudDocumentReplaceHistoryBody;
+
+  /// No description provided for @cloudDocumentReplaceHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace local version'**
+  String get cloudDocumentReplaceHistory;
+
+  /// No description provided for @cloudRichGrantSuspended.
+  ///
+  /// In en, this message translates to:
+  /// **'Access or saved state changed. Your unsaved draft is kept here; copy it before closing.'**
+  String get cloudRichGrantSuspended;
+
   /// No description provided for @cloudDocumentAdoptFailed.
   ///
   /// In en, this message translates to:

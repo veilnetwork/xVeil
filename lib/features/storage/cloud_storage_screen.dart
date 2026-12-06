@@ -2230,9 +2230,38 @@ class _PendingDocumentInvitesState extends State<_PendingDocumentInvites> {
     final service = widget.service;
     setState(() => _busy.add(id));
     var ok = true;
+    var cancelled = false;
     try {
       if (accept) {
-        ok = await service.adopt(id);
+        try {
+          ok = await service.adopt(id);
+        } on CloudDocumentAdoptionConflict catch (conflict) {
+          if (!mounted || !identical(service, widget.service)) return;
+          final l = AppL10n.of(context);
+          final replace = await showDialog<bool>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: Text(l.cloudDocumentReplaceHistoryTitle),
+              content: Text(l.cloudDocumentReplaceHistoryBody),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: Text(l.actionCancel),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: Text(l.cloudDocumentReplaceHistory),
+                ),
+              ],
+            ),
+          );
+          if (!mounted || !identical(service, widget.service)) return;
+          if (replace == true) {
+            ok = await service.adopt(id, replaceHistory: conflict);
+          } else {
+            cancelled = true;
+          }
+        }
       } else {
         await service.dismissInvite(id);
       }
@@ -2243,7 +2272,7 @@ class _PendingDocumentInvitesState extends State<_PendingDocumentInvites> {
         setState(() => _busy.remove(id));
       }
     }
-    if (!mounted || !identical(service, widget.service)) return;
+    if (cancelled || !mounted || !identical(service, widget.service)) return;
     final l = AppL10n.of(context);
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()

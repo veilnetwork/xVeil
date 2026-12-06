@@ -2794,6 +2794,10 @@
     }
   },
   "cloudDocumentAdopted": "Shared document added",
+  "cloudDocumentReplaceHistoryTitle": "Replace the local version?",
+  "cloudDocumentReplaceHistoryBody": "The invitation does not contain all changes saved on this device. Cancel to keep the local version and copy any important content before accepting. Replacing it discards these local changes.",
+  "cloudDocumentReplaceHistory": "Replace local version",
+  "cloudRichGrantSuspended": "Access or saved state changed. Your unsaved draft is kept here; copy it before closing.",
   "cloudDocumentAdoptFailed": "The invitation could not be verified",
   "cloudDocumentRejected": "Invitation removed",
   "cloudSharedNew": "New shared document",

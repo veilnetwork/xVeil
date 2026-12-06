@@ -131,6 +131,19 @@ class CloudDocumentView {
   final bool recovered;
 }
 
+/// Explicit consent is bound to both versions. A newer edit or offer must
+/// never inherit permission to discard an earlier local branch.
+class CloudDocumentAdoptionConflict implements Exception {
+  const CloudDocumentAdoptionConflict(
+    this.documentId,
+    this.localRevision,
+    this.inviteRevision,
+  );
+  final String documentId;
+  final String localRevision;
+  final String inviteRevision;
+}
+
 class CloudDocumentMutationResult {
   const CloudDocumentMutationResult({
     required this.documentId,
@@ -216,6 +229,12 @@ class CloudCollectionDocumentState {
     return snapshot.rows.map(CloudFileEntry.fromRow).nonNulls.toList();
   }
 }
+
+typedef _MemberGrantFence = ({
+  bool blocked,
+  bool unreadable,
+  String? pendingRevision,
+});
 
 /// Replicates signed document logs without borrowing group authorization.
 /// Transport admission is accepted-contact-only; this layer independently
@@ -435,6 +454,7 @@ class CloudDocumentReplicationService {
     required CloudDocumentStoredBundle? previous,
     Map<String, CloudDocumentFrameKind> publish = const {},
     CloudDocumentPendingInvite? adopting,
+    _MemberGrantFence? membershipGuard,
     ({String peer, String encoded})? revocation,
   }) async {
     final revocations = Map<String, String>.of(
@@ -446,7 +466,7 @@ class CloudDocumentReplicationService {
       );
     }
     final pending = Map<String, CloudDocumentFrameKind>.of(
-      previous?.pendingPublications ?? const {},
+      adopting == null ? previous?.pendingPublications ?? const {} : const {},
     );
     for (final entry in publish.entries) {
       final prior = pending[entry.key];
@@ -497,9 +517,17 @@ class CloudDocumentReplicationService {
           encoded: revocation.encoded,
         );
       }
-      return adopting == null
-          ? _store.saveReplacing(saved, previous: previous)
-          : _store.saveAdopting(saved, previous: previous, invite: adopting);
+      if (adopting != null) {
+        return _store.saveAdopting(saved, previous: previous, invite: adopting);
+      }
+      if (membershipGuard != null) {
+        return _store.saveMemberEdit(
+          saved,
+          previous: previous!,
+          pendingRevision: membershipGuard.pendingRevision,
+        );
+      }
+      return _store.saveReplacing(saved, previous: previous);
     });
     if (saved.publicationPeers.isEmpty) _pendingPublicationDocuments.remove(id);
     return saved;
@@ -518,6 +546,15 @@ class CloudDocumentReplicationService {
     Set<String> recoveryInvites = const {},
   }) async {
     final id = bundle.root.documentId.hex;
+    if (bundle.root.owner != localNodeId &&
+        bundle.pendingPublications.isNotEmpty) {
+      final frame = _frameFromStored(CloudDocumentFrameKind.snapshot, bundle);
+      final fold = _fold(frame);
+      if (!_completeAndValid(frame, fold) ||
+          (await _memberGrantFence(bundle, fold)).blocked) {
+        return bundle.pendingPublications.keys.map(NodeId.fromHex).toList();
+      }
+    }
     final failed = <NodeId>[];
     final queued = <String>{};
     for (final entry in bundle.pendingPublications.entries) {
@@ -836,6 +873,62 @@ class CloudDocumentReplicationService {
     return currentEnvelope != null;
   }
 
+  /// A verified newer owner state may close the old grant while its local
+  /// data still needs to remain readable (e.g. an unsent branch). The fence
+  /// lives in the pending record so it survives restart and is independent of
+  /// whether the user accepts the next offer.
+  Future<_MemberGrantFence> _memberGrantFence(
+    CloudDocumentStoredBundle stored,
+    CloudDocumentFoldResult fold,
+  ) async {
+    if (stored.root.owner == localNodeId) {
+      return (blocked: false, unreadable: false, pendingRevision: null);
+    }
+    try {
+      final pending = await _store.loadPendingInvite(
+        stored.root.documentId.hex,
+        requireCurrent: true,
+      );
+      if (pending == null) {
+        return (blocked: false, unreadable: false, pendingRevision: null);
+      }
+      final frame = pending.frame;
+      final next = _fold(frame);
+      if (pending.sender != stored.root.owner ||
+          frame.root.owner != stored.root.owner ||
+          !_completeAndValid(frame, next)) {
+        throw const CloudDocumentMetadataUnreadable();
+      }
+      final epoch = fold.epochs.keys.reduce((a, b) => a > b ? a : b);
+      final nextEpoch = next.epochs.keys.reduce((a, b) => a > b ? a : b);
+      var blocked = false;
+      if (nextEpoch > epoch &&
+          frame.root.generation >= stored.root.generation) {
+        final current = _frameFromStored(
+          CloudDocumentFrameKind.snapshot,
+          stored,
+        );
+        if (frame.root.recordHash == current.root.recordHash) {
+          if (!_extendsPendingControlPrefix(current, frame)) {
+            throw const CloudDocumentMetadataUnreadable();
+          }
+          blocked = !_continuousLocalMembership(next, epoch);
+        } else if (frame.root.generation > stored.root.generation) {
+          // A fresh offer on a newer root cannot prove continuity of an old
+          // grant whose intervening history has been compacted away.
+          blocked = !_continuousLocalMembership(next, epoch);
+        }
+      }
+      return (
+        blocked: blocked,
+        unreadable: false,
+        pendingRevision: pending.storageRevision,
+      );
+    } on CloudDocumentMetadataUnreadable {
+      return (blocked: true, unreadable: true, pendingRevision: null);
+    }
+  }
+
   Future<List<CloudDocumentView>> listDocuments() async {
     if (_memberHostsClosed) throw StateError('document service closed');
     final result = <CloudDocumentView>[];
@@ -857,13 +950,15 @@ class CloudDocumentReplicationService {
         if (!_completeAndValid(frame, fold)) continue;
         final epoch = fold.epochs.keys.reduce((a, b) => a > b ? a : b);
         final members = fold.epochs[epoch]!.members;
+        final grant = await _memberGrantFence(stored, fold);
+        if (_memberHostsClosed) throw StateError('document service closed');
         result.add(
           CloudDocumentView(
             root: stored.root,
             currentEpoch: epoch,
             members: Map.unmodifiable(members),
-            localRole: members[localNodeId.hex],
-            recovered: stored.recovered || index.recovered,
+            localRole: grant.blocked ? null : members[localNodeId.hex],
+            recovered: stored.recovered || index.recovered || grant.unreadable,
           ),
         );
       } finally {
@@ -896,13 +991,18 @@ class CloudDocumentReplicationService {
       final snapshot = await _materializeRichText(stored, fold);
       if (snapshot == null) return null;
       final epoch = fold.epochs.keys.reduce((a, b) => a > b ? a : b);
+      final grant = await _memberGrantFence(stored, fold);
       final recovered =
-          stored.recovered || !await _store.currentDocumentIndexReadable();
+          stored.recovered ||
+          grant.unreadable ||
+          !await _store.currentDocumentIndexReadable();
       if (_memberHostsClosed) return null;
       return CloudRichTextDocumentState(
         snapshot: snapshot,
         currentEpoch: epoch,
-        localRole: fold.epochs[epoch]!.members[localNodeId.hex],
+        localRole: grant.blocked
+            ? null
+            : fold.epochs[epoch]!.members[localNodeId.hex],
         recovered: recovered,
       );
     } finally {
@@ -932,14 +1032,19 @@ class CloudDocumentReplicationService {
       final snapshot = await _materializeCollection(stored, fold);
       if (snapshot == null) return null;
       final epoch = fold.epochs.keys.reduce((a, b) => a > b ? a : b);
+      final grant = await _memberGrantFence(stored, fold);
       final recovered =
-          stored.recovered || !await _store.currentDocumentIndexReadable();
+          stored.recovered ||
+          grant.unreadable ||
+          !await _store.currentDocumentIndexReadable();
       if (_memberHostsClosed) return null;
       return CloudCollectionDocumentState(
         kind: stored.root.kind,
         snapshot: snapshot,
         currentEpoch: epoch,
-        localRole: fold.epochs[epoch]!.members[localNodeId.hex],
+        localRole: grant.blocked
+            ? null
+            : fold.epochs[epoch]!.members[localNodeId.hex],
         recovered: recovered,
       );
     } finally {
@@ -977,6 +1082,8 @@ class CloudDocumentReplicationService {
       );
       final oldFold = _fold(oldFrame);
       if (!_completeAndValid(oldFrame, oldFold)) return null;
+      final grant = await _memberGrantFence(stored, oldFold);
+      if (grant.blocked) return null;
       final epoch = oldFold.epochs.keys.reduce((a, b) => a > b ? a : b);
       final state = oldFold.epochs[epoch]!;
       final role = state.members[localNodeId.hex];
@@ -1091,6 +1198,7 @@ class CloudDocumentReplicationService {
       final saved = await _saveDocument(
         bundle,
         previous: stored,
+        membershipGuard: stored.root.owner == localNodeId ? null : grant,
         publish: _publishToMembers(
           state.members.keys,
           CloudDocumentFrameKind.delta,
@@ -1154,6 +1262,8 @@ class CloudDocumentReplicationService {
       );
       final oldFold = _fold(oldFrame);
       if (!_completeAndValid(oldFrame, oldFold)) return null;
+      final grant = await _memberGrantFence(stored, oldFold);
+      if (grant.blocked) return null;
       final epoch = oldFold.epochs.keys.reduce((a, b) => a > b ? a : b);
       final state = oldFold.epochs[epoch]!;
       final role = state.members[localNodeId.hex];
@@ -1263,6 +1373,7 @@ class CloudDocumentReplicationService {
       final saved = await _saveDocument(
         bundle,
         previous: stored,
+        membershipGuard: stored.root.owner == localNodeId ? null : grant,
         publish: _publishToMembers(
           state.members.keys,
           CloudDocumentFrameKind.delta,
@@ -1493,6 +1604,7 @@ class CloudDocumentReplicationService {
           if (!fold.epochs[epoch]!.members.containsKey(localNodeId.hex)) {
             continue;
           }
+          if ((await _memberGrantFence(stored, fold)).blocked) continue;
           final key = stored.localEpochKeys[epoch];
           if (key == null) continue;
           final snapshot = await _materializeCollection(stored, fold);
@@ -1737,6 +1849,14 @@ class CloudDocumentReplicationService {
     String entryId,
     void Function(int received, int total)? onProgress,
   ) async {
+    final grantGeneration = _memberHostRevocations[documentId] ?? 0;
+    void checkGrant() {
+      _requireMemberDownloadOpen();
+      if ((_memberHostRevocations[documentId] ?? 0) != grantGeneration) {
+        throw StateError('member folder grant changed');
+      }
+    }
+
     final stored = await _store.load(documentId, requireCurrent: true);
     if (stored == null) return null;
     Uint8List? epochKey;
@@ -1756,6 +1876,8 @@ class CloudDocumentReplicationService {
       if (!fold.epochs[epoch]!.members.containsKey(localNodeId.hex)) {
         return null;
       }
+      if ((await _memberGrantFence(stored, fold)).blocked) return null;
+      checkGrant();
       final key = stored.localEpochKeys[epoch];
       if (key == null) return null;
       final snapshot = await _materializeCollection(stored, fold);
@@ -1768,6 +1890,7 @@ class CloudDocumentReplicationService {
       }
       manifest = _sharedFolderManifest(entry);
       if (manifest == null) return null;
+      checkGrant();
       epochKey = Uint8List.fromList(key);
     } finally {
       stored.wipeLocalEpochKeys();
@@ -1798,7 +1921,7 @@ class CloudDocumentReplicationService {
     flight =
         Future<CloudFileEntry?>.microtask(() async {
           try {
-            _requireMemberDownloadOpen();
+            checkGrant();
             final manifestId =
                 '$kContentManifestFilePrefix${content.contentId}';
             var payloadWasLocal = await _memberProbe((
@@ -1806,12 +1929,12 @@ class CloudDocumentReplicationService {
               content.contentId,
             ), () => storage.hasFile(content.contentId));
             if (payloadWasLocal) {
-              _requireMemberDownloadOpen();
+              checkGrant();
               if (await _memberProbe((
                 'has',
                 manifestId,
               ), () => storage.hasFile(manifestId))) {
-                _requireMemberDownloadOpen();
+                checkGrant();
                 return file;
               }
               // A previous attempt can leave a complete file without its manifest.
@@ -1823,7 +1946,7 @@ class CloudDocumentReplicationService {
                 }
               }
             }
-            _requireMemberDownloadOpen();
+            checkGrant();
             if (!payloadWasLocal) {
               if (content.pieceCount == 0) {
                 await storage.storeFile(
@@ -1838,6 +1961,7 @@ class CloudDocumentReplicationService {
                   documentId: documentId,
                   currentEpoch: currentEpoch!,
                   epochKey: key,
+                  checkGrant: checkGrant,
                   manifest: content,
                   fileName: file.name,
                   onProgress: (done, total) {
@@ -1849,7 +1973,7 @@ class CloudDocumentReplicationService {
                   },
                 );
               }
-              _requireMemberDownloadOpen();
+              checkGrant();
               if (!await _memberProbe((
                 'has',
                 content.contentId,
@@ -1857,19 +1981,19 @@ class CloudDocumentReplicationService {
                 throw StateError('stored member file is incomplete');
               }
             }
-            _requireMemberDownloadOpen();
+            checkGrant();
             final manifestWasLocal = await _memberProbe((
               'has',
               manifestId,
             ), () => storage.hasFile(manifestId));
             if (!manifestWasLocal) {
-              _requireMemberDownloadOpen();
+              checkGrant();
               await storage.storeFile(
                 manifestId,
                 Uint8List.fromList(utf8.encode(jsonEncode(content.toJson()))),
               );
             }
-            _requireMemberDownloadOpen();
+            checkGrant();
             if (!payloadWasLocal || !manifestWasLocal) {
               _scheduleMemberHostReconcile();
             }
@@ -1910,6 +2034,7 @@ class CloudDocumentReplicationService {
     required String documentId,
     required int currentEpoch,
     required Uint8List epochKey,
+    required void Function() checkGrant,
     required ContentManifest manifest,
     required String fileName,
     required void Function(int received, int total)? onProgress,
@@ -1933,7 +2058,7 @@ class CloudDocumentReplicationService {
     // servable replica, which meant a member could never fetch a SECOND file
     // once it had fetched a first. Every member derives the same alias from
     // documentId + epochKey, so our own host's id IS the one being addressed.
-    _requireMemberDownloadOpen();
+    checkGrant();
     final ownHost = _memberHosts[documentId];
     final hostAppId = ownHost != null && ownHost.epoch == currentEpoch
         ? ownHost.endpoint.appId
@@ -1949,6 +2074,7 @@ class CloudDocumentReplicationService {
       endpointId: CloudCapabilityCodec.memberReturnEndpointId,
       randomBytes: _randomBytes,
       read: (endpoint, incoming) async {
+        checkGrant();
         final client = CloudMemberContentClient(
           documentId: docBytes,
           epochKey: epochKey,
@@ -1961,7 +2087,7 @@ class CloudDocumentReplicationService {
           returnEndpointId: CloudCapabilityCodec.memberReturnEndpointId,
           incoming: incoming,
           send: (data) {
-            _requireMemberDownloadOpen();
+            checkGrant();
             return endpoint.sendAnonymous(
               servicePublicKey: hostVk,
               targetAppId: hostAppId,
@@ -1975,21 +2101,26 @@ class CloudDocumentReplicationService {
         await client.fetchFileStreaming(
           manifest,
           (index, bytes) async {
-            _requireMemberDownloadOpen();
+            checkGrant();
             await storage.storeVerifiedFilePiece(
               manifest,
               index,
               bytes,
               name: fileName,
             );
+            checkGrant();
             if (!await _hasVerifiedMemberPiece(storage, manifest, index)) {
               throw StateError('stored member piece failed verification');
             }
           },
-          hasVerifiedPiece: (index) =>
-              _hasVerifiedMemberPiece(storage, manifest, index),
+          hasVerifiedPiece: (index) async {
+            checkGrant();
+            final has = await _hasVerifiedMemberPiece(storage, manifest, index);
+            checkGrant();
+            return has;
+          },
           onProgress: (received, total) {
-            _requireMemberDownloadOpen();
+            checkGrant();
             onProgress?.call(received, total);
           },
         );
@@ -3287,12 +3418,13 @@ class CloudDocumentReplicationService {
       if (!oldFold.epochs[latestEpoch]!.members.containsKey(sender.hex)) {
         return false;
       }
-      // A previously adopted but withdrawn replica must not reopen a new
-      // grant just because a subsequent snapshot overtook its explicit offer.
-      // Keep the old historical document and advance the inert invite instead.
+      final grant = await _memberGrantFence(existing, oldFold);
+      // A verified owner state that closes this grant is authoritative even
+      // if the old local branch cannot be merged. Preserve the historical
+      // bundle and the signed newer offer separately, without opening keys.
+      var ownerWithdrawal = false;
       if (sender == existing.root.owner &&
           sender == incoming.root.owner &&
-          !oldFold.epochs[latestEpoch]!.members.containsKey(localNodeId.hex) &&
           _isOwnerStateForOffer(incoming.kind)) {
         final nextFold = _fold(incoming);
         if (!_completeAndValid(incoming, nextFold)) return false;
@@ -3305,6 +3437,12 @@ class CloudDocumentReplicationService {
               !_extendsPendingControlPrefix(existingFrame, incoming)) {
             return false;
           }
+          final oldMember = oldFold.epochs[latestEpoch]!.members.containsKey(
+            localNodeId.hex,
+          );
+          final interrupted =
+              nextFold.epochs.containsKey(latestEpoch) &&
+              !_continuousLocalMembership(nextFold, latestEpoch);
           final pending = await _store.loadPendingInvite(
             incoming.root.documentId.hex,
             requireCurrent: true,
@@ -3312,10 +3450,15 @@ class CloudDocumentReplicationService {
           final offered = pending == null
               ? null
               : _latestFrameEpoch(pending.frame);
-          if (nextFold.epochs[nextEpoch]!.members.containsKey(
-                localNodeId.hex,
-              ) ||
-              (offered != null && offered > latestEpoch)) {
+          final nowMember = nextFold.epochs[nextEpoch]!.members.containsKey(
+            localNodeId.hex,
+          );
+          ownerWithdrawal = oldMember && interrupted;
+          if (grant.blocked ||
+              (!oldMember && offered != null && offered > latestEpoch) ||
+              ((!oldMember || interrupted) &&
+                  (nowMember ||
+                      _membershipResumedAfterBreak(nextFold, latestEpoch)))) {
             return _ingestInertOwnerUpdate(
               sender,
               incoming,
@@ -3324,16 +3467,26 @@ class CloudDocumentReplicationService {
           }
         }
       }
+      if (grant.blocked) return false;
       final merged = _merge(existingFrame, incoming);
-      if (merged == null) return false;
-      final fold = _fold(merged);
-      if (!_completeAndValid(merged, fold)) return false;
+      final fold = merged == null ? null : _fold(merged);
+      if (merged == null || fold == null || !_completeAndValid(merged, fold)) {
+        if (ownerWithdrawal) {
+          return _ingestInertOwnerUpdate(
+            sender,
+            incoming,
+            committedEpoch: latestEpoch,
+          );
+        }
+        return false;
+      }
       final mergedLatest = fold.epochs.keys.reduce((a, b) => a > b ? a : b);
-      if (!oldFold.epochs[latestEpoch]!.members.containsKey(localNodeId.hex) &&
-          fold.epochs[mergedLatest]!.members.containsKey(localNodeId.hex)) {
-        // Only the explicit owner-offer path can restore an already
-        // withdrawn local replica, including when another member relays
-        // signed state. Never open its new epoch keys implicitly.
+      if ((!oldFold.epochs[latestEpoch]!.members.containsKey(localNodeId.hex) &&
+              fold.epochs[mergedLatest]!.members.containsKey(
+                localNodeId.hex,
+              )) ||
+          _membershipResumedAfterBreak(fold, latestEpoch)) {
+        // Relayed state must not implicitly restore a broken membership.
         return false;
       }
       final keys = <int, Uint8List>{
@@ -3354,7 +3507,11 @@ class CloudDocumentReplicationService {
           localEpochKeys: keys,
           payloads: merged.payloads,
         );
-        await _saveDocument(bundle, previous: existing);
+        await _saveDocument(
+          bundle,
+          previous: existing,
+          membershipGuard: existing.root.owner == localNodeId ? null : grant,
+        );
         // An ingested epoch rotation must stop THIS replica's old-key host
         // just as instantly as a local ACL mutation stops the owner's.
         final mergedEpoch = fold.epochs.keys.reduce(
@@ -3480,6 +3637,7 @@ class CloudDocumentReplicationService {
         previous: pending,
       ),
     );
+    _closeMemberHostFor(incoming.root.documentId.hex);
     _emit();
     return true;
   }
@@ -3515,6 +3673,20 @@ class CloudDocumentReplicationService {
       (entry) =>
           entry.epoch == latest && entry.envelopeFor(localNodeId) != null,
     );
+  }
+
+  bool _membershipResumedAfterBreak(
+    CloudDocumentFoldResult fold,
+    int fromEpoch,
+  ) {
+    var absent = false;
+    for (final epoch in fold.epochs.keys.toList()..sort()) {
+      if (epoch < fromEpoch) continue;
+      final member = fold.epochs[epoch]!.members.containsKey(localNodeId.hex);
+      if (!member) absent = true;
+      if (member && absent) return true;
+    }
+    return false;
   }
 
   bool _continuousLocalMembership(CloudDocumentFoldResult fold, int fromEpoch) {
@@ -3662,6 +3834,7 @@ class CloudDocumentReplicationService {
         previous: previous,
       ),
     );
+    _closeMemberHostFor(incoming.root.documentId.hex);
     _emit();
     return true;
   }
@@ -3706,14 +3879,43 @@ class CloudDocumentReplicationService {
         previous: null,
       ),
     );
+    _closeMemberHostFor(id);
     _emit();
     return true;
   }
 
-  Future<bool> adopt(String documentId) =>
-      _serialized(() => _adopt(documentId));
+  Future<bool> adopt(
+    String documentId, {
+    CloudDocumentAdoptionConflict? replaceHistory,
+  }) => _serialized(() => _adopt(documentId, replaceHistory: replaceHistory));
 
-  Future<bool> _adopt(String documentId) async {
+  bool _offerCoversLocalOperations(
+    CloudDocumentStoredBundle existing,
+    CloudDocumentFrame offered,
+    CloudDocumentFoldResult offeredFold,
+  ) {
+    final known = _cumulativeAuthorFrontier(existing.root, existing.operations);
+    final records = <String, Map<int, String>>{};
+    for (final operation in offeredFold.acceptedOperations) {
+      records.putIfAbsent(operation.author.hex, () => {})[operation.seq] =
+          operation.recordHash;
+    }
+    for (final entry in known.entries) {
+      if (records[entry.key]?[entry.value.seq] == entry.value.hash) continue;
+      final base = offered.root.baseAuthorFrontier[entry.key];
+      if (base == null ||
+          base.seq < entry.value.seq ||
+          (base.seq == entry.value.seq && base.hash != entry.value.hash)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<bool> _adopt(
+    String documentId, {
+    CloudDocumentAdoptionConflict? replaceHistory,
+  }) async {
     final pending = await _store.loadPendingInvite(
       documentId,
       requireCurrent: true,
@@ -3733,10 +3935,18 @@ class CloudDocumentReplicationService {
     // as a control frame). Installing a snapshot that is no longer ahead would
     // drop whatever the bundle has since accumulated.
     final existing = await _store.load(documentId, requireCurrent: true);
+    if (replaceHistory != null &&
+        (replaceHistory.documentId != documentId ||
+            replaceHistory.localRevision != existing?.storageRevision ||
+            replaceHistory.inviteRevision != pending.storageRevision)) {
+      existing?.wipeLocalEpochKeys();
+      return false;
+    }
     if (existing != null) {
       final local = _storedLatestEpoch(existing);
       existing.wipeLocalEpochKeys();
-      if (local == null || existing.root.owner != frame.root.owner ||
+      if (local == null ||
+          existing.root.owner != frame.root.owner ||
           frame.root.generation < existing.root.generation ||
           (frame.root.generation == existing.root.generation &&
               frame.root.recordHash != existing.root.recordHash)) {
@@ -3745,6 +3955,14 @@ class CloudDocumentReplicationService {
       if (latest <= local) {
         await _retireInvite(pending);
         return false;
+      }
+      if (!_offerCoversLocalOperations(existing, frame, fold) &&
+          replaceHistory == null) {
+        throw CloudDocumentAdoptionConflict(
+          documentId,
+          existing.storageRevision!,
+          pending.storageRevision!,
+        );
       }
     }
     final keys = <int, Uint8List>{};
@@ -3776,6 +3994,7 @@ class CloudDocumentReplicationService {
           atMs: _now().millisecondsSinceEpoch,
         );
       }
+      _closeMemberHostFor(documentId);
       _emit();
       return true;
     } catch (_) {
@@ -3793,6 +4012,31 @@ class CloudDocumentReplicationService {
       requireCurrent: true,
     );
     if (pending == null || !pending.actionable) return;
+    final existing = await _store.load(documentId, requireCurrent: true);
+    try {
+      if (existing != null) {
+        final local = _storedLatestEpoch(existing);
+        final offered = _latestFrameEpoch(pending.frame);
+        if (local != null && offered != null && offered > local) {
+          await _localWrites.runRequired(
+            () => _store.savePendingInviteReplacing(
+              CloudDocumentPendingInvite(
+                sender: pending.sender,
+                receivedAtMs: pending.receivedAtMs,
+                frame: _asPendingFrame(pending.frame, awaitingInvite: true),
+                awaitingInvite: true,
+              ),
+              previous: pending,
+            ),
+          );
+          _closeMemberHostFor(documentId);
+          _emit();
+          return;
+        }
+      }
+    } finally {
+      existing?.wipeLocalEpochKeys();
+    }
     await _retireInvite(pending);
     _emit();
   });

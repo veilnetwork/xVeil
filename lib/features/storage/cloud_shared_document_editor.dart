@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../domain/cloud_document.dart';
 import '../../domain/cloud_rich_text_crdt.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/cloud_document_replication_service.dart';
@@ -38,12 +39,18 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
   bool _remoteChanged = false;
   bool _readFailed = false;
   bool _requiresRefresh = false;
+  bool _permissionSuspended = false;
+  bool _draftGrantLost = false;
   int _binding = 0;
   int _readTicket = 0;
   int _remoteRevision = 0;
 
   bool _stillOpen(int binding) => mounted && binding == _binding;
-  bool get _canEdit => _state?.canEdit == true && !_busy && !_requiresRefresh;
+  bool get _canEdit =>
+      _state?.canEdit == true &&
+      !_busy &&
+      !_requiresRefresh &&
+      !_permissionSuspended;
 
   @override
   void initState() {
@@ -72,10 +79,12 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
     _remoteChanged = false;
     _readFailed = false;
     _requiresRefresh = false;
+    _permissionSuspended = false;
+    _draftGrantLost = false;
     _subscription = widget.service.changes.listen((_) {
       if (!_stillOpen(binding)) return;
       _remoteRevision++;
-      if (_dirty || _busy) {
+      if (_busy) {
         setState(() => _remoteChanged = true);
       } else {
         unawaited(_load());
@@ -99,7 +108,20 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
     // The change listener can begin a read before the first local edit.
     // Recheck the draft before replacing the controller or its CRDT base.
     if (_dirty) {
-      setState(() => _remoteChanged = true);
+      setState(() {
+        _remoteChanged = true;
+        // Keep the editable controller and its causal base untouched, but
+        // do not let a lost membership leave the draft editable or savable.
+        if (!failed &&
+            state != null &&
+            !state.recovered &&
+            state.localRole != CloudDocumentRole.owner &&
+            state.localRole != CloudDocumentRole.editor) {
+          _draftGrantLost = true;
+        }
+        _permissionSuspended =
+            failed || state?.canEdit != true || _draftGrantLost;
+      });
       return;
     }
     if (failed || (state == null && _requiresRefresh)) {
@@ -120,6 +142,8 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
       _remoteChanged = revision != _remoteRevision;
       _readFailed = false;
       _requiresRefresh = false;
+      _permissionSuspended = false;
+      _draftGrantLost = false;
     });
   }
 
@@ -230,7 +254,7 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
           ? l.cloudRichDeleted
           : l.cloudRichSaved,
     );
-    if (result != null && _remoteChanged && !_readFailed) unawaited(_load());
+    if (result == null || (_remoteChanged && !_readFailed)) unawaited(_load());
   }
 
   void _toggle(CloudRichTextStyle Function(CloudRichTextStyle) transform) {
@@ -273,7 +297,9 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
 
   Widget _retryButton(AppL10n l) => TextButton(
     key: const ValueKey('cloud-rich-retry'),
-    onPressed: _busy || _dirty ? null : _load,
+    onPressed: _busy || (_dirty && (!_permissionSuspended || _draftGrantLost))
+        ? null
+        : _load,
     child: Text(l.startupRetry),
   );
 
@@ -410,8 +436,13 @@ class _CloudSharedDocumentEditorState extends State<CloudSharedDocumentEditor> {
             if (_remoteChanged)
               _NoticeBanner(
                 icon: Icons.sync_problem_outlined,
-                text: l.cloudRichRemotePending,
+                text: _permissionSuspended
+                    ? l.cloudRichGrantSuspended
+                    : l.cloudRichRemotePending,
                 color: Theme.of(context).colorScheme.secondaryContainer,
+                action: _permissionSuspended && !_draftGrantLost
+                    ? _retryButton(l)
+                    : null,
               ),
             if (state.snapshot.invalidOperationIds.isNotEmpty)
               _NoticeBanner(

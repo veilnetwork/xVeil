@@ -557,6 +557,249 @@ void main() {
     );
   }
 
+  test(
+    'missed removal and regrant fences historical edits and requires exact consent to replace',
+    () async {
+      final ownerStorage = FakeHvContainer().storage();
+      await ownerStorage.open(password: 'pw', createIfMissing: true);
+      final container = FakeHvContainer();
+      final storage = container.storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final owner = _id(1), peer = _id(2);
+      final envelopes = CloudDocumentEnvelopeService(
+        LoopbackMailboxCrypto(senderForOpen: owner),
+      );
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      final service = _service(
+        self: owner,
+        store: CloudDocumentStore(ownerStorage),
+        envelopes: envelopes,
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(211),
+      );
+      final store = CloudDocumentStore(storage);
+      final recipient = _service(
+        self: peer,
+        store: store,
+        envelopes: envelopes,
+        sent: [],
+        signer: _Signer(peer, 2),
+        random: Random(212),
+      );
+      addTearDown(() async {
+        await service.close();
+        await ownerStorage.close();
+      });
+      final id = (await service.createDocument())!.documentId;
+      await service.grant(id, peer, CloudDocumentRole.editor);
+      expect(await recipient.ingest(owner, sent.removeLast().json), isTrue);
+      expect(await recipient.adopt(id), isTrue);
+      await recipient.appendRichTextEdits(id, [
+        CloudRichTextEdit.insert(afterAtomId: null, text: 'local draft'),
+      ]);
+      await service.revoke(id, peer);
+      sent.clear();
+      await service.grant(id, peer, CloudDocumentRole.editor);
+      final newOffer = sent.removeLast().json;
+      await service.appendRichTextEdits(id, [
+        CloudRichTextEdit.insert(afterAtomId: null, text: 'new grant'),
+      ]);
+      expect(await recipient.ingest(owner, sent.removeLast().json), isTrue);
+      expect(await recipient.pendingInvites(), isEmpty);
+      final historical = (await recipient.loadRichText(id))!;
+      expect(historical.snapshot.text, 'local draft');
+      expect(historical.canEdit, isFalse);
+      expect((await recipient.listDocuments()).single.localRole, isNull);
+      expect(
+        await recipient.appendRichTextEdits(id, [
+          CloudRichTextEdit.insert(afterAtomId: null, text: 'stale edit'),
+        ]),
+        isNull,
+      );
+      expect(await recipient.ingest(owner, newOffer), isTrue);
+      await recipient.dismissInvite(id);
+      expect(await recipient.pendingInvites(), isEmpty);
+      expect((await recipient.loadRichText(id))!.canEdit, isFalse);
+      expect(await recipient.ingest(owner, newOffer), isTrue);
+      await recipient.close();
+      await storage.close();
+      final reopened = container.storage();
+      await reopened.open(password: 'pw');
+      final restarted = _service(
+        self: peer,
+        store: CloudDocumentStore(reopened),
+        envelopes: envelopes,
+        sent: [],
+        signer: _Signer(peer, 2),
+      );
+      addTearDown(() async {
+        await restarted.close();
+        await reopened.close();
+      });
+      expect((await restarted.loadRichText(id))!.snapshot.text, 'local draft');
+      expect((await restarted.loadRichText(id))!.canEdit, isFalse);
+      Future<CloudDocumentAdoptionConflict> conflict() async {
+        try {
+          await restarted.adopt(id);
+        } on CloudDocumentAdoptionConflict catch (error) {
+          return error;
+        }
+        throw StateError('expected replacement conflict');
+      }
+
+      final priorConsent = await conflict();
+      await service.appendRichTextEdits(id, [
+        CloudRichTextEdit.insert(afterAtomId: null, text: 'later'),
+      ]);
+      expect(await restarted.ingest(owner, sent.removeLast().json), isTrue);
+      expect(await restarted.adopt(id, replaceHistory: priorConsent), isFalse);
+      expect((await restarted.loadRichText(id))!.snapshot.text, 'local draft');
+      final freshConsent = await conflict();
+      expect(await restarted.adopt(id, replaceHistory: freshConsent), isTrue);
+      expect((await restarted.loadRichText(id))!.canEdit, isTrue);
+      expect(
+        (await restarted.loadRichText(id))!.snapshot.text,
+        contains('new grant'),
+      );
+      expect(
+        (await restarted.loadRichText(id))!.snapshot.text,
+        isNot(contains('local draft')),
+      );
+    },
+  );
+
+  test(
+    'withdrawal of a divergent editor keeps its historical branch readable',
+    () async {
+      final ownerStorage = FakeHvContainer().storage();
+      final storage = FakeHvContainer().storage();
+      await ownerStorage.open(password: 'pw', createIfMissing: true);
+      await storage.open(password: 'pw', createIfMissing: true);
+      final owner = _id(1), peer = _id(2);
+      final envelopes = CloudDocumentEnvelopeService(
+        LoopbackMailboxCrypto(senderForOpen: owner),
+      );
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      final service = _service(
+        self: owner,
+        store: CloudDocumentStore(ownerStorage),
+        envelopes: envelopes,
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(213),
+      );
+      final store = CloudDocumentStore(storage);
+      final recipient = _service(
+        self: peer,
+        store: store,
+        envelopes: envelopes,
+        sent: [],
+        signer: _Signer(peer, 2),
+        random: Random(214),
+      );
+      addTearDown(() async {
+        await recipient.close();
+        await service.close();
+        await storage.close();
+        await ownerStorage.close();
+      });
+      final id = (await service.createDocument())!.documentId;
+      await service.grant(id, peer, CloudDocumentRole.editor);
+      await recipient.ingest(owner, sent.removeLast().json);
+      await recipient.adopt(id);
+      await recipient.appendRichTextEdits(id, [
+        CloudRichTextEdit.insert(afterAtomId: null, text: 'offline branch'),
+      ]);
+      await service.revoke(id, peer);
+      expect(await recipient.ingest(owner, sent.removeLast().json), isTrue);
+      expect((await store.loadPendingInvite(id))!.withdrawn, isTrue);
+      expect(await recipient.pendingInvites(), isEmpty);
+      expect(
+        (await recipient.loadRichText(id))!.snapshot.text,
+        'offline branch',
+      );
+      expect((await recipient.loadRichText(id))!.canEdit, isFalse);
+      expect(
+        await recipient.appendRichTextEdits(id, [
+          CloudRichTextEdit.insert(afterAtomId: null, text: 'not saved'),
+        ]),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'pending interruption fences an admitted edit in another service instance',
+    () async {
+      final ownerStorage = FakeHvContainer().storage();
+      final storage = FakeHvContainer().storage();
+      await ownerStorage.open(password: 'pw', createIfMissing: true);
+      await storage.open(password: 'pw', createIfMissing: true);
+      final owner = _id(1), peer = _id(2);
+      final envelopes = CloudDocumentEnvelopeService(
+        LoopbackMailboxCrypto(senderForOpen: owner),
+      );
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      final service = _service(
+        self: owner,
+        store: CloudDocumentStore(ownerStorage),
+        envelopes: envelopes,
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(215),
+      );
+      final held = _HeldMemberEditStore(storage);
+      final first = _service(
+        self: peer,
+        store: held,
+        envelopes: envelopes,
+        sent: [],
+        signer: _Signer(peer, 2),
+      );
+      final second = _service(
+        self: peer,
+        store: CloudDocumentStore(storage),
+        envelopes: envelopes,
+        sent: [],
+      );
+      addTearDown(() async {
+        if (!held.release.isCompleted) held.release.complete();
+        await first.close();
+        await second.close();
+        await service.close();
+        await storage.close();
+        await ownerStorage.close();
+      });
+      final id = (await service.createDocument())!.documentId;
+      await service.grant(id, peer, CloudDocumentRole.editor);
+      await first.ingest(owner, sent.removeLast().json);
+      await first.adopt(id);
+      final editing = first.appendRichTextEdits(id, [
+        CloudRichTextEdit.insert(afterAtomId: null, text: 'stale'),
+      ]);
+      final denied = expectLater(
+        editing,
+        throwsA(isA<CloudDocumentRevisionChanged>()),
+      );
+      await held.entered.future.timeout(const Duration(seconds: 1));
+      try {
+        await service.revoke(id, peer);
+        sent.clear();
+        await service.grant(id, peer, CloudDocumentRole.editor);
+        expect(await second.ingest(owner, sent.removeLast().json), isTrue);
+      } finally {
+        held.release.complete();
+      }
+      await denied;
+      expect(
+        (await first.loadRichText(id))!.snapshot.text,
+        isNot(contains('stale')),
+      );
+      expect((await first.loadRichText(id))!.canEdit, isFalse);
+    },
+  );
+
   for (final revokeFirst in [false, true]) {
     test(
       'withdrawn unadopted invitation survives restart (revoke first: $revokeFirst)',
@@ -4255,5 +4498,24 @@ class _PublicationFaultStorage extends HiddenVolumeStorage {
   Future<void> putSetting(String key, String value) async {
     if (key == refuseSetting) throw StateError('fixture pointer refused');
     await super.putSetting(key, value);
+  }
+}
+
+class _HeldMemberEditStore extends CloudDocumentStore {
+  _HeldMemberEditStore(super.storage);
+  final entered = Completer<void>(), release = Completer<void>();
+  @override
+  Future<void> saveMemberEdit(
+    CloudDocumentStoredBundle bundle, {
+    required CloudDocumentStoredBundle previous,
+    required String? pendingRevision,
+  }) async {
+    entered.complete();
+    await release.future;
+    return super.saveMemberEdit(
+      bundle,
+      previous: previous,
+      pendingRevision: pendingRevision,
+    );
   }
 }

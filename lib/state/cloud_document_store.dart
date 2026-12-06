@@ -1029,6 +1029,28 @@ class CloudDocumentStore {
     );
   }
 
+  /// An edit by a non-owner depends on both the committed document and the
+  /// pending owner state. A concurrently recorded interruption must win over
+  /// a stale editor's write, even if the historical document did not change.
+  Future<void> saveMemberEdit(
+    CloudDocumentStoredBundle bundle, {
+    required CloudDocumentStoredBundle previous,
+    required String? pendingRevision,
+  }) {
+    if (previous.recovered ||
+        previous.storageRevision == null ||
+        previous.root.documentId != bundle.root.documentId) {
+      return Future.error(const CloudDocumentRevisionChanged());
+    }
+    return _save(
+      bundle,
+      compareRevision: true,
+      expectedRevision: previous.storageRevision,
+      checkPendingRevision: true,
+      pendingRevision: pendingRevision,
+    );
+  }
+
   static String revocationDigest(String encoded) =>
       crypto.sha256.convert(utf8.encode(encoded)).toString();
 
@@ -1119,12 +1141,20 @@ class CloudDocumentStore {
     required bool compareRevision,
     String? expectedRevision,
     String? expectedInviteRevision,
+    bool checkPendingRevision = false,
+    String? pendingRevision,
     ({String peer, String encoded})? revocation,
   }) => _serialized(() async {
     if (!bundle.isStructurallyValid || bundle.recovered) {
       throw ArgumentError('invalid or recovered cloud document bundle');
     }
     final id = bundle.root.documentId.hex;
+    if (checkPendingRevision) {
+      final pending = await _readInvite(id, requireCurrent: true);
+      if (pending?.revision != pendingRevision) {
+        throw const CloudDocumentRevisionChanged();
+      }
+    }
     if (expectedInviteRevision != null) {
       final invite = await _readInvite(id, requireCurrent: true);
       if (invite == null ||

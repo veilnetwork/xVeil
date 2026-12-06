@@ -6694,6 +6694,20 @@ class AppL10nEn extends AppL10n {
   String get cloudDocumentAdopted => 'Shared document added';
 
   @override
+  String get cloudDocumentReplaceHistoryTitle => 'Replace the local version?';
+
+  @override
+  String get cloudDocumentReplaceHistoryBody =>
+      'The invitation does not contain all changes saved on this device. Cancel to keep the local version and copy any important content before accepting. Replacing it discards these local changes.';
+
+  @override
+  String get cloudDocumentReplaceHistory => 'Replace local version';
+
+  @override
+  String get cloudRichGrantSuspended =>
+      'Access or saved state changed. Your unsaved draft is kept here; copy it before closing.';
+
+  @override
   String get cloudDocumentAdoptFailed => 'The invitation could not be verified';
 
   @override

@@ -6780,6 +6780,21 @@ class AppL10nEs extends AppL10n {
   String get cloudDocumentAdopted => 'Documento compartido añadido';
 
   @override
+  String get cloudDocumentReplaceHistoryTitle =>
+      '¿Reemplazar la versión local?';
+
+  @override
+  String get cloudDocumentReplaceHistoryBody =>
+      'La invitación no contiene todos los cambios guardados en este dispositivo. Cancela para conservar la versión local y copiar los datos importantes antes de aceptarla. Al reemplazarla se perderán estos cambios locales.';
+
+  @override
+  String get cloudDocumentReplaceHistory => 'Reemplazar versión local';
+
+  @override
+  String get cloudRichGrantSuspended =>
+      'Cambió el acceso o el estado guardado. El borrador sin guardar sigue aquí; cópialo antes de cerrar.';
+
+  @override
   String get cloudDocumentAdoptFailed => 'No se pudo verificar la invitación';
 
   @override
