@@ -8,6 +8,7 @@ import 'support/expect_before.dart';
 import 'package:xveil/core/document_export.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
+import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/storage/file_store.dart' show kMaxStoredFileBytes;
 import 'package:xveil/data/storage/materialized_view.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
@@ -3412,6 +3413,142 @@ void main() {
     });
   }
 
+  for (final (onDisk, size) in [
+    (false, ContentManifest.defaultPieceSize * 3 + 7),
+    (true, ContentManifest.defaultPieceSize * 3 + 7),
+    (true, 4 * 1024 * 1024 + 7),
+  ]) {
+    test(
+      'local repair retains verified pieces and replaces damage (disk=$onDisk, size=$size)',
+      () async {
+        final container = FakeHvContainer();
+        final storage = container.storage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        final directory = await Directory.systemTemp.createTemp(
+          'cloud-repair-piece-',
+        );
+        addTearDown(() => directory.delete(recursive: true));
+        if (onDisk) storage.useOnDiskTier(directory, minBytes: 1);
+        addTearDown(storage.close);
+        final service = CloudService(
+          storage,
+          _FakeSync(_id(1)),
+          contentReceived: const Stream.empty(),
+          integrityChecks: false,
+        );
+        addTearDown(service.close);
+        final bytes = _bytes(size);
+        final item = await service.importContent(
+          name: 'repair.bin',
+          size: size,
+          readRange: _reader(bytes),
+        );
+        final manifest = ContentManifest.fromBytes(item.name, bytes);
+        final cid = manifest.contentId;
+        final originalManifestBytes = await storage.loadFile('mf:$cid');
+        await storage.deleteStoredFile(cid);
+        Uint8List piece(int index) => Uint8List.sublistView(
+          bytes,
+          index * manifest.pieceSize,
+          index * manifest.pieceSize + manifest.pieceLength(index),
+        );
+        final damaged = Uint8List.fromList(piece(1))..[0] ^= 1;
+        for (final (index, clear) in [(0, piece(0)), (1, damaged)]) {
+          await storage.storeFilePiece(
+            cid,
+            index,
+            manifest.pieceCount,
+            manifest.pieceSize,
+            size,
+            clear,
+            name: item.name,
+          );
+        }
+        expect(await storage.hasFile(cid), isFalse);
+        Future<Uint8List?> record(int index) async {
+          if (onDisk) {
+            final blob = directory.listSync().whereType<Directory>().single;
+            return File('${blob.path}/p$index').readAsBytes();
+          }
+          return container
+              .rawStoreFor('pw')!
+              .get(
+                Ns.settings,
+                Uint8List.fromList(utf8.encode('filepiece:$cid:$index')),
+              );
+        }
+
+        final goodBefore = Uint8List.fromList((await record(0))!);
+        final badBefore = Uint8List.fromList((await record(1))!);
+        final restored = await service.restoreIncompleteFile(
+          itemId: item.id,
+          contentId: cid,
+          size: size,
+          modifiedAtMs: item.modifiedAtMs,
+          readRange: _reader(bytes),
+        );
+        expect(restored?.id, item.id);
+        expect(restored?.revision, item.revision);
+        expect(await storage.hasFile(cid), isTrue);
+        expect(await storage.readFileRange(cid, 0, size), bytes);
+        expect(
+          await record(0),
+          goodBefore,
+          reason: 'healthy piece was not rewritten',
+        );
+        expect(
+          await record(1),
+          isNot(badBefore),
+          reason: 'damaged piece was replaced',
+        );
+        expect(await storage.loadFile('mf:$cid'), originalManifestBytes);
+        expect((await service.listItems()).single.revision, item.revision);
+      },
+    );
+  }
+
+  test('local repair cannot claim a silently refused piece write', () async {
+    final storage = _CloudIncompleteStore();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final service = CloudService(
+      storage,
+      _FakeSync(_id(1)),
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(service.close);
+    final bytes = _bytes(ContentManifest.defaultPieceSize + 7);
+    final item = await service.importContent(
+      name: 'repair-refusal.bin',
+      size: bytes.length,
+      readRange: _reader(bytes),
+    );
+    final manifest = ContentManifest.fromBytes(item.name, bytes);
+    final cid = manifest.contentId;
+    await storage.deleteStoredFile(cid);
+    await storage.storeFilePiece(
+      cid,
+      0,
+      manifest.pieceCount,
+      manifest.pieceSize,
+      bytes.length,
+      Uint8List.sublistView(bytes, 0, manifest.pieceSize),
+      name: item.name,
+    );
+    await expectLater(
+      service.restoreIncompleteFile(
+        itemId: item.id,
+        contentId: cid,
+        size: bytes.length,
+        modifiedAtMs: item.modifiedAtMs,
+        readRange: _reader(bytes),
+      ),
+      throwsA(isA<CloudFileIntegrityFailure>()),
+    );
+    expect(await storage.hasFile(cid), isFalse);
+    expect((await service.listItems()).single.revision, item.revision);
+  });
   for (final timeout in [false, true]) {
     test(
       'a stalled cloud download tries the next holder (timeout: $timeout)',
