@@ -3510,5 +3510,18 @@
   "storageAclInheritedFilesAndFolders": "archivos y carpetas",
   "storageAclInheritedFiles": "archivos",
   "storageAclInheritedFolders": "carpetas",
-  "storageAclDirectChildrenOnly": "solo elementos directos"
+  "storageAclDirectChildrenOnly": "solo elementos directos",
+  "trustedDeviceTitle": "Dispositivo de confianza",
+  "trustedDeviceDescription": "Renovar automáticamente la credencial del dispositivo de esta identidad sin volver a introducir el secreto de recuperación.",
+  "trustedDeviceRisk": "El secreto de recuperación se cifrará y la clave quedará en el almacén seguro del sistema de este dispositivo. Quien controle el dispositivo y la identidad desbloqueada podría recuperar la identidad. Actívalo solo en un dispositivo de confianza.",
+  "trustedDeviceEnable": "Confiar en este dispositivo",
+  "trustedDeviceDisable": "Retirar la confianza",
+  "trustedDeviceEnabled": "La credencial de este dispositivo se renovará automáticamente.",
+  "trustedDeviceOff": "Se solicitará el secreto de recuperación cuando sea necesario renovar.",
+  "trustedDeviceUnavailable": "No se pudo verificar o retirar la confianza guardada. Puedes retirarla o configurarla de nuevo.",
+  "trustedDeviceSetupFailed": "No se pudo guardar la confianza. Tu identidad sigue disponible; configúrala en Mis dispositivos.",
+  "trustedDeviceForgetFailed": "No se pudo confirmar la retirada de la clave. La renovación automática está desactivada durante esta sesión. Inténtalo de nuevo en Mis dispositivos.",
+  "trustedDeviceForgotten": "Se retiró la confianza del dispositivo.",
+  "trustedDeviceRenewed": "Credencial del dispositivo renovada automáticamente.",
+  "transferExportSectionsSkipped": "El archivo puede estar incompleto: algunos datos de grupos o de la nube no estaban disponibles o superaban los límites del formato."
 }

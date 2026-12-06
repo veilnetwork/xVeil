@@ -68,6 +68,7 @@ class DataExportPlan {
     this.groups = 0,
     this.groupBytes = 0,
     this.cloudRows = 0,
+    this.unavailableSections = false,
   });
 
   final int contacts;
@@ -93,6 +94,7 @@ class DataExportPlan {
 
   /// Cloud rows — items, folders, note history, trash, share grants.
   final int cloudRows;
+  final bool unavailableSections;
 
   /// A rough size for the archive WITHOUT files.
   ///
@@ -123,6 +125,7 @@ class DataExportReport {
     this.skippedGroups = const [],
     this.cloudRows = 0,
     this.contentManifests = 0,
+    this.unavailableSections = false,
   });
 
   final int records;
@@ -145,6 +148,7 @@ class DataExportReport {
 
   /// Content manifests carried. They travel even when the bytes do not.
   final int contentManifests;
+  final bool unavailableSections;
 }
 
 /// Seal each awaited source read to the captured operation. In particular a
@@ -172,6 +176,8 @@ class DataExporter {
     required Set<String> syncedSettingKeys,
     ArchiveGroups? groups,
     List<ArchiveCloud> cloud = const [],
+    bool optionalSectionsUnavailable = false,
+    Duration? optionalReadTimeout,
     int Function()? nowMs,
     int fileCeiling = kExportFileByteCeiling,
   }) : this._(
@@ -181,6 +187,8 @@ class DataExporter {
          syncedSettingKeys,
          groups,
          cloud,
+         optionalSectionsUnavailable,
+         optionalReadTimeout,
          nowMs ?? _wallClock,
          fileCeiling,
        );
@@ -194,6 +202,8 @@ class DataExporter {
     this._syncedSettingKeys,
     this._groups,
     this._cloud,
+    this._optionalSectionsUnavailable,
+    this._optionalReadTimeout,
     this._now,
     this._fileCeiling,
   );
@@ -214,6 +224,19 @@ class DataExporter {
   /// the share registry. Empty where there are none to ask, and an export then
   /// carries no cloud tree and says `cloudRows: 0`.
   final List<ArchiveCloud> _cloud;
+  final bool _optionalSectionsUnavailable;
+  final Duration? _optionalReadTimeout;
+
+  // Offline recovery must not wait forever for an optional service whose
+  // initialization depends on a credential that cannot currently be used.
+  Future<T> _readOptional<T>(
+    _ExportReadFence fence,
+    Future<T> Function() read,
+  ) => fence.read(() {
+    final operation = read();
+    final timeout = _optionalReadTimeout;
+    return timeout == null ? operation : operation.timeout(timeout);
+  });
 
   final String _nodeIdHex;
   final String? _localDeviceNodeIdHex;
@@ -280,13 +303,30 @@ class DataExporter {
     final groups = _groups;
     var groupCount = 0;
     var groupBytes = 0;
+    var unavailableSections = _optionalSectionsUnavailable;
     if (groups != null) {
-      groupCount = (await fence.read(groups.archivableGroupIds)).length;
-      groupBytes = await fence.read(groups.archivableGroupBytes);
+      try {
+        groupCount = (await _readOptional(
+          fence,
+          groups.archivableGroupIds,
+        )).length;
+        groupBytes = await _readOptional(fence, groups.archivableGroupBytes);
+      } catch (_) {
+        fence.check();
+        unavailableSections = true;
+      }
     }
     var cloudRows = 0;
     for (final layer in _cloud) {
-      cloudRows += (await fence.read(layer.archivableCloudEvents)).length;
+      try {
+        cloudRows += (await _readOptional(
+          fence,
+          layer.archivableCloudEvents,
+        )).length;
+      } catch (_) {
+        fence.check();
+        unavailableSections = true;
+      }
     }
 
     return DataExportPlan(
@@ -300,6 +340,7 @@ class DataExporter {
       groups: groupCount,
       groupBytes: groupBytes,
       cloudRows: cloudRows,
+      unavailableSections: unavailableSections,
     );
   }
 
@@ -554,10 +595,30 @@ class DataExporter {
     var groupsCarried = 0;
     final skippedGroups = <String>[];
     final groups = _groups;
+    var unavailableSections = counted.unavailableSections;
     if (groups != null) {
-      for (final gid in await fence.read(groups.archivableGroupIds)) {
-        final snapshot = await fence.read(() => groups.archiveSnapshot(gid));
-        if (snapshot == null) continue;
+      List<String> ids = const [];
+      try {
+        ids = await _readOptional(fence, groups.archivableGroupIds);
+      } catch (_) {
+        fence.check();
+        unavailableSections = true;
+      }
+      for (final gid in ids) {
+        String? snapshot;
+        try {
+          snapshot = await _readOptional(
+            fence,
+            () => groups.archiveSnapshot(gid),
+          );
+        } catch (_) {
+          fence.check();
+          unavailableSections = true;
+        }
+        if (snapshot == null) {
+          skippedGroups.add(gid);
+          continue;
+        }
         final payload = Uint8List.fromList(utf8.encode(snapshot));
         if (payload.length > kTransferMaxRecordBytes) {
           // Named, not silently dropped: the same discipline as an oversize
@@ -587,7 +648,15 @@ class DataExporter {
     //    they ride the same `sync` record every conversation does.
     var cloudRows = 0;
     for (final layer in _cloud) {
-      for (final event in await fence.read(layer.archivableCloudEvents)) {
+      final List<DeviceSyncEvent> events;
+      try {
+        events = await _readOptional(fence, layer.archivableCloudEvents);
+      } catch (_) {
+        fence.check();
+        unavailableSections = true;
+        continue;
+      }
+      for (final event in events) {
         await emit(event);
         cloudRows++;
         step();
@@ -658,6 +727,7 @@ class DataExporter {
       skippedGroups: skippedGroups,
       cloudRows: cloudRows,
       contentManifests: manifests,
+      unavailableSections: unavailableSections || skippedGroups.isNotEmpty,
     );
   }
 

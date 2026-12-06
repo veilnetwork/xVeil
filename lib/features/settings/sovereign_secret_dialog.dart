@@ -31,6 +31,7 @@ class SovereignSecretDialog extends StatefulWidget {
     required this.helperText,
     required this.isRecoveryCode,
     this.explanation,
+    this.additionalChoice,
   });
 
   final String title;
@@ -50,6 +51,7 @@ class SovereignSecretDialog extends StatefulWidget {
   /// destroys a correct code, so it is required rather than defaulted.
   final bool isRecoveryCode;
   final String? explanation;
+  final Widget? additionalChoice;
 
   @override
   State<SovereignSecretDialog> createState() => _SovereignSecretDialogState();
@@ -87,6 +89,10 @@ class _SovereignSecretDialogState extends State<SovereignSecretDialog> {
                 helperText: widget.helperText,
               ),
             ),
+            if (widget.additionalChoice != null) ...[
+              const SizedBox(height: 12),
+              widget.additionalChoice!,
+            ],
           ],
         ),
       ),

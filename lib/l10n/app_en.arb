@@ -4049,5 +4049,18 @@
   "storageAclInheritedFilesAndFolders": "files and folders",
   "storageAclInheritedFiles": "files",
   "storageAclInheritedFolders": "folders",
-  "storageAclDirectChildrenOnly": "direct children only"
+  "storageAclDirectChildrenOnly": "direct children only",
+  "trustedDeviceTitle": "Trusted device",
+  "trustedDeviceDescription": "Renew this identity’s device credential automatically, without entering the recovery secret again.",
+  "trustedDeviceRisk": "The recovery secret will be encrypted and its encryption key kept in this computer or phone’s secure system vault. Anyone who gains control of this device and its unlocked identity may be able to recover the identity. Enable only on a device you trust.",
+  "trustedDeviceEnable": "Trust this device",
+  "trustedDeviceDisable": "Forget device trust",
+  "trustedDeviceEnabled": "This device can renew its credential automatically.",
+  "trustedDeviceOff": "The recovery secret will be requested when renewal is needed.",
+  "trustedDeviceUnavailable": "The saved trust could not be verified or removed. You can forget it or set it up again.",
+  "trustedDeviceSetupFailed": "Could not save trusted-device access. Your identity is still available; you can configure trust in My devices.",
+  "trustedDeviceForgetFailed": "Could not confirm removal of the trusted-device key. Automatic renewal is disabled for this session. Retry in My devices.",
+  "trustedDeviceForgotten": "Trusted-device access removed.",
+  "trustedDeviceRenewed": "Device credential renewed automatically.",
+  "transferExportSectionsSkipped": "The archive may be incomplete: some group or cloud data was unavailable or exceeded the archive limits."
 }

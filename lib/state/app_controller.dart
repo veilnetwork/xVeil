@@ -6,6 +6,7 @@ import '../data/storage/storage_acl_approval.dart' show StorageAclReplacement;
 import '../data/storage/managed_fs_contract.dart';
 
 import 'startup_unlock.dart';
+import 'trusted_device_renewal.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -746,6 +747,10 @@ class AppController extends Notifier<AppState> {
     // this opens should land on the device-link screen instead of chats.
     bool joinExisting = false,
 
+    /// Optional device-local recovery access, explicitly chosen by the user.
+    /// It is enrolled only after the restored identity is admitted.
+    bool trustDevice = false,
+
     /// The ceremony already offered the recovery certificate, with the phrase
     /// on screen and nothing to retype. When it did, the end-of-onboarding
     /// push has nothing to add — asking a second time inside a minute is
@@ -1016,6 +1021,46 @@ class AppController extends Notifier<AppState> {
         rememberActual: recovery != null,
         stage: (value) => onboardingStage = value,
       );
+      requireCurrent();
+      if (trustDevice && !joinExisting && identityPhrase?.isNotEmpty == true) {
+        final identity = state.identity?.nodeId;
+        final stack = ref.read(realStackProvider);
+        final binding = stack?.trustedRenewalBinding;
+        bool current() {
+          try {
+            requireCurrent();
+            return ref.mounted &&
+                state.phase == AppPhase.ready &&
+                state.identity?.nodeId == identity &&
+                identical(ref.read(storageProvider), storage) &&
+                identical(ref.read(realStackProvider), stack);
+          } catch (_) {
+            return false;
+          }
+        }
+
+        var enabled = false;
+        try {
+          if (identity != null &&
+              binding != null &&
+              current() &&
+              verifiesTrustedRenewalSecret(
+                secret: identityPhrase!,
+                identity: identity,
+                credential: credential,
+              )) {
+            enabled = await ref
+                .read(trustedDeviceRenewalStoreProvider)
+                .enable(storage, binding, identityPhrase, current: current);
+          }
+        } catch (_) {
+          // An unavailable OS vault must not roll back a restored identity.
+        }
+        if (!enabled && identity != null && current()) {
+          ref.read(trustedDeviceEnrollmentIssueProvider.notifier).state =
+              identity;
+        }
+      }
       requireCurrent();
       diagnosticJournal.record(DiagnosticEvent.onboardingSession);
     } catch (e, st) {
@@ -4223,7 +4268,11 @@ class AppController extends Notifier<AppState> {
           kind: 'identity-selection',
           error: code == null
               ? StateError(message)
-              : FileSystemException(message, null, OSError('read failed', code)),
+              : FileSystemException(
+                  message,
+                  null,
+                  OSError('read failed', code),
+                ),
           stack: stackTrace,
           atMs: DateTime.now().millisecondsSinceEpoch,
         );

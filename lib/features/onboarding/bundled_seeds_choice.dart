@@ -51,8 +51,11 @@ class BundledSeedsChoiceStep extends StatefulWidget {
     required this.useBundledSeeds,
     required this.onChanged,
     required this.onNext,
+    this.additionalChoice,
   });
 
+  /// An optional local-device choice during identity creation/restoration.
+  final Widget? additionalChoice;
   final bool useBundledSeeds;
   final ValueChanged<bool> onChanged;
   final VoidCallback onNext;
@@ -133,6 +136,10 @@ class _BundledSeedsChoiceStepState extends State<BundledSeedsChoiceStep> {
                     l.seedsChoiceBody,
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
+                  if (widget.additionalChoice != null) ...[
+                    const SizedBox(height: 16),
+                    widget.additionalChoice!,
+                  ],
                   const SizedBox(height: 20),
                   _SeedsOption(
                     selected: widget.useBundledSeeds,
@@ -187,10 +194,7 @@ class _BundledSeedsChoiceStepState extends State<BundledSeedsChoiceStep> {
           ),
         ),
         const SizedBox(height: 12),
-        FilledButton(
-          onPressed: widget.onNext,
-          child: Text(l.actionContinue),
-        ),
+        FilledButton(onPressed: widget.onNext, child: Text(l.actionContinue)),
       ],
     );
   }
@@ -400,7 +404,10 @@ class _BundledSeedsReofferDialogState
         ],
       ),
       actions: [
-        TextButton(onPressed: _busy ? null : _keep, child: Text(l.seedsReofferKeep)),
+        TextButton(
+          onPressed: _busy ? null : _keep,
+          child: Text(l.seedsReofferKeep),
+        ),
         FilledButton(
           onPressed: _busy ? null : _accept,
           child: Text(l.seedsReofferUse),

@@ -1777,6 +1777,17 @@ class RealVeilStack {
   final EmbeddedNode? embeddedNode;
   final String? identityDir;
   final Uint8List? _deviceSigningPublicKey;
+
+  /// Trust is for this physical signing key and this master identity, never
+  /// for another device that happens to open the same profile or archive.
+  String? get trustedRenewalBinding {
+    final key = _deviceSigningPublicKey;
+    if (_disposing || identityDir == null || key == null || key.length != 32) {
+      return null;
+    }
+    return '${myInvite.nodeId.hex}:${crypto.sha256.convert(key)}';
+  }
+
   final Duration _identityRefreshTimeout;
   crypto.Digest? _acknowledgedSovereignDigest;
   Future<void>? _identityRefreshes;
@@ -2708,9 +2719,11 @@ class RealVeilStack {
     required String stagingBase,
     Uint8List? credential,
     DynamicLibrary? lib,
+    bool Function()? stillCurrent,
   }) => runIdentityMaterialMutation(storage, () async {
-    if (secret.isEmpty) return false;
+    if (secret.isEmpty || stillCurrent?.call() == false) return false;
     final storedRaw = await _readMutableSovereignMaterial(storage);
+    if (stillCurrent?.call() == false) return false;
     if (storedRaw == null) return false;
     final stored = decodeSovereignIdentity(storedRaw);
     if (stored == null || missingSovereignIdentityFiles(stored).isNotEmpty) {
@@ -2734,6 +2747,7 @@ class RealVeilStack {
     final staging = stagingDir.path;
     try {
       await materialiseSovereignIdentity(staging, stored);
+      if (stillCurrent?.call() == false) return false;
       EmbeddedNode.reissueOwnDelegation(
         secret: secret,
         veilDir: staging,
@@ -2745,7 +2759,7 @@ class RealVeilStack {
       final encoded = encodeSovereignIdentity(amended);
       // Byte-identical means the renewal produced nothing, and storing it
       // would be a write that claims a change it did not make.
-      if (encoded == storedRaw) return false;
+      if (encoded == storedRaw || stillCurrent?.call() == false) return false;
       await writeSovereignMaterial(storage, encoded);
       devLog(
         () =>

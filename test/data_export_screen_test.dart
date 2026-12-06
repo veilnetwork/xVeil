@@ -13,6 +13,8 @@ import 'package:xveil/core/document_export.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
+import 'package:xveil/data/transport/fail_closed_transport.dart';
+import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/loopback_transport.dart';
 import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/domain/identity.dart';
@@ -78,8 +80,12 @@ void main() {
     WidgetTester tester,
     ExportDocumentPicker pick, {
     NodeId? deviceId,
+    String? offlineConfig,
   }) async {
     final storage = HiddenVolumeStorage.fromStore(FakeKvLogStore());
+    if (offlineConfig != null) await storage.saveNodeConfig(offlineConfig);
+    final offline = offlineConfig == null ? null : FailClosedTransport();
+    if (offline != null) addTearDown(offline.dispose);
     app = _App();
     messaging = MessagingService(
       LoopbackTransport(localNodeId: deviceId ?? NodeId(Uint8List(32))),
@@ -88,6 +94,7 @@ void main() {
     container = ProviderContainer(
       overrides: [
         storageProvider.overrideWithValue(storage),
+        if (offline != null) veilTransportProvider.overrideWithValue(offline),
         appControllerProvider.overrideWith(() => app),
         messagingServiceProvider.overrideWithValue(messaging),
         groupServiceProvider.overrideWithValue(null),
@@ -285,6 +292,33 @@ void main() {
         } finally {
           await reader.close();
         }
+      });
+      await tester.pumpWidget(const SizedBox());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    'offline export uses persisted identity rather than placeholder transport',
+    (tester) async {
+      final document = _Document()..release.complete();
+      const publicKey = 'GVz6btatwlarmJiJRb5ZbMNPUbqXm11aJGi5aq277cc=';
+      const nonce = 'AGubDg==';
+      await mount(
+        tester,
+        (_) async => document,
+        offlineConfig: '[identity]\nalgo = "ed25519"\n'
+            'public_key = "$publicKey"\nnonce = "$nonce"\n',
+      );
+      await tester.tap(find.text(l.transferExportOpen));
+      await tester.pumpAndSettle();
+      expect(document.finishing.isCompleted, isTrue);
+      await tester.runAsync(() async {
+        final header = await DataImporter.inspect(Stream.value(document.bytes));
+        expect(header.nodeIdHex, BootstrapInvite(
+          publicKey: base64Decode(publicKey),
+          nonce: base64Decode(nonce),
+        ).nodeId.hex);
       });
       await tester.pumpWidget(const SizedBox());
     },

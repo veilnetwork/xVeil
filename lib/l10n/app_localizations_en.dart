@@ -9045,4 +9045,51 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get storageAclDirectChildrenOnly => 'direct children only';
+
+  @override
+  String get trustedDeviceTitle => 'Trusted device';
+
+  @override
+  String get trustedDeviceDescription =>
+      'Renew this identity’s device credential automatically, without entering the recovery secret again.';
+
+  @override
+  String get trustedDeviceRisk =>
+      'The recovery secret will be encrypted and its encryption key kept in this computer or phone’s secure system vault. Anyone who gains control of this device and its unlocked identity may be able to recover the identity. Enable only on a device you trust.';
+
+  @override
+  String get trustedDeviceEnable => 'Trust this device';
+
+  @override
+  String get trustedDeviceDisable => 'Forget device trust';
+
+  @override
+  String get trustedDeviceEnabled =>
+      'This device can renew its credential automatically.';
+
+  @override
+  String get trustedDeviceOff =>
+      'The recovery secret will be requested when renewal is needed.';
+
+  @override
+  String get trustedDeviceUnavailable =>
+      'The saved trust could not be verified or removed. You can forget it or set it up again.';
+
+  @override
+  String get trustedDeviceSetupFailed =>
+      'Could not save trusted-device access. Your identity is still available; you can configure trust in My devices.';
+
+  @override
+  String get trustedDeviceForgetFailed =>
+      'Could not confirm removal of the trusted-device key. Automatic renewal is disabled for this session. Retry in My devices.';
+
+  @override
+  String get trustedDeviceForgotten => 'Trusted-device access removed.';
+
+  @override
+  String get trustedDeviceRenewed => 'Device credential renewed automatically.';
+
+  @override
+  String get transferExportSectionsSkipped =>
+      'The archive may be incomplete: some group or cloud data was unavailable or exceeded the archive limits.';
 }

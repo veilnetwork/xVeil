@@ -9121,4 +9121,52 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get storageAclDirectChildrenOnly => 'только непосредственные потомки';
+
+  @override
+  String get trustedDeviceTitle => 'Доверенное устройство';
+
+  @override
+  String get trustedDeviceDescription =>
+      'Автоматически продлевать свидетельство устройства этой личности без повторного ввода секрета восстановления.';
+
+  @override
+  String get trustedDeviceRisk =>
+      'Секрет восстановления будет зашифрован, а ключ шифрования сохранён в защищённом хранилище ОС этого компьютера или телефона. Получивший контроль над устройством и открытой личностью может получить возможность восстановить её. Включайте только на доверенном устройстве.';
+
+  @override
+  String get trustedDeviceEnable => 'Доверять этому устройству';
+
+  @override
+  String get trustedDeviceDisable => 'Отменить доверие';
+
+  @override
+  String get trustedDeviceEnabled =>
+      'Свидетельство этого устройства будет продлеваться автоматически.';
+
+  @override
+  String get trustedDeviceOff =>
+      'При необходимости продления потребуется секрет восстановления.';
+
+  @override
+  String get trustedDeviceUnavailable =>
+      'Не удалось проверить или удалить сохранённое доверие. Можно отменить доверие или настроить его заново.';
+
+  @override
+  String get trustedDeviceSetupFailed =>
+      'Не удалось сохранить доверие к устройству. Личность доступна; настройте доверие позже в разделе «Мои устройства».';
+
+  @override
+  String get trustedDeviceForgetFailed =>
+      'Не удалось подтвердить удаление ключа доверия. Автопродление отключено для этого сеанса. Повторите в разделе «Мои устройства».';
+
+  @override
+  String get trustedDeviceForgotten => 'Доверие к устройству отменено.';
+
+  @override
+  String get trustedDeviceRenewed =>
+      'Свидетельство устройства автоматически продлено.';
+
+  @override
+  String get transferExportSectionsSkipped =>
+      'Архив может быть неполным: часть данных сообществ или облака недоступна либо превышает ограничения формата.';
 }

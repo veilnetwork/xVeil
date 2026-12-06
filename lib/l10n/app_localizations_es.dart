@@ -9157,4 +9157,53 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get storageAclDirectChildrenOnly => 'solo elementos directos';
+
+  @override
+  String get trustedDeviceTitle => 'Dispositivo de confianza';
+
+  @override
+  String get trustedDeviceDescription =>
+      'Renovar automáticamente la credencial del dispositivo de esta identidad sin volver a introducir el secreto de recuperación.';
+
+  @override
+  String get trustedDeviceRisk =>
+      'El secreto de recuperación se cifrará y la clave quedará en el almacén seguro del sistema de este dispositivo. Quien controle el dispositivo y la identidad desbloqueada podría recuperar la identidad. Actívalo solo en un dispositivo de confianza.';
+
+  @override
+  String get trustedDeviceEnable => 'Confiar en este dispositivo';
+
+  @override
+  String get trustedDeviceDisable => 'Retirar la confianza';
+
+  @override
+  String get trustedDeviceEnabled =>
+      'La credencial de este dispositivo se renovará automáticamente.';
+
+  @override
+  String get trustedDeviceOff =>
+      'Se solicitará el secreto de recuperación cuando sea necesario renovar.';
+
+  @override
+  String get trustedDeviceUnavailable =>
+      'No se pudo verificar o retirar la confianza guardada. Puedes retirarla o configurarla de nuevo.';
+
+  @override
+  String get trustedDeviceSetupFailed =>
+      'No se pudo guardar la confianza. Tu identidad sigue disponible; configúrala en Mis dispositivos.';
+
+  @override
+  String get trustedDeviceForgetFailed =>
+      'No se pudo confirmar la retirada de la clave. La renovación automática está desactivada durante esta sesión. Inténtalo de nuevo en Mis dispositivos.';
+
+  @override
+  String get trustedDeviceForgotten =>
+      'Se retiró la confianza del dispositivo.';
+
+  @override
+  String get trustedDeviceRenewed =>
+      'Credencial del dispositivo renovada automáticamente.';
+
+  @override
+  String get transferExportSectionsSkipped =>
+      'El archivo puede estar incompleto: algunos datos de grupos o de la nube no estaban disponibles o superaban los límites del formato.';
 }

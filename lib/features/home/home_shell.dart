@@ -10,6 +10,7 @@ import '../../l10n/app_localizations.dart';
 import '../../state/folder_panel_controller.dart';
 import '../../state/group_service_providers.dart';
 import '../../state/device_delegation_health.dart';
+import '../../state/trusted_device_renewal.dart';
 import '../../data/node/device_delegation_health.dart';
 import '../../state/messaging.dart' show chatFoldersProvider;
 import '../chat/chats_screen.dart';
@@ -48,7 +49,8 @@ class HomeShell extends ConsumerStatefulWidget {
 class _HomeShellState extends ConsumerState<HomeShell> {
   int _tab = 0;
   final _scaffoldKey = GlobalKey<ScaffoldState>();
-  IdentityLease? _delegationPromptedFor;
+  ({IdentityLease lease, int? validUntil})? _delegationPromptedFor;
+  ({IdentityLease lease, int? validUntil})? _delegationAutomaticAttempt;
   bool _delegationPromptRunning = false;
   bool _startupDialogsRunning = false;
 
@@ -74,6 +76,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       // actually open, rather than left as a messenger that quietly never
       // connects. Silent for everyone else — see [maybeOfferBundledSeeds].
       unawaited(_offerStartupDialogs());
+      _showTrustedEnrollmentIssue();
       // Once a day at most, and silent unless there is something to say. The
       // check itself decides whether to ask at all — see [checkIfDue] — so
       // calling it on every launch costs nothing on the days it declines.
@@ -91,23 +94,46 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
   Future<void> _offerExpiredDelegation() async {
     if (!mounted ||
+        _delegationPromptRunning ||
         ref.read(sessionWorkIdentityProvider) == null ||
         ref.read(screenLockProvider).locked ||
-        ref.read(screenLockProvider).backgroundReentry ||
-        ref.read(deviceDelegationHealthProvider).state !=
-            DeviceDelegationState.expired) {
+        ref.read(screenLockProvider).backgroundReentry) {
       return;
     }
+    final health = ref.read(deviceDelegationHealthProvider);
+    final expired = health.state == DeviceDelegationState.expired;
+    if (!expired && health.state != DeviceDelegationState.expiring) return;
     final controller = ref.read(appControllerProvider.notifier);
     final lease = controller.leaseIdentity();
-    if (_delegationPromptedFor == lease) return;
-    _delegationPromptedFor = lease;
+    final attempt = (lease: lease, validUntil: health.validUntilUnix);
+    if (expired) {
+      if (_delegationPromptedFor == attempt) return;
+      _delegationPromptedFor = attempt;
+    } else {
+      if (_delegationAutomaticAttempt == attempt) return;
+      _delegationAutomaticAttempt = attempt;
+    }
     _delegationPromptRunning = true;
     try {
-      await offerDeviceDelegationRenewal(context, ref, expired: true);
+      await offerDeviceDelegationRenewal(
+        context,
+        ref,
+        expired: expired,
+        automaticOnly: !expired,
+      );
     } finally {
       _delegationPromptRunning = false;
     }
+  }
+
+  void _showTrustedEnrollmentIssue() {
+    if (!mounted) return;
+    final issue = ref.read(trustedDeviceEnrollmentIssueProvider);
+    if (issue == null || issue != ref.read(sessionWorkIdentityProvider)) return;
+    ref.read(trustedDeviceEnrollmentIssueProvider.notifier).state = null;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(AppL10n.of(context).trustedDeviceSetupFailed)),
+    );
   }
 
   /// A credential fault must be the first actionable notice after unlock,
@@ -134,13 +160,15 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         final lock = ref.read(screenLockProvider);
         return !lock.locked && !lock.backgroundReentry;
       }
+
       await maybeOfferBackgroundPermission(
         context,
         enableBackground: () async {
           if (!backgroundCurrent()) return;
           await ref.read(backgroundNodeProvider.notifier).set(true);
         },
-        stillEnabled: () => backgroundCurrent() && ref.read(backgroundNodeProvider),
+        stillEnabled: () =>
+            backgroundCurrent() && ref.read(backgroundNodeProvider),
         stillCurrent: backgroundCurrent,
       );
     } finally {
@@ -234,7 +262,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       estimate: estimate,
       currentPassword: password,
     );
-    if (sizes == null || !messenger.mounted || !ctrl.holdsIdentity(lease)) return;
+    if (sizes == null || !messenger.mounted || !ctrl.holdsIdentity(lease)) {
+      return;
+    }
     messenger.showSnackBar(
       SnackBar(
         content: Text(
@@ -332,29 +362,42 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       // An all-online identity switch need not remount HomeShell. It still
       // gets its own prompt, without reusing the previous identity's answer.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_startupDialogsRunning &&
+        if (mounted &&
+            !_startupDialogsRunning &&
             ModalRoute.of(context)?.isCurrent == true) {
           unawaited(_offerExpiredDelegation());
         }
       });
     }
+
     ref.listen(deviceDelegationHealthProvider, (previous, next) {
-      if (next.state == DeviceDelegationState.expired) {
+      if (next.state == DeviceDelegationState.expired ||
+          next.state == DeviceDelegationState.expiring) {
         scheduleDelegationOffer();
+      }
+    });
+    ref.listen(trustedDeviceEnrollmentIssueProvider, (_, next) {
+      if (next != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _showTrustedEnrollmentIssue();
+        });
       }
     });
     ref.listen(sessionWorkIdentityProvider, (previous, next) {
       if (next != null && next != previous) scheduleDelegationOffer();
     });
-    ref.listen(screenLockProvider.select((s) => s.locked || s.backgroundReentry),
-        (previous, covered) {
-      if (covered && _delegationPromptRunning) {
-        // The cover can close a secret dialog before the person answered.
-        _delegationPromptedFor = null;
-      } else if (!covered) {
-        scheduleDelegationOffer();
-      }
-    });
+    ref.listen(
+      screenLockProvider.select((s) => s.locked || s.backgroundReentry),
+      (previous, covered) {
+        if (covered && _delegationPromptRunning) {
+          // The cover can close a secret dialog before the person answered.
+          _delegationPromptedFor = null;
+          _delegationAutomaticAttempt = null;
+        } else if (!covered) {
+          scheduleDelegationOffer();
+        }
+      },
+    );
     final l = AppL10n.of(context);
     final panelPosition = ref.watch(folderPanelPositionProvider);
     final atEnd = panelPosition == FolderPanelPosition.right;

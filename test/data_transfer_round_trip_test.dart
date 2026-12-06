@@ -378,6 +378,27 @@ class _Cloud implements ArchiveCloud {
 DeviceSyncEvent _cloudRow(DeviceSyncKind kind, String key) =>
     DeviceSyncEvent(kind: kind, key: key, tsMs: 7000, payload: const {});
 
+class _OfflineGroups extends _Groups {
+  _OfflineGroups() : super({});
+  @override
+  Future<List<String>> archivableGroupIds() async =>
+      throw StateError('offline group service');
+}
+
+class _OfflineCloud extends _Cloud {
+  _OfflineCloud() : super({DeviceSyncKind.cloudEntry});
+  @override
+  Future<List<DeviceSyncEvent>> archivableCloudEvents() async =>
+      throw StateError('offline cloud service');
+}
+
+class _StalledCloud extends _Cloud {
+  _StalledCloud() : super({DeviceSyncKind.cloudEntry});
+  final pending = Completer<List<DeviceSyncEvent>>();
+  @override
+  Future<List<DeviceSyncEvent>> archivableCloudEvents() => pending.future;
+}
+
 class _CloudWriteFailure extends _Cloud {
   _CloudWriteFailure(this.error) : super({DeviceSyncKind.cloudEntry});
 
@@ -439,6 +460,71 @@ Future<Uint8List> _archiveRecords(
 }
 
 void main() {
+  test('unavailable online sections do not prevent local data export', () async {
+    final source = _deviceWithHistory();
+    source.settings['identity.trusted_renewal.v1'] = 'device-only record';
+    final exporter = DataExporter(
+      storage: source,
+      nodeIdHex: hexOf(1),
+      syncedSettingKeys: {'locale'},
+      groups: _OfflineGroups(),
+      cloud: [_OfflineCloud()],
+    );
+    expect((await exporter.plan()).unavailableSections, isTrue);
+    final out = BytesBuilder();
+    final report = await exporter.run(sink: (bytes) async => out.add(bytes));
+    expect(report.unavailableSections, isTrue);
+    expect(report.groups, 0);
+    expect(report.files, 1);
+    final target = _Space();
+    final collector = _Collector();
+    await DataImporter(
+      storage: target,
+      appliers: collector.appliers,
+      selfNodeIdHex: hexOf(1),
+    ).run(bytes: Stream.value(out.takeBytes()));
+    expect(target.files['file-1'], source.files['file-1']);
+    expect(collector.events.where((e) => e.kind == DeviceSyncKind.msgMirror), hasLength(2));
+    expect(target.settings.containsKey('identity.trusted_renewal.v1'), isFalse);
+  });
+
+  test('offline export does not wait forever for optional service', () async {
+    final cloud = _StalledCloud();
+    final exporter = DataExporter(
+      storage: _deviceWithHistory(),
+      nodeIdHex: hexOf(1),
+      syncedSettingKeys: {},
+      cloud: [cloud],
+      optionalReadTimeout: const Duration(milliseconds: 5),
+    );
+    final out = BytesBuilder();
+    final report = await exporter.run(sink: (bytes) async => out.add(bytes));
+    expect(report.unavailableSections, isTrue);
+    expect(report.files, 1);
+    expect((await DataImporter.inspect(Stream.value(out.takeBytes()))).nodeIdHex, hexOf(1));
+    cloud.pending.complete([]);
+  });
+
+  test('optional section refusal cannot hide operation cancellation', () async {
+    final source = _deviceWithHistory();
+    final exporter = DataExporter(
+      storage: source,
+      nodeIdHex: hexOf(1),
+      syncedSettingKeys: {},
+      groups: _OfflineGroups(),
+    );
+    var calls = 0;
+    await expectLater(
+      exporter.run(
+        sink: (_) async {},
+        checkCurrent: () {
+          if (++calls >= 8) throw StateError('identity switched');
+        },
+      ),
+      throwsStateError,
+    );
+  });
+
   test(
     'backup includes message attachments outside the GC inventory',
     () async {

@@ -22,6 +22,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../common/safe_page_padding.dart';
 import '../../core/log.dart';
+import '../../core/ids.dart';
+import '../../data/node/device_delegation_health.dart';
+import '../../data/node/identity_config_fields.dart';
+import '../../data/node/sovereign_identity_material.dart' as material;
+import '../../data/transport/bootstrap_invite.dart';
+import '../../data/transport/fail_closed_transport.dart';
+import '../../data/veil_stack.dart';
 import '../../core/document_export.dart';
 import '../../state/data_export_destination.dart';
 import '../../data/storage/storage.dart';
@@ -32,6 +39,7 @@ import '../common/archive_error_text.dart';
 import '../common/shown_cause.dart';
 import '../common/document_export_review.dart';
 import '../../state/data_export.dart';
+import '../../state/device_delegation_health.dart';
 import '../../state/data_import.dart';
 import '../../state/cloud_capability_service.dart';
 import '../../state/cloud_service.dart';
@@ -133,6 +141,25 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
     final lease = ref.leaseIdentity();
     final storage = ref.read(storageProvider);
     final identityHex = ref.read(appControllerProvider).identity?.nodeId.hex;
+    if (ref.read(veilTransportProvider) is FailClosedTransport) {
+      // An offline placeholder is not an identity. Recover the actual local
+      // addresses without asking a node to authorize a network session.
+      final config = await storage.loadNodeConfig();
+      final fields = config == null ? null : identityConfigFields(config);
+      if (fields == null) throw const IdentityMaterialUnavailable();
+      final device = BootstrapInvite(
+        publicKey: fields.publicKey,
+        nonce: fields.nonce,
+        algo: fields.algo,
+      ).nodeId.hex;
+      final sovereign = await RealVeilStack.sovereignReceiveAddress(storage);
+      return (
+        lease: lease,
+        storage: storage,
+        selfHex: sovereign == null ? device : NodeId(sovereign).hex,
+        deviceHex: device,
+      );
+    }
     final messaging = ref.read(messagingServiceProvider);
     final deviceHex = await messaging.savedSelfHex();
     return (
@@ -155,27 +182,26 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
 
   Future<void> _loadCredentialKind() async {
     final lease = ref.leaseIdentity();
-    final svc = ref.read(groupServiceProvider);
-    if (svc == null) return;
+    final storage = _storage;
     try {
-      final kind = await svc.sovereignCredentialKind();
+      final local = await material.readSovereignCredential(storage);
+      if (!mounted ||
+          !ref.holdsIdentity(lease) ||
+          !identical(ref.read(storageProvider), storage)) {
+        return;
+      }
+      if (local.corrupt) return;
+      final kind = local.bundle == null
+          ? await ref.read(groupServiceProvider)?.sovereignCredentialKind()
+          : material.sovereignCredentialKindOf(local.bundle);
       if (mounted &&
           ref.holdsIdentity(lease) &&
-          identical(ref.read(groupServiceProvider), svc)) {
+          identical(ref.read(storageProvider), storage)) {
         setState(() => _credentialKind = kind);
       }
     } catch (_) {
-      // Unknown stays unknown: a wrong instruction here is worse than none,
-      // because the person acts on it and finds out a year later.
+      // Unknown stays unknown: a wrong instruction here is worse than none.
     }
-  }
-
-  Future<String> _selfHex() async {
-    // Archive ownership belongs to the active identity. A linked device has
-    // its own transport id; using that id rejects its sibling's archive.
-    final identity = ref.read(appControllerProvider).identity;
-    return identity?.nodeId.hex ??
-        await ref.read(messagingServiceProvider).savedSelfHex();
   }
 
   /// The layers whose rows the archive carries: the cloud index, and the share
@@ -201,11 +227,11 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
     }
 
     try {
-      final self = await _selfHex();
+      final owner = await _operationOwner();
       check();
       final plan = await DataExporter(
         storage: storage,
-        nodeIdHex: self,
+        nodeIdHex: owner.selfHex,
         syncedSettingKeys: ref
             .read(deviceSettingsSyncHubProvider)
             .syncedKeys
@@ -214,6 +240,15 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
       if (current()) setState(() => _plan = plan);
     } catch (e) {
       if (current()) setState(() => _error = shownCause(e, kind: 'transfer'));
+    }
+  }
+
+  T? _readOptionalExportSource<T>(T? Function() read, void Function() failed) {
+    try {
+      return read();
+    } catch (_) {
+      failed();
+      return null;
     }
   }
 
@@ -237,6 +272,31 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
       if (!mounted || !_stillOurs(owner.lease, l)) return;
       // Capture every source before a password dialog or native picker can
       // outlive this identity. The sink checks the lease around awaited I/O.
+      var unavailable = false;
+      final groups = _readOptionalExportSource(
+        () => ref.read(groupServiceProvider),
+        () => unavailable = true,
+      );
+      final cloud = <ArchiveCloud>[
+        ?_readOptionalExportSource(
+          () => ref.read(cloudServiceProvider),
+          () => unavailable = true,
+        ),
+        ?_readOptionalExportSource(
+          () => ref.read(cloudCapabilityServiceProvider),
+          () => unavailable = true,
+        ),
+      ];
+      if ((ref.read(deniableBootProvider) != null ||
+              ref.read(veilTransportProvider) is FailClosedTransport) &&
+          (groups == null || cloud.length < 2)) {
+        unavailable = true;
+      }
+      final health = ref.read(deviceDelegationHealthProvider).state;
+      final offlineRecovery =
+          ref.read(veilTransportProvider) is FailClosedTransport ||
+          health == DeviceDelegationState.expired ||
+          health == DeviceDelegationState.unavailable;
       final exporter = DataExporter(
         storage: owner.storage,
         nodeIdHex: owner.selfHex,
@@ -245,8 +305,12 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
             .read(deviceSettingsSyncHubProvider)
             .syncedKeys
             .toSet(),
-        groups: ref.read(groupServiceProvider),
-        cloud: _cloudLayers(),
+        groups: groups,
+        cloud: cloud,
+        optionalSectionsUnavailable: unavailable,
+        optionalReadTimeout: offlineRecovery
+            ? const Duration(seconds: 15)
+            : null,
       );
       final pick = ref.read(exportDocumentPickerProvider);
       final includeIdentity = _includeIdentity, includeFiles = _includeFiles;
@@ -284,9 +348,11 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
       );
       final skipped = report.skippedFiles.length;
       setState(() {
-        _result = skipped == 0
-            ? written
-            : '$written\n${l.transferExportFilesSkipped(skipped)}';
+        _result = [
+          written,
+          if (skipped != 0) l.transferExportFilesSkipped(skipped),
+          if (report.unavailableSections) l.transferExportSectionsSkipped,
+        ].join('\n');
       });
       _announce(_result!);
     } catch (e) {

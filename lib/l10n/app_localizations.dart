@@ -15533,6 +15533,84 @@ abstract class AppL10n {
   /// In en, this message translates to:
   /// **'direct children only'**
   String get storageAclDirectChildrenOnly;
+
+  /// No description provided for @trustedDeviceTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Trusted device'**
+  String get trustedDeviceTitle;
+
+  /// No description provided for @trustedDeviceDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Renew this identity’s device credential automatically, without entering the recovery secret again.'**
+  String get trustedDeviceDescription;
+
+  /// No description provided for @trustedDeviceRisk.
+  ///
+  /// In en, this message translates to:
+  /// **'The recovery secret will be encrypted and its encryption key kept in this computer or phone’s secure system vault. Anyone who gains control of this device and its unlocked identity may be able to recover the identity. Enable only on a device you trust.'**
+  String get trustedDeviceRisk;
+
+  /// No description provided for @trustedDeviceEnable.
+  ///
+  /// In en, this message translates to:
+  /// **'Trust this device'**
+  String get trustedDeviceEnable;
+
+  /// No description provided for @trustedDeviceDisable.
+  ///
+  /// In en, this message translates to:
+  /// **'Forget device trust'**
+  String get trustedDeviceDisable;
+
+  /// No description provided for @trustedDeviceEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'This device can renew its credential automatically.'**
+  String get trustedDeviceEnabled;
+
+  /// No description provided for @trustedDeviceOff.
+  ///
+  /// In en, this message translates to:
+  /// **'The recovery secret will be requested when renewal is needed.'**
+  String get trustedDeviceOff;
+
+  /// No description provided for @trustedDeviceUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The saved trust could not be verified or removed. You can forget it or set it up again.'**
+  String get trustedDeviceUnavailable;
+
+  /// No description provided for @trustedDeviceSetupFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save trusted-device access. Your identity is still available; you can configure trust in My devices.'**
+  String get trustedDeviceSetupFailed;
+
+  /// No description provided for @trustedDeviceForgetFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not confirm removal of the trusted-device key. Automatic renewal is disabled for this session. Retry in My devices.'**
+  String get trustedDeviceForgetFailed;
+
+  /// No description provided for @trustedDeviceForgotten.
+  ///
+  /// In en, this message translates to:
+  /// **'Trusted-device access removed.'**
+  String get trustedDeviceForgotten;
+
+  /// No description provided for @trustedDeviceRenewed.
+  ///
+  /// In en, this message translates to:
+  /// **'Device credential renewed automatically.'**
+  String get trustedDeviceRenewed;
+
+  /// No description provided for @transferExportSectionsSkipped.
+  ///
+  /// In en, this message translates to:
+  /// **'The archive may be incomplete: some group or cloud data was unavailable or exceeded the archive limits.'**
+  String get transferExportSectionsSkipped;
 }
 
 class _AppL10nDelegate extends LocalizationsDelegate<AppL10n> {

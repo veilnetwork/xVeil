@@ -1350,6 +1350,11 @@ void main() {
       addTearDown(tester.view.reset);
 
       final l = await toSeedsStep(tester);
+      // The trust choice now precedes the network choices. Scroll to the
+      // private option as a user would; its consequence must reveal itself
+      // without any further scrolling once selected.
+      await tester.ensureVisible(find.text(l.seedsDeclineTitle));
+      await tester.pumpAndSettle();
       await tester.tap(find.text(l.seedsDeclineTitle));
       await tester.pumpAndSettle();
 
@@ -1359,7 +1364,7 @@ void main() {
         find.widgetWithText(FilledButton, l.actionContinue),
       );
 
-      // Nobody scrolled: the step brought it into view by itself. Asserted as
+      // Nobody scrolled after the selection: the step revealed it itself. Asserted as
       // a RANGE rather than a coordinate, so it survives a font, a screen and
       // a translation the layout was never tuned for.
       expect(

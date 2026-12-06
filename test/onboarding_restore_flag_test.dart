@@ -52,6 +52,7 @@ class _NoopNode implements NodeController {
 /// never finished.
 class _SpyController extends AppController {
   static bool? seenRestoring;
+  static bool? seenTrustDevice;
   static Uint8List? seenCredential;
   static bool? seenCertificateSaved;
 
@@ -64,12 +65,14 @@ class _SpyController extends AppController {
     String? identityPhrase,
     bool restoringIdentity = false,
     bool joinExisting = false,
+    bool trustDevice = false,
     bool recoveryCertificateOffered = false,
     bool recoveryCertificateSaved = false,
     Uint8List? sovereignCredential,
     String? nodeConfigToml,
   }) {
     seenRestoring = restoringIdentity;
+    seenTrustDevice = trustDevice;
     seenCredential = sovereignCredential;
     seenCertificateSaved = recoveryCertificateSaved;
     return super.completeOnboarding(
@@ -80,6 +83,7 @@ class _SpyController extends AppController {
       identityPhrase: identityPhrase,
       restoringIdentity: restoringIdentity,
       joinExisting: joinExisting,
+      trustDevice: trustDevice,
       recoveryCertificateOffered: recoveryCertificateOffered,
       recoveryCertificateSaved: recoveryCertificateSaved,
       sovereignCredential: sovereignCredential,
@@ -92,6 +96,7 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     _SpyController.seenRestoring = null;
+    _SpyController.seenTrustDevice = null;
     _SpyController.seenCredential = null;
     _SpyController.seenCertificateSaved = null;
   });
@@ -171,6 +176,7 @@ void main() {
     // False, not null: null would mean the wizard never called through, and
     // then the flag below proves nothing.
     expect(_SpyController.seenRestoring, isFalse);
+    expect(_SpyController.seenTrustDevice, isFalse);
     expect(_SpyController.seenCertificateSaved, isTrue);
   });
 
@@ -194,10 +200,18 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text(l(tester).actionContinue));
     await tester.pumpAndSettle();
+    final trust = find.byKey(const ValueKey('onboarding-trusted-device'));
+    await tester.ensureVisible(trust);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(trust).value, isFalse);
+    await tester.tap(trust);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(trust).value, isTrue);
     await tester.tap(find.text(l(tester).actionContinue));
     await tester.pumpAndSettle();
     await finish(tester);
     expect(_SpyController.seenCertificateSaved, isTrue);
+    expect(_SpyController.seenTrustDevice, isTrue);
   });
 
   testWidgets('going back after saving keeps the certificate marked saved', (

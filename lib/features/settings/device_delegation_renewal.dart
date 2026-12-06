@@ -15,9 +15,66 @@ import '../../state/device_delegation_health.dart';
 import '../../state/group_service_providers.dart';
 import '../../state/providers.dart';
 import '../../state/screen_lock_controller.dart';
+import '../../state/trusted_device_renewal.dart';
+import '../../data/node/device_delegation_health.dart';
 import 'sovereign_secret_dialog.dart';
 
 final _renewalOffers = Provider<Set<IdentityLease>>((ref) => {});
+
+final trustedDeviceStateProvider =
+    FutureProvider.autoDispose<TrustedDeviceState>((ref) async {
+      final identity = ref.watch(sessionWorkIdentityProvider);
+      final stack = ref.watch(realStackProvider);
+      final storage = ref.watch(storageProvider);
+      final binding = stack?.trustedRenewalBinding;
+      if (identity == null || !storage.isOpen) {
+        return TrustedDeviceState.off;
+      }
+      final store = ref.read(trustedDeviceRenewalStoreProvider);
+      return store.status(
+        storage,
+        binding,
+        current: () =>
+            ref.mounted &&
+            ref.read(sessionWorkIdentityProvider) == identity &&
+            identical(ref.read(realStackProvider), stack) &&
+            identical(ref.read(storageProvider), storage),
+      );
+    });
+
+Future<void> configureTrustedDeviceRenewal(
+  BuildContext context,
+  WidgetRef ref, {
+  required bool enabled,
+}) async {
+  if (enabled) {
+    await offerDeviceDelegationRenewal(context, ref, configureTrust: true);
+    return;
+  }
+  final identity = ref.read(sessionWorkIdentityProvider);
+  if (identity == null) return;
+  final controller = ref.read(appControllerProvider.notifier);
+  final lease = controller.leaseIdentity();
+  final storage = ref.read(storageProvider);
+  final store = ref.read(trustedDeviceRenewalStoreProvider);
+  bool current() =>
+      context.mounted &&
+      controller.holdsIdentity(lease) &&
+      ref.read(sessionWorkIdentityProvider) == identity &&
+      identical(ref.read(storageProvider), storage);
+  final removed = await store.disable(storage, current: current);
+  if (!current()) return;
+  ref.invalidate(trustedDeviceStateProvider);
+  if (!context.mounted) return;
+  final l = AppL10n.of(context);
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: Text(
+        removed ? l.trustedDeviceForgotten : l.trustedDeviceForgetFailed,
+      ),
+    ),
+  );
+}
 
 enum DeviceRenewalOutcome {
   failed,
@@ -64,6 +121,8 @@ Future<void> offerDeviceDelegationRenewal(
   BuildContext context,
   WidgetRef ref, {
   bool expired = false,
+  bool automaticOnly = false,
+  bool configureTrust = false,
 }) async {
   final identity = ref.read(sessionWorkIdentityProvider);
   if (identity == null) return;
@@ -74,7 +133,14 @@ Future<void> offerDeviceDelegationRenewal(
   final offers = ref.read(_renewalOffers);
   if (!offers.add(lease)) return;
   try {
-    await _offerRenewal(context, ref, lease, expired);
+    await _offerRenewal(
+      context,
+      ref,
+      lease,
+      expired,
+      automaticOnly: automaticOnly,
+      configureTrust: configureTrust,
+    );
   } finally {
     offers.remove(lease);
   }
@@ -84,8 +150,10 @@ Future<void> _offerRenewal(
   BuildContext context,
   WidgetRef ref,
   IdentityLease lease,
-  bool expired,
-) async {
+  bool expired, {
+  required bool automaticOnly,
+  required bool configureTrust,
+}) async {
   final identity = ref.read(sessionWorkIdentityProvider);
   if (identity == null) return;
   final controller = ref.read(appControllerProvider.notifier);
@@ -105,6 +173,25 @@ Future<void> _offerRenewal(
       !ref.read(screenLockProvider).backgroundReentry;
 
   final l = AppL10n.of(context);
+  final store = ref.read(trustedDeviceRenewalStoreProvider);
+  final binding = stack.trustedRenewalBinding;
+  void notice(String message) {
+    if (visible()) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  if (configureTrust && binding == null) {
+    notice(l.trustedDeviceSetupFailed);
+    return;
+  }
+  final trusted = !configureTrust && binding != null
+      ? await store.read(storage, binding, current: visible)
+      : null;
+  if (!visible() || (automaticOnly && trusted == null)) return;
+
   final bool certificate;
   final Uint8List? credential;
   try {
@@ -137,14 +224,61 @@ Future<void> _offerRenewal(
       certificate = magic == 'XVRC';
     }
   } catch (_) {
-    if (context.mounted && visible()) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(l.deviceDelegationRecoveryUnavailable)),
-      );
-    }
+    if (!automaticOnly) notice(l.deviceDelegationRecoveryUnavailable);
     return;
   }
   if (!context.mounted || !visible()) return;
+
+  Future<DeviceRenewalOutcome> perform(
+    String secret, {
+    bool Function()? authorized,
+  }) => renewAndApplyDeviceDelegation(
+    stillCurrent: current,
+    renew: () => RealVeilStack.renewOwnDelegation(
+      storage,
+      secret: secret,
+      stagingBase: Directory.systemTemp.path,
+      credential: credential,
+      stillCurrent: () => visible() && (authorized?.call() ?? true),
+    ),
+    apply: () async {
+      if (!await stack.refreshSovereignIdentity(storage)) return false;
+      if (!current()) return false;
+      await ref.read(groupServiceProvider)?.refreshOwnIdentityDocument?.call();
+      return true;
+    },
+  );
+
+  void report(DeviceRenewalOutcome result, {bool automatic = false}) {
+    if (!current() || result == DeviceRenewalOutcome.sessionEnded) return;
+    ref.invalidate(deviceDelegationHealthProvider);
+    if (!visible()) return;
+    notice(switch (result) {
+      DeviceRenewalOutcome.applied =>
+        automatic ? l.trustedDeviceRenewed : l.devicesRenewed,
+      DeviceRenewalOutcome.savedRestartRequired =>
+        l.deviceDelegationRenewedRestart,
+      DeviceRenewalOutcome.failed => l.devicesRenewFailed,
+      DeviceRenewalOutcome.sessionEnded => '',
+    });
+  }
+
+  if (trusted != null && trusted.stillTrusted()) {
+    final result = await perform(
+      trusted.secret,
+      authorized: trusted.stillTrusted,
+    );
+    if (result != DeviceRenewalOutcome.failed) {
+      report(result, automatic: true);
+      return;
+    }
+    // A missing/replaced OS key or changed credential never becomes an
+    // unauthenticated renewal. On expiry retain the ordinary manual recovery.
+    if (automaticOnly || !visible()) return;
+  }
+  if (automaticOnly || !context.mounted || !visible()) return;
+
+  var trustOnRenewal = false;
   final secret = await showDialog<String>(
     context: context,
     builder: (dialogContext) => Consumer(
@@ -164,16 +298,39 @@ Future<void> _offerRenewal(
         }
         return SecureScreenGuard(
           child: SovereignSecretDialog(
-            title: expired
+            title: configureTrust
+                ? l.trustedDeviceTitle
+                : expired
                 ? l.deviceDelegationExpiredHeadline
                 : l.devicesRenewNow,
-            explanation: expired ? l.deviceDelegationExpiredDetail : null,
-            confirmLabel: l.devicesRenewNow,
+            explanation: configureTrust
+                ? '${l.trustedDeviceDescription}\n\n${l.trustedDeviceRisk}'
+                : expired
+                ? l.deviceDelegationExpiredDetail
+                : null,
+            confirmLabel: configureTrust
+                ? l.trustedDeviceEnable
+                : l.devicesRenewNow,
             fieldLabel: certificate ? l.devicesRecoveryCode : l.devicesPhrase,
             helperText: certificate
                 ? l.devicesRecoveryCodeHint
                 : l.devicesPhraseHint,
             isRecoveryCode: certificate,
+            additionalChoice: !configureTrust && binding != null
+                ? StatefulBuilder(
+                    builder: (context, setState) => CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      key: const ValueKey('renewal-trusted-device'),
+                      value: trustOnRenewal,
+                      onChanged: (value) =>
+                          setState(() => trustOnRenewal = value == true),
+                      title: Text(l.trustedDeviceEnable),
+                      subtitle: Text(
+                        '${l.trustedDeviceDescription}\n\n${l.trustedDeviceRisk}',
+                      ),
+                    ),
+                  )
+                : null,
           ),
         );
       },
@@ -181,34 +338,33 @@ Future<void> _offerRenewal(
   );
   if (secret == null || secret.isEmpty || !visible()) return;
 
-  final result = await renewAndApplyDeviceDelegation(
-    stillCurrent: current,
-    renew: () => RealVeilStack.renewOwnDelegation(
+  if (configureTrust || trustOnRenewal) {
+    if (!verifiesTrustedRenewalSecret(
+          secret: secret,
+          identity: identity,
+          credential: credential,
+        ) ||
+        !visible()) {
+      notice(l.devicesRenewFailed);
+      return;
+    }
+    final enabled = await store.enable(
       storage,
-      secret: secret,
-      stagingBase: Directory.systemTemp.path,
-      credential: credential,
-    ),
-    apply: () async {
-      if (!await stack.refreshSovereignIdentity(storage)) return false;
-      if (!current()) return false;
-      await ref.read(groupServiceProvider)?.refreshOwnIdentityDocument?.call();
-      return true;
-    },
-  );
-  if (!context.mounted ||
-      !current() ||
-      result == DeviceRenewalOutcome.sessionEnded) {
-    return;
+      binding!,
+      secret,
+      current: visible,
+    );
+    if (!current()) return;
+    ref.invalidate(trustedDeviceStateProvider);
+    notice(enabled ? l.trustedDeviceEnabled : l.trustedDeviceSetupFailed);
+    if (!visible()) return;
+    if (!enabled && configureTrust) return;
+    final health = ref.read(deviceDelegationHealthProvider).state;
+    if (configureTrust &&
+        health != DeviceDelegationState.expiring &&
+        health != DeviceDelegationState.expired) {
+      return;
+    }
   }
-  ref.invalidate(deviceDelegationHealthProvider);
-  if (!visible()) return;
-  final message = switch (result) {
-    DeviceRenewalOutcome.applied => l.devicesRenewed,
-    DeviceRenewalOutcome.savedRestartRequired =>
-      l.deviceDelegationRenewedRestart,
-    DeviceRenewalOutcome.failed => l.devicesRenewFailed,
-    DeviceRenewalOutcome.sessionEnded => '',
-  };
-  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  report(await perform(secret));
 }

@@ -121,6 +121,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   /// there was a question — so someone who walks through without reading has
   /// the app that works, and only a deliberate tap takes it off the network.
   bool _useBundledSeeds = kBundledSeedsDefault;
+  bool _trustDevice = false;
 
   /// Whether the ceremony's certificate step actually put a copy on disk.
   ///
@@ -225,6 +226,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     _phrase = const [];
     _realPhrase = false;
     _certificateSaved = false;
+    _trustDevice = false;
   }
 
   void _startCreate() {
@@ -533,6 +535,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             // own under the phrase's identity.
             restoringIdentity: _restoring,
             joinExisting: _joinExisting,
+            trustDevice: _trustDevice && !_joinExisting,
             // The ceremony already put this question to them, with the phrase
             // in hand and nothing to retype. Whatever they answered, the
             // end-of-onboarding push has nothing left to add.
@@ -692,6 +695,24 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                       onNext: () => _go(7),
                     ),
             7 => BundledSeedsChoiceStep(
+              additionalChoice:
+                  !_joinExisting &&
+                      (_restoreCode.isNotEmpty ||
+                          _minted != null ||
+                          _realPhrase)
+                  ? Card(
+                      child: SwitchListTile(
+                        key: const ValueKey('onboarding-trusted-device'),
+                        title: Text(AppL10n.of(context).trustedDeviceEnable),
+                        subtitle: Text(
+                          '${AppL10n.of(context).trustedDeviceDescription}\n\n'
+                          '${AppL10n.of(context).trustedDeviceRisk}',
+                        ),
+                        value: _trustDevice,
+                        onChanged: (v) => setState(() => _trustDevice = v),
+                      ),
+                    )
+                  : null,
               useBundledSeeds: _useBundledSeeds,
               onChanged: (v) => setState(() => _useBundledSeeds = v),
               onNext: () =>

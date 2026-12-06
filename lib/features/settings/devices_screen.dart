@@ -26,6 +26,7 @@ import '../../data/node/identity_config_fields.dart';
 import '../../data/node/device_delegation_health.dart';
 import '../../state/device_delegation_health.dart';
 import 'device_delegation_renewal.dart';
+import '../../state/trusted_device_renewal.dart';
 import '../../data/node/sovereign_identity_material.dart'
     show decodeSovereignIdentity, kIdentityDocumentFile, readSovereignMaterial;
 import '../../data/transport/bootstrap_invite.dart';
@@ -216,6 +217,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   /// in the list.
   List<NodeId> _unlinkOffers = const [];
   bool _loading = true;
+  bool _trustBusy = false;
   bool _hasSovereignBundle = false;
   bool _certificateSaved = true;
   bool _rosterReadFailed = false;
@@ -446,6 +448,29 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   /// Renew this device's delegation: one secret, and the window moves.
   ///
   /// Deliberate, unlike the ride-along, so the outcome is reported either way.
+  Future<void> _changeTrustedDevice(bool enabled) async {
+    if (_trustBusy) return;
+    setState(() => _trustBusy = true);
+    try {
+      await configureTrustedDeviceRenewal(context, ref, enabled: enabled);
+    } catch (_) {
+      if (mounted) {
+        final l = AppL10n.of(context);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              enabled
+                  ? l.trustedDeviceSetupFailed
+                  : l.trustedDeviceForgetFailed,
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _trustBusy = false);
+    }
+  }
+
   Future<void> _renewDelegation() async {
     final expired = ref.read(deviceDelegationHealthProvider).state ==
         DeviceDelegationState.expired;
@@ -712,6 +737,52 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                 onTap: _showRecoveryExport,
               ),
             ),
+          Consumer(
+            builder: (context, trustRef, _) {
+              final trust = trustRef.watch(trustedDeviceStateProvider);
+              final state = trust.asData?.value;
+              // Even if the stack cannot establish its binding anymore,
+              // a previously stored trust record must remain revocable.
+              if (trustRef.watch(deviceDelegationHealthProvider).state ==
+                      DeviceDelegationState.notApplicable &&
+                  (state == null || state == TrustedDeviceState.off)) {
+                return const SizedBox.shrink();
+              }
+              final canEnable =
+                  trustRef.watch(realStackProvider)?.trustedRenewalBinding !=
+                  null;
+              return Card(
+                margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                child: Column(
+                  children: [
+                    SwitchListTile(
+                      key: const ValueKey('trusted-device-renewal'),
+                      secondary: const Icon(Icons.verified_user_outlined),
+                      title: Text(l.trustedDeviceTitle),
+                      subtitle: Text(
+                        state == TrustedDeviceState.trusted
+                            ? l.trustedDeviceEnabled
+                            : state == TrustedDeviceState.unavailable
+                            ? l.trustedDeviceUnavailable
+                            : l.trustedDeviceDescription,
+                      ),
+                      value: state == TrustedDeviceState.trusted,
+                      onChanged: _trustBusy || trust.isLoading || !canEnable
+                          ? null
+                          : _changeTrustedDevice,
+                    ),
+                    if (state == TrustedDeviceState.unavailable)
+                      TextButton(
+                        onPressed: _trustBusy
+                            ? null
+                            : () => _changeTrustedDevice(false),
+                        child: Text(l.trustedDeviceDisable),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
           // Credential health is independent of the roster. An expired
           // document can make that read fail, and must not hide its own fix.
           Builder(
@@ -731,7 +802,10 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                 margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
                 color: bg,
                 child: ListTile(
-                  leading: Icon(problem ? Icons.warning_amber_rounded : Icons.schedule, color: fg),
+                  leading: Icon(
+                    problem ? Icons.warning_amber_rounded : Icons.schedule,
+                    color: fg,
+                  ),
                   title: Text(
                     expired ? l.deviceDelegationExpiredHeadline :
                     unavailable ? l.deviceDelegationUnavailableHeadline : l.devicesDelegationExpiringTitle,
@@ -787,7 +861,10 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
             ListTile(
               leading: const Icon(Icons.error_outline),
               title: Text(l.devicesRosterUnavailable),
-              trailing: TextButton(onPressed: _reload, child: Text(l.startupRetry)),
+              trailing: TextButton(
+                onPressed: _reload,
+                child: Text(l.startupRetry),
+              ),
             )
           else if (_members.isEmpty)
             ListTile(
@@ -2155,7 +2232,9 @@ class _TargetLinkSheetState extends State<_TargetLinkSheet> {
         // An existing identity must confirm the document even on a retry
         // that made no storage changes. A different identity loads it at boot.
         if (!needsRestart &&
-            !await widget.stack.refreshSovereignIdentity(widget.service.storage)) {
+            !await widget.stack.refreshSovereignIdentity(
+              widget.service.storage,
+            )) {
           throw StateError('identity document was not loaded');
         }
       }
