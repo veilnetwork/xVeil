@@ -42,6 +42,7 @@ abstract class VnoteRecorder {
 
   /// Stop + finalize; null for an empty clip.
   VnoteClip? stop();
+  /// Stop capture and release the recorder without finalizing a clip.
   void dispose();
 }
 

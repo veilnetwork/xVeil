@@ -41,6 +41,7 @@ abstract class VoiceRecorder {
 
   /// Stop + finalize; null for an empty clip.
   VoiceClip? stop({int waveformBars});
+  /// Stop capture and release the recorder without finalizing a clip.
   void dispose();
 }
 

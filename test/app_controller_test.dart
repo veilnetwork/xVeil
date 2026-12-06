@@ -12,6 +12,8 @@ import 'package:xveil/state/mac_media_permissions.dart';
 import 'package:xveil/core/error_journal.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
+import 'package:xveil/data/notifications/notification_service.dart';
+import 'package:xveil/state/notifications.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/storage/on_disk_blob_store.dart';
 import 'package:xveil/data/storage/storage.dart';
@@ -2521,6 +2523,13 @@ void _wipeClearsPostureTests() {
 ///   * `status` — none. It exists to satisfy the interface, and it now says
 ///     so loudly instead of answering a plausible default: a test that starts
 ///     reaching it is exercising a path nobody has described here.
+// The test host has no system notification backend. A clean teardown
+// nevertheless needs a confirmed clear, not a missing-plugin reply.
+class _CleanNotifications extends NotificationService {
+  @override
+  Future<void> cancelAll() async {}
+}
+
 class _SilentVpnBackend implements VpnBackend {
   /// Read by the complete-wipe control, which is also the test that proves
   /// `stop` is reached at all.
@@ -2719,6 +2728,7 @@ void _vpnTeardownIsJournalledTests() {
       overrides: [
         vpnControllerProvider.overrideWith(() => vpn),
         vpnBackendProvider.overrideWithValue(_SilentVpnBackend()),
+        notificationServiceProvider.overrideWithValue(_CleanNotifications()),
       ],
     );
     addTearDown(c.dispose);

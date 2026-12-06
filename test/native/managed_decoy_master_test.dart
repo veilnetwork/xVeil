@@ -52,6 +52,8 @@ class _Recorder implements VoiceRecorder {
 
   @override
   void dispose() {
+    // The native destructor stops capture even when no clip is finalized.
+    stopped = true;
     disposed = true;
   }
 }
