@@ -145,3 +145,26 @@ Both test identities were locked, both stand processes and debug listeners
 were verified stopped, and the three private relay processes and loopback
 forwarding were stopped. Windows files were under the dedicated Y: stand
 directory. No public seed, production release or personal profile was changed.
+
+## Dart progress-call granularity after local credit negotiation
+
+A separate Windows profile build changed only the native progress-call
+granularity from 2 KiB to 16 KiB, keeping the negotiated 64 KiB local
+admission window and the same 2 KiB SDK wire frame limit. The Mac receiver
+and both native libraries were unchanged. The same 64 MiB transfer took
+**10.484 s** (51.21 Mbit/s, matching SHA-256), versus 10.377 s with the
+original 2 KiB progress calls. The sender recorded 10.064 s transport
+writes, 0.546 s application credit waits and 0.091 s source reads. The
+source carrier remained under-fed: all 64 actor slots free in each of
+39 samples, max actor/record buffer 2,138 bytes, 34,101 completed records,
+0.581 s total record write/flush time.
+
+The coarse progress-call setting was **not merged**: this run showed no
+material improvement, and coarser progress would make the idle watchdog
+less informative for genuinely slow connections. The Windows source and
+stand app were restored and the original app hash verified. Both stand
+apps, the listeners, and private relay island were stopped. The next
+controlled comparison can isolate actual named-pipe writes; the existing
+SDK drains adjacent queued frames but currently submits each to the pipe
+separately. Do not change the network frame size or add a timer to fill a
+local batch.
