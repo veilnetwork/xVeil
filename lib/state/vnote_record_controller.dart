@@ -51,6 +51,7 @@ class NativeVnoteRecorder implements VnoteRecorder {
   final VeilVnoteRecorder _rec;
   final _cameraLifetime = CaptureResourceLifetime.current();
   AndroidCameraCapture? _cam;
+  bool _retired = false;
 
   /// Null when there is no engine to record with, as well as when the engine
   /// declined — see [NativeVoiceRecorder.create] for why those became one
@@ -82,7 +83,11 @@ class NativeVnoteRecorder implements VnoteRecorder {
   Future<bool> start() async {
     // Elsewhere the recorder owns its own camera, so the clip and the capture
     // begin together.
+    if (_retired) return false;
     if (!Platform.isAndroid) return _rec.start();
+    final close = AndroidCameraCloseTracker.forBackend().prepareToOpen();
+    if (close != null && !await close) return false;
+    if (_retired) return false;
 
     // Android has no native camera backend — the calls' Dart capturer feeds
     // frames through the push ABI (front lens, upright, ~12 fps). A capture
@@ -97,14 +102,15 @@ class NativeVnoteRecorder implements VnoteRecorder {
     _cam = cam;
     final firstFrame = Completer<void>();
     final opened = await cam.start((y, u, v, w, h) {
-      if (_cam != cam) return;
+      if (_retired || _cam != cam) return;
       if (!firstFrame.isCompleted) firstFrame.complete();
       // Before the clip starts these only reach the preview; the native
       // encoder drops them until `start()` stamps the clock.
       _rec.pushFrame(y, u, v, w, h);
     });
+    if (_retired || _cam != cam) return false;
     if (!opened) {
-      _cam = null;
+      _closeCamera();
       devLog(() => 'xVeil[vnote]: android camera start failed — audio-only');
       return _rec.start();
     }
@@ -122,7 +128,9 @@ class NativeVnoteRecorder implements VnoteRecorder {
         );
       },
     );
+    if (_retired || _cam != cam) return false;
     if (sawFrame) await Future<void>.delayed(_getReadyWindow);
+    if (_retired || _cam != cam) return false;
     return _rec.start();
   }
 
@@ -134,9 +142,8 @@ class NativeVnoteRecorder implements VnoteRecorder {
   VeilVideoFrame? frame() => _rec.frame();
   @override
   VnoteClip? stop() {
-    final cam = _cam;
-    _cam = null;
-    if (cam != null) unawaited(cam.stop());
+    _retired = true;
+    _closeCamera();
     final r = _rec.stop();
     if (r == null) return null;
     return VnoteClip(bytes: r.bytes, durationMs: r.durationMs);
@@ -144,10 +151,24 @@ class NativeVnoteRecorder implements VnoteRecorder {
 
   @override
   void dispose() {
+    _retired = true;
+    _closeCamera();
+    _rec.dispose();
+  }
+
+  void _closeCamera() {
     final cam = _cam;
     _cam = null;
-    if (cam != null) unawaited(cam.stop());
-    _rec.dispose();
+    if (cam == null) return;
+    // The close tracker retains ownership across failed or late platform
+    // replies; a new recorder/call must not race a still-owned camera.
+    unawaited(
+      AndroidCameraCloseTracker.forBackend(cam)
+          .close(cam)
+          .catchError(
+            (Object _) => devLog(() => 'xVeil[vnote]: camera close incomplete'),
+          ),
+    );
   }
 }
 
@@ -207,19 +228,13 @@ class VnoteRecordState {
 class VnoteRecordController extends Notifier<VnoteRecordState> {
   VnoteRecorder? _rec;
   Timer? _poll;
-
-  /// Invalidates a start still waiting on the mic and camera permissions.
-  /// See [VoiceRecordController._gen] — same window, two prompts wide.
+  Timer? _limit;
+  Completer<void>? _starting;
   int _gen = 0;
 
-  /// The live self-preview frame; the recording UI listens and repaints. Kept
-  /// OUT of the Notifier state on purpose — a full state emit per video frame
-  /// would rebuild the whole composer ~12x/s.
   final ValueNotifier<VeilVideoFrame?> preview = ValueNotifier(null);
-
-  /// Telegram-style cap for a round message.
   static const Duration maxDuration = Duration(seconds: 60);
-
+  static const Duration startDeadline = Duration(seconds: 12);
   static const Duration _pollEvery = Duration(milliseconds: 80);
 
   @override
@@ -228,139 +243,177 @@ class VnoteRecordController extends Notifier<VnoteRecordState> {
     return const VnoteRecordState();
   }
 
-  /// Request mic + camera (both needed) and begin capturing. No-op if capture
-  /// is already underway.
-  ///
-  /// The recorder's own `start()` now spans the camera opening plus a moment
-  /// to get ready, so the poll timer and the `preparing` phase are armed BEFORE
-  /// awaiting it — otherwise the composer would sit on a dead frame for a
-  /// second with nothing to show and no sign that anything was happening.
   Future<void> start() async {
-    if (state.isCapturing) return;
+    if (state.isCapturing || _starting != null) return;
     final gen = ++_gen;
-    final mic = await ref.read(micPermissionProvider)();
-    if (gen != _gen) return;
-    final permission = mic == MediaPermissionStatus.allowed
-        ? await ref.read(cameraPermissionProvider)()
-        : mic;
-    if (gen != _gen) return;
-    if (permission != MediaPermissionStatus.allowed) {
-      state = VnoteRecordState(
-        phase: VnoteRecordPhase.denied,
-        permissionStatus: permission,
-      );
-      return;
+    final interrupted = Completer<void>();
+    _starting = interrupted;
+    _lastClip = null;
+    Future<MediaPermissionStatus?> permission(
+      Future<MediaPermissionStatus> Function() request,
+    ) => Future.any<MediaPermissionStatus?>([
+      Future.sync(request),
+      interrupted.future.then((_) => null),
+    ]);
+    try {
+      final mic = await permission(ref.read(micPermissionProvider));
+      if (gen != _gen || mic == null) return;
+      final access = mic == MediaPermissionStatus.allowed
+          ? await permission(ref.read(cameraPermissionProvider))
+          : mic;
+      if (gen != _gen || access == null) return;
+      if (access != MediaPermissionStatus.allowed) {
+        state = VnoteRecordState(
+          phase: VnoteRecordPhase.denied,
+          permissionStatus: access,
+        );
+        return;
+      }
+      final rec = ref.read(vnoteRecorderFactoryProvider)();
+      _rec = rec;
+      if (rec == null) {
+        _fail();
+        return;
+      }
+      preview.value = null;
+      state = const VnoteRecordState(phase: VnoteRecordPhase.preparing);
+      if (gen != _gen || !identical(_rec, rec)) return;
+      _poll = Timer.periodic(_pollEvery, (_) => _tick());
+      // Camera open can lose a system reply. The recorder's dispose contract
+      // fences that late start; do not hold the composer in preparing forever.
+      final started = await Future.any<bool>([
+        Future.sync(rec.start),
+        interrupted.future.then((_) => false),
+      ]).timeout(startDeadline, onTimeout: () => false);
+      if (gen != _gen || !identical(_rec, rec)) return;
+      if (!started) {
+        _fail();
+        return;
+      }
+      state = state.copyWith(phase: VnoteRecordPhase.recording);
+      if (gen == _gen && identical(_rec, rec)) {
+        _limit = Timer(maxDuration, _autoStop);
+      }
+    } catch (_) {
+      if (gen == _gen) _fail();
+    } finally {
+      if (identical(_starting, interrupted)) _starting = null;
     }
-    final rec = ref.read(vnoteRecorderFactoryProvider)();
-    if (rec == null) {
-      devLog(() => 'xVeil[vnote]: recorder unavailable');
-      state = const VnoteRecordState(phase: VnoteRecordPhase.error);
-      return;
-    }
-    _rec = rec;
-    preview.value = null;
-    state = const VnoteRecordState(phase: VnoteRecordPhase.preparing);
-    _poll = Timer.periodic(_pollEvery, (_) => _tick());
-    if (!await rec.start()) {
-      if (gen != _gen) return; // already torn down by a lock or a switch
-      // cancel(), not _teardown(): the latter belongs to provider disposal and
-      // disposes `preview`, which outlives any one recording.
-      cancel();
-      devLog(() => 'xVeil[vnote]: recorder start failed');
-      state = const VnoteRecordState(phase: VnoteRecordPhase.error);
-      return;
-    }
-    // A cancel during the get-ready window already tore this down; do not
-    // resurrect it into recording.
-    if (_rec != rec) return;
-    state = state.copyWith(phase: VnoteRecordPhase.recording);
   }
 
   void _tick() {
     final rec = _rec;
     if (rec == null) return;
-    // The preview runs in BOTH phases — showing it is the whole point of the
-    // get-ready window.
-    final f = rec.frame();
-    if (f != null) preview.value = f;
-    if (!state.isRecording) return;
-    final elapsed = rec.elapsedMs;
-    state = state.copyWith(elapsedMs: elapsed, level: rec.level);
-    if (elapsed >= maxDuration.inMilliseconds) {
-      unawaited(_autoStop());
+    try {
+      final f = rec.frame();
+      if (f != null) preview.value = f;
+      if (!identical(_rec, rec) || !state.isRecording) return;
+      final elapsed = rec.elapsedMs;
+      state = state.copyWith(elapsedMs: elapsed, level: rec.level);
+      if (identical(_rec, rec) && elapsed >= maxDuration.inMilliseconds) {
+        _autoStop();
+      }
+    } catch (_) {
+      if (identical(_rec, rec)) _fail();
     }
   }
 
-  Future<void> _autoStop() async {
-    _lastClip = _finish();
-    state = const VnoteRecordState();
+  void _autoStop() {
+    if (_rec != null && state.isRecording) _finish(auto: true);
   }
 
   VnoteClip? _lastClip;
 
-  /// The clip produced by the most recent auto-stop (max duration), consumed
-  /// once by the composer. Null after a manual [stop].
   VnoteClip? takeAutoStopped() {
     final c = _lastClip;
     _lastClip = null;
     return c;
   }
 
-  /// Stop capture and return the finished note (null if empty/not recording).
-  ///
-  /// Letting go during the get-ready window is a cancel, not a zero-length
-  /// note: nothing has been kept yet. Returning early WITHOUT tearing down
-  /// would leave the camera and the recorder running with no UI attached.
   VnoteClip? stop() {
     if (!state.isRecording) {
-      if (state.isCapturing) cancel();
+      if (state.isCapturing || _starting != null) cancel();
       return null;
     }
-    final clip = _finish();
-    state = const VnoteRecordState();
-    return clip;
+    return _finish();
   }
 
-  /// Discard the in-progress recording without producing a clip.
-  /// Stop capturing and forget what was captured, now. See
-  /// [VoiceRecordController.stopForPrivacy] — same contract, camera included.
-  void stopForPrivacy() {
-    _gen++;
-    cancel();
-  }
+  void stopForPrivacy() => cancel();
 
   void cancel() {
-    _poll?.cancel();
-    _poll = null;
-    _rec?.stop();
-    _rec?.dispose();
-    _rec = null;
+    _interruptStart();
     _lastClip = null;
+    _discardRecorder();
     preview.value = null;
     state = const VnoteRecordState();
   }
 
-  VnoteClip? _finish() {
+  void _interruptStart() {
+    _gen++;
+    final pending = _starting;
+    _starting = null;
+    pending?.complete();
+  }
+
+  VnoteRecorder? _detachRecorder() {
     _poll?.cancel();
     _poll = null;
+    _limit?.cancel();
+    _limit = null;
     final rec = _rec;
     _rec = null;
+    return rec;
+  }
+
+  bool _disposeRecorder(VnoteRecorder? rec) {
+    try {
+      rec?.dispose();
+      return true;
+    } catch (_) {
+      devLog(() => 'xVeil[vnote]: recorder disposal failed');
+      return false;
+    }
+  }
+
+  void _discardRecorder() => _disposeRecorder(_detachRecorder());
+
+  void _fail() {
+    _interruptStart();
+    _lastClip = null;
+    _discardRecorder();
+    preview.value = null;
+    devLog(() => 'xVeil[vnote]: recorder operation failed');
+    state = const VnoteRecordState(phase: VnoteRecordPhase.error);
+  }
+
+  VnoteClip? _finish({bool auto = false}) {
+    _interruptStart();
+    final rec = _detachRecorder();
     if (rec == null) return null;
     VnoteClip? clip;
+    var failed = false;
     try {
       clip = rec.stop();
+    } catch (_) {
+      failed = true;
     } finally {
-      rec.dispose();
+      if (!_disposeRecorder(rec)) failed = true;
     }
     preview.value = null;
+    if (failed) {
+      _lastClip = null;
+      state = const VnoteRecordState(phase: VnoteRecordPhase.error);
+      return null;
+    }
+    if (auto) _lastClip = clip;
+    state = const VnoteRecordState();
     return clip;
   }
 
   void _teardown() {
-    _poll?.cancel();
-    _poll = null;
-    _rec?.dispose();
-    _rec = null;
+    _interruptStart();
+    _lastClip = null;
+    _discardRecorder();
     preview.dispose();
   }
 }

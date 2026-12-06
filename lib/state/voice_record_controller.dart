@@ -132,20 +132,12 @@ class VoiceRecordState {
 class VoiceRecordController extends Notifier<VoiceRecordState> {
   VoiceRecorder? _rec;
   Timer? _poll;
-
-  /// Invalidates a start still waiting on the microphone permission.
-  ///
-  /// The prompt is an await, and a lock or an identity switch can land inside
-  /// it: without this the capture began AFTERWARDS — a live microphone behind
-  /// a lock screen, or under an identity that never asked for it
-  /// (report17 XV17-M5).
+  Timer? _limit;
+  Completer<void>? _starting;
   int _gen = 0;
 
-  /// Hard ceiling so a stuck press can't grow the RAM buffer unbounded (the
-  /// native side also caps at 6 min; keep the UI cap a touch under it).
+  /// Hard ceiling even if the native elapsed counter stops advancing.
   static const Duration maxDuration = Duration(minutes: 5);
-
-  /// UI poll cadence for the level meter + elapsed counter.
   static const Duration _pollEvery = Duration(milliseconds: 80);
 
   @override
@@ -154,111 +146,154 @@ class VoiceRecordController extends Notifier<VoiceRecordState> {
     return const VoiceRecordState();
   }
 
-  /// Request the mic (if needed) and begin capturing. Sets [VoiceRecordPhase]
-  /// to recording on success, or denied/error otherwise. No-op if already
-  /// recording.
   Future<void> start() async {
-    if (state.isRecording) return;
+    if (state.isRecording || _starting != null) return;
     final gen = ++_gen;
-    final granted = await ref.read(micPermissionProvider)();
-    if (gen != _gen) return; // locked or switched while the prompt was up
-    if (granted != MediaPermissionStatus.allowed) {
-      state = VoiceRecordState(
-        phase: VoiceRecordPhase.denied,
-        permissionStatus: granted,
-      );
-      return;
+    final interrupted = Completer<void>();
+    _starting = interrupted;
+    _lastClip = null;
+    try {
+      final granted = await Future.any<MediaPermissionStatus?>([
+        Future.sync(ref.read(micPermissionProvider)),
+        interrupted.future.then((_) => null),
+      ]);
+      if (gen != _gen || granted == null) return;
+      if (granted != MediaPermissionStatus.allowed) {
+        state = VoiceRecordState(
+          phase: VoiceRecordPhase.denied,
+          permissionStatus: granted,
+        );
+        return;
+      }
+      final rec = ref.read(voiceRecorderFactoryProvider)();
+      // Own even a partly started recorder before invoking the backend.
+      _rec = rec;
+      if (rec == null || !rec.start()) {
+        _fail();
+        return;
+      }
+      state = const VoiceRecordState(phase: VoiceRecordPhase.recording);
+      if (gen != _gen || !identical(_rec, rec)) return;
+      _poll = Timer.periodic(_pollEvery, (_) => _tick());
+      _limit = Timer(maxDuration, _autoStop);
+    } catch (_) {
+      if (gen == _gen) _fail();
+    } finally {
+      if (identical(_starting, interrupted)) _starting = null;
     }
-    final rec = ref.read(voiceRecorderFactoryProvider)();
-    if (rec == null || !rec.start()) {
-      rec?.dispose();
-      devLog(() => 'xVeil[voice]: recorder start failed');
-      state = const VoiceRecordState(phase: VoiceRecordPhase.error);
-      return;
-    }
-    _rec = rec;
-    state = const VoiceRecordState(phase: VoiceRecordPhase.recording);
-    _poll = Timer.periodic(_pollEvery, (_) => _tick());
   }
 
   void _tick() {
     final rec = _rec;
     if (rec == null) return;
-    final elapsed = rec.elapsedMs;
-    state = state.copyWith(elapsedMs: elapsed, level: rec.level);
-    if (elapsed >= maxDuration.inMilliseconds) {
-      // Auto-stop is fire-and-forget: the UI watches for the phase flip.
-      unawaited(_autoStop());
+    try {
+      final elapsed = rec.elapsedMs;
+      state = state.copyWith(elapsedMs: elapsed, level: rec.level);
+      if (identical(_rec, rec) && elapsed >= maxDuration.inMilliseconds) {
+        _autoStop();
+      }
+    } catch (_) {
+      if (identical(_rec, rec)) _fail();
     }
   }
 
-  Future<void> _autoStop() async {
-    // A max-duration stop still yields the clip — surfaced via [stop] the same
-    // way a manual release does; here we just end capture and leave the clip on
-    // [_lastClip] for the composer to pick up.
-    _lastClip = _finish();
-    state = const VoiceRecordState();
+  void _autoStop() {
+    if (_rec != null) _finish(auto: true);
   }
 
   VoiceClip? _lastClip;
 
-  /// The clip produced by the most recent auto-stop (max-duration), consumed
-  /// once by the composer. Null after a manual [stop] (which returns directly).
+  /// The clip produced by the most recent auto-stop, consumed once.
   VoiceClip? takeAutoStopped() {
     final c = _lastClip;
     _lastClip = null;
     return c;
   }
 
-  /// Stop capture and return the finished clip (null if empty / not recording).
   VoiceClip? stop() {
-    if (!state.isRecording) return null;
-    final clip = _finish();
-    state = const VoiceRecordState();
-    return clip;
+    if (!state.isRecording) {
+      if (_starting != null) cancel();
+      return null;
+    }
+    return _finish();
   }
 
-  /// Discard the in-progress recording without producing a clip.
-  /// Stop capturing and forget what was captured, now.
-  ///
-  /// Called synchronously before a lock or an identity switch. [cancel] does
-  /// the work; the generation is what stops a start still waiting on the
-  /// permission prompt from beginning capture afterwards.
-  void stopForPrivacy() {
-    _gen++;
-    cancel();
-  }
+  /// Also fences permission replies and prevents them from opening a new
+  /// microphone after cancel, navigation or provider teardown.
+  void stopForPrivacy() => cancel();
 
   void cancel() {
-    _poll?.cancel();
-    _poll = null;
-    _rec?.stop();
-    _rec?.dispose();
-    _rec = null;
+    _interruptStart();
     _lastClip = null;
+    _discardRecorder();
     state = const VoiceRecordState();
   }
 
-  VoiceClip? _finish() {
+  void _interruptStart() {
+    _gen++;
+    final pending = _starting;
+    _starting = null;
+    pending?.complete();
+  }
+
+  VoiceRecorder? _detachRecorder() {
     _poll?.cancel();
     _poll = null;
+    _limit?.cancel();
+    _limit = null;
     final rec = _rec;
     _rec = null;
+    return rec;
+  }
+
+  bool _disposeRecorder(VoiceRecorder? rec) {
+    try {
+      // Disposal stops capture without allocating a clip we will discard.
+      rec?.dispose();
+      return true;
+    } catch (_) {
+      devLog(() => 'xVeil[voice]: recorder disposal failed');
+      return false;
+    }
+  }
+
+  void _discardRecorder() => _disposeRecorder(_detachRecorder());
+
+  void _fail() {
+    _interruptStart();
+    _lastClip = null;
+    _discardRecorder();
+    devLog(() => 'xVeil[voice]: recorder operation failed');
+    state = const VoiceRecordState(phase: VoiceRecordPhase.error);
+  }
+
+  VoiceClip? _finish({bool auto = false}) {
+    _interruptStart();
+    final rec = _detachRecorder();
     if (rec == null) return null;
     VoiceClip? clip;
+    var failed = false;
     try {
       clip = rec.stop();
+    } catch (_) {
+      failed = true;
     } finally {
-      rec.dispose();
+      if (!_disposeRecorder(rec)) failed = true;
     }
+    if (failed) {
+      _lastClip = null;
+      state = const VoiceRecordState(phase: VoiceRecordPhase.error);
+      return null;
+    }
+    if (auto) _lastClip = clip;
+    state = const VoiceRecordState();
     return clip;
   }
 
   void _teardown() {
-    _poll?.cancel();
-    _poll = null;
-    _rec?.dispose();
-    _rec = null;
+    _interruptStart();
+    _lastClip = null;
+    _discardRecorder();
   }
 }
 
