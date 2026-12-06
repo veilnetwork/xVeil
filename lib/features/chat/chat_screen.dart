@@ -21,6 +21,7 @@ import '../../core/format.dart';
 import '../../core/ids.dart';
 import '../../core/bounded_file.dart';
 import '../../data/serve_source.dart';
+import '../../data/range_sources.dart';
 import '../../data/transport/wire_envelope.dart'
     show disappearingMarkerSeconds, isChatDeletedMarker;
 import '../../core/log.dart';
@@ -160,6 +161,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// store, where they belong — and `build` takes the screen off B.
   late final Storage _storage;
   late final MessagingService _messaging;
+  final _fileExports = <ChatFileExportCancellation, bool Function()>{};
   final _plainDownloadNotices =
       <String, ({String path, String name, Object token})>{};
   StreamSubscription<({String contentId, String name, String? savedToPath})>?
@@ -480,6 +482,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // Taken here, not on first use: "first use" can be after a switch.
     _storage = ref.read(storageProvider);
     _messaging = ref.read(messagingServiceProvider);
+    ref.listenManual(appControllerProvider, (_, _) => _retireFileExports());
+    ref.listenManual(storageProvider, (_, _) => _retireFileExports());
     WidgetsBinding.instance.addObserver(this);
     // Show/hide the "jump to latest" button as the user scrolls.
     _scroll.addListener(_onScrollChanged);
@@ -557,7 +561,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   @override
+  void didUpdateWidget(covariant ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.peerHex != widget.peerHex) _retireFileExports(all: true);
+  }
+
+  @override
   void dispose() {
+    _retireFileExports(all: true);
     WidgetsBinding.instance.removeObserver(this);
     _resentReset?.cancel();
     _chatSearchDebounce?.cancel();
@@ -1464,6 +1475,33 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _plainDownloadCancelled = null;
   }
 
+  ({ChatFileExportCancellation cancellation, bool Function() current})
+  _beginFileExport() {
+    final app = ref.read(appControllerProvider.notifier);
+    final lease = app.leaseIdentity();
+    final peer = widget.peerHex;
+    final cancellation = ChatFileExportCancellation();
+    bool current() =>
+        !cancellation.cancelled &&
+        _stillOurs() &&
+        app.holdsIdentity(lease) &&
+        widget.peerHex == peer;
+    _fileExports[cancellation] = current;
+    return (cancellation: cancellation, current: current);
+  }
+
+  void _retireFileExports({bool all = false}) {
+    for (final entry in _fileExports.entries.toList()) {
+      if (!entry.key.cancelled && (all || !entry.value())) {
+        unawaited(
+          entry.key.cancel().catchError((Object error) {
+            devLog(() => 'chat: export cleanup failed (${error.runtimeType})');
+          }),
+        );
+      }
+    }
+  }
+
   /// Save a received (or sent) file out of the deniable container to a location
   /// the user picks.
   Future<void> _saveFile(Message m) async {
@@ -1471,9 +1509,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final key = m.fileId ?? m.fileContentId;
     if (key == null) return;
 
-    final app = ref.read(appControllerProvider.notifier);
-    final lease = app.leaseIdentity();
-    bool current() => _stillOurs() && app.holdsIdentity(lease);
+    final (:cancellation, :current) = _beginFileExport();
     try {
       final saved = await exportStoredChatFile(
         storage: _storage,
@@ -1481,6 +1517,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         contentId: m.fileContentId,
         name: m.fileName,
         stillOurs: current,
+        cancellation: cancellation,
         pick: (name) =>
             openReviewedExportDocument(context, name, stillCurrent: current),
       );
@@ -1492,6 +1529,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           current()) {
         _snack(_fileSaveError(l, error));
       }
+    } finally {
+      _fileExports.remove(cancellation);
     }
   }
 
@@ -1506,38 +1545,44 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     String name,
   ) async {
     final l = AppL10n.of(context);
-    RandomAccessFile? source;
+    final (:cancellation, :current) = _beginFileExport();
     try {
-      source = await File(savedFile.path).open();
-      if (!_stillOurs()) return;
+      if (!current()) return;
+      final source = await fileRangeSource(savedFile.path);
+      if (source == null) throw const DocumentExportException('read');
+      cancellation.ownSource(source);
+      if (!current()) return;
       final actual = await inspectPlainDownloadDestination(savedFile.path);
-      if (!_stillOurs()) return;
+      if (!current()) return;
       if (actual != savedFile.identity) {
         _snack(l.plainDownloadChooseDestinationAgain);
         return;
       }
-      final handle = source;
       final saved = await exportChatFile(
         name: name,
-        size: await handle.length(),
-        read: (offset, want) async {
-          await handle.setPosition(offset);
-          return handle.read(want);
-        },
-        stillOurs: _stillOurs,
+        size: source.size,
+        read: source.read,
+        stillOurs: current,
+        cancellation: cancellation,
         pick: (name) =>
-            openReviewedExportDocument(context, name, stillCurrent: _stillOurs),
+            openReviewedExportDocument(context, name, stillCurrent: current),
       );
-      if (saved && _stillOurs()) _snack(l.chatFileSavedToChosenFolder);
+      if (saved && current()) _snack(l.chatFileSavedToChosenFolder);
     } catch (error) {
       if (mounted &&
-          _stillOurs() &&
+          current() &&
           !await showDocumentExportAccessFailure(context, error) &&
-          _stillOurs()) {
+          current()) {
         _snack(_fileSaveError(l, error));
       }
     } finally {
-      await source?.close();
+      try {
+        await cancellation.closeSource();
+      } catch (error) {
+        devLog(() => 'chat: source cleanup failed (${error.runtimeType})');
+      } finally {
+        _fileExports.remove(cancellation);
+      }
     }
   }
 

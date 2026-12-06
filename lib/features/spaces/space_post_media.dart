@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/document_export.dart';
+import '../../core/log.dart';
 import '../common/document_export_review.dart';
 import '../common/attachment_image.dart';
 import '../common/attachment_image_viewer.dart';
@@ -338,8 +339,35 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
   Object? _imageRead;
   bool _imageReadAttempted = false;
   Object? _tap;
+  ChatFileExportCancellation? _saveCancellation;
+  bool Function()? _saveCurrent;
   bool get _busy => _tap != null;
   String get _cid => widget.media.contentId!;
+
+  @override
+  void didUpdateWidget(covariant _SpacePostMediaTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _retireSave();
+  }
+
+  void _retireSave({bool all = false}) {
+    final cancellation = _saveCancellation;
+    if (cancellation != null &&
+        !cancellation.cancelled &&
+        (all || _saveCurrent?.call() != true)) {
+      unawaited(
+        cancellation.cancel().catchError((Object error) {
+          devLog(() => 'space: export cleanup failed (${error.runtimeType})');
+        }),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _retireSave(all: true);
+    super.dispose();
+  }
 
   Future<void> _loadImage(Storage storage) async {
     if (_imageRead != null || _imageReadAttempted) return;
@@ -365,7 +393,22 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
     if (bytes != null) setState(() => _image = bytes);
   }
 
-  Future<void> _saveHeld(bool Function() current) async {
+  Future<void> _saveHeld(bool Function() ownsTap) async {
+    if (!ownsTap()) return;
+    final cancellation = ChatFileExportCancellation();
+    bool current() => !cancellation.cancelled && ownsTap();
+    _saveCancellation = cancellation;
+    _saveCurrent = current;
+    // A feed can contain hundreds of tiles. Only a live export needs these
+    // subscriptions; idle attachments do not observe every session update.
+    final appSubscription = ref.listenManual(
+      appControllerProvider,
+      (_, _) => _retireSave(),
+    );
+    final storageSubscription = ref.listenManual(
+      storageProvider,
+      (_, _) => _retireSave(),
+    );
     final storage = ref.read(storageProvider);
     final cid = _cid;
     final l = AppL10n.of(context);
@@ -376,6 +419,7 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
         fileId: cid,
         name: widget.media.name,
         stillOurs: current,
+        cancellation: cancellation,
         pick: (name) =>
             openReviewedExportDocument(context, name, stillCurrent: current),
       );
@@ -390,6 +434,13 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
       message = documentExportFailureText(l, error, l.chatFileSaveFailed);
     } catch (_) {
       message = l.chatFileSaveFailed;
+    } finally {
+      appSubscription.close();
+      storageSubscription.close();
+      if (identical(_saveCancellation, cancellation)) {
+        _saveCancellation = null;
+        _saveCurrent = null;
+      }
     }
     if (mounted && current()) {
       ScaffoldMessenger.of(

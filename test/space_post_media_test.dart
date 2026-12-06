@@ -4,9 +4,12 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/core/document_export.dart';
 import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/domain/media_object.dart';
 import 'package:xveil/features/spaces/space_post_media.dart';
@@ -18,6 +21,11 @@ import 'package:xveil/state/providers.dart';
 
 class _AttachmentOwner extends AppController {
   int generation = 0;
+
+  void invalidateIdentity() {
+    generation++;
+    state = state.copyWith();
+  }
 
   @override
   AppState build() => const AppState(AppPhase.ready);
@@ -60,6 +68,23 @@ class _NoLocalAttachment implements Storage {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _ExportStorage extends _NoLocalAttachment {
+  final entered = Completer<void>();
+  final release = Completer<Uint8List?>();
+
+  @override
+  Future<bool> hasFile(String fileId) async => fileId == '33' * 32;
+
+  @override
+  Future<int?> fileSize(String fileId) async => fileId == '33' * 32 ? 3 : null;
+
+  @override
+  Future<Uint8List?> readFileRange(String fileId, int offset, int length) {
+    entered.complete();
+    return release.future;
+  }
+}
+
 class _AttachmentFetch implements GroupService {
   int requests = 0;
 
@@ -82,7 +107,7 @@ final _photo = base64Decode(
   'awAAAABJRU5ErkJggg==',
 );
 
-Widget _attachmentHost(ProviderContainer providers) =>
+Widget _attachmentHost(ProviderContainer providers, {String kind = 'image'}) =>
     UncontrolledProviderScope(
       container: providers,
       child: MaterialApp(
@@ -95,8 +120,8 @@ Widget _attachmentHost(ProviderContainer providers) =>
             media: [
               MediaObject(
                 contentId: '33' * 32,
-                kind: 'image',
-                name: 'photo.png',
+                kind: kind,
+                name: kind == 'image' ? 'photo.png' : 'file.bin',
               ),
             ],
           ),
@@ -287,6 +312,61 @@ void main() {
     },
   );
 
+  for (final switchIdentity in [false, true]) {
+    testWidgets(
+      'publication export aborts a held destination (switch=$switchIdentity)',
+      (tester) async {
+        final owner = _AttachmentOwner();
+        final storage = _ExportStorage();
+        final providers = ProviderContainer(
+          overrides: [
+            appControllerProvider.overrideWith(() => owner),
+            storageProvider.overrideWithValue(storage),
+            messagingServiceProvider.overrideWithValue(_DelayedSource()),
+            contentDownloadStatusProvider.overrideWith(
+              (_, _) => (progress: null, pending: false, paused: false),
+            ),
+          ],
+        );
+        addTearDown(providers.dispose);
+        final messenger = tester.binding.defaultBinaryMessenger;
+        final calls = <String>[];
+        final previousPlatform = debugDefaultTargetPlatformOverride;
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        messenger.setMockMethodCallHandler(documentExportChannel, (call) async {
+          calls.add(call.method);
+          return call.method == 'open' ? {'id': 'fixture'} : null;
+        });
+        try {
+          await tester.pumpWidget(_attachmentHost(providers, kind: 'file'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('file.bin'));
+          for (var i = 0; i < 40 && !storage.entered.isCompleted; i++) {
+            await tester.pump();
+          }
+          expect(storage.entered.isCompleted, isTrue);
+          expect(calls, ['open']);
+          if (switchIdentity) {
+            owner.invalidateIdentity();
+          } else {
+            await tester.pumpWidget(const SizedBox.shrink());
+          }
+          await tester.pump();
+          expect(calls, ['open', 'abort']);
+          storage.release.complete(Uint8List(3));
+          await tester.pumpAndSettle();
+          expect(calls, ['open', 'abort']);
+          expect(tester.takeException(), isNull);
+        } finally {
+          if (!storage.release.isCompleted) storage.release.complete(null);
+          await tester.pumpWidget(const SizedBox.shrink());
+          messenger.setMockMethodCallHandler(documentExportChannel, null);
+          debugDefaultTargetPlatformOverride = previousPlatform;
+        }
+      },
+    );
+  }
+
   testWidgets('an open publication image closes on identity switch', (
     tester,
   ) async {
@@ -358,7 +438,9 @@ void main() {
     ]) {
       final src = File(path).readAsStringSync();
       final lease = src.indexOf('final lease = app.leaseIdentity();');
-      final service = src.indexOf('final messaging = ref.read(messagingServiceProvider);');
+      final service = src.indexOf(
+        'final messaging = ref.read(messagingServiceProvider);',
+      );
       final picker = src.indexOf('await FilePicker.pickFiles(');
       final check = src.indexOf('app.holdsIdentity(lease)');
 
@@ -367,13 +449,15 @@ void main() {
       expect(
         lease,
         lessThan(picker),
-        reason: '$path takes its lease AFTER the picker, which is after the '
+        reason:
+            '$path takes its lease AFTER the picker, which is after the '
             'switch it exists to notice',
       );
       expect(
         service,
         lessThan(picker),
-        reason: '$path reads the messaging service after the picker, so the '
+        reason:
+            '$path reads the messaging service after the picker, so the '
             'blob goes to whoever is active by then rather than to the '
             'identity the caller is signing for',
       );

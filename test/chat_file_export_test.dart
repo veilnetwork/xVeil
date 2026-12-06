@@ -12,6 +12,7 @@ import 'package:xveil/data/serve_source.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/domain/content_manifest.dart';
+import 'package:xveil/domain/range_source.dart';
 
 class _UnreadableManifest extends HiddenVolumeStorage {
   _UnreadableManifest(this.id) : super.fromStore(FakeKvLogStore());
@@ -20,6 +21,32 @@ class _UnreadableManifest extends HiddenVolumeStorage {
   @override
   Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async =>
       fileId == 'mf:$id' ? null : super.loadFile(fileId, maxBytes: maxBytes);
+}
+
+class _HeldDocument implements ExportDocument {
+  final abortEntered = Completer<void>();
+  final finishEntered = Completer<void>();
+  Completer<void>? abortGate, finishGate;
+  int writes = 0, aborts = 0, finishes = 0;
+
+  @override
+  Future<void> write(List<int> bytes) async {
+    writes++;
+  }
+
+  @override
+  Future<void> finish() async {
+    finishes++;
+    finishEntered.complete();
+    await finishGate?.future;
+  }
+
+  @override
+  Future<void> abort() async {
+    aborts++;
+    abortEntered.complete();
+    await abortGate?.future;
+  }
 }
 
 void main() {
@@ -217,6 +244,112 @@ void main() {
       isFalse,
     );
   });
+
+  test(
+    'cancellation aborts an open destination before a held read returns',
+    () async {
+      final document = _HeldDocument();
+      final cancellation = ChatFileExportCancellation();
+      final entered = Completer<void>();
+      final read = Completer<List<int>?>();
+      final saving = exportChatFile(
+        name: 'fixture.bin',
+        size: 3,
+        read: (_, _) {
+          entered.complete();
+          return read.future;
+        },
+        stillOurs: () => true,
+        cancellation: cancellation,
+        pick: (_) async => document,
+      );
+      final failed = expectLater(
+        saving,
+        throwsA(isA<DocumentExportException>()),
+      );
+      await entered.future;
+      await cancellation.cancel();
+      expect(document.aborts, 1);
+      expect(document.writes, 0);
+      read.complete([1, 2, 3]);
+      await failed;
+      expect(document.aborts, 1);
+      expect(document.finishes, 0);
+    },
+  );
+
+  test(
+    'cancellation retires a locally opened source while chooser is pending',
+    () async {
+      final cancellation = ChatFileExportCancellation();
+      final picked = Completer<void>();
+      final picker = Completer<ExportDocument?>();
+      final document = _HeldDocument();
+      var reads = 0, closes = 0;
+      final source = RangeSource(
+        size: 3,
+        read: (_, _) async {
+          reads++;
+          return Uint8List(3);
+        },
+        close: () async {
+          closes++;
+        },
+      );
+      cancellation.ownSource(source);
+      final saving = exportChatFile(
+        name: 'fixture.bin',
+        size: source.size,
+        read: source.read,
+        stillOurs: () => true,
+        cancellation: cancellation,
+        pick: (_) {
+          picked.complete();
+          return picker.future;
+        },
+      );
+      final failed = expectLater(
+        saving,
+        throwsA(isA<DocumentExportException>()),
+      );
+      await picked.future;
+      await cancellation.cancel();
+      expect(closes, 1);
+      picker.complete(document);
+      await failed;
+      await cancellation.closeSource();
+      expect(closes, 1);
+      expect(reads, 0);
+      expect(document.aborts, 1);
+      expect(document.finishes, 0);
+    },
+  );
+
+  test(
+    'cancelled finalization cannot report success or duplicate abort',
+    () async {
+      final cancellation = ChatFileExportCancellation();
+      final document = _HeldDocument()..finishGate = Completer<void>();
+      final saving = exportChatFile(
+        name: 'fixture.bin',
+        size: 3,
+        read: (_, _) async => [1, 2, 3],
+        stillOurs: () => true,
+        cancellation: cancellation,
+        pick: (_) async => document,
+      );
+      final failed = expectLater(
+        saving,
+        throwsA(isA<DocumentExportException>()),
+      );
+      await document.finishEntered.future;
+      await cancellation.cancel();
+      expect(document.aborts, 1);
+      document.finishGate!.complete();
+      await failed;
+      expect(document.aborts, 1);
+    },
+  );
 
   for (final stage in ['open', 'write', 'finish']) {
     test(

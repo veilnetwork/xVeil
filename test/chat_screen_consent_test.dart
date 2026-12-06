@@ -643,6 +643,85 @@ void main() {
     }
   });
 
+  testWidgets('leaving the chat aborts a pending document finish', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final finish = Completer<void>();
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(documentExportChannel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'finish') await finish.future;
+      return call.method == 'open' ? {'id': 'opaque'} : null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(documentExportChannel, null);
+    });
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    final manifest = ContentManifest.fromBytes('document.bin', bytes);
+    final cid = manifest.contentId;
+    final (storage, transport, messaging) = (await tester.runAsync(() async {
+      final storage = _CountingStorage(FakeKvLogStore());
+      await storage.open(password: 'fixture', createIfMissing: true);
+      await storage.storeFile(cid, bytes);
+      await storage.storeFile(
+        'mf:$cid',
+        utf8.encode(jsonEncode(manifest.toJson())),
+      );
+      final transport = LoopbackTransport();
+      return (storage, transport, _AttachmentStatusFixture(transport, storage));
+    }))!;
+    final previousPlatform = debugDefaultTargetPlatformOverride;
+    try {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      await tester.pumpWidget(
+        _host(
+          _c(ContactStatus.accepted),
+          storage: storage,
+          messaging: messaging,
+          resumeState: const Stream.empty(),
+          messages: [
+            Message(
+              id: 'fixture',
+              conversationId: _hex,
+              direction: MessageDirection.incoming,
+              body: manifest.name,
+              timestamp: DateTime.utc(2026, 12, 2),
+              fileId: cid,
+              fileContentId: cid,
+              fileName: manifest.name,
+              fileSize: bytes.length,
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(manifest.name));
+      for (var i = 0; i < 40 && !calls.contains('finish'); i++) {
+        await tester.pump();
+      }
+      expect(calls, ['open', 'write', 'finish']);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(calls, ['open', 'write', 'finish', 'abort']);
+      finish.complete();
+      await tester.pumpAndSettle();
+      expect(calls.where((method) => method == 'abort'), hasLength(1));
+      expect(tester.takeException(), isNull);
+    } finally {
+      if (!finish.isCompleted) finish.complete();
+      await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = previousPlatform;
+      await tester.runAsync(() async {
+        await messaging.dispose();
+        await transport.dispose();
+        await storage.close();
+      });
+    }
+  });
+
   testWidgets('a refused attachment send shows an error in the chat', (
     tester,
   ) async {

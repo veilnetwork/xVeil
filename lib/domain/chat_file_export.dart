@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import '../core/document_export.dart';
@@ -5,6 +6,40 @@ import '../data/storage/file_store.dart' show StoredContentManifestReads;
 import '../data/storage/storage.dart';
 import 'content_manifest.dart';
 import 'file_names.dart';
+import 'range_source.dart';
+
+/// One save operation. Cancellation must reach the open destination even if
+/// storage never answers the next read or a platform chooser is still open.
+class ChatFileExportCancellation {
+  bool _cancelled = false;
+  bool get cancelled => _cancelled;
+  ExportDocument? _document;
+  Future<void>? _aborting;
+  RangeSource? _source;
+  Future<void>? _closingSource;
+
+  /// A file opened by the caller before entering the export (plain download).
+  /// The caller also joins [closeSource] from its finally block, including
+  /// when the picker never produces a document.
+  void ownSource(RangeSource source) => _source = source;
+
+  Future<void> closeSource() {
+    final source = _source;
+    if (source == null) return Future.value();
+    return _closingSource ??= Future<void>.sync(source.dispose);
+  }
+
+  Future<void> _abortDocument() {
+    final document = _document;
+    if (document == null) return Future.value();
+    return _aborting ??= Future<void>.sync(document.abort);
+  }
+
+  Future<void> cancel() async {
+    _cancelled = true;
+    await Future.wait([closeSource(), _abortDocument()]);
+  }
+}
 
 /// Read a held attachment from its owning storage session and use its recorded
 /// layout, including the original piece hashes when they are available.
@@ -15,9 +50,12 @@ Future<bool> exportStoredChatFile({
   String? name,
   required bool Function() stillOurs,
   ExportDocumentPicker pick = openExportDocument,
+  ChatFileExportCancellation? cancellation,
 }) async {
   void checkOwner() {
-    if (!stillOurs()) throw const DocumentExportException('owner');
+    if (cancellation?.cancelled == true || !stillOurs()) {
+      throw const DocumentExportException('owner');
+    }
   }
 
   checkOwner();
@@ -40,6 +78,7 @@ Future<bool> exportStoredChatFile({
     manifest: manifest,
     stillOurs: stillOurs,
     pick: pick,
+    cancellation: cancellation,
   );
 }
 
@@ -53,9 +92,13 @@ Future<bool> exportChatFile({
   required bool Function() stillOurs,
   ContentManifest? manifest,
   ExportDocumentPicker pick = openExportDocument,
+  ChatFileExportCancellation? cancellation,
 }) async {
+  final owner = cancellation ?? ChatFileExportCancellation();
   void checkOwner() {
-    if (!stillOurs()) throw const DocumentExportException('owner');
+    if (owner.cancelled || !stillOurs()) {
+      throw const DocumentExportException('owner');
+    }
   }
 
   checkOwner();
@@ -68,7 +111,11 @@ Future<bool> exportChatFile({
     throw const DocumentExportException('source-integrity');
   }
   final document = await pick(name);
-  if (document == null) return false;
+  if (document == null) {
+    checkOwner();
+    return false;
+  }
+  owner._document = document;
   try {
     checkOwner();
     var offset = 0;
@@ -90,10 +137,20 @@ Future<bool> exportChatFile({
     checkOwner();
     return true;
   } catch (error, stack) {
+    // Closing an owned source does not depend on the destination replying.
+    // The caller's finally block joins the same source close.
+    unawaited(owner.closeSource().catchError((Object _) {}));
     Error.throwWithStackTrace(
-      await abortFailedDocument(document, error),
+      await abortFailedDocument(
+        document,
+        error,
+        pendingAbort: owner._abortDocument(),
+      ),
       stack,
     );
+  } finally {
+    owner._document = null;
+    owner._aborting = null;
   }
 }
 
