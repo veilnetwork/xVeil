@@ -19,6 +19,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:meta/meta.dart' show visibleForTesting;
 
+import '../domain/content_manifest.dart';
 import '../domain/group_message.dart';
 import '../domain/space_abuse_report.dart';
 import '../domain/space_moderation.dart';
@@ -3804,8 +3805,10 @@ class ApiBlobSource {
 }
 
 /// Bytes the API reads per hop when streaming a [ApiBlobSource]. Bounds the
-/// peak: one chunk in flight, not one file.
-const int kBlobStreamChunkBytes = 64 * 1024;
+/// peak: one chunk in flight, not one file. The on-disk tier authenticates
+/// and decrypts whole pieces, so 64 KiB reads of an ordinary 256 KiB piece
+/// repeatedly opened and decrypted that same piece four times.
+const int kBlobStreamChunkBytes = ContentManifest.defaultPieceSize;
 
 /// A blob transfer abandoned because the socket stopped draining.
 class _BlobWriteStalled implements Exception {

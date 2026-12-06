@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/api/api_server.dart';
+import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/api/blob_sources.dart';
 
 void main() {
@@ -87,6 +88,33 @@ void main() {
       expect(asked, [(1024, 64)]);
     });
   });
+
+  test(
+    'a sequential content read uses one bounded hop per ordinary piece',
+    () async {
+      const piece = ContentManifest.defaultPieceSize;
+      final reads = <(int, int)>[];
+      final source = ApiBlobSource(
+        size: 3 * piece + 17,
+        read: (offset, length) async {
+          reads.add((offset, length));
+          return Uint8List(length);
+        },
+      );
+      final total = await blobChunks(
+        source,
+        0,
+        source.size,
+      ).fold<int>(0, (sum, chunk) => sum + chunk.length);
+      expect(total, source.size);
+      expect(reads, [
+        (0, piece),
+        (piece, piece),
+        (2 * piece, piece),
+        (3 * piece, 17),
+      ]);
+    },
+  );
 
   group('blobChunks', () {
     test('never hands back more than was promised', () async {
