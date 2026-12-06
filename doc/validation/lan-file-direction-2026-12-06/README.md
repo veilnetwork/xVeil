@@ -168,3 +168,46 @@ controlled comparison can isolate actual named-pipe writes; the existing
 SDK drains adjacent queued frames but currently submits each to the pipe
 separately. Do not change the network frame size or add a timer to fill a
 local batch.
+
+## Windows IPC write coalescing
+
+A second isolated native experiment kept the 64 KiB negotiated local
+credit and the original 2 KiB Dart progress and native frame settings.
+Only adjacent already-queued, deadline-free reliable STREAM_DATA frames
+were coalesced into one Windows IPC write. The 64 MiB file took **6.661 s**
+(80.60 Mbit/s, matching SHA-256), versus 10.377 s without coalescing.
+The actual network record writer still had all 64 actor slots free in
+each of 24 samples and recorded 0.539 s total write/flush time over
+34,498 records. The source-side limit was not network saturation.
+
+Veil `ce3ac6b5` retains this local optimization on Windows only.
+The existing drain cap of 16 frames remains; the batch is at most
+64 KiB. There is no additional queue, timer, negotiated network
+capability or wire format. Control and deadline-bearing frames are
+barriers, not coalesced; one partial I/O failure or timeout retires the
+connection instead of replaying an uncertain suffix. The earlier
+diagnostic trace semantics are unchanged for ordinary and real-time
+send frames. Eighteen focused SDK writer tests passed, including four
+new tests for exact write boundaries/FIFO/expiration, prompt single
+frame dispatch, partial failure, and stalled batches.
+
+A real **350 MB** Windows 11 → Mac transfer with the final native DLL
+from the main checkout took **36.269 s** (77.20 Mbit/s) against 54.557 s
+before coalescing, with matching SHA-256 and exact direct-session
+sender/receiver payload counters. The two ordinary chat messages
+sent during that transfer arrived in 0.342 s and 0.304 s. The 350 MB
+run measured 34.415 s sender transport writes, 5.752 s application
+credit waits (included in the write time), 0.802 s source reads and
+0.625 s receiver destination writes. The carrier's remaining queue
+was small (at most 2,138 bytes, 63–64 of 64 slots free in 53 samples).
+Record writes/flushes accounted for 3.153 s over 180,719 records.
+This still leaves a directional performance gap, but it is no longer
+explained by the coarse Dart progress-call granularity or a persistently
+full network queue. Do not relax the credit or realtime deadlines to
+address the remaining gap.
+
+All stand apps and listeners were verified stopped; the private
+relay island and loopback forwarding stopped. The original Dart app
+was restored and its SHA-256 verified; the final Windows stand DLL
+matched the new library built from the source checkout. No public
+release, seed or personal profile was modified.
