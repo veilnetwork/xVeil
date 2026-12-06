@@ -42,3 +42,35 @@ and Android qualification remains useful but does not replace current
 Windows qualification. The authenticated Windows connection is awaiting
 the independently confirmed SSH host fingerprint; host verification was
 not bypassed. No release or production deployment was performed.
+
+## Current physical Android follow-up
+
+On BlackView BV6600Pro, pulled only the installed synthetic QA package
+and verified its APK byte-for-byte against the qualified
+`xveil-native-progress-qa.apk` (the current Veil ABI).
+The existing test identity unlocked by pattern from a completely stopped
+process; the real native stack became ready, the identity was unchanged,
+and the accepted contact survived.
+
+In the actual quick-unlock settings, the existing durable pattern was
+confirmed enabled. Enabling biometric enrollment, entering the synthetic
+identity's password and saving reached the Android system
+`BiometricPrompt`. Cancelling it produced the explicit cancellation
+message, rather than a false save success. After another complete process
+stop and restart, the original pattern still opened the same identity
+with the same contact and a ready native stack. Successful fingerprint
+authentication still requires the user's physical finger; this does not
+claim that the device's fingerprint keystore was exercised successfully.
+
+The contact invitation sheet was also checked at the device's actual
+1.7 density, with the 3-button system navigation area beginning at
+physical y=1362. The share tab's bottom action ended at y=776.2 logical
+(about 42 physical pixels above the system bar); the add-contact action
+ended at y=777.2 logical (about 41 pixels above it). With the system
+keyboard visible (top y=879), the add action moved to y=493.1 logical
+(about 41 pixels above the keyboard). This addresses the overlap shown
+in the user's Android screenshots.
+
+Evidence: `/private/tmp/xveil-final-android-qa.CkWNEF/final-abi-quick-unlock-result.json`.
+The QA process was stopped, debug forwarding removed, and no primary
+xVeil data or OS settings were modified.
