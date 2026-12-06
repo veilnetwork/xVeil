@@ -145,6 +145,19 @@ lanes; saturation leaves the already committed rows for ordinary retry. The
 sender also enforces the receiver's reassembly size bound. Session retirement
 joins admitted outbox writes before closing storage.
 
+For new chunked transfers the sender opts into a whole-transfer receipt in
+the chunk body. The receiver checks that all slices belong to the same
+version, reassembles the full payload, and sends one receipt only after
+the document handler reaches a terminal result. The sender retires the
+transfer in one storage operation. A lost receipt leaves the entire
+serialized version available after either process restarts. When an older
+receiver sends individual slice receipts, those receipts are tracked in RAM
+without erasing any slices until all have arrived. A pre-existing legacy
+transfer retains its original encoding when re-admitted, including any
+missing slices; an orphaned tail from before this change cannot on its own
+reconstruct the missing payload. The shared document authorization boundary
+remains unchanged.
+
 For local document edits, ACL changes to current members, invitations and
 compaction snapshots, the committed document generation also records a
 local-only pending-publication map. A compact, revision-bound receipt clears

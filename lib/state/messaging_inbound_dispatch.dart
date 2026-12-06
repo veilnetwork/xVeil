@@ -562,6 +562,15 @@ extension _MessagingInboundDispatch on MessagingService {
       } else if (deferredGroupCallAck) {
         // Authorization is the group frame itself, not ContactStatus. The
         // groupCallSignal switch arm ACKs only after the group layer accepts.
+      } else if (env.kind == WireKind.cloudDocument ||
+          env.kind == WireKind.cloudDocumentChunk) {
+        // A replacement document handler cannot inherit the old store's
+        // receipts. The aggregate path never marks individual slices seen.
+        if (existing?.status == ContactStatus.accepted &&
+            _replication.hasDocumentReceipt(m.src, fid)) {
+          await _ackTerminalDocumentFrame(m, fid);
+          return;
+        }
       } else if (deferredPersistenceAck) {
         if (_outbox.hasSeen(m.src.hex, persistenceDedupId!)) {
           await _ackFrame(m, fid);
@@ -840,6 +849,16 @@ extension _MessagingInboundDispatch on MessagingService {
               onlyFrameId: ackId,
             );
             if (handled || !isCurrent()) return;
+          }
+          if (ackId.startsWith('doca:')) {
+            final transfer = _MessagingReplication.committedDocumentTransferAck(
+              ackId,
+            );
+            if (existing?.status == ContactStatus.accepted &&
+                transfer != null) {
+              await _outbox.retireDocumentTransfer(m.src, transfer);
+            }
+            return;
           }
           if (ackId.startsWith('grpa:')) {
             final transfer = _MessagingReplication.committedTransferAck(ackId);

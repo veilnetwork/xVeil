@@ -83,10 +83,35 @@ class _MessagingReplication {
         ({
           int count,
           Map<int, Uint8List> parts,
-          Map<int, ({NodeId src, int replyId, String fid})> acks,
+          Map<int, ({InboundMessage message, String fid})> acks,
+          bool transferAck,
           int bytes,
         })
       >{};
+
+  final _documentReceipts = <(String, String)>{};
+  Object? _documentHandlerIdentity;
+  int _documentEpoch = 0;
+
+  void _refreshDocumentHandler() {
+    if (identical(_documentHandlerIdentity, _owner.onCloudDocumentFrame)) {
+      return;
+    }
+    _documentHandlerIdentity = _owner.onCloudDocumentFrame;
+    _cloudDocumentReasm.clear();
+    _documentReceipts.clear();
+    _documentEpoch++;
+  }
+
+  bool _currentDocumentEpoch(int epoch) {
+    _refreshDocumentHandler();
+    return !_owner._disposed && _documentEpoch == epoch;
+  }
+
+  bool hasDocumentReceipt(NodeId peer, String fid) {
+    _refreshDocumentHandler();
+    return _documentReceipts.contains((peer.hex, fid));
+  }
 
   /// Stop feeding a destination whose durable queue is not draining.
   ///
@@ -290,6 +315,20 @@ class _MessagingReplication {
         add(tid, WireEnvelope.cloudDocument(frameJson));
       } else {
         final count = (bytes.length + _groupChunkBytes - 1) ~/ _groupChunkBytes;
+        // Do not mix acknowledgement modes with rows written by an older
+        // version. Re-admission restores any missing legacy slices.
+        var transferAck = true;
+        for (final row in await _owner._storage.pendingOutboxFrames()) {
+          if (row.peerHex != peer.hex || !row.frameId.startsWith('docc:$tid:')) {
+            continue;
+          }
+          final envelope = WireEnvelope.decode(row.wire);
+          if (envelope.kind == WireKind.cloudDocumentChunk &&
+              !parseGroupEntryChunk(envelope.body).transferAck) {
+            transferAck = false;
+            break;
+          }
+        }
         for (var index = 0; index < count; index++) {
           final start = index * _groupChunkBytes;
           final end = start + _groupChunkBytes < bytes.length
@@ -302,6 +341,7 @@ class _MessagingReplication {
               index: index,
               count: count,
               data: Uint8List.sublistView(bytes, start, end),
+              transferAck: transferAck,
             ),
           );
         }
@@ -391,18 +431,52 @@ class _MessagingReplication {
     return _canonicalGroupTransfer(tid) ? tid : null;
   }
 
+  static bool _canonicalDocumentTransfer(String id) {
+    if (!id.startsWith('doc:') || id.length > 300) return false;
+    final parts = id.split(':');
+    return parts.length == 4 &&
+        _digestHex.hasMatch(parts[2]) &&
+        _digestHex.hasMatch(parts[3]);
+  }
+
+  static String? _canonicalDocumentChunkTransfer(String? fid) {
+    if (fid == null || fid.length > 340 || !fid.startsWith('docc:')) {
+      return null;
+    }
+    final colon = fid.lastIndexOf(':');
+    if (colon <= 5) return null;
+    final tid = fid.substring(5, colon);
+    return _canonicalDocumentTransfer(tid) ? tid : null;
+  }
+
+  static String? _canonicalReplicationChunkTransfer(String? fid) =>
+      _canonicalChunkTransfer(fid) ?? _canonicalDocumentChunkTransfer(fid);
+
+  static String? committedDocumentTransferAck(String id) {
+    if (!id.startsWith('doca:')) return null;
+    final tid = id.substring(5);
+    return _canonicalDocumentTransfer(tid) ? tid : null;
+  }
+
   /// A different wire kind must not consume a snapshot's receipt namespace.
   bool acceptsFrameKind(WireKind kind, String? fid) {
     if (fid == null) return true;
     // All supported current/legacy snapshot IDs fit this bound. Do not
     // retain an arbitrarily large legacy ID in the committed-receipt cache.
-    if ((kind == WireKind.groupEntry || kind == WireKind.groupEntryChunk) &&
+    if ((kind == WireKind.groupEntry ||
+            kind == WireKind.groupEntryChunk ||
+            kind == WireKind.cloudDocument ||
+            kind == WireKind.cloudDocumentChunk) &&
         fid.length > 340) {
       return false;
     }
     if (_canonicalGroupTransfer(fid)) return kind == WireKind.groupEntry;
     if (_canonicalChunkTransfer(fid) != null) {
       return kind == WireKind.groupEntryChunk;
+    }
+    if (_canonicalDocumentTransfer(fid)) return kind == WireKind.cloudDocument;
+    if (_canonicalDocumentChunkTransfer(fid) != null) {
+      return kind == WireKind.cloudDocumentChunk;
     }
     return true;
   }
@@ -785,72 +859,77 @@ class _MessagingReplication {
     String body,
     String? frameId,
   ) async {
+    _refreshDocumentHandler();
+    final epoch = _documentEpoch;
     final GroupEntryChunkFrame frame;
     try {
       frame = parseGroupEntryChunk(body);
     } catch (_) {
-      await ackTerminalDocumentFrame(message, frameId);
       return;
     }
     final idParts = frame.transferId.split(':');
-    if (idParts.length < 3 || idParts.first != 'doc') {
-      await ackTerminalDocumentFrame(message, frameId);
-      return;
-    }
-    if (frame.count <= 0 ||
+    if (idParts.length < 3 ||
+        idParts.first != 'doc' ||
+        frame.count <= 0 ||
         frame.count > _kMaxGroupReasmChunks ||
         frame.index < 0 ||
         frame.index >= frame.count ||
         frame.data.isEmpty) {
-      // Same two refusals as the group path, and this one also carries an
-      // `acks` entry per slice — a second map growing on the same lie.
-      await ackTerminalDocumentFrame(message, frameId);
       return;
     }
+    final canonical = _canonicalDocumentTransfer(frame.transferId);
+    final boundTid = _canonicalDocumentChunkTransfer(frameId);
+    if (boundTid != null &&
+        (boundTid != frame.transferId ||
+            frameId != 'docc:${frame.transferId}:${frame.index}')) {
+      return;
+    }
+    if (frame.transferAck && (!canonical || boundTid == null)) return;
     final key = _reasmKey(message.src, frame.transferId);
     var slot = _cloudDocumentReasm[key];
     if (slot == null) {
-      // Least-recently-advanced eviction — see [ingestGroupChunk].
       if (_cloudDocumentReasm.length >= _kMaxGroupReasmConcurrent) {
         _cloudDocumentReasm.remove(_cloudDocumentReasm.keys.first);
       }
       slot = (
         count: frame.count,
         parts: <int, Uint8List>{},
-        acks: <int, ({NodeId src, int replyId, String fid})>{},
+        acks: <int, ({InboundMessage message, String fid})>{},
+        transferAck: frame.transferAck,
         bytes: 0,
       );
-      _cloudDocumentReasm[key] = slot;
     }
-    if (slot.count != frame.count) {
-      await ackTerminalDocumentFrame(message, frameId);
+    if (slot.count != frame.count || slot.transferAck != frame.transferAck) {
+      _cloudDocumentReasm.remove(key);
       return;
     }
-    if (slot.parts.containsKey(frame.index)) {
-      return;
-    }
+    if (slot.parts.containsKey(frame.index)) return;
     final bytes = slot.bytes + frame.data.length;
     if (bytes > _kMaxGroupReasmBytes) {
       _cloudDocumentReasm.remove(key);
-      await ackTerminalDocumentFrame(message, frameId);
       return;
     }
     slot.parts[frame.index] = frame.data;
-    if (frameId != null) {
+    if (frameId != null && !frame.transferAck) {
       slot.acks[frame.index] = (
-        src: message.src,
-        replyId: message.replyId,
+        message: InboundMessage(
+          src: message.src,
+          srcDevice: message.srcDevice,
+          provenance: message.provenance,
+          replyId: message.replyId,
+          payload: Uint8List(0),
+        ),
         fid: frameId,
       );
     }
-    slot = (
+    _cloudDocumentReasm.remove(key);
+    _cloudDocumentReasm[key] = (
       count: slot.count,
       parts: slot.parts,
       acks: slot.acks,
+      transferAck: slot.transferAck,
       bytes: bytes,
     );
-    _cloudDocumentReasm.remove(key); // re-insert: order by last progress
-    _cloudDocumentReasm[key] = slot;
     if (slot.parts.length != slot.count) return;
     _cloudDocumentReasm.remove(key);
     final joined = BytesBuilder(copy: false);
@@ -859,42 +938,50 @@ class _MessagingReplication {
       if (part == null) return;
       joined.add(part);
     }
+    final payload = joined.takeBytes();
+    if (canonical &&
+        idParts[2] !=
+            _replicationDigest(
+              _kCloudDocumentDigestDomain,
+              idParts[1],
+              payload,
+            )) {
+      return;
+    }
+    final String json;
     try {
-      final terminal = await deliverCloudDocumentFrame(
-        message.src,
-        utf8.decode(joined.toBytes()),
-      );
-      if (!terminal) return;
-      for (final ack in slot.acks.values) {
-        await ackTerminalDocumentFrame(
-          InboundMessage(
-            src: ack.src,
-            payload: Uint8List(0),
-            replyId: ack.replyId,
-          ),
-          ack.fid,
-        );
-      }
+      json = utf8.decode(payload);
     } catch (_) {
-      // Malformed UTF-8 is an unauthorized/malformed frame: silent drop.
-      for (final ack in slot.acks.values) {
-        await ackTerminalDocumentFrame(
-          InboundMessage(
-            src: ack.src,
-            payload: Uint8List(0),
-            replyId: ack.replyId,
-          ),
-          ack.fid,
-        );
-      }
+      return;
+    }
+    if (!_currentDocumentEpoch(epoch) ||
+        !await deliverCloudDocumentFrame(message.src, json) ||
+        !_currentDocumentEpoch(epoch)) {
+      return;
+    }
+    if (slot.transferAck) {
+      // No per-slice seen markers: if this receipt is lost the sender still
+      // owns every slice, and a fresh receiver can apply the whole version.
+      await _owner._ackFrame(
+        message,
+        'doca:${frame.transferId}',
+        admitTransport: () => _currentDocumentEpoch(epoch),
+      );
+      return;
+    }
+    for (final ack in slot.acks.values) {
+      if (!_currentDocumentEpoch(epoch)) return;
+      await ackTerminalDocumentFrame(ack.message, ack.fid);
     }
   }
 
   Future<bool> deliverCloudDocumentFrame(NodeId peer, String frameJson) async {
+    _refreshDocumentHandler();
+    final epoch = _documentEpoch;
     final handler = _owner.onCloudDocumentFrame;
     if (handler == null) return false;
     try {
-      return await handler(peer, frameJson);
+      return await handler(peer, frameJson) && _currentDocumentEpoch(epoch);
     } catch (_) {
       return false;
     }
@@ -905,7 +992,16 @@ class _MessagingReplication {
     String? frameId,
   ) async {
     if (frameId == null) return;
-    _owner._outbox.remember(message.src.hex, frameId);
-    await _owner._ackFrame(message, frameId);
+    _refreshDocumentHandler();
+    final epoch = _documentEpoch;
+    if (_documentReceipts.length >= 4096) {
+      _documentReceipts.remove(_documentReceipts.first);
+    }
+    _documentReceipts.add((message.src.hex, frameId));
+    await _owner._ackFrame(
+      message,
+      frameId,
+      admitTransport: () => _currentDocumentEpoch(epoch),
+    );
   }
 }

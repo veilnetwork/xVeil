@@ -1126,11 +1126,13 @@ WireEnvelope cloudDocumentChunkEnvelope({
   required int index,
   required int count,
   required Uint8List data,
+  bool transferAck = false,
 }) => WireEnvelope.cloudDocumentChunk(
   jsonEncode({
     'tid': transferId,
     'i': index,
     'n': count,
     'd': base64.encode(data),
+    if (transferAck) 'a': 1,
   }),
 );

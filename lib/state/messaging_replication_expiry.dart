@@ -244,7 +244,7 @@ class _DeviceSnapshotExpiry {
               _MessagingOutbox._key(frame.peerHex, frame.frameId),
             );
           }
-          owner._outbox._groupSliceAcks.remove(
+          owner._outbox._replicationSliceAcks.remove(
             _MessagingOutbox._key(peer.hex, entry.key),
           );
           for (final frame in fresh) {

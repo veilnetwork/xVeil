@@ -10,8 +10,8 @@ typedef _OutboxRedrive = ({
 
 typedef _OutboxLiveLane = ({String peerHex, bool call});
 
-class _GroupSliceAcks {
-  _GroupSliceAcks(this.count)
+class _ReplicationSliceAcks {
+  _ReplicationSliceAcks(this.count)
     : _known = Uint8List((count + 7) >> 3),
       _acknowledged = Uint8List((count + 7) >> 3);
   final int count;
@@ -202,8 +202,8 @@ class _MessagingOutbox {
   // Keep ALL durable payloads until every slice is acknowledged: removing one
   // made a receiver restart leave an unreconstructable, retrying tail. Only
   // volatile progress is needed; losing it resends the complete durable copy.
-  final _groupSliceAcks = <String, _GroupSliceAcks>{};
-  static const _maxGroupSliceAckTransfers = 128;
+  final _replicationSliceAcks = <String, _ReplicationSliceAcks>{};
+  static const _maxReplicationSliceAckTransfers = 128;
 
   /// Whether [_pendingByPeer] has ever been filled from the store.
   ///
@@ -581,10 +581,14 @@ class _MessagingOutbox {
 
   void _recordEnqueued(NodeId peer, String frameId, Uint8List wire) {
     _rememberCallReceipt(peer.hex, frameId, wire);
-    final tid = _MessagingReplication._canonicalChunkTransfer(frameId);
-    final progress = tid == null ? null : _groupSliceAcks[_key(peer.hex, tid)];
+    final tid = _MessagingReplication._canonicalReplicationChunkTransfer(
+      frameId,
+    );
+    final progress = tid == null
+        ? null
+        : _replicationSliceAcks[_key(peer.hex, tid)];
     if (progress != null) {
-      final part = _optedGroupSlice(frameId, wire);
+      final part = _optedReplicationSlice(frameId, wire);
       if (part != null && part.count == progress.count) {
         progress.noteKnown(part.index);
       }
@@ -2135,7 +2139,7 @@ class _MessagingOutbox {
           for (final id in retired) {
             _forgetRetiredFrame(peerHex, id);
           }
-          _groupSliceAcks.removeWhere(
+          _replicationSliceAcks.removeWhere(
             (key, _) => key.startsWith(_key(peerHex, '')),
           );
           return retired.length;
@@ -2154,11 +2158,25 @@ class _MessagingOutbox {
   }) {
     if (_retirements.isClosed) return Future.value(false);
     return _retirements.runRequired(
-      () => _retireGroupTransfer(source, tid, ownDeviceAck: ownDeviceAck),
+      () => _retireReplicationTransfer(source, tid, ownDeviceAck: ownDeviceAck),
     );
   }
 
-  Future<bool> _retireGroupTransfer(
+  Future<bool> retireDocumentTransfer(NodeId source, String tid) {
+    if (_retirements.isClosed) return Future.value(false);
+    return _retirements.runRequired(
+      () => _retireReplicationTransfer(source, tid, ownDeviceAck: false),
+    );
+  }
+
+  static String _replicationChunkPrefix(String tid) =>
+      tid.startsWith('doc:') ? 'docc:' : 'grpc:';
+
+  static WireKind _replicationChunkKind(String tid) => tid.startsWith('doc:')
+      ? WireKind.cloudDocumentChunk
+      : WireKind.groupEntryChunk;
+
+  Future<bool> _retireReplicationTransfer(
     NodeId source,
     String tid, {
     required bool ownDeviceAck,
@@ -2174,12 +2192,12 @@ class _MessagingOutbox {
     final ids = <String>[];
     for (final frame in pending) {
       if (frame.peerHex != destination.hex ||
-          !frame.frameId.startsWith('grpc:$tid:')) {
+          !frame.frameId.startsWith('${_replicationChunkPrefix(tid)}$tid:')) {
         continue;
       }
       try {
         final envelope = WireEnvelope.decode(frame.wire);
-        if (envelope.kind != WireKind.groupEntryChunk) continue;
+        if (envelope.kind != _replicationChunkKind(tid)) continue;
         final part = parseGroupEntryChunk(envelope.body);
         if (part.transferAck &&
             part.transferId == tid &&
@@ -2187,7 +2205,8 @@ class _MessagingOutbox {
                 (part.count == requireSliceCount &&
                     part.index >= 0 &&
                     part.index < requireSliceCount)) &&
-            frame.frameId == 'grpc:$tid:${part.index}') {
+            frame.frameId ==
+                '${_replicationChunkPrefix(tid)}$tid:${part.index}') {
           ids.add(frame.frameId);
         }
       } catch (_) {
@@ -2231,19 +2250,23 @@ class _MessagingOutbox {
         }
       }
     }
-    if (retired.isNotEmpty) _groupSliceAcks.remove(_key(destination.hex, tid));
+    if (retired.isNotEmpty) {
+      _replicationSliceAcks.remove(_key(destination.hex, tid));
+    }
     return retired.isNotEmpty;
   }
 
-  static ({String tid, int index, int count})? _optedGroupSlice(
+  static ({String tid, int index, int count})? _optedReplicationSlice(
     String frameId,
     Uint8List wire,
   ) {
-    final tid = _MessagingReplication._canonicalChunkTransfer(frameId);
+    final tid = _MessagingReplication._canonicalReplicationChunkTransfer(
+      frameId,
+    );
     if (tid == null) return null;
     try {
       final env = WireEnvelope.decode(wire);
-      if (env.kind != WireKind.groupEntryChunk) return null;
+      if (env.kind != _replicationChunkKind(tid)) return null;
       final part = parseGroupEntryChunk(env.body);
       if (!part.transferAck ||
           part.transferId != tid ||
@@ -2251,7 +2274,7 @@ class _MessagingOutbox {
           part.count > _kMaxGroupReasmChunks ||
           part.index < 0 ||
           part.index >= part.count ||
-          frameId != 'grpc:$tid:${part.index}') {
+          frameId != '${_replicationChunkPrefix(tid)}$tid:${part.index}') {
         return null;
       }
       return (tid: tid, index: part.index, count: part.count);
@@ -2262,13 +2285,21 @@ class _MessagingOutbox {
 
   /// Returns true when an individual ACK belongs to an opted-in transfer and
   /// was handled as transfer progress instead of deleting its recovery bytes.
-  Future<bool> _collectGroupSliceAck(String peerHex, String frameId) async {
-    final tid = _MessagingReplication._canonicalChunkTransfer(frameId);
+  Future<bool> _collectReplicationSliceAck(
+    String peerHex,
+    String frameId,
+  ) async {
+    final tid = _MessagingReplication._canonicalReplicationChunkTransfer(
+      frameId,
+    );
     if (tid == null || tid.split(':').last != peerHex) return false;
     final index = int.tryParse(frameId.substring(frameId.lastIndexOf(':') + 1));
-    if (index == null || frameId != 'grpc:$tid:$index') return false;
+    if (index == null ||
+        frameId != '${_replicationChunkPrefix(tid)}$tid:$index') {
+      return false;
+    }
     final key = _key(peerHex, tid);
-    var progress = _groupSliceAcks[key];
+    var progress = _replicationSliceAcks[key];
     if (progress == null || !progress.knows(index)) {
       // Usually one scan, at the first legacy ACK. Later enqueues update the
       // known set too, so a receiver that ACKs during enqueue need not make
@@ -2277,26 +2308,26 @@ class _MessagingOutbox {
       ({String tid, int index, int count})? target;
       for (final frame in pending) {
         if (frame.peerHex == peerHex && frame.frameId == frameId) {
-          target = _optedGroupSlice(frame.frameId, frame.wire);
+          target = _optedReplicationSlice(frame.frameId, frame.wire);
           break;
         }
       }
       if (target == null) return false;
-      progress = _groupSliceAcks[key];
+      progress = _replicationSliceAcks[key];
       if (progress == null) {
-        if (_groupSliceAcks.length >= _maxGroupSliceAckTransfers) {
-          _groupSliceAcks.remove(_groupSliceAcks.keys.first);
+        if (_replicationSliceAcks.length >= _maxReplicationSliceAckTransfers) {
+          _replicationSliceAcks.remove(_replicationSliceAcks.keys.first);
         }
-        progress = _GroupSliceAcks(target.count);
-        _groupSliceAcks[key] = progress;
+        progress = _ReplicationSliceAcks(target.count);
+        _replicationSliceAcks[key] = progress;
       }
       if (progress.count != target.count) return true;
       for (final frame in pending) {
         if (frame.peerHex != peerHex ||
-            !frame.frameId.startsWith('grpc:$tid:')) {
+            !frame.frameId.startsWith('${_replicationChunkPrefix(tid)}$tid:')) {
           continue;
         }
-        final part = _optedGroupSlice(frame.frameId, frame.wire);
+        final part = _optedReplicationSlice(frame.frameId, frame.wire);
         if (part != null && part.count == progress.count) {
           progress.noteKnown(part.index);
         }
@@ -2307,7 +2338,7 @@ class _MessagingOutbox {
     if (progress.ackCount == progress.count) {
       // A final authoritative scan also refuses pre-upgrade orphaned tails or
       // an ACK racing rows that have not all become durable yet.
-      await _retireGroupTransfer(
+      await _retireReplicationTransfer(
         NodeId.fromHex(peerHex),
         tid,
         ownDeviceAck: false,
@@ -2327,14 +2358,15 @@ class _MessagingOutbox {
     // Storage failure still leaves the durable row for the ordinary retry.
     _owner._replication._cancelQueuedGroupFrame(peerHex, frameId);
     _owner._replication._cancelQueuedDocumentFrame(peerHex, frameId);
-    if (_MessagingReplication._canonicalChunkTransfer(frameId) != null) {
+    if (_MessagingReplication._canonicalReplicationChunkTransfer(frameId) !=
+        null) {
       if (_sendingUnpersisted.contains(key)) {
         _ackedWhileUnpersisted.add(key);
         return;
       }
       // A failed read leaves the ACK mode unknown. Let the caller handle the
       // error before falling through to single-row retirement.
-      if (await _collectGroupSliceAck(peerHex, frameId)) return;
+      if (await _collectReplicationSliceAck(peerHex, frameId)) return;
     }
     _forgetRetiredFrame(peerHex, frameId);
     try {
@@ -2410,7 +2442,7 @@ class _MessagingOutbox {
     } catch (error) {
       devLog(() => 'xVeil[durable]: ACK drain failed (${error.runtimeType})');
     } finally {
-      _groupSliceAcks.clear();
+      _replicationSliceAcks.clear();
     }
   }
 }

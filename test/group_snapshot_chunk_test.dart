@@ -1979,6 +1979,253 @@ void main() {
     },
   );
 
+  test(
+    'document transfer survives lost receipt and receiver restart',
+    () async {
+      final link = _Link(a);
+      final store = HiddenVolumeStorage(_memOpener());
+      await store.open(password: 'document-source', createIfMissing: true);
+      await store.upsertContact(
+        Contact(nodeId: b, status: ContactStatus.accepted),
+      );
+      final source = MessagingService(link, store);
+      addTearDown(() async {
+        await source.dispose();
+        await link.dispose();
+        await store.close();
+      });
+      await source.sendCloudDocumentFrame(b, _id(10).hex, bundle);
+      final rows = await store.pendingOutboxFrames();
+      expect(rows.length, greaterThan(2));
+      final parts = rows
+          .map((r) => parseGroupEntryChunk(WireEnvelope.decode(r.wire).body))
+          .toList();
+      expect(parts.map((p) => p.transferAck), everyElement(isTrue));
+      final tid = parts.first.transferId;
+      var writes = 0;
+      mB.onCloudDocumentFrame = (_, body) async {
+        expect(body, bundle);
+        writes++;
+        return false;
+      };
+      List<String?> receipts(_Link transport) => transport.sent
+          .map(WireEnvelope.decode)
+          .where((e) => e.kind == WireKind.ack)
+          .map((e) => e.id)
+          .toList();
+      for (final row in rows) {
+        tB.inject(a, row.wire);
+      }
+      await _settle();
+      expect(writes, 1);
+      expect(receipts(tB), isEmpty);
+      mB.onCloudDocumentFrame = (_, body) async {
+        expect(body, bundle);
+        writes++;
+        return true;
+      };
+      for (final row in rows) {
+        tB.inject(a, row.wire);
+      }
+      await _settle();
+      expect(writes, 2);
+      expect(receipts(tB), ['doca:$tid']);
+      // Drop that receipt, dispose the receiving service, and replay from the
+      // source's still-complete recovery copy into a new receiver.
+      await mB.dispose();
+      final remaining = await store.pendingOutboxFrames();
+      expect(
+        remaining.map((r) => r.frameId),
+        unorderedEquals(rows.map((r) => r.frameId)),
+      );
+      final resumedLink = _Link(b);
+      final resumed = MessagingService(resumedLink, sB)..start();
+      addTearDown(() async {
+        await resumed.dispose();
+        await resumedLink.dispose();
+      });
+      resumed.onCloudDocumentFrame = (_, body) async {
+        expect(body, bundle);
+        writes++;
+        return true;
+      };
+      for (final row in remaining.reversed) {
+        resumedLink.inject(a, row.wire);
+      }
+      await _settle();
+      expect(writes, 3);
+      expect(receipts(resumedLink), ['doca:$tid']);
+      await source.deliverInbound(
+        InboundMessage(
+          src: b,
+          payload: WireEnvelope.ack('doca:$tid').encode(),
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+      expect(await store.pendingOutboxFrames(), isEmpty);
+    },
+  );
+
+  test(
+    'document slice receipts from older clients preserve every row',
+    () async {
+      final link = _Link(a);
+      final store = HiddenVolumeStorage(_memOpener());
+      await store.open(password: 'document-legacy', createIfMissing: true);
+      await store.upsertContact(
+        Contact(nodeId: b, status: ContactStatus.accepted),
+      );
+      var source = MessagingService(link, store);
+      addTearDown(() async {
+        await source.dispose();
+        await link.dispose();
+        await store.close();
+      });
+      await source.sendCloudDocumentFrame(b, _id(10).hex, bundle);
+      final rows = await store.pendingOutboxFrames();
+      expect(rows.length, greaterThan(2));
+      Future<void> ack(String id) async {
+        await source.deliverInbound(
+          InboundMessage(
+            src: b,
+            payload: WireEnvelope.ack(id).encode(),
+            provenance: SenderProvenance.sessionPeer,
+          ),
+        );
+        await pumpEventQueue();
+      }
+
+      await ack(rows.first.frameId);
+      expect(await store.pendingOutboxFrames(), hasLength(rows.length));
+      await source.dispose();
+      source = MessagingService(link, store);
+      final remaining = await store.pendingOutboxFrames();
+      final parts =
+          remaining
+              .map(
+                (r) => parseGroupEntryChunk(WireEnvelope.decode(r.wire).body),
+              )
+              .toList()
+            ..sort((a, b) => a.index.compareTo(b.index));
+      expect(utf8.decode([for (final p in parts) ...p.data]), bundle);
+      for (final row in remaining) {
+        await ack(row.frameId);
+      }
+      expect(await store.pendingOutboxFrames(), isEmpty);
+    },
+  );
+
+  test(
+    'replacing the document handler cannot acknowledge an old write',
+    () async {
+      final link = _Link(a);
+      final store = HiddenVolumeStorage(_memOpener());
+      await store.open(password: 'document-owner', createIfMissing: true);
+      await store.upsertContact(
+        Contact(nodeId: b, status: ContactStatus.accepted),
+      );
+      final source = MessagingService(link, store);
+      addTearDown(() async {
+        await source.dispose();
+        await link.dispose();
+        await store.close();
+      });
+      await source.sendCloudDocumentFrame(b, _id(10).hex, bundle);
+      final rows = await store.pendingOutboxFrames();
+      final entered = Completer<void>();
+      final commit = Completer<bool>();
+      mB.onCloudDocumentFrame = (_, _) {
+        entered.complete();
+        return commit.future;
+      };
+      for (final row in rows) {
+        tB.inject(a, row.wire);
+      }
+      await entered.future.timeout(const Duration(seconds: 5));
+      var applied = 0;
+      mB.onCloudDocumentFrame = (_, body) async {
+        expect(body, bundle);
+        applied++;
+        return true;
+      };
+      commit.complete(true);
+      await _settle();
+      expect(
+        tB.sent.map(WireEnvelope.decode).where((e) => e.kind == WireKind.ack),
+        isEmpty,
+      );
+      for (final row in rows) {
+        tB.inject(a, row.wire);
+      }
+      await _settle();
+      expect(applied, 1);
+      expect(
+        tB.sent.map(WireEnvelope.decode).where((e) => e.kind == WireKind.ack),
+        hasLength(1),
+      );
+    },
+  );
+  test(
+    're-admitting a legacy document transfer restores its missing slices',
+    () async {
+      final link = _Link(a);
+      final store = HiddenVolumeStorage(_memOpener());
+      await store.open(password: 'legacy-tail', createIfMissing: true);
+      await store.upsertContact(
+        Contact(nodeId: b, status: ContactStatus.accepted),
+      );
+      var source = MessagingService(link, store);
+      addTearDown(() async {
+        await source.dispose();
+        await link.dispose();
+        await store.close();
+      });
+      final documentId = _id(10).hex;
+      await source.sendCloudDocumentFrame(b, documentId, bundle);
+      final original = await store.pendingOutboxFrames();
+      expect(original.length, greaterThan(2));
+      await source.dispose();
+      await store.ackOutboxFrames(
+        original.map((row) => row.frameId),
+        fromPeerHex: b.hex,
+      );
+      // Model the durable remainder written by a pre-upgrade sender after
+      // its first individual receipt. Its existing wire must stay unchanged.
+      final legacyTail = <OutboxFrame>[];
+      for (final row in original.skip(1)) {
+        final part = parseGroupEntryChunk(WireEnvelope.decode(row.wire).body);
+        legacyTail.add(
+          OutboxFrame(
+            frameId: row.frameId,
+            peerHex: b.hex,
+            wire: cloudDocumentChunkEnvelope(
+              transferId: part.transferId,
+              index: part.index,
+              count: part.count,
+              data: part.data,
+            ).withFrameId(row.frameId).encode(),
+          ),
+        );
+      }
+      await store.enqueueOutboxTransfer(legacyTail);
+      source = MessagingService(link, store);
+      await source.sendCloudDocumentFrame(b, documentId, bundle);
+      final restored = await store.pendingOutboxFrames();
+      expect(
+        restored.map((r) => r.frameId),
+        unorderedEquals(original.map((r) => r.frameId)),
+      );
+      final parts =
+          restored
+              .map(
+                (r) => parseGroupEntryChunk(WireEnvelope.decode(r.wire).body),
+              )
+              .toList()
+            ..sort((a, b) => a.index.compareTo(b.index));
+      expect(parts.map((p) => p.transferAck), everyElement(isFalse));
+      expect(utf8.decode([for (final part in parts) ...part.data]), bundle);
+    },
+  );
   test('backpressure retains the complete copy of a partially received transfer', () async {
     final transport = _Link(a)..peer = tB;
     tB.peer = transport;
