@@ -2856,6 +2856,232 @@ void main() {
 
   /// A revoke the person is told succeeded must not come back.
   ///
+  group('staged cloud share creation', () {
+    const fileRegistry = 'cloud.capabilities.registry.v2';
+    const folderRegistry = 'cloud.folder.capabilities.registry.v1';
+
+    Future<
+      ({
+        _DownloadWriteFails storage,
+        _Network network,
+        CloudCapabilityService service,
+        Future<String> Function() create,
+        Future<List<String>> Function() links,
+      })
+    >
+    fixture(bool folder) async {
+      final storage = _DownloadWriteFails(FakeHvContainer().passwordOpener);
+      await storage.open(password: 'fixture', createIfMissing: true);
+      addTearDown(storage.close);
+      final network = _Network();
+      final service = CloudCapabilityService(
+        storage,
+        network,
+        now: () => DateTime(2030),
+        random: _Random(),
+      );
+      addTearDown(service.close);
+      await service.start();
+      final data = Uint8List.fromList([1, 2, 3]);
+      final manifest = ContentManifest.fromBytes('fixture.txt', data);
+      await storage.storeFile(manifest.contentId, data);
+      await storage.storeFile(
+        'mf:${manifest.contentId}',
+        Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+      );
+      final item = CloudItem(
+        id: 'fixture',
+        kind: CloudItemKind.file,
+        name: manifest.name,
+        contentId: manifest.contentId,
+        size: data.length,
+        createdAtMs: 1,
+        modifiedAtMs: 1,
+        revision: 1,
+        deleted: false,
+      );
+      Future<String> create() async => folder
+          ? (await service.createFolderShare(
+              folderId: 'fixture-folder',
+              folderName: 'Fixture',
+              entries: [
+                CloudFolderListingEntry.file(
+                  name: manifest.name,
+                  manifest: manifest,
+                ),
+              ],
+            )).link
+          : (await service.createShare(item)).link;
+      Future<List<String>> links() async => folder
+          ? [
+              for (final share in await service.listFolderSharesSettled())
+                share.link,
+            ]
+          : [for (final share in await service.listShares()) share.link];
+      return (
+        storage: storage,
+        network: network,
+        service: service,
+        create: create,
+        links: links,
+      );
+    }
+
+    for (final folder in [false, true]) {
+      final registry = folder ? folderRegistry : fileRegistry;
+
+      test(
+        'pending/refused creation is not visible or listening, folder=$folder',
+        () async {
+          final f = await fixture(folder);
+          final before = await f.storage.loadFile(registry);
+          final entered = Completer<void>(), release = Completer<void>();
+          f.storage.rejectedFile = registry;
+          f.storage.beforeWrite = (id) async {
+            if (id == registry && !entered.isCompleted) {
+              entered.complete();
+              await release.future;
+            }
+          };
+          final creation = f.create();
+          final failed = expectLater(creation, throwsStateError);
+          try {
+            await entered.future.timeout(const Duration(seconds: 2));
+            expect(f.network.endpoints, hasLength(1));
+            expect(f.network.endpoints.single.controller.hasListener, isFalse);
+            expect(f.service.listFolderShares(), isEmpty);
+            var finished = false;
+            final lookup = f.links().then((links) {
+              finished = true;
+              return links;
+            });
+            await pumpEventQueue();
+            expect(finished, isFalse);
+            release.complete();
+            await failed;
+            expect(await lookup, isEmpty);
+          } finally {
+            if (!release.isCompleted) release.complete();
+          }
+          expect(await f.storage.loadFile(registry), before);
+          expect(f.network.endpoints.single.closed, isTrue);
+
+          f.storage.rejectedFile = null;
+          f.storage.beforeWrite = null;
+          final link = await f.create();
+          expect(await f.links(), [link]);
+          expect(f.network.endpoints.last.controller.hasListener, isTrue);
+        },
+      );
+
+      test(
+        'lost acknowledgement with readable committed bytes succeeds, folder=$folder',
+        () async {
+          final f = await fixture(folder);
+          f.storage.afterWrite = (id) async {
+            if (id == registry) {
+              throw StateError('fixture acknowledgement lost');
+            }
+          };
+          final link = await f.create();
+          expect(await f.links(), [link]);
+          expect(f.network.endpoints, hasLength(1));
+          expect(f.network.endpoints.single.controller.hasListener, isTrue);
+          expect(
+            jsonDecode(utf8.decode((await f.storage.loadFile(registry))!)),
+            hasLength(1),
+          );
+        },
+      );
+
+      test(
+        'uncertain committed creation survives list and direct retry, folder=$folder',
+        () async {
+          final f = await fixture(folder);
+          f.storage.afterWrite = (id) async {
+            if (id == registry) {
+              f.storage.rejectedReadFile = registry;
+              throw StateError('fixture acknowledgement lost');
+            }
+          };
+          await expectLater(f.create(), throwsStateError);
+          expect(f.service.listFolderShares(), isEmpty);
+          expect(f.network.endpoints.single.closed, isTrue);
+          await expectLater(f.links(), throwsStateError);
+          await expectLater(f.create(), throwsStateError);
+          expect(f.network.endpoints, hasLength(1));
+
+          f.storage.rejectedReadFile = null;
+          f.storage.afterWrite = null;
+          final raw = (await f.storage.loadFile(registry))!;
+          final expected =
+              (jsonDecode(utf8.decode(raw)) as List).single['link'];
+          // A different observer may settle the original operation before its
+          // caller retries. The retry still returns that same saved link.
+          expect(await f.links(), [expected]);
+          expect(await f.create(), expected);
+          expect(await f.links(), [expected]);
+          expect(await f.storage.loadFile(registry), raw);
+          expect(f.network.endpoints.where((e) => !e.closed), hasLength(1));
+          if (!folder) {
+            expect(
+              (await f.service.listShares()).single.historyRecorded,
+              isTrue,
+            );
+          }
+        },
+      );
+
+      test(
+        'closing during a gated creation retires the provisional endpoint, folder=$folder',
+        () async {
+          final f = await fixture(folder);
+          final entered = Completer<void>(), release = Completer<void>();
+          f.storage.beforeWrite = (id) async {
+            if (id == registry && !entered.isCompleted) {
+              entered.complete();
+              await release.future;
+            }
+          };
+          final creating = f.create();
+          try {
+            await entered.future.timeout(const Duration(seconds: 2));
+            final closing = f.service.close();
+            expect(f.network.endpoints.single.closed, isTrue);
+            expect(f.network.endpoints.single.controller.hasListener, isFalse);
+            var closed = false;
+            final settled = closing.then((_) => closed = true);
+            await pumpEventQueue();
+            expect(closed, isFalse, reason: 'accepted write is still pending');
+            release.complete();
+            final link = await creating;
+            await settled;
+            expect(f.network.endpoints.single.closed, isTrue);
+            final reopenedNetwork = _Network();
+            final reopened = CloudCapabilityService(
+              f.storage,
+              reopenedNetwork,
+              now: () => DateTime(2030),
+            );
+            addTearDown(reopened.close);
+            await reopened.start();
+            final links = folder
+                ? [
+                    for (final share
+                        in await reopened.listFolderSharesSettled())
+                      share.link,
+                  ]
+                : [for (final share in await reopened.listShares()) share.link];
+            expect(links, [link]);
+            expect(reopenedNetwork.endpoints, hasLength(1));
+          } finally {
+            if (!release.isCompleted) release.complete();
+          }
+        },
+      );
+    }
+  });
+
   group('confirmed share withdrawal and cleanup', () {
     const eventsFile = 'cloud.capability.events.v2';
     const fileRegistry = 'cloud.capabilities.registry.v2';

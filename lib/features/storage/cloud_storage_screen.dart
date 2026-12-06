@@ -402,15 +402,12 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
     var failure = l.cloudShareLookupFailed;
     setState(() => _busy = true);
     try {
-      // The synchronous folder snapshot is authoritative only after restore.
-      // Starting a duplicate share because its registry was still loading
-      // would leave an old live link outside the dialog's control.
-      await capabilities.start().timeout(const Duration(seconds: 30));
+      // Await confirmed restoration and any uncertain creation before
+      // deciding that the folder has no existing link.
+      final existing = (await capabilities.listFolderSharesSettled().timeout(
+        const Duration(seconds: 30),
+      )).where((share) => share.folderId == folder.id).firstOrNull;
       if (!mounted || !current()) return;
-      final existing = capabilities
-          .listFolderShares()
-          .where((share) => share.folderId == folder.id)
-          .firstOrNull;
       if (existing != null) {
         final action = await _showCloudShareActions(
           context,

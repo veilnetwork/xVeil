@@ -228,6 +228,12 @@ class _ShareFixture implements CloudCapabilityService {
   }
 
   @override
+  Future<List<CloudFolderShareInfo>> listFolderSharesSettled() async {
+    await start();
+    return listFolderShares();
+  }
+
+  @override
   Future<List<CloudPublicShare>> listShares() async {
     await start();
     return List.of(files);

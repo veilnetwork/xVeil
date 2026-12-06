@@ -4466,7 +4466,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
     return _json(req, {
       'ok': true,
       'shares': [
-        for (final share in service.listFolderShares())
+        for (final share in await service.listFolderSharesSettled())
           {
             'shareId': share.shareId,
             'folderId': share.folderId,
