@@ -211,3 +211,43 @@ relay island and loopback forwarding stopped. The original Dart app
 was restored and its SHA-256 verified; the final Windows stand DLL
 matched the new library built from the source checkout. No public
 release, seed or personal profile was modified.
+
+## Bounded server writes and small reply coalescing
+
+The SDK writer already had a terminal write deadline, but writes in the IPC
+server's reply/delivery/credit paths did not. A local consumer that stopped
+draining its socket could therefore retain that connection and outstanding
+work beyond the outer idle timer. Veil `87cf0b98` applies one 30-second
+deadline to each complete server write (including HELLO responses, queued
+encoded deliveries, inline handler replies and immediate credits).
+A timeout/error retires that connection through the existing cleanup guards;
+a possibly partially written frame is not retried. The existing byte budget
+and on-wire message shapes are unchanged.
+
+The same change sends short header/body replies, including individual
+stream credits, as one bounded stack-buffer write; large frames retain
+their two-part write under one deadline. This eliminates another unnecessary
+Windows Named Pipe completion without introducing a buffering timer.
+
+Sixteen distinct focused tests passed: four new frame-I/O tests (exact short
+and large bytes, partial write timeout, and one deadline across both parts);
+nine existing handshake, credit, media delivery, independent stream and
+cleanup tests; the existing open/data/close test run serially; and two old
+local send tests restored to the normal suite. The latter had awaited
+positive ACKs while explicitly setting `require_ack=false`, a stale
+expectation rather than a Unix socket timing problem. The corrected delivery
+test now checks both acknowledged and fire-and-forget local messages.
+
+With the new Windows native library and unchanged Mac peer, a real 350 MB
+Windows → Mac transfer completed in **27.224 s** (102.85 Mbit/s), versus
+36.269 s before the change. A reverse 64 MiB transfer completed in **3.306 s**
+(162.37 Mbit/s). Both destination hashes matched and native aggregate payload
+counters accounted for exactly 350,000,000 and 67,108,864 session bytes.
+Two simultaneous ordinary messages arrived during the 350 MB transfer in
+0.290 s and 0.060 s. The trace for the Windows sender kept all 64 actor slots
+free in the 93 sampled rows across the two directions; sender application
+credit waits now account for a larger fraction of total transfer time.
+
+Stands, listeners and private relays were verified stopped. Only the
+dedicated Y: Windows test directory was used. No production deployment or
+user profile was modified.
