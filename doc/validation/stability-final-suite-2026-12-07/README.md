@@ -159,3 +159,34 @@ The temporary scheduled task was removed and no owned process remained.
 Evidence: `/private/tmp/xveil-final-windows.PbV32N/win10-final-abi-smoke-result.json`.
 This verifies current Windows 10 application startup and native loading;
 cross-device signaling/media remains a separate live-network check.
+
+### Current Windows 11 ↔ Poco end-to-end checks
+
+Started the exact matched Windows 11 profile AOT and the current
+Poco QA APK, opened the synthetic identities (Poco by fingerprint),
+and observed both real native stacks ready. Initially the testnet
+configuration did not discover a peer; both packaged and compiled-in
+seed lists were empty. Registered the actual Poco LAN endpoint in the
+Windows test node using the synthetic identity's invite. No production
+seed, firewall, or host configuration was modified.
+
+| Scenario | Observation |
+| --- | --- |
+| Contact invite Windows → Poco | Incoming in 11.53 s |
+| Accept contact | Both sides can message after 0.58 s |
+| Text Windows → Poco | Received in 0.56 s |
+| Text Poco → Windows | Received in 0.57 s |
+| 1 MiB Windows → Poco | Completed in 3.69 s, exact SHA-256 |
+| 1 MiB Poco → Windows | Completed in 4.85 s, exact SHA-256 |
+| Audio call Windows → Poco | Ringing, active P2P, audio transmit bytes and receive samples advanced on both endpoints, remote hangup |
+| Audio call Poco → Windows | Ringing, active P2P, audio transmit bytes and receive samples advanced on both endpoints, remote hangup |
+
+No audio content was recorded; this confirms real audio transport,
+not subjective audibility or video quality. This is a direct LAN
+testnet-peer qualification, not proof that a separately deployed
+testnet seed is reachable. Both stand processes exited, the temporary
+Windows task and both debug forwards were removed.
+
+Evidence: `/private/tmp/xveil-final-windows.PbV32N/`
+`final-cross-text-results.json`, `final-cross-file-results.json`,
+`final-cross-call-win-poco.json` and `final-cross-call-poco-win.json`.
