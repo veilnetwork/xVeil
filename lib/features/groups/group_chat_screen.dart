@@ -1944,6 +1944,10 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
                                     ) ??
                                     true));
                         return MessageComposer(
+                          recordingScope: (
+                            widget.groupIdHex,
+                            widget.channelIdHex,
+                          ),
                           key: const ValueKey('group-message-composer'),
                           controller: _input,
                           focusNode: _inputFocus,

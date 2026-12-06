@@ -834,6 +834,10 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
   bool _ownsVnoteRecording = false;
   bool _startingVoiceRecording = false;
   bool _startingVnoteRecording = false;
+  final Object _recordingOwner = Object();
+  int _captureGeneration = 0;
+  VoiceRecordController? _voiceCapture;
+  VnoteRecordController? _videoCapture;
   final List<double> _liveVoiceLevels = [];
   final ScrollController _dialogScrollController = ScrollController();
 
@@ -862,12 +866,13 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
   @override
   void dispose() {
     _draftTimer?.cancel();
-    if (_ownsVoiceRecording) {
-      ref.read(voiceRecordControllerProvider.notifier).cancel();
-    }
-    if (_ownsVnoteRecording) {
-      ref.read(vnoteRecordControllerProvider.notifier).cancel();
-    }
+    _captureGeneration++;
+    final voice = _voiceCapture;
+    final video = _videoCapture;
+    scheduleMicrotask(() {
+      voice?.cancel(owner: _recordingOwner);
+      video?.cancel(owner: _recordingOwner);
+    });
     if (!widget.editing && !_draftSettled && widget.onSaveDraft != null) {
       unawaited(_saveDraft(_value));
     }
@@ -1003,24 +1008,30 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
       return;
     }
     final controller = ref.read(voiceRecordControllerProvider.notifier);
+    _voiceCapture = controller;
+    final gen = ++_captureGeneration;
     setState(() => _startingVoiceRecording = true);
     _liveVoiceLevels.clear();
+    ref.read(vnoteRecordControllerProvider.notifier).cancel();
     try {
-      await controller.start();
+      await controller.start(owner: _recordingOwner);
     } catch (_) {
-      if (mounted) {
+      if (mounted && gen == _captureGeneration) {
         setState(() => _startingVoiceRecording = false);
         _showRecordingError(AppL10n.of(context).chatVoiceRecordFailed);
       }
       return;
     }
     if (!mounted) {
-      controller.cancel();
+      controller.cancel(owner: _recordingOwner);
       return;
     }
-    final recording = ref.read(voiceRecordControllerProvider).isRecording;
-    if (_type != SpacePostType.voiceMessage && recording) {
-      controller.cancel();
+    if (gen != _captureGeneration) return;
+    final recording =
+        controller.owns(_recordingOwner) &&
+        ref.read(voiceRecordControllerProvider).isRecording;
+    if (_type != SpacePostType.voiceMessage) {
+      controller.cancel(owner: _recordingOwner);
     }
     setState(() {
       _startingVoiceRecording = false;
@@ -1037,23 +1048,29 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
       return;
     }
     final controller = ref.read(vnoteRecordControllerProvider.notifier);
+    _videoCapture = controller;
+    final gen = ++_captureGeneration;
     setState(() => _startingVnoteRecording = true);
+    ref.read(voiceRecordControllerProvider.notifier).cancel();
     try {
-      await controller.start();
+      await controller.start(owner: _recordingOwner);
     } catch (_) {
-      if (mounted) {
+      if (mounted && gen == _captureGeneration) {
         setState(() => _startingVnoteRecording = false);
         _showRecordingError(AppL10n.of(context).chatVoiceRecordFailed);
       }
       return;
     }
     if (!mounted) {
-      controller.cancel();
+      controller.cancel(owner: _recordingOwner);
       return;
     }
-    final recording = ref.read(vnoteRecordControllerProvider).isCapturing;
-    if (_type != SpacePostType.shortVideo && recording) {
-      controller.cancel();
+    if (gen != _captureGeneration) return;
+    final recording =
+        controller.owns(_recordingOwner) &&
+        ref.read(vnoteRecordControllerProvider).isCapturing;
+    if (_type != SpacePostType.shortVideo) {
+      controller.cancel(owner: _recordingOwner);
     }
     setState(() {
       _startingVnoteRecording = false;
@@ -1080,10 +1097,8 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
   }
 
   void _cancelVoiceRecording() {
-    if (_ownsVoiceRecording ||
-        ref.read(voiceRecordControllerProvider).isRecording) {
-      ref.read(voiceRecordControllerProvider.notifier).cancel();
-    }
+    _captureGeneration++;
+    _voiceCapture?.cancel(owner: _recordingOwner);
     _ownsVoiceRecording = false;
     _startingVoiceRecording = false;
     _liveVoiceLevels.clear();
@@ -1091,10 +1106,8 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
   }
 
   void _cancelVnoteRecording() {
-    if (_ownsVnoteRecording ||
-        ref.read(vnoteRecordControllerProvider).isCapturing) {
-      ref.read(vnoteRecordControllerProvider.notifier).cancel();
-    }
+    _captureGeneration++;
+    _videoCapture?.cancel(owner: _recordingOwner);
     _ownsVnoteRecording = false;
     _startingVnoteRecording = false;
     if (mounted) setState(() {});
@@ -1102,7 +1115,9 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
 
   Future<void> _finishVoiceRecording() async {
     if (!_ownsVoiceRecording) return;
-    final clip = ref.read(voiceRecordControllerProvider.notifier).stop();
+    final clip = ref
+        .read(voiceRecordControllerProvider.notifier)
+        .stop(owner: _recordingOwner);
     _ownsVoiceRecording = false;
     _liveVoiceLevels.clear();
     if (mounted) setState(() {});
@@ -1111,7 +1126,9 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
 
   Future<void> _finishVnoteRecording() async {
     if (!_ownsVnoteRecording) return;
-    final clip = ref.read(vnoteRecordControllerProvider.notifier).stop();
+    final clip = ref
+        .read(vnoteRecordControllerProvider.notifier)
+        .stop(owner: _recordingOwner);
     _ownsVnoteRecording = false;
     if (mounted) setState(() {});
     if (clip != null) await _attachVnoteClip(clip);
@@ -1313,6 +1330,13 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
     ref.listen<VoiceRecordState>(voiceRecordControllerProvider, (prev, next) {
+      if (!identical(next.owner, _recordingOwner)) {
+        if (identical(prev?.owner, _recordingOwner)) {
+          _ownsVoiceRecording = false;
+          _liveVoiceLevels.clear();
+        }
+        return;
+      }
       if (_ownsVoiceRecording && next.isRecording) {
         setState(() {
           _liveVoiceLevels.add(next.level);
@@ -1340,11 +1364,17 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
         _liveVoiceLevels.clear();
         final clip = ref
             .read(voiceRecordControllerProvider.notifier)
-            .takeAutoStopped();
+            .takeAutoStopped(owner: _recordingOwner);
         if (clip != null) unawaited(_attachVoiceClip(clip));
       }
     });
     ref.listen<VnoteRecordState>(vnoteRecordControllerProvider, (prev, next) {
+      if (!identical(next.owner, _recordingOwner)) {
+        if (identical(prev?.owner, _recordingOwner)) {
+          _ownsVnoteRecording = false;
+        }
+        return;
+      }
       if (next.phase == VnoteRecordPhase.denied &&
           prev?.phase != VnoteRecordPhase.denied) {
         _ownsVnoteRecording = false;
@@ -1365,7 +1395,7 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
         _ownsVnoteRecording = false;
         final clip = ref
             .read(vnoteRecordControllerProvider.notifier)
-            .takeAutoStopped();
+            .takeAutoStopped(owner: _recordingOwner);
         if (clip != null) unawaited(_attachVnoteClip(clip));
       }
     });
@@ -1424,8 +1454,12 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
                     ? null
                     : (value) {
                         if (value != null) {
-                          if (_ownsVoiceRecording) _cancelVoiceRecording();
-                          if (_ownsVnoteRecording) _cancelVnoteRecording();
+                          if (_ownsVoiceRecording || _startingVoiceRecording) {
+                            _cancelVoiceRecording();
+                          }
+                          if (_ownsVnoteRecording || _startingVnoteRecording) {
+                            _cancelVnoteRecording();
+                          }
                           _type = value;
                           _scheduleDraft();
                           _revealComposerEnd();
@@ -1437,7 +1471,10 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
                   widget.onRecordVoice != null) ...[
                 Align(
                   alignment: Alignment.centerLeft,
-                  child: _ownsVoiceRecording && voiceRecording.isRecording
+                  child:
+                      _ownsVoiceRecording &&
+                          identical(voiceRecording.owner, _recordingOwner) &&
+                          voiceRecording.isRecording
                       ? _voiceRecordingCard(context, l, voiceRecording)
                       : OutlinedButton.icon(
                           key: const ValueKey('space-post-record-voice'),
@@ -1457,7 +1494,10 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
                   widget.onRecordVnote != null) ...[
                 Align(
                   alignment: Alignment.centerLeft,
-                  child: _ownsVnoteRecording && vnoteRecording.isCapturing
+                  child:
+                      _ownsVnoteRecording &&
+                          identical(vnoteRecording.owner, _recordingOwner) &&
+                          vnoteRecording.isCapturing
                       ? _vnoteRecordingCard(context, l, vnoteRecording)
                       : OutlinedButton.icon(
                           key: const ValueKey('space-post-record-vnote'),

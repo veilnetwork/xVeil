@@ -30,6 +30,7 @@ class MessageComposer extends ConsumerStatefulWidget {
     this.onSticker,
     this.allowStickerPackShare = true,
     this.mentionTargets = const [],
+    this.recordingScope,
   });
   final CustomEmojiEditingController controller;
   final FocusNode focusNode;
@@ -56,6 +57,7 @@ class MessageComposer extends ConsumerStatefulWidget {
   final void Function(String itemId)? onSticker;
   final bool allowStickerPackShare;
   final Iterable<NodeId> mentionTargets;
+  final Object? recordingScope;
 
   @override
   ConsumerState<MessageComposer> createState() => _MessageComposerState();
@@ -74,6 +76,48 @@ class _MessageComposerState extends ConsumerState<MessageComposer> {
   bool _expressionOpen = false;
   bool _expressionHoverArmed = true;
   Timer? _expressionHoverTimer;
+  Object _recordingOwner = Object();
+  VoiceRecordController? _voiceCapture;
+  VnoteRecordController? _videoCapture;
+  ModalRoute<dynamic>? _captureRoute;
+
+  bool get _captureVisible => mounted && _captureRoute?.isCurrent != false;
+
+  void _retireCapture() {
+    final owner = _recordingOwner;
+    final voice = _voiceCapture;
+    final video = _videoCapture;
+    _recordingOwner = Object();
+    _voiceCapture = null;
+    _videoCapture = null;
+    _liveLevels.clear();
+    // Updating a provider while a widget is being disposed/built is illegal.
+    // The old token is retired immediately; this deferred cleanup cannot
+    // cancel a replacement that another composer has already started.
+    scheduleMicrotask(() {
+      voice?.cancel(owner: owner);
+      video?.cancel(owner: owner);
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _captureRoute = ModalRoute.of(context);
+    if (_captureRoute?.isCurrent == false) _retireCapture();
+  }
+
+  @override
+  void didUpdateWidget(covariant MessageComposer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller) ||
+        oldWidget.recordingScope != widget.recordingScope ||
+        (!oldWidget.readOnly && widget.readOnly) ||
+        (oldWidget.onVoice != null && widget.onVoice == null) ||
+        (oldWidget.onVideoNote != null && widget.onVideoNote == null)) {
+      _retireCapture();
+    }
+  }
 
   bool get _supportsHover =>
       !kIsWeb &&
@@ -84,6 +128,7 @@ class _MessageComposerState extends ConsumerState<MessageComposer> {
   @override
   void dispose() {
     _expressionHoverTimer?.cancel();
+    _retireCapture();
     super.dispose();
   }
 
@@ -198,31 +243,55 @@ class _MessageComposerState extends ConsumerState<MessageComposer> {
   }
 
   Future<void> _startRecording() async {
+    if (!_captureVisible || widget.readOnly || widget.onVoice == null) return;
     _liveLevels.clear();
-    await ref.read(voiceRecordControllerProvider.notifier).start();
+    final owner = _recordingOwner;
+    final ctrl = ref.read(voiceRecordControllerProvider.notifier);
+    _voiceCapture = ctrl;
+    // The user's new capture choice supersedes a previous video capture.
+    ref.read(vnoteRecordControllerProvider.notifier).cancel();
+    await ctrl.start(owner: owner);
+    if (!_captureVisible || !identical(owner, _recordingOwner)) {
+      ctrl.cancel(owner: owner);
+    }
   }
 
-  /// Stop recording and send the clip (the recording bar's Send button).
   void _sendRecording() {
-    final clip = ref.read(voiceRecordControllerProvider.notifier).stop();
+    if (!_captureVisible || widget.readOnly) return;
+    final clip = ref
+        .read(voiceRecordControllerProvider.notifier)
+        .stop(owner: _recordingOwner);
     if (clip != null) widget.onVoice?.call(clip);
   }
 
   Future<void> _startVnoteRecording() async {
-    await ref.read(vnoteRecordControllerProvider.notifier).start();
+    if (!_captureVisible || widget.readOnly || widget.onVideoNote == null) {
+      return;
+    }
+    final owner = _recordingOwner;
+    final ctrl = ref.read(vnoteRecordControllerProvider.notifier);
+    _videoCapture = ctrl;
+    ref.read(voiceRecordControllerProvider.notifier).cancel();
+    await ctrl.start(owner: owner);
+    if (!_captureVisible || !identical(owner, _recordingOwner)) {
+      ctrl.cancel(owner: owner);
+    }
   }
 
   void _sendVnoteRecording() {
-    final clip = ref.read(vnoteRecordControllerProvider.notifier).stop();
+    if (!_captureVisible || widget.readOnly) return;
+    final clip = ref
+        .read(vnoteRecordControllerProvider.notifier)
+        .stop(owner: _recordingOwner);
     if (clip != null) widget.onVideoNote?.call(clip);
   }
 
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
-    // Feed the live waveform + surface permission/record failures.
     ref.listen<VoiceRecordState>(voiceRecordControllerProvider, (prev, next) {
-      if (next.phase == VoiceRecordPhase.recording) {
+      final owned = identical(next.owner, _recordingOwner);
+      if (owned && next.isRecording) {
         setState(() {
           _liveLevels.add(next.level);
           if (_liveLevels.length > 44) _liveLevels.removeAt(0);
@@ -230,38 +299,55 @@ class _MessageComposerState extends ConsumerState<MessageComposer> {
       } else if (_liveLevels.isNotEmpty) {
         setState(_liveLevels.clear);
       }
-      if (next.phase == VoiceRecordPhase.denied) {
+      if (!owned) return;
+      if (next.phase == VoiceRecordPhase.denied && _captureVisible) {
         _showCenterToast(switch (next.permissionStatus) {
           MediaPermissionStatus.restricted => l.mediaPermissionRestricted,
           MediaPermissionStatus.unavailable =>
             l.mediaPermissionStatusUnavailable,
           _ => l.chatVoiceMicDenied,
         });
-      } else if (next.phase == VoiceRecordPhase.error) {
+      } else if (next.phase == VoiceRecordPhase.error && _captureVisible) {
         _showCenterToast(l.chatVoiceRecordFailed);
       }
+      if (identical(prev?.owner, _recordingOwner) &&
+          prev?.isRecording == true &&
+          next.phase == VoiceRecordPhase.idle) {
+        final clip = ref
+            .read(voiceRecordControllerProvider.notifier)
+            .takeAutoStopped(owner: _recordingOwner);
+        if (clip != null && _captureVisible && !widget.readOnly) {
+          widget.onVoice?.call(clip);
+        }
+      }
     });
-    // Video-note phases: toasts on failure + pick up the 60s auto-stop clip.
     ref.listen<VnoteRecordState>(vnoteRecordControllerProvider, (prev, next) {
-      if (next.phase == VnoteRecordPhase.denied) {
+      if (!identical(next.owner, _recordingOwner)) return;
+      if (next.phase == VnoteRecordPhase.denied && _captureVisible) {
         _showCenterToast(switch (next.permissionStatus) {
           MediaPermissionStatus.restricted => l.mediaPermissionRestricted,
           MediaPermissionStatus.unavailable =>
             l.mediaPermissionStatusUnavailable,
           _ => l.chatVnoteDenied,
         });
-      } else if (next.phase == VnoteRecordPhase.error) {
+      } else if (next.phase == VnoteRecordPhase.error && _captureVisible) {
         _showCenterToast(l.chatVoiceRecordFailed);
       }
-      if (prev?.isRecording == true && next.phase == VnoteRecordPhase.idle) {
-        final auto = ref
+      if (identical(prev?.owner, _recordingOwner) &&
+          prev?.isRecording == true &&
+          next.phase == VnoteRecordPhase.idle) {
+        final clip = ref
             .read(vnoteRecordControllerProvider.notifier)
-            .takeAutoStopped();
-        if (auto != null) widget.onVideoNote?.call(auto);
+            .takeAutoStopped(owner: _recordingOwner);
+        if (clip != null && _captureVisible && !widget.readOnly) {
+          widget.onVideoNote?.call(clip);
+        }
       }
     });
     final rec = ref.watch(voiceRecordControllerProvider);
-    if (rec.isRecording) {
+    if (rec.isRecording &&
+        identical(rec.owner, _recordingOwner) &&
+        _captureVisible) {
       return SafeArea(
         top: false,
         child: Padding(
@@ -271,9 +357,9 @@ class _MessageComposerState extends ConsumerState<MessageComposer> {
       );
     }
     final vnoteRec = ref.watch(vnoteRecordControllerProvider);
-    // isCapturing, not isRecording: the get-ready window is when the person
-    // most needs to see the round preview and the "hold on" state.
-    if (vnoteRec.isCapturing) {
+    if (vnoteRec.isCapturing &&
+        identical(vnoteRec.owner, _recordingOwner) &&
+        _captureVisible) {
       return SafeArea(
         top: false,
         child: Padding(
@@ -599,7 +685,7 @@ class _MessageComposerState extends ConsumerState<MessageComposer> {
         IconButton(
           icon: Icon(Icons.delete_outline, color: scheme.error),
           tooltip: l.actionCancel,
-          onPressed: ctrl.cancel,
+          onPressed: () => ctrl.cancel(owner: _recordingOwner),
         ),
         Icon(Icons.fiber_manual_record, color: scheme.error, size: 14),
         const SizedBox(width: 8),
@@ -644,8 +730,9 @@ class _MessageComposerState extends ConsumerState<MessageComposer> {
         IconButton(
           icon: Icon(Icons.delete_outline, color: scheme.error),
           tooltip: l.actionCancel,
-          onPressed: () =>
-              ref.read(voiceRecordControllerProvider.notifier).cancel(),
+          onPressed: () => ref
+              .read(voiceRecordControllerProvider.notifier)
+              .cancel(owner: _recordingOwner),
         ),
         // Pulsing record dot + elapsed time.
         Icon(Icons.fiber_manual_record, color: scheme.error, size: 14),

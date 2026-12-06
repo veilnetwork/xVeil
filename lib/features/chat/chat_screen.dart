@@ -2815,6 +2815,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               onCancel: () => setState(() => _replyingTo = null),
             ),
           MessageComposer(
+            recordingScope: widget.peerHex,
             controller: _input,
             focusNode: _inputFocus,
             hint: l.savedNoteHint,
@@ -2866,6 +2867,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 onCancel: () => setState(() => _replyingTo = null),
               ),
             MessageComposer(
+              recordingScope: widget.peerHex,
               controller: _input,
               focusNode: _inputFocus,
               hint: l.chatNewMessageHint,
@@ -2891,6 +2893,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Widget _requestComposer(ContactStatus? status, AppL10n l) => MessageComposer(
+    recordingScope: widget.peerHex,
     controller: _input,
     focusNode: _inputFocus,
     hint: l.chatRequestHint,

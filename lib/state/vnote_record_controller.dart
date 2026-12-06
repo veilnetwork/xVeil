@@ -197,12 +197,14 @@ class VnoteRecordState {
     this.elapsedMs = 0,
     this.level = 0,
     this.permissionStatus,
+    this.owner,
   });
 
   final VnoteRecordPhase phase;
   final int elapsedMs;
   final double level;
   final MediaPermissionStatus? permissionStatus;
+  final Object? owner;
 
   bool get isRecording => phase == VnoteRecordPhase.recording;
 
@@ -222,6 +224,7 @@ class VnoteRecordState {
     elapsedMs: elapsedMs ?? this.elapsedMs,
     level: level ?? this.level,
     permissionStatus: permissionStatus,
+    owner: owner,
   );
 }
 
@@ -231,6 +234,9 @@ class VnoteRecordController extends Notifier<VnoteRecordState> {
   Timer? _limit;
   Completer<void>? _starting;
   int _gen = 0;
+  Object? _owner;
+
+  bool owns(Object owner) => identical(_owner, owner);
 
   final ValueNotifier<VeilVideoFrame?> preview = ValueNotifier(null);
   static const Duration maxDuration = Duration(seconds: 60);
@@ -243,8 +249,14 @@ class VnoteRecordController extends Notifier<VnoteRecordState> {
     return const VnoteRecordState();
   }
 
-  Future<void> start() async {
-    if (state.isCapturing || _starting != null) return;
+  Future<void> start({Object? owner}) async {
+    if (state.isCapturing || _starting != null) {
+      if (owner == null || identical(_owner, owner)) return;
+      // A newly requested recording may replace an abandoned composer, but
+      // its clip and controls must never be inherited by the new composer.
+      cancel();
+    }
+    _owner = owner;
     final gen = ++_gen;
     final interrupted = Completer<void>();
     _starting = interrupted;
@@ -266,6 +278,7 @@ class VnoteRecordController extends Notifier<VnoteRecordState> {
         state = VnoteRecordState(
           phase: VnoteRecordPhase.denied,
           permissionStatus: access,
+          owner: _owner,
         );
         return;
       }
@@ -276,7 +289,10 @@ class VnoteRecordController extends Notifier<VnoteRecordState> {
         return;
       }
       preview.value = null;
-      state = const VnoteRecordState(phase: VnoteRecordPhase.preparing);
+      state = VnoteRecordState(
+        phase: VnoteRecordPhase.preparing,
+        owner: _owner,
+      );
       if (gen != _gen || !identical(_rec, rec)) return;
       _poll = Timer.periodic(_pollEvery, (_) => _tick());
       // Camera open can lose a system reply. The recorder's dispose contract
@@ -324,13 +340,15 @@ class VnoteRecordController extends Notifier<VnoteRecordState> {
 
   VnoteClip? _lastClip;
 
-  VnoteClip? takeAutoStopped() {
+  VnoteClip? takeAutoStopped({Object? owner}) {
+    if (!identical(_owner, owner)) return null;
     final c = _lastClip;
     _lastClip = null;
     return c;
   }
 
-  VnoteClip? stop() {
+  VnoteClip? stop({Object? owner}) {
+    if (!identical(_owner, owner)) return null;
     if (!state.isRecording) {
       if (state.isCapturing || _starting != null) cancel();
       return null;
@@ -340,7 +358,9 @@ class VnoteRecordController extends Notifier<VnoteRecordState> {
 
   void stopForPrivacy() => cancel();
 
-  void cancel() {
+  void cancel({Object? owner}) {
+    if (owner != null && !owns(owner)) return;
+    _owner = null;
     _interruptStart();
     _lastClip = null;
     _discardRecorder();
@@ -383,7 +403,7 @@ class VnoteRecordController extends Notifier<VnoteRecordState> {
     _discardRecorder();
     preview.value = null;
     devLog(() => 'xVeil[vnote]: recorder operation failed');
-    state = const VnoteRecordState(phase: VnoteRecordPhase.error);
+    state = VnoteRecordState(phase: VnoteRecordPhase.error, owner: _owner);
   }
 
   VnoteClip? _finish({bool auto = false}) {
@@ -402,15 +422,20 @@ class VnoteRecordController extends Notifier<VnoteRecordState> {
     preview.value = null;
     if (failed) {
       _lastClip = null;
-      state = const VnoteRecordState(phase: VnoteRecordPhase.error);
+      state = VnoteRecordState(phase: VnoteRecordPhase.error, owner: _owner);
       return null;
     }
-    if (auto) _lastClip = clip;
-    state = const VnoteRecordState();
+    if (auto) {
+      _lastClip = clip;
+    } else {
+      _owner = null;
+    }
+    state = VnoteRecordState(owner: _owner);
     return clip;
   }
 
   void _teardown() {
+    _owner = null;
     _interruptStart();
     _lastClip = null;
     _discardRecorder();

@@ -108,12 +108,14 @@ class VoiceRecordState {
     this.elapsedMs = 0,
     this.level = 0,
     this.permissionStatus,
+    this.owner,
   });
 
   final VoiceRecordPhase phase;
   final int elapsedMs;
   final double level;
   final MediaPermissionStatus? permissionStatus;
+  final Object? owner;
 
   bool get isRecording => phase == VoiceRecordPhase.recording;
 
@@ -126,6 +128,7 @@ class VoiceRecordState {
     elapsedMs: elapsedMs ?? this.elapsedMs,
     level: level ?? this.level,
     permissionStatus: permissionStatus,
+    owner: owner,
   );
 }
 
@@ -135,6 +138,9 @@ class VoiceRecordController extends Notifier<VoiceRecordState> {
   Timer? _limit;
   Completer<void>? _starting;
   int _gen = 0;
+  Object? _owner;
+
+  bool owns(Object owner) => identical(_owner, owner);
 
   /// Hard ceiling even if the native elapsed counter stops advancing.
   static const Duration maxDuration = Duration(minutes: 5);
@@ -146,8 +152,14 @@ class VoiceRecordController extends Notifier<VoiceRecordState> {
     return const VoiceRecordState();
   }
 
-  Future<void> start() async {
-    if (state.isRecording || _starting != null) return;
+  Future<void> start({Object? owner}) async {
+    if (state.isRecording || _starting != null) {
+      if (owner == null || identical(_owner, owner)) return;
+      // A newly requested recording may replace an abandoned composer, but
+      // its clip and controls must never be inherited by the new composer.
+      cancel();
+    }
+    _owner = owner;
     final gen = ++_gen;
     final interrupted = Completer<void>();
     _starting = interrupted;
@@ -162,6 +174,7 @@ class VoiceRecordController extends Notifier<VoiceRecordState> {
         state = VoiceRecordState(
           phase: VoiceRecordPhase.denied,
           permissionStatus: granted,
+          owner: _owner,
         );
         return;
       }
@@ -172,7 +185,10 @@ class VoiceRecordController extends Notifier<VoiceRecordState> {
         _fail();
         return;
       }
-      state = const VoiceRecordState(phase: VoiceRecordPhase.recording);
+      state = VoiceRecordState(
+        phase: VoiceRecordPhase.recording,
+        owner: _owner,
+      );
       if (gen != _gen || !identical(_rec, rec)) return;
       _poll = Timer.periodic(_pollEvery, (_) => _tick());
       _limit = Timer(maxDuration, _autoStop);
@@ -204,13 +220,15 @@ class VoiceRecordController extends Notifier<VoiceRecordState> {
   VoiceClip? _lastClip;
 
   /// The clip produced by the most recent auto-stop, consumed once.
-  VoiceClip? takeAutoStopped() {
+  VoiceClip? takeAutoStopped({Object? owner}) {
+    if (!identical(_owner, owner)) return null;
     final c = _lastClip;
     _lastClip = null;
     return c;
   }
 
-  VoiceClip? stop() {
+  VoiceClip? stop({Object? owner}) {
+    if (!identical(_owner, owner)) return null;
     if (!state.isRecording) {
       if (_starting != null) cancel();
       return null;
@@ -222,7 +240,9 @@ class VoiceRecordController extends Notifier<VoiceRecordState> {
   /// microphone after cancel, navigation or provider teardown.
   void stopForPrivacy() => cancel();
 
-  void cancel() {
+  void cancel({Object? owner}) {
+    if (owner != null && !owns(owner)) return;
+    _owner = null;
     _interruptStart();
     _lastClip = null;
     _discardRecorder();
@@ -264,7 +284,7 @@ class VoiceRecordController extends Notifier<VoiceRecordState> {
     _lastClip = null;
     _discardRecorder();
     devLog(() => 'xVeil[voice]: recorder operation failed');
-    state = const VoiceRecordState(phase: VoiceRecordPhase.error);
+    state = VoiceRecordState(phase: VoiceRecordPhase.error, owner: _owner);
   }
 
   VoiceClip? _finish({bool auto = false}) {
@@ -282,15 +302,20 @@ class VoiceRecordController extends Notifier<VoiceRecordState> {
     }
     if (failed) {
       _lastClip = null;
-      state = const VoiceRecordState(phase: VoiceRecordPhase.error);
+      state = VoiceRecordState(phase: VoiceRecordPhase.error, owner: _owner);
       return null;
     }
-    if (auto) _lastClip = clip;
-    state = const VoiceRecordState();
+    if (auto) {
+      _lastClip = clip;
+    } else {
+      _owner = null;
+    }
+    state = VoiceRecordState(owner: _owner);
     return clip;
   }
 
   void _teardown() {
+    _owner = null;
     _interruptStart();
     _lastClip = null;
     _discardRecorder();

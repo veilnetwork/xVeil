@@ -266,6 +266,10 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/space/:id/channel/:channelId',
         builder: (_, state) => GroupChatScreen(
+          key: ValueKey((
+            state.pathParameters['id'],
+            state.pathParameters['channelId'],
+          )),
           groupIdHex: state.pathParameters['id']!,
           channelIdHex: state.pathParameters['channelId']!,
           initialJumpTo: state.uri.queryParameters['msg'],
@@ -325,6 +329,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/group/:id',
         builder: (_, state) => GroupChatScreen(
+          key: ValueKey(state.pathParameters['id']),
           groupIdHex: state.pathParameters['id']!,
           initialJumpTo: state.uri.queryParameters['msg'],
         ),
@@ -400,6 +405,8 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/chat/:peerHex',
         builder: (_, state) => ChatScreen(
+          // The state owns a destination-specific draft, service and capture.
+          key: ValueKey(state.pathParameters['peerHex']),
           peerHex: state.pathParameters['peerHex']!,
           // ?msg=<id>: land on a specific message (global-search hit).
           initialJumpTo: state.uri.queryParameters['msg'],
