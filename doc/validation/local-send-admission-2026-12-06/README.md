@@ -42,3 +42,21 @@ Validation on macOS:
 This iteration used local synthetic endpoints and test processes only;
 it did not test mobile/Windows UI delivery or change any production
 deployment.
+
+## Long-running refusal diagnostics
+
+Veil `38afadd0` replaces the address-indexed missing-endpoint warning
+history with three fixed-size failure buckets (missing, full, closed).
+Each bucket retains saturating exact aggregate counts and emits the first
+warning immediately, then at most one warning per five seconds while
+refusals continue. The warning explicitly labels its address as the latest
+sample, not as the destination of every refusal in the aggregate. Both
+ordinary admission and pre-delivery reservation use the same accounting,
+including the existing exact full/closed metrics. External log and metric
+sinks run after releasing the endpoint-registry mutex. Delivery outcomes,
+queue capacity, retry policy and message bytes are unchanged.
+
+Ten registry tests and six local IPC/routing/stream isolation tests passed,
+including cadence and counter checks, unlocked metric callbacks, missing
+and closed endpoint handling, full inbox recovery, and ordinary delivery
+while another endpoint is idle. There was no production deployment.
