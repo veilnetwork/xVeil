@@ -46,3 +46,44 @@ macOS, as did the Dart/FFI long-endpoint test with the newly built library
 confirmed logging absent by default and present only with the explicit
 release-log define. The native diagnostic file is now available for the next
 Windows sender profiling run; no subsequent throughput result is claimed here.
+
+## Native carrier measurements
+
+With the diagnostic sink fixed (Veil `25c3181b`), the same private stand
+transferred another 64 MiB Windows → macOS in 35.855 s (matching SHA-256).
+The Windows trace contained local reliable-source admission, but only one
+local-reliable-pressure event (at channel establishment), and no generic
+`reliable_state` samples. The active file carrier was an auxiliary App
+record channel, not the generic reliable child sampled by that trace.
+
+Veil `6ec6a078` adds capped, opt-in per-carrier queue/record measurements
+without retaining any additional transport owner or changing flow control.
+The record tests check exact completed bytes and that partial writes are
+not reported as complete; the auxiliary carrier tests check independent
+sampling, cadence and retirement.
+
+A further real 64 MiB Windows → macOS run with that revision took **36.613 s**
+and matched SHA-256. The receiver and sender recorded the entire payload
+as a direct session. Windows sender times were:
+
+- source read: 0.118 s;
+- application credit wait: 0.564 s;
+- transport write: 36.176 s;
+- actual auxiliary record write + flush: **1.004 s** accumulated over
+  55,869 completed records (72,153,603 record bytes including framing).
+
+In 52 samples of the sender's actual carrier, the actor and record buffers
+never exceeded 1,626 bytes; all 64 actor queue slots were available in each
+sample. The receiver reported the corresponding 55,869 records and exact
+record-byte total. This rules out a persistently saturated record writer
+as the dominant delay in this run. It does not establish that the network
+has zero loss or that every individual send is fast.
+
+The next controlled experiment should isolate the SDK-to-node IPC admission
+path. The existing local credit is 8 KiB including a charge per frame, and
+the SDK can emit a partial 2 KiB frame when the remaining credit is smaller.
+The measured average record length is about 1,291 bytes. Determine whether
+less fragmentation and/or a wider **negotiated local** credit flight feed
+the already mostly-idle carrier better; do not change the peer wire frame
+budget or remove flow control. A larger local credit value must not silently
+break interoperability with a separately installed older SDK/daemon pair.
