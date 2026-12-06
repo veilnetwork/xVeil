@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/data/update/app_update.dart';
 import 'package:xveil/features/home/home_shell.dart';
+import 'package:xveil/features/network/background_permission_offer.dart';
 import 'package:xveil/features/settings/storage_settings_screen.dart';
 import 'package:xveil/state/app_update_controller.dart';
 import 'package:xveil/state/providers.dart';
@@ -223,7 +224,10 @@ class _NoSpeechDownload extends WhisperModelController {
 void main() {
   for (final step in ['estimate', 'banner', 'password']) {
     testWidgets('home compaction drops a retired $step', (tester) async {
-      SharedPreferences.setMockInitialValues({});
+      // This fixture exercises compaction, not Android permission setup.
+      SharedPreferences.setMockInitialValues({
+        kBackgroundOfferSuppressedPrefKey: true,
+      });
       final ctrl = _ScreenController();
       final l = AppL10nEn();
       if (step == 'estimate') ctrl.estimateGate = Completer<void>();
