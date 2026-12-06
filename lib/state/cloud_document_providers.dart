@@ -99,7 +99,13 @@ final cloudDocumentReplicationServiceProvider =
           ourCertVersion: 1,
           store: CloudDocumentStore(storage),
           envelopes: CloudDocumentEnvelopeService(crypto),
-          sendFrame: messaging.sendCloudDocumentFrame,
+          sendFrame: (peer, documentId, frameJson) =>
+              messaging.sendCloudDocumentFrame(
+                peer,
+                documentId,
+                frameJson,
+                awaitInitialSend: false,
+              ),
           signer: signer,
           acceptedContact: (peer) async =>
               (await storage.getContact(peer))?.status ==

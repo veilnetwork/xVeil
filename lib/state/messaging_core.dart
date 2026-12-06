@@ -296,6 +296,14 @@ class MessagingService {
           'xVeil[group]: initial send FAILED (${error.runtimeType}); durable retry retained',
     ),
   );
+  late final _documentSourceQueue = PostReceiptQueue(
+    maxBytes: 512 * 1024,
+    maxConcurrent: 4,
+    onError: (error, _) => devLog(
+      () =>
+          'xVeil[document]: initial send FAILED (${error.runtimeType}); durable retry retained',
+    ),
+  );
   late final _contactResponseQueue = PostReceiptQueue(
     maxConcurrent: 4,
     onError: (error, _) => devLog(
@@ -1085,8 +1093,14 @@ class MessagingService {
   Future<void> sendCloudDocumentFrame(
     NodeId dst,
     String documentIdHex,
-    String frameJson,
-  ) => _replication.sendCloudDocumentFrame(dst, documentIdHex, frameJson);
+    String frameJson, {
+    bool awaitInitialSend = true,
+  }) => _replication.sendCloudDocumentFrame(
+    dst,
+    documentIdHex,
+    frameJson,
+    awaitInitialSend: awaitInitialSend,
+  );
 
   Future<void> _ingestCloudDocumentChunk(
     InboundMessage message,
@@ -5518,6 +5532,16 @@ class MessagingService {
     final groupReceiptsClosed = _groupReceiptQueue.close();
     final contentReceiptsClosed = _contentReceiptQueue.close();
     final groupSourceClosed = _groupSourceQueue.close();
+    final documentSourceClosed = _documentSourceQueue.close();
+    final documentAdmissionsClosed = _replication._documentAdmissions
+        .close()
+        .then<void>(
+          (_) {},
+          onError: (Object error, StackTrace _) => devLog(
+            () =>
+                'xVeil[document]: durable admission failed before shutdown (${error.runtimeType})',
+          ),
+        );
     final contactResponsesClosed = _contactResponseQueue.close();
     final contactAcceptancesClosed = _contacts.close();
     final snapshotValidationClosed = _replication._expiry.close();
@@ -5565,6 +5589,8 @@ class MessagingService {
     await groupReceiptsClosed;
     await contentReceiptsClosed;
     await groupSourceClosed;
+    await documentAdmissionsClosed;
+    await documentSourceClosed;
     await contactResponsesClosed;
     await contactAcceptancesClosed;
     await historyClosed;

@@ -33,6 +33,7 @@ class _MessagingReplication {
   _MessagingReplication(this._owner);
 
   final MessagingService _owner;
+  final _documentAdmissions = AsyncTasks();
   late final _expiry = _DeviceSnapshotExpiry(this);
 
   /// Reassembly state is per (SENDER, transfer id) — never per transfer id
@@ -249,44 +250,123 @@ class _MessagingReplication {
     );
   }
 
-  /// Ship a shared-document invite/snapshot/delta durably. A document frame can
-  /// contain a long signed log, so it uses the same conservative double-base64
-  /// chunk size as group snapshots while retaining a distinct wire kind.
+  /// Publish the complete document transfer in one durable outbox commit.
+  /// A caller that only needs confirmed admission must not wait for the
+  /// network, especially while holding its document mutation lane.
   Future<void> sendCloudDocumentFrame(
     NodeId dst,
     String documentIdHex,
-    String frameJson,
-  ) async {
-    if (await _backedUp(dst, 'document frame')) return;
-    final bytes = Uint8List.fromList(utf8.encode(frameJson));
-    // Content digest + destination, for exactly the reasons spelled out in
-    // [sendGroupSnapshot]: a document frame also fans out to every recipient,
-    // and the id is what decides whether this is new state or a re-drive.
-    final tid =
-        'doc:$documentIdHex:'
-        '${_replicationDigest(_kCloudDocumentDigestDomain, documentIdHex, bytes)}'
-        ':${dst.hex}';
-    if (bytes.length <= _groupChunkBytes) {
-      await _owner.sendDurable(dst, tid, WireEnvelope.cloudDocument(frameJson));
+    String frameJson, {
+    bool awaitInitialSend = true,
+  }) async {
+    final prepared = await _documentAdmissions.runRequired(() async {
+      if (_owner._disposed) throw StateError('messaging is disposing');
+      if (await _backedUp(dst, 'document frame')) {
+        // Unlike a successful durable admission, this frame does not exist
+        // in the outbox. Report the refusal to the document's fanout result.
+        throw StateError('document frame queue unavailable');
+      }
+      final bytes = Uint8List.fromList(utf8.encode(frameJson));
+      if (bytes.length > _kMaxGroupReasmBytes) {
+        throw ArgumentError('document frame exceeds receiver reassembly bound');
+      }
+      final peer = NodeId(Uint8List.fromList(dst.bytes));
+      final tid =
+          'doc:$documentIdHex:'
+          '${_replicationDigest(_kCloudDocumentDigestDomain, documentIdHex, bytes)}'
+          ':${peer.hex}';
+      final frames = <OutboxFrame>[];
+      void add(String id, WireEnvelope envelope) {
+        frames.add(
+          OutboxFrame(
+            frameId: id,
+            peerHex: peer.hex,
+            wire: envelope.withFrameId(id).encode(),
+          ),
+        );
+      }
+
+      if (bytes.length <= _groupChunkBytes) {
+        add(tid, WireEnvelope.cloudDocument(frameJson));
+      } else {
+        final count = (bytes.length + _groupChunkBytes - 1) ~/ _groupChunkBytes;
+        for (var index = 0; index < count; index++) {
+          final start = index * _groupChunkBytes;
+          final end = start + _groupChunkBytes < bytes.length
+              ? start + _groupChunkBytes
+              : bytes.length;
+          add(
+            'docc:$tid:$index',
+            cloudDocumentChunkEnvelope(
+              transferId: tid,
+              index: index,
+              count: count,
+              data: Uint8List.sublistView(bytes, start, end),
+            ),
+          );
+        }
+      }
+      final skipLive = await _owner._outbox._longSilent(peer.hex);
+      if (_owner._disposed) throw StateError('messaging is disposing');
+      // The storage operation is all-or-none, including the single-frame
+      // case. A failed write cannot leave a prefix announced as a queued
+      // document version.
+      await _owner._outbox.enqueueTransfer(peer, frames);
+      return (peer: peer, frames: frames, skipLive: skipLive);
+    });
+    if (_owner._disposed || prepared.skipLive) return;
+    final jobs = [
+      for (final frame in prepared.frames)
+        _queueStoredDocumentWire(prepared.peer, frame),
+    ];
+    if (awaitInitialSend) {
+      // Compatibility for explicit initial-attempt callers, bounded once
+      // for this whole transfer instead of once per fragment in sequence.
+      await Future.wait(jobs.map(_owner._outbox.boundedLiveLeg));
+    }
+  }
+
+  void _cancelQueuedDocumentFrame(String peerHex, String frameId) {
+    if (frameId.length > 340 ||
+        (!frameId.startsWith('doc:') && !frameId.startsWith('docc:doc:'))) {
       return;
     }
-    final count = (bytes.length + _groupChunkBytes - 1) ~/ _groupChunkBytes;
-    for (var index = 0; index < count; index++) {
-      final start = index * _groupChunkBytes;
-      final end = start + _groupChunkBytes < bytes.length
-          ? start + _groupChunkBytes
-          : bytes.length;
-      await _owner.sendDurable(
-        dst,
-        'docc:$tid:$index',
-        cloudDocumentChunkEnvelope(
-          transferId: tid,
-          index: index,
-          count: count,
-          data: Uint8List.sublistView(bytes, start, end),
-        ),
+    _owner._documentSourceQueue.cancelPending((peerHex, frameId));
+  }
+
+  Future<void> _queueStoredDocumentWire(NodeId peer, OutboxFrame frame) {
+    final queue = _owner._documentSourceQueue;
+    final dropped = queue.dropped;
+    final job = queue.submit(
+      key: (peer.hex, frame.frameId),
+      lane: peer.hex,
+      bytes: 512 + 6 * frame.frameId.length + 2 * frame.wire.length,
+      send: () async {
+        bool current() =>
+            !_owner._disposed && !_owner._expiryLifecycle.defers(frame);
+        if (!current() ||
+            !await _owner._storage.containsOutboxFrame(frame) ||
+            !current()) {
+          return;
+        }
+        // ACK/expiry may have already retired this row. First attempts
+        // never recreate it; a declined queue job retains durable retry.
+        _owner._outbox.recordQueued(frame.frameId, peer.hex);
+        final envelope = WireEnvelope.decode(frame.wire);
+        await _owner._send(
+          peer,
+          frame.wire,
+          background: _MessagingOutbox._usesBackgroundLane(envelope.kind),
+          admitTransport: current,
+        );
+      },
+    );
+    if (queue.dropped != dropped && queue.dropped & (queue.dropped - 1) == 0) {
+      devLog(
+        () => 'xVeil[document]: initial send queue full; durable retry retained',
       );
     }
+    return job;
   }
 
   static final _digestHex = RegExp(r'^[0-9a-f]{64}$');

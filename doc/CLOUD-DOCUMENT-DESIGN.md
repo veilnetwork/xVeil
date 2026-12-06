@@ -131,6 +131,15 @@ verifies the signed root, owner-only control chain, author chains, epoch
 frontiers, recipient-envelope hashes, and current membership. A chat contact is
 therefore a delivery prerequisite, not document authority.
 
+All slices of a document transfer enter the durable outbox in one storage
+operation before any initial live attempt. Admission failure is reported to
+the document fanout caller; it is not a successful delivery request. The
+production document service waits for this durable admission, not for live
+network I/O. Initial sends run in a bounded queue with independent recipient
+lanes; saturation leaves the already committed rows for ordinary retry. The
+sender also enforces the receiver's reassembly size bound. Session retirement
+joins admitted outbox writes before closing storage.
+
 An invite from the signed root owner is persisted as an A/B pending record in
 the deniable hidden volume. It is inert: receiving or restarting with it does
 not materialize a document and does not decrypt an epoch key. Explicit local

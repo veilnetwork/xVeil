@@ -573,6 +573,7 @@ class _MessagingOutbox {
 
   Future<void> enqueueTransfer(NodeId peer, List<OutboxFrame> frames) async {
     await _owner._storage.enqueueOutboxTransfer(frames);
+    if (_owner._disposed) return;
     for (final frame in frames) {
       _recordEnqueued(peer, frame.frameId, frame.wire);
     }
@@ -2124,6 +2125,7 @@ class _MessagingOutbox {
         for (final id in ids) {
           _invalidateCandidate(peerHex, id);
           _owner._replication._cancelQueuedGroupFrame(peerHex, id);
+          _owner._replication._cancelQueuedDocumentFrame(peerHex, id);
         }
         try {
           final retired = await _owner._storage.ackOutboxFrames(
@@ -2216,6 +2218,7 @@ class _MessagingOutbox {
     // Change volatile accounting only after the all-or-none storage commit.
     for (final id in retired) {
       _owner._replication._cancelQueuedGroupFrame(destination.hex, id);
+      _owner._replication._cancelQueuedDocumentFrame(destination.hex, id);
       _owner._mailboxDelivery.removeStashed(destination.hex, id);
       final key = _key(destination.hex, id);
       _liveBackoff.remove(key);
@@ -2323,6 +2326,7 @@ class _MessagingOutbox {
     // was still waiting behind a different frame. Do not send that stale copy.
     // Storage failure still leaves the durable row for the ordinary retry.
     _owner._replication._cancelQueuedGroupFrame(peerHex, frameId);
+    _owner._replication._cancelQueuedDocumentFrame(peerHex, frameId);
     if (_MessagingReplication._canonicalChunkTransfer(frameId) != null) {
       if (_sendingUnpersisted.contains(key)) {
         _ackedWhileUnpersisted.add(key);
