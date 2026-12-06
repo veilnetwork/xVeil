@@ -10,6 +10,7 @@ import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/domain/folder_sync.dart';
 import 'package:xveil/state/app_controller.dart';
 import 'package:xveil/state/folder_sync_controller.dart';
+import 'package:xveil/state/cloud_service.dart';
 import 'package:xveil/data/storage/folder_sync_store.dart';
 import 'package:xveil/state/folder_sync_engine.dart';
 import 'package:xveil/state/providers.dart';
@@ -54,7 +55,10 @@ void main() {
     }
 
     final container = ProviderContainer(
-      overrides: [storageProvider.overrideWith((ref) => a)],
+      overrides: [
+        folderSyncAdmissionProvider.overrideWithValue(true),
+        storageProvider.overrideWith((ref) => a),
+      ],
     );
     addTearDown(container.dispose);
     final controller = container.read(folderSyncControllerProvider.notifier);
@@ -94,13 +98,56 @@ void main() {
     );
   });
 
+  test('automation restores configured watchers and retires on admission close', () async {
+    final storage = await opened('fixture');
+    await FolderSyncStore(storage).savePairs(const [
+      FolderSyncPair(id: 'p1', localPath: '/fixture'),
+    ]);
+    var admitted = true;
+    var attached = 0;
+    var cancelled = 0;
+    final events = StreamController<void>.broadcast(
+      onListen: () => attached++,
+      onCancel: () => cancelled++,
+    );
+    final container = ProviderContainer(overrides: [
+      storageProvider.overrideWithValue(storage),
+      folderSyncAdmissionProvider.overrideWith((_) => admitted),
+      folderSyncAutomationProvider.overrideWithValue(true),
+      cloudServiceProvider.overrideWithValue(null),
+      folderSyncWatchProvider.overrideWithValue((_) => events.stream),
+    ]);
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+      await storage.close();
+    });
+    final controller = container.read(folderSyncControllerProvider.notifier);
+    await controller.reload();
+    expect(attached, 1);
+    await controller.reload();
+    expect(attached, 1, reason: 'ordinary reload does not restart watching');
+    admitted = false;
+    container.invalidate(folderSyncAdmissionProvider);
+    expect(container.read(folderSyncControllerProvider), isEmpty);
+    await Future<void>.delayed(Duration.zero);
+    expect(cancelled, 1);
+    admitted = true;
+    container.invalidate(folderSyncAdmissionProvider);
+    await container.read(folderSyncControllerProvider.notifier).reload();
+    expect(attached, 2);
+  });
+
   test('a switch rebuilds the controller against the new identity', () async {
     final a = await opened('a');
     final b = await opened('b');
     var active = a;
 
     final container = ProviderContainer(
-      overrides: [storageProvider.overrideWith((ref) => active)],
+      overrides: [
+        folderSyncAdmissionProvider.overrideWithValue(true),
+        storageProvider.overrideWith((ref) => active),
+      ],
     );
     addTearDown(container.dispose);
 
@@ -140,7 +187,10 @@ void main() {
     var active = a;
 
     final container = ProviderContainer(
-      overrides: [storageProvider.overrideWith((ref) => active)],
+      overrides: [
+        folderSyncAdmissionProvider.overrideWithValue(true),
+        storageProvider.overrideWith((ref) => active),
+      ],
     );
     addTearDown(container.dispose);
 
@@ -181,6 +231,7 @@ void main() {
 
       final container = ProviderContainer(
         overrides: [
+          folderSyncAdmissionProvider.overrideWithValue(true),
           storageProvider.overrideWith((ref) => active),
           folderSyncEngineProvider.overrideWith((ref) => engine),
           // Holds the pass open exactly where `runOnce` awaits its reload.
@@ -229,6 +280,7 @@ void main() {
 
       final container = ProviderContainer(
         overrides: [
+          folderSyncAdmissionProvider.overrideWithValue(true),
           storageProvider.overrideWith((ref) => active),
           folderSyncStoreProvider.overrideWith(
             (ref) => _GatedStore(ref.watch(storageProvider), gate.future),

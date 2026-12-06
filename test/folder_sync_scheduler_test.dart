@@ -150,6 +150,58 @@ void main() {
     });
   });
 
+  test('reconcile does not discard queued events or overlap a pass', () {
+    fakeAsync((async) {
+      final s = build();
+      var attachments = 0;
+      Stream<void> attach(FolderSyncPair _) {
+        attachments++;
+        return events.stream;
+      }
+
+      s.reconcile([_pair], attach);
+      gate = Completer<void>();
+      async.elapse(const Duration(milliseconds: 40));
+      expect(ran, ['p1']);
+      events.add(null);
+      async.elapse(const Duration(milliseconds: 20));
+      s.reconcile([_pair], attach);
+      async.elapse(const Duration(milliseconds: 40));
+      expect(ran, ['p1']);
+      expect(attachments, 1);
+      gate!.complete();
+      gate = null;
+      async.elapse(const Duration(milliseconds: 60));
+      expect(ran, ['p1', 'p1']);
+    });
+  });
+
+  test('a missing watcher still schedules work and recovers later', () {
+    fakeAsync((async) {
+      final s = build(sweep: const Duration(milliseconds: 100));
+      var available = false;
+      var attempts = 0;
+      s.reconcile([_pair], (_) {
+        attempts++;
+        if (!available) throw StateError('fixture watcher unavailable');
+        return events.stream;
+      });
+      async.elapse(const Duration(milliseconds: 40));
+      expect(ran, ['p1']);
+      expect(attempts, 1);
+      available = true;
+      async.elapse(const Duration(milliseconds: 60));
+      expect(attempts, 2);
+      expect(ran, ['p1', 'p1']);
+      events.add(null);
+      async.elapse(const Duration(milliseconds: 40));
+      expect(ran, ['p1', 'p1', 'p1']);
+      s.reconcile([], (_) => events.stream);
+      async.elapse(const Duration(milliseconds: 200));
+      expect(ran, hasLength(3));
+    });
+  });
+
   test('unwatching stops everything for that pair', () {
     fakeAsync((async) {
       build(sweep: const Duration(milliseconds: 40)).watch(_pair, events.stream);

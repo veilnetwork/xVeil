@@ -23,22 +23,87 @@ class FolderSyncScheduler {
   final Map<String, _PairSchedule> _pairs = {};
   Timer? _sweep;
 
-  /// Start watching [pair]. [localEvents] is anything the folder reports;
-  /// its VALUES are ignored, only their arrival matters.
-  void watch(FolderSyncPair pair, Stream<void> localEvents) {
-    unwatch(pair.id);
-    final schedule = _PairSchedule(pair);
-    schedule.subscription = localEvents.listen(
-      (_) => _touch(pair.id),
-      // A watcher can die (the folder was removed, the OS ran out of handles).
-      // The periodic sweep is what keeps the pair syncing afterwards, so a
-      // dead watcher degrades the cadence rather than stopping the mirror.
-      onError: (_) {},
-      cancelOnError: false,
-    );
+  /// Direct registration, also useful for callers with an existing stream.
+  void watch(FolderSyncPair pair, Stream<void> localEvents) =>
+      _watch(pair, () => localEvents);
+
+  /// Reconcile the configured pairs without resetting a quiet timer or an
+  /// in-flight pass just because the controller refreshed its UI snapshot.
+  /// Even a missing directory or an unavailable OS watcher gets a sweep.
+  void reconcile(
+    Iterable<FolderSyncPair> pairs,
+    Stream<void> Function(FolderSyncPair) localEvents,
+  ) {
+    final desired = {for (final pair in pairs) pair.id: pair};
+    for (final id in _pairs.keys.toList()) {
+      if (!desired.containsKey(id)) unwatch(id);
+    }
+    for (final pair in desired.values) {
+      _watch(pair, () => localEvents(pair), initialPass: true);
+    }
+  }
+
+  void _watch(
+    FolderSyncPair pair,
+    Stream<void> Function() events, {
+    bool initialPass = false,
+  }) {
+    final existing = _pairs[pair.id];
+    if (existing != null) {
+      final previous = existing.pair;
+      final pathChanged = previous.localPath != pair.localPath;
+      final changed =
+          pathChanged ||
+          previous.cloudFolderId != pair.cloudFolderId ||
+          previous.deletePropagates != pair.deletePropagates ||
+          previous.rootIdentity != pair.rootIdentity ||
+          previous.rootApproval != pair.rootApproval;
+      existing.pair = pair;
+      existing.events = events;
+      if (pathChanged) existing.detach();
+      _attach(existing);
+      if (changed) _touch(pair.id);
+      return;
+    }
+    final schedule = _PairSchedule(pair, events);
     _pairs[pair.id] = schedule;
     _sweep ??= Timer.periodic(_sweepInterval, (_) => _sweepAll());
+    _attach(schedule);
+    if (initialPass) _touch(pair.id);
   }
+
+  void _attach(_PairSchedule schedule) {
+    if (schedule.subscription != null) return;
+    final generation = ++schedule.watchGeneration;
+    bool current() =>
+        identical(_pairs[schedule.pair.id], schedule) &&
+        generation == schedule.watchGeneration;
+    void unavailable() {
+      if (current()) schedule.detach();
+    }
+
+    try {
+      final subscription = schedule.events().listen(
+        (_) {
+          if (current()) _touch(schedule.pair.id);
+        },
+        onError: (Object _, StackTrace _) => unavailable(),
+        onDone: unavailable,
+      );
+      if (current()) {
+        schedule.subscription = subscription;
+      } else {
+        _PairSchedule.cancel(subscription);
+      }
+    } catch (_) {
+      // Watcher creation itself can fail. Keep the schedule and try again
+      // on the next sweep instead of dropping this pair entirely.
+      unavailable();
+    }
+  }
+
+  /// A manual pass was still running when automatic work became due.
+  void retryPair(String id) => _touch(id);
 
   void unwatch(String pairId) {
     final schedule = _pairs.remove(pairId);
@@ -66,6 +131,7 @@ class FolderSyncScheduler {
 
   void _sweepAll() {
     for (final schedule in _pairs.values.toList()) {
+      _attach(schedule);
       // The sweep does not wait for quiet: nothing has happened, which is
       // exactly why it is running.
       unawaited(_fire(schedule));
@@ -73,6 +139,9 @@ class FolderSyncScheduler {
   }
 
   Future<void> _fire(_PairSchedule schedule) async {
+    if (!identical(_pairs[schedule.pair.id], schedule)) return;
+    schedule.quiet?.cancel();
+    schedule.quiet = null;
     if (schedule.running) {
       // Something arrived while a pass was in flight. Remember it rather than
       // queue a second pass: the pass in flight may already be acting on a
@@ -88,7 +157,7 @@ class FolderSyncScheduler {
       // only to keep the next one coming.
     } finally {
       schedule.running = false;
-      if (schedule.again && _pairs.containsKey(schedule.pair.id)) {
+      if (schedule.again && identical(_pairs[schedule.pair.id], schedule)) {
         schedule.again = false;
         _touch(schedule.pair.id);
       }
@@ -105,9 +174,11 @@ class FolderSyncScheduler {
 }
 
 class _PairSchedule {
-  _PairSchedule(this.pair);
+  _PairSchedule(this.pair, this.events);
 
-  final FolderSyncPair pair;
+  FolderSyncPair pair;
+  Stream<void> Function() events;
+  int watchGeneration = 0;
   StreamSubscription<void>? subscription;
   Timer? quiet;
   // No `pending` flag. There was one, set on every touch and cleared on every
@@ -119,8 +190,24 @@ class _PairSchedule {
   bool running = false;
   bool again = false;
 
+  static void cancel(StreamSubscription<void>? subscription) {
+    if (subscription == null) return;
+    unawaited(
+      Future<void>.sync(
+        subscription.cancel,
+      ).then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+    );
+  }
+
+  void detach() {
+    watchGeneration++;
+    final previous = subscription;
+    subscription = null;
+    cancel(previous);
+  }
+
   void dispose() {
     quiet?.cancel();
-    unawaited(subscription?.cancel());
+    detach();
   }
 }

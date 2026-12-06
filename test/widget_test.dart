@@ -11,6 +11,7 @@ import 'package:xveil/state/app_controller.dart';
 import 'package:xveil/state/model_exchange_service.dart';
 import 'package:xveil/state/public_directory_providers.dart';
 import 'package:xveil/state/public_directory_service.dart';
+import 'package:xveil/state/folder_sync_controller.dart';
 
 import 'support/fake_messaging.dart';
 import 'support/fake_setting_storage.dart';
@@ -28,7 +29,35 @@ class _DirectoryBootProbe extends Fake implements PublicDirectoryService {
   }
 }
 
+class _FolderSyncBootProbe extends FolderSyncController {
+  int builds = 0;
+  @override
+  List<FolderSyncPairView> build() {
+    builds++;
+    return const [];
+  }
+}
+
 void main() {
+  testWidgets('configured desktop folder sync starts without opening settings', (
+    tester,
+  ) async {
+    final controller = _FolderSyncBootProbe();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          folderSyncAutomationProvider.overrideWithValue(true),
+          folderSyncControllerProvider.overrideWith(() => controller),
+        ],
+        child: const XVeilApp(),
+      ),
+    );
+    await tester.pump();
+    expect(controller.builds, 1);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+
   testWidgets('public directory starts without visiting cloud storage', (
     tester,
   ) async {

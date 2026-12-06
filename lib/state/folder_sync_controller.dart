@@ -8,13 +8,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
 import '../core/posix_file_facts.dart';
+import '../core/error_journal.dart';
 import '../core/filesystem_errors.dart';
 import '../data/folder_publication.dart';
 import '../data/storage/folder_sync_store.dart';
 import '../data/storage/managed_fs_platform.dart';
 import '../data/storage/managed_fs_windows.dart' as windows;
 import '../domain/folder_sync.dart';
-import 'app_controller.dart' show IdentityLease, appControllerProvider;
+import 'app_controller.dart'
+    show IdentityLease, appControllerProvider, sessionWorkIdentityProvider;
 import 'cloud_service.dart';
 import 'folder_sync_adapters.dart';
 import 'folder_sync_engine.dart';
@@ -51,7 +53,11 @@ class FolderSyncPairView {
 /// folder would each read a base the other is about to rewrite, and the loser
 /// would record a state that never existed.
 class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
-  final Set<String> _running = {};
+  final Set<(FolderSyncStore, String)> _running = {};
+  final Set<(FolderSyncStore, String)> _deferred = {};
+  Object _buildToken = Object();
+  int _reloadTicket = 0;
+  bool _admitted = false;
   final Map<String, FolderSyncRefusal> _rootRefusals = {};
 
   /// Long enough that a save, an unpack or our own downloads settle into one
@@ -94,51 +100,83 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
 
   @override
   List<FolderSyncPairView> build() {
-    // WATCHED, so a switch rebuilds instead of carrying A's pairs into B.
-    _store = ref.watch(folderSyncStoreProvider);
+    // Watch storage AND admission. Closing a session may keep its storage
+    // object until asynchronous teardown finishes.
     _rootRefusals.clear();
-    // Automatic passes are DESKTOP only, for the same reason pairs are: a
-    // phone has no folder another app writes to, and Directory.watch is not
-    // dependable there. Tests get no scheduler either — a background timer
-    // outliving a test is how a suite becomes flaky.
-    final desktop = Platform.isMacOS || Platform.isLinux || Platform.isWindows;
-    if (desktop && !Platform.environment.containsKey('FLUTTER_TEST')) {
+    _scheduler = null;
+    final token = _buildToken = Object();
+    _admitted = ref.watch(folderSyncAdmissionProvider);
+    ref.onDispose(() {
+      if (identical(_buildToken, token)) _buildToken = Object();
+    });
+    if (!_admitted) return const [];
+    _store = ref.watch(folderSyncStoreProvider);
+    final store = _store;
+    if (ref.watch(folderSyncAutomationProvider)) {
       final scheduler = FolderSyncScheduler(
-        (pair) => runOnce(pair).then((_) {}),
+        (pair) async {
+          if (!_current(store, token)) return;
+          final key = (store, pair.id);
+          if (_running.contains(key)) {
+            _deferred.add(key);
+            return;
+          }
+          try {
+            await runOnce(pair);
+          } catch (error, stack) {
+            _recordBackgroundFailure(store, token, error, stack);
+          }
+        },
         quietPeriod,
         sweepInterval,
       );
       _scheduler = scheduler;
       ref.onDispose(scheduler.dispose);
-      // Another device's edit arrives as a change to the cloud index; nothing
-      // local happens, so without this it would wait for the sweep.
-      final cloud = ref.read(cloudServiceProvider);
+      final cloud = ref.watch(cloudServiceProvider);
       if (cloud != null) {
         final sub = cloud.watchItems().listen(
           (_) => scheduler.noteRemoteChange(),
+          onError: (Object error, StackTrace stack) =>
+              _recordBackgroundFailure(store, token, error, stack),
         );
         ref.onDispose(sub.cancel);
       }
     }
-    unawaited(reload());
+    unawaited(
+      reload().then<void>(
+        (_) {},
+        onError: (Object error, StackTrace stack) =>
+            _recordBackgroundFailure(store, token, error, stack),
+      ),
+    );
     return const [];
   }
 
-  /// Point the scheduler at the pairs that exist now.
+  bool _current(FolderSyncStore store, Object token) =>
+      ref.mounted &&
+      _admitted &&
+      identical(_store, store) &&
+      identical(_buildToken, token);
+
+  void _recordBackgroundFailure(
+    FolderSyncStore store,
+    Object token,
+    Object error,
+    StackTrace stack,
+  ) {
+    if (!_current(store, token)) return;
+    errorJournal.record(
+      kind: 'folder-sync-background',
+      error: error,
+      stack: stack,
+      atMs: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  /// Keep a schedule for every configured pair, even if its directory is
+  /// temporarily absent or the OS cannot start a watcher.
   void _rewatch(List<FolderSyncPair> pairs) {
-    final scheduler = _scheduler;
-    if (scheduler == null) return;
-    for (final pair in pairs) {
-      final directory = Directory(pair.localPath);
-      if (!directory.existsSync()) continue;
-      try {
-        scheduler.watch(pair, directory.watch(recursive: true).map((_) {}));
-      } catch (_) {
-        // Watching can fail outright (no inotify handles left, an unsupported
-        // file system). The sweep still covers the pair, so this costs
-        // latency rather than correctness.
-      }
-    }
+    _scheduler?.reconcile(pairs, ref.read(folderSyncWatchProvider));
   }
 
   /// Read the pairs of the store this call belongs to, and publish them only
@@ -151,7 +189,10 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
   /// folders and the next watcher event or five-minute sweep uploaded A's
   /// local files into B's cloud (report18 XV18-H6).
   Future<void> reload() async {
+    if (!_admitted || !ref.mounted) return;
     final store = _store;
+    final token = _buildToken;
+    final ticket = ++_reloadTicket;
     final pairs = await store.pairs();
     final views = <FolderSyncPairView>[];
     for (final pair in pairs) {
@@ -162,14 +203,14 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
           conflicts: saved.pendingConflicts,
           lastPassAtMs: saved.lastPassAtMs,
           lastRefusal: saved.lastRefusal,
-          busy: _running.contains(pair.id),
+          busy: _running.contains((store, pair.id)),
           rootRefusal: _rootRefusals[pair.id],
           readIssue: saved.readIssue,
           writeIssue: saved.writeIssue,
         ),
       );
     }
-    if (!identical(_store, store)) return;
+    if (!_current(store, token) || ticket != _reloadTicket) return;
     state = views;
     _rewatch([for (final view in views) view.pair]);
   }
@@ -190,6 +231,9 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
     IdentityLease? owner,
     FolderSyncRootApproval? rootApproval,
   }) async {
+    if (!ref.mounted || !_admitted) {
+      return const FolderSyncRefusal(FolderSyncRefusalCode.identityChanged);
+    }
     final store = _store;
     final inspectRoot = ref.read(folderSyncRootInspectorProvider);
     FolderSyncRefusal? refusal;
@@ -234,6 +278,8 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
   }
 
   bool _holdsPairStore(FolderSyncStore store, IdentityLease? owner) =>
+      ref.mounted &&
+      _admitted &&
       identical(_store, store) &&
       (owner == null ||
           ref.read(appControllerProvider.notifier).holdsIdentity(owner));
@@ -251,6 +297,9 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
     required IdentityLease owner,
     FolderSyncRootApproval? approval,
   }) async {
+    if (!ref.mounted || !_admitted) {
+      return const FolderSyncRefusal(FolderSyncRefusalCode.identityChanged);
+    }
     final store = _store;
     final inspectRoot = ref.read(folderSyncRootInspectorProvider);
     FolderSyncRefusal? refusal;
@@ -315,9 +364,12 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
     bool enabled, {
     required IdentityLease owner,
   }) async {
+    if (!ref.mounted || !_admitted) return;
     final store = _store;
     await store.updatePairs((pairs) {
-      if (!_holdsPairStore(store, owner) || _running.contains(id)) return null;
+      if (!_holdsPairStore(store, owner) || _running.contains((store, id))) {
+        return null;
+      }
       final index = pairs.indexWhere((pair) => pair.id == id);
       if (index < 0) return null;
       final pair = pairs[index];
@@ -335,6 +387,7 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
   }
 
   Future<void> removePair(String id) async {
+    if (!ref.mounted || !_admitted) return;
     final store = _store;
     var removed = false;
     await store.updatePairs((pairs) {
@@ -353,28 +406,31 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
   }
 
   Future<FolderSyncReport?> runOnce(FolderSyncPair pair) async {
+    if (!_admitted || !ref.mounted) return null;
     final engine = _engine;
     final inspectRoot = ref.read(folderSyncRootInspectorProvider);
-    if (!_running.add(pair.id)) return null;
+    final token = _buildToken;
     // The store this pass belongs to, taken before the first await. A pass in
     // flight when the identity changes must not finish against the next
     // identity's store — the rebuild above stops NEW passes, not one already
     // running.
     final store = _store;
+    final key = (store, pair.id);
+    if (!_running.add(key)) return null;
     try {
       // Read the current configuration without holding the pair store while
       // the operating system examines a potentially unavailable volume.
       Future<FolderSyncPair?> currentPair() async =>
           (await store.pairs()).where((item) => item.id == pair.id).firstOrNull;
       final configured = await currentPair();
-      if (configured == null || !identical(_store, store)) return null;
+      if (configured == null || !_current(store, token)) return null;
       final checked = await inspectRoot(
         configured.localPath,
         approval: configured.rootApproval,
         expectedIdentity: configured.rootIdentity,
       );
       final latest = await currentPair();
-      if (!identical(_store, store) ||
+      if (!_current(store, token) ||
           latest == null ||
           latest.localPath != configured.localPath ||
           latest.rootIdentity != configured.rootIdentity ||
@@ -423,7 +479,7 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
       // the controller, and the only way to sync that folder again was a
       // restart.
       await reload();
-      if (!identical(_store, store)) {
+      if (!_current(store, token)) {
         // The identity changed under this pass. Its own store is gone from
         // this notifier, and running the engine now would put A's folder into
         // B's cloud.
@@ -444,8 +500,8 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
             approval: activeApproval,
             expectedIdentity: pair.rootIdentity ?? pair.rootApproval?.identity,
           )).refusal;
-          if (!identical(_store, store) || issue != null) {
-            if (issue != null && identical(_store, store)) {
+          if (!_current(store, token) || issue != null) {
+            if (issue != null && _current(store, token)) {
               _rootRefusals[pair.id] = issue;
             }
             throw const FolderFsFailure(FolderFsFailureKind.rootChanged);
@@ -453,8 +509,12 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
         },
       );
     } finally {
-      _running.remove(pair.id);
-      await reload();
+      _running.remove(key);
+      final deferred = _deferred.remove(key);
+      if (ref.mounted && _admitted && identical(_store, store)) {
+        if (deferred) _scheduler?.retryPair(pair.id);
+        await reload();
+      }
     }
   }
 
@@ -463,6 +523,7 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
     String path, {
     required bool keepLocal,
   }) async {
+    if (!ref.mounted || !_admitted) return;
     await _engine?.resolveConflict(pairId, path, keepLocal: keepLocal);
     await reload();
   }
@@ -802,6 +863,23 @@ final folderSyncEngineProvider = Provider<FolderSyncEngine?>((ref) {
     () => DateTime.now().millisecondsSinceEpoch,
   );
 });
+
+final folderSyncAdmissionProvider = Provider<bool>(
+  (ref) => ref.watch(sessionWorkIdentityProvider) != null,
+);
+
+final folderSyncAutomationProvider = Provider<bool>((ref) {
+  final desktop = Platform.isMacOS || Platform.isLinux || Platform.isWindows;
+  return desktop &&
+      !Platform.environment.containsKey('FLUTTER_TEST') &&
+      ref.watch(folderSyncAdmissionProvider) &&
+      ref.watch(cloudServiceProvider) != null;
+});
+
+final folderSyncWatchProvider = Provider<Stream<void> Function(FolderSyncPair)>(
+  (_) =>
+      (pair) => Directory(pair.localPath).watch(recursive: true).map((_) {}),
+);
 
 final folderSyncControllerProvider =
     NotifierProvider<FolderSyncController, List<FolderSyncPairView>>(

@@ -22,6 +22,7 @@ import 'state/app_controller.dart';
 import 'state/call_log.dart';
 import 'state/cloud_capability_service.dart';
 import 'state/cloud_service.dart';
+import 'state/folder_sync_controller.dart';
 import 'state/public_directory_providers.dart';
 import 'state/device_sync_bridge.dart';
 import 'state/resume_reconnect.dart';
@@ -230,6 +231,9 @@ class _GroupBridge extends ConsumerWidget {
     ref.watch(resumeReconnectProvider);
     ref.watch(networkReconnectProvider);
     ref.watch(cloudServiceProvider);
+    if (ref.watch(folderSyncAutomationProvider)) {
+      ref.watch(folderSyncControllerProvider);
+    }
     ref.watch(cloudCapabilityServiceProvider);
     ref.watch(publicDirectoryStatusProvider);
     // A contact's live inventory question must be answered without opening

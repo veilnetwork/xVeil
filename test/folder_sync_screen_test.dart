@@ -70,6 +70,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          folderSyncAdmissionProvider.overrideWithValue(true),
           storageProvider.overrideWith((ref) => _FileOnlyStorage()),
           folderSyncRootInspectorProvider.overrideWithValue(inspectFolderSyncRootNow),
         ],
@@ -152,6 +153,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          folderSyncAdmissionProvider.overrideWithValue(true),
           storageProvider.overrideWith((ref) => _FileOnlyStorage()),
           folderSyncRootInspectorProvider.overrideWithValue(inspectFolderSyncRootNow),
         ],
@@ -248,6 +250,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          folderSyncAdmissionProvider.overrideWithValue(true),
           storageProvider.overrideWith((ref) => _FileOnlyStorage()),
           folderSyncRootInspectorProvider.overrideWithValue(inspectFolderSyncRootNow),
         ],

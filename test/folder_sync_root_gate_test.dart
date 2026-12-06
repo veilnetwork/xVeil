@@ -88,7 +88,10 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     container = ProviderContainer(
-      overrides: [storageProvider.overrideWith((ref) => _FileOnlyStorage())],
+      overrides: [
+        folderSyncAdmissionProvider.overrideWithValue(true),
+        storageProvider.overrideWith((ref) => _FileOnlyStorage()),
+      ],
     );
     addTearDown(container.dispose);
     controller = container.read(folderSyncControllerProvider.notifier);
@@ -131,6 +134,7 @@ void main() {
     late _CountingEngine engine;
     final c = ProviderContainer(
       overrides: [
+        folderSyncAdmissionProvider.overrideWithValue(true),
         storageProvider.overrideWith((ref) => _FileOnlyStorage()),
         folderSyncEngineProvider.overrideWith((ref) {
           engine = _CountingEngine(
@@ -190,6 +194,7 @@ void main() {
         late _CountingEngine engine;
         final c = ProviderContainer(
           overrides: [
+            folderSyncAdmissionProvider.overrideWithValue(true),
             storageProvider.overrideWith((ref) => _FileOnlyStorage()),
             folderSyncEngineProvider.overrideWith((ref) {
               engine = _CountingEngine(
