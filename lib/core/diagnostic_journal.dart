@@ -90,6 +90,7 @@ enum DiagnosticEvent {
   callMediaControlFailed,
   inboundStreamFailed,
   transportEventRegistrationFailed,
+  nativeSendRejected,
 }
 
 enum InboundStreamFailure {
@@ -500,6 +501,21 @@ class DiagnosticJournal {
         minInterval: const Duration(seconds: 1),
       );
 
+  /// An asynchronous local-node send refusal is not a correlated delivery
+  /// receipt. Export only the reason code; do not include any message or
+  /// endpoint data, even when a native event offers extra fields.
+  void recordNativeSendRejection(int code) {
+    if (!enabled || code <= 0 || code > 0xffff) return;
+    final previous =
+        _lastEvidence[DiagnosticEvent.nativeSendRejected]?['values'];
+    final same = previous is Map && previous['code'] == code;
+    record(
+      DiagnosticEvent.nativeSendRejected,
+      values: {DiagnosticMetric.code: code},
+      minInterval: same ? const Duration(seconds: 1) : Duration.zero,
+    );
+  }
+
   /// Native JSON can contain peer-keyed maps. Never copy it wholesale, recurse,
   /// stringify values or infer that an unknown numeric field is safe to export.
   void recordMediaStats(Map<String, dynamic> stats) {
@@ -892,6 +908,7 @@ class DiagnosticJournal {
     DiagnosticEvent.callMediaControlFailed,
     DiagnosticEvent.inboundStreamFailed,
     DiagnosticEvent.transportEventRegistrationFailed,
+    DiagnosticEvent.nativeSendRejected,
     DiagnosticEvent.callP2PUpgrade,
     DiagnosticEvent.mediaSample,
     DiagnosticEvent.videoDelivery,

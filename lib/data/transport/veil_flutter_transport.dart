@@ -127,6 +127,30 @@ Stream<int> observeOverlaySessionCount({
 void _recordEventRegistrationFailure() => diagnosticJournal
     .recordTransportEventRegistrationFailure(TransportEventSource.runtime);
 
+/// The main chat client's asynchronous IPC refusals are best-effort,
+/// uncorrelated evidence, not a delivery status for a particular message.
+/// This observer is attached once per diagnostic transport and shares the
+/// existing native event stream. It is retired before the client closes.
+@visibleForTesting
+StreamSubscription<VeilEvent> observeNativeSendRejections({
+  required Stream<VeilEvent> Function() changes,
+  required Stream<void> retirement,
+  required DiagnosticJournal journal,
+}) => observeNativeStream(
+  changes,
+  retirement: retirement,
+  onRegistrationFailure: () => journal.recordTransportEventRegistrationFailure(
+    TransportEventSource.runtime,
+  ),
+).listen(
+  (event) {
+    final code = event.sendFailureCode;
+    if (code != null) journal.recordNativeSendRejection(code);
+  },
+  onError: (Object _, StackTrace _) => journal
+      .recordTransportEventRegistrationFailure(TransportEventSource.runtime),
+);
+
 /// Decide the path BEFORE anonymity does.
 ///
 /// The ordering is the whole point, and getting it wrong is what a comment
@@ -299,8 +323,17 @@ class VeilFlutterTransport
     this._siblingApp,
     this._p2pStreamApp,
     this._connectionCleanup,
-  );
+  ) {
+    if (kDiagnosticReportEnabled) {
+      _sendRejectionObserver = observeNativeSendRejections(
+        changes: _openEvents,
+        retirement: _streamRetirement.stream,
+        journal: diagnosticJournal,
+      );
+    }
+  }
 
+  StreamSubscription<VeilEvent>? _sendRejectionObserver;
   final String _socketPath;
   final NodeId _nodeId;
   final VeilClient _client;
@@ -1836,6 +1869,8 @@ class VeilFlutterTransport
   Future<void> _dispose() async {
     _disposing = true;
     unawaited(_streamRetirement.close());
+    await _sendRejectionObserver?.cancel();
+    _sendRejectionObserver = null;
     unawaited(_networkAttachments.close());
     unawaited(_networkChangeStarts.close());
     _configuredControlChannels.clear();
