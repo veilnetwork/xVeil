@@ -188,6 +188,7 @@ class CloudServiceFolderSync implements FolderSyncCloud, FolderSyncRepairCloud {
     required RemoteFile expected,
     required Future<Uint8List> Function(int offset, int length) readRange,
     void Function()? beforePublish,
+    void Function()? onProgress,
   }) async {
     final restored = await _cloud.restoreIncompleteFile(
       itemId: expected.itemId,
@@ -196,6 +197,7 @@ class CloudServiceFolderSync implements FolderSyncCloud, FolderSyncRepairCloud {
       modifiedAtMs: expected.modifiedAtMs,
       readRange: readRange,
       beforePublish: beforePublish,
+      onProgress: onProgress,
     );
     return restored == null ? null : expected;
   }

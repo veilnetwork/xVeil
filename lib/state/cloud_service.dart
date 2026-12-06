@@ -1024,6 +1024,7 @@ class CloudService implements ArchiveCloud {
     Uint8List? thumbnail,
     String? expectedContentId,
     int? pieceSize,
+    void Function()? onRepairProgress,
   }) async {
     // The source is owned by the caller and may stall independently of the
     // vault. A late result must never resume a write after close.
@@ -1069,20 +1070,21 @@ class CloudService implements ArchiveCloud {
         : null;
     return withSharedContentPin(_storage, manifest.contentId, () async {
       final cid = manifest.contentId;
-      final exists = await withSharedContentWrite(
+      final restoring = expectedContentId != null;
+      if (restoring && manifest.pieceCount > 0) {
+        // A small incomplete file may already have a streamed layout on
+        // either tier. Repair the existing pieces, not a competing whole
+        // file record. The full source was authenticated above; reread only
+        // the pieces actually needed to repair the stored copy.
+        await _restoreVerifiedContent(manifest, readSource, onRepairProgress);
+      } else if (!await withSharedContentWrite(
         _storage,
         cid,
         () => _storage.hasFile(cid),
-      );
-      final restoring = expectedContentId != null;
-      if (!exists || restoring) {
+      )) {
         // Keep the small-file index compact and large-file memory bounded.
         // Read outside the write lane, with the content pinned for collection.
-        // A small incomplete file may already have a streamed layout (on
-        // either tier). Repair its actual pieces rather than installing a
-        // whole-file record which the existing tier can hide.
-        if (size <= kMaxStoredFileBytes &&
-            (!restoring || manifest.pieceCount == 0)) {
+        if (size <= kMaxStoredFileBytes) {
           final bytes = await readSource(0, size);
           if (!manifest.verifyWhole(bytes)) {
             throw StateError('source changed while importing');
@@ -1123,12 +1125,7 @@ class CloudService implements ArchiveCloud {
               // shared gate, but do it once for this bounded batch. Source
               // reads remain outside the gate, so a stuck reader cannot
               // prevent another import of the same content.
-              if (restoring) {
-                // Presence alone is not proof that an intact piece is the
-                // expected one. Verify it, preserve its original ciphertext
-                // or record pointer, and replace only missing/damaged pieces.
-                await _restoreVerifiedBatch(manifest, batch, batchBytes);
-              } else if (!await _storage.hasFile(cid)) {
+              if (!await _storage.hasFile(cid)) {
                 for (final (index, bytes) in batch) {
                   if (_closed) throw const CloudServiceClosed();
                   await _storage.storeFilePiece(
@@ -1190,40 +1187,94 @@ class CloudService implements ArchiveCloud {
     });
   }
 
-  /// Called inside the shared content write lane. One range read covers a
-  /// healthy batch; if it fails because one piece is missing, check its
-  /// pieces separately instead of rewriting the healthy ones. The verified
-  /// source bytes are already frozen and bounded by the ingestion batch.
-  Future<void> _restoreVerifiedBatch(
+  /// Authenticate existing pieces in bounded batches, then read only the
+  /// missing or damaged ones from the already authenticated mirror. Reading
+  /// the mirror outside the write lane lets other producers of the same CID
+  /// continue even if the selected filesystem source stalls.
+  Future<void> _restoreVerifiedContent(
     ContentManifest manifest,
-    List<(int, Uint8List)> batch,
-    int batchBytes,
+    Future<Uint8List> Function(int offset, int length) readSource,
+    void Function()? onProgress,
   ) async {
     final cid = manifest.contentId;
-    final start = batch.first.$1 * manifest.pieceSize;
-    final stored = await _probeRange(cid, start, batchBytes);
-    final whole = stored != null && stored.length == batchBytes ? stored : null;
-    for (final (index, bytes) in batch) {
-      if (_closed) throw const CloudServiceClosed();
-      final offset = index * manifest.pieceSize;
-      final existing = whole != null
-          ? Uint8List.sublistView(
-              whole,
-              offset - start,
-              offset - start + bytes.length,
-            )
-          : (batch.length == 1
-                ? stored
-                : await _probeRange(cid, offset, bytes.length));
-      if (existing != null && manifest.verifyPiece(index, existing)) continue;
-      if (_closed) throw const CloudServiceClosed();
-      // The ordinary streamed in-volume writer treats an existing pointer
-      // as complete. The verified replacement path checks and repairs it.
-      await _storage.storeVerifiedFilePiece(manifest, index, bytes);
-      final repaired = await _probeRange(cid, offset, bytes.length);
-      if (repaired == null || !manifest.verifyPiece(index, repaired)) {
-        throw const CloudFileIntegrityFailure();
+    var first = 0;
+    while (first < manifest.pieceCount) {
+      var end = first;
+      var batchBytes = 0;
+      while (end < manifest.pieceCount) {
+        final length = manifest.pieceLength(end);
+        if (end > first && batchBytes + length > _ingestBatchBytes) break;
+        batchBytes += length;
+        end++;
       }
+      final start = first * manifest.pieceSize;
+      final missing = await withSharedContentWrite(_storage, cid, () async {
+        if (_closed) throw const CloudServiceClosed();
+        final stored = await _probeRange(cid, start, batchBytes);
+        final whole = stored != null && stored.length == batchBytes
+            ? stored
+            : null;
+        final bad = <int>[];
+        for (var index = first; index < end; index++) {
+          if (_closed) throw const CloudServiceClosed();
+          final offset = index * manifest.pieceSize;
+          final length = manifest.pieceLength(index);
+          final existing = whole != null
+              ? Uint8List.sublistView(
+                  whole,
+                  offset - start,
+                  offset - start + length,
+                )
+              : (end == first + 1
+                    ? stored
+                    : await _probeRange(cid, offset, length));
+          if (existing == null || !manifest.verifyPiece(index, existing)) {
+            bad.add(index);
+          }
+        }
+        return bad;
+      });
+      // This is actual verified work, including batches which needed no
+      // reads from the mirror. It prevents an idle deadline from expiring
+      // during a long healthy prefix while still bounding a stalled read.
+      onProgress?.call();
+      final repairs = <(int, Uint8List)>[];
+      for (final index in missing) {
+        final bytes = Uint8List.fromList(
+          await readSource(
+            index * manifest.pieceSize,
+            manifest.pieceLength(index),
+          ),
+        );
+        if (!manifest.verifyPiece(index, bytes)) {
+          throw const CloudFileIntegrityFailure();
+        }
+        repairs.add((index, bytes));
+      }
+      if (repairs.isNotEmpty) {
+        await withSharedContentWrite(_storage, cid, () async {
+          for (final (index, bytes) in repairs) {
+            if (_closed) throw const CloudServiceClosed();
+            final offset = index * manifest.pieceSize;
+            // Another producer may have completed the piece while the mirror
+            // was read. Preserve it if it now authenticates.
+            final existing = await _probeRange(cid, offset, bytes.length);
+            if (existing != null && manifest.verifyPiece(index, existing)) {
+              continue;
+            }
+            if (_closed) throw const CloudServiceClosed();
+            // The ordinary streamed in-volume writer treats an existing
+            // pointer as complete; the verified path can replace it.
+            await _storage.storeVerifiedFilePiece(manifest, index, bytes);
+            final repaired = await _probeRange(cid, offset, bytes.length);
+            if (repaired == null || !manifest.verifyPiece(index, repaired)) {
+              throw const CloudFileIntegrityFailure();
+            }
+          }
+        });
+        onProgress?.call();
+      }
+      first = end;
     }
   }
 
@@ -2347,8 +2398,8 @@ class CloudService implements ArchiveCloud {
     if (_repairTarget(itemId, contentId, size, modifiedAtMs) == null) {
       return false;
     }
-    return await _probeFileSize(contentId) == size &&
-        !await _probeHasFile(contentId);
+    return !await _probeHasFile(contentId) &&
+        await _probeFileSize(contentId) == size;
   }
 
   Future<CloudItem?> restoreIncompleteFile({
@@ -2358,6 +2409,7 @@ class CloudService implements ArchiveCloud {
     required int modifiedAtMs,
     required Future<Uint8List> Function(int offset, int length) readRange,
     void Function()? beforePublish,
+    void Function()? onProgress,
   }) async {
     await start();
     final original = _repairTarget(itemId, contentId, size, modifiedAtMs);
@@ -2384,6 +2436,7 @@ class CloudService implements ArchiveCloud {
         pieceSize: manifest?.pieceSize,
         expectedContentId: contentId,
         readRange: readRange,
+        onRepairProgress: onProgress,
         publish: (_, _) => _serialized(() async {
           final current = _repairTarget(itemId, contentId, size, modifiedAtMs);
           if (current == null ||

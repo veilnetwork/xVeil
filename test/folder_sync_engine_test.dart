@@ -140,6 +140,30 @@ class _FakeCloud implements FolderSyncCloud {
   }
 }
 
+class _ProgressRepairCloud extends _FakeCloud implements FolderSyncRepairCloud {
+  bool repairNeeded = false;
+  bool repaired = false;
+  Future<void> Function(void Function()?)? repairWork;
+
+  @override
+  Future<bool> needsRepair(RemoteFile expected) async => repairNeeded;
+
+  @override
+  Future<RemoteFile?> repair({
+    required RemoteFile expected,
+    required Future<Uint8List> Function(int, int) readRange,
+    void Function()? beforePublish,
+    void Function()? onProgress,
+  }) async {
+    await readRange(0, expected.size);
+    await repairWork?.call(onProgress);
+    beforePublish?.call();
+    repaired = true;
+    repairNeeded = false;
+    return expected;
+  }
+}
+
 class _FakeDisk implements FolderSyncDisk {
   final Map<String, String> files = {};
   final List<String> calls = [];
@@ -412,6 +436,76 @@ void main() {
     },
   );
 
+  test(
+    'checked repair batches renew the idle deadline without source reads',
+    () async {
+      final repairs = _ProgressRepairCloud();
+      final repairEngine = FolderSyncEngine(
+        repairs,
+        disk,
+        store,
+        () => 7,
+        fileIdleTimeout: const Duration(milliseconds: 150),
+      );
+      disk.files['repair.txt'] = 'fixture';
+      await repairEngine.runOnce(pair);
+      repairs.repairNeeded = true;
+      var batches = 0;
+      repairs.repairWork = (progress) async {
+        for (var i = 0; i < 5; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          progress?.call();
+          batches++;
+        }
+      };
+      final report = await repairEngine
+          .runOnce(pair)
+          .timeout(const Duration(seconds: 3));
+      expect(batches, 5);
+      expect(report.failed, isEmpty);
+      expect(report.applied.map((a) => a.kind), [SyncActionKind.repair]);
+      expect(repairs.repaired, isTrue);
+    },
+  );
+
+  test('a stalled repair cannot renew its deadline or claim late', () async {
+    final repairs = _ProgressRepairCloud();
+    final repairEngine = FolderSyncEngine(
+      repairs,
+      disk,
+      store,
+      () => 7,
+      fileIdleTimeout: const Duration(milliseconds: 70),
+    );
+    disk.files['repair.txt'] = 'fixture';
+    await repairEngine.runOnce(pair);
+    repairs.repairNeeded = true;
+    final entered = Completer<void>(), release = Completer<void>();
+    final late = Completer<void>();
+    repairs.repairWork = (progress) async {
+      entered.complete();
+      await release.future;
+      try {
+        progress?.call();
+      } finally {
+        late.complete();
+      }
+    };
+    final pass = repairEngine.runOnce(pair);
+    try {
+      await entered.future.timeout(const Duration(seconds: 2));
+      final report = await pass.timeout(const Duration(seconds: 2));
+      expect(report.applied, isEmpty);
+      expect(report.failed.single.$2, isA<TimeoutException>());
+      release.complete();
+      await late.future;
+      await pumpEventQueue();
+      expect(repairs.repaired, isFalse);
+    } finally {
+      if (!release.isCompleted) release.complete();
+      await pass;
+    }
+  });
   test(
     'a refused root is reported without advancing or changing the sync base',
     () async {

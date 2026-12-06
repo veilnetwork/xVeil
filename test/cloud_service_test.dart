@@ -3480,13 +3480,26 @@ void main() {
 
         final goodBefore = Uint8List.fromList((await record(0))!);
         final badBefore = Uint8List.fromList((await record(1))!);
+        final sourceReads = <int, int>{};
+        var progress = 0;
         final restored = await service.restoreIncompleteFile(
           itemId: item.id,
           contentId: cid,
           size: size,
           modifiedAtMs: item.modifiedAtMs,
-          readRange: _reader(bytes),
+          readRange: (offset, length) async {
+            sourceReads.update(offset, (count) => count + 1, ifAbsent: () => 1);
+            return Uint8List.sublistView(bytes, offset, offset + length);
+          },
+          onProgress: () => progress++,
         );
+        // Every source piece is hashed exactly once. Only bad/missing pieces
+        // need a second read, even when the first batch contains a good piece.
+        expect(sourceReads[0], 1);
+        for (var i = 1; i < manifest.pieceCount; i++) {
+          expect(sourceReads[i * manifest.pieceSize], 2);
+        }
+        expect(progress, greaterThanOrEqualTo(2));
         expect(restored?.id, item.id);
         expect(restored?.revision, item.revision);
         expect(await storage.hasFile(cid), isTrue);
@@ -3507,6 +3520,129 @@ void main() {
     );
   }
 
+  test(
+    'repair rechecks source bytes read after manifest authentication',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final service = CloudService(
+        storage,
+        _FakeSync(_id(1)),
+        contentReceived: const Stream.empty(),
+        integrityChecks: false,
+      );
+      addTearDown(service.close);
+      final ps = ContentManifest.defaultPieceSize;
+      final bytes = _bytes(ps + 7);
+      final item = await service.importContent(
+        name: 'source-change.bin',
+        size: bytes.length,
+        readRange: _reader(bytes),
+      );
+      final manifest = ContentManifest.fromBytes(item.name, bytes);
+      final cid = manifest.contentId;
+      await storage.deleteStoredFile(cid);
+      await storage.storeFilePiece(
+        cid,
+        0,
+        manifest.pieceCount,
+        ps,
+        bytes.length,
+        Uint8List.sublistView(bytes, 0, ps),
+        name: item.name,
+      );
+      var lastReads = 0;
+      var admitted = false;
+      await expectLater(
+        service.restoreIncompleteFile(
+          itemId: item.id,
+          contentId: cid,
+          size: bytes.length,
+          modifiedAtMs: item.modifiedAtMs,
+          readRange: (offset, length) async {
+            final clear = Uint8List.fromList(
+              Uint8List.sublistView(bytes, offset, offset + length),
+            );
+            if (offset == ps && ++lastReads > 1) clear[0] ^= 1;
+            return clear;
+          },
+          beforePublish: () => admitted = true,
+        ),
+        throwsA(isA<CloudFileIntegrityFailure>()),
+      );
+      expect(lastReads, 2);
+      expect(admitted, isFalse);
+      expect(await storage.hasFile(cid), isFalse);
+      expect(
+        await storage.readFileRange(cid, 0, ps),
+        Uint8List.sublistView(bytes, 0, ps),
+      );
+    },
+  );
+  test('repair preserves a piece completed while reading the mirror', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final dir = await Directory.systemTemp.createTemp(
+      'cloud-concurrent-repair-',
+    );
+    addTearDown(() => dir.delete(recursive: true));
+    storage.useOnDiskTier(dir, minBytes: 1);
+    addTearDown(storage.close);
+    final service = CloudService(
+      storage,
+      _FakeSync(_id(1)),
+      contentReceived: const Stream.empty(),
+      integrityChecks: false,
+    );
+    addTearDown(service.close);
+    final ps = ContentManifest.defaultPieceSize;
+    final bytes = _bytes(ps + 7);
+    final item = await service.importContent(
+      name: 'concurrent-repair.bin',
+      size: bytes.length,
+      readRange: _reader(bytes),
+    );
+    final manifest = ContentManifest.fromBytes(item.name, bytes);
+    final cid = manifest.contentId;
+    await storage.deleteStoredFile(cid);
+    Future<void> storePiece(int index) => storage.storeFilePiece(
+      cid,
+      index,
+      manifest.pieceCount,
+      ps,
+      bytes.length,
+      Uint8List.sublistView(
+        bytes,
+        index * ps,
+        index * ps + manifest.pieceLength(index),
+      ),
+      name: item.name,
+    );
+    await storePiece(0);
+    final piece = File(
+      '${dir.listSync().whereType<Directory>().single.path}/p1',
+    );
+    Uint8List? concurrentCiphertext;
+    var lastReads = 0;
+    final restored = await service.restoreIncompleteFile(
+      itemId: item.id,
+      contentId: cid,
+      size: bytes.length,
+      modifiedAtMs: item.modifiedAtMs,
+      readRange: (offset, length) async {
+        if (offset == ps && ++lastReads == 2) {
+          await storePiece(1);
+          concurrentCiphertext = await piece.readAsBytes();
+        }
+        return Uint8List.sublistView(bytes, offset, offset + length);
+      },
+    );
+    expect(restored?.id, item.id);
+    expect(concurrentCiphertext, isNotNull);
+    expect(await piece.readAsBytes(), concurrentCiphertext);
+    expect(await storage.readFileRange(cid, 0, bytes.length), bytes);
+  });
   test('local repair cannot claim a silently refused piece write', () async {
     final storage = _CloudIncompleteStore();
     await storage.open(password: 'pw', createIfMissing: true);

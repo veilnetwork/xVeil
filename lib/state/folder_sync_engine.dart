@@ -73,6 +73,7 @@ abstract interface class FolderSyncRepairCloud {
     required RemoteFile expected,
     required Future<Uint8List> Function(int offset, int length) readRange,
     void Function()? beforePublish,
+    void Function()? onProgress,
   });
 }
 
@@ -289,6 +290,10 @@ class FolderSyncEngine {
                     expected: repair,
                     readRange: readRange,
                     beforePublish: beforePublish,
+                    onProgress: () {
+                      checkCurrent();
+                      armDeadline();
+                    },
                   )
                 : _cloud.upload(
                     path: action.path,
