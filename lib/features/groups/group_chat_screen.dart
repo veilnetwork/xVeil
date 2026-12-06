@@ -13,6 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart' show StateController;
 import 'package:go_router/go_router.dart';
 
+import '../common/safe_modal_sheet.dart';
 import '../../core/ids.dart';
 import '../../core/bounded_file.dart';
 import '../../core/log.dart';
@@ -420,7 +421,7 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
           targetRole: targetRole,
         );
     if (!mounted) return;
-    await showModalBottomSheet<void>(
+    await showAppModalBottomSheet<void>(
       context: context,
       builder: (sheetCtx) => SafeArea(
         child: Column(
@@ -1018,10 +1019,9 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
   /// offers what the control-log would actually accept; the service re-checks on
   /// commit. The sheet is reactive (svc.changes) so it refreshes after an op.
   Future<void> _showMembers(GroupService svc) async {
-    await showModalBottomSheet<void>(
+    await showAppModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
       builder: (_) => StreamBuilder<int>(
         stream: svc.changes.stream,
         builder: (context, _) => FutureBuilder<GroupState?>(
@@ -1531,10 +1531,9 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
       _snack(l.groupNoContactsToAdd);
       return;
     }
-    final picked = await showModalBottomSheet<NodeId>(
+    final picked = await showAppModalBottomSheet<NodeId>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
       builder: (_) => SafeArea(
         child: ListView(
           shrinkWrap: true,

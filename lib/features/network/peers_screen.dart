@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../common/safe_modal_sheet.dart';
 import '../common/shown_cause.dart';
 import '../../data/transport/veil_transport.dart';
 import '../../l10n/app_localizations.dart';
@@ -33,11 +34,10 @@ class PeersScreen extends ConsumerWidget {
           IconButton(
             tooltip: l.peersShareAction,
             icon: const Icon(Icons.ios_share),
-            onPressed: () => showModalBottomSheet<void>(
+            onPressed: () => showAppModalBottomSheet<void>(
               context: context,
               showDragHandle: true,
               isScrollControlled: true,
-              useSafeArea: true,
               builder: (_) => const SharePeersSheet(),
             ),
           ),
@@ -47,11 +47,10 @@ class PeersScreen extends ConsumerWidget {
       // peer by hand was the one thing this screen could not do, and an icon
       // among icons is exactly how it stayed unfindable.
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => showModalBottomSheet<void>(
+        onPressed: () => showAppModalBottomSheet<void>(
           context: context,
           showDragHandle: true,
           isScrollControlled: true,
-          useSafeArea: true,
           builder: (_) => const AddPeerSheet(),
         ),
         icon: const Icon(Icons.person_add_alt),
@@ -132,11 +131,10 @@ class _PeerTile extends StatelessWidget {
       ),
       subtitle: Text(subtitle),
       trailing: const Icon(Icons.chevron_right),
-      onTap: () => showModalBottomSheet<void>(
+      onTap: () => showAppModalBottomSheet<void>(
         context: context,
         showDragHandle: true,
         isScrollControlled: true,
-        useSafeArea: true,
         builder: (_) => _PeerDetailSheet(peer: peer),
       ),
     );

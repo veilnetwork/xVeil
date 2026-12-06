@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../common/safe_modal_sheet.dart';
 import '../../core/ids.dart';
 import '../../domain/space_post.dart';
 import '../../l10n/app_localizations.dart';
@@ -142,11 +143,10 @@ class _SpaceFeedScreenState extends ConsumerState<SpaceFeedScreen> {
     }
 
     Future<void> chooseFilter(SpaceFeedFilter current) async {
-      final selected = await showModalBottomSheet<SpaceFeedFilter>(
+      final selected = await showAppModalBottomSheet<SpaceFeedFilter>(
         context: context,
         showDragHandle: true,
         isScrollControlled: true,
-        useSafeArea: true,
         builder: (_) => _SpaceFeedFilterSheet(
           initial: current,
           availableSpaces: availableSpaces,

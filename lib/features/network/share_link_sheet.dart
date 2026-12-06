@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../common/safe_modal_sheet.dart';
 import '../../domain/chat.dart';
 import '../../l10n/app_localizations.dart';
 import '../common/shown_cause.dart';
@@ -144,10 +145,9 @@ class _ShareLinkSheetState extends ConsumerState<ShareLinkSheet> {
       setState(() => _notice = l.oproxyShareNoContacts);
       return;
     }
-    final chosen = await showModalBottomSheet<Contact>(
+    final chosen = await showAppModalBottomSheet<Contact>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
       builder: (sheet) => SafeArea(
         child: ListView(
           shrinkWrap: true,

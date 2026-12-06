@@ -11,6 +11,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../common/safe_modal_sheet.dart';
 import '../../l10n/app_localizations.dart';
 import '../../core/bounded_file.dart';
 import '../../state/providers.dart';
@@ -21,7 +22,7 @@ import '../common/attachment_image.dart';
 /// Opens the sticker sheet; resolves to either a sticker item id (send that
 /// sticker), `pack:<packId>` (share that pack to the chat), or null.
 Future<String?> showStickerPanel(BuildContext context) =>
-    showModalBottomSheet<String>(
+    showAppModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
       constraints: const BoxConstraints(maxWidth: 560),

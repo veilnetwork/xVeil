@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../common/safe_modal_sheet.dart';
 import '../../core/ids.dart';
 import '../../core/log.dart';
 import '../../data/storage/materialized_view.dart'
@@ -152,7 +153,7 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
   Future<void> _showAddMenu() async {
     if (_service == null || _busy) return;
     final l = AppL10n.of(context);
-    final action = await showModalBottomSheet<String>(
+    final action = await showAppModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
       builder: (context) => SafeArea(
@@ -262,7 +263,7 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
     if (service == null) return;
     final l = AppL10n.of(context);
     final rows = _folderTreeRows(excludeSubtreeOf: folder.id);
-    final target = await showModalBottomSheet<String>(
+    final target = await showAppModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
       builder: (context) => SafeArea(
@@ -621,7 +622,7 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
       return null;
     }
     final l = AppL10n.of(context);
-    return showModalBottomSheet<NodeId>(
+    return showAppModalBottomSheet<NodeId>(
       context: context,
       showDragHandle: true,
       builder: (context) => SafeArea(
@@ -875,7 +876,7 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
       return;
     }
     if (!mounted || service.isClosed) return;
-    await showModalBottomSheet<void>(
+    await showAppModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       builder: (sheet) => SafeArea(
@@ -1153,7 +1154,7 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
   Future<String?> _pickBulkTarget() {
     final l = AppL10n.of(context);
     final rows = _folderTreeRows();
-    return showModalBottomSheet<String>(
+    return showAppModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
       builder: (context) => SafeArea(
@@ -2200,7 +2201,7 @@ class _SharedFolderScreenState extends State<_SharedFolderScreen> {
       if (await widget.cloud.isLocal(item)) candidates.add(item);
     }
     if (!mounted) return;
-    final picked = await showModalBottomSheet<CloudItem>(
+    final picked = await showAppModalBottomSheet<CloudItem>(
       context: context,
       showDragHandle: true,
       builder: (sheetContext) => SafeArea(
@@ -2436,10 +2437,9 @@ class _SharedDocumentSectionState extends State<_SharedDocumentSection> {
   Future<void> _manage(CloudDocumentView document) async {
     final service = widget.service;
     final cloud = widget.cloud;
-    await showModalBottomSheet<void>(
+    await showAppModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
       showDragHandle: true,
       builder: (context) {
         if (!mounted || !identical(service, widget.service)) {
@@ -3280,7 +3280,7 @@ class _CloudItemTileState extends State<_CloudItemTile> {
       ).showSnackBar(SnackBar(content: Text(l.cloudNoContacts)));
       return;
     }
-    final peer = await showModalBottomSheet<NodeId>(
+    final peer = await showAppModalBottomSheet<NodeId>(
       context: context,
       showDragHandle: true,
       builder: (context) => SafeArea(
@@ -3411,7 +3411,7 @@ class _CloudItemTileState extends State<_CloudItemTile> {
 
     walk(null, 0);
     final current = widget.service.effectiveFolderId(widget.item);
-    final target = await showModalBottomSheet<String>(
+    final target = await showAppModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
       builder: (context) => SafeArea(

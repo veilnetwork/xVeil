@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../common/safe_page_padding.dart';
 import '../../data/node/managed_node.dart';
 import '../../data/node/node_connect.dart';
 import '../../data/node/node_lifecycle.dart';
@@ -157,7 +158,7 @@ class _NodeConnectScreenState extends ConsumerState<NodeConnectScreen> {
     return Scaffold(
       appBar: AppBar(title: Text(l.nodeConnectTitle)),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: safePagePadding(context, const EdgeInsets.all(16)),
         children: [
           Text(l.nodeConnectHint),
           const SizedBox(height: 16),

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'safe_modal_sheet.dart';
 import '../../data/translation_github_catalog.dart';
 import '../../core/profile_model_work.dart';
 import '../../l10n/app_localizations.dart';
@@ -16,10 +17,9 @@ final translationGithubCatalogProvider = Provider<TranslationGithubCatalog>(
 );
 
 Future<void> showTranslationGithubSheet(BuildContext context) =>
-    showModalBottomSheet<void>(
+    showAppModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
       builder: (_) => const _TranslationGithubSheet(),
     );
 

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../common/safe_modal_sheet.dart';
 import '../common/shown_cause.dart';
 import '../../data/node/proxy_routing.dart';
 import '../../data/transport/oproxy_invite.dart';
@@ -310,10 +311,9 @@ class _ProxyRoutingScreenState extends ConsumerState<ProxyRoutingScreen> {
                         children: [
                           IconButton(
                             tooltip: l.oproxyShareSend,
-                            onPressed: () => showModalBottomSheet<void>(
+                            onPressed: () => showAppModalBottomSheet<void>(
                               context: context,
                               isScrollControlled: true,
-                              useSafeArea: true,
                               builder: (_) => ShareLinkSheet(
                                 title: l.oproxyShareTitle(endpoint.label),
                                 hint: l.oproxyShareAdmissionHint,

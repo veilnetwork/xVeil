@@ -5,11 +5,12 @@
 
 import 'package:flutter/material.dart';
 
+import '../common/safe_modal_sheet.dart';
 import '../../l10n/app_localizations.dart';
 import 'emoji_data.dart';
 
 Future<String?> showEmojiPanel(BuildContext context) =>
-    showModalBottomSheet<String>(
+    showAppModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
       // Cap the sheet: a grid wants height, but the chat must stay visible.

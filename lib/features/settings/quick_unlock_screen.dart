@@ -5,6 +5,7 @@ import '../../domain/storage_locator.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../common/safe_page_padding.dart';
 import '../../core/local_authentication.dart';
 import '../../core/quick_unlock_vault.dart'
     show
@@ -245,7 +246,7 @@ class _QuickUnlockScreenState extends ConsumerState<QuickUnlockScreen> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 600),
             child: ListView(
-              padding: const EdgeInsets.all(16),
+              padding: safePagePadding(context, const EdgeInsets.all(16)),
               children: [
                 HelpLabel(title: l.quickUnlockMethods, help: l.quickUnlockHint),
                 SwitchListTile(

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../common/safe_page_padding.dart';
 import '../../core/ids.dart';
 import '../../domain/group_policy.dart';
 import '../../domain/space_rules.dart';
@@ -145,7 +146,7 @@ class SpaceRulesScreen extends ConsumerWidget {
                         ),
                       )
                     : ListView(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+                        padding: safePagePadding(context, const EdgeInsets.fromLTRB(16, 12, 16, 32)),
                         children: [
                           if (acceptanceRequired)
                             Card(

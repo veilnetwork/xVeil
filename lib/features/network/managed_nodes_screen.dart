@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../common/safe_modal_sheet.dart';
 import '../common/shown_cause.dart';
 import '../common/async_error_view.dart';
 import '../../data/node/managed_node.dart';
@@ -150,11 +151,10 @@ enum _NodeCreateMode { existing, bootstrap, qr }
 
 Future<void> _showManagedNodeCreateChooser(BuildContext context) async {
   final l = AppL10n.of(context);
-  final mode = await showModalBottomSheet<_NodeCreateMode>(
+  final mode = await showAppModalBottomSheet<_NodeCreateMode>(
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
-    useSafeArea: true,
     builder: (sheetContext) => SafeArea(
       child: SingleChildScrollView(
         child: Column(
@@ -211,10 +211,9 @@ Future<void> _showManagedNodeEditor(
   ManagedNode? existing, {
   _NodeCreateMode createMode = _NodeCreateMode.existing,
 }) async {
-  final saved = await showModalBottomSheet<ManagedNode>(
+  final saved = await showAppModalBottomSheet<ManagedNode>(
     context: context,
     isScrollControlled: true,
-    useSafeArea: true,
     showDragHandle: true,
     builder: (_) => _NodeEditSheet(existing: existing, createMode: createMode),
   );
@@ -656,9 +655,7 @@ class _NodeEditSheetState extends ConsumerState<_NodeEditSheet> {
         20,
         0,
         20,
-        20 +
-            MediaQuery.of(context).viewInsets.bottom +
-            MediaQuery.of(context).viewPadding.bottom,
+        20 + MediaQuery.of(context).viewInsets.bottom,
       ),
       child: SingleChildScrollView(
         child: Column(

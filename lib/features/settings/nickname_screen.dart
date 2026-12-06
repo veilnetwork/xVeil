@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../common/safe_page_padding.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/nickname_controller.dart';
@@ -115,7 +116,7 @@ class _NicknameScreenState extends ConsumerState<NicknameScreen> {
         title: Text(l.nicknameTitle),
       ),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: safePagePadding(context, const EdgeInsets.all(16)),
         children: [
           Text(l.nicknameIntro, style: theme.textTheme.bodyMedium),
           const SizedBox(height: 12),

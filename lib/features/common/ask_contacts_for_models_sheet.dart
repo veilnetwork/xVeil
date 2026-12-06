@@ -15,16 +15,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import 'safe_modal_sheet.dart';
 import '../../core/ids.dart';
 import '../../domain/chat.dart' show Contact;
 import '../../l10n/app_localizations.dart';
 import '../../state/cloud_service.dart';
 import '../../state/model_exchange_service.dart';
 
-Future<void> showAskContactsForModels(BuildContext context) => showModalBottomSheet<void>(
+Future<void> showAskContactsForModels(BuildContext context) => showAppModalBottomSheet<void>(
   context: context,
   isScrollControlled: true,
-  useSafeArea: true,
   builder: (context) => const _AskContactsSheet(),
 );
 

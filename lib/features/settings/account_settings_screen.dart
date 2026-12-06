@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../common/safe_modal_sheet.dart';
 import '../../data/storage/storage.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
@@ -34,7 +35,7 @@ class AccountSettingsScreen extends ConsumerWidget {
     final l = AppL10n.of(context);
     final ctrl = ref.read(appControllerProvider.notifier);
     final lease = ctrl.leaseIdentity();
-    await showModalBottomSheet<void>(
+    await showAppModalBottomSheet<void>(
       context: context,
       builder: (sheet) => SafeArea(
         // StatefulBuilder so an in-place anonymity toggle re-renders the row.

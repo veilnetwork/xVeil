@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../common/safe_modal_sheet.dart';
 import '../../core/ids.dart';
 import '../../core/log.dart';
 import '../../data/transport/wire_envelope.dart' show disappearingMarker;
@@ -36,13 +37,12 @@ Future<void> showConversationActions(
     mode: contact.notificationMuteMode,
     until: contact.mutedUntil,
   );
-  await showModalBottomSheet<void>(
+  await showAppModalBottomSheet<void>(
     context: context,
     // Scrollable: rename/pin/mute/mark-read/archive/retention/peer-delete/
     // folders/block/clear/delete no longer fit a short sheet (the phone showed
     // "bottom overflowed by 243px" and the tail actions were unreachable).
     isScrollControlled: true,
-    useSafeArea: true,
     builder: (sheet) => SafeArea(
       child: SingleChildScrollView(
         child: Column(
@@ -368,7 +368,7 @@ Future<void> pickFolders(
   String peerHex,
 ) async {
   final l = AppL10n.of(context);
-  await showModalBottomSheet<void>(
+  await showAppModalBottomSheet<void>(
     context: context,
     builder: (sheet) => SafeArea(
       child: Consumer(
@@ -524,7 +524,7 @@ Future<void> showNotificationPolicySheet(
 }) async {
   final l = AppL10n.of(context);
   final mode = policy.effectiveAt(DateTime.now());
-  await showModalBottomSheet<void>(
+  await showAppModalBottomSheet<void>(
     context: context,
     builder: (sheet) => SafeArea(
       child: Column(

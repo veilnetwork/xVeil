@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../common/safe_modal_sheet.dart';
 import '../../data/node/managed_node.dart';
 import '../../data/node/node_auto_update.dart';
 import '../../data/node/node_lifecycle.dart';
@@ -191,10 +192,9 @@ class NodeManagementScreen extends ConsumerWidget {
         ).showSnackBar(SnackBar(content: Text(l.nodeShareEntryNone)));
         return;
       }
-      await showModalBottomSheet<void>(
+      await showAppModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
-        useSafeArea: true,
         builder: (_) => ShareLinkSheet(
           title: l.nodeShareEntryTitle(node.label),
           hint: l.nodeShareEntryHint,

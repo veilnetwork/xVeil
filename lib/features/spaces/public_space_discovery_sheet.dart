@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../common/safe_modal_sheet.dart';
 import '../../core/ids.dart';
 import '../../core/diagnostic_journal.dart';
 import '../../core/diagnostic_space_discovery.dart';
@@ -11,10 +12,9 @@ import '../../l10n/app_localizations.dart';
 import '../../state/group_service_providers.dart';
 
 Future<String?> showPublicSpaceDiscoverySheet(BuildContext context) =>
-    showModalBottomSheet<String>(
+    showAppModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
       builder: (_) => const FractionallySizedBox(
         heightFactor: 0.92,
         child: PublicSpaceDiscoverySheet(),

@@ -13,6 +13,7 @@ import 'package:go_router/go_router.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:veil_media/veil_media.dart' show VeilVnotePlayer;
 
+import '../common/safe_modal_sheet.dart';
 import '../../state/whisper_model_controller.dart';
 import '../common/async_error_view.dart';
 import '../common/attachment_image.dart';
@@ -1299,7 +1300,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// unencrypted file on disk (with a warning).
   Future<void> _showDownloadMenu(Message m, String cid) async {
     final l = AppL10n.of(context);
-    final choice = await showModalBottomSheet<String>(
+    final choice = await showAppModalBottomSheet<String>(
       context: context,
       builder: (sheet) => SafeArea(
         child: Column(
@@ -1624,12 +1625,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final fileHeld =
         m.isFile && fileKey != null && await _storage.hasFile(fileKey);
     if (!mounted) return;
-    await showModalBottomSheet<void>(
+    await showAppModalBottomSheet<void>(
       context: context,
       // Scrollable: with reply/forward/select/copy/edit/delete/history/info the
       // action list can exceed a short sheet (small screens / large text).
       isScrollControlled: true,
-      useSafeArea: true,
       builder: (sheet) => SafeArea(
         child: SingleChildScrollView(
           child: Column(
@@ -1917,7 +1917,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     c.peer.nodeId != self,
               )
               .toList(growable: false);
-    return showModalBottomSheet<NodeId>(
+    return showAppModalBottomSheet<NodeId>(
       context: context,
       builder: (sheet) => SafeArea(
         child: Column(
@@ -2219,7 +2219,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   void _showMessageInfo(Message m) {
     final l = AppL10n.of(context);
     final own = m.direction == MessageDirection.outgoing;
-    showModalBottomSheet<void>(
+    showAppModalBottomSheet<void>(
       context: context,
       builder: (sheet) => SafeArea(
         child: Padding(
@@ -2279,10 +2279,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final theme = Theme.of(context);
     final versions = await _storage.loadMessageHistory(widget.peerHex, m.id);
     if (!mounted) return;
-    await showModalBottomSheet<void>(
+    await showAppModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
       builder: (sheet) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(20),

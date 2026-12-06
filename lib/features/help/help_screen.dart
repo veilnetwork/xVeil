@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../common/safe_page_padding.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 
@@ -89,7 +90,7 @@ class HelpScreen extends StatelessWidget {
         title: Text(l.navHelp),
       ),
       body: ListView(
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        padding: safePagePadding(context, const EdgeInsets.symmetric(vertical: 8)),
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),

@@ -937,11 +937,10 @@ Future<void> _pickTranscriptLanguage(
   String? current,
 }) async {
   final l = AppL10n.of(context);
-  final chosen = await showModalBottomSheet<String>(
+  final chosen = await showAppModalBottomSheet<String>(
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
-    useSafeArea: true,
     builder: (sheet) => SafeArea(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -2663,11 +2662,10 @@ Future<void> _pickTranslationLanguage(
   String? current,
 }) async {
   final l = AppL10n.of(context);
-  final chosen = await showModalBottomSheet<String>(
+  final chosen = await showAppModalBottomSheet<String>(
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
-    useSafeArea: true,
     builder: (sheet) => SafeArea(
       child: Column(
         mainAxisSize: MainAxisSize.min,

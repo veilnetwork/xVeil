@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../common/safe_page_padding.dart';
 import '../../domain/theme_spec.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
@@ -73,7 +74,7 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
         title: Text(l.themeTitle),
       ),
       body: ListView(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        padding: safePagePadding(context, const EdgeInsets.symmetric(horizontal: 16, vertical: 8)),
         children: [
           Text(l.themeSubtitle, style: Theme.of(context).textTheme.bodyMedium),
           const SizedBox(height: 8),

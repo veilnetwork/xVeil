@@ -583,7 +583,7 @@ void main() {
     final sheet = src.substring(src.indexOf('Future<void> showAddContactSheet'));
 
     final lease = sheet.indexOf('final lease = app.leaseIdentity();');
-    final shown = sheet.indexOf('showModalBottomSheet<void>(');
+    final shown = sheet.indexOf('showAppModalBottomSheet<void>(');
     expect(lease, greaterThan(-1), reason: 'the sheet takes no identity lease');
     expect(
       lease,

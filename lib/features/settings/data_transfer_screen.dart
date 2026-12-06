@@ -20,6 +20,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../common/safe_page_padding.dart';
 import '../../core/log.dart';
 import '../../core/document_export.dart';
 import '../../state/data_export_destination.dart';
@@ -522,7 +523,7 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
         title: Text(l.transferTitle),
       ),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: safePagePadding(context, const EdgeInsets.all(16)),
         children: [
           Text(l.transferIntro, style: theme.textTheme.bodyMedium),
           const SizedBox(height: 24),

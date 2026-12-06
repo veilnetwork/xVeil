@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/legacy.dart';
 import 'package:go_router/go_router.dart';
 import 'package:veil_flutter/veil_flutter.dart' as veil;
 
+import '../common/safe_modal_sheet.dart';
 import '../common/shown_cause.dart';
 import '../common/async_error_view.dart';
 import '../../core/ids.dart';
@@ -393,10 +394,9 @@ Future<void> showAddContactSheet(BuildContext context, WidgetRef ref) async {
   final storage = ref.read(storageProvider);
   final messaging = ref.read(messagingServiceProvider);
 
-  await showModalBottomSheet<void>(
+  await showAppModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    useSafeArea: true,
     showDragHandle: true,
     builder: (sheetCtx) {
       // Closes the sheet and reports nothing: an operation that did not happen
@@ -836,7 +836,7 @@ Future<void> folderMenu(
   ChatFolder f,
 ) async {
   final l = AppL10n.of(context);
-  await showModalBottomSheet<void>(
+  await showAppModalBottomSheet<void>(
     context: context,
     builder: (sheet) => SafeArea(
       child: Column(

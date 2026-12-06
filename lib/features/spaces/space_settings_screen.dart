@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 
+import '../common/safe_page_padding.dart';
+import '../common/safe_modal_sheet.dart';
 import '../../core/ids.dart';
 import '../../domain/chat.dart';
 import '../../domain/group.dart';
@@ -322,10 +324,9 @@ class _SpaceSettingsScreenState extends ConsumerState<SpaceSettingsScreen> {
     List<SpaceChannel> channels,
     GroupService service,
     List<Conversation> conversations,
-  ) => showModalBottomSheet<void>(
+  ) => showAppModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    useSafeArea: true,
     builder: (sheetContext) {
       final l = AppL10n.of(sheetContext);
       return FractionallySizedBox(
@@ -1514,7 +1515,7 @@ class _SpaceSettingsScreenState extends ConsumerState<SpaceSettingsScreen> {
                 child: SizedBox(
                   width: constraints.maxWidth > 760 ? 720 : null,
                   child: ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+                    padding: safePagePadding(context, const EdgeInsets.fromLTRB(16, 12, 16, 32)),
                     children: [
                       Card(
                         child: Column(

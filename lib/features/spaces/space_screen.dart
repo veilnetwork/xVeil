@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../common/safe_modal_sheet.dart';
 import '../../core/ids.dart';
 import '../../domain/call_signal.dart';
 import '../../domain/chat.dart';
@@ -470,7 +471,7 @@ class SpaceScreen extends ConsumerWidget {
     required bool canManageRetention,
   }) async {
     final l = AppL10n.of(context);
-    final action = await showModalBottomSheet<_SpaceChannelAction>(
+    final action = await showAppModalBottomSheet<_SpaceChannelAction>(
       context: context,
       builder: (sheet) => SafeArea(
         child: Column(
@@ -749,7 +750,7 @@ class SpaceScreen extends ConsumerWidget {
     if (campaigns.length == 1) {
       campaign = campaigns.single;
     } else {
-      campaign = await showModalBottomSheet<SpaceRecommendationCampaign>(
+      campaign = await showAppModalBottomSheet<SpaceRecommendationCampaign>(
         context: context,
         builder: (sheet) => SafeArea(
           child: SizedBox(
@@ -778,7 +779,7 @@ class SpaceScreen extends ConsumerWidget {
               !state.isMember(conversation.peer.nodeId),
         )
         .toList();
-    final recipient = await showModalBottomSheet<Contact>(
+    final recipient = await showAppModalBottomSheet<Contact>(
       context: context,
       builder: (sheet) => SafeArea(
         child: SizedBox(

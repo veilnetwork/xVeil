@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:veil_flutter/veil_flutter.dart' show VeilException;
 
+import '../common/safe_modal_sheet.dart';
 import '../common/help_label.dart';
 import '../../core/log.dart';
 import '../../core/bounded_file.dart';
@@ -429,10 +430,9 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
     final svc = ref.read(groupServiceProvider);
     final stack = ref.read(realStackProvider);
     if (svc == null || stack == null) return;
-    final changed = await showModalBottomSheet<bool>(
+    final changed = await showAppModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
       builder: (_) => _SourceLinkSheet(
         service: svc,
         stack: stack,
@@ -456,10 +456,9 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   Future<void> _showRecoveryExport() async {
     final svc = ref.read(groupServiceProvider);
     if (svc == null) return;
-    await showModalBottomSheet<void>(
+    await showAppModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
       builder: (_) =>
           _RecoveryExportSheet(service: svc, credentialKind: _credentialKind),
     );
@@ -471,10 +470,9 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   Future<void> _showRecoveryImport() async {
     final svc = ref.read(groupServiceProvider);
     if (svc == null) return;
-    final changed = await showModalBottomSheet<bool>(
+    final changed = await showAppModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
       builder: (_) => _RecoveryImportSheet(service: svc),
     );
     if (changed == true) await _reload();
@@ -484,10 +482,9 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
     final svc = ref.read(groupServiceProvider);
     final stack = ref.read(realStackProvider);
     if (svc == null || stack == null) return;
-    final changed = await showModalBottomSheet<bool>(
+    final changed = await showAppModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
       builder: (_) => _TargetLinkSheet(
         service: svc,
         stack: stack,
@@ -529,10 +526,9 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   /// else from a sibling does: gradually, and only while both are online.
   Future<void> _pullHistory(NodeId device) async {
     final l = AppL10n.of(context);
-    final ask = await showModalBottomSheet<DeviceHistoryAsk>(
+    final ask = await showAppModalBottomSheet<DeviceHistoryAsk>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
       showDragHandle: true,
       builder: (sheet) => _HistoryAskSheet(device: device, ref: ref),
     );
@@ -2427,10 +2423,9 @@ class _HistoryAskSheetState extends State<_HistoryAskSheet> {
     final all = _contacts;
     if (all == null || all.isEmpty) return;
     final chosen = Set<String>.from(_peers ?? all.map((c) => c.nodeId.hex));
-    final result = await showModalBottomSheet<Set<String>>(
+    final result = await showAppModalBottomSheet<Set<String>>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
       showDragHandle: true,
       builder: (sheet) => StatefulBuilder(
         builder: (_, setSheet) => SafeArea(

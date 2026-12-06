@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../common/safe_modal_sheet.dart';
 import '../../data/node/node_controller.dart';
 import '../../data/node/device_delegation_health.dart';
 import '../../data/node/proxy_routing.dart';
@@ -27,11 +28,10 @@ Future<void> showSecurityCenterSheet(
   BuildContext context,
   WidgetRef ref,
 ) async {
-  await showModalBottomSheet<void>(
+  await showAppModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
-    useSafeArea: true,
     builder: (_) => const _SecurityCenterSheet(),
   );
 }

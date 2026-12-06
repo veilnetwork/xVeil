@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../common/safe_modal_sheet.dart';
 import '../../core/log.dart';
 import '../../domain/cloud.dart';
 import '../../l10n/app_localizations.dart';
@@ -56,7 +57,7 @@ Future<CloudItem?> pickCloudAttachment(
       if (item.id != excludeItemId) item,
   ];
   if (!context.mounted) return null;
-  final choice = await showModalBottomSheet<Object>(
+  final choice = await showAppModalBottomSheet<Object>(
     context: context,
     showDragHandle: true,
     builder: (sheet) => SafeArea(

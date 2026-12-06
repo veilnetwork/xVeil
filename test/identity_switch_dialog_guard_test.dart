@@ -61,6 +61,7 @@ void main() {
       final awaitsADialog =
           body.contains('await showDialog') ||
           body.contains('await showModalBottomSheet') ||
+          body.contains('await showAppModalBottomSheet') ||
           body.contains('await pickNotificationMutePolicy(') ||
           body.contains('await confirmChatDeleteDialog(');
       final writes =

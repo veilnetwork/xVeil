@@ -5,6 +5,7 @@
 
 import 'package:flutter/material.dart';
 
+import '../common/safe_modal_sheet.dart';
 import '../../l10n/app_localizations.dart';
 
 /// Invert a 1:1 reactions record `{reactorHex: emoji}` into
@@ -28,10 +29,9 @@ Future<void> showReactorsSheet(
   final sections =
       namesByEmoji.entries.where((e) => e.value.isNotEmpty).toList()
         ..sort((a, b) => b.value.length.compareTo(a.value.length));
-  return showModalBottomSheet<void>(
+  return showAppModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    useSafeArea: true,
     builder: (context) {
       final l = AppL10n.of(context);
       return SafeArea(
