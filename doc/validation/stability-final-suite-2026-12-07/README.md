@@ -143,3 +143,19 @@ The test process was stopped and the debug forward removed.
 
 Evidence: `/private/tmp/xveil-final-android-qa.CkWNEF/poco-final-biometric-result.json`.
 The primary app and its data were unchanged.
+
+### Final Windows 10 cold startup
+
+With the user's restored VM connection, confirmed Windows 10 build
+19045 and a running interactive desktop. Transferred only the prepared
+40.99 MB release-mode test archive; no compiler or build cache was
+installed in the VM. Verified the SHA-256 of the extracted AOT and
+native DLL against the Windows 11 producer's record before launching.
+The physical VM opened an application window and loaded
+`veilclient_ffi.dll` and `hidden_volume_ffi.dll` from the exact matched
+bundle. The stand reported no startup exception and its process exited.
+The temporary scheduled task was removed and no owned process remained.
+
+Evidence: `/private/tmp/xveil-final-windows.PbV32N/win10-final-abi-smoke-result.json`.
+This verifies current Windows 10 application startup and native loading;
+cross-device signaling/media remains a separate live-network check.
