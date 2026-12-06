@@ -150,3 +150,30 @@ message receipt. Its shutdown removes the first runtime's leased
 directory contents and closes all runtime instances. Evidence:
 `headless-local.log` in the same opt-in directory. Production code
 was unchanged by this fixture adjustment.
+
+## macOS AOT cold launch
+
+Built the application source at `2ee1f91ec` using
+`TMPDIR=/private/tmp/ scripts/build-macos-adhoc.sh release` with the
+qualified Veil/HV libraries (hashes rechecked, no native overrides
+from another checkout). This is an ad-hoc ARM64 stand, without the
+packet-tunnel entitlement; the pinned embedded library was built
+with the private testnet feature, not as a production distribution.
+Xcode build and bundle signing succeeded.
+
+A separate copy of the app was assigned bundle identifier
+`network.veil.xveil.stabilitystand20261206`, re-signed with the
+existing no-VPN sandbox entitlements, and independently verified
+with `codesign --verify --deep --strict`. It was launched with a
+fresh `stability-final` profile. The process stayed alive for 21
+seconds; CoreGraphics reported its visible 800-by-632 window and
+the open-file list confirmed the separate sandbox container and
+profile. Window screenshot capture was unavailable, so no claim
+about the rendered contents or onboarding interaction is made.
+No identity was created. The owned process was terminated and
+verified exited; no personal profile was opened or installation
+replaced. Logs, source revision and signed-bundle hashes are in
+`/private/tmp/xveil-final-macos-stand.ZDYT8A/`.
+
+Android devices remained absent from ADB. Windows and Android
+interactive qualification still requires device availability.
