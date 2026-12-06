@@ -157,3 +157,11 @@ build-support checks, all successful. Windows/Linux path selection and
 failure preservation have automated fixtures; the new native loader check
 still needs actual Windows/Linux qualification before describing those
 platforms as verified. No build was published.
+
+The Linux-specific packaging branch was additionally exercised under a
+local ARM64 Linux container, with Python 3.13 and a real C compiler.
+All eight ABI regressions passed, including compiling a matching ELF,
+loading it through the artifact gate, compiling a stale replacement,
+and requiring the failed publication to preserve the previous directory.
+The container was isolated from the network and removed after the test.
+This qualifies the Linux loader gate, not a full Flutter Linux application.

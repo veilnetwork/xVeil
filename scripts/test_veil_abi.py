@@ -1,5 +1,7 @@
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -104,6 +106,31 @@ class VeilAbiTest(unittest.TestCase):
                     _publish_directory(source, previous, target="windows")
             self.assertEqual((previous / "preserved").read_bytes(), b"previous")
             self.assertFalse(list(root.glob(".xveil-aot-publish-*")))
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"),
+                         "Requires a native Linux C compiler and loader")
+    def test_linux_loader_rejects_real_stale_shared_library_before_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = root / "bundle"
+            library = bundle / "lib/libveilclient_ffi.so"
+            library.parent.mkdir(parents=True)
+            source = root / "fixture.c"
+
+            def compile_hash(value):
+                source.write_text(f'const char *veil_abi_contract_hash(void) {{ return "{value}"; }}')
+                subprocess.run(["cc", "-fPIC", "-shared", str(source), "-o", str(library)],
+                               check=True, capture_output=True)
+
+            compile_hash(read_contract().decode())
+            _check_desktop_veil_abi(bundle, "linux")
+            previous = root / "previous"
+            previous.mkdir()
+            (previous / "preserved").write_bytes(b"previous")
+            compile_hash("0" * 64)
+            with self.assertRaises(subprocess.CalledProcessError):
+                _publish_directory(bundle, previous, target="linux")
+            self.assertEqual((previous / "preserved").read_bytes(), b"previous")
 
 
 if __name__ == "__main__":
