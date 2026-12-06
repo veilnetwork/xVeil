@@ -1115,11 +1115,12 @@ Future<BootstrapResult> _bootstrapOverrides({
         ),
       ),
     );
-    devLog(
-      () =>
-          'xVeil[real]: embedded node unavailable '
-          '(veilLoaded=${ensureVeilClientLoaded()} embedded=${embeddedNodeAvailable()})',
-    );
+    // Runtime admission already established that the embedded path is not
+    // available. Do not attempt another FFI lookup while formatting the
+    // diagnostic: a failed dlopen left no verified handle, and probing it
+    // here used to turn the intended offline boot into a startup exception
+    // only in diagnostic builds.
+    devLog(() => 'xVeil[real]: embedded node unavailable');
   }
 
   return (
