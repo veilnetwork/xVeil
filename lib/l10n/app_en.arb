@@ -4062,5 +4062,8 @@
   "trustedDeviceForgetFailed": "Could not confirm removal of the trusted-device key. Automatic renewal is disabled for this session. Retry in My devices.",
   "trustedDeviceForgotten": "Trusted-device access removed.",
   "trustedDeviceRenewed": "Device credential renewed automatically.",
-  "transferExportSectionsSkipped": "The archive may be incomplete: some group or cloud data was unavailable or exceeded the archive limits."
+  "transferExportSectionsSkipped": "The archive may be incomplete: some group or cloud data was unavailable or exceeded the archive limits.",
+  "transferEstimateIncomplete": "Some group or cloud data could not be counted. The estimate is partial; export will try to read it again.",
+  "transferEstimateUnknown": "Size has not been counted. Export can still be attempted.",
+  "transferRetryEstimate": "Retry size estimate"
 }

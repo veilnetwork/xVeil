@@ -9092,4 +9092,15 @@ class AppL10nEn extends AppL10n {
   @override
   String get transferExportSectionsSkipped =>
       'The archive may be incomplete: some group or cloud data was unavailable or exceeded the archive limits.';
+
+  @override
+  String get transferEstimateIncomplete =>
+      'Some group or cloud data could not be counted. The estimate is partial; export will try to read it again.';
+
+  @override
+  String get transferEstimateUnknown =>
+      'Size has not been counted. Export can still be attempted.';
+
+  @override
+  String get transferRetryEstimate => 'Retry size estimate';
 }

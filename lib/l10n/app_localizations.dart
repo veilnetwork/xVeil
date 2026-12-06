@@ -15611,6 +15611,24 @@ abstract class AppL10n {
   /// In en, this message translates to:
   /// **'The archive may be incomplete: some group or cloud data was unavailable or exceeded the archive limits.'**
   String get transferExportSectionsSkipped;
+
+  /// No description provided for @transferEstimateIncomplete.
+  ///
+  /// In en, this message translates to:
+  /// **'Some group or cloud data could not be counted. The estimate is partial; export will try to read it again.'**
+  String get transferEstimateIncomplete;
+
+  /// No description provided for @transferEstimateUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Size has not been counted. Export can still be attempted.'**
+  String get transferEstimateUnknown;
+
+  /// No description provided for @transferRetryEstimate.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry size estimate'**
+  String get transferRetryEstimate;
 }
 
 class _AppL10nDelegate extends LocalizationsDelegate<AppL10n> {

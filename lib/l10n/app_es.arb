@@ -3523,5 +3523,8 @@
   "trustedDeviceForgetFailed": "No se pudo confirmar la retirada de la clave. La renovación automática está desactivada durante esta sesión. Inténtalo de nuevo en Mis dispositivos.",
   "trustedDeviceForgotten": "Se retiró la confianza del dispositivo.",
   "trustedDeviceRenewed": "Credencial del dispositivo renovada automáticamente.",
-  "transferExportSectionsSkipped": "El archivo puede estar incompleto: algunos datos de grupos o de la nube no estaban disponibles o superaban los límites del formato."
+  "transferExportSectionsSkipped": "El archivo puede estar incompleto: algunos datos de grupos o de la nube no estaban disponibles o superaban los límites del formato.",
+  "transferEstimateIncomplete": "No se pudieron contar algunos datos de grupos o de la nube. La estimación es parcial; se intentarán leer de nuevo al exportar.",
+  "transferEstimateUnknown": "No se ha calculado el tamaño. Aún se puede intentar exportar.",
+  "transferRetryEstimate": "Volver a calcular el tamaño"
 }

@@ -9169,4 +9169,15 @@ class AppL10nRu extends AppL10n {
   @override
   String get transferExportSectionsSkipped =>
       'Архив может быть неполным: часть данных сообществ или облака недоступна либо превышает ограничения формата.';
+
+  @override
+  String get transferEstimateIncomplete =>
+      'Часть данных сообществ или облака не удалось подсчитать. Оценка неполная; при экспорте приложение попробует прочитать их снова.';
+
+  @override
+  String get transferEstimateUnknown =>
+      'Размер не подсчитан. Можно попробовать выполнить экспорт.';
+
+  @override
+  String get transferRetryEstimate => 'Повторить подсчёт размера';
 }

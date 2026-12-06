@@ -65,6 +65,11 @@ class DataTransferScreen extends ConsumerStatefulWidget {
 
 class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
   DataExportPlan? _plan;
+  bool _planLoading = true;
+  String? _planError;
+  int _planGeneration = 0;
+  IdentityLease? _estimateLease;
+  Storage? _estimateStorage;
 
   /// Which secret opens the credential this archive will carry — 'phrase',
   /// 'certificate', or null when this identity has no credential at all.
@@ -114,9 +119,16 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
     ref.listenManual(appControllerProvider, (_, _) {
       final lease = _exportLease;
       if (lease != null && !ref.holdsIdentity(lease)) _cancelExport();
+      final estimate = _estimateLease;
+      if (estimate != null && !ref.holdsIdentity(estimate)) {
+        _retireEstimate();
+      }
     });
     ref.listenManual(storageProvider, (previous, next) {
       if (previous != null && !identical(previous, next)) _cancelExport();
+      if (_estimateStorage != null && !identical(_estimateStorage, next)) {
+        _retireEstimate();
+      }
     });
     unawaited(_loadPlan());
     unawaited(_loadCredentialKind());
@@ -215,11 +227,33 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
     ?ref.read(cloudCapabilityServiceProvider),
   ];
 
+  void _retireEstimate() {
+    final generation = ++_planGeneration;
+    _estimateLease = null;
+    _estimateStorage = null;
+    // A provider change can arrive during a build. Retire its evidence
+    // immediately, then update the view outside that build.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || generation != _planGeneration) return;
+      setState(() {
+        _plan = null;
+        _planError = null;
+        _planLoading = false;
+        _credentialKind = null;
+      });
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   Future<void> _loadPlan() async {
+    final generation = ++_planGeneration;
     final lease = ref.leaseIdentity();
     final storage = _storage;
+    _estimateLease = lease;
+    _estimateStorage = storage;
     bool current() =>
         mounted &&
+        generation == _planGeneration &&
         ref.holdsIdentity(lease) &&
         identical(ref.read(storageProvider), storage);
     void check() {
@@ -227,19 +261,28 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
     }
 
     try {
-      final owner = await _operationOwner();
-      check();
-      final plan = await DataExporter(
-        storage: storage,
-        nodeIdHex: owner.selfHex,
-        syncedSettingKeys: ref
-            .read(deviceSettingsSyncHubProvider)
-            .syncedKeys
-            .toSet(),
-      ).plan(checkCurrent: check);
-      if (current()) setState(() => _plan = plan);
+      final plan = await (() async {
+        final owner = await _operationOwner();
+        check();
+        return _exporterFor(owner, preview: true).plan(checkCurrent: check);
+      })().timeout(const Duration(seconds: 30));
+      if (current()) {
+        setState(() {
+          _plan = plan;
+          _planLoading = false;
+          _planError = null;
+        });
+      }
     } catch (e) {
-      if (current()) setState(() => _error = shownCause(e, kind: 'transfer'));
+      if (current()) {
+        // A timed-out estimate may have an actual read pending. Fence its
+        // continuation without pretending that the storage call stopped.
+        _planGeneration++;
+        setState(() {
+          _planLoading = false;
+          _planError = shownCause(e, kind: 'transfer');
+        });
+      }
     }
   }
 
@@ -252,10 +295,92 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
     }
   }
 
+  /// Preview and export must consult the same admitted profile's sources.
+  /// A preview has a shorter optional-source deadline and is never a gate
+  /// for an actual attempt to export the user's data.
+  DataExporter _exporterFor(
+    ({IdentityLease lease, Storage storage, String selfHex, String deviceHex})
+    owner, {
+    bool preview = false,
+  }) {
+    var unavailable = false;
+    final groups = _readOptionalExportSource(
+      () => ref.read(groupServiceProvider),
+      () => unavailable = true,
+    );
+    final realProfile =
+        ref.read(deniableBootProvider) != null ||
+        ref.read(veilTransportProvider) is FailClosedTransport;
+    final cloudService = _readOptionalExportSource(
+      () => ref.read(cloudServiceProvider),
+      () {
+        if (!realProfile) unavailable = true;
+      },
+    );
+    final capabilityService = _readOptionalExportSource(
+      () => ref.read(cloudCapabilityServiceProvider),
+      () {
+        if (!realProfile) unavailable = true;
+      },
+    );
+    final cloud = <ArchiveCloudReader>[
+      if (cloudService != null)
+        cloudService
+      else if (realProfile)
+        LocalArchiveCloudReader(
+          () => CloudService.readLocalArchiveEvents(owner.storage),
+        ),
+      if (capabilityService != null)
+        capabilityService
+      else if (realProfile)
+        LocalArchiveCloudReader(
+          () => CloudCapabilityService.readLocalArchiveEvents(owner.storage),
+        ),
+    ];
+    if (realProfile && groups == null) unavailable = true;
+    final health = ref.read(deviceDelegationHealthProvider).state;
+    final offlineRecovery =
+        ref.read(veilTransportProvider) is FailClosedTransport ||
+        health == DeviceDelegationState.expired ||
+        health == DeviceDelegationState.unavailable;
+    return DataExporter(
+      storage: owner.storage,
+      nodeIdHex: owner.selfHex,
+      localDeviceNodeIdHex: owner.deviceHex,
+      syncedSettingKeys: ref
+          .read(deviceSettingsSyncHubProvider)
+          .syncedKeys
+          .toSet(),
+      groups: groups,
+      cloud: cloud,
+      optionalSectionsUnavailable: unavailable,
+      optionalReadTimeout: preview
+          ? const Duration(seconds: 5)
+          : offlineRecovery
+          ? const Duration(seconds: 15)
+          : null,
+    );
+  }
+
+  void _retryPlan() {
+    if (_planLoading || _transferInProgress) return;
+    setState(() {
+      _plan = null;
+      _planLoading = true;
+      _planError = null;
+    });
+    unawaited(_loadPlan());
+    unawaited(_loadCredentialKind());
+  }
+
   Future<void> _export({required bool sealed}) async {
     if (_transferInProgress) return;
     final l = AppL10n.of(context);
     setState(() {
+      if (_planLoading) {
+        _planGeneration++;
+        _planLoading = false;
+      }
       _exporting = true;
       _busy = l.transferWorking;
       _result = null;
@@ -272,60 +397,7 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
       if (!mounted || !_stillOurs(owner.lease, l)) return;
       // Capture every source before a password dialog or native picker can
       // outlive this identity. The sink checks the lease around awaited I/O.
-      var unavailable = false;
-      final groups = _readOptionalExportSource(
-        () => ref.read(groupServiceProvider),
-        () => unavailable = true,
-      );
-      final realProfile = ref.read(deniableBootProvider) != null ||
-          ref.read(veilTransportProvider) is FailClosedTransport;
-      final cloudService = _readOptionalExportSource(
-        () => ref.read(cloudServiceProvider),
-        () {
-          if (!realProfile) unavailable = true;
-        },
-      );
-      final capabilityService = _readOptionalExportSource(
-        () => ref.read(cloudCapabilityServiceProvider),
-        () {
-          if (!realProfile) unavailable = true;
-        },
-      );
-      final cloud = <ArchiveCloudReader>[
-        if (cloudService != null)
-          cloudService
-        else if (realProfile)
-          LocalArchiveCloudReader(
-            () => CloudService.readLocalArchiveEvents(owner.storage),
-          ),
-        if (capabilityService != null)
-          capabilityService
-        else if (realProfile)
-          LocalArchiveCloudReader(
-            () => CloudCapabilityService.readLocalArchiveEvents(owner.storage),
-          ),
-      ];
-      if (realProfile && groups == null) unavailable = true;
-      final health = ref.read(deviceDelegationHealthProvider).state;
-      final offlineRecovery =
-          ref.read(veilTransportProvider) is FailClosedTransport ||
-          health == DeviceDelegationState.expired ||
-          health == DeviceDelegationState.unavailable;
-      final exporter = DataExporter(
-        storage: owner.storage,
-        nodeIdHex: owner.selfHex,
-        localDeviceNodeIdHex: owner.deviceHex,
-        syncedSettingKeys: ref
-            .read(deviceSettingsSyncHubProvider)
-            .syncedKeys
-            .toSet(),
-        groups: groups,
-        cloud: cloud,
-        optionalSectionsUnavailable: unavailable,
-        optionalReadTimeout: offlineRecovery
-            ? const Duration(seconds: 15)
-            : null,
-      );
+      final exporter = _exporterFor(owner);
       final pick = ref.read(exportDocumentPickerProvider);
       final includeIdentity = _includeIdentity, includeFiles = _includeFiles;
       String? password;
@@ -610,9 +682,8 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
 
           Text(l.transferExportTitle, style: theme.textTheme.titleMedium),
           const SizedBox(height: 8),
-          if (plan == null)
-            const LinearProgressIndicator()
-          else ...[
+          if (_planLoading) const LinearProgressIndicator(),
+          if (plan != null) ...[
             Text(
               l.transferContents(
                 plan.contacts,
@@ -636,111 +707,139 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
-            const SizedBox(height: 8),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              value: _includeFiles,
-              onChanged: _transferInProgress
-                  ? null
-                  : (v) => setState(() => _includeFiles = v),
-              title: Text(l.transferIncludeFiles),
-              // The two sizes, side by side: this is the question being asked.
-              subtitle: Text(
-                l.transferSizes(
-                  _mb(plan.estimatedBytesWithoutFiles),
-                  _mb(plan.estimatedBytesWithFiles),
-                  plan.files,
-                ),
-              ),
-            ),
-            if (plan.oversizeFiles > 0)
+            if (plan.unavailableSections) ...[
               Text(
-                l.transferOversizeFiles(plan.oversizeFiles),
+                l.transferEstimateIncomplete,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.error,
                 ),
               ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              value: _includeIdentity,
-              onChanged: _transferInProgress
-                  ? null
-                  : (v) => setState(() => _includeIdentity = v),
-              title: Text(l.transferIncludeIdentity),
-              subtitle: Text(l.transferIncludeIdentityHint),
-            ),
-            // WHICH SECRET THE FUTURE RESTORE WILL ASK FOR, said while the
-            // person can still go and find it.
-            //
-            // The archive carries the identity key LOCKED, and the key to that
-            // lock is not in the file and is not the archive password. Someone
-            // who exports with the identity and never kept their code has a
-            // backup that restores their conversations and somebody else's
-            // address — and learns it on the day they need it. Reported from
-            // the field: "при экспорте даже не пишет, что нужно код
-            // восстановления сохранить".
-            if (_includeIdentity && _credentialKind != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text(
-                  _credentialKind == 'certificate'
-                      ? l.transferIdentityNeedsCode
-                      : l.transferIdentityNeedsPhrase,
-                  // BOLD AND IN THE ERROR COLOUR, asked for in as many words:
-                  // "а вообще не видна". It was `bodySmall` in the primary
-                  // colour, which on this screen is the same teal as every
-                  // ordinary label — so the one sentence that decides whether
-                  // a backup is worth anything read as a caption. This is not
-                  // a caption: someone who exports without their code has a
-                  // file that restores somebody else's address.
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.error,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
+              TextButton.icon(
+                onPressed: _transferInProgress ? null : _retryPlan,
+                icon: const Icon(Icons.refresh),
+                label: Text(l.transferRetryEstimate),
               ),
-            if (_includeIdentity)
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.errorContainer,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  l.transferIdentityWarning,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onErrorContainer,
-                  ),
-                ),
-              ),
-            const SizedBox(height: 12),
-            if (_exporting && _busy != null) ...[
-              const LinearProgressIndicator(),
-              const SizedBox(height: 8),
-              Text(_busy!),
-              const SizedBox(height: 8),
             ],
-            Wrap(
-              spacing: 12,
-              runSpacing: 8,
-              children: [
-                OutlinedButton.icon(
-                  onPressed: _transferInProgress
-                      ? null
-                      : () => _export(sealed: false),
-                  icon: const Icon(Icons.lock_open_outlined),
-                  label: Text(l.transferExportOpen),
+          ] else if (!_planLoading) ...[
+            if (_planError != null)
+              Text(
+                _planError!,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.error,
                 ),
-                FilledButton.icon(
-                  onPressed: _transferInProgress
-                      ? null
-                      : () => _export(sealed: true),
-                  icon: const Icon(Icons.lock_outline),
-                  label: Text(l.transferExportSealed),
-                ),
-              ],
+              ),
+            TextButton.icon(
+              onPressed: _transferInProgress ? null : _retryPlan,
+              icon: const Icon(Icons.refresh),
+              label: Text(l.transferRetryEstimate),
             ),
           ],
+          const SizedBox(height: 8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _includeFiles,
+            onChanged: _transferInProgress
+                ? null
+                : (v) => setState(() => _includeFiles = v),
+            title: Text(l.transferIncludeFiles),
+            // The two sizes, side by side: this is the question being asked.
+            subtitle: Text(
+              plan == null
+                  ? l.transferEstimateUnknown
+                  : l.transferSizes(
+                      _mb(plan.estimatedBytesWithoutFiles),
+                      _mb(plan.estimatedBytesWithFiles),
+                      plan.files,
+                    ),
+            ),
+          ),
+          if (plan != null && plan.oversizeFiles > 0)
+            Text(
+              l.transferOversizeFiles(plan.oversizeFiles),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.error,
+              ),
+            ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _includeIdentity,
+            onChanged: _transferInProgress
+                ? null
+                : (v) => setState(() => _includeIdentity = v),
+            title: Text(l.transferIncludeIdentity),
+            subtitle: Text(l.transferIncludeIdentityHint),
+          ),
+          // WHICH SECRET THE FUTURE RESTORE WILL ASK FOR, said while the
+          // person can still go and find it.
+          //
+          // The archive carries the identity key LOCKED, and the key to that
+          // lock is not in the file and is not the archive password. Someone
+          // who exports with the identity and never kept their code has a
+          // backup that restores their conversations and somebody else's
+          // address — and learns it on the day they need it. Reported from
+          // the field: "при экспорте даже не пишет, что нужно код
+          // восстановления сохранить".
+          if (_includeIdentity && _credentialKind != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                _credentialKind == 'certificate'
+                    ? l.transferIdentityNeedsCode
+                    : l.transferIdentityNeedsPhrase,
+                // BOLD AND IN THE ERROR COLOUR, asked for in as many words:
+                // "а вообще не видна". It was `bodySmall` in the primary
+                // colour, which on this screen is the same teal as every
+                // ordinary label — so the one sentence that decides whether
+                // a backup is worth anything read as a caption. This is not
+                // a caption: someone who exports without their code has a
+                // file that restores somebody else's address.
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.error,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          if (_includeIdentity)
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.errorContainer,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                l.transferIdentityWarning,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onErrorContainer,
+                ),
+              ),
+            ),
+          const SizedBox(height: 12),
+          if (_exporting && _busy != null) ...[
+            const LinearProgressIndicator(),
+            const SizedBox(height: 8),
+            Text(_busy!),
+            const SizedBox(height: 8),
+          ],
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: _transferInProgress
+                    ? null
+                    : () => _export(sealed: false),
+                icon: const Icon(Icons.lock_open_outlined),
+                label: Text(l.transferExportOpen),
+              ),
+              FilledButton.icon(
+                onPressed: _transferInProgress
+                    ? null
+                    : () => _export(sealed: true),
+                icon: const Icon(Icons.lock_outline),
+                label: Text(l.transferExportSealed),
+              ),
+            ],
+          ),
 
           const Divider(height: 40),
           Text(l.transferImportTitle, style: theme.textTheme.titleMedium),

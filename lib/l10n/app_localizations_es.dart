@@ -9206,4 +9206,15 @@ class AppL10nEs extends AppL10n {
   @override
   String get transferExportSectionsSkipped =>
       'El archivo puede estar incompleto: algunos datos de grupos o de la nube no estaban disponibles o superaban los límites del formato.';
+
+  @override
+  String get transferEstimateIncomplete =>
+      'No se pudieron contar algunos datos de grupos o de la nube. La estimación es parcial; se intentarán leer de nuevo al exportar.';
+
+  @override
+  String get transferEstimateUnknown =>
+      'No se ha calculado el tamaño. Aún se puede intentar exportar.';
+
+  @override
+  String get transferRetryEstimate => 'Volver a calcular el tamaño';
 }

@@ -14,6 +14,7 @@ import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/domain/cloud.dart';
+import 'package:xveil/domain/chat.dart';
 import 'package:xveil/data/transport/fail_closed_transport.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/loopback_transport.dart';
@@ -32,6 +33,27 @@ import 'package:xveil/state/device_sync_appliers.dart';
 import 'package:xveil/state/group_service_providers.dart';
 import 'package:xveil/state/messaging.dart';
 import 'package:xveil/state/providers.dart';
+
+class _PlanFaultStorage extends HiddenVolumeStorage {
+  _PlanFaultStorage() : super.fromStore(FakeKvLogStore());
+  bool refuseNext = true;
+  Completer<void>? gate;
+  final entered = Completer<void>();
+
+  @override
+  Future<List<Conversation>> loadConversations() async {
+    if (refuseNext) {
+      refuseNext = false;
+      if (gate case final pending?) {
+        entered.complete();
+        await pending.future;
+      } else {
+        throw StateError('fixture estimate read refusal');
+      }
+    }
+    return super.loadConversations();
+  }
+}
 
 class _App extends AppController {
   bool ours = true;
@@ -82,9 +104,14 @@ void main() {
     ExportDocumentPicker pick, {
     NodeId? deviceId,
     String? offlineConfig,
+    HiddenVolumeStorage? fixtureStorage,
+    Future<void> Function(HiddenVolumeStorage)? prepareStorage,
+    bool settle = true,
   }) async {
-    final storage = HiddenVolumeStorage.fromStore(FakeKvLogStore());
+    final storage =
+        fixtureStorage ?? HiddenVolumeStorage.fromStore(FakeKvLogStore());
     if (offlineConfig != null) await storage.saveNodeConfig(offlineConfig);
+    await prepareStorage?.call(storage);
     final offline = offlineConfig == null ? null : FailClosedTransport();
     if (offline != null) addTearDown(offline.dispose);
     app = _App();
@@ -115,7 +142,13 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    if (settle) {
+      await tester.pumpAndSettle();
+    } else {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+    }
     await tester.ensureVisible(find.text(l.transferExportOpen));
   }
 
@@ -305,35 +338,56 @@ void main() {
       final document = _Document()..release.complete();
       const publicKey = 'GVz6btatwlarmJiJRb5ZbMNPUbqXm11aJGi5aq277cc=';
       const nonce = 'AGubDg==';
-      await mount(
-        tester,
-        (_) async => document,
-        offlineConfig: '[identity]\nalgo = "ed25519"\n'
-            'public_key = "$publicKey"\nnonce = "$nonce"\n',
-      );
-      final storage = container.read(storageProvider);
       final folder = const CloudFolder(
-        id: 'offline-folder', name: 'Only on this device',
-        createdAtMs: 1, modifiedAtMs: 1, revision: 1, deleted: false,
+        id: 'offline-folder',
+        name: 'Only on this device',
+        createdAtMs: 1,
+        modifiedAtMs: 1,
+        revision: 1,
+        deleted: false,
       ).toEvent();
       final share = DeviceSyncEvent(
         kind: DeviceSyncKind.cloudCapability,
-        key: 'offline-share', tsMs: 1, payload: const {'deleted': true},
+        key: 'offline-share',
+        tsMs: 1,
+        payload: const {'deleted': true},
       );
-      await writeMaterializedView(storage, 'cloud.index.v1', jsonEncode([folder.toBody()]));
-      await storage.storeFile('cloud.capability.events.v2', Uint8List.fromList(
-        utf8.encode(jsonEncode([share.toBody()])),
-      ));
+      await mount(
+        tester,
+        (_) async => document,
+        offlineConfig:
+            '[identity]\nalgo = "ed25519"\n'
+            'public_key = "$publicKey"\nnonce = "$nonce"\n',
+        prepareStorage: (storage) async {
+          await writeMaterializedView(
+            storage,
+            'cloud.index.v1',
+            jsonEncode([folder.toBody()]),
+          );
+          await storage.storeFile(
+            'cloud.capability.events.v2',
+            Uint8List.fromList(utf8.encode(jsonEncode([share.toBody()]))),
+          );
+        },
+      );
+      expect(find.text(l.transferContentsGroups(0, 2)), findsOneWidget);
+      expect(find.text(l.transferEstimateIncomplete), findsOneWidget);
+      await tester.ensureVisible(find.text(l.transferExportOpen));
       await tester.tap(find.text(l.transferExportOpen));
       await tester.pumpAndSettle();
       expect(document.finishing.isCompleted, isTrue);
       await tester.runAsync(() async {
         final header = await DataImporter.inspect(Stream.value(document.bytes));
-        expect(header.nodeIdHex, BootstrapInvite(
-          publicKey: base64Decode(publicKey),
-          nonce: base64Decode(nonce),
-        ).nodeId.hex);
-        final reader = await DataTransferReader.open(Stream.value(document.bytes));
+        expect(
+          header.nodeIdHex,
+          BootstrapInvite(
+            publicKey: base64Decode(publicKey),
+            nonce: base64Decode(nonce),
+          ).nodeId.hex,
+        );
+        final reader = await DataTransferReader.open(
+          Stream.value(document.bytes),
+        );
         try {
           final events = <String>[];
           await for (final record in reader.records()) {
@@ -347,6 +401,84 @@ void main() {
         }
       });
       await tester.pumpWidget(const SizedBox());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    'failed estimate does not keep spinner or disable export',
+    (tester) async {
+      final document = _Document()..release.complete();
+      final storage = _PlanFaultStorage();
+      await mount(tester, (_) async => document, fixtureStorage: storage);
+      expect(find.text(l.transferEstimateUnknown), findsOneWidget);
+      expect(find.text(l.transferRetryEstimate), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      await tester.tap(find.text(l.transferExportOpen));
+      await tester.pumpAndSettle();
+      expect(document.finishing.isCompleted, isTrue);
+      expect(document.writes, greaterThan(0));
+      await tester.pumpWidget(const SizedBox());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    'pending estimate cannot hold the export button hostage',
+    (tester) async {
+      final document = _Document()..release.complete();
+      final storage = _PlanFaultStorage()..gate = Completer<void>();
+      try {
+        await mount(
+          tester,
+          (_) async => document,
+          fixtureStorage: storage,
+          settle: false,
+        );
+        expect(storage.entered.isCompleted, isTrue);
+        expect(find.text(l.transferEstimateUnknown), findsOneWidget);
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+        await tester.tap(find.text(l.transferExportOpen));
+        await tester.pumpAndSettle();
+        expect(document.finishing.isCompleted, isTrue);
+        expect(storage.gate!.isCompleted, isFalse);
+      } finally {
+        storage.gate!.complete();
+        await tester.pumpAndSettle();
+        await tester.pumpWidget(const SizedBox());
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    'estimate deadline releases the spinner and allows a fresh count',
+    (tester) async {
+      final storage = _PlanFaultStorage()..gate = Completer<void>();
+      try {
+        await mount(
+          tester,
+          (_) async => null,
+          fixtureStorage: storage,
+          settle: false,
+        );
+        expect(storage.entered.isCompleted, isTrue);
+        await tester.pump(const Duration(seconds: 31));
+        await tester.pumpAndSettle();
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+        expect(find.text(l.transferEstimateUnknown), findsOneWidget);
+        final retry = find.text(l.transferRetryEstimate);
+        await tester.ensureVisible(retry);
+        await tester.tap(retry);
+        await tester.pumpAndSettle();
+        expect(find.text(l.transferContentsGroups(0, 0)), findsOneWidget);
+        expect(find.text(l.transferEstimateUnknown), findsNothing);
+        expect(storage.gate!.isCompleted, isFalse);
+      } finally {
+        storage.gate!.complete();
+        await tester.pumpAndSettle();
+        await tester.pumpWidget(const SizedBox());
+      }
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
