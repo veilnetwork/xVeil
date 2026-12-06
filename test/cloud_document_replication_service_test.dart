@@ -238,6 +238,213 @@ void main() {
   });
 
   test(
+    'members without mutual contacts converge through durable owner fanout after restart',
+    () async {
+      final fixture = await _DocumentRelayFixture.open();
+      addTearDown(fixture.close);
+      final id = fixture.id;
+      final left = await fixture.left.appendRichTextEdits(id, [
+        CloudRichTextEdit.insert(afterAtomId: null, text: 'left branch'),
+      ]);
+      final right = await fixture.right.appendRichTextEdits(id, [
+        CloudRichTextEdit.insert(afterAtomId: null, text: 'right branch'),
+      ]);
+      expect(left!.fullyQueued, isTrue);
+      expect(right!.fullyQueued, isTrue);
+      expect(fixture.leftSent.map((row) => row.peer), [fixture.ownerId]);
+      expect(fixture.rightSent.map((row) => row.peer), [fixture.ownerId]);
+      final leftDelta = fixture.leftSent.single.json;
+      final rightDelta = fixture.rightSent.single.json;
+      expect(await fixture.owner.ingest(fixture.leftId, leftDelta), isTrue);
+      expect(
+        fixture.ownerSent,
+        isEmpty,
+        reason: 'inbound commit does not await fanout',
+      );
+      var pending = (await fixture.ownerStore.load(id))!;
+      expect(pending.pendingPublications.keys, [fixture.rightId.hex]);
+      expect(pending.ownerFanoutState, isNotNull);
+      pending.wipeLocalEpochKeys();
+      fixture.refuseRight = true;
+      await fixture.owner.retryPendingPublications();
+      expect(fixture.ownerSent, isEmpty);
+      pending = (await fixture.ownerStore.load(id))!;
+      expect(pending.pendingPublications.keys, [fixture.rightId.hex]);
+      pending.wipeLocalEpochKeys();
+      await fixture.restartOwner();
+      fixture.refuseRight = false;
+      expect(await fixture.owner.ingest(fixture.rightId, rightDelta), isTrue);
+      pending = (await fixture.ownerStore.load(id))!;
+      expect(pending.pendingPublications.keys.toSet(), {
+        fixture.leftId.hex,
+        fixture.rightId.hex,
+      });
+      pending.wipeLocalEpochKeys();
+      await fixture.owner.retryPendingPublications();
+      expect(fixture.ownerSent.map((row) => row.peer).toSet(), {
+        fixture.leftId,
+        fixture.rightId,
+      });
+      for (final row in fixture.ownerSent) {
+        final recipient = row.peer == fixture.leftId
+            ? fixture.left
+            : fixture.right;
+        expect(await recipient.ingest(fixture.ownerId, row.json), isTrue);
+      }
+      final expected = (await fixture.owner.loadRichText(id))!.snapshot.text;
+      expect(expected, contains('left branch'));
+      expect(expected, contains('right branch'));
+      expect((await fixture.left.loadRichText(id))!.snapshot.text, expected);
+      expect((await fixture.right.loadRichText(id))!.snapshot.text, expected);
+      // A delayed duplicate cannot consume another A/B slot or repeat relay.
+      final oldRevision = (await fixture.ownerStore.load(id))!.storageRevision;
+      final leftRow = fixture.ownerSent.singleWhere(
+        (row) => row.peer == fixture.leftId,
+      );
+      final memberRevision = (await fixture.leftStore.load(
+        id,
+      ))!.storageRevision;
+      fixture.ownerSent.clear();
+      expect(await fixture.owner.ingest(fixture.leftId, leftDelta), isTrue);
+      expect(await fixture.left.ingest(fixture.ownerId, leftRow.json), isTrue);
+      await fixture.owner.retryPendingPublications();
+      expect(fixture.ownerSent, isEmpty);
+      expect((await fixture.ownerStore.load(id))!.storageRevision, oldRevision);
+      expect(
+        (await fixture.leftStore.load(id))!.storageRevision,
+        memberRevision,
+      );
+    },
+  );
+
+  test(
+    'direct contact route still works while owner admission is unavailable',
+    () async {
+      final fixture = await _DocumentRelayFixture.open();
+      addTearDown(fixture.close);
+      fixture.leftDirectRight = true;
+      fixture.refuseOwner = true;
+      final id = fixture.id;
+      final result = await fixture.left.appendRichTextEdits(id, [
+        CloudRichTextEdit.insert(afterAtomId: null, text: 'direct edit'),
+      ]);
+      expect(result!.failedRecipients, [fixture.ownerId]);
+      expect(fixture.leftSent.map((row) => row.peer), [fixture.rightId]);
+      expect(
+        await fixture.right.ingest(
+          fixture.leftId,
+          fixture.leftSent.single.json,
+        ),
+        isTrue,
+      );
+      expect(
+        (await fixture.right.loadRichText(id))!.snapshot.text,
+        'direct edit',
+      );
+      expect((await fixture.owner.loadRichText(id))!.snapshot.text, isEmpty);
+      fixture.leftSent.clear();
+      fixture.refuseOwner = false;
+      await fixture.left.retryPendingPublications();
+      expect(fixture.leftSent.map((row) => row.peer), [fixture.ownerId]);
+      expect(
+        await fixture.owner.ingest(
+          fixture.leftId,
+          fixture.leftSent.single.json,
+        ),
+        isTrue,
+      );
+      expect(
+        (await fixture.owner.loadRichText(id))!.snapshot.text,
+        'direct edit',
+      );
+    },
+  );
+
+  test(
+    'legacy impossible direct route is settled via owner and repairs unmarked owner state once',
+    () async {
+      final fixture = await _DocumentRelayFixture.open();
+      addTearDown(fixture.close);
+      final id = fixture.id;
+      // Model a saved legacy document with no fanout watermark and a member
+      // whose only unadmitted route is another participant outside contacts.
+      final ownerStored = (await fixture.ownerStore.load(id))!;
+      await fixture.ownerStore.save(
+        CloudDocumentStoredBundle(
+          root: ownerStored.root,
+          controls: ownerStored.controls,
+          operations: ownerStored.operations,
+          envelopes: ownerStored.envelopes,
+          payloads: ownerStored.payloads,
+          localEpochKeys: ownerStored.localEpochKeys,
+        ),
+      );
+      ownerStored.wipeLocalEpochKeys();
+      final leftStored = (await fixture.leftStore.load(id))!;
+      await fixture.leftStore.save(
+        leftStored.withPendingPublications({
+          fixture.rightId.hex: CloudDocumentFrameKind.delta,
+        }),
+      );
+      leftStored.wipeLocalEpochKeys();
+      fixture.refuseOwner = true;
+      await fixture.left.retryPendingPublications();
+      expect(fixture.leftSent, isEmpty);
+      final waiting = (await fixture.leftStore.load(id))!;
+      expect(waiting.pendingPublications.keys, [fixture.rightId.hex]);
+      waiting.wipeLocalEpochKeys();
+      fixture.refuseOwner = false;
+      await fixture.left.retryPendingPublications();
+      expect(fixture.leftSent.map((row) => row.peer), [fixture.ownerId]);
+      final delta = fixture.leftSent.single.json;
+      expect((await fixture.leftStore.load(id))!.pendingPublications, isEmpty);
+      expect(await fixture.owner.ingest(fixture.leftId, delta), isTrue);
+      final planned = (await fixture.ownerStore.load(id))!;
+      expect(planned.pendingPublications.keys, [fixture.rightId.hex]);
+      final revision = planned.storageRevision;
+      planned.wipeLocalEpochKeys();
+      expect(await fixture.owner.ingest(fixture.leftId, delta), isTrue);
+      expect((await fixture.ownerStore.load(id))!.storageRevision, revision);
+      await fixture.owner.retryPendingPublications();
+      expect(fixture.ownerSent.map((row) => row.peer), [fixture.rightId]);
+      fixture.ownerSent.clear();
+      expect(await fixture.owner.ingest(fixture.leftId, delta), isTrue);
+      await fixture.owner.retryPendingPublications();
+      expect(fixture.ownerSent, isEmpty);
+    },
+  );
+
+  test(
+    'hosted owner promptly schedules durable fanout outside inbound commit',
+    () async {
+      final fixture = await _DocumentRelayFixture.open();
+      addTearDown(fixture.close);
+      await fixture.left.appendRichTextEdits(fixture.id, [
+        CloudRichTextEdit.insert(afterAtomId: null, text: 'scheduled edit'),
+      ]);
+      final arrived = Completer<void>();
+      var ingressReturned = false;
+      fixture.onOwnerSend = (peer) {
+        if (peer == fixture.rightId && !arrived.isCompleted) {
+          expect(ingressReturned, isTrue);
+          arrived.complete();
+        }
+      };
+      fixture.owner.startPublicationRetry();
+      expect(
+        await fixture.owner.ingest(
+          fixture.leftId,
+          fixture.leftSent.single.json,
+        ),
+        isTrue,
+      );
+      ingressReturned = true;
+      await arrived.future.timeout(const Duration(seconds: 2));
+      expect(fixture.ownerSent.map((row) => row.peer), [fixture.rightId]);
+    },
+  );
+
+  test(
     'pending invitation preserves later owner edits and ignores older offer',
     () async {
       final ownerStore = await _openStore(FakeHvContainer());
@@ -4517,5 +4724,114 @@ class _HeldMemberEditStore extends CloudDocumentStore {
       previous: previous,
       pendingRevision: pendingRevision,
     );
+  }
+}
+
+class _DocumentRelayFixture {
+  final ownerId = _id(1), leftId = _id(2), rightId = _id(3);
+  final ownerContainer = FakeHvContainer();
+  late HiddenVolumeStorage ownerStorage;
+  final leftStorage = FakeHvContainer().storage();
+  final rightStorage = FakeHvContainer().storage();
+  late CloudDocumentStore ownerStore, leftStore, rightStore;
+  late CloudDocumentEnvelopeService envelopes;
+  late CloudDocumentReplicationService owner, left, right;
+  final ownerSent = <({NodeId peer, String documentId, String json})>[];
+  final leftSent = <({NodeId peer, String documentId, String json})>[];
+  final rightSent = <({NodeId peer, String documentId, String json})>[];
+  bool refuseRight = false, refuseOwner = false, leftDirectRight = false;
+  void Function(NodeId)? onOwnerSend;
+  late String id;
+
+  static Future<_DocumentRelayFixture> open() async {
+    final f = _DocumentRelayFixture();
+    f.ownerStorage = f.ownerContainer.storage();
+    await f.ownerStorage.open(password: 'pw', createIfMissing: true);
+    await f.leftStorage.open(password: 'pw', createIfMissing: true);
+    await f.rightStorage.open(password: 'pw', createIfMissing: true);
+    f.envelopes = CloudDocumentEnvelopeService(
+      LoopbackMailboxCrypto(senderForOpen: f.ownerId),
+    );
+    f.leftStore = CloudDocumentStore(f.leftStorage);
+    f.rightStore = CloudDocumentStore(f.rightStorage);
+    f._attachOwner();
+    f.left = _service(
+      self: f.leftId,
+      store: f.leftStore,
+      envelopes: f.envelopes,
+      sent: f.leftSent,
+      signer: _Signer(f.leftId, 2),
+      random: Random(222),
+      acceptedContact: (peer) async =>
+          peer == f.ownerId || (peer == f.rightId && f.leftDirectRight),
+      frameSender: (peer, id, json) async {
+        if (peer == f.ownerId && f.refuseOwner) {
+          throw StateError('fixture owner route full');
+        }
+        f.leftSent.add((peer: peer, documentId: id, json: json));
+      },
+    );
+    f.right = _service(
+      self: f.rightId,
+      store: f.rightStore,
+      envelopes: f.envelopes,
+      sent: f.rightSent,
+      signer: _Signer(f.rightId, 3),
+      random: Random(223),
+      acceptedContact: (peer) async =>
+          peer == f.ownerId || (peer == f.leftId && f.leftDirectRight),
+    );
+    f.id = (await f.owner.createDocument())!.documentId;
+    await f.owner.grant(f.id, f.leftId, CloudDocumentRole.editor);
+    expect(
+      await f.left.ingest(f.ownerId, f.ownerSent.removeLast().json),
+      isTrue,
+    );
+    expect(await f.left.adopt(f.id), isTrue);
+    await f.owner.grant(f.id, f.rightId, CloudDocumentRole.editor);
+    for (final row in f.ownerSent) {
+      final recipient = row.peer == f.leftId ? f.left : f.right;
+      expect(await recipient.ingest(f.ownerId, row.json), isTrue);
+    }
+    expect(await f.right.adopt(f.id), isTrue);
+    f.ownerSent.clear();
+    return f;
+  }
+
+  void _attachOwner() {
+    ownerStore = CloudDocumentStore(ownerStorage);
+    owner = _service(
+      self: ownerId,
+      store: ownerStore,
+      envelopes: envelopes,
+      sent: ownerSent,
+      signer: _Signer(ownerId, 1),
+      random: Random(221),
+      acceptedContact: (peer) async => peer == leftId || peer == rightId,
+      frameSender: (peer, id, json) async {
+        if (peer == rightId && refuseRight) {
+          throw StateError('fixture member route full');
+        }
+        ownerSent.add((peer: peer, documentId: id, json: json));
+        onOwnerSend?.call(peer);
+      },
+    );
+  }
+
+  Future<void> restartOwner() async {
+    await owner.close();
+    await ownerStorage.close();
+    ownerStorage = ownerContainer.storage();
+    await ownerStorage.open(password: 'pw');
+    _attachOwner();
+  }
+
+  Future<void> close() async {
+    await owner.close();
+    await left.close();
+    await right.close();
+    await ownerStorage.close();
+    await leftStorage.close();
+    await rightStorage.close();
   }
 }

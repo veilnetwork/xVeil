@@ -25,6 +25,7 @@ class CloudDocumentStoredBundle {
     List<CloudDocumentEncryptedPayload> payloads = const [],
     Map<String, CloudDocumentFrameKind> pendingPublications = const {},
     Map<String, String> pendingRevocations = const {},
+    this.ownerFanoutState,
     this.recovered = false,
     this.storageRevision,
   }) : controls = List.unmodifiable(controls),
@@ -49,12 +50,17 @@ class CloudDocumentStoredBundle {
   /// current-member publications, these must never follow later edits.
   final Map<String, String> pendingRevocations;
 
+  /// Local owner watermark for the exact signed state whose fanout intent
+  /// was committed. A legacy/unmarked state gets one repair on a member re-drive.
+  final String? ownerFanoutState;
+
   List<String> get publicationPeers =>
       [...pendingPublications.keys, ...pendingRevocations.keys]..sort();
 
   CloudDocumentStoredBundle withPendingPublications(
     Map<String, CloudDocumentFrameKind> pending, {
     Map<String, String>? revocations,
+    String? ownerFanoutState,
   }) => CloudDocumentStoredBundle(
     root: root,
     controls: controls,
@@ -64,6 +70,7 @@ class CloudDocumentStoredBundle {
     payloads: payloads,
     pendingPublications: pending,
     pendingRevocations: revocations ?? pendingRevocations,
+    ownerFanoutState: ownerFanoutState ?? this.ownerFanoutState,
     recovered: recovered,
     storageRevision: storageRevision,
   );
@@ -102,6 +109,7 @@ class CloudDocumentStoredBundle {
         for (final peer in pendingRevocations.keys.toList()..sort())
           peer: pendingRevocations[peer]!,
       },
+    if (ownerFanoutState != null) 'ownerFanoutState': ownerFanoutState,
     'keys': {
       for (final epoch in (localEpochKeys.keys.toList()..sort()))
         '$epoch': base64Encode(localEpochKeys[epoch]!),
@@ -115,6 +123,8 @@ class CloudDocumentStoredBundle {
         envelopes.length > _maxDocumentEpochs ||
         payloads.length > _maxDocumentOperations ||
         localEpochKeys.length > _maxDocumentEpochs ||
+        (ownerFanoutState != null &&
+            !_digestPattern.hasMatch(ownerFanoutState!)) ||
         pendingPublications.length > 256 ||
         pendingRevocations.length > _maxDocumentControls ||
         pendingRevocations.entries.any(
@@ -287,6 +297,11 @@ class CloudDocumentStoredBundle {
         revocations[entry.key as String] = entry.value as String;
       }
     }
+    final ownerFanout = value['ownerFanoutState'];
+    if (value.containsKey('ownerFanoutState') &&
+        (ownerFanout is! String || !_digestPattern.hasMatch(ownerFanout))) {
+      return null;
+    }
     final keys = <int, Uint8List>{};
     CloudDocumentStoredBundle? reject([Uint8List? extra]) {
       extra?.fillRange(0, extra.length, 0);
@@ -322,6 +337,7 @@ class CloudDocumentStoredBundle {
       payloads: payloads,
       pendingPublications: publications,
       pendingRevocations: revocations,
+      ownerFanoutState: ownerFanout as String?,
     );
     if (!bundle.isStructurallyValid) {
       return reject();
@@ -617,6 +633,7 @@ class CloudDocumentStore {
           ? const {}
           : (Map.of(bundle.pendingRevocations)
               ..removeWhere((peer, _) => published.contains(peer))),
+      ownerFanoutState: bundle.ownerFanoutState,
       recovered: read.recovered,
       storageRevision: read.revision,
     );

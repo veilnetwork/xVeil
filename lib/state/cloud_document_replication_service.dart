@@ -349,6 +349,8 @@ class CloudDocumentReplicationService {
   final _pendingSends = <Completer<void>>{};
   final _pendingPublicationDocuments = <String>{};
   Timer? _publicationRetryTimer;
+  Timer? _publicationSoonTimer;
+  bool _publicationRetryAgain = false;
   bool _publicationDiscoveryNeeded = true;
   bool _publicationRetryRunning = false;
   final LinkedHashMap<String, _OwnerQuiescenceRound> _ownerRounds =
@@ -477,7 +479,9 @@ class CloudDocumentReplicationService {
           ? prior!
           : entry.value;
     }
-    if (pending.isNotEmpty || revocations.isNotEmpty) {
+    final owner = bundle.root.owner == localNodeId;
+    String? fanoutState;
+    if (pending.isNotEmpty || revocations.isNotEmpty || owner) {
       final frame = _frameFromStored(CloudDocumentFrameKind.snapshot, bundle);
       final fold = _fold(frame);
       if (!_completeAndValid(frame, fold)) {
@@ -485,6 +489,7 @@ class CloudDocumentReplicationService {
       }
       final latest = fold.epochs.keys.reduce((a, b) => a > b ? a : b);
       final members = fold.epochs[latest]!.members;
+      if (owner) fanoutState = _replicationStateHash(frame, fold);
       pending.removeWhere(
         (peer, kind) =>
             peer == localNodeId.hex ||
@@ -503,6 +508,7 @@ class CloudDocumentReplicationService {
     final saved = bundle.withPendingPublications(
       pending,
       revocations: revocations,
+      ownerFanoutState: fanoutState,
     );
     // Track before the write: the write may commit its document generation
     // even if index publication subsequently fails.
@@ -541,6 +547,34 @@ class CloudDocumentReplicationService {
       if (peer != localNodeId.hex) peer: kind,
   };
 
+  /// Members need not add every other document participant as a contact.
+  /// Preserve direct sync wherever possible, and always queue their owner
+  /// route (the owner durably fans the merged state out to its members).
+  Future<Map<String, CloudDocumentFrameKind>> _publishLocalEdits(
+    CloudDocumentRoot root,
+    Iterable<String> members,
+  ) async {
+    if (root.owner == localNodeId) {
+      return _publishToMembers(members, CloudDocumentFrameKind.delta);
+    }
+    final targets = <String, CloudDocumentFrameKind>{};
+    for (final id in members) {
+      if (id == localNodeId.hex) continue;
+      if (id == root.owner.hex) {
+        targets[id] = CloudDocumentFrameKind.delta;
+      } else {
+        try {
+          if (await _acceptedContact(NodeId.fromHex(id))) {
+            targets[id] = CloudDocumentFrameKind.delta;
+          }
+        } catch (_) {
+          // Optional direct route. The required owner intent remains durable.
+        }
+      }
+    }
+    return targets;
+  }
+
   Future<List<NodeId>> _dispatchPublications(
     CloudDocumentStoredBundle bundle, {
     Set<String> recoveryInvites = const {},
@@ -557,10 +591,18 @@ class CloudDocumentReplicationService {
     }
     final failed = <NodeId>[];
     final queued = <String>{};
+    final viaOwner = <String>{};
     for (final entry in bundle.pendingPublications.entries) {
       final peer = NodeId.fromHex(entry.key);
       try {
         if (!await _acceptedContact(peer)) {
+          if (bundle.root.owner != localNodeId && peer != bundle.root.owner) {
+            // A direct contact may have been removed since the local edit,
+            // or this intent may predate owner relay. Resolve through the
+            // owner below only after confirmed durable admission.
+            viaOwner.add(entry.key);
+            continue;
+          }
           throw StateError('document recipient not accepted');
         }
         await _send(
@@ -579,6 +621,23 @@ class CloudDocumentReplicationService {
         queued.add(entry.key);
       } catch (_) {
         failed.add(peer);
+      }
+    }
+    if (viaOwner.isNotEmpty) {
+      try {
+        final owner = bundle.root.owner;
+        if (!queued.contains(owner.hex)) {
+          if (!await _acceptedContact(owner)) {
+            throw StateError('document owner not accepted');
+          }
+          await sendDelta(owner, bundle);
+          queued.add(owner.hex);
+          failed.removeWhere((peer) => peer == owner);
+        }
+        // These are settled delivery routes, not direct recipient ACKs.
+        queued.addAll(viaOwner);
+      } catch (_) {
+        failed.addAll(viaOwner.map(NodeId.fromHex));
       }
     }
     for (final peerHex in bundle.pendingRevocations.keys) {
@@ -675,6 +734,18 @@ class CloudDocumentReplicationService {
     unawaited(retryPendingPublications());
   }
 
+  void _schedulePublicationSoon() {
+    if (_memberHostsClosed || _publicationRetryTimer == null) return;
+    if (_publicationRetryRunning) {
+      _publicationRetryAgain = true;
+      return;
+    }
+    _publicationSoonTimer ??= Timer(Duration.zero, () {
+      _publicationSoonTimer = null;
+      unawaited(retryPendingPublications());
+    });
+  }
+
   Future<void> retryPendingPublications() async {
     if (_memberHostsClosed || _publicationRetryRunning) return;
     _publicationRetryRunning = true;
@@ -731,6 +802,10 @@ class CloudDocumentReplicationService {
       }
     } finally {
       _publicationRetryRunning = false;
+      if (_publicationRetryAgain) {
+        _publicationRetryAgain = false;
+        _schedulePublicationSoon();
+      }
     }
   }
 
@@ -782,6 +857,7 @@ class CloudDocumentReplicationService {
     _memberReturnEndpoints.stopReceiving();
     _memberHostTimer?.cancel();
     _publicationRetryTimer?.cancel();
+    _publicationSoonTimer?.cancel();
     for (final id in _memberHosts.keys.toList()) {
       unawaited(_retireMemberHost(id));
     }
@@ -1199,10 +1275,7 @@ class CloudDocumentReplicationService {
         bundle,
         previous: stored,
         membershipGuard: stored.root.owner == localNodeId ? null : grant,
-        publish: _publishToMembers(
-          state.members.keys,
-          CloudDocumentFrameKind.delta,
-        ),
+        publish: await _publishLocalEdits(stored.root, state.members.keys),
       );
       _emit();
       final failed = await _dispatchPublications(
@@ -1374,10 +1447,7 @@ class CloudDocumentReplicationService {
         bundle,
         previous: stored,
         membershipGuard: stored.root.owner == localNodeId ? null : grant,
-        publish: _publishToMembers(
-          state.members.keys,
-          CloudDocumentFrameKind.delta,
-        ),
+        publish: await _publishLocalEdits(stored.root, state.members.keys),
       );
       _emit();
       final failed = await _dispatchPublications(
@@ -2374,6 +2444,29 @@ class CloudDocumentReplicationService {
       }),
     );
     return crypto.sha256.convert(canonical).toString();
+  }
+
+  String _replicationStateHash(
+    CloudDocumentFrame frame,
+    CloudDocumentFoldResult fold,
+  ) {
+    final envelopes = {
+      for (final envelope in frame.envelopes)
+        envelope.epoch: envelope.bundleHash,
+    };
+    return crypto.sha256
+        .convert(
+          utf8.encode(
+            jsonEncode({
+              'state': _stateHash(frame.root, fold),
+              'envelopes': {
+                for (final epoch in envelopes.keys.toList()..sort())
+                  '$epoch': envelopes[epoch],
+              },
+            }),
+          ),
+        )
+        .toString();
   }
 
   Future<bool> _hasActiveMemberFreeze(
@@ -3489,6 +3582,45 @@ class CloudDocumentReplicationService {
         // Relayed state must not implicitly restore a broken membership.
         return false;
       }
+      final mergedState = _replicationStateHash(merged, fold);
+      final changed =
+          _replicationStateHash(existingFrame, oldFold) != mergedState;
+      final needsKeys = merged.envelopes.any(
+        (entry) =>
+            !existing.localEpochKeys.containsKey(entry.epoch) &&
+            fold.epochs[entry.epoch]!.members.containsKey(localNodeId.hex) &&
+            entry.envelopeFor(localNodeId) != null,
+      );
+      final ownerFanout =
+          localNodeId == merged.root.owner &&
+          (changed || existing.ownerFanoutState != mergedState);
+      if (!changed &&
+          !needsKeys &&
+          !ownerFanout &&
+          incoming.kind != CloudDocumentFrameKind.quiescence) {
+        // A duplicate transport delivery cannot churn A/B storage or cause
+        // an owner relay loop. Quiescence still needs its signed response.
+        return true;
+      }
+      final publish = <String, CloudDocumentFrameKind>{};
+      if (ownerFanout) {
+        final current = fold.epochs[mergedLatest]!.members;
+        publish.addAll(
+          _publishToMembers(
+            current.keys,
+            merged.root.recordHash == existing.root.recordHash
+                ? CloudDocumentFrameKind.delta
+                : CloudDocumentFrameKind.snapshot,
+          ),
+        );
+        final sourceFold = _fold(incoming);
+        if (_completeAndValid(incoming, sourceFold) &&
+            _replicationStateHash(incoming, sourceFold) == mergedState) {
+          // A source that already carries the exact merged state needs no
+          // new copy. Previous pending invitations/intent are preserved.
+          publish.remove(sender.hex);
+        }
+      }
       final keys = <int, Uint8List>{
         for (final entry in existing.localEpochKeys.entries)
           if (fold.epochs.containsKey(entry.key))
@@ -3511,7 +3643,9 @@ class CloudDocumentReplicationService {
           bundle,
           previous: existing,
           membershipGuard: existing.root.owner == localNodeId ? null : grant,
+          publish: publish,
         );
+        if (publish.isNotEmpty) _schedulePublicationSoon();
         // An ingested epoch rotation must stop THIS replica's old-key host
         // just as instantly as a local ACL mutation stops the owner's.
         final mergedEpoch = fold.epochs.keys.reduce(

@@ -215,6 +215,19 @@ the stored document. The current sender may relay another member's signed
 record while they are a current document member; authority always comes from
 the record signature and folded epoch, not from transport authorship.
 
+Every local member edit has a required owner delivery route and optional
+direct routes to other accepted contacts. Participants do not have to add all
+other members as contacts. When the owner merges new signed state, its local
+commit also records fanout intent to current members, and the hosted service
+promptly schedules admission outside the inbound commit. This survives
+restart and queue refusal. A source carrying the exact merged state does not
+need another newly planned copy. The owner's local fanout watermark and
+ordinary exact-state deduplication prevent repeated storage writes and relay
+loops; an unmarked legacy state can be repaired once on member re-drive.
+Previously pending direct routes that cease to be available as contacts can
+settle through confirmed owner admission, without weakening document
+membership or accepted-contact requirements. Admission is not a peer receipt.
+
 This brick still does **not** encrypt/store the CRDT payload bytes named by
 `payloadHash`, expose invitation/ACL UI, or implement rich-text CRDT operations.
 Those remain CLOUD-3B2/4+; a real three-device cross-node invite/adopt run also
