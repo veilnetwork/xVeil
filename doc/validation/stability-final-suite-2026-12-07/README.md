@@ -111,3 +111,19 @@ No successful physical scan was observed before the stand was closed.
 The synthetic external recovery file and debug forwarding were removed;
 the QA app remains installed for a later attended test, stopped. The
 primary xVeil installation was not touched.
+
+Win10's updated release-mode stand bundle was rebuilt on Y: with its
+VM-only PathProvider entrypoint, copied locally, and independently
+verified against both expected hashes. The bundled DLL uses the already
+qualified Veil `85486446` hash; the Win10 AOT SHA-256 is
+`C7BD0C54430A3DC43FF93C7F1E76F4B042769EABC93A44949229E7E947CD4BD5`.
+The VM SSH account/address receipt is missing; the current VM address
+was requested rather than guessing a host. No transfer to the VM
+or new physical Win10 result has yet occurred.
+
+On Poco's existing synthetic profile, the password unlock was successful
+and the biometric-only enrollment advanced from the application
+authentication prompt to the separate OS key-store authentication
+prompt. The second prompt was not completed during this run. The test
+process and debug forwarding were again stopped; the primary app
+remains unchanged.
