@@ -177,3 +177,38 @@ replaced. Logs, source revision and signed-bundle hashes are in
 
 Android devices remained absent from ADB. Windows and Android
 interactive qualification still requires device availability.
+
+## Android ARM64 AOT/package qualification
+
+With no Android device or emulator available, built an ARM64-only
+profile (AOT) APK from `8af3e78f5` with explicit testnet selection.
+The existing local Android media stage had no current provenance
+record. Verified cached ARM64, ARMv7 and x86-64 engines against
+their binary SHA-256 and the current media-source digest
+`5a2b113a6d5311d8fe5a71da23695bb5e339dff7869295036af016f592008e86`,
+and restaged the matching engines and records. The old stage is
+backed up in the private evidence directory. The full Android
+media-provenance preflight now passes.
+
+Fresh Veil (`38afadd0`, `--locked --release --no-default-features
+--features testnet-seeds,node-embedded,packet-tunnel`) and Hidden
+Volume (`580232b`, `--locked --release`) ARM64 native builds used
+NDK 28.2.13676358 and distinct temporary target directories. No
+old native build was substituted. Gradle packaged these explicit
+inputs with `VEIL_SKIP_CARGO=true`; the previous temporary
+Veil/HV stages were restored byte-for-byte after packaging, so
+testnet Rust artifacts do not inadvertently enter a later production
+build.
+
+`flutter build apk --profile --no-pub --target-platform android-arm64
+--dart-define=XVEIL_NETWORK=testnet` succeeded. The package contains
+only the ARM64 ABI and 18 native libraries. All required libraries
+are present; native dependency validation, media export/provenance
+verification, testnet asset validation and APK signature validation
+passed. Both packaged Rust libraries exactly match their fresh builds
+after NDK `llvm-strip --strip-unneeded`. APK SHA-256:
+`2087aa67f057a64834e2c27d48be3c2c1d43988433d9bd1c7588a2f60b9c85da`.
+
+Evidence: `/private/tmp/xveil-final-android.E1bb4i/`. This is a
+local testnet candidate, not a release artifact. No APK was installed,
+published or run; physical Android runtime validation is still missing.
