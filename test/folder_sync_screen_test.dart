@@ -99,6 +99,42 @@ void main() {
   // learn from a button that does nothing is that the app is broken — so they
   // stop trusting the mirror, or they go looking for a folder that "works",
   // which here means one they were being protected from.
+  testWidgets('stop an unreadable pair without discarding its history', (tester) async {
+    final storage = _FileOnlyStorage();
+    final store = FolderSyncStore(storage);
+    await store.savePairs(const [FolderSyncPair(id: 'bad', localPath: '/fixture')]);
+    final raw = Uint8List.fromList([0xff]);
+    const key = 'foldersync.state.v1:bad';
+    await storage.storeFile(key, raw);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        folderSyncAdmissionProvider.overrideWithValue(true),
+        storageProvider.overrideWithValue(storage),
+      ],
+      child: const MaterialApp(
+        localizationsDelegates: AppL10n.localizationsDelegates,
+        supportedLocales: AppL10n.supportedLocales,
+        home: FolderSyncScreen(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(FolderSyncScreen)));
+    expect(find.text(l.folderSyncHistoryUnreadable), findsOneWidget);
+    await tester.tap(find.byTooltip(l.folderSyncRemove));
+    await tester.pumpAndSettle();
+    expect(find.text(l.folderSyncStopUnreadable), findsOneWidget);
+    await tester.tap(find.text(l.actionCancel));
+    await tester.pumpAndSettle();
+    expect((await store.pairs()).single.id, 'bad');
+    await tester.tap(find.byTooltip(l.folderSyncRemove));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, l.folderSyncRemove));
+    await tester.pumpAndSettle();
+    expect(await store.pairs(), isEmpty);
+    expect(await storage.loadFile(key), raw);
+    expect(find.text(l.folderSyncEmpty), findsOneWidget);
+  });
+
   testWidgets('unreadable registry is not empty and retry restores valid pairs',
       (tester) async {
     final storage = _FileOnlyStorage();

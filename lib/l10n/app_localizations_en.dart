@@ -7292,6 +7292,10 @@ class AppL10nEn extends AppL10n {
   String get folderSyncRunNow => 'Sync now';
 
   @override
+  String get folderSyncStopUnreadable =>
+      'Stop mirroring this folder? This action does not delete local or cloud files. Its unreadable sync history will be kept. You can add the folder again as a new pair.';
+
+  @override
   String get folderSyncRemove => 'Stop mirroring';
 
   @override

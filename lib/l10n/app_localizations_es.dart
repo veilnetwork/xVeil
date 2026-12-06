@@ -7385,6 +7385,10 @@ class AppL10nEs extends AppL10n {
   String get folderSyncRunNow => 'Sincronizar ahora';
 
   @override
+  String get folderSyncStopUnreadable =>
+      '¿Dejar de sincronizar esta carpeta? Esta acción no elimina archivos locales ni de la nube. Se conservará el historial de sincronización ilegible. Puedes añadir la carpeta de nuevo como un par nuevo.';
+
+  @override
   String get folderSyncRemove => 'Dejar de reflejar';
 
   @override

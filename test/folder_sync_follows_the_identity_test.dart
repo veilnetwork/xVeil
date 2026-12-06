@@ -173,6 +173,100 @@ void main() {
     });
   });
 
+  test('configuration edits cannot race a running pair', () async {
+    final storage = await opened('fixture');
+    final store = FolderSyncStore(storage);
+    const pair = FolderSyncPair(id: 'p', localPath: '/fixture', rootIdentity: 'root');
+    await store.savePairs([pair]);
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    final engine = _CountingEngine();
+    Future<FolderSyncRootInspection> inspect(String path, {
+      FolderSyncRootApproval? approval, String? expectedIdentity,
+    }) async {
+      if (!entered.isCompleted) entered.complete();
+      await release.future;
+      return (refusal: null, identity: 'root', approval: approval);
+    }
+    final c = ProviderContainer(overrides: [
+      folderSyncAdmissionProvider.overrideWithValue(true),
+      folderSyncStoreProvider.overrideWithValue(store),
+      folderSyncEngineProvider.overrideWithValue(engine),
+      folderSyncRootInspectorProvider.overrideWithValue(inspect),
+    ]);
+    addTearDown(() async {
+      c.dispose();
+      await storage.close();
+    });
+    final controller = c.read(folderSyncControllerProvider.notifier);
+    await controller.reload();
+    final owner = c.read(appControllerProvider.notifier).leaseIdentity();
+    final pass = controller.runOnce(pair);
+    await entered.future;
+    try {
+      final busy = throwsA(isA<FolderSyncPairBusy>());
+      await expectLater(controller.removePair('p'), busy);
+      await expectLater(controller.setDeletePropagation('p', false, owner: owner), busy);
+      await expectLater(controller.confirmPairRoot('p', 'root', owner: owner), busy);
+      expect((await store.pairs()).single.deletePropagates, isTrue);
+    } finally {
+      release.complete();
+      await pass;
+    }
+    expect(engine.runs, 1);
+    await controller.removePair('p');
+    expect(await store.pairs(), isEmpty);
+  });
+
+  test('failed history cleanup cannot be reused by a later mapping', () async {
+    final storage = await opened('fixture');
+    final store = _ResetGateStore(storage);
+    const pair = FolderSyncPair(id: 'p', localPath: '/old', rootIdentity: 'root');
+    await store.savePairs([pair]);
+    const prior = FolderSyncState(base: [
+      SyncedFile(path: 'old.txt', contentId: 'fixture', size: 1, localModifiedAtMs: 1),
+    ], pendingConflicts: {});
+    await store.saveState('p', prior);
+    final engine = _CountingEngine();
+    FolderSyncRootInspection inspect(String path, {
+      FolderSyncRootApproval? approval, String? expectedIdentity,
+    }) => (refusal: null, identity: 'root', approval: approval);
+    final c = ProviderContainer(overrides: [
+      folderSyncAdmissionProvider.overrideWithValue(true),
+      folderSyncStoreProvider.overrideWithValue(store),
+      folderSyncEngineProvider.overrideWithValue(engine),
+      folderSyncRootInspectorProvider.overrideWithValue(inspect),
+    ]);
+    addTearDown(() async {
+      c.dispose();
+      await storage.close();
+    });
+    final controller = c.read(folderSyncControllerProvider.notifier);
+    await controller.reload();
+    final removing = controller.removePair('p');
+    await store.entered.future;
+    try {
+      expect(await store.pairs(), isEmpty);
+      expect(await controller.runOnce(pair), isNull);
+      await expectLater(controller.addPair(id: 'p', localPath: '/new'),
+          throwsA(isA<FolderSyncPairBusy>()));
+      expect(engine.runs, 0);
+    } finally {
+      store.release.complete();
+      await removing;
+    }
+    expect((await store.state('p')).base, hasLength(1));
+    expect(c.read(folderSyncControllerProvider), isEmpty);
+    expect(await controller.addPair(id: 'p', localPath: '/new'), isNull);
+    expect((await store.pairs()).single.localPath, '/new');
+    expect((await store.state('p')).base, isEmpty);
+    await store.saveState('p', prior);
+    await expectLater(controller.addPair(id: 'p', localPath: '/other'),
+        throwsArgumentError);
+    expect((await store.state('p')).base, hasLength(1));
+    expect((await store.pairs()).single.localPath, '/new');
+  });
+
   test('a switch rebuilds the controller against the new identity', () async {
     final a = await opened('a');
     final b = await opened('b');
@@ -398,4 +492,21 @@ class _FlakyRegistry extends FolderSyncStore {
   }
   @override
   Future<FolderSyncState> state(String pairId) async => FolderSyncState.empty;
+}
+
+class _ResetGateStore extends FolderSyncStore {
+  _ResetGateStore(super.storage);
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  bool failFirst = true;
+  @override
+  Future<void> resetReadableHistory(String pairId, {bool Function()? canCommit}) async {
+    if (failFirst) {
+      failFirst = false;
+      entered.complete();
+      await release.future;
+      throw StateError('fixture history cleanup refused');
+    }
+    return super.resetReadableHistory(pairId, canCommit: canCommit);
+  }
 }

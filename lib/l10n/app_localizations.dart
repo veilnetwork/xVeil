@@ -12746,6 +12746,12 @@ abstract class AppL10n {
   /// **'Sync now'**
   String get folderSyncRunNow;
 
+  /// No description provided for @folderSyncStopUnreadable.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop mirroring this folder? This action does not delete local or cloud files. Its unreadable sync history will be kept. You can add the folder again as a new pair.'**
+  String get folderSyncStopUnreadable;
+
   /// No description provided for @folderSyncRemove.
   ///
   /// In en, this message translates to:

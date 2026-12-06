@@ -3066,6 +3066,7 @@
   "folderSyncChangeFailed": "Could not save the folder sync change. Check storage and try again.",
   "folderSyncAdd": "Add a folder",
   "folderSyncRunNow": "Sync now",
+  "folderSyncStopUnreadable": "Stop mirroring this folder? This action does not delete local or cloud files. Its unreadable sync history will be kept. You can add the folder again as a new pair.",
   "folderSyncRemove": "Stop mirroring",
   "folderSyncNever": "Not synced yet",
   "folderSyncRefused": "Stopped: {reason}",

@@ -7353,6 +7353,10 @@ class AppL10nRu extends AppL10n {
   String get folderSyncRunNow => 'Синхронизировать';
 
   @override
+  String get folderSyncStopUnreadable =>
+      'Остановить синхронизацию этой папки? Это действие не удалит локальные файлы и файлы в облаке. Нечитаемая история синхронизации будет сохранена. Папку можно добавить заново как новую пару.';
+
+  @override
   String get folderSyncRemove => 'Прекратить зеркалирование';
 
   @override

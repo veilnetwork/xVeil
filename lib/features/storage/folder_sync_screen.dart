@@ -126,12 +126,19 @@ Future<void> _folderAction(
 ) async {
   try {
     await run();
-  } catch (_) {
+  } catch (error) {
     if (!context.mounted) return;
     await controller.reload();
     if (!context.mounted) return;
+    final l = AppL10n.of(context);
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(AppL10n.of(context).folderSyncChangeFailed)),
+      SnackBar(
+        content: Text(
+          error is FolderSyncPairBusy
+              ? l.folderSyncScanBusy
+              : l.folderSyncChangeFailed,
+        ),
+      ),
     );
   }
 }
@@ -320,13 +327,37 @@ class _PairCard extends ConsumerWidget {
             trailing: IconButton(
               icon: const Icon(Icons.delete_outline),
               tooltip: l.folderSyncRemove,
-              onPressed: view.busy || view.metadataUnreadable
+              onPressed: view.busy
                   ? null
-                  : () => _folderAction(
-                      context,
-                      controller,
-                      () => controller.removePair(view.pair.id),
-                    ),
+                  : () => _folderAction(context, controller, () async {
+                      final owner = ref.leaseIdentity();
+                      if (view.metadataUnreadable) {
+                        final confirmed = await showDialog<bool>(
+                          context: context,
+                          builder: (dialog) => AlertDialog(
+                            title: Text(l.folderSyncRemove),
+                            content: Text(l.folderSyncStopUnreadable),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(dialog, false),
+                                child: Text(l.actionCancel),
+                              ),
+                              FilledButton(
+                                onPressed: () => Navigator.pop(dialog, true),
+                                child: Text(l.folderSyncRemove),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (confirmed != true) return;
+                      }
+                      if (!context.mounted || !ref.holdsIdentity(owner)) return;
+                      await controller.removePair(
+                        view.pair.id,
+                        owner: owner,
+                        preserveHistory: view.metadataUnreadable,
+                      );
+                    }),
             ),
           ),
           if (refusal != null || readRefusal != null)

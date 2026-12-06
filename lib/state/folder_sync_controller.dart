@@ -51,6 +51,10 @@ class FolderSyncPairView {
 
 enum FolderSyncRegistryStatus { loading, ready, unavailable }
 
+class FolderSyncPairBusy implements Exception {
+  const FolderSyncPairBusy();
+}
+
 /// Owns the configured pairs and runs their passes.
 ///
 /// Passes are SERIALISED per pair and never overlap: two passes over one
@@ -58,6 +62,7 @@ enum FolderSyncRegistryStatus { loading, ready, unavailable }
 /// would record a state that never existed.
 class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
   final Set<(FolderSyncStore, String)> _running = {};
+  final Set<(FolderSyncStore, String)> _editing = {};
   final Set<(FolderSyncStore, String)> _deferred = {};
   Object _buildToken = Object();
   int _reloadTicket = 0;
@@ -131,7 +136,7 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
         (pair) async {
           if (!_current(store, token)) return;
           final key = (store, pair.id);
-          if (_running.contains(key)) {
+          if (_running.contains(key) || _editing.contains(key)) {
             _deferred.add(key);
             return;
           }
@@ -246,7 +251,9 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
           conflicts: saved.pendingConflicts,
           lastPassAtMs: saved.lastPassAtMs,
           lastRefusal: saved.lastRefusal,
-          busy: _running.contains((store, pair.id)),
+          busy:
+              _running.contains((store, pair.id)) ||
+              _editing.contains((store, pair.id)),
           rootRefusal: _rootRefusals[pair.id],
           readIssue: saved.readIssue,
           writeIssue: saved.writeIssue,
@@ -260,6 +267,29 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
     _registryStatus = FolderSyncRegistryStatus.ready;
     state = views;
     _rewatch([for (final view in views) view.pair]);
+  }
+
+  /// Keep the pair configuration stable throughout a pass, and prevent a
+  /// queued automatic pass from starting while an edit is being persisted.
+  Future<T> _editPair<T>(
+    FolderSyncStore store,
+    String id,
+    Future<T> Function() edit,
+  ) async {
+    final key = (store, id);
+    if (_running.contains(key) || !_editing.add(key)) {
+      throw const FolderSyncPairBusy();
+    }
+    try {
+      return await edit();
+    } finally {
+      _editing.remove(key);
+      final deferred = _deferred.remove(key);
+      if (ref.mounted && _admitted && identical(_store, store)) {
+        if (deferred) _scheduler?.retryPair(id);
+        await reload();
+      }
+    }
   }
 
   /// Configure [localPath] as a sync root. Null when it was taken; otherwise
@@ -283,45 +313,63 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
     }
     final store = _store;
     final inspectRoot = ref.read(folderSyncRootInspectorProvider);
-    FolderSyncRefusal? refusal;
-    await store.updatePairs((pairs) async {
+    return _editPair(store, id, () async {
+      FolderSyncRefusal? refusal;
+      await store.updatePairs((pairs) async {
+        if (!_holdsPairStore(store, owner)) {
+          refusal = const FolderSyncRefusal(
+            FolderSyncRefusalCode.identityChanged,
+          );
+          return null;
+        }
+        if (pairs.any((pair) => pair.id == id)) {
+          throw ArgumentError('folder sync pair already exists');
+        }
+        if (pairs.any(
+          (pair) => folderPairsOverlap(pair.localPath, localPath),
+        )) {
+          refusal = const FolderSyncRefusal(
+            FolderSyncRefusalCode.overlapsExistingPair,
+          );
+          return null;
+        }
+        final checked = await inspectRoot(localPath, approval: rootApproval);
+        if (!_holdsPairStore(store, owner)) {
+          refusal = const FolderSyncRefusal(
+            FolderSyncRefusalCode.identityChanged,
+          );
+          return null;
+        }
+        refusal = checked.refusal;
+        if (refusal != null) return null;
+        // An earlier removal may have committed its registry change but failed
+        // to clear history. Never attach that base to a newly selected root.
+        await store.resetReadableHistory(
+          id,
+          canCommit: () => _holdsPairStore(store, owner),
+        );
+        if (!_holdsPairStore(store, owner)) {
+          refusal = const FolderSyncRefusal(
+            FolderSyncRefusalCode.identityChanged,
+          );
+          return null;
+        }
+        return [
+          ...pairs,
+          FolderSyncPair(
+            id: id,
+            localPath: localPath,
+            cloudFolderId: cloudFolderId,
+            rootIdentity: checked.identity,
+            rootApproval: rootApproval,
+          ),
+        ];
+      }, canCommit: () => _holdsPairStore(store, owner));
       if (!_holdsPairStore(store, owner)) {
-        refusal = const FolderSyncRefusal(
-          FolderSyncRefusalCode.identityChanged,
-        );
-        return null;
+        return const FolderSyncRefusal(FolderSyncRefusalCode.identityChanged);
       }
-      if (pairs.any((pair) => folderPairsOverlap(pair.localPath, localPath))) {
-        refusal = const FolderSyncRefusal(
-          FolderSyncRefusalCode.overlapsExistingPair,
-        );
-        return null;
-      }
-      final checked = await inspectRoot(localPath, approval: rootApproval);
-      if (!_holdsPairStore(store, owner)) {
-        refusal = const FolderSyncRefusal(
-          FolderSyncRefusalCode.identityChanged,
-        );
-        return null;
-      }
-      refusal = checked.refusal;
-      if (refusal != null) return null;
-      return [
-        ...pairs,
-        FolderSyncPair(
-          id: id,
-          localPath: localPath,
-          cloudFolderId: cloudFolderId,
-          rootIdentity: checked.identity,
-          rootApproval: rootApproval,
-        ),
-      ];
-    }, canCommit: () => _holdsPairStore(store, owner));
-    if (!_holdsPairStore(store, owner)) {
-      return const FolderSyncRefusal(FolderSyncRefusalCode.identityChanged);
-    }
-    if (refusal == null) await reload();
-    return refusal;
+      return refusal;
+    });
   }
 
   bool _holdsPairStore(FolderSyncStore store, IdentityLease? owner) =>
@@ -349,61 +397,62 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
     }
     final store = _store;
     final inspectRoot = ref.read(folderSyncRootInspectorProvider);
-    FolderSyncRefusal? refusal;
-    await store.updatePairs((pairs) async {
+    return _editPair(store, id, () async {
+      FolderSyncRefusal? refusal;
+      await store.updatePairs((pairs) async {
+        if (!_holdsPairStore(store, owner)) {
+          refusal = const FolderSyncRefusal(
+            FolderSyncRefusalCode.identityChanged,
+          );
+          return null;
+        }
+        final index = pairs.indexWhere((pair) => pair.id == id);
+        if (index < 0) {
+          refusal = const FolderSyncRefusal(
+            FolderSyncRefusalCode.identityChanged,
+          );
+          return null;
+        }
+        final pair = pairs[index];
+        if ((pair.rootIdentity ?? pair.rootApproval?.identity)
+            case final previous? when previous != identity) {
+          refusal = FolderSyncRefusal(
+            FolderSyncRefusalCode.pathChanged,
+            path: pair.localPath,
+          );
+          return null;
+        }
+        final checked = await inspectRoot(
+          pair.localPath,
+          approval: approval,
+          expectedIdentity: identity,
+        );
+        if (!_holdsPairStore(store, owner)) {
+          refusal = const FolderSyncRefusal(
+            FolderSyncRefusalCode.identityChanged,
+          );
+          return null;
+        }
+        refusal = checked.refusal;
+        if (refusal != null) return null;
+        return [...pairs]
+          ..[index] = FolderSyncPair(
+            id: pair.id,
+            localPath: pair.localPath,
+            cloudFolderId: pair.cloudFolderId,
+            deletePropagates: pair.deletePropagates,
+            rootIdentity: identity,
+            rootApproval: approval,
+          );
+      }, canCommit: () => _holdsPairStore(store, owner));
       if (!_holdsPairStore(store, owner)) {
-        refusal = const FolderSyncRefusal(
-          FolderSyncRefusalCode.identityChanged,
-        );
-        return null;
+        return const FolderSyncRefusal(FolderSyncRefusalCode.identityChanged);
       }
-      final index = pairs.indexWhere((pair) => pair.id == id);
-      if (index < 0) {
-        refusal = const FolderSyncRefusal(
-          FolderSyncRefusalCode.identityChanged,
-        );
-        return null;
+      if (refusal == null) {
+        _rootRefusals.remove(id);
       }
-      final pair = pairs[index];
-      if ((pair.rootIdentity ?? pair.rootApproval?.identity)
-          case final previous? when previous != identity) {
-        refusal = FolderSyncRefusal(
-          FolderSyncRefusalCode.pathChanged,
-          path: pair.localPath,
-        );
-        return null;
-      }
-      final checked = await inspectRoot(
-        pair.localPath,
-        approval: approval,
-        expectedIdentity: identity,
-      );
-      if (!_holdsPairStore(store, owner)) {
-        refusal = const FolderSyncRefusal(
-          FolderSyncRefusalCode.identityChanged,
-        );
-        return null;
-      }
-      refusal = checked.refusal;
-      if (refusal != null) return null;
-      return [...pairs]
-        ..[index] = FolderSyncPair(
-          id: pair.id,
-          localPath: pair.localPath,
-          cloudFolderId: pair.cloudFolderId,
-          deletePropagates: pair.deletePropagates,
-          rootIdentity: identity,
-          rootApproval: approval,
-        );
-    }, canCommit: () => _holdsPairStore(store, owner));
-    if (!_holdsPairStore(store, owner)) {
-      return const FolderSyncRefusal(FolderSyncRefusalCode.identityChanged);
-    }
-    if (refusal == null) {
-      _rootRefusals.remove(id);
-      await reload();
-    }
-    return refusal;
+      return refusal;
+    });
   }
 
   Future<void> setDeletePropagation(
@@ -413,43 +462,55 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
   }) async {
     if (!ref.mounted || !_admitted) return;
     final store = _store;
-    await store.updatePairs((pairs) {
-      if (!_holdsPairStore(store, owner) || _running.contains((store, id))) {
-        return null;
-      }
-      final index = pairs.indexWhere((pair) => pair.id == id);
-      if (index < 0) return null;
-      final pair = pairs[index];
-      return [...pairs]
-        ..[index] = FolderSyncPair(
-          id: pair.id,
-          localPath: pair.localPath,
-          cloudFolderId: pair.cloudFolderId,
-          deletePropagates: enabled,
-          rootIdentity: pair.rootIdentity,
-          rootApproval: pair.rootApproval,
-        );
+    await _editPair(store, id, () async {
+      await store.updatePairs((pairs) {
+        if (!_holdsPairStore(store, owner)) return null;
+        final index = pairs.indexWhere((pair) => pair.id == id);
+        if (index < 0) return null;
+        final pair = pairs[index];
+        if (pair.deletePropagates == enabled) return null;
+        return [...pairs]
+          ..[index] = FolderSyncPair(
+            id: pair.id,
+            localPath: pair.localPath,
+            cloudFolderId: pair.cloudFolderId,
+            deletePropagates: enabled,
+            rootIdentity: pair.rootIdentity,
+            rootApproval: pair.rootApproval,
+          );
+      }, canCommit: () => _holdsPairStore(store, owner));
     });
-    if (_holdsPairStore(store, owner)) await reload();
   }
 
-  Future<void> removePair(String id) async {
+  Future<void> removePair(
+    String id, {
+    IdentityLease? owner,
+    bool preserveHistory = false,
+  }) async {
     if (!ref.mounted || !_admitted) return;
     final store = _store;
-    var removed = false;
-    await store.updatePairs((pairs) {
-      if (!identical(_store, store)) return null;
-      final remaining = pairs.where((pair) => pair.id != id).toList();
-      removed = remaining.length != pairs.length;
-      return removed ? remaining : null;
+    final token = _buildToken;
+    await _editPair(store, id, () async {
+      var removed = false;
+      bool current() => _current(store, token) && _holdsPairStore(store, owner);
+      await store.updatePairs((pairs) {
+        if (!current()) return null;
+        final remaining = pairs.where((pair) => pair.id != id).toList();
+        removed = remaining.length != pairs.length;
+        return removed ? remaining : null;
+      }, canCommit: current);
+      if (!removed || !current()) return;
+      // The pair has already been removed. A failed cleanup must not report
+      // it as still configured, or accidentally destroy a damaged history.
+      _rootRefusals.remove(id);
+      _scheduler?.unwatch(id);
+      if (preserveHistory) return;
+      try {
+        await store.resetReadableHistory(id, canCommit: current);
+      } catch (error, stack) {
+        _recordBackgroundFailure(store, token, error, stack);
+      }
     });
-    if (!removed) return;
-    // A later re-add must not infer deletions from the previous pair's base.
-    await store.forget(id);
-    if (!identical(_store, store)) return;
-    _rootRefusals.remove(id);
-    _scheduler?.unwatch(id);
-    await reload();
   }
 
   Future<FolderSyncReport?> runOnce(FolderSyncPair pair) async {
@@ -463,7 +524,7 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
     // running.
     final store = _store;
     final key = (store, pair.id);
-    if (!_running.add(key)) return null;
+    if (_editing.contains(key) || !_running.add(key)) return null;
     try {
       // Read the current configuration without holding the pair store while
       // the operating system examines a potentially unavailable volume.
@@ -579,6 +640,9 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
     required bool keepLocal,
   }) async {
     if (!ref.mounted || !_admitted) return;
+    if (_editing.contains((_store, pairId))) {
+      throw const FolderSyncPairBusy();
+    }
     await _engine?.resolveConflict(pairId, path, keepLocal: keepLocal);
     await reload();
   }

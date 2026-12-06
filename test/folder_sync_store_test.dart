@@ -184,6 +184,21 @@ void main() {
     expect(await storage.loadFile('foldersync.pairs.v1'), before);
   });
 
+  test('history reset uses its own lane and preserves unreadable rows', () async {
+    const id = 'foldersync.pairs.v1';
+    await store.updatePairs((rows) async {
+      await store.resetReadableHistory(id);
+      return [...rows, const FolderSyncPair(id: id, localPath: '/fixture')];
+    }).timeout(const Duration(seconds: 2));
+    expect((await store.pairs()).single.id, id);
+    const stateKey = 'foldersync.state.v1:$id';
+    final damaged = Uint8List.fromList([0xff]);
+    await storage.storeFile(stateKey, damaged);
+    await expectLater(store.resetReadableHistory(id),
+        throwsA(isA<FolderSyncMetadataUnreadable>()));
+    expect(await storage.loadFile(stateKey), damaged);
+  });
+
   test('forget clears a pair without touching its neighbour', () async {
     const file = SyncedFile(
       path: 'a',

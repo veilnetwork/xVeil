@@ -89,7 +89,7 @@ class FolderSyncStore {
   Future<FolderSyncState> updateState(
     String pairId,
     FolderSyncState Function(FolderSyncState current) change,
-  ) => _serialized(pairId, () async {
+  ) => _serialized(_stateKey(pairId), () async {
     final current = await state(pairId);
     final next = change(current);
     if (!identical(next, current)) await _saveState(pairId, next);
@@ -263,7 +263,7 @@ class FolderSyncStore {
   }
 
   Future<void> saveState(String pairId, FolderSyncState state) =>
-      _serialized(pairId, () => _saveState(pairId, state));
+      _serialized(_stateKey(pairId), () => _saveState(pairId, state));
 
   Future<void> _saveState(String pairId, FolderSyncState state) => _write(
     _stateKey(pairId),
@@ -295,8 +295,22 @@ class FolderSyncStore {
     }),
   );
 
-  Future<void> forget(String pairId) =>
-      _serialized(pairId, () => _saveState(pairId, FolderSyncState.empty));
+  Future<void> forget(String pairId) => _serialized(
+    _stateKey(pairId),
+    () => _saveState(pairId, FolderSyncState.empty),
+  );
+
+  /// Prepare a fresh mapping or retire readable history. An unreadable
+  /// record must survive rather than being silently erased. Use the same
+  /// history lane as conflict answers and completed passes.
+  Future<void> resetReadableHistory(
+    String pairId, {
+    bool Function()? canCommit,
+  }) => _serialized(_stateKey(pairId), () async {
+    await state(pairId);
+    if (canCommit?.call() == false) return;
+    await _saveState(pairId, FolderSyncState.empty);
+  });
 
   Future<String?> _read(String key, {bool allowEmpty = false}) async {
     final bytes = await _storage.loadFile(key);

@@ -2968,6 +2968,7 @@
   "folderSyncChangeFailed": "No se pudo guardar el cambio de sincronización. Comprueba el almacenamiento e inténtalo de nuevo.",
   "folderSyncAdd": "Add a folder",
   "folderSyncRunNow": "Sincronizar ahora",
+  "folderSyncStopUnreadable": "¿Dejar de sincronizar esta carpeta? Esta acción no elimina archivos locales ni de la nube. Se conservará el historial de sincronización ilegible. Puedes añadir la carpeta de nuevo como un par nuevo.",
   "folderSyncRemove": "Dejar de reflejar",
   "folderSyncNever": "Aún sin sincronizar",
   "folderSyncRefused": "Stopped: {reason}",
