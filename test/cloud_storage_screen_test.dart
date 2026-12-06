@@ -9,6 +9,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:file_picker/file_picker.dart';
 import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException, SystemChannels;
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -196,6 +197,106 @@ class _CapNetwork implements CloudCapabilityNetworkPort {
       Uint8List.fromList(crypto.sha256.convert(utf8.encode(alias)).bytes);
 }
 
+class _ShareFixture implements CloudCapabilityService {
+  Completer<void>? restoreGate;
+  bool started = false;
+  bool revokeResult = false;
+  bool refreshResult = false;
+  bool failLookup = false;
+  int folderLookups = 0;
+  int fileCreations = 0;
+  int folderCreations = 0;
+  int revocations = 0;
+  int refreshes = 0;
+  List<CloudFolderListingEntry>? lastListing;
+  final files = <CloudPublicShare>[];
+  final folders = <CloudFolderShareInfo>[];
+
+  @override
+  Future<void> start() async {
+    await restoreGate?.future;
+    if (failLookup) throw StateError('fixture registry unavailable');
+    started = true;
+  }
+
+  @override
+  List<CloudFolderShareInfo> listFolderShares() {
+    folderLookups++;
+    return started ? List.of(folders) : const [];
+  }
+
+  @override
+  Future<List<CloudPublicShare>> listShares() async {
+    await start();
+    return List.of(files);
+  }
+
+  @override
+  Future<CloudPublicShare> createShare(
+    CloudItem item, {
+    Duration lifetime = CloudCapabilityService.defaultLifetime,
+  }) async {
+    fileCreations++;
+    final share = CloudPublicShare(
+      shareId: 'fixture-file-share',
+      itemId: item.id,
+      contentId: item.contentId!,
+      link: 'fixture://file',
+      expiresAtMs: 1,
+    );
+    files.add(share);
+    return share;
+  }
+
+  @override
+  Future<CloudFolderShareInfo> createFolderShare({
+    required String folderId,
+    required String folderName,
+    required List<CloudFolderListingEntry> entries,
+    Duration lifetime = CloudCapabilityService.defaultLifetime,
+  }) async {
+    folderCreations++;
+    final share = CloudFolderShareInfo(
+      shareId: 'fixture-folder-share',
+      folderId: folderId,
+      folderName: folderName,
+      link: 'fixture://folder',
+      listingRevision: 1,
+      expiresAtMs: 1,
+    );
+    folders.add(share);
+    return share;
+  }
+
+  @override
+  Future<bool> revoke(String shareId) async {
+    revocations++;
+    if (revokeResult) files.removeWhere((s) => s.shareId == shareId);
+    return revokeResult;
+  }
+
+  @override
+  Future<bool> revokeFolderShare(String shareId) async {
+    revocations++;
+    if (revokeResult) folders.removeWhere((s) => s.shareId == shareId);
+    return revokeResult;
+  }
+
+  @override
+  Future<bool> refreshFolderShare(
+    String shareId, {
+    required String folderName,
+    required List<CloudFolderListingEntry> entries,
+  }) async {
+    refreshes++;
+    lastListing = entries;
+    return refreshResult;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _CapRandom implements Random {
   _CapRandom(this.value);
   int value;
@@ -280,6 +381,218 @@ Future<void> openCloudMenu(WidgetTester tester) async {
 }
 
 void main() {
+  Future<({CloudService service, CloudFolder folder, CloudItem item, Future<void> Function() close})> shareCloud(
+    WidgetTester tester, {
+    bool fileInsideFolder = false,
+  }) async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'fixture', createIfMissing: true);
+    final service = CloudService(storage, _Sync(), contentReceived: const Stream.empty(), integrityChecks: false);
+    Future<void>? closing;
+    Future<void> close() => closing ??= service.close().then((_) => storage.close());
+    // Widget tests own a fake clock. Close while it is still being pumped;
+    // the tearDown is only the best-effort fallback for an earlier assertion.
+    addTearDown(() => unawaited(close()));
+    final folder = await service.createFolder('Fixture folder');
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    final item = await service.importContent(
+      name: 'fixture.bin',
+      size: bytes.length,
+      folderId: fileInsideFolder ? folder.id : null,
+      readRange: (offset, length) async => Uint8List.sublistView(bytes, offset, offset + length),
+    );
+    return (service: service, folder: folder, item: item, close: close);
+  }
+
+  Future<AppL10n> showShareCloud(WidgetTester tester, CloudService cloud, _ShareFixture capabilities) async {
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        cloudServiceProvider.overrideWithValue(cloud),
+        cloudCapabilityServiceProvider.overrideWithValue(capabilities),
+      ],
+      child: const MaterialApp(
+        locale: Locale('en'),
+        localizationsDelegates: AppL10n.localizationsDelegates,
+        supportedLocales: AppL10n.supportedLocales,
+        home: CloudStorageScreen(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    return AppL10n.of(tester.element(find.byType(CloudStorageScreen)));
+  }
+
+  Future<void> selectShare(WidgetTester tester, AppL10n l, String id, {bool folder = false}) async {
+    await tester.tap(find.byKey(ValueKey('cloud-${folder ? 'folder' : 'item'}-menu-$id')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(folder ? l.cloudFolderShare : l.cloudPublicLink));
+    await tester.pump();
+  }
+
+  testWidgets('folder share awaits restoration and does not claim a refused update', (tester) async {
+    final fixture = await shareCloud(tester);
+    final gate = Completer<void>();
+    final caps = _ShareFixture()..restoreGate = gate;
+    caps.folders.add(CloudFolderShareInfo(
+      shareId: 'existing-folder',
+      folderId: fixture.folder.id,
+      folderName: fixture.folder.name,
+      link: 'fixture://existing-folder',
+      listingRevision: 1,
+      expiresAtMs: 1,
+    ));
+    final l = await showShareCloud(tester, fixture.service, caps);
+    await selectShare(tester, l, fixture.folder.id, folder: true);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(caps.folderLookups, 0);
+    expect(caps.folderCreations, 0);
+    gate.complete();
+    await _pumpTransition(tester);
+    expect(find.text(l.cloudFolderShareExisting), findsOneWidget);
+    expect(caps.folderCreations, 0);
+
+    await tester.tap(find.text(l.cloudFolderShareRefresh));
+    await tester.pumpAndSettle();
+    expect(caps.refreshes, 1);
+    expect(caps.lastListing, isEmpty); // an empty listing is a real withdrawal
+    expect(find.text(l.cloudFolderShareRefreshFailed), findsOneWidget);
+    expect(find.text(l.cloudFolderShareRefreshed), findsNothing);
+
+    caps.refreshResult = true;
+    await selectShare(tester, l, fixture.folder.id, folder: true);
+    await _pumpTransition(tester);
+    await tester.tap(find.text(l.cloudFolderShareRefresh));
+    await tester.pumpAndSettle();
+    expect(caps.refreshes, 2);
+    expect(find.text(l.cloudFolderShareRefreshed), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    unawaited(fixture.close());
+    await tester.pump();
+  });
+
+  testWidgets('file link revocation reports the actual service result', (tester) async {
+    final fixture = await shareCloud(tester);
+    final caps = _ShareFixture();
+    caps.files.add(CloudPublicShare(
+      shareId: 'existing-file', itemId: fixture.item.id, contentId: fixture.item.contentId!,
+      link: 'fixture://existing-file', expiresAtMs: 1,
+    ));
+    final l = await showShareCloud(tester, fixture.service, caps);
+    await selectShare(tester, l, fixture.item.id);
+    await _pumpTransition(tester);
+    await tester.tap(find.text(l.cloudPublicRevoke));
+    await tester.pumpAndSettle();
+    expect(caps.revocations, 1);
+    expect(caps.files, hasLength(1));
+    expect(find.text(l.cloudFolderShareRevokeFailed), findsOneWidget);
+    expect(find.text(l.cloudPublicRevoked), findsNothing);
+
+    caps.revokeResult = true;
+    await selectShare(tester, l, fixture.item.id);
+    await _pumpTransition(tester);
+    await tester.tap(find.text(l.cloudPublicRevoke));
+    await tester.pumpAndSettle();
+    expect(caps.revocations, 2);
+    expect(caps.files, isEmpty);
+    expect(find.text(l.cloudPublicRevoked), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    unawaited(fixture.close());
+    await tester.pump();
+  });
+
+  for (final folder in [false, true]) {
+    testWidgets('created link remains recoverable after clipboard refusal, folder=$folder', (tester) async {
+      final fixture = await shareCloud(tester, fileInsideFolder: folder);
+      final caps = _ShareFixture();
+      var refuse = true;
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            if (refuse) throw PlatformException(code: 'fixture-copy-refusal');
+            copied = (call.arguments as Map)['text'] as String?;
+          }
+          return null;
+        },
+      );
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      final l = await showShareCloud(tester, fixture.service, caps);
+      final id = folder ? fixture.folder.id : fixture.item.id;
+      await selectShare(tester, l, id, folder: folder);
+      await tester.pumpAndSettle();
+      expect(find.text(l.cloudShareCreatedCopyUnconfirmed), findsOneWidget);
+      expect(find.text(folder ? l.cloudFolderShareFailed : l.cloudPublicFailed), findsNothing);
+      expect(folder ? caps.folderCreations : caps.fileCreations, 1);
+      expect(copied, isNull);
+      refuse = false;
+      await selectShare(tester, l, id, folder: folder);
+      await _pumpTransition(tester);
+      await tester.tap(find.text(l.cloudPublicCopy));
+      await tester.pumpAndSettle();
+      expect(folder ? caps.folderCreations : caps.fileCreations, 1);
+      expect(copied, folder ? 'fixture://folder' : 'fixture://file');
+      expect(find.text(l.cloudPublicCopied), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    unawaited(fixture.close());
+    await tester.pump();
+    });
+  }
+
+  testWidgets('a retired cloud share dialog cannot act on the next service', (tester) async {
+    final fixture = await shareCloud(tester);
+    final old = _ShareFixture();
+    final next = _ShareFixture();
+    old.folders.add(CloudFolderShareInfo(
+      shareId: 'old-folder', folderId: fixture.folder.id, folderName: fixture.folder.name,
+      link: 'fixture://old-folder', listingRevision: 1, expiresAtMs: 1,
+    ));
+    var active = old;
+    final container = ProviderContainer(overrides: [
+      cloudServiceProvider.overrideWithValue(fixture.service),
+      cloudCapabilityServiceProvider.overrideWith((_) => active),
+    ]);
+    addTearDown(container.dispose);
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: const MaterialApp(
+        localizationsDelegates: AppL10n.localizationsDelegates,
+        supportedLocales: AppL10n.supportedLocales,
+        home: CloudStorageScreen(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(CloudStorageScreen)));
+    await selectShare(tester, l, fixture.folder.id, folder: true);
+    await _pumpTransition(tester);
+    expect(find.text(l.cloudFolderShareExisting), findsOneWidget);
+    active = next;
+    container.invalidate(cloudCapabilityServiceProvider);
+    await tester.pumpAndSettle();
+    expect(find.text(l.cloudFolderShareExisting), findsNothing);
+    expect(find.text('fixture://old-folder'), findsNothing);
+    expect(old.revocations, 0);
+    expect(old.refreshes, 0);
+    expect(next.revocations, 0);
+    expect(next.folderCreations, 0);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    unawaited(fixture.close());
+    await tester.pump();
+  });
+
+  testWidgets('unreadable share registry does not create another link', (tester) async {
+    final fixture = await shareCloud(tester);
+    final caps = _ShareFixture()..failLookup = true;
+    final l = await showShareCloud(tester, fixture.service, caps);
+    await selectShare(tester, l, fixture.item.id);
+    await tester.pumpAndSettle();
+    expect(find.text(l.cloudShareLookupFailed), findsOneWidget);
+    expect(caps.fileCreations, 0);
+    await tester.pumpWidget(const SizedBox());
+    unawaited(fixture.close());
+    await tester.pump();
+  });
+
   test('image import uses the same bytes for the file and preview', () async {
     final binding = TestWidgetsFlutterBinding.ensureInitialized();
     final dir = await Directory.systemTemp.createTemp('xveil-cloud-picker-');

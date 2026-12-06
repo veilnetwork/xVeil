@@ -2795,6 +2795,18 @@ class AppL10nRu extends AppL10n {
   String get cloudPublicFailed => 'Не удалось создать приватную ссылку';
 
   @override
+  String get cloudShareLookupFailed =>
+      'Не удалось загрузить существующие ссылки общего доступа. Новая ссылка не создана.';
+
+  @override
+  String get cloudFolderShareRefreshFailed =>
+      'Не удалось подтвердить обновление папки. Предыдущее содержимое по ссылке может оставаться доступным.';
+
+  @override
+  String get cloudShareCreatedCopyUnconfirmed =>
+      'Ссылка создана, но копирование не подтверждено. Откройте общий доступ снова, чтобы скопировать или отозвать её.';
+
+  @override
   String get cloudPublicImport => 'Открыть приватную ссылку';
 
   @override

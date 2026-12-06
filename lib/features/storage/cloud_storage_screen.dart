@@ -2,13 +2,14 @@ import '../common/document_export_review.dart';
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../common/safe_modal_sheet.dart';
+import '../common/clipboard_feedback.dart';
 import '../../core/ids.dart';
 import '../../core/log.dart';
 import '../../data/storage/materialized_view.dart'
@@ -44,6 +45,56 @@ String _cloudVerificationFailure(AppL10n l, Object error) =>
 
 String _cloudStorageUpdateFailure(AppL10n l, Object error) =>
     l.cloudStorageUpdateFailed(shownCause(error, kind: 'cloud-storage-update'));
+
+Future<String?> _showCloudShareActions(
+  BuildContext context, {
+  required CloudService cloud,
+  required CloudCapabilityService capabilities,
+  required bool Function() current,
+  required String title,
+  required String link,
+  required String revokeLabel,
+  String? refreshLabel,
+  required String copyLabel,
+}) => showDialog<String>(
+  context: context,
+  builder: (_) => Consumer(
+    builder: (dialog, dialogRef, _) {
+      final cloudNow = dialogRef.watch(cloudServiceProvider);
+      final capabilitiesNow = dialogRef.watch(cloudCapabilityServiceProvider);
+      if (!current() ||
+          !identical(cloudNow, cloud) ||
+          !identical(capabilitiesNow, capabilities)) {
+        final route = ModalRoute.of(dialog);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (dialog.mounted && route?.isActive == true) {
+            Navigator.of(dialog).removeRoute(route!);
+          }
+        });
+        return const SizedBox.shrink();
+      }
+      return AlertDialog(
+        title: Text(title),
+        content: SelectableText(link, maxLines: 5),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, 'revoke'),
+            child: Text(revokeLabel),
+          ),
+          if (refreshLabel != null)
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, 'refresh'),
+              child: Text(refreshLabel),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, 'copy'),
+            child: Text(copyLabel),
+          ),
+        ],
+      );
+    },
+  ),
+);
 
 /// Personal-cloud surface. The signed device-group log owns the logical index;
 /// this screen only selects local replication policy and asks the service to
@@ -335,79 +386,98 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
     final capabilities = _capabilityService;
     if (cloud == null || capabilities == null || _busy) return;
     final l = AppL10n.of(context);
+    bool current() =>
+        mounted &&
+        identical(_service, cloud) &&
+        identical(_capabilityService, capabilities);
+    var failure = l.cloudShareLookupFailed;
     setState(() => _busy = true);
     try {
+      // The synchronous folder snapshot is authoritative only after restore.
+      // Starting a duplicate share because its registry was still loading
+      // would leave an old live link outside the dialog's control.
+      await capabilities.start().timeout(const Duration(seconds: 30));
+      if (!mounted || !current()) return;
       final existing = capabilities
           .listFolderShares()
           .where((share) => share.folderId == folder.id)
           .firstOrNull;
       if (existing != null) {
-        if (!mounted) return;
-        final action = await showDialog<String>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: Text(l.cloudFolderShareExisting),
-            content: SelectableText(existing.link, maxLines: 5),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, 'revoke'),
-                child: Text(l.cloudFolderShareRevoke),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(context, 'refresh'),
-                child: Text(l.cloudFolderShareRefresh),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, 'copy'),
-                child: Text(l.cloudPublicCopy),
-              ),
-            ],
-          ),
+        final action = await _showCloudShareActions(
+          context,
+          cloud: cloud,
+          capabilities: capabilities,
+          current: current,
+          title: l.cloudFolderShareExisting,
+          link: existing.link,
+          revokeLabel: l.cloudFolderShareRevoke,
+          refreshLabel: l.cloudFolderShareRefresh,
+          copyLabel: l.cloudPublicCopy,
         );
+        if (!current()) return;
         if (action == 'revoke') {
-          // The bool says whether the tombstone was durably recorded and the
-          // host stopped serving. It used to be ignored, so a transient
-          // storage failure produced "revoked" on screen while the link kept
-          // working (report24 G3-3) — the one message a person acts on and
-          // then stops worrying about.
+          failure = l.cloudFolderShareRevokeFailed;
           final revoked = await capabilities.revokeFolderShare(
             existing.shareId,
           );
-          if (mounted) {
-            _notice(
-              revoked ? l.cloudFolderShareRevoked : l.cloudFolderShareRevokeFailed,
-            );
+          if (current()) {
+            _notice(revoked ? l.cloudFolderShareRevoked : failure);
           }
         } else if (action == 'refresh') {
+          failure = l.cloudFolderShareRefreshFailed;
           final entries = await cloud.buildFolderListingEntries(folder.id);
-          if (entries != null) {
-            await capabilities.refreshFolderShare(
-              existing.shareId,
-              folderName: folder.name,
-              entries: entries,
-            );
+          if (!current()) return;
+          final actual = cloud
+              .listFolders()
+              .where((f) => f.id == folder.id)
+              .firstOrNull;
+          // Empty is a valid refresh: it withdraws the old listing's files.
+          // Null is an unknown/deleted folder, not a successful update.
+          final refreshed =
+              entries != null &&
+              actual != null &&
+              await capabilities.refreshFolderShare(
+                existing.shareId,
+                folderName: actual.name,
+                entries: entries,
+              );
+          if (current()) {
+            _notice(refreshed ? l.cloudFolderShareRefreshed : failure);
           }
-          if (mounted) _notice(l.cloudFolderShareRefreshed);
         } else if (action == 'copy') {
-          await Clipboard.setData(ClipboardData(text: existing.link));
-          if (mounted) _notice(l.cloudPublicCopied);
+          failure = l.clipboardCopyUnconfirmed;
+          final copied = await copyTextToClipboard(existing.link);
+          if (current()) _notice(copied ? l.cloudPublicCopied : failure);
         }
         return;
       }
+      failure = l.cloudFolderShareFailed;
       final entries = await cloud.buildFolderListingEntries(folder.id);
-      if (entries == null || entries.isEmpty) {
-        if (mounted) _notice(l.cloudFolderShareEmpty);
+      if (!current()) return;
+      final actual = cloud
+          .listFolders()
+          .where((f) => f.id == folder.id)
+          .firstOrNull;
+      if (entries == null || actual == null) {
+        _notice(failure);
+        return;
+      }
+      if (entries.isEmpty) {
+        _notice(l.cloudFolderShareEmpty);
         return;
       }
       final share = await capabilities.createFolderShare(
-        folderId: folder.id,
-        folderName: folder.name,
+        folderId: actual.id,
+        folderName: actual.name,
         entries: entries,
       );
-      await Clipboard.setData(ClipboardData(text: share.link));
-      if (mounted) _notice(l.cloudFolderShareCreated);
+      if (!current()) return;
+      // The share is created regardless of the system clipboard outcome.
+      failure = l.cloudShareCreatedCopyUnconfirmed;
+      final copied = await copyTextToClipboard(share.link);
+      if (current()) _notice(copied ? l.cloudFolderShareCreated : failure);
     } catch (_) {
-      if (mounted) _notice(AppL10n.of(context).cloudFolderShareFailed);
+      if (current()) _notice(failure);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -3017,7 +3087,7 @@ class _EmptyCloud extends StatelessWidget {
   }
 }
 
-class _CloudItemTile extends StatefulWidget {
+class _CloudItemTile extends ConsumerStatefulWidget {
   const _CloudItemTile({
     super.key,
     required this.item,
@@ -3045,10 +3115,10 @@ class _CloudItemTile extends StatefulWidget {
   final VoidCallback? onEnterSelection;
 
   @override
-  State<_CloudItemTile> createState() => _CloudItemTileState();
+  ConsumerState<_CloudItemTile> createState() => _CloudItemTileState();
 }
 
-class _CloudItemTileState extends State<_CloudItemTile> {
+class _CloudItemTileState extends ConsumerState<_CloudItemTile> {
   bool _working = false;
   CloudExportCancellation? _exportCancellation;
   bool? _local;
@@ -3326,49 +3396,60 @@ class _CloudItemTileState extends State<_CloudItemTile> {
   }
 
   Future<void> _sharePublic() async {
-    final service = widget.capabilityService;
-    if (service == null || _working) return;
+    final capabilities = widget.capabilityService;
+    final cloud = widget.service;
+    final item = widget.item;
+    if (capabilities == null || _working) return;
     final l = AppL10n.of(context);
+    bool current() =>
+        mounted &&
+        identical(ref.read(cloudCapabilityServiceProvider), capabilities) &&
+        identical(ref.read(cloudServiceProvider), cloud) &&
+        identical(widget.capabilityService, capabilities) &&
+        identical(widget.service, cloud) &&
+        widget.item.id == item.id &&
+        widget.item.revision == item.revision &&
+        widget.item.contentId == item.contentId &&
+        widget.item.deleted == item.deleted;
+    if (!current()) return;
+    var failure = l.cloudShareLookupFailed;
     setState(() => _working = true);
     try {
-      final existing = (await service.listShares())
-          .where((share) => share.itemId == widget.item.id)
-          .firstOrNull;
-      if (!mounted) return;
+      final existing = (await capabilities.listShares().timeout(
+        const Duration(seconds: 30),
+      )).where((share) => share.itemId == item.id).firstOrNull;
+      if (!mounted || !current()) return;
       if (existing != null) {
-        final action = await showDialog<String>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: Text(l.cloudPublicLink),
-            content: SelectableText(existing.link, maxLines: 5),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, 'revoke'),
-                child: Text(l.cloudPublicRevoke),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, 'copy'),
-                child: Text(l.cloudPublicCopy),
-              ),
-            ],
-          ),
+        final action = await _showCloudShareActions(
+          context,
+          cloud: cloud,
+          capabilities: capabilities,
+          current: current,
+          title: l.cloudPublicLink,
+          link: existing.link,
+          revokeLabel: l.cloudPublicRevoke,
+          copyLabel: l.cloudPublicCopy,
         );
+        if (!current()) return;
         if (action == 'revoke') {
-          await service.revoke(existing.shareId);
-          if (mounted) _notice(l.cloudPublicRevoked);
-          return;
-        }
-        if (action == 'copy') {
-          await Clipboard.setData(ClipboardData(text: existing.link));
-          if (mounted) _notice(l.cloudPublicCopied);
+          failure = l.cloudFolderShareRevokeFailed;
+          final revoked = await capabilities.revoke(existing.shareId);
+          if (current()) _notice(revoked ? l.cloudPublicRevoked : failure);
+        } else if (action == 'copy') {
+          failure = l.clipboardCopyUnconfirmed;
+          final copied = await copyTextToClipboard(existing.link);
+          if (current()) _notice(copied ? l.cloudPublicCopied : failure);
         }
         return;
       }
-      final share = await service.createShare(widget.item);
-      await Clipboard.setData(ClipboardData(text: share.link));
-      if (mounted) _notice(l.cloudPublicCopied);
+      failure = l.cloudPublicFailed;
+      final share = await capabilities.createShare(item);
+      if (!current()) return;
+      failure = l.cloudShareCreatedCopyUnconfirmed;
+      final copied = await copyTextToClipboard(share.link);
+      if (current()) _notice(copied ? l.cloudPublicCopied : failure);
     } catch (_) {
-      if (mounted) _notice(l.cloudPublicFailed);
+      if (current()) _notice(failure);
     } finally {
       if (mounted) setState(() => _working = false);
     }

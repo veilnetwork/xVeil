@@ -4754,6 +4754,24 @@ abstract class AppL10n {
   /// **'Could not create the private link'**
   String get cloudPublicFailed;
 
+  /// No description provided for @cloudShareLookupFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load the existing sharing links. No new link was created.'**
+  String get cloudShareLookupFailed;
+
+  /// No description provided for @cloudFolderShareRefreshFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not confirm the folder update. Its previous shared contents may still be available.'**
+  String get cloudFolderShareRefreshFailed;
+
+  /// No description provided for @cloudShareCreatedCopyUnconfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'The link was created, but copying was not confirmed. Open sharing again to copy or revoke it.'**
+  String get cloudShareCreatedCopyUnconfirmed;
+
   /// No description provided for @cloudPublicImport.
   ///
   /// In en, this message translates to:

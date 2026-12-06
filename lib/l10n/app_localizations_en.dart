@@ -2764,6 +2764,18 @@ class AppL10nEn extends AppL10n {
   String get cloudPublicFailed => 'Could not create the private link';
 
   @override
+  String get cloudShareLookupFailed =>
+      'Could not load the existing sharing links. No new link was created.';
+
+  @override
+  String get cloudFolderShareRefreshFailed =>
+      'Could not confirm the folder update. Its previous shared contents may still be available.';
+
+  @override
+  String get cloudShareCreatedCopyUnconfirmed =>
+      'The link was created, but copying was not confirmed. Open sharing again to copy or revoke it.';
+
+  @override
   String get cloudPublicImport => 'Open private link';
 
   @override

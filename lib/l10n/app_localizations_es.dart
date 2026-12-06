@@ -2791,6 +2791,18 @@ class AppL10nEs extends AppL10n {
   String get cloudPublicFailed => 'No se pudo crear el enlace privado';
 
   @override
+  String get cloudShareLookupFailed =>
+      'No se pudieron cargar los enlaces compartidos existentes. No se creó un enlace nuevo.';
+
+  @override
+  String get cloudFolderShareRefreshFailed =>
+      'No se pudo confirmar la actualización de la carpeta. Su contenido compartido anterior puede seguir disponible.';
+
+  @override
+  String get cloudShareCreatedCopyUnconfirmed =>
+      'Se creó el enlace, pero no se confirmó la copia. Vuelve a abrir las opciones de compartir para copiarlo o revocarlo.';
+
+  @override
   String get cloudPublicImport => 'Abrir un enlace privado';
 
   @override
