@@ -36,6 +36,7 @@ class ContentStreamCreditReceiver implements ReliableStream {
   final ReliableStream _inner;
   final Duration ackTimeout;
   int _received = 4, _acknowledged = 0;
+  Future<void>? _closing, _aborting;
 
   @override
   Future<Uint8List> read({int maxBytes = 65536}) async {
@@ -53,45 +54,65 @@ class ContentStreamCreditReceiver implements ReliableStream {
   }
 
   Future<void> _ack() async {
-    final ack = Uint8List(8)..buffer.asByteData().setUint64(0, _received);
+    final consumed = _received;
+    final ack = Uint8List(8)..buffer.asByteData().setUint64(0, consumed);
     await _inner.write(ack).timeout(ackTimeout);
-    _acknowledged = _received;
+    _acknowledged = consumed;
   }
 
   @override
   Future<void> write(Uint8List data) => _inner.write(data);
   @override
-  Future<void> close() async {
+  Future<void> close() => _aborting ?? (_closing ??= _close());
+
+  Future<void> _close() async {
     try {
       if (_received > _acknowledged) await _ack();
       await _inner.close();
     } catch (_) {
-      await _inner.abort();
+      await abort();
       rethrow;
     }
   }
 
   @override
-  Future<void> abort() => _inner.abort();
+  Future<void> abort() => _aborting ??= Future<void>.sync(_inner.abort);
 }
 
 /// Bound the entire response, including large manifests. Credit is earned by
 /// actual reads, not local admission or a timer. The owner aborts a failed
 /// write. A timeout waiting for final credit allows queued data to drain.
 class ContentStreamCreditSender implements ProgressiveReliableStream {
-  ContentStreamCreditSender(this._inner, {required this.ackTimeout})
-    : _windowLimit = _inner is NativeFlowControlledReliableStream
-          ? ContentStreamCredit.maxFlowControlledWindowBytes
-          : ContentStreamCredit.windowBytes;
+  ContentStreamCreditSender(
+    this._inner, {
+    required this.ackTimeout,
+    this.onCreditWaitCompleted,
+  }) : _windowLimit = _inner is NativeFlowControlledReliableStream
+           ? ContentStreamCredit.maxFlowControlledWindowBytes
+           : ContentStreamCredit.windowBytes;
   final ReliableStream _inner;
   final Duration ackTimeout;
   final int _windowLimit;
+  final void Function(Duration elapsed)? onCreditWaitCompleted;
   int _window = ContentStreamCredit.windowBytes;
   int _confirmedSinceGrowth = 0;
   int _sent = 0, _confirmed = 0;
   Future<void> _writes = Future<void>.value();
+  Future<void>? _closing, _aborting;
 
   Future<void> _waitForCredit({bool finishing = false}) async {
+    final observer = onCreditWaitCompleted;
+    if (observer == null) return _readCredit(finishing: finishing);
+    final timer = Stopwatch()..start();
+    try {
+      await _readCredit(finishing: finishing);
+    } finally {
+      timer.stop();
+      observer(timer.elapsed);
+    }
+  }
+
+  Future<void> _readCredit({required bool finishing}) async {
     final ack = Uint8List(8);
     var got = 0;
     var expired = false;
@@ -145,7 +166,14 @@ class ContentStreamCreditSender implements ProgressiveReliableStream {
     Uint8List data, {
     required void Function(int admittedBytes) onProgress,
     void Function(bool waitingForCredit)? onCreditWait,
-  }) => _writes = _writes.then((_) => _write(data, onProgress, onCreditWait));
+  }) {
+    if (_closing != null || _aborting != null) {
+      return Future<void>.error(StateError('content stream already closed'));
+    }
+    return _writes = _writes.then(
+      (_) => _write(data, onProgress, onCreditWait),
+    );
+  }
 
   Future<void> _write(
     Uint8List data,
@@ -183,7 +211,9 @@ class ContentStreamCreditSender implements ProgressiveReliableStream {
   Future<Uint8List> read({int maxBytes = 65536}) =>
       _inner.read(maxBytes: maxBytes);
   @override
-  Future<void> close() async {
+  Future<void> close() => _aborting ?? (_closing ??= _close());
+
+  Future<void> _close() async {
     ({ContentStreamCreditTimeout error, StackTrace stack})? finalTimeout;
     try {
       await _writes;
@@ -198,7 +228,7 @@ class ContentStreamCreditSender implements ProgressiveReliableStream {
       }
       await _inner.close();
     } catch (_) {
-      await _inner.abort();
+      await abort();
       rethrow;
     }
     if (finalTimeout != null) {
@@ -207,5 +237,5 @@ class ContentStreamCreditSender implements ProgressiveReliableStream {
   }
 
   @override
-  Future<void> abort() => _inner.abort();
+  Future<void> abort() => _aborting ??= Future<void>.sync(_inner.abort);
 }

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'diagnostic_journal.dart';
 
@@ -98,6 +99,8 @@ class DiagnosticFileActivity {
   Timer? _timer;
   int _tx = 0, _rx = 0, _quiet = 0, _active = 0;
   int _txAnonymous = 0, _txSession = 0;
+  int _readUs = 0, _readCalls = 0, _readBytes = 0;
+  int _creditWaitUs = 0, _creditWaitCalls = 0;
   final _workUs = List<int>.filled(FileTransferWork.values.length, 0);
   bool _disposed = false;
 
@@ -138,6 +141,40 @@ class DiagnosticFileActivity {
     begin();
   }
 
+  /// Measure completed transport reads, before piece verification or storage.
+  /// Includes protocol headers, and failed reads have zero returned bytes.
+  Future<Uint8List> measureTransportRead(Future<Uint8List> Function() read) {
+    if (_disposed || !journal.enabled) return read();
+    return _measureTransportRead(read);
+  }
+
+  Future<Uint8List> _measureTransportRead(
+    Future<Uint8List> Function() read,
+  ) async {
+    final timer = Stopwatch()..start();
+    var bytes = 0;
+    try {
+      final data = await read();
+      bytes = data.length;
+      return data;
+    } finally {
+      timer.stop();
+      if (!_disposed) {
+        _readUs += timer.elapsedMicroseconds;
+        _readCalls++;
+        _readBytes += bytes;
+        begin();
+      }
+    }
+  }
+
+  void recordCreditWait(Duration elapsed) {
+    if (_disposed || !journal.enabled) return;
+    _creditWaitUs += elapsed.inMicroseconds;
+    _creditWaitCalls++;
+    begin();
+  }
+
   void _add(int tx, int rx) {
     if (_disposed || !journal.enabled || tx + rx <= 0) return;
     _tx += tx;
@@ -169,15 +206,22 @@ class DiagnosticFileActivity {
             _workUs[FileTransferWork.transportWrite.index],
         DiagnosticMetric.fileDestinationWriteUs:
             _workUs[FileTransferWork.destinationWrite.index],
+        DiagnosticMetric.fileTransportReadUs: _readUs,
+        DiagnosticMetric.fileTransportReadCalls: _readCalls,
+        DiagnosticMetric.fileTransportReadBytes: _readBytes,
+        DiagnosticMetric.fileCreditWaitUs: _creditWaitUs,
+        DiagnosticMetric.fileCreditWaitCalls: _creditWaitCalls,
         DiagnosticMetric.durationMs: _elapsed.elapsedMilliseconds,
         DiagnosticMetric.activeFileTransfers: _active,
       },
     );
     _background.request();
-    final hasWork = _workUs.any((value) => value > 0);
+    final hasWork = _hasCompletedWork;
     _quiet = _tx + _rx == 0 && !hasWork ? _quiet + 1 : 0;
     _tx = _rx = 0;
     _txAnonymous = _txSession = 0;
+    _readUs = _readCalls = _readBytes = 0;
+    _creditWaitUs = _creditWaitCalls = 0;
     _workUs.fillRange(0, _workUs.length, 0);
     _elapsed.reset();
     if (_quiet >= 3 && _active == 0) {
@@ -187,10 +231,15 @@ class DiagnosticFileActivity {
     }
   }
 
+  bool get _hasCompletedWork =>
+      _readCalls > 0 ||
+      _creditWaitCalls > 0 ||
+      _workUs.any((value) => value > 0);
+
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    if (_tx + _rx > 0 || _workUs.any((value) => value > 0)) _sample();
+    if (_tx + _rx > 0 || _hasCompletedWork) _sample();
     _timer?.cancel();
     _timer = null;
     _background.dispose();

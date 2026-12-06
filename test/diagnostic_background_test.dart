@@ -72,6 +72,69 @@ void main() {
   });
 
   test(
+    'file diagnostics count actual reads and credit waits, including failures',
+    () {
+      fakeAsync((clock) {
+        final journal = DiagnosticJournal(enabled: true);
+        final activity = DiagnosticFileActivity(
+          journal: journal,
+          interval: const Duration(seconds: 1),
+        );
+        final data = Uint8List(2048);
+        Object? failure;
+        Uint8List? returned;
+        activity
+            .measureTransportRead(() async => data)
+            .then((bytes) => returned = bytes);
+        activity
+            .measureTransportRead(() async => throw StateError('read failed'))
+            .then<void>(
+              (_) => fail('expected failure'),
+              onError: (Object e) => failure = e,
+            );
+        clock.flushMicrotasks();
+        expect(returned, same(data));
+        expect(failure, isA<StateError>());
+        activity.recordCreditWait(const Duration(microseconds: 450));
+        activity.recordCreditWait(const Duration(microseconds: 800));
+        clock.elapse(const Duration(seconds: 1));
+        List<dynamic> samples() => (journal.toJson()['events'] as List)
+            .where((e) => e['event'] == 'fileTransferSample')
+            .toList();
+        expect(
+          samples().single['values'],
+          containsPair('fileTransportReadCalls', 2),
+        );
+        expect(
+          samples().single['values'],
+          containsPair('fileTransportReadBytes', 2048),
+        );
+        expect(
+          samples().single['values'],
+          containsPair('fileCreditWaitCalls', 2),
+        );
+        expect(
+          samples().single['values'],
+          containsPair('fileCreditWaitUs', 1250),
+        );
+        final late = Completer<Uint8List>();
+        activity.measureTransportRead(() => late.future).ignore();
+        activity.dispose();
+        late.complete(data);
+        clock.flushMicrotasks();
+        expect(samples(), hasLength(1));
+        expect(clock.pendingTimers, isEmpty);
+        final disabled = DiagnosticFileActivity(
+          journal: DiagnosticJournal(enabled: false),
+        );
+        final original = Future.value(data);
+        expect(disabled.measureTransportRead(() => original), same(original));
+        disabled.dispose();
+      });
+    },
+  );
+
+  test(
     'an active but completely stalled transfer keeps diagnostic sampling',
     () {
       fakeAsync((clock) {

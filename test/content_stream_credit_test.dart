@@ -279,7 +279,12 @@ void main() {
     () async {
       final down = _Channel(), up = _Channel();
       final source = _End(down, up), sink = _End(up, down);
-      final sender = ContentStreamCreditSender(source, ackTimeout: idle);
+      final waits = <Duration>[];
+      final sender = ContentStreamCreditSender(
+        source,
+        ackTimeout: idle,
+        onCreditWaitCompleted: waits.add,
+      );
       final response = Uint8List(ContentStreamCredit.windowBytes);
       await sender.write(response);
       final closed = sender.close();
@@ -292,6 +297,7 @@ void main() {
       await receiver.close();
       await closed;
       expect(up.writes, 4);
+      expect(waits, hasLength(4));
     },
   );
 
@@ -300,9 +306,11 @@ void main() {
     () async {
       final down = _Channel(), up = _Channel();
       final source = _End(down, up), sink = _End(up, down);
+      final waits = <Duration>[];
       final sender = ContentStreamCreditSender(
         source,
         ackTimeout: const Duration(milliseconds: 20),
+        onCreditWaitCompleted: waits.add,
       );
       final response = Uint8List.fromList([1, 2, 3, 4, 5]);
       await sender.write(response);
@@ -312,6 +320,8 @@ void main() {
         throwsA(isA<ContentStreamCreditTimeout>()),
       );
 
+      expect(waits, hasLength(1));
+      expect(waits.single, greaterThanOrEqualTo(Duration.zero));
       expect(source.aborts, 0);
       expect(await sink.read(), response);
       expect(await sink.read(), isEmpty);
@@ -320,6 +330,49 @@ void main() {
       await sink.close();
       await Future<void>.delayed(Duration.zero);
       expect(source.reads, 1);
+    },
+  );
+
+  test('concurrent graceful closes share one final credit handshake', () async {
+    final down = _Channel(), up = _Channel();
+    final source = _End(down, up), sink = _End(up, down);
+    final sender = ContentStreamCreditSender(source, ackTimeout: idle);
+    final response = Uint8List(19);
+    await sender.write(response);
+    await sink.read(maxBytes: 4);
+    final receiver = ContentStreamCreditReceiver(sink, ackTimeout: idle);
+    expect(await receiver.read(), hasLength(15));
+    final gate = Completer<void>();
+    sink.writeGate = gate.future;
+    final senderClose = sender.close();
+    expect(sender.close(), same(senderClose));
+    await expectLater(sender.write(Uint8List(1)), throwsStateError);
+    final receiverClose = receiver.close();
+    expect(receiver.close(), same(receiverClose));
+    gate.complete();
+    await Future.wait([senderClose, receiverClose]);
+    expect(up.writes, 1);
+    expect(source.reads, 1);
+    expect(source.aborts, 0);
+  });
+
+  test(
+    'abort interrupts final credit and is not repeated by failed close',
+    () async {
+      final down = _Channel(), up = _Channel();
+      final source = _End(down, up);
+      final sender = ContentStreamCreditSender(source, ackTimeout: idle);
+      await sender.write(Uint8List(5));
+      final closing = sender.close();
+      final failed = expectLater(closing, throwsStateError);
+      await Future<void>.delayed(Duration.zero);
+      expect(source.reads, 1);
+      final aborted = sender.abort();
+      expect(sender.abort(), same(aborted));
+      await aborted;
+      await failed;
+      await sender.close();
+      expect(source.aborts, 1);
     },
   );
 

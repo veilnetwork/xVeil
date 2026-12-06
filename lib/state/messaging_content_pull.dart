@@ -2365,6 +2365,7 @@ extension _MessagingContentPull on MessagingService {
       cid,
       stream,
       direct: openedDirect,
+      activity: _fileActivity,
     );
     if (selectionFinished != null) {
       // The native onion opener may return a handle while still connecting.
@@ -2989,7 +2990,12 @@ extension _MessagingContentPull on MessagingService {
             '${cid.substring(0, 12)} -> ${peer.short} '
             '(attempt $attempt, ${openedDirect ? 'direct-session' : 'anonymous'})',
       );
-      return _contentStreams.trackPull(cid, stream, direct: openedDirect);
+      return _contentStreams.trackPull(
+        cid,
+        stream,
+        direct: openedDirect,
+        activity: _fileActivity,
+      );
     } catch (e) {
       devLog(
         () =>

@@ -691,6 +691,9 @@ extension _MessagingContentServer on MessagingService {
         stream = ContentStreamCreditSender(
           stream,
           ackTimeout: MessagingService._streamPayloadWriteTimeout,
+          onCreditWaitCompleted: diagnosticJournal.enabled
+              ? _fileActivity.recordCreditWait
+              : null,
         );
       }
       await writeStreamWithIdleTimeout(

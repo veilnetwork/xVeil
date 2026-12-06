@@ -228,9 +228,10 @@ class _MessagingContentStreamLifecycle {
     String contentId,
     ReliableStream stream, {
     required bool direct,
+    required DiagnosticFileActivity activity,
   }) {
     late final _TrackedPullStream tracked;
-    tracked = _TrackedPullStream(stream, direct, () {
+    tracked = _TrackedPullStream(stream, direct, activity, () {
       final active = _pullStreams[contentId];
       active?.remove(tracked);
       if (active?.isEmpty ?? false) _pullStreams.remove(contentId);
@@ -467,11 +468,12 @@ class _ContentPullOperation {
 /// user cancellation a concrete native handle to interrupt even while Dart is
 /// blocked in [ReliableStream.read].
 class _TrackedPullStream implements ConnectionAwareReliableStream {
-  _TrackedPullStream(this._inner, this.direct, this._onDone)
+  _TrackedPullStream(this._inner, this.direct, this._activity, this._onDone)
     : _shutdown = _ContentStreamShutdown(_inner);
 
   final ReliableStream _inner;
   final bool direct;
+  final DiagnosticFileActivity _activity;
   final void Function() _onDone;
   bool _done = false;
   final _ContentStreamShutdown _shutdown;
@@ -488,7 +490,7 @@ class _TrackedPullStream implements ConnectionAwareReliableStream {
 
   @override
   Future<Uint8List> read({int maxBytes = 64 * 1024}) =>
-      _inner.read(maxBytes: maxBytes);
+      _activity.measureTransportRead(() => _inner.read(maxBytes: maxBytes));
 
   @override
   Future<void> close() async {
