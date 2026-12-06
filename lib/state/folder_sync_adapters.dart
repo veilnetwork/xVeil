@@ -99,7 +99,7 @@ String? mirrorPathWithin(String root, String path) {
 /// represent — writing one out as a text file and reading it back would
 /// collapse its branches into whatever the disk happened to hold, which is the
 /// silent conflict resolution the whole design refuses.
-class CloudServiceFolderSync implements FolderSyncCloud {
+class CloudServiceFolderSync implements FolderSyncCloud, FolderSyncRepairCloud {
   CloudServiceFolderSync(this._cloud);
 
   final CloudService _cloud;
@@ -175,6 +175,32 @@ class CloudServiceFolderSync implements FolderSyncCloud {
   }
 
   @override
+  Future<bool> needsRepair(RemoteFile expected) =>
+      _cloud.needsIncompleteFileRepair(
+        itemId: expected.itemId,
+        contentId: expected.contentId,
+        size: expected.size,
+        modifiedAtMs: expected.modifiedAtMs,
+      );
+
+  @override
+  Future<RemoteFile?> repair({
+    required RemoteFile expected,
+    required Future<Uint8List> Function(int offset, int length) readRange,
+    void Function()? beforePublish,
+  }) async {
+    final restored = await _cloud.restoreIncompleteFile(
+      itemId: expected.itemId,
+      contentId: expected.contentId,
+      size: expected.size,
+      modifiedAtMs: expected.modifiedAtMs,
+      readRange: readRange,
+      beforePublish: beforePublish,
+    );
+    return restored == null ? null : expected;
+  }
+
+  @override
   Future<RangeSource?> openDownload(String itemId) async {
     final item = (await _cloud.listItems()).where((i) => i.id == itemId);
     if (item.isEmpty) return null;
@@ -192,6 +218,7 @@ class CloudServiceFolderSync implements FolderSyncCloud {
       cached = null;
       cachedIndex = -1;
     }
+
     return RangeSource(
       size: manifest.size,
       read: (offset, length) async {

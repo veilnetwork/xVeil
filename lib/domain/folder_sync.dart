@@ -148,6 +148,9 @@ enum SyncActionKind {
 
   /// Same content, new path: a move, not a re-upload.
   renameRemote,
+
+  /// Restore missing local cloud pieces without publishing a new revision.
+  repair,
 }
 
 class SyncAction {

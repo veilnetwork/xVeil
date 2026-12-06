@@ -7,6 +7,8 @@ import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/folder_publication.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/domain/cloud.dart';
+import 'package:xveil/domain/content_manifest.dart';
+import 'package:xveil/data/storage/folder_sync_store.dart';
 import 'package:xveil/domain/device_sync.dart';
 import 'package:xveil/state/cloud_service.dart';
 import 'package:xveil/domain/folder_sync.dart';
@@ -347,6 +349,151 @@ void main() {
       );
     });
 
+    for (final mode in ['partial', 'missing', 'same-stamp-edit']) {
+      test(
+        'unchanged mirror handles $mode without changing cloud revision',
+        () async {
+          final root = await Directory.systemTemp.createTemp(
+            'xveil-mirror-repair-',
+          );
+          addTearDown(() => root.delete(recursive: true));
+          // Use a different tier directory than the scanned folder.
+          final blobs = await Directory.systemTemp.createTemp(
+            'xveil-mirror-blobs-',
+          );
+          addTearDown(() => blobs.delete(recursive: true));
+          storage.useOnDiskTier(blobs, minBytes: 1);
+          final bytes = Uint8List.fromList(
+            List.generate(4000000, (i) => i % 251),
+          );
+          final path = 'file.bin';
+          final file = await File('${root.path}/$path').writeAsBytes(bytes);
+          await file.setLastModified(DateTime.utc(2026, 1, 1));
+          final disk = folderDiskFixture();
+          final version = (await disk.stat(root.path, path))!;
+          final initial = await uploadBytes(
+            adapter,
+            path: path,
+            folderId: null,
+            existingItemId: null,
+            bytes: bytes,
+          );
+          final original = (await cloud.listItems()).single;
+          final cid = initial.contentId;
+          final manifest = ContentManifest.fromBytes(path, bytes);
+          expect(cid, manifest.contentId);
+          await storage.deleteStoredFile(cid);
+          if (mode != 'missing') {
+            await storage.storeFilePiece(
+              cid,
+              0,
+              manifest.pieceCount,
+              manifest.pieceSize,
+              bytes.length,
+              Uint8List.sublistView(bytes, 0, manifest.pieceSize),
+              name: path,
+            );
+          }
+          expect(await storage.hasFile(cid), isFalse);
+          if (mode == 'same-stamp-edit') {
+            final stamp = await file.lastModified();
+            final changed = Uint8List.fromList(bytes)..[0] ^= 1;
+            await file.writeAsBytes(changed);
+            await file.setLastModified(stamp);
+            expect(
+              sameFolderSyncVersion(version, await disk.stat(root.path, path)),
+              isTrue,
+            );
+          }
+          final store = FolderSyncStore(storage);
+          final pair = FolderSyncPair(id: 'repair-pair', localPath: root.path);
+          await store.saveState(
+            pair.id,
+            FolderSyncState(
+              base: [
+                SyncedFile(
+                  path: path,
+                  contentId: cid,
+                  size: version.size,
+                  localModifiedAtMs: version.modifiedAtMs,
+                ),
+              ],
+              pendingConflicts: const {},
+            ),
+          );
+          final engine = FolderSyncEngine(adapter, disk, store, () => 1000);
+          final report = await engine.runOnce(pair);
+          if (mode == 'partial') {
+            expect(report.failed, isEmpty);
+            expect(report.applied.map((a) => a.kind), [SyncActionKind.repair]);
+            expect(await storage.hasFile(cid), isTrue);
+            expect(await storage.readFileRange(cid, 0, bytes.length), bytes);
+            expect((await engine.runOnce(pair)).applied, isEmpty);
+          } else {
+            expect(report.applied, isEmpty);
+            expect(await storage.hasFile(cid), isFalse);
+            if (mode == 'same-stamp-edit') {
+              expect(report.failed.single.$2, isA<CloudFileIntegrityFailure>());
+              expect((await file.readAsBytes()).first, bytes.first ^ 1);
+            } else {
+              expect(report.failed, isEmpty);
+            }
+          }
+          final current = (await cloud.listItems()).single;
+          expect(current.id, original.id);
+          expect(current.revision, original.revision);
+          expect(current.modifiedAtMs, original.modifiedAtMs);
+          expect(current.contentId, cid);
+          expect((await store.state(pair.id)).base.single.contentId, cid);
+        },
+      );
+    }
+
+    test('repair does not claim or republish a superseded cloud row', () async {
+      final bytes = Uint8List(ContentManifest.defaultPieceSize + 1);
+      final original = await uploadBytes(
+        adapter,
+        path: 'old.bin',
+        folderId: null,
+        existingItemId: null,
+        bytes: bytes,
+      );
+      final manifest = ContentManifest.fromBytes(original.path, bytes);
+      await storage.deleteStoredFile(original.contentId);
+      await storage.storeFilePiece(
+        original.contentId,
+        0,
+        manifest.pieceCount,
+        manifest.pieceSize,
+        bytes.length,
+        Uint8List.sublistView(bytes, 0, manifest.pieceSize),
+        name: original.path,
+      );
+      expect(await adapter.needsRepair(original), isTrue);
+      RemoteFile? newer;
+      var admitted = false;
+      final result = await adapter.repair(
+        expected: original,
+        readRange: (offset, length) async {
+          newer ??= await uploadBytes(
+            adapter,
+            path: original.path,
+            folderId: null,
+            existingItemId: original.itemId,
+            bytes: _bytes('new'),
+          );
+          return Uint8List.sublistView(bytes, offset, offset + length);
+        },
+        beforePublish: () => admitted = true,
+      );
+      expect(result, isNull);
+      expect(admitted, isFalse);
+      final current = (await adapter.list(null)).single;
+      expect(current.itemId, original.itemId);
+      expect(current.contentId, newer!.contentId);
+      expect(await storage.loadFile(current.contentId), _bytes('new'));
+      expect((await cloud.listItems()).single.revision, 2);
+    });
     test('a note is not mirrored — its branches cannot survive a file',
         () async {
       await cloud.saveTextNote(title: 'N', body: 'b');

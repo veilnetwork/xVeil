@@ -66,6 +66,16 @@ abstract class FolderSyncCloud {
   });
 }
 
+/// Optional capability to repair an incomplete immutable blob from a mirror.
+abstract interface class FolderSyncRepairCloud {
+  Future<bool> needsRepair(RemoteFile expected);
+  Future<RemoteFile?> repair({
+    required RemoteFile expected,
+    required Future<Uint8List> Function(int offset, int length) readRange,
+    void Function()? beforePublish,
+  });
+}
+
 /// What one sync pass needs from the local folder.
 abstract class FolderSyncDisk {
   Future<FolderScan> scan(String root);
@@ -232,13 +242,14 @@ class FolderSyncEngine {
         );
   }
 
-  Future<RemoteFile> _upload(
+  Future<RemoteFile?> _upload(
     FolderSyncPair pair,
     SyncAction action,
     RangeSource source,
-    String? existingItemId,
-  ) {
-    final result = Completer<RemoteFile>();
+    String? existingItemId, {
+    RemoteFile? repair,
+  }) {
+    final result = Completer<RemoteFile?>();
     final stalled = TimeoutException(
       'No progress preparing ${action.path}',
       fileIdleTimeout,
@@ -253,32 +264,41 @@ class FolderSyncEngine {
       if (result.isCompleted) throw stalled;
     }
 
+    void beforePublish() {
+      checkCurrent();
+      // An admitted publication must return its actual result.
+      idle?.cancel();
+    }
+
+    Future<Uint8List> readRange(int offset, int length) async {
+      checkCurrent();
+      final chunk = await source.read(offset, length);
+      checkCurrent();
+      if (chunk == null) {
+        throw StateError('local file became unreadable mid-upload');
+      }
+      armDeadline();
+      return chunk;
+    }
+
     armDeadline();
     unawaited(
-      Future<RemoteFile>.sync(
-            () => _cloud.upload(
-              path: action.path,
-              folderId: pair.cloudFolderId,
-              existingItemId: existingItemId,
-              size: source.size,
-              checkCurrent: checkCurrent,
-              beforePublish: () {
-                checkCurrent();
-                // An admitted publication must return its actual row so a later
-                // pass never retries an already-published upload as a new item.
-                idle?.cancel();
-              },
-              readRange: (offset, length) async {
-                checkCurrent();
-                final chunk = await source.read(offset, length);
-                checkCurrent();
-                if (chunk == null) {
-                  throw StateError('local file became unreadable mid-upload');
-                }
-                armDeadline();
-                return chunk;
-              },
-            ),
+      Future<RemoteFile?>.sync(
+            () => repair != null
+                ? (_cloud as FolderSyncRepairCloud).repair(
+                    expected: repair,
+                    readRange: readRange,
+                    beforePublish: beforePublish,
+                  )
+                : _cloud.upload(
+                    path: action.path,
+                    folderId: pair.cloudFolderId,
+                    existingItemId: existingItemId,
+                    size: source.size,
+                    checkCurrent: checkCurrent,
+                    beforePublish: beforePublish,
+                    readRange: readRange,
+                  ),
           )
           .then<void>(
             (row) {
@@ -469,8 +489,43 @@ class FolderSyncEngine {
 
     FolderSyncFileIssue? writeIssue;
     String? rootRefusal;
-    for (final action in plan.actions) {
+    final repairCloud = _cloud is FolderSyncRepairCloud
+        ? _cloud as FolderSyncRepairCloud
+        : null;
+    final plannedPaths = {
+      for (final action in plan.actions) ...[action.path, action.fromPath],
+    };
+    final actions = [...plan.actions];
+    if (trustworthy && repairCloud != null) {
+      for (final previous in state.base) {
+        final path = previous.path;
+        final here = localByPath[path];
+        final there = remoteByPath[path];
+        if (plannedPaths.contains(path) ||
+            plan.ambiguous.contains(path) ||
+            state.pendingConflicts.contains(path) ||
+            state.resolutions.containsKey(path) ||
+            here == null ||
+            there == null ||
+            here.size != previous.size ||
+            here.modifiedAtMs != previous.localModifiedAtMs ||
+            there.contentId != previous.contentId ||
+            there.size != previous.size) {
+          continue;
+        }
+        actions.add(
+          SyncAction(SyncActionKind.repair, path, itemId: there.itemId),
+        );
+      }
+    }
+    for (final action in actions) {
       try {
+        if (action.kind == SyncActionKind.repair &&
+            !await repairCloud!
+                .needsRepair(remoteByPath[action.path]!)
+                .timeout(fileIdleTimeout)) {
+          continue;
+        }
         await Future<void>.sync(() async => await verifyRoot?.call()).timeout(
           fileIdleTimeout,
           onTimeout: () =>
@@ -481,6 +536,30 @@ class FolderSyncEngine {
             // Recorded, never resolved here. The user picks a side; until then
             // the differ leaves this path alone.
             conflicts.add(action.path);
+          case SyncActionKind.repair:
+            final expected = remoteByPath[action.path]!;
+            final version = await disk
+                .stat(pair.localPath, action.path)
+                .timeout(fileIdleTimeout);
+            if (!sameFolderSyncVersion(localByPath[action.path], version)) {
+              continue;
+            }
+            final source = await _openSource(
+              disk.openRead(pair.localPath, action.path),
+            );
+            if (source == null) continue;
+            if (source.size != expected.size) {
+              _closeSource(source);
+              continue;
+            }
+            final restored = await _upload(
+              pair,
+              action,
+              source,
+              expected.itemId,
+              repair: expected,
+            );
+            if (restored != null) applied.add(action);
           case SyncActionKind.upload:
             final version = await disk
                 .stat(pair.localPath, action.path)
@@ -496,6 +575,7 @@ class FolderSyncEngine {
               source,
               action.itemId ?? remoteByPath[action.path]?.itemId,
             );
+            if (stored == null) continue;
             // Never certify a later local edit with the content id of bytes
             // read earlier. If the file changed during upload (or between
             // this pre-read stamp and open), it stays dirty for the next pass.

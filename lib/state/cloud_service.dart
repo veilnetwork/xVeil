@@ -1021,6 +1021,8 @@ class CloudService implements ArchiveCloud {
     required int size,
     required Future<Uint8List> Function(int offset, int length) readRange,
     Uint8List? thumbnail,
+    String? expectedContentId,
+    int? pieceSize,
   }) async {
     // The source is owned by the caller and may stall independently of the
     // vault. A late result must never resume a write after close.
@@ -1051,10 +1053,13 @@ class CloudService implements ArchiveCloud {
       name: name,
       size: size,
       readRange: readSource,
-      pieceSize: ContentManifest.adaptivePieceSize(size),
+      pieceSize: pieceSize ?? ContentManifest.adaptivePieceSize(size),
       chunkBytes: _wireChunkBytes,
     );
     if (_closed) throw const CloudServiceClosed();
+    if (expectedContentId != null && manifest.contentId != expectedContentId) {
+      throw const CloudFileIntegrityFailure();
+    }
     final preview =
         thumbnail != null &&
             thumbnail.isNotEmpty &&
@@ -1089,8 +1094,7 @@ class CloudService implements ArchiveCloud {
             var batchBytes = 0;
             while (piece < manifest.pieceCount) {
               final length = manifest.pieceLength(piece);
-              if (batch.isNotEmpty &&
-                  batchBytes + length > _ingestBatchBytes) {
+              if (batch.isNotEmpty && batchBytes + length > _ingestBatchBytes) {
                 break;
               }
               // Freeze each verified piece before asking the source for
@@ -2257,6 +2261,87 @@ class CloudService implements ArchiveCloud {
 
   Future<bool> isLocal(CloudItem item) async =>
       item.contentId != null && await _storage.hasFile(item.contentId!);
+
+  CloudItem? _repairTarget(
+    String itemId,
+    String cid,
+    int size,
+    int modifiedAtMs,
+  ) {
+    final item = _items[itemId];
+    return item != null &&
+            !item.deleted &&
+            item.kind == CloudItemKind.file &&
+            item.contentId == cid &&
+            item.size == size &&
+            item.modifiedAtMs == modifiedAtMs
+        ? item
+        : null;
+  }
+
+  /// An absent blob may be deliberately remote-only. Repair only a staged,
+  /// incomplete local blob, and only from bytes matching its existing ID.
+  Future<bool> needsIncompleteFileRepair({
+    required String itemId,
+    required String contentId,
+    required int size,
+    required int modifiedAtMs,
+  }) async {
+    await start();
+    if (_repairTarget(itemId, contentId, size, modifiedAtMs) == null) {
+      return false;
+    }
+    return await _probeFileSize(contentId) == size &&
+        !await _probeHasFile(contentId);
+  }
+
+  Future<CloudItem?> restoreIncompleteFile({
+    required String itemId,
+    required String contentId,
+    required int size,
+    required int modifiedAtMs,
+    required Future<Uint8List> Function(int offset, int length) readRange,
+    void Function()? beforePublish,
+  }) async {
+    await start();
+    final original = _repairTarget(itemId, contentId, size, modifiedAtMs);
+    if (original == null ||
+        !await needsIncompleteFileRepair(
+          itemId: itemId,
+          contentId: contentId,
+          size: size,
+          modifiedAtMs: modifiedAtMs,
+        )) {
+      return null;
+    }
+    // The original name and piece geometry are part of the content ID; a
+    // renamed cloud entry must not mint a different blob during repair.
+    final manifest = await _matchingManifest(contentId, size);
+    return _trackImport(
+      _ingestBlob(
+        name: manifest?.name ?? original.name,
+        size: size,
+        pieceSize: manifest?.pieceSize,
+        expectedContentId: contentId,
+        readRange: readRange,
+        publish: (_, _) => _serialized(() async {
+          final current = _repairTarget(itemId, contentId, size, modifiedAtMs);
+          if (current == null ||
+              current.revision != original.revision ||
+              current.folderId != original.folderId ||
+              current.name != original.name) {
+            return null;
+          }
+          beforePublish?.call();
+          // Restore only the content and claim. Do not replace the cloud row,
+          // advance its revision or republish an old version over a newer one.
+          await _claimLocalContentBestEffort(current);
+          _emit();
+          return current;
+        }),
+      ),
+    );
+  }
 
   Future<ContentManifest?> _matchingManifest(String cid, int size) async {
     try {
