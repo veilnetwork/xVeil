@@ -31,11 +31,13 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../core/error_journal.dart';
+import '../data/node/identity_material_mutation.dart';
 import '../data/node/sovereign_identity_material.dart'
     show
         hasSovereignCredentialEnvelope,
         kSovereignBundleSetting,
-        readSovereignCredential;
+        readSovereignCredential,
+        readSovereignMaterial;
 import '../data/storage/file_store.dart'
     show VerifiedFilePieceWrites, kMaxStoredFileBytes;
 import '../data/storage/storage.dart';
@@ -209,7 +211,10 @@ String _decodeArchivedIdentity(Uint8List? bytes) {
 Uint8List _readArchivedCredential(TransferRecord record) {
   final bytes = record.payload;
   if (bytes == null || !hasSovereignCredentialEnvelope(bytes)) {
-    throw const TransferException(TransferFailure.corrupt, 'identity credential');
+    throw const TransferException(
+      TransferFailure.corrupt,
+      'identity credential',
+    );
   }
   return bytes;
 }
@@ -223,7 +228,14 @@ class DataImporter {
     String? localDeviceNodeIdHex,
     ArchiveGroups? groups,
     List<ArchiveCloud> cloud = const [],
-  }) : this._(storage, appliers, selfNodeIdHex, localDeviceNodeIdHex, groups, cloud);
+  }) : this._(
+         storage,
+         appliers,
+         selfNodeIdHex,
+         localDeviceNodeIdHex,
+         groups,
+         cloud,
+       );
 
   DataImporter._(
     this._storage,
@@ -297,9 +309,8 @@ class DataImporter {
   /// node boots, exactly as it would a recovery certificate, and merges the
   /// rest of the archive afterwards when there is something to merge into.
   ///
-  /// Reads only as far as the identity record, which the writer puts second,
-  /// before settings and before any message. Nothing is applied and nothing is
-  /// written: this answers a question.
+  /// Validates the identity records through the end marker, skipping other
+  /// payloads without assembling them. Nothing is applied or written.
   ///
   /// Null when the archive carries no identity — which is the ordinary case
   /// for an archive exported without one, and not an error.
@@ -309,16 +320,7 @@ class DataImporter {
   }) async {
     final reader = await DataTransferReader.open(bytes);
     try {
-      if (!reader.header.includesIdentity) return null;
-      await for (final record in reader.records(
-        password: password,
-        onlyKinds: const {TransferRecordKind.identity},
-      )) {
-        return _decodeArchivedIdentity(record.payload);
-      }
-      // The header said one was coming and none arrived. A file that lied is
-      // refused rather than quietly obeyed, the same way the merge refuses it.
-      throw const ImportRefused(ImportRefusal.identityWouldBeReplaced);
+      return (await readIdentityMaterial(reader, password: password)).config;
     } finally {
       await reader.close();
     }
@@ -341,16 +343,10 @@ class DataImporter {
   }) async {
     final reader = await DataTransferReader.open(bytes);
     try {
-      if (!reader.header.includesIdentity) return null;
-      await for (final record in reader.records(
+      return (await readIdentityMaterial(
+        reader,
         password: password,
-        onlyKinds: const {TransferRecordKind.credential},
-      )) {
-        return _readArchivedCredential(record);
-      }
-      // Absent is ordinary: every archive written before this record existed,
-      // and every archive exported without the identity.
-      return null;
+      )).credential;
     } finally {
       await reader.close();
     }
@@ -376,20 +372,33 @@ class DataImporter {
     )) {
       switch (record.kind) {
         case TransferRecordKind.identity:
-          identity ??= record;
+          if (identity != null) {
+            throw const TransferException(
+              TransferFailure.corrupt,
+              'duplicate identity record',
+            );
+          }
+          identity = record;
         case TransferRecordKind.credential:
-          credential ??= record;
+          if (credential != null) {
+            throw const TransferException(
+              TransferFailure.corrupt,
+              'duplicate credential record',
+            );
+          }
+          credential = record;
         default:
           break;
       }
-      if (identity != null && credential != null) break;
     }
     if (identity == null) {
       throw const ImportRefused(ImportRefusal.identityWouldBeReplaced);
     }
     return (
       config: _decodeArchivedIdentity(identity.payload),
-      credential: credential == null ? null : _readArchivedCredential(credential),
+      credential: credential == null
+          ? null
+          : _readArchivedCredential(credential),
     );
   }
 
@@ -484,6 +493,14 @@ class DataImporter {
       return !stoppedForIdentityChange;
     }
 
+    Future<bool> configMayBeFilled() async {
+      if (self.isNotEmpty) return false;
+      final origin = await _storage.getSetting(kIdentityOriginSetting);
+      if (origin != null && origin.isNotEmpty) return false;
+      final saved = await readSovereignMaterial(_storage, strict: true);
+      return saved == null || saved.isEmpty;
+    }
+
     var syncEvents = 0;
     var groupsRestored = 0;
     var groupsRefused = 0;
@@ -516,6 +533,7 @@ class DataImporter {
       // layer means and must not read as a merge.
       cloudRowsRefused += rows.length - taken.length;
     }
+
     var filesAdded = 0;
     var filesHere = 0;
     var settingsFilled = 0;
@@ -524,6 +542,8 @@ class DataImporter {
     var identityAdopted = false;
     var nodeConfigWritten = false;
     var credentialAdopted = false;
+    String? pendingConfig;
+    Uint8List? pendingCredential;
     var profileFilled = false;
     var unknown = 0;
     var seen = 0;
@@ -564,216 +584,223 @@ class DataImporter {
     }
 
     try {
-      records: await for (final record in reader.records(password: password)) {
-      if (!mayApply()) break;
-      seen++;
-      onProgress?.call(seen);
-      if (!mayApply()) break;
-      switch (record.kind) {
-        case TransferRecordKind.sync:
-          final body = record.meta['b'];
-          if (body is! String) {
-            unknown++;
-            break;
-          }
-          final event = DeviceSyncEvent.fromBody(body);
-          if (event == null) {
-            // From a vocabulary this build does not have. The appliers would
-            // skip it anyway; counting it keeps the report honest about an
-            // archive written by a newer app.
-            unknown++;
-            break;
-          }
-          // A row the cloud layers own goes to them, not to the appliers —
-          // no applier applies one, so delivering it would be a silent drop
-          // dressed up as a merge. With no such layer wired, it is counted
-          // refused for the same reason a group is (report27 X08).
-          if (_claimedByCloud(event)) {
-            if (_cloud.isEmpty) {
-              cloudRowsRefused++;
-            } else {
-              cloudBuffer.add(event);
+      records:
+      await for (final record in reader.records(password: password)) {
+        if (!mayApply()) break;
+        seen++;
+        onProgress?.call(seen);
+        if (!mayApply()) break;
+        switch (record.kind) {
+          case TransferRecordKind.sync:
+            final body = record.meta['b'];
+            if (body is! String) {
+              unknown++;
+              break;
             }
-            break;
-          }
-          if (await appliers.deliver(event, stillOurs: mayApply)) syncEvents++;
+            final event = DeviceSyncEvent.fromBody(body);
+            if (event == null) {
+              // From a vocabulary this build does not have. The appliers would
+              // skip it anyway; counting it keeps the report honest about an
+              // archive written by a newer app.
+              unknown++;
+              break;
+            }
+            // A row the cloud layers own goes to them, not to the appliers —
+            // no applier applies one, so delivering it would be a silent drop
+            // dressed up as a merge. With no such layer wired, it is counted
+            // refused for the same reason a group is (report27 X08).
+            if (_claimedByCloud(event)) {
+              if (_cloud.isEmpty) {
+                cloudRowsRefused++;
+              } else {
+                cloudBuffer.add(event);
+              }
+              break;
+            }
+            if (await appliers.deliver(event, stillOurs: mayApply)) {
+              syncEvents++;
+            }
 
-        case TransferRecordKind.identity:
-          // The HEADER is a preview, never an authority. It said whether an
-          // identity was coming; this record is the identity actually arriving,
-          // and an archive whose header says `keys:false` can still carry one —
-          // the two are written by whoever made the file.
-          //
-          // So every condition is checked here, against storage rather than
-          // against the header's word: this device must hold no identity of its
-          // own, the header must have declared one (an undeclared identity is a
-          // file that lied, and is refused rather than quietly obeyed), and only
-          // ONE may land — a second record in the same archive is somebody
-          // trying again after the first was accepted.
-          if (identityAdopted) {
-            throw const ImportRefused(ImportRefusal.identityWouldBeReplaced);
-          }
-          if (!header.includesIdentity) {
-            throw const ImportRefused(ImportRefusal.identityWouldBeReplaced);
-          }
-          final incoming = _decodeArchivedIdentity(record.payload);
-          final held = (await _storage.loadNodeConfig() ?? '').trim();
-          if (!mayApply()) break records;
-          // WHAT IS BEING REPLACED, not merely whether something is there.
-          //
-          // The refusal exists to stop one device taking ANOTHER device's node
-          // key: two devices of one identity are one node, and the second one
-          // to sign proves nothing. That is a comparison, and it used to be a
-          // presence check — so an archive that carries the very key this
-          // device already runs on was refused as if it were a clone, and the
-          // only route the app offers for restoring an identity from an
-          // archive (adopt it first, merge the rest after) could never take
-          // its second step.
-          //
-          // Byte-equal is the whole of the licence. Anything else, including a
-          // config that merely names the same identity, is the clone this
-          // refuses.
-          if (held.isNotEmpty && held != incoming) {
-            throw const ImportRefused(ImportRefusal.identityWouldBeReplaced);
-          }
-          if (held.isEmpty) {
-            await _storage.saveNodeConfig(incoming);
-            nodeConfigWritten = true;
-          }
-          identityAdopted = true;
-
-        case TransferRecordKind.credential:
-          // THE SAME RULE AS THE NODE KEY, for the same reason.
-          //
-          // This is the hybrid master the identity is named by, so adopting it
-          // over a different one would rename this device to an address its
-          // contacts do not hold — the mirror of the clone the identity record
-          // refuses. Byte-equal is the whole of the licence: the archive this
-          // device itself wrote is welcome, another identity's is not.
-          //
-          // Filled only into a gap. A device that already holds a credential
-          // keeps it, and one that holds none takes this — which is the
-          // arrangement that makes an archive restore an identity rather than
-          // a lookalike.
-          if (!header.includesIdentity) {
-            throw const ImportRefused(ImportRefusal.identityWouldBeReplaced);
-          }
-          final bundle = _readArchivedCredential(record);
-          final heldCredential = await readSovereignCredential(_storage);
-          if (!mayApply()) break records;
-          final mine = heldCredential.bundle;
-          if (mine != null && mine.isNotEmpty) {
-            if (!_sameBytes(mine, bundle)) {
+          case TransferRecordKind.identity:
+            if (!header.includesIdentity || pendingConfig != null) {
               throw const ImportRefused(ImportRefusal.identityWouldBeReplaced);
             }
-            break;
-          }
-          if (heldCredential.corrupt) {
-            // Unreadable is not absent. Writing over it would decide, on a
-            // guess, which of two identities this device is.
-            throw const ImportRefused(ImportRefusal.identityWouldBeReplaced);
-          }
-          await _storage.storeFile(
-            kSovereignBundleSetting,
-            Uint8List.fromList(bundle),
-            name: 'sovereign-credential',
-          );
-          credentialAdopted = true;
+            final incoming = _decodeArchivedIdentity(record.payload);
+            final held = await _storage.loadNodeConfig();
+            if (!mayApply()) break records;
+            // An existing configuration, including an unreadable/empty one,
+            // is not the gap in a fresh space. Don't change a running device's
+            // key just because its configuration has disappeared.
+            final matches = held == null
+                ? await configMayBeFilled()
+                : held.trim() == incoming;
+            if (!mayApply()) break records;
+            if (!matches) {
+              throw const ImportRefused(ImportRefusal.identityWouldBeReplaced);
+            }
+            pendingConfig = incoming;
 
-        case TransferRecordKind.profile:
-          final importedName = record.meta['displayName'];
-          final importedUser = record.meta['username'];
-          if ((importedName != null && importedName is! String) ||
-              (importedUser != null && importedUser is! String)) {
-            break;
-          }
-          final existing = await _storage.loadProfile();
-          if (!mayApply()) break records;
-          final hasName = (existing?.displayName ?? '').isNotEmpty;
-          final hasUser = (existing?.username ?? '').isNotEmpty;
-          if (hasName && hasUser) break;
-          await _storage.saveProfile(
-            UserProfile(
-              displayName: hasName
-                  ? existing!.displayName
-                  : importedName as String?,
-              username: hasUser
-                  ? existing!.username
-                  : importedUser as String?,
-            ),
-          );
-          profileFilled = true;
+          case TransferRecordKind.credential:
+            if (!header.includesIdentity || pendingCredential != null) {
+              throw const ImportRefused(ImportRefusal.identityWouldBeReplaced);
+            }
+            final bundle = _readArchivedCredential(record);
+            final held = await readSovereignCredential(_storage);
+            if (!mayApply()) break records;
+            if (held.corrupt ||
+                (held.bundle != null && !_sameBytes(held.bundle!, bundle))) {
+              throw const ImportRefused(ImportRefusal.identityWouldBeReplaced);
+            }
+            // The credential and transport config describe the SAME restore.
+            // Do not persist either until both records and the end marker have
+            // been read. A conflict or truncated tail must not leave half of
+            // an identity installed.
+            pendingCredential = Uint8List.fromList(bundle);
 
-        case TransferRecordKind.setting:
-          final key = record.meta['key'];
-          final value = record.meta['v'];
-          if (key is! String || value is! String) break;
-          // The exporter writes only transferable keys — but the archive is a
-          // file, and a file says whatever its author wrote. Checked again on
-          // arrival, because "the other side already filtered it" is not a
-          // property of an untrusted input.
-          if (!isTransferableSetting(key)) {
-            settingsRefused++;
-            break;
-          }
-          final here = await _storage.getSetting(key);
-          if (!mayApply()) break records;
-          if (here != null && here.isNotEmpty) {
-            settingsKept++;
-            break;
-          }
-          await _storage.putSetting(key, value);
-          settingsFilled++;
-
-        case TransferRecordKind.group:
-          final payload = record.payload;
-          final groups = _groups;
-          if (payload == null || groups == null) {
-            groupsRefused++;
-            break;
-          }
-          final String snapshot;
-          try {
-            snapshot = utf8.decode(payload, allowMalformed: false);
-          } on FormatException {
-            groupsRefused++;
-            break;
-          }
-          // The snapshot comes in by the SAME door a sibling device's does,
-          // so the manifest, the signatures and the merge are judged by the
-          // group layer's own rules rather than by a second set written here.
-          // A refusal is counted, never thrown: one group that will not verify
-          // is not a reason to abandon the conversations after it.
-          if (await groups.restoreSnapshot(snapshot)) {
-            groupsRestored++;
-          } else {
-            groupsRefused++;
-          }
-
-        case TransferRecordKind.file:
-          final id = record.meta['id'];
-          final payload = record.payload;
-          if (id is! String || payload == null) break;
-          if (!isTransferableFileId(id)) {
-            throw const TransferException(
-              TransferFailure.corrupt, 'reserved file namespace',
+          case TransferRecordKind.profile:
+            final importedName = record.meta['displayName'];
+            final importedUser = record.meta['username'];
+            if ((importedName != null && importedName is! String) ||
+                (importedUser != null && importedUser is! String)) {
+              break;
+            }
+            final existing = await _storage.loadProfile();
+            if (!mayApply()) break records;
+            final hasName = (existing?.displayName ?? '').isNotEmpty;
+            final hasUser = (existing?.username ?? '').isNotEmpty;
+            if (hasName && hasUser) break;
+            await _storage.saveProfile(
+              UserProfile(
+                displayName: hasName
+                    ? existing!.displayName
+                    : importedName as String?,
+                username: hasUser
+                    ? existing!.username
+                    : importedUser as String?,
+              ),
             );
-          }
-          switch (await _restoreFile(id, payload, mayApply)) {
-            case _FileImport.restored:
-              filesAdded++;
-            case _FileImport.alreadyHere:
-              filesHere++;
-            case _FileImport.ownerChanged:
-              break records;
-          }
+            profileFilled = true;
 
-        case TransferRecordKind.end:
-          break;
+          case TransferRecordKind.setting:
+            final key = record.meta['key'];
+            final value = record.meta['v'];
+            if (key is! String || value is! String) break;
+            // The exporter writes only transferable keys — but the archive is a
+            // file, and a file says whatever its author wrote. Checked again on
+            // arrival, because "the other side already filtered it" is not a
+            // property of an untrusted input.
+            if (!isTransferableSetting(key)) {
+              settingsRefused++;
+              break;
+            }
+            final here = await _storage.getSetting(key);
+            if (!mayApply()) break records;
+            if (here != null && here.isNotEmpty) {
+              settingsKept++;
+              break;
+            }
+            await _storage.putSetting(key, value);
+            settingsFilled++;
+
+          case TransferRecordKind.group:
+            final payload = record.payload;
+            final groups = _groups;
+            if (payload == null || groups == null) {
+              groupsRefused++;
+              break;
+            }
+            final String snapshot;
+            try {
+              snapshot = utf8.decode(payload, allowMalformed: false);
+            } on FormatException {
+              groupsRefused++;
+              break;
+            }
+            // The snapshot comes in by the SAME door a sibling device's does,
+            // so the manifest, the signatures and the merge are judged by the
+            // group layer's own rules rather than by a second set written here.
+            // A refusal is counted, never thrown: one group that will not verify
+            // is not a reason to abandon the conversations after it.
+            if (await groups.restoreSnapshot(snapshot)) {
+              groupsRestored++;
+            } else {
+              groupsRefused++;
+            }
+
+          case TransferRecordKind.file:
+            final id = record.meta['id'];
+            final payload = record.payload;
+            if (id is! String || payload == null) {
+              throw const TransferException(
+                TransferFailure.corrupt,
+                'file record',
+              );
+            }
+            if (!isTransferableFileId(id)) {
+              throw const TransferException(
+                TransferFailure.corrupt,
+                'reserved file namespace',
+              );
+            }
+            switch (await _restoreFile(id, payload, mayApply)) {
+              case _FileImport.restored:
+                filesAdded++;
+              case _FileImport.alreadyHere:
+                filesHere++;
+              case _FileImport.ownerChanged:
+                break records;
+            }
+
+          case TransferRecordKind.end:
+            break;
+        }
+        if (!mayApply()) break;
       }
-      if (!mayApply()) break;
-    }
 
+      if (mayApply() && header.includesIdentity) {
+        final config = pendingConfig;
+        final bundle = pendingCredential;
+        if (config == null) {
+          throw const ImportRefused(ImportRefusal.identityWouldBeReplaced);
+        }
+        await runIdentityMaterialMutation(_storage, () async {
+          if (!mayApply()) return;
+          // Recheck both against the destination at commit time, not just
+          // when their records appeared (which can be much earlier).
+          final heldConfig = await _storage.loadNodeConfig();
+          final heldCredential = await readSovereignCredential(_storage);
+          final matches = heldConfig == null
+              ? await configMayBeFilled()
+              : heldConfig.trim() == config;
+          if (mayApply()) {
+            final mine = heldCredential.bundle;
+            if (!matches ||
+                (heldConfig == null && mine != null && bundle == null) ||
+                heldCredential.corrupt ||
+                (mine != null && bundle != null && !_sameBytes(mine, bundle))) {
+              throw const ImportRefused(ImportRefusal.identityWouldBeReplaced);
+            }
+            // Write the credential first. If the config write fails, a pending
+            // restore can be retried with its recovery data; it must never look
+            // like a standalone identity with a newly installed device key.
+            if (bundle != null && mine == null) {
+              await _storage.storeFile(
+                kSovereignBundleSetting,
+                bundle,
+                name: 'sovereign-credential',
+              );
+              credentialAdopted = true;
+            }
+            if (mayApply()) {
+              if (heldConfig == null) {
+                await _storage.saveNodeConfig(config);
+                nodeConfigWritten = true;
+              }
+              identityAdopted = true;
+            }
+          }
+        });
+      }
     } on ImportRefused catch (error, stack) {
       if (syncEvents == 0 &&
           filesAdded == 0 &&
@@ -836,11 +863,14 @@ class DataImporter {
           'manifest',
         );
       }
+      final cid = id.substring(kContentManifestFilePrefix.length);
+      if (archivedFileManifest(cid, payload) == null) {
+        throw const TransferException(
+          TransferFailure.corrupt,
+          'archived file manifest',
+        );
+      }
       if (alreadyHere) {
-        final cid = id.substring(kContentManifestFilePrefix.length);
-        if (archivedFileManifest(cid, payload) == null) {
-          return _FileImport.alreadyHere;
-        }
         final previous = await _storage.loadFile(
           id,
           maxBytes: kMaxStoredFileBytes,
@@ -855,14 +885,26 @@ class DataImporter {
     }
 
     final large = payload.length > kMaxStoredFileBytes;
-    final raw = large || _contentAddress.hasMatch(id)
-        ? await _storage.loadFile(
-            '$kContentManifestFilePrefix$id',
-            maxBytes: kMaxStoredFileBytes,
-          )
+    final manifestKey = '$kContentManifestFilePrefix$id';
+    final inspectManifest = large || _contentAddress.hasMatch(id);
+    final raw = inspectManifest
+        ? await _storage.loadFile(manifestKey, maxBytes: kMaxStoredFileBytes)
         : null;
     if (!mayApply()) return _FileImport.ownerChanged;
     final manifest = archivedFileManifest(id, raw);
+    if (inspectManifest && manifest == null) {
+      final recorded =
+          raw != null ||
+          await _storage.fileSize(manifestKey) != null ||
+          await _storage.hasFile(manifestKey);
+      if (!mayApply()) return _FileImport.ownerChanged;
+      if (recorded) {
+        throw const TransferException(
+          TransferFailure.corrupt,
+          'stored file manifest unavailable',
+        );
+      }
+    }
     if ((manifest != null && !manifest.verifyWhole(payload)) ||
         (large && manifest == null)) {
       throw const TransferException(

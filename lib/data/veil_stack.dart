@@ -44,6 +44,7 @@ import 'node/ratchet_ffi.dart'
         loadStoredRatchetStates,
         recoverReservedSendPositions;
 import 'node/sovereign_identity_material.dart';
+import 'node/identity_material_mutation.dart';
 import 'node/veil_node.dart';
 import 'storage/storage.dart';
 import 'storage/managed_fs_contract.dart'
@@ -1825,7 +1826,7 @@ class RealVeilStack {
     // document, not the key itself.
     bool restoringIdentity = false,
     DynamicLibrary? lib,
-  }) => _mutateSovereignMaterial(storage, () async {
+  }) => runIdentityMaterialMutation(storage, () async {
     // Reading a missing config is not always a first run. The origin marker
     // is written only after the config, and a sovereign document is produced
     // only after the device key exists. Either surviving record therefore
@@ -1839,6 +1840,15 @@ class RealVeilStack {
         if ((origin != null && origin.isNotEmpty) ||
             await _readMutableSovereignMaterial(storage) != null) {
           throw const IdentityMaterialUnavailable();
+        }
+        // An interrupted archive restore can leave its credential before
+        // its device configuration. It is not an invitation to mine a new
+        // key during an ordinary unlock. Only an explicit recovery with
+        // a secret may provision a device for that credential.
+        if (identityPhrase == null || identityPhrase.isEmpty) {
+          if (await _sovereignCredential(storage) != null) {
+            throw const IdentityMaterialUnavailable();
+          }
         }
       } else if (existing.trim().isEmpty) {
         throw const IdentityMaterialUnavailable();
@@ -2033,26 +2043,6 @@ class RealVeilStack {
     }
   }
 
-  // A mutation stages a private copy and commits the whole document. Keep
-  // the read, native amendment and commit in one queue per unlocked storage.
-  static final _sovereignMutations = Expando<Future<void>>();
-
-  static Future<T> _mutateSovereignMaterial<T>(
-    Storage storage,
-    Future<T> Function() mutate,
-  ) {
-    Future<T> enqueue() {
-      final previous = _sovereignMutations[storage] ?? Future<void>.value();
-      final work = previous.then((_) => mutate());
-      _sovereignMutations[storage] = work.then<void>((_) {}, onError: (_, _) {});
-      return work;
-    }
-
-    return storage is HiddenVolumeStorage
-        ? storage.runSovereignMutation(enqueue)
-        : enqueue();
-  }
-
   static Future<Map<String, Uint8List>?> ensureSovereignIdentity(
     Storage storage, {
     required String stagingBase,
@@ -2072,7 +2062,7 @@ class RealVeilStack {
     // The invariant is worth that: a second provisioning mints a second device
     // key and orphans the document already published for this identity.
     Future<void> Function(String phrase, String veilDir)? provision,
-  }) => _mutateSovereignMaterial(storage, () async {
+  }) => runIdentityMaterialMutation(storage, () async {
     final String? stored;
     try {
       stored = await readSovereignMaterial(storage, strict: true);
@@ -2407,7 +2397,7 @@ class RealVeilStack {
     Storage storage,
     Uint8List expected,
     Future<T> Function() commit,
-  ) => _mutateSovereignMaterial<T?>(storage, () async {
+  ) => runIdentityMaterialMutation<T?>(storage, () async {
     final stored = await storedSovereignDocument(storage, strict: true);
     if (stored == null || !_sameBytes(stored, expected)) return null;
     return commit();
@@ -2593,7 +2583,7 @@ class RealVeilStack {
     required Uint8List devicePubkey,
     required String stagingBase,
     DynamicLibrary? lib,
-  }) => _mutateSovereignMaterial(storage, () async {
+  }) => runIdentityMaterialMutation(storage, () async {
     if (secret.isEmpty || devicePubkey.length != 32) {
       return DeviceDelegation.failed;
     }
@@ -2706,7 +2696,7 @@ class RealVeilStack {
     required String stagingBase,
     Uint8List? credential,
     DynamicLibrary? lib,
-  }) => _mutateSovereignMaterial(storage, () async {
+  }) => runIdentityMaterialMutation(storage, () async {
     if (secret.isEmpty) return false;
     final storedRaw = await _readMutableSovereignMaterial(storage);
     if (storedRaw == null) return false;
@@ -2788,7 +2778,7 @@ class RealVeilStack {
     required Uint8List deviceId,
     required String stagingBase,
     DynamicLibrary? lib,
-  }) => _mutateSovereignMaterial(storage, () async {
+  }) => runIdentityMaterialMutation(storage, () async {
     if (secret.isEmpty || deviceId.length != 32) {
       return DocumentRevocation.failed;
     }
@@ -2914,7 +2904,7 @@ class RealVeilStack {
       Uint8List document,
     )?
     adoptNamed,
-  }) => _mutateSovereignMaterial(storage, () async {
+  }) => runIdentityMaterialMutation(storage, () async {
     if (document.isEmpty) return SovereignDocumentAdoption.nothingOffered;
     final storedRaw = await _readMutableSovereignMaterial(storage);
     if (storedRaw == null) {

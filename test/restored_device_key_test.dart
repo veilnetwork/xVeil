@@ -117,6 +117,25 @@ void main() {
       await refusesWithoutReplacing(storage);
     });
 
+    test(
+      'a pending credential alone must not mine a key on ordinary unlock',
+      () async {
+        for (final credential in [
+          Uint8List.fromList('XVRCfixture'.codeUnits),
+          Uint8List(0),
+        ]) {
+          final storage = _ConfigStorage();
+          storage.files[kSovereignBundleSetting] = credential;
+          await expectLater(
+            RealVeilStack.ensureNodeConfig(storage),
+            throwsA(isA<IdentityMaterialUnavailable>()),
+          );
+          expect(storage.saved, isEmpty);
+          expect(storage.files[kSovereignBundleSetting], credential);
+        }
+      },
+    );
+
     test('present but empty config is damaged, not absent', () async {
       final storage = _ConfigStorage()..config = '  ';
       await refusesWithoutReplacing(storage);

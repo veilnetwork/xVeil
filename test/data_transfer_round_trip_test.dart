@@ -21,7 +21,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/document_export.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart'
-    show kSovereignBundleSetting;
+    show kSovereignBundleSetting, kSovereignIdentitySetting;
 import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/domain/call_log.dart';
 import 'package:xveil/domain/chat.dart';
@@ -143,6 +143,53 @@ class _Space implements Storage {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _InterruptedIdentityInstallSpace extends _Space {
+  bool failCredential = false;
+  bool failConfig = false;
+
+  @override
+  Future<void> saveNodeConfig(String toml) async {
+    if (failConfig) throw const FileSystemException('fixture config write');
+    return super.saveNodeConfig(toml);
+  }
+
+  @override
+  Future<void> storeFile(
+    String fileId,
+    Uint8List bytes, {
+    String? name,
+    List<String> retireHints = const [],
+  }) async {
+    if (failCredential && fileId == kSovereignBundleSetting) {
+      throw const FileSystemException('fixture credential write');
+    }
+    return super.storeFile(fileId, bytes, name: name, retireHints: retireHints);
+  }
+}
+
+class _PausedCredentialInstallSpace extends _Space {
+  final firstWriteEntered = Completer<void>();
+  final releaseFirstWrite = Completer<void>();
+  int credentialWrites = 0;
+
+  @override
+  Future<void> storeFile(
+    String fileId,
+    Uint8List bytes, {
+    String? name,
+    List<String> retireHints = const [],
+  }) async {
+    if (fileId == kSovereignBundleSetting) {
+      credentialWrites++;
+      if (credentialWrites == 1) {
+        firstWriteEntered.complete();
+        await releaseFirstWrite.future;
+      }
+    }
+    return super.storeFile(fileId, bytes, name: name, retireHints: retireHints);
+  }
 }
 
 class _UnreadableCredentialSpace extends _Space {
@@ -368,6 +415,27 @@ Future<Uint8List> _exportOf(
   return out.takeBytes();
 }
 
+Future<Uint8List> _archiveRecords(
+  List<TransferRecord> records, {
+  bool includesIdentity = false,
+}) async {
+  final out = BytesBuilder();
+  final writer = await DataTransferWriter.open(
+    sink: (bytes) async => out.add(bytes),
+    header: TransferHeader(
+      createdMs: 1,
+      nodeIdHex: hexOf(1),
+      includesIdentity: includesIdentity,
+      includesFiles: true,
+    ),
+  );
+  for (final record in records) {
+    await writer.add(record);
+  }
+  await writer.close();
+  return out.takeBytes();
+}
+
 void main() {
   test(
     'backup includes message attachments outside the GC inventory',
@@ -451,6 +519,85 @@ void main() {
       expect(target.files[shortManifestId], shortManifestBytes);
     },
   );
+
+  group('file manifest recovery integrity', () {
+    final payload = Uint8List.fromList([1, 2, 3]);
+    final manifest = ContentManifest.fromBytes('fixture.bin', payload);
+    final id = manifest.contentId;
+    final manifestId = '$kContentManifestFilePrefix$id';
+    final valid = utf8.encode(jsonEncode(manifest.toJson()));
+    final damaged = Uint8List.fromList([1, 2, 3]);
+    TransferRecord file(String key, Uint8List data) => TransferRecord(
+      kind: TransferRecordKind.file,
+      meta: {'id': key},
+      payload: data,
+    );
+    Future<DataImportReport> restore(
+      _Space target,
+      List<TransferRecord> records,
+    ) async => DataImporter(
+      storage: target,
+      appliers: _Collector().appliers,
+      selfNodeIdHex: hexOf(1),
+    ).run(bytes: Stream.value(await _archiveRecords(records)));
+    final corrupt = isA<ImportInterrupted>()
+        .having((e) => e.partial.filesAdded, 'completed files', 0)
+        .having(
+          (e) => e.cause,
+          'cause',
+          isA<TransferException>().having(
+            (e) => e.failure,
+            'failure',
+            TransferFailure.corrupt,
+          ),
+        );
+
+    test('a damaged manifest is rejected before it is recorded', () async {
+      for (final present in [false, true]) {
+        final target = _Space();
+        if (present) target.files[manifestId] = valid;
+        await expectLater(
+          restore(target, [file(manifestId, damaged)]),
+          throwsA(corrupt),
+        );
+        expect(target.files[manifestId], present ? valid : isNull);
+      }
+    });
+
+    test('a lost manifest read is not an unverified legacy file', () async {
+      final target = _Space()..files[manifestId] = damaged;
+      await expectLater(restore(target, [file(id, payload)]), throwsA(corrupt));
+      expect(target.files[id], isNull);
+      expect(target.files[manifestId], damaged);
+    });
+
+    test('a verified manifest repairs the damaged metadata and file', () async {
+      final target = _Space()
+        ..files[manifestId] = damaged
+        ..files[id] = Uint8List.fromList([9, 9, 9]);
+      final report = await restore(target, [
+        file(manifestId, valid),
+        file(id, payload),
+      ]);
+      expect(report.filesAdded, 2);
+      expect(target.files[id], payload);
+      expect(target.files[manifestId], valid);
+    });
+
+    test(
+      'malformed file metadata is reported as an interrupted restore',
+      () async {
+        final target = _Space();
+        await expectLater(
+          restore(target, [
+            TransferRecord(kind: TransferRecordKind.file, payload: payload),
+          ]),
+          throwsA(corrupt),
+        );
+        expect(target.files, isEmpty);
+      },
+    );
+  });
 
   test('archive file records cannot create a master roster', () async {
     final out = BytesBuilder();
@@ -2175,6 +2322,22 @@ void main() {
       expect(target.files[kSovereignBundleSetting], credentialBytes());
     });
 
+    test(
+      'data-only export omits identity files even in a stale inventory',
+      () async {
+        final source = deviceWithCredential()
+          ..files[kSovereignIdentitySetting] = Uint8List.fromList([1, 2]);
+        final target = _Space();
+        await DataImporter(
+          storage: target,
+          appliers: _Collector().appliers,
+          selfNodeIdHex: hexOf(1),
+        ).run(bytes: Stream.value(await _exportOf(source)));
+        expect(target.files[kSovereignBundleSetting], isNull);
+        expect(target.files[kSovereignIdentitySetting], isNull);
+      },
+    );
+
     test('an export without the identity carries no credential', () async {
       // The control. `includeIdentity: false` is a person choosing to hand
       // over their conversations and not their identity, and the credential is
@@ -2254,6 +2417,200 @@ void main() {
       },
     );
 
+    test(
+      'an incomplete archive never installs either identity record',
+      () async {
+        final source = deviceWithCredential();
+        final archive = await _exportOf(source, includeIdentity: true);
+        final truncated = Uint8List.sublistView(
+          archive,
+          0,
+          archive.length - 16,
+        );
+        final target = _Space();
+        final reader = await DataTransferReader.open(Stream.value(truncated));
+        try {
+          await expectLater(
+            DataImporter.readIdentityMaterial(reader),
+            throwsA(isA<TransferException>()),
+          );
+        } finally {
+          await reader.close();
+        }
+        await expectLater(
+          DataImporter(
+            storage: target,
+            appliers: _Collector().appliers,
+            selfNodeIdHex: '',
+          ).run(bytes: Stream.value(truncated)),
+          throwsA(
+            isA<ImportInterrupted>()
+                .having((e) => e.partial.identityAdopted, 'config', false)
+                .having(
+                  (e) => e.partial.credentialAdopted,
+                  'credential',
+                  false,
+                ),
+          ),
+        );
+        expect(target.nodeConfig, isNull);
+        expect(target.files[kSovereignBundleSetting], isNull);
+      },
+    );
+
+    test(
+      'duplicate identity records are refused in preview and merge',
+      () async {
+        final identity = TransferRecord(
+          kind: TransferRecordKind.identity,
+          payload: utf8.encode('[identity]\nkey = "fixture"'),
+        );
+        final credential = TransferRecord(
+          kind: TransferRecordKind.credential,
+          payload: credentialBytes(),
+        );
+        for (final duplicate in [identity, credential]) {
+          final archive = await _archiveRecords([
+            identity,
+            credential,
+            duplicate,
+          ], includesIdentity: true);
+          final reader = await DataTransferReader.open(Stream.value(archive));
+          try {
+            await expectLater(
+              DataImporter.readIdentityMaterial(reader),
+              throwsA(isA<TransferException>()),
+            );
+          } finally {
+            await reader.close();
+          }
+          final target = _Space();
+          await expectLater(
+            DataImporter(
+              storage: target,
+              appliers: _Collector().appliers,
+              selfNodeIdHex: '',
+            ).run(bytes: Stream.value(archive)),
+            throwsA(isA<ImportRefused>()),
+          );
+          expect(target.nodeConfig, isNull);
+          expect(target.files[kSovereignBundleSetting], isNull);
+        }
+      },
+    );
+
+    test(
+      'a failed credential write does not install the device config',
+      () async {
+        final archive = await _exportOf(
+          deviceWithCredential(),
+          includeIdentity: true,
+        );
+        final target = _InterruptedIdentityInstallSpace()
+          ..failCredential = true;
+        await expectLater(
+          DataImporter(
+            storage: target,
+            appliers: _Collector().appliers,
+            selfNodeIdHex: '',
+          ).run(bytes: Stream.value(archive)),
+          throwsA(
+            isA<ImportInterrupted>()
+                .having((e) => e.partial.identityAdopted, 'config', false)
+                .having(
+                  (e) => e.partial.credentialAdopted,
+                  'credential',
+                  false,
+                ),
+          ),
+        );
+        expect(target.nodeConfig, isNull);
+        expect(target.files[kSovereignBundleSetting], isNull);
+      },
+    );
+
+    test(
+      'a failed config write keeps the credential and permits exact retry',
+      () async {
+        final source = deviceWithCredential();
+        final archive = await _exportOf(source, includeIdentity: true);
+        final target = _InterruptedIdentityInstallSpace()..failConfig = true;
+        final importer = DataImporter(
+          storage: target,
+          appliers: _Collector().appliers,
+          selfNodeIdHex: '',
+        );
+        await expectLater(
+          importer.run(bytes: Stream.value(archive)),
+          throwsA(
+            isA<ImportInterrupted>()
+                .having((e) => e.partial.identityAdopted, 'config', false)
+                .having((e) => e.partial.credentialAdopted, 'credential', true),
+          ),
+        );
+        expect(target.nodeConfig, isNull);
+        expect(target.files[kSovereignBundleSetting], credentialBytes());
+        target.failConfig = false;
+        final report = await importer.run(bytes: Stream.value(archive));
+        expect(report.identityAdopted, true);
+        expect(target.nodeConfig, source.nodeConfig!.trim());
+        expect(target.files[kSovereignBundleSetting], credentialBytes());
+      },
+    );
+
+    test('concurrent archive restores cannot combine two identity pairs',
+        () async {
+      final firstCredential = credentialBytes();
+      final secondCredential = Uint8List.fromList(
+        ascii.encode('XVSB') + List<int>.filled(120, 4),
+      );
+      const firstConfig = '[identity]\nkey = "first fixture"';
+      const secondConfig = '[identity]\nkey = "second fixture"';
+      Future<Uint8List> archive(String config, Uint8List credential) =>
+        _archiveRecords([
+          TransferRecord(kind: TransferRecordKind.identity,
+            payload: utf8.encode(config)),
+          TransferRecord(kind: TransferRecordKind.credential,
+            payload: credential),
+        ], includesIdentity: true);
+      final first = await archive(firstConfig, firstCredential);
+      final second = await archive(secondConfig, secondCredential);
+      final target = _PausedCredentialInstallSpace();
+      Future<DataImportReport> restore(Stream<List<int>> bytes) =>
+          DataImporter(storage: target, appliers: _Collector().appliers,
+            selfNodeIdHex: '').run(bytes: bytes);
+      final firstRun = restore(Stream.value(first));
+      await target.firstWriteEntered.future.timeout(const Duration(seconds: 5));
+      final secondRead = Completer<void>();
+      Stream<List<int>> secondBytes() async* {
+        try {
+          yield second;
+        } finally {
+          secondRead.complete();
+        }
+      }
+      final secondRefused = expectLater(
+        restore(secondBytes()),
+        throwsA(isA<ImportRefused>().having(
+          (e) => e.reason, 'reason', ImportRefusal.identityWouldBeReplaced,
+        )),
+      );
+      try {
+        await secondRead.future.timeout(const Duration(seconds: 5));
+        // Let the second reader reach the shared publication queue.
+        await Future<void>.delayed(Duration.zero);
+        expect(target.credentialWrites, 1);
+        expect(target.nodeConfig, isNull);
+      } finally {
+        target.releaseFirstWrite.complete();
+      }
+      expect((await firstRun).identityAdopted, isTrue);
+      await secondRefused;
+      expect(target.credentialWrites, 1);
+      expect(target.nodeConfig, firstConfig);
+      expect(target.files[kSovereignBundleSetting], firstCredential);
+    });
+
     test('another identity credential is refused, not adopted over', () async {
       final archive = await _exportOf(
         deviceWithCredential(),
@@ -2275,7 +2632,7 @@ void main() {
               .having(
                 (e) => e.partial.identityAdopted,
                 'saved node config',
-                isTrue,
+                isFalse,
               )
               .having(
                 (e) => e.partial.credentialAdopted,
@@ -2289,6 +2646,11 @@ void main() {
         target.files[kSovereignBundleSetting]!.last,
         9,
         reason: 'the credential this device runs on must survive the refusal',
+      );
+      expect(
+        target.nodeConfig,
+        isNull,
+        reason: 'the rejected credential must not leave a different config',
       );
     });
   });
