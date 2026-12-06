@@ -3443,19 +3443,30 @@ class MessagingService {
   }) => _mailboxDelivery.maybeStash(peer, id, wire, isCurrent: isCurrent);
 
   /// Delete a local copy, scrub its plaintext, and stop unreferenced serving.
-  Future<void> deleteMessageLocally(String messageId) =>
-      _mutations.deleteLocally(messageId);
+  /// Pass [conversationId] when known to avoid a cross-history lookup.
+  Future<void> deleteMessageLocally(
+    String messageId, {
+    String? conversationId,
+  }) => _mutations.deleteLocally(messageId, conversationId: conversationId);
 
   /// Durably unsend one of our outgoing messages from both peers.
-  Future<void> deleteForEveryone(String messageId) =>
-      _mutations.deleteForEveryone(messageId);
+  Future<void> deleteForEveryone(
+    String messageId, {
+    String? conversationId,
+  }) => _mutations.deleteForEveryone(messageId, conversationId: conversationId);
 
   /// Edit one of our outgoing messages and durably propagate the new version.
   Future<void> editOwnMessage(
     String messageId,
     String newBody, {
+    String? conversationId,
     List<InlineCustomEmoji> customEmoji = const [],
-  }) => _mutations.editOwnMessage(messageId, newBody, customEmoji: customEmoji);
+  }) => _mutations.editOwnMessage(
+    messageId,
+    newBody,
+    conversationId: conversationId,
+    customEmoji: customEmoji,
+  );
 
   /// Send a file to [dst] (gated to accepted contacts). Stores a local copy,
   /// records an outgoing file message (filePost, on the seq stream), then streams

@@ -169,13 +169,18 @@ class _MessagingMutations {
 
   Future<void> _retryDeletedId(
     String id, {
+    String? conversationId,
     FutureOr<void> Function(NodeId, String)? publisher,
   }) async {
     // Only already-authorized intents can be recovered without a live row.
     for (final row in await _owner._storage.pendingMessageDeletions(
       messageId: id,
+      conversationId: conversationId,
       limit: 256,
     )) {
+      if (conversationId != null && row.conversationId != conversationId) {
+        continue;
+      }
       await _finishDeletion(row, publisher: publisher);
     }
   }
@@ -438,11 +443,12 @@ class _MessagingMutations {
   /// from (doc/MESSAGE-EDIT-DELETE-DESIGN.md) is built for a container opened
   /// under coercion — a surviving sibling copy is precisely the outcome it
   /// exists to prevent, so a delete is now told to the device group.
-  Future<void> deleteLocally(String messageId) {
+  Future<void> deleteLocally(String messageId, {String? conversationId}) {
     final publisher = _owner.onMessageDeleted;
     return _sequenceDeletion(
       () => _deleteLocalDecision(
         messageId,
+        conversationId: conversationId,
         intent: MessageDeletionIntent.devices,
         publisher: publisher,
       ),
@@ -452,11 +458,16 @@ class _MessagingMutations {
   Future<void> _deleteLocalDecision(
     String messageId, {
     required MessageDeletionIntent intent,
+    String? conversationId,
     FutureOr<void> Function(NodeId, String)? publisher,
   }) async {
-    final message = await _find(messageId);
+    final message = await _findForMutation(messageId, conversationId);
     if (message == null) {
-      await _retryDeletedId(messageId, publisher: publisher);
+      await _retryDeletedId(
+        messageId,
+        conversationId: conversationId,
+        publisher: publisher,
+      );
       return;
     }
     if (intent == MessageDeletionIntent.everyone &&
@@ -474,7 +485,11 @@ class _MessagingMutations {
       _owner._signal();
     }
     await _owner._storage.scrubDeleted();
-    await _retryDeletedId(messageId, publisher: publisher);
+    await _retryDeletedId(
+      messageId,
+      conversationId: message.conversationId,
+      publisher: publisher,
+    );
   }
 
   /// Drop live and durable serve state unless another post references it.
@@ -505,11 +520,12 @@ class _MessagingMutations {
   }
 
   /// Delete one of our sent messages locally and durably unsend it at the peer.
-  Future<void> deleteForEveryone(String messageId) {
+  Future<void> deleteForEveryone(String messageId, {String? conversationId}) {
     final publisher = _owner.onMessageDeleted;
     return _sequenceDeletion(
       () => _deleteLocalDecision(
         messageId,
+        conversationId: conversationId,
         intent: MessageDeletionIntent.everyone,
         publisher: publisher,
       ),
@@ -522,14 +538,14 @@ class _MessagingMutations {
   /// prevents an audit row (or an API caller) from turning this into an
   /// arbitrary-message deletion primitive.
   Future<bool> revokeSpaceRecommendation(NodeId peer, String messageId) async {
-    final message = await _find(messageId);
+    final message = await _findInConversation(peer.hex, messageId);
     if (message == null ||
         message.direction != MessageDirection.outgoing ||
         message.conversationId != peer.hex ||
         parseSpaceRecommendationMessage(message.body) == null) {
       return false;
     }
-    await deleteForEveryone(messageId);
+    await deleteForEveryone(messageId, conversationId: peer.hex);
     return true;
   }
 
@@ -537,13 +553,14 @@ class _MessagingMutations {
   Future<void> editOwnMessage(
     String messageId,
     String newBody, {
+    String? conversationId,
     List<InlineCustomEmoji> customEmoji = const [],
   }) async {
     final trimmed = newBody.trim();
     if (trimmed.isEmpty) return;
     if (isSpaceRecommendationMessageBody(trimmed)) return;
     if (!isValidInlineCustomEmoji(trimmed, customEmoji)) return;
-    final message = await _find(messageId);
+    final message = await _findForMutation(messageId, conversationId);
     if (message == null || message.direction != MessageDirection.outgoing) {
       return;
     }
@@ -619,7 +636,17 @@ class _MessagingMutations {
     if (failure != null) Error.throwWithStackTrace(failure!, failureTrace!);
   }
 
-  Future<Message?> _find(String messageId) async {
+  /// UI mutations know their conversation already. Never scan/project/sort
+  /// unrelated histories, and never fall back to a same-ID row elsewhere
+  /// when the named row is absent. Keep the old ID-only path for callers
+  /// that genuinely do not have a conversation, such as legacy automation.
+  Future<Message?> _findForMutation(
+    String messageId,
+    String? conversationId,
+  ) async {
+    if (conversationId != null) {
+      return _findInConversation(conversationId, messageId);
+    }
     for (final conversation in await _owner._storage.loadConversations()) {
       for (final message in await _owner._storage.loadMessages(
         conversation.id,

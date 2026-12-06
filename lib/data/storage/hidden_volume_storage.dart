@@ -5150,6 +5150,7 @@ class HiddenVolumeStorage
   @override
   Future<List<PendingMessageDeletion>> pendingMessageDeletions({
     String? messageId,
+    String? conversationId,
     String? afterKey,
     int limit = 64,
     bool includeMirrorOnly = true,
@@ -5157,21 +5158,28 @@ class HiddenVolumeStorage
     if (await _recoverMessageDeletion()) _clearScanState();
     await _foldCritical();
     final result = <PendingMessageDeletion>[];
+    if (limit <= 0) return result;
+    bool eligible(PendingMessageDeletion pending) =>
+        (messageId == null || pending.messageId == messageId) &&
+        (conversationId == null || pending.conversationId == conversationId) &&
+        (includeMirrorOnly ||
+            pending.peerPending ||
+            pending.contentId != null);
+    if (conversationId != null && messageId != null && afterKey == null) {
+      final key = _msgKey(conversationId, messageId);
+      final pending = _scanPendingDeletions[key]?.pending;
+      if (pending != null && eligible(pending)) result.add(pending);
+      return result;
+    }
     var pastCursor =
         afterKey == null || !_scanPendingDeletions.containsKey(afterKey);
-    if (limit <= 0) return result;
     for (final entry in _scanPendingDeletions.entries) {
       if (!pastCursor) {
         if (entry.key == afterKey) pastCursor = true;
         continue;
       }
       final pending = entry.value.pending;
-      if (messageId != null && pending.messageId != messageId) continue;
-      if (!includeMirrorOnly &&
-          !pending.peerPending &&
-          pending.contentId == null) {
-        continue;
-      }
+      if (!eligible(pending)) continue;
       result.add(pending);
       if (result.length >= limit.clamp(1, 256)) break;
     }

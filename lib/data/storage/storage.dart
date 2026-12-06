@@ -727,8 +727,10 @@ abstract interface class Storage {
   /// Local deletion obligations survive loss of the source row and restart.
   /// Completes committed deletion scrubs before yielding recovery work.
   /// The cursor is an opaque [pendingMessageDeletionKey], not a new log seq.
+  /// With both IDs known, query the exact conversation's recovery intent.
   Future<List<PendingMessageDeletion>> pendingMessageDeletions({
     String? messageId,
+    String? conversationId,
     String? afterKey,
     int limit = 64,
     bool includeMirrorOnly = true,

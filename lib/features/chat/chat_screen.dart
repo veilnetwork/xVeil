@@ -2044,7 +2044,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (forEveryone && m.direction == MessageDirection.outgoing) {
         await _deleteForEveryone(m, svc);
       } else {
-        await svc.deleteMessageLocally(m.id);
+        await svc.deleteMessageLocally(m.id, conversationId: m.conversationId);
       }
     }
     _clearSelection();
@@ -2055,12 +2055,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     MessagingService messaging,
   ) async {
     if (parseSpaceRecommendationMessage(message.body) == null) {
-      await messaging.deleteForEveryone(message.id);
+      await messaging.deleteForEveryone(
+        message.id,
+        conversationId: message.conversationId,
+      );
       return;
     }
     final groups = ref.read(groupServiceProvider);
     if (groups == null) {
-      await messaging.deleteForEveryone(message.id);
+      await messaging.deleteForEveryone(
+        message.id,
+        conversationId: message.conversationId,
+      );
       return;
     }
     final result = await groups.revokeSentSpaceRecommendation(message.id);
@@ -2071,7 +2077,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (result == SpaceRecommendationRevokeResult.notFound ||
         result == SpaceRecommendationRevokeResult.unavailable) {
       // A mirrored or legacy outgoing card may not have a local v2 audit row.
-      await messaging.deleteForEveryone(message.id);
+      await messaging.deleteForEveryone(
+        message.id,
+        conversationId: message.conversationId,
+      );
       return;
     }
     if (mounted) _snack(AppL10n.of(context).spaceOperationFailed);
@@ -2103,6 +2112,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     await _messaging.editOwnMessage(
       m.id,
       edited.body,
+      conversationId: m.conversationId,
       customEmoji: edited.customEmoji,
     );
   }
@@ -2133,7 +2143,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (forEveryone) {
       await _deleteForEveryone(m, svc);
     } else {
-      await svc.deleteMessageLocally(m.id);
+      await svc.deleteMessageLocally(m.id, conversationId: m.conversationId);
     }
   }
 
