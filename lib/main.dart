@@ -55,6 +55,7 @@ import 'data/storage/windows_profile_delete_approval.dart'
 import 'core/storage_acl_vault.dart';
 import 'state/storage_router_providers.dart';
 import 'data/runtime_dir_sweep.dart';
+import 'data/archive_spool_cleanup.dart';
 import 'data/transport/veil_native.dart';
 import 'data/veil_stack.dart';
 import 'debug/soak_hook.dart';
@@ -91,7 +92,12 @@ Future<void> main([List<String> args = const []]) async {
   // flashes a red ErrorWidget). These handlers turn every uncaught error into
   // a logged, survived event. They are defense-in-depth ONLY — the call sites
   // still guard + recover; this is the net under them.
-  runZonedGuarded(() => runStartup(), (error, stack) {
+  runZonedGuarded(() {
+    // Offline and online launches alike may have abandoned encrypted archive
+    // staging after a force-stop. This maintenance cannot block the UI.
+    unawaited(sweepArchiveSpoolsInBackground());
+    return runStartup();
+  }, (error, stack) {
     devLog(() => 'xVeil[uncaught:zone]: $error\n$stack');
     errorJournal.record(
       kind: 'zone',

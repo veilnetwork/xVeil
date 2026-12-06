@@ -37,6 +37,7 @@ import '../core/error_journal.dart';
 import '../core/secret_wipe.dart';
 import '../core/log.dart';
 import '../data/storage/on_disk_blob_store.dart';
+import '../data/archive_spool_cleanup.dart' show archiveSpoolPrefix;
 import '../data/veil_stack.dart' show RuntimeDirLease;
 import '../data/node/identity_material_mutation.dart';
 import '../data/node/sovereign_identity_material.dart'
@@ -963,10 +964,11 @@ class DataImporter {
     }
     final lease = await RuntimeDirLease.acquire(
       Directory.systemTemp.path,
-      prefix: 'xveil-archive-$pid',
+      prefix: archiveSpoolPrefix(pid),
     );
     Uint8List? key;
     try {
+      lease.startHeartbeat();
       if (!mayApply()) return _FileImport.ownerChanged;
       final random = SecretKeyData.random(length: 32);
       try {

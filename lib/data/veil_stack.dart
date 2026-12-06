@@ -1073,10 +1073,22 @@ Future<String> _claimRuntimeChild(
 /// evidence rather than decoration: it is unguessable and lives inside an
 /// owner-only directory, so a directory that answers with it is the very one
 /// this lease created — not one that was moved into its place afterwards.
+const _runtimeMarkerPreamble =
+    'Created by xVeil. Deleting this file makes xVeil leave the directory '
+    'alone on teardown instead of removing it.\n';
+
+/// A previously leased directory bears the complete marker, not merely a
+/// file at the marker's name. Used by restricted crash cleanup.
+bool isRuntimeLeaseMarker(String text) {
+  if (!text.startsWith(_runtimeMarkerPreamble)) return false;
+  final lease = text.substring(_runtimeMarkerPreamble.length);
+  return lease.length == 71 &&
+      RegExp(r'^lease [0-9a-f]{64}\n$').hasMatch(lease);
+}
+
 Future<void> _writeRuntimeDirMarker(String dir, {String? secret}) async {
   await File('$dir/$kRuntimeDirMarker').writeAsString(
-    'Created by xVeil. Deleting this file makes xVeil leave the directory '
-    'alone on teardown instead of removing it.\n'
+    '$_runtimeMarkerPreamble'
     '${secret == null ? '' : 'lease $secret\n'}',
   );
 }
