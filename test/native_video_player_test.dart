@@ -4,11 +4,13 @@
 // and seek-rebuild policy is asserted on real container bytes), the audio
 // fake drives the clock.
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:veil_media/veil_media.dart' show VeilVideoFrame;
 import 'package:xveil/state/native_video_player.dart';
+import 'package:xveil/state/owned_playback.dart';
 import 'package:xveil/state/vnote_play_controller.dart';
 import 'package:xveil/state/voice_play_controller.dart';
 
@@ -62,12 +64,15 @@ class _FakeAudio implements VoicePlayer {
   bool playing = false;
   bool pausedFlag = false;
   int pos = 0;
+  Completer<bool>? startGate;
+  Completer<int>? positionGate;
+  Completer<void>? seekGate;
 
   @override
   Future<bool> start() async {
     started = startOk;
     playing = startOk;
-    return startOk;
+    return await startGate?.future ?? startOk;
   }
 
   @override
@@ -84,6 +89,7 @@ class _FakeAudio implements VoicePlayer {
 
   @override
   Future<void> seekMs(int ms) async {
+    await seekGate?.future;
     pos = ms;
     if (ms < durMs) playing = !pausedFlag;
   }
@@ -92,7 +98,7 @@ class _FakeAudio implements VoicePlayer {
   Future<void> setSpeed(double s) async {}
 
   @override
-  Future<int> positionMs() async => pos;
+  Future<int> positionMs() async => await positionGate?.future ?? pos;
 
   @override
   int get durationMs => durMs;
@@ -174,22 +180,24 @@ void main() {
     expect(p.isPlaying, isTrue);
   });
 
-  test('failed audio start degrades to the silent clock (headless box)',
-      () async {
-    final ff = _FakeFactory();
-    final audio = _FakeAudio(startOk: false);
-    final p = (await NativeVideoPlayer.open(
-      clip(withAudio: true),
-      frameFactory: ff.call,
-      audioFactory: (_) async => audio,
-    ))!;
-    addTearDown(p.dispose);
-    await p.play();
-    expect(audio.disposed, isTrue, reason: 'dead audio leg dropped');
-    expect(p.isPlaying, isTrue, reason: 'video still plays');
-    await Future<void>.delayed(const Duration(milliseconds: 120));
-    expect(p.positionMs, greaterThan(0), reason: 'stopwatch clock running');
-  });
+  test(
+    'failed audio start degrades to the silent clock (headless box)',
+    () async {
+      final ff = _FakeFactory();
+      final audio = _FakeAudio(startOk: false);
+      final p = (await NativeVideoPlayer.open(
+        clip(withAudio: true),
+        frameFactory: ff.call,
+        audioFactory: (_) async => audio,
+      ))!;
+      addTearDown(p.dispose);
+      await p.play();
+      expect(audio.disposed, isTrue, reason: 'dead audio leg dropped');
+      expect(p.isPlaying, isTrue, reason: 'video still plays');
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(p.positionMs, greaterThan(0), reason: 'stopwatch clock running');
+    },
+  );
 
   test('end of audio finishes playback; replay restarts from zero', () async {
     final ff = _FakeFactory();
@@ -214,49 +222,61 @@ void main() {
     expect(p.isPlaying, isTrue);
   });
 
-  test('a small window budget splits the clip; playback advances windows',
-      () async {
-    final ff = _FakeFactory();
-    // One GOP = 6 × (9 + 40) = 294 B → budget for exactly two GOPs.
-    final p = (await NativeVideoPlayer.open(
-      clip(),
-      frameFactory: ff.call,
-      audioFactory: _noAudio,
-      windowBudgetBytes: 600,
-    ))!;
-    addTearDown(p.dispose);
-    expect(ff.windows, hasLength(1));
-    expect(ff.windows[0].frameCount, 12, reason: 'two whole GOPs fit');
-    expect(ff.windows[0].firstTsMs, 0);
+  test(
+    'a small window budget splits the clip; playback advances windows',
+    () async {
+      final ff = _FakeFactory();
+      // One GOP = 6 × (9 + 40) = 294 B → budget for exactly two GOPs.
+      final p = (await NativeVideoPlayer.open(
+        clip(),
+        frameFactory: ff.call,
+        audioFactory: _noAudio,
+        windowBudgetBytes: 600,
+      ))!;
+      addTearDown(p.dispose);
+      expect(ff.windows, hasLength(1));
+      expect(ff.windows[0].frameCount, 12, reason: 'two whole GOPs fit');
+      expect(ff.windows[0].firstTsMs, 0);
 
-    await p.play();
-    await p.seekMs(500); // frame 12 territory: beyond the first window
-    expect(ff.windows, hasLength(2), reason: 'crossing the edge swaps windows');
-    expect(ff.windows[0].disposed, isTrue);
-    expect(ff.windows[1].firstTsMs, 480, reason: 'new window opens at key 12');
-    expect(ff.windows[1].opensOnKey, isTrue);
-    expect(ff.windows[1].frameAtMs, contains(500));
-  });
+      await p.play();
+      await p.seekMs(500); // frame 12 territory: beyond the first window
+      expect(
+        ff.windows,
+        hasLength(2),
+        reason: 'crossing the edge swaps windows',
+      );
+      expect(ff.windows[0].disposed, isTrue);
+      expect(
+        ff.windows[1].firstTsMs,
+        480,
+        reason: 'new window opens at key 12',
+      );
+      expect(ff.windows[1].opensOnKey, isTrue);
+      expect(ff.windows[1].frameAtMs, contains(500));
+    },
+  );
 
-  test('a short forward hop stays in-window; far hop rebuilds at the keyframe',
-      () async {
-    final ff = _FakeFactory();
-    final p = (await NativeVideoPlayer.open(
-      clip(),
-      frameFactory: ff.call,
-      audioFactory: _noAudio,
-    ))!;
-    addTearDown(p.dispose);
-    expect(ff.windows, hasLength(1));
+  test(
+    'a short forward hop stays in-window; far hop rebuilds at the keyframe',
+    () async {
+      final ff = _FakeFactory();
+      final p = (await NativeVideoPlayer.open(
+        clip(),
+        frameFactory: ff.call,
+        audioFactory: _noAudio,
+      ))!;
+      addTearDown(p.dispose);
+      expect(ff.windows, hasLength(1));
 
-    await p.seekMs(80); // 2 frames ahead: native walk, same window
-    expect(ff.windows, hasLength(1));
-    expect(ff.windows.single.frameAtMs, contains(80));
+      await p.seekMs(80); // 2 frames ahead: native walk, same window
+      expect(ff.windows, hasLength(1));
+      expect(ff.windows.single.frameAtMs, contains(80));
 
-    // Backward inside the window: the native keyframe rewind path, no swap.
-    await p.seekMs(0);
-    expect(ff.windows, hasLength(1));
-  });
+      // Backward inside the window: the native keyframe rewind path, no swap.
+      await p.seekMs(0);
+      expect(ff.windows, hasLength(1));
+    },
+  );
 
   test('a silent clip plays on the stopwatch and ends at duration', () async {
     final ff = _FakeFactory();
@@ -275,18 +295,134 @@ void main() {
     expect(p.isPlaying, isFalse);
   });
 
-  test('dispose tears down the window, the audio leg and the frame notifier',
-      () async {
+  test(
+    'dispose tears down the window, the audio leg and the frame notifier',
+    () async {
+      final ff = _FakeFactory();
+      final audio = _FakeAudio(durMs: 960);
+      final p = (await NativeVideoPlayer.open(
+        clip(withAudio: true),
+        frameFactory: ff.call,
+        audioFactory: (_) async => audio,
+      ))!;
+      await p.play();
+      p.dispose();
+      expect(ff.windows.single.disposed, isTrue);
+      expect(audio.disposed, isTrue);
+    },
+  );
+
+  testWidgets('a lost audio start reply becomes a playback error', (
+    tester,
+  ) async {
     final ff = _FakeFactory();
-    final audio = _FakeAudio(durMs: 960);
+    final audio = _FakeAudio()..startGate = Completer<bool>();
     final p = (await NativeVideoPlayer.open(
       clip(withAudio: true),
       frameFactory: ff.call,
       audioFactory: (_) async => audio,
     ))!;
-    await p.play();
+    try {
+      final starting = p.play();
+      await tester.pump();
+      expect(audio.started, isTrue);
+      await tester.pump(PlaybackAttempt.deadline);
+      await starting;
+      expect(p.failed, isTrue);
+      expect(p.isPlaying, isFalse);
+      expect(audio.disposed, isTrue);
+      expect(ff.windows.single.disposed, isTrue);
+      audio.startGate!.complete(true);
+      await tester.pump();
+      expect(p.isPlaying, isFalse);
+    } finally {
+      p.dispose();
+      await tester.pump();
+    }
+  });
+
+  testWidgets('dispose while native audio starts prevents late publication', (
+    tester,
+  ) async {
+    final ff = _FakeFactory();
+    final audio = _FakeAudio()..startGate = Completer<bool>();
+    final p = (await NativeVideoPlayer.open(
+      clip(withAudio: true),
+      frameFactory: ff.call,
+      audioFactory: (_) async => audio,
+    ))!;
+    final starting = p.play();
+    await tester.pump();
     p.dispose();
-    expect(ff.windows.single.disposed, isTrue);
+    await starting;
+    expect(audio.disposed, isTrue);
+    audio.startGate!.complete(true);
+    await tester.pump();
+    expect(p.isPlaying, isFalse);
+  });
+
+  testWidgets('a late audio factory is disposed after opening was retired', (
+    tester,
+  ) async {
+    final ff = _FakeFactory();
+    final audio = _FakeAudio();
+    final gate = Completer<VoicePlayer?>();
+    final admission = PlaybackAttempt();
+    final opening = NativeVideoPlayer.open(
+      clip(withAudio: true),
+      frameFactory: ff.call,
+      audioFactory: (_) => gate.future,
+      opening: admission,
+    );
+    await tester.pump();
+    admission.retire();
+    expect(await opening, isNull);
+    gate.complete(audio);
+    await tester.pump();
+    expect(audio.disposed, isTrue);
+    expect(ff.windows, isEmpty);
+  });
+
+  test('frame-open failure releases the audio already constructed', () async {
+    final audio = _FakeAudio();
+    await expectLater(
+      NativeVideoPlayer.open(
+        clip(withAudio: true),
+        frameFactory: (_) => throw StateError('decoder'),
+        audioFactory: (_) async => audio,
+      ),
+      throwsStateError,
+    );
     expect(audio.disposed, isTrue);
   });
+
+  testWidgets(
+    'buffering does not replace the audio clock and stale poll cannot undo seek',
+    (tester) async {
+      final ff = _FakeFactory();
+      final audio = _FakeAudio(durMs: 960);
+      final p = (await NativeVideoPlayer.open(
+        clip(withAudio: true),
+        frameFactory: ff.call,
+        audioFactory: (_) async => audio,
+      ))!;
+      try {
+        await p.play();
+        audio.playing = false;
+        audio.pos = 300;
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(p.positionMs, 300);
+        expect(p.ended, isFalse);
+        audio.positionGate = Completer<int>();
+        await tester.pump(const Duration(milliseconds: 60));
+        await p.seekMs(600);
+        audio.positionGate!.complete(300);
+        await tester.pump();
+        expect(p.positionMs, 600);
+      } finally {
+        p.dispose();
+        await tester.pump();
+      }
+    },
+  );
 }

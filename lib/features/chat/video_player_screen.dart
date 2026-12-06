@@ -26,6 +26,7 @@ import '../../data/storage/storage.dart';
 import '../../domain/range_source.dart';
 import '../../state/media_stream_server.dart';
 import '../../state/native_video_player.dart';
+import '../../state/owned_playback.dart';
 import '../../state/providers.dart';
 import '../../state/vnote_play_controller.dart'
     show vnoteFramePlayerFactoryProvider;
@@ -85,6 +86,8 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
 class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   final _server = LocalMediaServer();
   final _retired = Completer<void>();
+  final _attempt = PlaybackAttempt();
+  RangeSource? _pendingSource;
   late final Storage _storage;
   VideoPlayerController? _opening;
   VideoPlayerController? _controller;
@@ -120,6 +123,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   bool get _isCurrent =>
       mounted &&
       !_retired.isCompleted &&
+      _attempt.active &&
       identical(ref.read(storageProvider), _storage);
 
   /// Open the item as a range source. Never reads it whole: a stored video is
@@ -139,9 +143,9 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       if (widget.sourcePath != null) {
         controller = VideoPlayerController.file(File(widget.sourcePath!));
       } else {
-        final source = await _openSource();
+        final source = await _observeSource();
         if (!_isCurrent) {
-          await source?.dispose();
+          if (source != null) unawaited(_release(source.dispose));
           return;
         }
         if (source == null) {
@@ -149,54 +153,132 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
           return;
         }
         // The server takes ownership and disposes it on stop().
-        final url = await _server.serve(source, name: widget.name);
+        final guarded = RangeSource(
+          size: source.size,
+          close: source.dispose,
+          read: (offset, length) async {
+            if (!_isCurrent) return null;
+            final bytes = await _attempt.observe<Uint8List?>(
+              () => source.read(offset, length),
+            );
+            if (!_isCurrent) return null;
+            if (bytes == null || bytes.isEmpty) {
+              _fail(StateError('Video source read failed'));
+              return null;
+            }
+            return bytes;
+          },
+        );
+        final url = await _attempt.observe(
+          () => _server.serve(guarded, name: widget.name),
+        );
         if (!_isCurrent) return;
+        if (url == null) throw StateError('Media stream did not open');
         controller = VideoPlayerController.networkUrl(url);
       }
       _opening = controller;
-      await Future.any<void>([controller.initialize(), _retired.future]);
+      controller.addListener(_platformChanged);
+      final initialized = await _attempt.observe(() async {
+        await controller.initialize();
+        return true;
+      });
       if (!_isCurrent) return;
+      if (initialized != true) {
+        throw StateError('Video player did not initialize');
+      }
       setState(() {
         _opening = null;
         _controller = controller;
       });
-      await controller.play();
+      await _platformCommand(controller, controller.play);
     } catch (e) {
-      if (_isCurrent) {
-        devLog(() => 'xVeil[video]: playback failed (${widget.name}): $e');
-        setState(() => _error = e);
-      }
-      _releasePlayback();
+      _fail(e);
     }
   }
+
+  Future<RangeSource?> _observeSource() => _attempt.observe<RangeSource?>(
+    _openSource,
+    discardLate: (source) {
+      if (source != null) unawaited(_release(source.dispose));
+    },
+  );
+
+  void _platformChanged() {
+    final controller = _opening ?? _controller;
+    if (controller == null || !controller.value.hasError || !_attempt.active) {
+      return;
+    }
+    scheduleMicrotask(() {
+      if (_attempt.active && identical(_opening ?? _controller, controller)) {
+        _fail(StateError('Native video playback error'));
+      }
+    });
+  }
+
+  void _fail(Object error) {
+    if (!_attempt.active) return;
+    if (_isCurrent) {
+      devLog(() => 'xVeil[video]: playback failed (${error.runtimeType})');
+      setState(() => _error = error);
+    }
+    _releasePlayback();
+  }
+
+  Future<void> _platformCommand(
+    VideoPlayerController controller,
+    Future<void> Function() command,
+  ) => _attempt.enqueue(() async {
+    if (!_isCurrent || !identical(_controller, controller)) return;
+    final ok = await _attempt.observe(() async {
+      await command();
+      return true;
+    });
+    if (_isCurrent && identical(_controller, controller) && ok != true) {
+      _fail(StateError('Video player command failed'));
+    }
+  });
+
+  Future<void> _togglePlatform(VideoPlayerController controller) =>
+      _platformCommand(
+        controller,
+        () =>
+            controller.value.isPlaying ? controller.pause() : controller.play(),
+      );
 
   Future<void> _loadNative() async {
     // The native path demuxes WebM from one buffer, so unlike the HTTP path it
     // cannot stream. Bound it explicitly and refuse loudly: an unbounded read
     // here is the same availability hole the rest of this work removed, and a
     // clear message beats being killed by the OOM reaper.
-    final source = await _openSource();
+    final source = await _observeSource();
     if (!_isCurrent) {
-      await source?.dispose();
+      if (source != null) unawaited(_release(source.dispose));
       return;
     }
     if (source == null) {
       setState(() => _error = StateError('blob missing'));
       return;
     }
+    _pendingSource = source;
     final Uint8List? bytes;
     try {
       final guarded = RangeSource(
         size: source.size,
-        read: (offset, length) async =>
-            _isCurrent ? await source.read(offset, length) : null,
+        read: (offset, length) async => _isCurrent
+            ? await _attempt.observe<Uint8List?>(
+                () => source.read(offset, length),
+              )
+            : null,
       );
       bytes = await drainRangeSource(guarded, limit: kNativeVideoMaxBytes);
     } on RangeSourceTooLarge catch (e) {
       if (_isCurrent) setState(() => _error = e);
       return;
     } finally {
-      await source.dispose();
+      if (identical(_pendingSource, source)) {
+        _pendingSource = null;
+        unawaited(_release(source.dispose));
+      }
     }
     if (!_isCurrent) return;
     if (bytes == null) {
@@ -207,6 +289,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       bytes,
       frameFactory: ref.read(vnoteFramePlayerFactoryProvider),
       audioFactory: ref.read(voicePlayerFactoryProvider),
+      opening: _attempt,
     );
     if (!_isCurrent) {
       native?.dispose();
@@ -229,13 +312,20 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   }
 
   void _releasePlayback() {
+    _attempt.retire();
+    final source = _pendingSource;
+    _pendingSource = null;
+    if (source != null) unawaited(_release(source.dispose));
     // Close the source even if the native widget is still initializing or
     // its platform dispose call never returns.
     unawaited(_release(_server.stop));
     final controller = _opening ?? _controller;
     _opening = null;
     _controller = null;
-    if (controller != null) unawaited(_release(controller.dispose));
+    if (controller != null) {
+      controller.removeListener(_platformChanged);
+      unawaited(_release(controller.dispose));
+    }
     final native = _native;
     _native = null;
     native?.dispose();
@@ -301,7 +391,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                   ? 16 / 9
                   : c.value.aspectRatio,
               child: GestureDetector(
-                onTap: () => c.value.isPlaying ? c.pause() : c.play(),
+                onTap: () => unawaited(_togglePlatform(c)),
                 child: VideoPlayer(c),
               ),
             ),
@@ -315,25 +405,86 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                VideoProgressIndicator(
-                  c,
-                  allowScrubbing: true,
-                  colors: VideoProgressColors(
-                    playedColor: Theme.of(context).colorScheme.primary,
-                  ),
-                ),
                 ValueListenableBuilder<VideoPlayerValue>(
                   valueListenable: c,
-                  builder: (_, v, _) => _ControlsRow(
-                    playing: v.isPlaying,
-                    position: v.position,
-                    duration: v.duration,
-                    onToggle: () => v.isPlaying ? c.pause() : c.play(),
-                  ),
+                  builder: (_, v, _) {
+                    if (v.hasError) {
+                      return Text(
+                        l.videoPlayError,
+                        style: const TextStyle(color: Colors.white70),
+                      );
+                    }
+                    return _PlatformVideoControls(
+                      value: v,
+                      onSeek: (fraction) => unawaited(
+                        _platformCommand(
+                          c,
+                          () => c.seekTo(
+                            Duration(
+                              milliseconds:
+                                  (v.duration.inMilliseconds * fraction)
+                                      .round(),
+                            ),
+                          ),
+                        ),
+                      ),
+                      onToggle: () => unawaited(_togglePlatform(c)),
+                    );
+                  },
                 ),
               ],
             ),
           ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Commit one seek on drag release, rather than starting an unbounded series
+/// of native seek operations from the plugin progress widget.
+class _PlatformVideoControls extends StatefulWidget {
+  const _PlatformVideoControls({
+    required this.value,
+    required this.onSeek,
+    required this.onToggle,
+  });
+  final VideoPlayerValue value;
+  final ValueChanged<double> onSeek;
+  final VoidCallback onToggle;
+  @override
+  State<_PlatformVideoControls> createState() => _PlatformVideoControlsState();
+}
+
+class _PlatformVideoControlsState extends State<_PlatformVideoControls> {
+  double? _drag;
+  @override
+  Widget build(BuildContext context) {
+    final v = widget.value;
+    final duration = v.duration.inMilliseconds;
+    final fraction =
+        _drag ??
+        (duration > 0
+            ? (v.position.inMilliseconds / duration).clamp(0.0, 1.0)
+            : 0.0);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Slider(
+          value: fraction,
+          onChanged: duration > 0
+              ? (value) => setState(() => _drag = value)
+              : null,
+          onChangeEnd: (value) {
+            setState(() => _drag = null);
+            widget.onSeek(value);
+          },
+        ),
+        _ControlsRow(
+          playing: v.isPlaying,
+          position: v.position,
+          duration: v.duration,
+          onToggle: widget.onToggle,
         ),
       ],
     );
@@ -362,6 +513,14 @@ class _NativeVideoBodyState extends State<_NativeVideoBody> {
     return AnimatedBuilder(
       animation: p,
       builder: (context, _) {
+        if (p.failed) {
+          return Center(
+            child: Text(
+              AppL10n.of(context).videoPlayError,
+              style: const TextStyle(color: Colors.white70),
+            ),
+          );
+        }
         final duration = Duration(milliseconds: p.durationMs);
         final position = _dragFraction != null
             ? Duration(milliseconds: (p.durationMs * _dragFraction!).round())

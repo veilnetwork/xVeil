@@ -36,6 +36,8 @@ import 'package:flutter/foundation.dart';
 import 'package:veil_media/veil_media.dart' show VeilVideoFrame;
 
 import '../domain/webm_media.dart';
+import '../core/log.dart';
+import 'owned_playback.dart';
 import 'vnote_play_controller.dart'
     show VnoteFramePlayer, VnoteFramePlayerFactory;
 import 'voice_play_controller.dart' show VoicePlayer, VoicePlayerFactory;
@@ -94,6 +96,11 @@ class NativeVideoPlayer extends ChangeNotifier {
   bool _paused = true;
   bool _ended = false;
   bool _disposed = false;
+  bool _failed = false;
+  final _operations = PlaybackAttempt();
+  final _audioRetirements = PlaybackRetirements<VoicePlayer>(
+    (p) => p.dispose(),
+  );
   int _positionMs = 0;
   int _lastFramePollMs = -1;
 
@@ -111,123 +118,185 @@ class NativeVideoPlayer extends ChangeNotifier {
     required VnoteFramePlayerFactory frameFactory,
     required VoicePlayerFactory audioFactory,
     int windowBudgetBytes = kNativeVideoWindowBytes,
+    PlaybackAttempt? opening,
   }) async {
+    final admission = opening ?? PlaybackAttempt();
     final x = demuxWebm(bytes);
-    if (x == null) return null;
-
+    if (x == null || !admission.active) return null;
     VoicePlayer? audio;
-    if (x.hasAudio) {
-      final vop1 = buildVoiceOpus(x);
-      if (vop1 != null) audio = await audioFactory(vop1);
+    NativeVideoPlayer? player;
+    final retirements = PlaybackRetirements<VoicePlayer>((p) => p.dispose());
+    try {
+      if (x.hasAudio) {
+        final vop1 = buildVoiceOpus(x);
+        if (vop1 != null) {
+          final opened = await admission.observe(
+            () async => (player: await audioFactory(vop1)),
+            discardLate: (result) {
+              final late = result.player;
+              if (late != null) unawaited(retirements.retire(late));
+            },
+          );
+          audio = opened?.player;
+          if (!admission.active) {
+            if (audio != null) unawaited(retirements.retire(audio));
+            return null;
+          }
+          if (opened == null) {
+            throw StateError('Audio player did not initialize');
+          }
+        }
+      }
+      final durationMs = [
+        x.durationMs,
+        audio?.durationMs ?? 0,
+      ].reduce((a, b) => a > b ? a : b);
+      final p = player = NativeVideoPlayer._(
+        x,
+        frameFactory,
+        audio,
+        durationMs,
+      );
+      p._windowBudget = windowBudgetBytes;
+      if (x.hasVideo) {
+        p._keyIndexes = [
+          for (var i = 0; i < x.videoFrames.length; i++)
+            if (x.videoFrames[i].key) i,
+        ];
+        p._rebuildWindow(0);
+      }
+      if ((x.hasVideo && p._frames == null) ||
+          (p._frames == null && audio == null)) {
+        p.dispose();
+        return null;
+      }
+      final f = p._frames?.frameAt(0);
+      if (f != null) {
+        p.frame.value = f;
+        p._lastFramePollMs = 0;
+      }
+      if (!admission.active) {
+        p.dispose();
+        return null;
+      }
+      return p;
+    } catch (_) {
+      if (player != null) {
+        player.dispose();
+      } else if (audio != null) {
+        unawaited(retirements.retire(audio));
+      }
+      rethrow;
+    } finally {
+      if (opening == null) admission.retire();
     }
-
-    // The native audio player decoded the real PCM — its duration is exact
-    // where the container's Duration header may be missing or rounded.
-    final durationMs = [
-      x.durationMs,
-      audio?.durationMs ?? 0,
-    ].reduce((a, b) => a > b ? a : b);
-
-    final p = NativeVideoPlayer._(x, frameFactory, audio, durationMs);
-    p._windowBudget = windowBudgetBytes;
-    if (x.hasVideo) {
-      p._keyIndexes = [
-        for (var i = 0; i < x.videoFrames.length; i++)
-          if (x.videoFrames[i].key) i,
-      ];
-      p._rebuildWindow(0);
-    }
-    if (p._frames == null && audio == null) {
-      p.dispose();
-      return null;
-    }
-    // Prime the opening frame so the screen shows the video immediately.
-    final f = p._frames?.frameAt(0);
-    if (f != null) {
-      p.frame.value = f;
-      p._lastFramePollMs = 0;
-    }
-    return p;
   }
 
   int get positionMs => _positionMs;
   int get durationMs => _durationMs;
-  bool get isPlaying => !_paused && !_ended;
+  bool get isPlaying => _operations.active && !_paused && !_ended;
   bool get ended => _ended;
+  bool get failed => _failed;
   bool get hasVideo => _x.hasVideo;
 
   /// Source aspect ratio, or 0 when unknown (caller picks a fallback).
   double get aspectRatio =>
       _x.width > 0 && _x.height > 0 ? _x.width / _x.height : 0;
 
-  /// Start or resume playback (from the top when [ended]).
-  Future<void> play() async {
-    if (_disposed) return;
-    if (_ended) await seekMs(0);
-    _paused = false;
-    _ended = false;
+  /// Commands are serialized, and a lost platform reply cannot keep the
+  /// transport UI waiting forever. Retirement revokes every queued command.
+  Future<void> play() => _command(_play);
+  Future<void> pause() => _command(_pause);
+  Future<void> togglePlay() => _command(() => isPlaying ? _pause() : _play());
+  Future<void> seekMs(int ms) => _command(() => _seek(ms));
+  Future<void> seekFraction(double fraction) => fraction.isFinite
+      ? seekMs((_durationMs * fraction.clamp(0.0, 1.0)).round())
+      : Future.value();
+
+  Future<void> _command(Future<void> Function() run) =>
+      _operations.enqueue(() async {
+        try {
+          await run();
+        } catch (_) {
+          _markFailed();
+        }
+      });
+
+  Future<bool> _audioCommand(Future<void> Function() action) async {
+    final ok = await _operations.observe(() async {
+      await action();
+      return true;
+    });
+    if (ok != true && _operations.active) _markFailed();
+    return ok == true && _operations.active;
+  }
+
+  Future<void> _play() async {
+    if (!_operations.active) return;
+    if (_ended) await _seek(0);
+    if (!_operations.active) return;
     final audio = _audio;
     if (_clockIsAudio && audio != null) {
       if (!_audioStarted) {
-        _audioStarted = await audio.start();
-        if (_disposed) return;
-        if (!_audioStarted) {
-          // No playout device (headless box, dead PulseAudio): the video is
-          // still watchable — drop the audio leg and run the silent clock.
+        final started = await _operations.observe(audio.start);
+        if (!_operations.active) return;
+        if (started == null) return _markFailed();
+        _audioStarted = started;
+        if (!started) {
+          // Only an explicit refusal permits the silent fallback. A lost
+          // reply is not proof that the audio device never started.
           _audio = null;
-          unawaited(audio.dispose());
+          final released = await _operations.observe(
+            () => _audioRetirements.retire(audio),
+          );
+          if (!_operations.active) return;
+          if (released != true) return _markFailed();
           _clockIsAudio = false;
         }
-      } else {
-        await audio.resume();
-        if (_disposed) return;
+      } else if (!await _audioCommand(audio.resume)) {
+        return;
       }
     }
+    if (!_operations.active) return;
+    _paused = false;
+    _ended = false;
     if (!_clockIsAudio) _startSilentFrom(_positionMs);
     _poll ??= Timer.periodic(_pollEvery, (_) => _tick());
     notifyListeners();
   }
 
-  Future<void> pause() async {
-    if (_disposed || _paused) return;
+  Future<void> _pause() async {
+    if (!_operations.active || _paused) return;
+    final audio = _audio;
+    if (audio != null && !await _audioCommand(audio.pause)) return;
+    if (!_operations.active) return;
     _paused = true;
     _silent.stop();
-    await _audio?.pause();
-    if (_disposed) return;
     notifyListeners();
   }
 
-  Future<void> togglePlay() => isPlaying ? pause() : play();
-
-  /// Jump to [ms] (clamped). Cheap by construction: backward uses the native
-  /// keyframe rewind, far forward swaps the window at the target's keyframe.
-  Future<void> seekMs(int ms) async {
-    if (_disposed) return;
+  Future<void> _seek(int ms) async {
+    if (!_operations.active) return;
     final target = ms.clamp(0, _durationMs);
-    _positionMs = target;
-    if (target < _durationMs) _ended = false;
     final audio = _audio;
     if (audio != null) {
-      await audio.seekMs(target);
-      if (_disposed) return;
-      // Seeking back inside the audio track restores the audio clock after an
-      // early audio end switched to the stopwatch.
+      if (!await _audioCommand(() => audio.seekMs(target))) return;
       final audioDur = audio.durationMs;
       _clockIsAudio = audioDur <= 0 || target < audioDur;
-      // A pause taken during the silent tail left the audio sink paused;
-      // returning to the audio clock mid-playback must unfreeze it.
-      if (_clockIsAudio && !_paused && _audioStarted) {
-        await audio.resume();
-        if (_disposed) return;
+      if (_clockIsAudio &&
+          !_paused &&
+          _audioStarted &&
+          !await _audioCommand(audio.resume)) {
+        return;
       }
     }
+    if (!_operations.active) return;
+    _positionMs = target;
+    if (target < _durationMs) _ended = false;
     if (!_clockIsAudio) _startSilentFrom(target);
     _retargetFrames(target);
-    notifyListeners();
+    if (_operations.active) notifyListeners();
   }
-
-  Future<void> seekFraction(double fraction) =>
-      seekMs((_durationMs * fraction.clamp(0.0, 1.0)).round());
 
   void _startSilentFrom(int ms) {
     _silentBaseMs = ms;
@@ -238,21 +307,28 @@ class NativeVideoPlayer extends ChangeNotifier {
   }
 
   Future<void> _tick() async {
-    if (_disposed || _ticking) return;
+    if (!_operations.active || _ticking || _operations.hasCommands) return;
     _ticking = true;
+    final revision = _operations.revision;
     try {
       int pos;
       final audio = _audio;
       if (_clockIsAudio && audio != null) {
-        pos = await audio.positionMs();
-        if (_disposed) return;
-        if (!audio.isPlaying && !_paused) {
+        final observed = await _operations.observe(audio.positionMs);
+        if (!_operations.active) return;
+        if (observed == null) return _markFailed();
+        if (revision != _operations.revision) return;
+        pos = observed;
+        final audioDuration = audio.durationMs;
+        // A buffer stall at the middle of the audio track does NOT signal
+        // the end and must not permanently move the video to a silent clock.
+        final audioEnded =
+            audioDuration > 0 && pos >= audioDuration - 150 && !audio.isPlaying;
+        if (audioEnded && !_paused) {
           if (pos >= _durationMs - _endSlackMs) {
             _finish();
             return;
           }
-          // The audio track ended before the video (shorter track): keep the
-          // remaining frames rolling on the stopwatch clock.
           _clockIsAudio = false;
           _startSilentFrom(pos);
         }
@@ -267,10 +343,23 @@ class NativeVideoPlayer extends ChangeNotifier {
       _positionMs = pos;
       _advanceWindowIfNeeded(pos);
       _pullFrame(pos);
-      notifyListeners();
+      if (_operations.active) notifyListeners();
+    } catch (_) {
+      _markFailed();
     } finally {
       _ticking = false;
     }
+  }
+
+  void _markFailed() {
+    if (!_operations.active) return;
+    _failed = true;
+    _paused = true;
+    _operations.retire();
+    _releaseResources();
+    frame.value = null;
+    devLog(() => 'xVeil[video]: native playback failed');
+    if (!_disposed) notifyListeners();
   }
 
   void _finish() {
@@ -390,25 +479,41 @@ class NativeVideoPlayer extends ChangeNotifier {
       bytes += gopBytes;
       end = nextKey;
     }
-    _frames?.dispose();
+    final previous = _frames;
+    _frames = null;
+    previous?.dispose();
     _frames = _frameFactory(
       buildVnote1Video(_x, fromFrame: fromKey, toFrame: end),
     );
+    if (_frames == null && previous != null) {
+      throw StateError('Frame window failed to open');
+    }
     _windowStart = fromKey;
     _windowEnd = end;
+  }
+
+  void _releaseResources() {
+    _poll?.cancel();
+    _poll = null;
+    _silent.stop();
+    final audio = _audio;
+    _audio = null;
+    if (audio != null) unawaited(_audioRetirements.retire(audio));
+    final frames = _frames;
+    _frames = null;
+    try {
+      frames?.dispose();
+    } catch (_) {
+      devLog(() => 'xVeil[video]: frame window disposal failed');
+    }
   }
 
   @override
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    _poll?.cancel();
-    _poll = null;
-    final audio = _audio;
-    _audio = null;
-    if (audio != null) unawaited(audio.dispose());
-    _frames?.dispose();
-    _frames = null;
+    _operations.retire();
+    _releaseResources();
     frame.dispose();
     super.dispose();
   }

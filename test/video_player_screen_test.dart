@@ -16,6 +16,7 @@ import 'package:xveil/domain/range_source.dart';
 import 'package:xveil/features/chat/video_player_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/providers.dart';
+import 'package:xveil/state/owned_playback.dart';
 import 'package:xveil/state/vnote_play_controller.dart';
 import 'package:xveil/state/voice_play_controller.dart';
 
@@ -257,6 +258,31 @@ void main() {
     await _settle(tester);
     await tester.pumpWidget(const SizedBox());
     expect(a.reads, 1);
+  });
+
+  testWidgets('a lost source read becomes a visible playback error', (
+    tester,
+  ) async {
+    final release = Completer<void>();
+    final storage = _MemoryVideo(
+      Uint8List(kRangeChunkBytes + 1),
+      firstRead: release.future,
+    );
+    final providers = ProviderContainer(
+      overrides: [storageProvider.overrideWithValue(storage)],
+    );
+    addTearDown(providers.dispose);
+    await tester.pumpWidget(_videoRoute(providers, storage));
+    await _settle(tester);
+    expect(storage.reads, 1);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await tester.pump(PlaybackAttempt.deadline);
+    await tester.pump();
+    expect(find.text('Could not play this video'), findsOneWidget);
+    release.complete();
+    await tester.pump();
+    expect(storage.reads, 1);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('a late viewer does not read the new identity’s storage', (
