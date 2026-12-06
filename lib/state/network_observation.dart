@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:io' show InternetAddressType, NetworkInterface, Platform;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:connectivity_plus_platform_interface/connectivity_plus_platform_interface.dart'
@@ -201,18 +201,49 @@ final networkConnectivityProvider = Provider<Connectivity>(
 final networkObservationSourceProvider = Provider<NetworkObservationSource>((
   ref,
 ) {
+  final connectivity = ref.watch(networkConnectivityProvider);
   final source = NetworkObservationSource(
-    ref.watch(networkConnectivityProvider),
+    connectivity,
+    legacyPathSignature:
+        connectivity is _RawConnectivity && !kIsWeb && Platform.isMacOS
+        ? _macosNetworkPathSignature
+        : null,
   );
   ref.onDispose(() => unawaited(source.dispose()));
   return source;
 });
 
+/// The macOS connectivity plugin can publish repeated identical Wi-Fi paths
+/// on unrelated NWPath updates. Keep only an in-memory signature of usable
+/// local interface addresses; a fresh IPv6 privacy address on the same prefix
+/// is not evidence that the default network was replaced. Nothing is logged.
+Future<int?> _macosNetworkPathSignature() async {
+  final interfaces = await NetworkInterface.list(
+    includeLoopback: false,
+    includeLinkLocal: false,
+  );
+  final paths = <String>{};
+  for (final interface in interfaces) {
+    for (final address in interface.addresses) {
+      final bytes = address.rawAddress;
+      final prefix = address.type == InternetAddressType.IPv6
+          ? bytes.take(8)
+          : bytes;
+      paths.add('${interface.index}:${prefix.join(':')}');
+    }
+  }
+  return paths.isEmpty ? null : Object.hashAll(paths.toList()..sort());
+}
+
 /// Android needs the identity of the default Network, not just its transport
 /// type. Other platforms, and Android versions without the native port, retain
 /// the existing connectivity observation. Only one source drives reconnects.
 class NetworkObservationSource {
-  NetworkObservationSource(this.connectivity, {bool? isAndroid}) {
+  NetworkObservationSource(
+    this.connectivity, {
+    bool? isAndroid,
+    this.legacyPathSignature,
+  }) {
     if (isAndroid ?? (!kIsWeb && Platform.isAndroid)) {
       _native = const EventChannel('xveil/default_network/events')
           .receiveBroadcastStream()
@@ -234,6 +265,7 @@ class NetworkObservationSource {
   }
 
   final Connectivity connectivity;
+  final Future<int?> Function()? legacyPathSignature;
   final _events = StreamController<NetworkObservation>.broadcast(sync: true);
   StreamSubscription<Object?>? _native;
   StreamSubscription<List<ConnectivityResult>>? _legacy;
@@ -247,6 +279,10 @@ class NetworkObservationSource {
   // Negative revisions belong to the fallback observer and never collide
   // with Android's native generations.
   int _legacyRevision = -1;
+  int _legacyPathGeneration = 0;
+  bool _legacyPathRefreshing = false;
+  NetworkAttachment? _legacyAttachment;
+  int? _legacySignature;
 
   Stream<NetworkObservation> get changes => _events.stream;
 
@@ -265,18 +301,90 @@ class NetworkObservationSource {
   }
 
   Future<NetworkObservation> _currentLegacy() async {
-    final reading = _legacyRead ??= Future.sync(connectivity.checkConnectivity)
-        .timeout(_networkSnapshotDeadline)
-        .then(
-          (results) => NetworkObservation(
-            networkAttachmentOf(results),
-            revision: _legacyRevision,
-          ),
-        );
+    final reading = _legacyRead ??= _readLegacySnapshot();
     try {
       return await reading;
     } finally {
       if (identical(_legacyRead, reading)) _legacyRead = null;
+    }
+  }
+
+  Future<int?> _readLegacySignature() async {
+    final read = legacyPathSignature;
+    if (read == null) return null;
+    try {
+      return await Future<int?>.sync(read).timeout(_networkSnapshotDeadline);
+    } catch (_) {
+      return null; // no evidence of a changed same-type path
+    }
+  }
+
+  Future<NetworkObservation> _readLegacySnapshot() async {
+    final generation = _legacyPathGeneration;
+    final results = await Future.sync(
+      connectivity.checkConnectivity,
+    ).timeout(_networkSnapshotDeadline);
+    final attachment = networkAttachmentOf(results);
+    if (legacyPathSignature != null) {
+      final signature = attachment == NetworkAttachment.offline
+          ? null
+          : await _readLegacySignature();
+      if (!_disposed && generation == _legacyPathGeneration) {
+        final old = _legacyAttachment;
+        final oldSignature = _legacySignature;
+        if (old == attachment &&
+            oldSignature != null &&
+            signature != null &&
+            oldSignature != signature) {
+          _legacyRevision--;
+        }
+        _legacyAttachment = attachment;
+        if (signature != null ||
+            old != attachment ||
+            attachment == NetworkAttachment.offline) {
+          _legacySignature = signature;
+        }
+      }
+    }
+    return NetworkObservation(attachment, revision: _legacyRevision);
+  }
+
+  void _observeLegacyPath(NetworkAttachment attachment) {
+    _legacyPathGeneration++;
+    final changed = attachment != _legacyAttachment;
+    if (changed) {
+      _legacyAttachment = attachment;
+      _legacySignature = null;
+      if (attachment != NetworkAttachment.offline) _legacyRevision--;
+      _publish(NetworkObservation(attachment, revision: _legacyRevision));
+    }
+    if (attachment == NetworkAttachment.offline) return;
+    unawaited(_refreshLegacySignature());
+  }
+
+  Future<void> _refreshLegacySignature() async {
+    if (_legacyPathRefreshing || _disposed) return;
+    _legacyPathRefreshing = true;
+    try {
+      while (!_disposed && _legacyAttachment != NetworkAttachment.offline) {
+        final generation = _legacyPathGeneration;
+        final attachment = _legacyAttachment!;
+        final signature = await _readLegacySignature();
+        if (_disposed) return;
+        // A newer observation invalidated this snapshot. Coalesce bursts
+        // into one fresh read instead of issuing one native query per event.
+        if (generation != _legacyPathGeneration) continue;
+        if (signature == null) return;
+        final old = _legacySignature;
+        _legacySignature = signature;
+        if (old != null && old != signature) {
+          _legacyRevision--;
+          _publish(NetworkObservation(attachment, revision: _legacyRevision));
+        }
+        return;
+      }
+    } finally {
+      _legacyPathRefreshing = false;
     }
   }
 
@@ -305,6 +413,10 @@ class NetworkObservationSource {
           if (_legacyOwner != owner || _disposed) return;
           _legacySubscriptionRetry.reset();
           final attachment = networkAttachmentOf(results);
+          if (legacyPathSignature != null) {
+            _observeLegacyPath(attachment);
+            return;
+          }
           // Several interfaces can report going offline on the same handover.
           if (attachment != NetworkAttachment.offline) _legacyRevision--;
           _publish(NetworkObservation(attachment, revision: _legacyRevision));
@@ -331,7 +443,11 @@ class NetworkObservationSource {
       if (_disposed) return;
       // The new subscription may be quiet. Reconcile with a fresh snapshot.
       final before = _observations;
-      _legacyRevision--;
+      if (legacyPathSignature == null) {
+        _legacyRevision--;
+      } else {
+        _legacyPathGeneration++;
+      }
       _listenLegacy();
       if (_observations == before) await _seedFallback();
     });

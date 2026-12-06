@@ -270,6 +270,90 @@ void main() {
     }
   });
 
+  test('desktop same-path events do not reconnect healthy sessions', () async {
+    final connectivity = _Connectivity();
+    int? signature = 10;
+    final source = NetworkObservationSource(
+      connectivity,
+      isAndroid: false,
+      legacyPathSignature: () async => signature,
+    );
+    final attempts = <NetworkAttachment>[];
+    final observer = NetworkReconnect.observations(
+      current: source.current,
+      changes: source.changes,
+      notify: (attachment, _) async => attempts.add(attachment),
+    );
+    try {
+      await observer.start();
+      for (var i = 0; i < 10; i++) {
+        connectivity.changes.add([ConnectivityResult.wifi]);
+      }
+      await _flush();
+      expect(attempts, [NetworkAttachment.wifi]);
+      signature = null;
+      connectivity.changes.add([ConnectivityResult.wifi]);
+      await _flush();
+      expect(attempts, [NetworkAttachment.wifi]);
+      signature = 11;
+      connectivity.changes.add([ConnectivityResult.wifi]);
+      await _flush();
+      expect(attempts, [NetworkAttachment.wifi, NetworkAttachment.wifi]);
+      connectivity.changes.add([ConnectivityResult.none]);
+      await _flush();
+      connectivity.changes.add([ConnectivityResult.wifi]);
+      await _flush();
+      expect(attempts, [
+        NetworkAttachment.wifi,
+        NetworkAttachment.wifi,
+        NetworkAttachment.offline,
+        NetworkAttachment.wifi,
+      ]);
+    } finally {
+      await observer.dispose();
+      await source.dispose();
+      await connectivity.changes.close();
+    }
+  });
+
+  test('new desktop path event replaces a parked signature read', () async {
+    final connectivity = _Connectivity();
+    final stale = Completer<int?>();
+    var reads = 0;
+    final source = NetworkObservationSource(
+      connectivity,
+      isAndroid: false,
+      legacyPathSignature: () async {
+        reads++;
+        if (reads == 2) return stale.future;
+        return 10;
+      },
+    );
+    final attempts = <NetworkAttachment>[];
+    final observer = NetworkReconnect.observations(
+      current: source.current,
+      changes: source.changes,
+      notify: (attachment, _) async => attempts.add(attachment),
+    );
+    try {
+      await observer.start();
+      connectivity.changes.add([ConnectivityResult.wifi]);
+      await _flush();
+      expect(reads, 2);
+      for (var i = 0; i < 10; i++) {
+        connectivity.changes.add([ConnectivityResult.wifi]);
+      }
+      stale.complete(11);
+      await _flush();
+      expect(reads, 3);
+      expect(attempts, [NetworkAttachment.wifi]);
+    } finally {
+      await observer.dispose();
+      await source.dispose();
+      await connectivity.changes.close();
+    }
+  });
+
   test('a discovery economy error does not prevent the handover', () {
     fakeAsync((clock) {
       final actions = <Object>[];
