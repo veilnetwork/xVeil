@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/core/error_journal.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/domain/cloud.dart';
 import 'package:xveil/domain/cloud_capability.dart';
@@ -2844,6 +2845,294 @@ void main() {
 
   /// A revoke the person is told succeeded must not come back.
   ///
+  group('cloud capability reconcile persistence', () {
+    const eventsFile = 'cloud.capability.events.v2';
+    const fileRegistry = 'cloud.capabilities.registry.v2';
+    const folderRegistry = 'cloud.folder.capabilities.registry.v1';
+
+    Future<_DownloadWriteFails> targetStorage() async {
+      final storage = _DownloadWriteFails(FakeHvContainer().passwordOpener);
+      await storage.open(password: 'target', createIfMissing: true);
+      addTearDown(storage.close);
+      return storage;
+    }
+
+    CloudCapabilityService target(
+      _DownloadWriteFails storage,
+      _Network network, {
+      CloudCapabilitySyncPort? sync,
+    }) {
+      final service = CloudCapabilityService(
+        storage,
+        network,
+        sync: sync,
+        now: () => DateTime(2030),
+        random: _Random()..value = 71,
+      );
+      addTearDown(service.close);
+      return service;
+    }
+
+    test(
+      'refused history does not expose an imported share; retry is idempotent',
+      () async {
+        final f = await _publicDownloadFixture(false);
+        final events = await f.owner.archivableCloudEvents();
+        final storage = await targetStorage();
+        final network = _Network();
+        final service = target(storage, network);
+        await service.start();
+        final before = (await storage.loadFile(fileRegistry))!;
+        storage.rejectedFile = eventsFile;
+        await expectLater(
+          service.adoptArchivedCloudEvents(events),
+          throwsStateError,
+        );
+        expect(await service.listShares(), isEmpty);
+        expect(network.endpoints, isEmpty);
+        expect(await storage.loadFile(fileRegistry), before);
+
+        storage.rejectedFile = null;
+        expect(await service.adoptArchivedCloudEvents(events), 1);
+        final share = (await service.listShares()).single;
+        expect(share.link, f.link);
+        expect(share.historyRecorded, isTrue);
+        expect(network.endpoints, hasLength(1));
+
+        // A normal repeated inventory/import should not rewrite either file.
+        final writes = <String>[];
+        storage.beforeWrite = (id) async => writes.add(id);
+        expect(await service.adoptArchivedCloudEvents(events), 0);
+        expect(writes, isEmpty);
+        expect(network.endpoints, hasLength(1));
+      },
+    );
+
+    test(
+      'committed event restores the share offline even if cache writes fail',
+      () async {
+        final f = await _publicDownloadFixture(false);
+        final events = await f.owner.archivableCloudEvents();
+        final storage = await targetStorage();
+        final service = target(storage, _Network());
+        await service.start();
+        final before = (await storage.loadFile(fileRegistry))!;
+        storage.rejectedFile = fileRegistry;
+        expect(await service.adoptArchivedCloudEvents(events), 1);
+        expect((await service.listShares()).single.link, f.link);
+        expect(await storage.loadFile(fileRegistry), before);
+        expect((await service.archivableCloudEvents()).single.key, f.shareId);
+
+        await service.close();
+        final resumedNetwork = _Network();
+        final resumed = target(storage, resumedNetwork);
+        await resumed.start();
+        final share = (await resumed.listShares()).single;
+        expect(share.link, f.link);
+        expect(share.historyRecorded, isTrue);
+        expect(resumedNetwork.endpoints, hasLength(1));
+        expect(await storage.loadFile(fileRegistry), before);
+
+        storage.rejectedFile = null;
+        expect((await resumed.listShares()).single.link, f.link);
+        expect(
+          jsonDecode(utf8.decode((await storage.loadFile(fileRegistry))!)),
+          hasLength(1),
+        );
+      },
+    );
+
+    test(
+      'an uncertain event write is read back before any further history change',
+      () async {
+        final f = await _publicDownloadFixture(false);
+        final events = await f.owner.archivableCloudEvents();
+        final storage = await targetStorage();
+        final network = _Network();
+        final service = target(storage, network);
+        await service.start();
+        storage.afterWrite = (id) async {
+          if (id == eventsFile) {
+            throw StateError('fixture acknowledgement lost');
+          }
+        };
+        storage.rejectedReadFile = eventsFile;
+        await expectLater(
+          service.adoptArchivedCloudEvents(events),
+          throwsStateError,
+        );
+        expect(network.endpoints, isEmpty);
+
+        // No later import may overwrite the first unconfirmed snapshot.
+        await expectLater(
+          service.adoptArchivedCloudEvents([
+            const DeviceSyncEvent(
+              kind: DeviceSyncKind.cloudCapability,
+              key: 'other-fixture',
+              tsMs: 123,
+              payload: {'deleted': true},
+            ),
+          ]),
+          throwsStateError,
+        );
+        expect(network.endpoints, isEmpty);
+
+        storage.afterWrite = null;
+        storage.rejectedReadFile = null;
+        final recovered = (await service.listShares()).single;
+        expect(recovered.link, f.link);
+        expect(recovered.historyRecorded, isTrue);
+        expect(network.endpoints, hasLength(1));
+        expect((await service.archivableCloudEvents()).single.key, f.shareId);
+      },
+    );
+
+    test(
+      'background storage failure is reported and retried without another notification',
+      () async {
+        errorJournal.clear();
+        addTearDown(errorJournal.clear);
+        final f = await _publicDownloadFixture(false);
+        final event = (await f.owner.archivableCloudEvents()).single;
+        final storage = await targetStorage();
+        final backend = _SyncBackend();
+        addTearDown(backend.changes.close);
+        final network = _Network();
+        final sync = _SyncPort(backend, 2);
+        final service = target(storage, network, sync: sync);
+        await service.start();
+        final refused = Completer<void>(), retried = Completer<void>();
+        storage.rejectedFile = eventsFile;
+        storage.beforeWrite = (id) async {
+          if (id != eventsFile) return;
+          if (!refused.isCompleted) {
+            refused.complete();
+          } else if (!retried.isCompleted) {
+            retried.complete();
+          }
+        };
+        backend.rows.add((
+          event: event,
+          author: NodeId.fromHex('1'.padLeft(64, '0')),
+        ));
+        backend.changes.add(null);
+        await refused.future.timeout(const Duration(seconds: 3));
+        expect(await service.listShares(), isEmpty);
+        expect(network.endpoints, isEmpty);
+        expect(
+          errorJournal.entries.any(
+            (e) => e.kind == 'cloud-capability-reconcile',
+          ),
+          isTrue,
+        );
+
+        storage.rejectedFile = null;
+        await retried.future.timeout(const Duration(seconds: 5));
+        expect((await service.listShares()).single.link, f.link);
+        expect(network.endpoints, hasLength(1));
+      },
+    );
+
+    test(
+      'folder withdrawal follows confirmed history and survives cache refusal',
+      () async {
+        final f = await _publicDownloadFixture(true);
+        final withdrawal = DeviceSyncEvent(
+          kind: DeviceSyncKind.cloudCapability,
+          key: f.shareId,
+          tsMs: DateTime(2030).millisecondsSinceEpoch + 1,
+          payload: const {'deleted': true},
+        );
+        f.ownerStorage.rejectedFile = eventsFile;
+        await expectLater(
+          f.owner.adoptArchivedCloudEvents([withdrawal]),
+          throwsStateError,
+        );
+        expect(f.owner.listFolderShares(), hasLength(1));
+        expect((await f.recipient.fetchFolderListing(f.link)).totalEntries, 1);
+
+        f.ownerStorage.rejectedFile = folderRegistry;
+        expect(await f.owner.adoptArchivedCloudEvents([withdrawal]), 1);
+        expect(f.owner.listFolderShares(), isEmpty);
+        expect(f.network.endpoints.first.closed, isTrue);
+        await f.owner.close();
+
+        final reopened = target(f.ownerStorage, _Network());
+        await reopened.start();
+        expect(reopened.listFolderShares(), isEmpty);
+        expect((await reopened.archivableCloudEvents()).single.key, f.shareId);
+      },
+    );
+    test(
+      'startup keeps a known folder withdrawal even at the history limit',
+      () async {
+        final f = await _publicDownloadFixture(true);
+        await f.owner.close();
+        final previous = [
+          for (var i = 0; i < CloudCapabilityService.maxShareHistory; i++)
+            DeviceSyncEvent(
+              kind: DeviceSyncKind.cloudCapability,
+              key: 'previous-fixture-$i',
+              tsMs: i,
+              payload: const {'deleted': true},
+            ).toBody(),
+        ];
+        await f.ownerStorage.storeFile(
+          eventsFile,
+          Uint8List.fromList(utf8.encode(jsonEncode(previous))),
+        );
+        final backend = _SyncBackend();
+        addTearDown(backend.changes.close);
+        backend.rows.add((
+          event: DeviceSyncEvent(
+            kind: DeviceSyncKind.cloudCapability,
+            key: f.shareId,
+            tsMs: DateTime(2030).millisecondsSinceEpoch + 1,
+            payload: const {'deleted': true},
+          ),
+          author: NodeId.fromHex('1'.padLeft(64, '0')),
+        ));
+        final network = _Network();
+        final reopened = target(
+          f.ownerStorage,
+          network,
+          sync: _SyncPort(backend, 2),
+        );
+        await reopened.start();
+        expect(reopened.listFolderShares(), isEmpty);
+        expect(network.endpoints, isEmpty);
+        final archive = await reopened.archivableCloudEvents();
+        expect(archive, hasLength(previous.length + 1));
+        expect(archive.any((event) => event.key == f.shareId), isTrue);
+      },
+    );
+
+    test(
+      'an unreadable imported record does not poison subsequent local restore',
+      () async {
+        final storage = await targetStorage();
+        final service = target(storage, _Network());
+        await service.start();
+        expect(
+          await service.adoptArchivedCloudEvents([
+            const DeviceSyncEvent(
+              kind: DeviceSyncKind.cloudCapability,
+              key: 'incomplete-fixture',
+              tsMs: 1,
+              payload: {'deleted': false},
+            ),
+          ]),
+          0,
+        );
+        expect(await service.archivableCloudEvents(), isEmpty);
+        await service.close();
+        final reopened = target(storage, _Network());
+        await reopened.start();
+        expect(await reopened.listShares(), isEmpty);
+      },
+    );
+  });
+
   group('folder refresh commit outcomes', () {
     const registry = 'cloud.folder.capabilities.registry.v1';
 

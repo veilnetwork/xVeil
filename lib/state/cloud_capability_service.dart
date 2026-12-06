@@ -486,10 +486,15 @@ class CloudCapabilityService implements ArchiveCloud {
   final Map<String, _HostedFolderShare> _folderShares = {};
   final Map<String, _FolderRegistryRow> _folderRows = {};
   final Map<String, CloudFolderCapability> _folderCaps = {};
+  // Keep validated folder rows in the shared slot/history budget before
+  // startup reconciliation has settled their withdrawals.
+  final Set<String> _restoringFolderKeys = {};
   final Map<String, DeviceSyncEvent> _events = {};
-  // The last acknowledged disk snapshot. Reconcile can temporarily change
-  // _events before its persistence completes; that is not confirmation.
-  final Map<String, DeviceSyncEvent> _committedEvents = {};
+  // An exception may occur after the storage commit. Do not overwrite an
+  // uncertain history snapshot until a subsequent read settles its outcome.
+  Map<String, DeviceSyncEvent>? _pendingEventWrite;
+  bool _fileRegistryDirty = false;
+  bool _folderRegistryDirty = false;
   final Map<int, Future<void>> _retiringEndpoints = {};
   final Set<int> _creatingEndpoints = {};
   final Set<int> _lateCreatingEndpoints = {};
@@ -566,25 +571,37 @@ class CloudCapabilityService implements ArchiveCloud {
     if (_closed) return;
     for (final event in events) {
       _events[event.key] = event;
-      _committedEvents[event.key] = event;
       if (event.tsMs > _lastTimestamp) _lastTimestamp = event.tsMs;
     }
-    final keep = <_RegistryRow>[];
+    if (folders != null) {
+      for (final (_, capability, _) in folders) {
+        final key = _shareKey(capability.shareId);
+        if (_events[key]?.payload['deleted'] != true) {
+          _restoringFolderKeys.add(key);
+        }
+      }
+    }
     for (final (row, capability) in files) {
-      if (_closed) return;
       final key = _shareKey(capability.shareId);
       if (_events[key]?.payload['deleted'] == true) continue;
       _rows[key] = row;
       _capabilities[key] = capability;
+    }
+    // The history is authoritative. Recover an event whose registry cache
+    // write did not land, including offline startup with no sync port.
+    await _mergeCommittedRows();
+    if (_closed) return;
+    for (final entry in _rows.entries) {
+      if (_closed) return;
       try {
-        await _host(row, capability);
+        await _host(entry.value, _capabilities[entry.key]!);
       } catch (_) {
-        // Network may not be ready yet. Retain the saved share for retry.
+        // Retain the recorded row even if the network is not ready.
       }
-      keep.add(row);
     }
     if (_closed) return;
-    await _saveRows(keep);
+    _fileRegistryDirty = true;
+    await _repairRegistryCaches();
     devLog(
       () =>
           'xVeil[capability-start]: registry saved generation=$generation ${timing!.elapsedMilliseconds}ms',
@@ -598,17 +615,28 @@ class CloudCapabilityService implements ArchiveCloud {
           'xVeil[capability-start]: inventory settled generation=$generation ${timing!.elapsedMilliseconds}ms',
     );
     if (_closed) return;
+    await _restoreFolderRows(folders);
+    _restoringFolderKeys.clear();
+    if (_closed) return;
     final sync = _sync;
     if (sync != null) {
-      _syncSubscription = sync.changes.listen((_) {
-        _syncTimer?.cancel();
-        _syncTimer = Timer(
-          const Duration(milliseconds: 250),
-          () => unawaited(_reconcileSync(background: true)),
-        );
-      });
+      _syncSubscription = sync.changes.listen(
+        (_) {
+          _syncTimer?.cancel();
+          _syncTimer = Timer(
+            const Duration(milliseconds: 250),
+            () => unawaited(_reconcileSync(background: true)),
+          );
+        },
+        onError: (Object error, StackTrace stack) {
+          _recordCloudFailure('cloud-capability-sync-stream', error, stack);
+          _scheduleRestoreReconcile();
+        },
+      );
+      // Cover updates that arrived during restoration, before the listener
+      // was installed. No parallel mutation may run during initial restore.
+      _scheduleRestoreReconcile();
     }
-    await _restoreFolderRows(folders);
     devLog(
       () =>
           'xVeil[capability-start]: ready generation=$generation ${timing!.elapsedMilliseconds}ms',
@@ -720,7 +748,10 @@ class CloudCapabilityService implements ArchiveCloud {
         await _hostFolder(row, capability, listing);
       } catch (_) {}
     }
-    if (!_closed) await _saveFolderRows();
+    if (!_closed) {
+      _folderRegistryDirty = true;
+      await _repairRegistryCaches();
+    }
   }
 
   Future<void> _restoreHost(int endpointId, Future<void> Function() action) {
@@ -828,6 +859,7 @@ class CloudCapabilityService implements ArchiveCloud {
       // recording the existing share, not creating another link. A listing
       // must not observe another operation's provisional in-memory rows.
       await _recordMissingFileEvents();
+      await _repairRegistryCaches();
       _requireOpen();
       return [
         for (final entry in _capabilities.entries)
@@ -846,29 +878,34 @@ class CloudCapabilityService implements ArchiveCloud {
     contentId: row.contentId,
     link: row.link,
     expiresAtMs: capability.expiresAtMs,
-    historyRecorded: _fileEventMatches(_committedEvents[key], row),
+    historyRecorded: _fileEventMatches(_events[key], row),
   );
 
   static bool _fileEventMatches(DeviceSyncEvent? event, _RegistryRow row) {
     if (event?.payload['deleted'] != false) return false;
     final saved = _RegistryRow.parse(event!.payload['row']);
-    return saved != null &&
-        saved.link == row.link &&
-        saved.itemId == row.itemId &&
-        saved.contentId == row.contentId &&
-        saved.seed == row.seed &&
-        saved.alias == row.alias;
+    return saved != null && _sameRegistryRow(saved, row);
   }
 
+  static bool _sameRegistryRow(_RegistryRow left, _RegistryRow right) =>
+      left.link == right.link &&
+      left.itemId == right.itemId &&
+      left.contentId == right.contentId &&
+      left.seed == right.seed &&
+      left.alias == right.alias;
+
   Future<void> _recordMissingFileEvents() async {
-    for (final entry in _rows.entries) {
+    await _recoverPendingEventWrite();
+    for (final entry in _rows.entries.toList()) {
       if (_closed) return;
       if (!_events.containsKey(entry.key)) {
-        await _recordCapabilityEvent(
+        if (!await _recordCapabilityEvent(
           entry.key,
           deleted: false,
           row: entry.value,
-        );
+        )) {
+          break;
+        }
       }
     }
   }
@@ -1410,39 +1447,46 @@ class CloudCapabilityService implements ArchiveCloud {
     read: read,
   );
 
-  Future<void> _saveFolderRows() => _saveMetadata(
-    _folderRegistryFile,
-    jsonEncode([for (final row in _folderRows.values) row.toJson()]),
-  );
+  Future<void> _saveFolderRows() async {
+    _folderRegistryDirty = true;
+    await _saveConfirmedMetadata(
+      _folderRegistryFile,
+      jsonEncode([for (final row in _folderRows.values) row.toJson()]),
+    );
+    _folderRegistryDirty = false;
+  }
 
   /// Commit a staged replacement without mutating the current registry.
-  /// If the storage response was lost after the write, an exact readback
-  /// can confirm the commit. Missing/unreadable/different bytes cannot.
   Future<void> _persistFolderRefresh(
     String shareId,
     _FolderRegistryRow updated,
   ) async {
-    final value = jsonEncode([
-      for (final entry in _folderRows.entries)
-        (entry.key == shareId ? updated : entry.value).toJson(),
-    ]);
+    await _saveConfirmedMetadata(
+      _folderRegistryFile,
+      jsonEncode([
+        for (final entry in _folderRows.entries)
+          (entry.key == shareId ? updated : entry.value).toJson(),
+      ]),
+    );
+    _folderRegistryDirty = false;
+  }
+
+  /// An exact primary-file readback can settle a lost write acknowledgement.
+  /// A missing, unreadable or different snapshot cannot.
+  Future<void> _saveConfirmedMetadata(String fileId, String value) async {
     try {
-      await _saveMetadata(_folderRegistryFile, value);
+      await _saveMetadata(fileId, value);
     } catch (error, stack) {
       final expected = utf8.encode(value);
       try {
         final actual = await _metadataTasks
             .runRequired(
-              () => _storage.loadFile(
-                _folderRegistryFile,
-                maxBytes: expected.length,
-              ),
+              () => _storage.loadFile(fileId, maxBytes: expected.length),
             )
             .timeout(const Duration(seconds: 5));
         if (actual != null && _equal(actual, expected)) return;
       } catch (_) {
-        // Readback is a read-only probe; an uncertain result is still a
-        // failed refresh, not permission to publish the new listing.
+        // Uncertain readback does not authorize publication.
       }
       Error.throwWithStackTrace(error, stack);
     }
@@ -1741,8 +1785,48 @@ class CloudCapabilityService implements ArchiveCloud {
     );
   }
 
-  Future<void> _saveCurrentRows() =>
-      _saveRows([for (final row in _rows.values) row]);
+  Future<void> _saveCurrentRows() async {
+    _fileRegistryDirty = true;
+    await _saveConfirmedMetadata(
+      _registryFile,
+      jsonEncode([for (final row in _rows.values) row.toJson()]),
+    );
+    _fileRegistryDirty = false;
+  }
+
+  void _recordCloudFailure(String kind, Object error, StackTrace stack) {
+    if (_closed) return;
+    errorJournal.record(
+      kind: kind,
+      error: error,
+      stack: stack,
+      atMs: _now().millisecondsSinceEpoch,
+    );
+  }
+
+  /// The registries are a cache of committed history, plus local links for
+  /// which history has not yet been recorded. Retry a failed cache write
+  /// without pretending a committed history update was undone.
+  Future<void> _repairRegistryCaches() async {
+    var failed = false;
+    if (!_closed && _fileRegistryDirty) {
+      try {
+        await _saveCurrentRows();
+      } catch (error, stack) {
+        failed = true;
+        _recordCloudFailure('cloud-file-registry-write', error, stack);
+      }
+    }
+    if (!_closed && _folderRegistryDirty) {
+      try {
+        await _saveFolderRows();
+      } catch (error, stack) {
+        failed = true;
+        _recordCloudFailure('cloud-folder-registry-write', error, stack);
+      }
+    }
+    if (failed) _scheduleRestoreReconcile();
+  }
 
   int _nextTimestamp() {
     final now = _now().millisecondsSinceEpoch;
@@ -1755,60 +1839,92 @@ class CloudCapabilityService implements ArchiveCloud {
     return _decodeLocalEvents(raw);
   }
 
-  Future<void> _saveEvents() async {
-    final snapshot = Map<String, DeviceSyncEvent>.of(_events);
-    await _saveMetadata(
-      _eventsFile,
-      jsonEncode([for (final event in snapshot.values) event.toBody()]),
-    );
-    _committedEvents
+  static bool _sameEventSnapshot(
+    Map<String, DeviceSyncEvent> left,
+    Map<String, DeviceSyncEvent> right,
+  ) =>
+      left.length == right.length &&
+      left.entries.every(
+        (entry) => right[entry.key]?.toBody() == entry.value.toBody(),
+      );
+
+  void _installEventSnapshot(Map<String, DeviceSyncEvent> snapshot) {
+    _events
       ..clear()
       ..addAll(snapshot);
+    for (final event in _events.values) {
+      if (event.tsMs > _lastTimestamp) _lastTimestamp = event.tsMs;
+    }
   }
 
-  /// Record a capability event, and say whether it reached the disk.
-  ///
-  /// The return value is the whole point for a tombstone. The event log is
-  /// what a restart reads to decide which shares are still live, so a
-  /// tombstone that stayed in RAM is a revoke that will be undone by the
-  /// stale active row still sitting in the file. This used to swallow the
-  /// write error and carry on, and the caller reported the revoke as done.
-  ///
-  /// On failure the in-memory map is put back the way the file has it, so the
-  /// two never disagree about what was recorded.
-  ///
-  /// Delivery to the other devices is NOT part of the answer: an event that is
-  /// on disk here is re-posted by `_reconcileSync`, which offers every local
-  /// event the remote log does not already carry. A post that fails is a
-  /// retry, not a loss.
+  Future<void> _commitEventSnapshot(
+    Map<String, DeviceSyncEvent> snapshot,
+  ) async {
+    if (_sameEventSnapshot(snapshot, _events)) return;
+    try {
+      await _saveConfirmedMetadata(
+        _eventsFile,
+        jsonEncode([for (final event in snapshot.values) event.toBody()]),
+      );
+    } catch (_) {
+      _pendingEventWrite = snapshot;
+      rethrow;
+    }
+    _installEventSnapshot(snapshot);
+    _pendingEventWrite = null;
+  }
+
+  /// Before another history write, distinguish an actual commit from a
+  /// refused one. If storage is still unreadable, do not overwrite either
+  /// possible snapshot with a guess.
+  Future<void> _recoverPendingEventWrite() async {
+    final attempted = _pendingEventWrite;
+    if (attempted == null) return;
+    final disk = {
+      for (final event in await _readEvents().timeout(
+        const Duration(seconds: 5),
+      ))
+        event.key: event,
+    };
+    if (_sameEventSnapshot(disk, _events)) {
+      _pendingEventWrite = null;
+      return;
+    }
+    if (!_sameEventSnapshot(disk, attempted)) {
+      throw StateError('cloud share history changed during an uncertain write');
+    }
+    _installEventSnapshot(disk);
+    _pendingEventWrite = null;
+    if (_closed) return;
+    await _applyCommittedEvents(providerSlot: _sync == null ? 0 : null);
+    _scheduleRestoreReconcile();
+  }
+
+  /// Record a local capability event before publishing it to sibling
+  /// devices. A refusal leaves the previous confirmed history intact.
   Future<bool> _recordCapabilityEvent(
     String shareId, {
     required bool deleted,
     _RegistryRow? row,
   }) async {
-    final event = DeviceSyncEvent(
-      kind: DeviceSyncKind.cloudCapability,
-      key: shareId,
-      tsMs: _nextTimestamp(),
-      payload: {
-        'deleted': deleted,
-        if (!deleted && row != null) 'row': row.toJson(),
-      },
-    );
-    final previous = _events[shareId];
-    _events[shareId] = event;
     try {
-      await _saveEvents();
+      await _recoverPendingEventWrite();
+      _requireOpen();
+      final event = DeviceSyncEvent(
+        kind: DeviceSyncKind.cloudCapability,
+        key: shareId,
+        tsMs: _nextTimestamp(),
+        payload: {
+          'deleted': deleted,
+          if (!deleted && row != null) 'row': row.toJson(),
+        },
+      );
+      await _commitEventSnapshot({..._events, shareId: event});
+      _postEventOnce(event);
+      return true;
     } catch (_) {
-      if (previous == null) {
-        _events.remove(shareId);
-      } else {
-        _events[shareId] = previous;
-      }
       return false;
     }
-    _postEventOnce(event);
-    return true;
   }
 
   void _postEventOnce(DeviceSyncEvent event) {
@@ -1818,7 +1934,15 @@ class CloudCapabilityService implements ArchiveCloud {
     if (!_eventPosts.add(key)) return;
     unawaited(
       Future<bool>.sync(() => sync.post(event))
-          .then<void>((_) {}, onError: (Object _, StackTrace _) {})
+          .then<void>(
+            (ok) {
+              if (!ok) _scheduleRestoreReconcile();
+            },
+            onError: (Object error, StackTrace stack) {
+              _recordCloudFailure('cloud-capability-post', error, stack);
+              _scheduleRestoreReconcile();
+            },
+          )
           .whenComplete(() => _eventPosts.remove(key)),
     );
   }
@@ -1830,10 +1954,21 @@ class CloudCapabilityService implements ArchiveCloud {
       return active;
     }
     _syncReconcilePending = false;
+    var failed = false;
     return _syncReconcile = _readAndReconcile(background: background)
+        .then<void>(
+          (_) {},
+          onError: (Object error, StackTrace stack) {
+            failed = true;
+            _recordCloudFailure('cloud-capability-reconcile', error, stack);
+          },
+        )
         .whenComplete(() {
           _syncReconcile = null;
-          if (!_closed && _syncReconcilePending) {
+          if (_closed) return;
+          if (failed) {
+            _scheduleRestoreReconcile();
+          } else if (_syncReconcilePending) {
             _syncTimer?.cancel();
             _syncTimer = Timer(
               const Duration(milliseconds: 250),
@@ -1845,24 +1980,12 @@ class CloudCapabilityService implements ArchiveCloud {
 
   Future<void> _readAndReconcile({required bool background}) async {
     final sync = _sync!;
-    List<DeviceSyncRecord> remote;
-    try {
-      remote = await _contentReads.read(
-        'sync-records',
-        sync.records,
-        const Duration(seconds: 2),
-        onClosed: () => <DeviceSyncRecord>[],
-      );
-    } catch (_) {
-      if (!_closed) {
-        _syncTimer?.cancel();
-        _syncTimer = Timer(
-          const Duration(seconds: 2),
-          () => unawaited(_reconcileSync(background: true)),
-        );
-      }
-      return;
-    }
+    final remote = await _contentReads.read(
+      'sync-records',
+      sync.records,
+      const Duration(seconds: 2),
+      onClosed: () => <DeviceSyncRecord>[],
+    );
     if (_closed) return;
     int? providerSlot;
     try {
@@ -1906,79 +2029,158 @@ class CloudCapabilityService implements ArchiveCloud {
     Iterable<DeviceSyncEvent> incoming, {
     int? providerSlot,
   }) async {
-    final folded = foldDeviceSync([..._events.values, ...incoming]);
-    for (final entry in folded.entries) {
-      if (entry.key.$1 != DeviceSyncKind.cloudCapability) continue;
-      final shareId = entry.key.$2;
-      final event = entry.value;
-      if (!_events.containsKey(shareId) && _events.length >= maxShareHistory) {
+    await _recoverPendingEventWrite();
+    if (_closed) return;
+    final valid = <DeviceSyncEvent>[];
+    for (final event in incoming) {
+      if (event.kind != DeviceSyncKind.cloudCapability || event.key.isEmpty) {
         continue;
       }
-      _events[shareId] = event;
-      if (event.tsMs > _lastTimestamp) _lastTimestamp = event.tsMs;
-      if (event.payload['deleted'] == true) {
-        final hosted = _shares.remove(shareId);
-        _rows.remove(shareId);
-        _capabilities.remove(shareId);
-        if (hosted != null) {
-          unawaited(
-            _retireEndpoint(
-              hosted.endpoint.endpointId,
-              hosted.close,
-            ).catchError((Object _, StackTrace _) {}),
-          );
-        }
-        continue;
-      }
-      final row = _RegistryRow.parse(event.payload['row']);
-      if (row == null) continue;
-      if (!_rows.containsKey(shareId) && _rows.length >= maxActiveShares) {
-        continue;
-      }
-      CloudCapability capability;
-      try {
-        capability = await CloudCapabilityCodec.parse(row.link);
-      } catch (_) {
-        continue;
-      }
-      if (_shareKey(capability.shareId) != shareId ||
-          capability.expiresAtMs <= _now().millisecondsSinceEpoch ||
-          !_validProviderEndpoint(capability.endpointId)) {
-        continue;
-      }
-      final current = _rows[shareId];
-      _rows[shareId] = row;
-      _capabilities[shareId] = capability;
-      if (providerSlot == null) continue;
-      if (_shares[shareId] == null ||
-          current?.link != row.link ||
-          _shares[shareId]!.providerSlot != providerSlot) {
-        final hosted = _shares.remove(shareId);
-        if (hosted != null) {
-          final retirement = _retireEndpoint(
-            hosted.endpoint.endpointId,
-            hosted.close,
-          );
-          try {
-            await retirement.timeout(const Duration(milliseconds: 100));
-          } catch (_) {
-            unawaited(
-              retirement.then<void>(
-                (_) => _scheduleRestoreReconcile(),
-                onError: (Object _, StackTrace _) =>
-                    _scheduleRestoreReconcile(),
-              ),
-            );
-            continue;
-          }
-        }
-        try {
-          await _host(row, capability, providerSlot: providerSlot);
-        } catch (_) {}
+      if (_events[event.key]?.toBody() == event.toBody()) continue;
+      if (event.payload['deleted'] == true ||
+          await _resolveFileEvent(event) != null) {
+        valid.add(event);
       }
     }
-    await _saveCurrentRows();
-    await _saveEvents();
+    if (_closed) return;
+    final folded = foldDeviceSync([..._events.values, ...valid]);
+    final snapshot = Map<String, DeviceSyncEvent>.of(_events);
+    for (final entry in folded.entries) {
+      final key = entry.key.$2;
+      if (entry.key.$1 != DeviceSyncKind.cloudCapability) continue;
+      if (!snapshot.containsKey(key) &&
+          snapshot.length >= maxShareHistory &&
+          !_rows.containsKey(key) &&
+          !_folderRows.containsKey(key) &&
+          !_restoringFolderKeys.contains(key)) {
+        continue;
+      }
+      snapshot[key] = entry.value;
+    }
+    // Commit the event authority before changing local rows or hosts. A
+    // failed event write is a retry, not an already-applied sync operation.
+    await _commitEventSnapshot(snapshot);
+    if (_closed) return;
+    await _applyCommittedEvents(providerSlot: providerSlot);
+  }
+
+  static Future<(_RegistryRow, CloudCapability)?> _resolveFileEvent(
+    DeviceSyncEvent event,
+  ) async {
+    if (event.payload['deleted'] != false) return null;
+    final row = _RegistryRow.parse(event.payload['row']);
+    if (row == null) return null;
+    try {
+      final capability = await CloudCapabilityCodec.parse(row.link);
+      if (_shareKey(capability.shareId) != event.key ||
+          row.contentId != capability.manifest.contentId ||
+          !_validProviderEndpoint(capability.endpointId)) {
+        return null;
+      }
+      return (row, capability);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Make the in-memory rows agree with confirmed history. This step needs
+  /// no network provider slot, so it also repairs local-only startup.
+  Future<void> _mergeCommittedRows() async {
+    for (final event in _events.values) {
+      if (event.payload['deleted'] != true) continue;
+      final key = event.key;
+      _restoringFolderKeys.remove(key);
+      if (_rows.remove(key) != null) _fileRegistryDirty = true;
+      _capabilities.remove(key);
+      final file = _shares.remove(key);
+      if (file != null) {
+        unawaited(
+          _retireEndpoint(
+            file.endpoint.endpointId,
+            file.close,
+          ).catchError((Object _, StackTrace _) {}),
+        );
+      }
+      if (_folderRows.remove(key) != null) _folderRegistryDirty = true;
+      _folderCaps.remove(key);
+      final folder = _folderShares.remove(key);
+      if (folder != null) {
+        unawaited(
+          _retireEndpoint(
+            folder.endpoint.endpointId,
+            folder.close,
+          ).catchError((Object _, StackTrace _) {}),
+        );
+      }
+    }
+    for (final event in _events.values) {
+      if (_closed) return;
+      final existing = _rows[event.key];
+      if (existing != null && _fileEventMatches(event, existing)) continue;
+      final resolved = await _resolveFileEvent(event);
+      if (_closed) return;
+      if (resolved == null) continue;
+      final (row, capability) = resolved;
+      if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) continue;
+      final key = event.key;
+      final current = _rows[key];
+      if (current == null &&
+          _rows.length + _folderRows.length + _restoringFolderKeys.length >=
+              maxActiveShares) {
+        continue;
+      }
+      if (current != null && _sameRegistryRow(current, row)) continue;
+      _rows[key] = row;
+      _capabilities[key] = capability;
+      _fileRegistryDirty = true;
+      final old = _shares.remove(key);
+      if (old != null) {
+        final retirement = _retireEndpoint(old.endpoint.endpointId, old.close);
+        unawaited(
+          retirement.then<void>(
+            (_) => _scheduleRestoreReconcile(),
+            onError: (Object _, StackTrace _) => _scheduleRestoreReconcile(),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _applyCommittedEvents({int? providerSlot}) async {
+    await _mergeCommittedRows();
+    if (_closed) return;
+    await _repairRegistryCaches();
+    if (_closed || providerSlot == null) return;
+    for (final entry in _rows.entries) {
+      if (_closed) return;
+      final key = entry.key;
+      final capability = _capabilities[key]!;
+      if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) continue;
+      final hosted = _shares[key];
+      if (hosted != null && hosted.providerSlot == providerSlot) continue;
+      if (hosted != null) {
+        _shares.remove(key);
+        final retirement = _retireEndpoint(
+          hosted.endpoint.endpointId,
+          hosted.close,
+        );
+        try {
+          await retirement.timeout(const Duration(milliseconds: 100));
+        } catch (_) {
+          unawaited(
+            retirement.then<void>(
+              (_) => _scheduleRestoreReconcile(),
+              onError: (Object _, StackTrace _) => _scheduleRestoreReconcile(),
+            ),
+          );
+          continue;
+        }
+      }
+      if (_closed) return;
+      try {
+        await _host(entry.value, capability, providerSlot: providerSlot);
+      } catch (_) {}
+    }
   }
 
   // ── The archive's half (report27 X08) ──────────────────────────────────
@@ -2063,11 +2265,6 @@ class CloudCapabilityService implements ArchiveCloud {
       return _events.length - before;
     });
   }
-
-  Future<void> _saveRows(List<_RegistryRow> rows) => _saveMetadata(
-    _registryFile,
-    jsonEncode([for (final row in rows) row.toJson()]),
-  );
 
   Future<String?> _loadMetadata(String fileId, String legacySetting) =>
       _metadataTasks.runRequired(
