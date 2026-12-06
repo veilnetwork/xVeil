@@ -1,9 +1,11 @@
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/filesystem_errors.dart';
+import 'package:xveil/data/native_libs.dart';
 import 'package:xveil/data/storage/on_disk_blob_store.dart';
 import 'package:xveil/domain/content_manifest.dart';
 
@@ -53,9 +55,18 @@ void main() {
       (Platform.isMacOS || Platform.isLinux) &&
       Process.runSync('/usr/bin/id', ['-u']).stdout.toString().trim() != '0';
 
+  final requireNative = Platform.environment['XVEIL_REQUIRE_BLOB_NATIVE'] == '1';
+  setUpAll(() {
+    if (requireNative) {
+      final path = envLibPath('VEIL_FFI_DYLIB');
+      expect(path, isNotNull);
+      rememberNativeLib('veilclient_ffi', DynamicLibrary.open(path!));
+    }
+  });
   setUp(() async {
     root = await Directory.systemTemp.createTemp('xveil-blob-test');
     store = OnDiskBlobStore(root);
+    if (requireNative) expect(store.usesNativeCrypto, isTrue);
   });
   tearDown(() async {
     if (await root.exists()) await root.delete(recursive: true);

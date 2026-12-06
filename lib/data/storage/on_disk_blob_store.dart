@@ -4,8 +4,10 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 
 import '../../core/filesystem_errors.dart';
+import '../../core/log.dart';
 import '../../domain/content_manifest.dart';
 import '../serve_source.dart' show plainDownloadDestinationIdentity;
+import 'native_blob_piece_cipher.dart';
 
 /// Encrypted blob store on the NORMAL filesystem — the LARGE-FILE tier (Phase B).
 ///
@@ -38,7 +40,24 @@ Directory blobRootFor(String containerPath) =>
     Directory('${File(containerPath).parent.path}/blobs');
 
 class OnDiskBlobStore {
-  OnDiskBlobStore(this._root);
+  OnDiskBlobStore(this._root, {bool useNativeCrypto = true})
+    : _allowNativeCrypto = useNativeCrypto;
+
+  final bool _allowNativeCrypto;
+  // Resolve on the first file operation, after the host has had a chance to
+  // load the SDK. Offline storage can still use the interoperable Dart codec.
+  late final NativeBlobPieceCipher? _nativeCrypto = _loadNativeCrypto();
+  NativeBlobPieceCipher? _loadNativeCrypto() {
+    if (!_allowNativeCrypto) return null;
+    final native = NativeBlobPieceCipher.tryLoad();
+    devLog(
+      () =>
+          'xVeil[blob-store]: ${native == null ? 'Dart' : 'native'} piece crypto',
+    );
+    return native;
+  }
+
+  bool get usesNativeCrypto => _nativeCrypto != null;
 
   /// Root directory holding every blob's sub-directory (created on first write).
   final Directory _root;
@@ -68,16 +87,26 @@ class OnDiskBlobStore {
     int pieceIndex,
     Uint8List bytes,
   ) async {
-    final box = await _aead.encrypt(
-      bytes,
-      secretKey: SecretKey(key),
-      aad: _pieceAddress(pieceIndex),
-    );
-    final macOffset = _nonceLen + box.cipherText.length;
-    final sealed = Uint8List(macOffset + _macLen)
-      ..setAll(0, box.nonce)
-      ..setAll(_nonceLen, box.cipherText)
-      ..setAll(macOffset, box.mac.bytes);
+    final native = _nativeCrypto;
+    final Uint8List sealed;
+    if (native != null) {
+      final nonce = Uint8List.fromList(_aead.newNonce());
+      final cipher = await native.seal(key, nonce, pieceIndex, bytes);
+      sealed = Uint8List(_nonceLen + cipher.length)
+        ..setAll(0, nonce)
+        ..setAll(_nonceLen, cipher);
+    } else {
+      final box = await _aead.encrypt(
+        bytes,
+        secretKey: SecretKey(key),
+        aad: _pieceAddress(pieceIndex),
+      );
+      final macOffset = _nonceLen + box.cipherText.length;
+      sealed = Uint8List(macOffset + _macLen)
+        ..setAll(0, box.nonce)
+        ..setAll(_nonceLen, box.cipherText)
+        ..setAll(macOffset, box.mac.bytes);
+    }
     final f = _pieceFile(name, pieceIndex);
     await f.parent.create(recursive: true);
     final staging = await f.parent.createTemp('.piece-');
@@ -216,14 +245,23 @@ class OnDiskBlobStore {
     final secretKey = SecretKey(key);
     final address = _pieceAddress(pieceIndex);
     if (canReadCurrent) {
-      final clear = await _decryptPiece(
-        _aead,
-        sealed,
-        _nonceLen,
-        Uint8List.sublistView(sealed, 0, _nonceLen),
-        secretKey,
-        aad: address,
-      );
+      final nonce = Uint8List.sublistView(sealed, 0, _nonceLen);
+      final native = _nativeCrypto;
+      final clear = native != null
+          ? await native.open(
+              key,
+              nonce,
+              pieceIndex,
+              Uint8List.sublistView(sealed, _nonceLen),
+            )
+          : await _decryptPiece(
+              _aead,
+              sealed,
+              _nonceLen,
+              nonce,
+              secretKey,
+              aad: address,
+            );
       if (clear != null) return clear;
     }
     if (!canReadLegacy) return null;
