@@ -12,6 +12,7 @@ import 'package:xveil/data/storage/folder_sync_store.dart';
 import 'package:xveil/domain/device_sync.dart';
 import 'package:xveil/state/cloud_service.dart';
 import 'package:xveil/domain/folder_sync.dart';
+import 'package:xveil/domain/range_source.dart' show rangeChunks;
 import 'package:xveil/state/folder_sync_adapters.dart';
 import 'package:xveil/state/folder_sync_engine.dart';
 
@@ -49,6 +50,25 @@ class _NullSync implements CloudSyncPort {
   Future<bool> fetch(String contentId, NodeId holder) async => false;
   @override
   Future<void> close() => _changes.close();
+}
+
+class _CountingCloudService extends CloudService {
+  _CountingCloudService(
+    super.storage,
+    super.sync, {
+    required super.contentReceived,
+    super.now,
+    super.newId,
+    super.integrityChecks,
+  });
+
+  final rangeReads = <(int, int)>[];
+
+  @override
+  Future<Uint8List?> readContentRange(CloudItem item, int offset, int length) {
+    rangeReads.add((offset, length));
+    return super.readContentRange(item, offset, length);
+  }
 }
 
 Uint8List _bytes(String body) => Uint8List.fromList(body.codeUnits);
@@ -238,14 +258,14 @@ void main() {
 
   group('the cloud adapter', () {
     late HiddenVolumeStorage storage;
-    late CloudService cloud;
+    late _CountingCloudService cloud;
     late CloudServiceFolderSync adapter;
 
     setUp(() async {
       storage = FakeHvContainer().storage();
       await storage.open(password: 'pw', createIfMissing: true);
       var minted = 0;
-      cloud = CloudService(
+      cloud = _CountingCloudService(
         storage,
         _NullSync(),
         contentReceived: const Stream.empty(),
@@ -349,6 +369,87 @@ void main() {
       );
     });
 
+    test(
+      'folder download reads bounded verified batches and owns its cache',
+      () async {
+        final bytes = Uint8List.fromList(
+          List.generate(5000000, (i) => i % 251),
+        );
+        final blobs = await Directory.systemTemp.createTemp(
+          'xveil-batched-read-',
+        );
+        addTearDown(() => blobs.delete(recursive: true));
+        storage.useOnDiskTier(blobs, minBytes: 1);
+        final item = await uploadBytes(
+          adapter,
+          path: 'batches.bin',
+          folderId: null,
+          existingItemId: null,
+          bytes: bytes,
+        );
+        final first = (await adapter.openDownload(item.itemId))!;
+        final second = (await adapter.openDownload(item.itemId))!;
+        addTearDown(first.dispose);
+        addTearDown(second.dispose);
+        final reads = await Future.wait([
+          first.read(0, 12),
+          second.read(0, 12),
+        ]);
+        reads[0]!.fillRange(0, 12, 255);
+        await first.dispose();
+        expect(await second.read(0, 12), Uint8List.sublistView(bytes, 0, 12));
+        final received = BytesBuilder(copy: false);
+        await for (final chunk in rangeChunks(second, 0, bytes.length)) {
+          received.add(chunk);
+        }
+        expect(received.takeBytes(), bytes);
+        // One initial request per source, then the next two batches. Reading
+        // 20 manifest pieces must not require 20 vault metadata lookups.
+        expect(cloud.rangeReads, [
+          (0, 2097152),
+          (0, 2097152),
+          (2097152, 2097152),
+          (4194304, 805696),
+        ]);
+      },
+    );
+
+    test(
+      'a damaged later piece is not exposed through the buffered batch',
+      () async {
+        final ps = ContentManifest.defaultPieceSize;
+        final bytes = Uint8List(ps * 16 + 5);
+        final blobs = await Directory.systemTemp.createTemp(
+          'xveil-batch-damaged-',
+        );
+        addTearDown(() => blobs.delete(recursive: true));
+        storage.useOnDiskTier(blobs, minBytes: 1);
+        final item = await uploadBytes(
+          adapter,
+          path: 'damaged.bin',
+          folderId: null,
+          existingItemId: null,
+          bytes: bytes,
+        );
+        final manifest = ContentManifest.fromBytes(item.path, bytes);
+        final wrong = Uint8List(ps)..[0] = 1;
+        await storage.storeFilePiece(
+          item.contentId,
+          2,
+          manifest.pieceCount,
+          ps,
+          bytes.length,
+          wrong,
+          name: item.path,
+        );
+        final source = (await adapter.openDownload(item.itemId))!;
+        addTearDown(source.dispose);
+        await expectLater(
+          source.read(0, 1),
+          throwsA(isA<CloudFileIntegrityFailure>()),
+        );
+      },
+    );
     for (final mode in ['partial', 'missing', 'same-stamp-edit']) {
       test(
         'unchanged mirror handles $mode without changing cloud revision',

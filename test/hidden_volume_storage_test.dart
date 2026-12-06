@@ -64,6 +64,19 @@ class _ControlledCommits extends SyncWrappedAsyncKvLogStore {
   }
 }
 
+class _CountingBlobMetaStore extends FakeKvLogStore {
+  int blobMetaReads = 0;
+
+  @override
+  Uint8List? get(int namespace, Uint8List key) {
+    if (namespace == Ns.settings &&
+        utf8.decode(key, allowMalformed: true).startsWith('ondisk:')) {
+      blobMetaReads++;
+    }
+    return super.get(namespace, key);
+  }
+}
+
 Message _msg({
   required String conv,
   required MessageDirection dir,
@@ -2224,6 +2237,30 @@ void main() {
       if (await blobRoot.exists()) await blobRoot.delete(recursive: true);
     });
 
+    test('one metadata lookup selects and writes each on-disk piece', () async {
+      final counted = _CountingBlobMetaStore();
+      final target = HiddenVolumeStorage(
+        ({required Uint8List password, required bool create}) => counted,
+      );
+      await target.open(password: 'pw', createIfMissing: true);
+      addTearDown(target.close);
+      target.useOnDiskTier(blobRoot, minBytes: 1);
+      final data = Uint8List.fromList(List.generate(150, (i) => i));
+      for (var index = 0; index < 2; index++) {
+        final before = counted.blobMetaReads;
+        await target.storeFilePiece(
+          'lookup-count',
+          index,
+          2,
+          100,
+          150,
+          Uint8List.sublistView(data, index * 100, index == 0 ? 100 : 150),
+        );
+        expect(counted.blobMetaReads - before, 1);
+      }
+      expect(await target.hasFile('lookup-count'), isTrue);
+      expect(await target.readFileRange('lookup-count', 0, 150), data);
+    });
     test('a smaller-looking restore cannot move a blob into the volume',
         () async {
       const ps = 100, pc = 3, sz = 250;

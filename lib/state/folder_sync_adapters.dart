@@ -210,13 +210,19 @@ class CloudServiceFolderSync implements FolderSyncCloud, FolderSyncRepairCloud {
     // local version or record its remote content identity in the base.
     final manifest = await _cloud.prepareFileExport(target);
     if (manifest == null) return null;
+    // Read up to 2 MiB of complete pieces with one storage metadata lookup.
+    // Adaptive pieces larger than that are read alone. The source hands out
+    // copies, so neither a caller nor another coalesced export can mutate
+    // this source's verified plaintext cache.
+    const batchBytes = 2 * 1024 * 1024;
+    final piecesPerBatch = max(1, batchBytes ~/ manifest.pieceSize);
     Uint8List? cached;
-    var cachedIndex = -1;
+    var cachedOffset = -1;
     var closed = false;
     void clearCache() {
       cached?.fillRange(0, cached!.length, 0);
       cached = null;
-      cachedIndex = -1;
+      cachedOffset = -1;
     }
 
     return RangeSource(
@@ -232,32 +238,45 @@ class CloudServiceFolderSync implements FolderSyncCloud, FolderSyncRepairCloud {
         }
         if (length == 0 || offset == manifest.size) return Uint8List(0);
         final index = offset ~/ manifest.pieceSize;
-        final pieceOffset = index * manifest.pieceSize;
-        if (cachedIndex != index || cached == null) {
-          clearCache();
+        if (cached == null ||
+            offset < cachedOffset ||
+            offset >= cachedOffset + cached!.length) {
+          final start = index * manifest.pieceSize;
+          final endIndex = min(manifest.pieceCount, index + piecesPerBatch);
+          final end = min(manifest.size, endIndex * manifest.pieceSize);
           final bytes = await _cloud.readContentRange(
             target,
-            pieceOffset,
-            manifest.pieceLength(index),
+            start,
+            end - start,
           );
           if (closed || _cloud.isClosed || bytes == null) return null;
-          if (!manifest.verifyPiece(index, bytes)) {
+          if (bytes.length != end - start) {
             throw const CloudFileIntegrityFailure();
           }
-          cached = bytes;
-          cachedIndex = index;
+          // AsyncReadScope can hand the same bytes to several callers. Take
+          // ownership before verifying/caching, and never wipe their buffer.
+          final owned = Uint8List.fromList(bytes);
+          for (var i = index; i < endIndex; i++) {
+            final within = (i - index) * manifest.pieceSize;
+            if (!manifest.verifyPiece(
+              i,
+              Uint8List.sublistView(
+                owned,
+                within,
+                within + manifest.pieceLength(i),
+              ),
+            )) {
+              owned.fillRange(0, owned.length, 0);
+              throw const CloudFileIntegrityFailure();
+            }
+          }
+          clearCache();
+          cached = owned;
+          cachedOffset = start;
         }
         final bytes = cached!;
-        final within = offset - pieceOffset;
+        final within = offset - cachedOffset;
         final take = min(length, bytes.length - within);
-        // Default-sized pieces are handed off whole. Adaptive larger pieces
-        // are verified and decrypted once, then served as bounded slices
-        // without exposing the mutable cached buffer to the caller.
-        if (within == 0 && take == bytes.length) {
-          cached = null;
-          cachedIndex = -1;
-          return bytes;
-        }
         return Uint8List.fromList(
           Uint8List.sublistView(bytes, within, within + take),
         );

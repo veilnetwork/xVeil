@@ -2987,6 +2987,7 @@ class HiddenVolumeStorage
           totalSize,
           bytes,
           name,
+          known,
         );
       }
       return inVolume.storeFilePiece(
@@ -3014,8 +3015,8 @@ class HiddenVolumeStorage
     int totalSize,
     Uint8List bytes,
     String? name,
+    Map<String, dynamic>? meta,
   ) async {
-    var meta = await _odMeta(cid);
     if (meta == null) {
       // First piece mints the blob identity — ONE constant-size meta row per
       // file. Piece presence is read from the FS ([OnDiskBlobStore
