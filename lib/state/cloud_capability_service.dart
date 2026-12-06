@@ -1139,7 +1139,8 @@ class CloudCapabilityService implements ArchiveCloud {
       final hosted = _folderShares[shareId];
       final row = _folderRows[shareId];
       if (hosted == null || row == null) return false;
-      final nextRevision = row.listingRevision + 1;
+      final nextRevision =
+          max(row.listingRevision, hosted.attemptedRevision) + 1;
       final listing = CloudFolderListing(
         name: folderName,
         revision: nextRevision,
@@ -1148,42 +1149,27 @@ class CloudCapabilityService implements ArchiveCloud {
       if (CloudFolderListing.fromJson(listing.toJson()) == null) {
         throw StateError('folder listing is invalid or too large');
       }
-      // SEAL IT FIRST — and throw here, before anything durable moves.
-      //
-      // The structural check above counts entries; the 256 KiB ceiling is on
-      // the CIPHERTEXT, and long names carry a listing past it with an entry
-      // count well under the cap. The old order wrote the row, then discovered
-      // the refusal, and the damage was not the failed publish: the share
-      // stopped answering with the listing it was ALREADY serving, the durable
-      // row named a revision whose bytes could never exist, and a restart
-      // re-read that row, failed to host it, and left the share registered
-      // with nothing hosting it — which is also what made `refreshFolderShare`
-      // answer "unknown share" from then on. Unrepairable, permanently
-      // (audit XV-18).
-      //
-      // Sealing is deterministic in (key, revision, listing), so the seal the
-      // host performs a few lines below produces these exact bytes.
-      await CloudCapabilityCodec.sealListing(
-        capability: hosted.capability,
-        listing: listing,
-      );
-      // Persist the bumped revision + new listing BEFORE serving the new
-      // sealed ciphertext. The listing nonce is derived from the revision, so
-      // a crash after serving but before persisting would let the next
-      // refresh reuse revision N+1 for DIFFERENT content — an AEAD key+nonce
-      // reuse. Persisting first guarantees the durable revision is >= any
-      // revision whose ciphertext was ever served, and a restart re-seals the
-      // identical persisted listing under the same nonce (byte-identical, so
-      // no reuse).
       final updated = row.copyWith(
         folderName: folderName,
         listingRevision: nextRevision,
         listingJson: listing.toJson(),
       );
+      // Prepare/seal, persist the exact replacement, then publish it. No
+      // provisional row is visible to the UI or other registry writers.
+      // Keep the prior live listing available until the commit succeeds.
+      await hosted.host.setListing(
+        listing,
+        beforePublish: () async {
+          _requireOpen();
+          // Even if a storage write returns an ambiguous error, a subsequent
+          // attempt must advance beyond the revision we tried to persist.
+          // A validation/sealing refusal has not attempted a write.
+          hosted.attemptedRevision = nextRevision;
+          await _persistFolderRefresh(shareId, updated);
+        },
+      );
       _folderRows[shareId] = updated;
       hosted.row = updated;
-      await _saveFolderRows();
-      await hosted.host.setListing(listing);
       return true;
     });
   }
@@ -1428,6 +1414,39 @@ class CloudCapabilityService implements ArchiveCloud {
     _folderRegistryFile,
     jsonEncode([for (final row in _folderRows.values) row.toJson()]),
   );
+
+  /// Commit a staged replacement without mutating the current registry.
+  /// If the storage response was lost after the write, an exact readback
+  /// can confirm the commit. Missing/unreadable/different bytes cannot.
+  Future<void> _persistFolderRefresh(
+    String shareId,
+    _FolderRegistryRow updated,
+  ) async {
+    final value = jsonEncode([
+      for (final entry in _folderRows.entries)
+        (entry.key == shareId ? updated : entry.value).toJson(),
+    ]);
+    try {
+      await _saveMetadata(_folderRegistryFile, value);
+    } catch (error, stack) {
+      final expected = utf8.encode(value);
+      try {
+        final actual = await _metadataTasks
+            .runRequired(
+              () => _storage.loadFile(
+                _folderRegistryFile,
+                maxBytes: expected.length,
+              ),
+            )
+            .timeout(const Duration(seconds: 5));
+        if (actual != null && _equal(actual, expected)) return;
+      } catch (_) {
+        // Readback is a read-only probe; an uncertain result is still a
+        // failed refresh, not permission to publish the new listing.
+      }
+      Error.throwWithStackTrace(error, stack);
+    }
+  }
 
   /// Download one bearer capability into the deniable content store. The
   /// requester publishes only a temporary random return service; neither side
@@ -2470,8 +2489,9 @@ class _HostedFolderShare {
     this.endpoint,
     this.host,
     this.providerSlot,
-  );
+  ) : attemptedRevision = row.listingRevision;
   _FolderRegistryRow row;
+  int attemptedRevision;
   final CloudFolderCapability capability;
   final CloudCapabilityEndpointPort endpoint;
   final CloudFolderShareHost host;

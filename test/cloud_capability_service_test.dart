@@ -82,8 +82,16 @@ class _DownloadWriteFails extends HiddenVolumeStorage {
   final writtenPieces = <int>[];
   int? rejectedPiece;
   String? rejectedFile;
+  String? rejectedReadFile;
   Future<void> Function(String fileId)? beforeWrite;
+  Future<void> Function(String fileId)? afterWrite;
   Future<void> Function(String fileId)? beforeRead;
+
+  @override
+  Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async {
+    if (rejectedReadFile == fileId) throw failure;
+    return super.loadFile(fileId, maxBytes: maxBytes);
+  }
 
   @override
   Future<Uint8List?> readFileRange(
@@ -128,6 +136,7 @@ class _DownloadWriteFails extends HiddenVolumeStorage {
     await beforeWrite?.call(fileId);
     if (rejectedFile == fileId) throw failure;
     await super.storeFile(fileId, bytes, name: name, retireHints: retireHints);
+    await afterWrite?.call(fileId);
   }
 }
 
@@ -2835,6 +2844,137 @@ void main() {
 
   /// A revoke the person is told succeeded must not come back.
   ///
+  group('folder refresh commit outcomes', () {
+    const registry = 'cloud.folder.capabilities.registry.v1';
+
+    test(
+      'a gated and refused write keeps the last published snapshot',
+      () async {
+        final f = await _publicDownloadFixture(true);
+        final oldBytes = (await f.ownerStorage.loadFile(registry))!;
+        final entered = Completer<void>(), release = Completer<void>();
+        f.ownerStorage.rejectedFile = registry;
+        f.ownerStorage.beforeWrite = (id) async {
+          if (id == registry && !entered.isCompleted) {
+            entered.complete();
+            await release.future;
+          }
+        };
+        final refresh = f.owner.refreshFolderShare(
+          f.shareId,
+          folderName: 'New name',
+          entries: const [],
+        );
+        final failed = expectLater(refresh, throwsStateError);
+        try {
+          await entered.future.timeout(const Duration(seconds: 2));
+          final row = f.owner.listFolderShares().single;
+          expect(row.listingRevision, 1);
+          expect(row.folderName, 'Shared');
+          final during = await f.recipient.fetchFolderListing(f.link);
+          expect(during.revision, 1);
+          expect(during.totalEntries, 1);
+          expect(await f.ownerStorage.loadFile(registry), oldBytes);
+        } finally {
+          release.complete();
+        }
+        await failed;
+        expect(f.owner.listFolderShares().single.listingRevision, 1);
+        expect(await f.ownerStorage.loadFile(registry), oldBytes);
+        expect((await f.recipient.fetchFolderListing(f.link)).revision, 1);
+
+        f.ownerStorage.rejectedFile = null;
+        f.ownerStorage.beforeWrite = null;
+        expect(
+          await f.owner.refreshFolderShare(
+            f.shareId,
+            folderName: 'Retry',
+            entries: const [],
+          ),
+          isTrue,
+        );
+        final current = f.owner.listFolderShares().single;
+        expect(current.listingRevision, 3);
+        expect(current.folderName, 'Retry');
+        final published = await f.recipient.fetchFolderListing(f.link);
+        expect(published.revision, 3);
+        expect(published.name, 'Retry');
+        expect(published.entries, isEmpty);
+      },
+    );
+
+    test(
+      'exact durable readback confirms a lost write acknowledgement',
+      () async {
+        final f = await _publicDownloadFixture(true);
+        f.ownerStorage.afterWrite = (id) async {
+          if (id == registry) throw StateError('fixture acknowledgement lost');
+        };
+        expect(
+          await f.owner.refreshFolderShare(
+            f.shareId,
+            folderName: 'Saved',
+            entries: const [],
+          ),
+          isTrue,
+        );
+        expect(f.owner.listFolderShares().single.listingRevision, 2);
+        final published = await f.recipient.fetchFolderListing(f.link);
+        expect(published.revision, 2);
+        expect(published.name, 'Saved');
+        expect(published.entries, isEmpty);
+        f.ownerStorage.afterWrite = null;
+
+        await f.owner.close();
+        final reopened = CloudCapabilityService(
+          f.ownerStorage,
+          f.network,
+          now: () => DateTime(2030),
+        );
+        addTearDown(reopened.close);
+        await reopened.start();
+        expect(reopened.listFolderShares().single.listingRevision, 2);
+        expect((await f.recipient.fetchFolderListing(f.link)).name, 'Saved');
+      },
+    );
+
+    test(
+      'uncertain readback preserves serving state and can be retried',
+      () async {
+        final f = await _publicDownloadFixture(true);
+        f.ownerStorage.afterWrite = (id) async {
+          if (id == registry) throw StateError('fixture acknowledgement lost');
+        };
+        f.ownerStorage.rejectedReadFile = registry;
+        await expectLater(
+          f.owner.refreshFolderShare(
+            f.shareId,
+            folderName: 'Unconfirmed',
+            entries: const [],
+          ),
+          throwsStateError,
+        );
+        expect(f.owner.listFolderShares().single.listingRevision, 1);
+        expect((await f.recipient.fetchFolderListing(f.link)).revision, 1);
+
+        f.ownerStorage.afterWrite = null;
+        f.ownerStorage.rejectedReadFile = null;
+        expect(
+          await f.owner.refreshFolderShare(
+            f.shareId,
+            folderName: 'Confirmed retry',
+            entries: const [],
+          ),
+          isTrue,
+        );
+        final published = await f.recipient.fetchFolderListing(f.link);
+        expect(published.revision, 3);
+        expect(published.name, 'Confirmed retry');
+        expect(f.owner.listFolderShares().single.listingRevision, 3);
+      },
+    );
+  });
+
   test('a saved file link with refused history remains visible and repairable', () async {
     final storage = _DownloadWriteFails(FakeHvContainer().passwordOpener);
     await storage.open(password: 'fixture', createIfMissing: true);

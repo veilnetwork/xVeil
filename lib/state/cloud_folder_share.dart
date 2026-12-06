@@ -318,7 +318,8 @@ class CloudFolderShareHost {
   Future<void> get ready => _ready;
   Future<void> _ready = Future.value();
 
-  /// The gate [serve] waits on, ordered behind whatever seal is in flight.
+  /// The gate for the initial listing and ordering subsequent replacements.
+  /// Once a listing is available, it remains usable during a replacement.
   ///
   /// It never completes with an error, and that is the whole point. `serve`
   /// used to await the same future the caller did, so a listing that could not
@@ -391,10 +392,15 @@ class CloudFolderShareHost {
   /// ALL OR NOTHING. Nothing about what this host serves moves until the new
   /// listing has actually been sealed: the size ceiling lives on the
   /// CIPHERTEXT, so a listing that passed every structural check can still be
-  /// refused here. A refusal leaves the previously published revision in place
-  /// and serving, and is reported to the caller through the returned future —
+  /// refused here. [beforePublish] runs after preparation but before
+  /// publication (e.g. to commit the registry). A refusal leaves the
+  /// previously published revision in place and serving, and is reported
+  /// to the caller through the returned future —
   /// never through the serving path.
-  Future<void> setListing(CloudFolderListing listing) {
+  Future<void> setListing(
+    CloudFolderListing listing, {
+    Future<void> Function()? beforePublish,
+  }) {
     final previous = _settled;
     // An immediately-invoked closure, NOT `Future(...)`: the latter defers the
     // body onto a timer, which a widget test's fake clock never fires — the
@@ -411,11 +417,16 @@ class CloudFolderShareHost {
         capability: capability,
         listing: listing,
       );
+      final served = _flattenFiles(listing.entries);
+      // The owner can persist this exact listing here. All fallible
+      // preparation happens first; the live snapshot changes only after
+      // the callback succeeds.
+      if (beforePublish != null) await beforePublish();
       _listing = listing;
       _sealedListing = sealed;
       _served
         ..clear()
-        ..addAll(_flattenFiles(listing.entries));
+        ..addAll(served);
     }();
     // Registering the handler here also marks [work]'s error as handled, so a
     // caller that awaits it still sees the throw and one that does not cannot
@@ -446,10 +457,10 @@ class CloudFolderShareHost {
   /// request follows the same silent path — never an existence oracle.
   Future<void> serve(Uint8List wire) => _admission.run(() async {
     try {
-      // Answer against the latest published listing, never a half-sealed one.
-      // [_settled] and not [ready]: a listing this host REFUSED must not take
-      // the one it already publishes down with it.
-      await _settled;
+      // Wait for initial preparation only. A replacement may be waiting
+      // for storage; the last fully published listing remains available.
+      // A failed replacement must not poison the serving path.
+      if (_sealedListing.isEmpty) await _settled;
       if (!_canServe) return;
       final listing = _ListingRequest.parse(wire);
       if (listing != null) {
