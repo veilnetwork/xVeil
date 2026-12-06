@@ -32,6 +32,24 @@ class _ArchiveShareReadGateStorage extends HiddenVolumeStorage {
   }
 }
 
+class _ShareMetadataReadFails extends HiddenVolumeStorage {
+  _ShareMetadataReadFails() : super(FakeHvContainer().passwordOpener);
+
+  String? unreadable;
+
+  @override
+  Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async {
+    if (fileId == unreadable) return null;
+    return super.loadFile(fileId, maxBytes: maxBytes);
+  }
+
+  @override
+  Future<bool> hasFile(String fileId) async {
+    if (fileId == unreadable) return false;
+    return super.hasFile(fileId);
+  }
+}
+
 /// Fails the capability EVENT-log write on demand. The registry and every
 /// other file keep working, which is the shape that matters: the two are
 /// separate writes and only one of them is what a restart trusts.
@@ -464,6 +482,217 @@ _publicDownloadFixture(
 }
 
 void main() {
+  group('cloud share metadata recovery', () {
+    const fileRegistry = 'cloud.capabilities.registry.v2';
+    const folderRegistry = 'cloud.folder.capabilities.registry.v1';
+    const eventsFile = 'cloud.capability.events.v2';
+    const ids = [fileRegistry, folderRegistry, eventsFile];
+
+    Future<_ShareMetadataReadFails> savedShares() async {
+      final storage = _ShareMetadataReadFails();
+      await storage.open(password: 'fixture', createIfMissing: true);
+      addTearDown(storage.close);
+      final service = CloudCapabilityService(
+        storage,
+        _Network(),
+        now: () => DateTime(2030),
+        random: _Random(),
+      );
+      addTearDown(service.close);
+      final data = Uint8List.fromList([1, 2, 3]);
+      final manifest = ContentManifest.fromBytes('fixture.txt', data);
+      await storage.storeFile(manifest.contentId, data);
+      await storage.storeFile(
+        'mf:${manifest.contentId}',
+        Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+      );
+      await service.createShare(
+        CloudItem(
+          id: 'fixture',
+          kind: CloudItemKind.file,
+          name: manifest.name,
+          contentId: manifest.contentId,
+          size: data.length,
+          createdAtMs: 1,
+          modifiedAtMs: 1,
+          revision: 1,
+          deleted: false,
+        ),
+      );
+      await service.createFolderShare(
+        folderId: 'folder',
+        folderName: 'Fixture',
+        entries: [
+          CloudFolderListingEntry.file(name: manifest.name, manifest: manifest),
+        ],
+      );
+      await service.close();
+      return storage;
+    }
+
+    Uint8List jsonBytes(Object? value) =>
+        Uint8List.fromList(utf8.encode(jsonEncode(value)));
+
+    for (final id in ids) {
+      for (final issue in [
+        'invalid UTF-8',
+        'invalid JSON',
+        'non-list JSON',
+        'partial list',
+        'unreadable file',
+      ]) {
+        test(
+          '$id: $issue leaves every saved metadata file untouched',
+          () async {
+            final storage = await savedShares();
+            final original = (await storage.loadFile(id))!;
+            if (issue == 'invalid UTF-8') {
+              await storage.storeFile(id, Uint8List.fromList([0xff]));
+            } else if (issue == 'invalid JSON') {
+              await storage.storeFile(id, Uint8List.fromList(utf8.encode('[')));
+            } else if (issue == 'non-list JSON') {
+              await storage.storeFile(id, jsonBytes({'records': []}));
+            } else if (issue == 'partial list') {
+              final rows = jsonDecode(utf8.decode(original)) as List;
+              await storage.storeFile(id, jsonBytes([...rows, null]));
+            }
+            final snapshot = {
+              for (final file in ids) file: (await storage.loadFile(file))!,
+            };
+            if (issue == 'unreadable file') {
+              final legacy = switch (id) {
+                fileRegistry => 'cloud.capabilities.v1',
+                folderRegistry => 'cloud.folder.capabilities.v1',
+                _ => 'cloud.capability.events.v1',
+              };
+              await storage.putSetting(legacy, '[]');
+              expect(await storage.fileSize(id), isNotNull);
+              storage.unreadable = id;
+            }
+
+            final net = _Network();
+            final failing = CloudCapabilityService(
+              storage,
+              net,
+              now: () => DateTime(2030),
+              random: _Random(),
+            );
+            addTearDown(failing.close);
+            final error = issue == 'unreadable file'
+                ? throwsStateError
+                : throwsFormatException;
+            await expectLater(failing.start(), error);
+            await expectLater(failing.listShares(), error);
+            if (id == eventsFile) {
+              await expectLater(failing.archivableCloudEvents(), error);
+            }
+            await expectLater(
+              failing.adoptArchivedCloudEvents([
+                const DeviceSyncEvent(
+                  kind: DeviceSyncKind.cloudCapability,
+                  key: 'archive-fixture',
+                  tsMs: 42,
+                  payload: {'deleted': true},
+                ),
+              ]),
+              error,
+            );
+            expect(net.endpoints, isEmpty);
+            expect(failing.listFolderShares(), isEmpty);
+            storage.unreadable = null;
+            for (final entry in snapshot.entries) {
+              expect(await storage.loadFile(entry.key), entry.value);
+            }
+
+            // The same service can retry after a preflight failure; no
+            // partially restored in-memory state has to be rolled back.
+            await storage.storeFile(id, original);
+            expect(await failing.listShares(), hasLength(1));
+            expect(failing.listFolderShares(), hasLength(1));
+            expect(net.endpoints, hasLength(2));
+          },
+        );
+      }
+    }
+
+    test(
+      'a previously saved history above the creation limit is preserved',
+      () async {
+        final storage = await savedShares();
+        final rows =
+            jsonDecode(utf8.decode((await storage.loadFile(eventsFile))!))
+                as List;
+        final events = [
+          ...rows,
+          for (var i = 0; i < CloudCapabilityService.maxShareHistory; i++)
+            DeviceSyncEvent(
+              kind: DeviceSyncKind.cloudCapability,
+              key: 'previous-folder-$i',
+              tsMs: i,
+              payload: const {'deleted': true},
+            ).toBody(),
+        ];
+        await storage.storeFile(eventsFile, jsonBytes(events));
+        final service = CloudCapabilityService(
+          storage,
+          _Network(),
+          now: () => DateTime(2030),
+        );
+        addTearDown(service.close);
+        expect(await service.listShares(), hasLength(1));
+        expect(service.listFolderShares(), hasLength(1));
+        expect(await service.archivableCloudEvents(), hasLength(events.length));
+        expect(
+          jsonDecode(utf8.decode((await storage.loadFile(eventsFile))!)),
+          unorderedEquals(events),
+        );
+      },
+    );
+
+    test('expired readable rows are still retired normally', () async {
+      final storage = await savedShares();
+      final net = _Network();
+      final service = CloudCapabilityService(
+        storage,
+        net,
+        now: () => DateTime(2030).add(const Duration(days: 8)),
+      );
+      addTearDown(service.close);
+      expect(await service.listShares(), isEmpty);
+      expect(service.listFolderShares(), isEmpty);
+      expect(net.endpoints, isEmpty);
+      for (final id in [fileRegistry, folderRegistry]) {
+        expect(jsonDecode(utf8.decode((await storage.loadFile(id))!)), isEmpty);
+      }
+    });
+
+    test(
+      'missing primary files still accept legacy registry settings',
+      () async {
+        final storage = await savedShares();
+        for (final (file, setting) in [
+          (fileRegistry, 'cloud.capabilities.v1'),
+          (folderRegistry, 'cloud.folder.capabilities.v1'),
+          (eventsFile, 'cloud.capability.events.v1'),
+        ]) {
+          await storage.putSetting(
+            setting,
+            utf8.decode((await storage.loadFile(file))!),
+          );
+          await storage.deleteStoredFile(file);
+        }
+        final service = CloudCapabilityService(
+          storage,
+          _Network(),
+          now: () => DateTime(2030),
+        );
+        addTearDown(service.close);
+        expect(await service.listShares(), hasLength(1));
+        expect(service.listFolderShares(), hasLength(1));
+      },
+    );
+  });
+
   test('archive reads committed share events without starting endpoints and releases on close', () async {
     final storage = _ArchiveShareReadGateStorage();
     await storage.open(password: 'pw', createIfMissing: true);

@@ -529,52 +529,50 @@ class CloudCapabilityService implements ArchiveCloud {
     // registry and consulting the log afterwards meant a revoked share was
     // served again from the moment the app opened until the first reconcile —
     // and if its row had survived a crash, served for its whole lifetime.
-    await _loadEvents();
+    final List<DeviceSyncEvent> events;
+    final List<(_RegistryRow, CloudCapability)> files;
+    final List<(_FolderRegistryRow, CloudFolderCapability, CloudFolderListing)>?
+    folders;
+    try {
+      events = await _readEvents();
+      devLog(
+        () =>
+            'xVeil[capability-start]: events loaded generation=$generation ${timing!.elapsedMilliseconds}ms',
+      );
+      if (_closed) return;
+      // Validate both registries before hosting or writing either one. A
+      // failed read must not become an empty (or partially decoded) snapshot.
+      files = await _readFileRows();
+      if (_closed) return;
+      folders = await _readFolderRows();
+    } catch (_) {
+      // Nothing has been published or mutated yet, so an explicit retry is
+      // safe. Do not reset this future for failures later during hosting.
+      if (!_closed) _started = null;
+      rethrow;
+    }
     devLog(
       () =>
-          'xVeil[capability-start]: events loaded generation=$generation ${timing!.elapsedMilliseconds}ms',
+          'xVeil[capability-start]: registries loaded generation=$generation ${timing!.elapsedMilliseconds}ms',
     );
     if (_closed) return;
-    final raw = await _loadMetadata(_registryFile, _registrySetting);
-    devLog(
-      () =>
-          'xVeil[capability-start]: registry loaded generation=$generation ${timing!.elapsedMilliseconds}ms',
-    );
-    if (_closed) return;
+    for (final event in events) {
+      _events[event.key] = event;
+      if (event.tsMs > _lastTimestamp) _lastTimestamp = event.tsMs;
+    }
     final keep = <_RegistryRow>[];
-    if (raw != null) {
+    for (final (row, capability) in files) {
+      if (_closed) return;
+      final key = _shareKey(capability.shareId);
+      if (_events[key]?.payload['deleted'] == true) continue;
+      _rows[key] = row;
+      _capabilities[key] = capability;
       try {
-        final decoded = jsonDecode(raw);
-        if (decoded is List) {
-          for (final value in decoded.take(maxActiveShares)) {
-            final row = _RegistryRow.parse(value);
-            if (row == null) continue;
-            CloudCapability capability;
-            try {
-              capability = await CloudCapabilityCodec.parse(row.link);
-            } catch (_) {
-              continue;
-            }
-            if (capability.expiresAtMs <= _now().millisecondsSinceEpoch ||
-                !_validProviderEndpoint(capability.endpointId)) {
-              continue;
-            }
-            final key = _shareKey(capability.shareId);
-            // A tombstone outranks a row still sitting in the registry: that
-            // is what a crash between a revoke's two writes leaves behind.
-            if (_events[key]?.payload['deleted'] == true) continue;
-            _rows[key] = row;
-            _capabilities[key] = capability;
-            try {
-              await _host(row, capability);
-            } catch (_) {
-              // Network may not be ready yet. Keep the encrypted row so the
-              // next reconcile/unlock can retry; unhosted reveals nothing.
-            }
-            keep.add(row);
-          }
-        }
-      } catch (_) {}
+        await _host(row, capability);
+      } catch (_) {
+        // Network may not be ready yet. Retain the saved share for retry.
+      }
+      keep.add(row);
     }
     if (_closed) return;
     await _saveRows(keep);
@@ -610,62 +608,109 @@ class CloudCapabilityService implements ArchiveCloud {
         );
       });
     }
-    await _loadFolderShares();
+    await _restoreFolderRows(folders);
     devLog(
       () =>
           'xVeil[capability-start]: ready generation=$generation ${timing!.elapsedMilliseconds}ms',
     );
   }
 
-  /// Re-host every persisted folder bearer share. A row whose network host
-  /// fails is kept encrypted for the next unlock; unhosted reveals nothing.
-  Future<void> _loadFolderShares() async {
+  Future<List<(_RegistryRow, CloudCapability)>> _readFileRows() async {
+    final raw = await _loadMetadata(_registryFile, _registrySetting);
+    final values = _metadataList(raw);
+    if (values.length > maxActiveShares) {
+      throw const FormatException('cloud file share registry limit');
+    }
+    final rows = <(_RegistryRow, CloudCapability)>[];
+    final seen = <String>{};
+    for (final value in values) {
+      if (_closed) break;
+      final row = _RegistryRow.parse(value);
+      if (row == null) {
+        throw const FormatException('cloud file share registry row');
+      }
+      final CloudCapability capability;
+      try {
+        capability = await CloudCapabilityCodec.parse(row.link);
+      } catch (_) {
+        throw const FormatException('cloud file share registry link');
+      }
+      if (!seen.add(_shareKey(capability.shareId)) ||
+          row.contentId != capability.manifest.contentId) {
+        throw const FormatException('cloud file share registry mismatch');
+      }
+      if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) continue;
+      if (!_validProviderEndpoint(capability.endpointId)) {
+        throw const FormatException('cloud file share registry endpoint');
+      }
+      rows.add((row, capability));
+    }
+    return rows;
+  }
+
+  Future<List<(_FolderRegistryRow, CloudFolderCapability, CloudFolderListing)>?>
+  _readFolderRows() async {
     final raw = await _loadMetadata(
       _folderRegistryFile,
       _folderRegistrySetting,
     );
-    if (_closed || raw == null) return;
-    final keep = <_FolderRegistryRow>[];
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! List) return;
-      for (final value in decoded.take(maxActiveShares)) {
-        final row = _FolderRegistryRow.parse(value);
-        if (row == null) continue;
-        final listing = CloudFolderListing.fromJson(row.listingJson);
-        CloudFolderCapability capability;
-        try {
-          final parsed = await CloudCapabilityCodec.parseLink(row.link);
-          if (parsed is! ParsedCloudFolderLink) continue;
-          capability = parsed.capability;
-        } catch (_) {
-          continue;
-        }
-        if (listing == null ||
-            capability.expiresAtMs <= _now().millisecondsSinceEpoch ||
-            !_validProviderEndpoint(capability.endpointId)) {
-          continue;
-        }
-        final key = _shareKey(capability.shareId);
-        // A tombstone outranks a row still sitting in the registry: that is
-        // what a crash between a revoke's two writes leaves behind, and
-        // without this the revoked folder was hosted again (report22
-        // XV-CAP-REVOKE). The file-share loader has read the log this way all
-        // along; this one consulted nothing.
-        if (_events[key]?.payload['deleted'] == true) continue;
-        _folderRows[key] = row;
-        _folderCaps[key] = capability;
-        try {
-          await _hostFolder(row, capability, listing);
-        } catch (_) {}
-        keep.add(row);
+    if (raw == null) return null;
+    final values = _metadataList(raw);
+    if (values.length > maxActiveShares) {
+      throw const FormatException('cloud folder share registry limit');
+    }
+    final rows =
+        <(_FolderRegistryRow, CloudFolderCapability, CloudFolderListing)>[];
+    final seen = <String>{};
+    for (final value in values) {
+      if (_closed) break;
+      final row = _FolderRegistryRow.parse(value);
+      if (row == null) {
+        throw const FormatException('cloud folder share registry row');
       }
-    } catch (_) {}
-    if (_closed) return;
-    _folderRows.removeWhere(
-      (key, row) => !keep.any((kept) => identical(kept, row)),
-    );
-    await _saveFolderRows();
+      final listing = CloudFolderListing.fromJson(row.listingJson);
+      final ParsedCloudLink parsed;
+      try {
+        parsed = await CloudCapabilityCodec.parseLink(row.link);
+      } catch (_) {
+        throw const FormatException('cloud folder share registry link');
+      }
+      if (parsed is! ParsedCloudFolderLink ||
+          listing == null ||
+          listing.revision != row.listingRevision ||
+          listing.name != row.folderName) {
+        throw const FormatException('cloud folder share registry mismatch');
+      }
+      final capability = parsed.capability;
+      if (!seen.add(_shareKey(capability.shareId))) {
+        throw const FormatException('cloud folder share registry duplicate');
+      }
+      if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) continue;
+      if (!_validProviderEndpoint(capability.endpointId)) {
+        throw const FormatException('cloud folder share registry endpoint');
+      }
+      rows.add((row, capability, listing));
+    }
+    return rows;
+  }
+
+  /// Re-host validated persisted folder shares after the event log settles.
+  /// A row whose network host fails stays available for the next unlock.
+  Future<void> _restoreFolderRows(
+    List<(_FolderRegistryRow, CloudFolderCapability, CloudFolderListing)>? rows,
+  ) async {
+    if (rows == null) return;
+    for (final (row, capability, listing) in rows) {
+      if (_closed) return;
+      final key = _shareKey(capability.shareId);
+      if (_events[key]?.payload['deleted'] == true) continue;
+      _folderRows[key] = row;
+      _folderCaps[key] = capability;
+      try {
+        await _hostFolder(row, capability, listing);
+      } catch (_) {}
+    }
+    if (!_closed) await _saveFolderRows();
   }
 
   Future<void> _restoreHost(int endpointId, Future<void> Function() action) {
@@ -1111,7 +1156,7 @@ class CloudCapabilityService implements ArchiveCloud {
       // caller could not retry what it had lost.
       //
       // In this order a crash in the middle leaves a tombstone and a row that
-      // is still in the registry, and `_loadFolderShares` reads the log
+      // is still in the registry, and startup reads the log
       // before it hosts anything, so the row is never served again.
       if (!await _recordCapabilityEvent(shareId, deleted: true)) return false;
       final hosted = _folderShares.remove(shareId);
@@ -1637,27 +1682,9 @@ class CloudCapabilityService implements ArchiveCloud {
     return _lastTimestamp;
   }
 
-  Future<void> _loadEvents() async {
+  Future<List<DeviceSyncEvent>> _readEvents() async {
     final raw = await _loadMetadata(_eventsFile, _eventsSetting);
-    if (raw == null) return;
-    try {
-      final values = jsonDecode(raw);
-      if (values is! List) return;
-      final folded = foldDeviceSync([
-        for (final value in values)
-          if (value is String) ?DeviceSyncEvent.fromBody(value),
-      ]);
-      final newest = folded.entries.toList()
-        ..sort((a, b) => b.value.tsMs.compareTo(a.value.tsMs));
-      for (final entry in newest.take(maxShareHistory)) {
-        if (entry.key.$1 == DeviceSyncKind.cloudCapability) {
-          _events[entry.key.$2] = entry.value;
-          if (entry.value.tsMs > _lastTimestamp) {
-            _lastTimestamp = entry.value.tsMs;
-          }
-        }
-      }
-    } catch (_) {}
+    return _decodeLocalEvents(raw);
   }
 
   Future<void> _saveEvents() => _saveMetadata(
@@ -1905,39 +1932,47 @@ class CloudCapabilityService implements ArchiveCloud {
   static Future<List<DeviceSyncEvent>> readLocalArchiveEvents(
     Storage storage,
   ) async {
-    final bytes = await storage.loadFile(_eventsFile);
-    if (bytes == null && await storage.hasFile(_eventsFile)) {
-      throw StateError('saved cloud share events are unreadable');
-    }
-    final raw = bytes == null
-        ? await storage.getSetting(_eventsSetting)
-        : utf8.decode(bytes);
-    if (raw == null) return const [];
-    final rows = jsonDecode(raw);
-    if (rows is! List) throw const FormatException('cloud share events');
+    final raw = await _readMetadata(storage, _eventsFile, _eventsSetting);
+    return _decodeLocalEvents(raw);
+  }
+
+  static List<DeviceSyncEvent> _decodeLocalEvents(String? raw) {
     final events = <DeviceSyncEvent>[];
-    for (final row in rows) {
-      final event = row is String ? DeviceSyncEvent.fromBody(row) : null;
-      if (event == null || event.kind != DeviceSyncKind.cloudCapability) {
+    for (final row in _metadataList(raw)) {
+      final event = row is String
+          ? DeviceSyncEvent.fromBody(row, requireV1: true)
+          : null;
+      if (event == null ||
+          event.kind != DeviceSyncKind.cloudCapability ||
+          event.payload['deleted'] is! bool ||
+          (event.payload['deleted'] == false &&
+              _RegistryRow.parse(event.payload['row']) == null)) {
         throw const FormatException('cloud share event');
       }
       events.add(event);
     }
     final folded = foldDeviceSync(events).values.toList()
       ..sort((a, b) => b.tsMs.compareTo(a.tsMs));
-    return folded.take(maxShareHistory).toList();
+    // The history limit throttles new shares. Revocation can legitimately
+    // push an older history past it (e.g. previously created folders).
+    // Preserve existing records instead of discarding older withdrawals.
+    return folded;
   }
 
   @override
   Future<int> adoptArchivedCloudEvents(List<DeviceSyncEvent> events) async {
     if (_closed || events.isEmpty) return 0;
-    final before = _events.length;
+    await start();
     int? slot;
     try {
       slot = await _providerSlot();
     } catch (_) {}
-    await _absorbCapabilityEvents(events, providerSlot: slot);
-    return _events.length - before;
+    return _serialized(() async {
+      if (_closed) return 0;
+      final before = _events.length;
+      await _absorbCapabilityEvents(events, providerSlot: slot);
+      return _events.length - before;
+    });
   }
 
   Future<void> _saveRows(List<_RegistryRow> rows) => _saveMetadata(
@@ -1946,17 +1981,46 @@ class CloudCapabilityService implements ArchiveCloud {
   );
 
   Future<String?> _loadMetadata(String fileId, String legacySetting) =>
-      _metadataTasks.runRequired(() async {
-        final bytes = await _storage.loadFile(fileId);
-        if (bytes != null) {
-          try {
-            return utf8.decode(bytes);
-          } catch (_) {
-            return null;
-          }
-        }
-        return _storage.getSetting(legacySetting);
-      });
+      _metadataTasks.runRequired(
+        () => _readMetadata(_storage, fileId, legacySetting),
+      );
+
+  static Future<String?> _readMetadata(
+    Storage storage,
+    String fileId,
+    String legacySetting,
+  ) async {
+    final bytes = await storage.loadFile(fileId);
+    if (bytes == null) {
+      // A blob can be missing while its metadata (including size) remains.
+      // Fall back to the legacy setting only if the current file is absent.
+      if (await storage.fileSize(fileId) != null ||
+          await storage.hasFile(fileId)) {
+        throw StateError('saved cloud share metadata is unreadable');
+      }
+      return storage.getSetting(legacySetting);
+    }
+    try {
+      return utf8.decode(bytes);
+    } on FormatException {
+      throw const FormatException('cloud share metadata encoding');
+    }
+  }
+
+  static List<dynamic> _metadataList(String? raw) {
+    if (raw == null) return const [];
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      // Do not include the saved link or its metadata in diagnostics.
+      throw const FormatException('cloud share metadata JSON');
+    }
+    if (decoded is! List) {
+      throw const FormatException('cloud share metadata list');
+    }
+    return decoded;
+  }
 
   Future<void> _saveMetadata(String fileId, String value) =>
       _metadataTasks.runRequired(
