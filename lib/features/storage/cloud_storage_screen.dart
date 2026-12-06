@@ -46,6 +46,26 @@ String _cloudVerificationFailure(AppL10n l, Object error) =>
 String _cloudStorageUpdateFailure(AppL10n l, Object error) =>
     l.cloudStorageUpdateFailed(shownCause(error, kind: 'cloud-storage-update'));
 
+String? _shareStatusWarning(
+  AppL10n l,
+  CloudShareHostingState state, {
+  bool historyRecorded = true,
+}) {
+  final messages = [
+    if (!historyRecorded) l.cloudShareHistoryUnconfirmed,
+    switch (state) {
+      CloudShareHostingState.ready => null,
+      CloudShareHostingState.pending => l.cloudShareHostingPending,
+      CloudShareHostingState.needsRefresh => l.cloudShareHostingNeedsRefresh,
+      CloudShareHostingState.expired => l.cloudShareHostingExpired,
+    },
+  ].whereType<String>().toList();
+  return messages.isEmpty ? null : messages.join('\n');
+}
+
+String _withShareWarning(String message, String? warning) =>
+    warning == null ? message : '$message\n$warning';
+
 Future<String?> _showCloudShareActions(
   BuildContext context, {
   required CloudService cloud,
@@ -409,6 +429,7 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
       )).where((share) => share.folderId == folder.id).firstOrNull;
       if (!mounted || !current()) return;
       if (existing != null) {
+        final warning = _shareStatusWarning(l, existing.hostingState);
         final action = await _showCloudShareActions(
           context,
           cloud: cloud,
@@ -419,6 +440,7 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
           revokeLabel: l.cloudFolderShareRevoke,
           refreshLabel: l.cloudFolderShareRefresh,
           copyLabel: l.cloudPublicCopy,
+          warning: warning,
         );
         if (!current()) return;
         if (action == 'revoke') {
@@ -454,12 +476,34 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
                 entries: entries,
               );
           if (current()) {
-            _notice(refreshed ? l.cloudFolderShareRefreshed : failure);
+            final currentShare = capabilities
+                .listFolderShares()
+                .where((share) => share.shareId == existing.shareId)
+                .firstOrNull;
+            _notice(
+              refreshed
+                  ? _withShareWarning(
+                      l.cloudFolderShareRefreshed,
+                      _shareStatusWarning(
+                        l,
+                        currentShare?.hostingState ??
+                            CloudShareHostingState.pending,
+                      ),
+                    )
+                  : failure,
+            );
           }
         } else if (action == 'copy') {
           failure = l.clipboardCopyUnconfirmed;
           final copied = await copyTextToClipboard(existing.link);
-          if (current()) _notice(copied ? l.cloudPublicCopied : failure);
+          if (current()) {
+            _notice(
+              _withShareWarning(
+                copied ? l.cloudPublicCopied : failure,
+                warning,
+              ),
+            );
+          }
         }
         return;
       }
@@ -485,9 +529,16 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
       );
       if (!current()) return;
       // The share is created regardless of the system clipboard outcome.
-      failure = l.cloudShareCreatedCopyUnconfirmed;
+      final warning = _shareStatusWarning(l, share.hostingState);
+      failure = _withShareWarning(l.cloudShareCreatedCopyUnconfirmed, warning);
       final copied = await copyTextToClipboard(share.link);
-      if (current()) _notice(copied ? l.cloudFolderShareCreated : failure);
+      if (current()) {
+        _notice(
+          copied
+              ? _withShareWarning(l.cloudFolderShareCreated, warning)
+              : failure,
+        );
+      }
     } catch (_) {
       if (current()) _notice(failure);
     } finally {
@@ -550,7 +601,14 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
         if (mounted) _notice(l.cloudPublicDirFailed);
         return;
       }
-      if (mounted) _notice(l.cloudPublicDirPublished);
+      if (mounted) {
+        _notice(
+          _withShareWarning(
+            l.cloudPublicDirPublished,
+            _shareStatusWarning(l, share.hostingState),
+          ),
+        );
+      }
     } catch (_) {
       if (mounted) _notice(AppL10n.of(context).cloudPublicDirFailed);
     } finally {
@@ -3432,6 +3490,11 @@ class _CloudItemTileState extends ConsumerState<_CloudItemTile> {
       )).where((share) => share.itemId == item.id).firstOrNull;
       if (!mounted || !current()) return;
       if (existing != null) {
+        final warning = _shareStatusWarning(
+          l,
+          existing.hostingState,
+          historyRecorded: existing.historyRecorded,
+        );
         final action = await _showCloudShareActions(
           context,
           cloud: cloud,
@@ -3441,9 +3504,7 @@ class _CloudItemTileState extends ConsumerState<_CloudItemTile> {
           link: existing.link,
           revokeLabel: l.cloudPublicRevoke,
           copyLabel: l.cloudPublicCopy,
-          warning: existing.historyRecorded
-              ? null
-              : l.cloudShareHistoryUnconfirmed,
+          warning: warning,
         );
         if (!current()) return;
         if (action == 'revoke') {
@@ -3462,11 +3523,11 @@ class _CloudItemTileState extends ConsumerState<_CloudItemTile> {
           failure = l.clipboardCopyUnconfirmed;
           final copied = await copyTextToClipboard(existing.link);
           if (current()) {
-            final message = copied ? l.cloudPublicCopied : failure;
             _notice(
-              existing.historyRecorded
-                  ? message
-                  : '$message\n${l.cloudShareHistoryUnconfirmed}',
+              _withShareWarning(
+                copied ? l.cloudPublicCopied : failure,
+                warning,
+              ),
             );
           }
         }
@@ -3475,13 +3536,17 @@ class _CloudItemTileState extends ConsumerState<_CloudItemTile> {
       failure = l.cloudPublicFailed;
       final share = await capabilities.createShare(item);
       if (!current()) return;
-      String withHistory(String message) => share.historyRecorded
-          ? message
-          : '$message\n${l.cloudShareHistoryUnconfirmed}';
-      failure = withHistory(l.cloudShareCreatedCopyUnconfirmed);
+      final warning = _shareStatusWarning(
+        l,
+        share.hostingState,
+        historyRecorded: share.historyRecorded,
+      );
+      failure = _withShareWarning(l.cloudShareCreatedCopyUnconfirmed, warning);
       final copied = await copyTextToClipboard(share.link);
       if (current()) {
-        _notice(copied ? withHistory(l.cloudPublicCopied) : failure);
+        _notice(
+          copied ? _withShareWarning(l.cloudPublicCopied, warning) : failure,
+        );
       }
     } catch (_) {
       if (current()) _notice(failure);

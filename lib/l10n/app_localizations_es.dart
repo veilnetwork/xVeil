@@ -2811,6 +2811,18 @@ class AppL10nEs extends AppL10n {
       'Aún no se confirmó la limpieza de los registros locales del enlace. Se podrá reintentar durante una sincronización posterior.';
 
   @override
+  String get cloudShareHostingPending =>
+      'El enlace está guardado, pero este dispositivo aún no está listo para servirlo. No se ha verificado la disponibilidad desde otros dispositivos.';
+
+  @override
+  String get cloudShareHostingNeedsRefresh =>
+      'El contenido guardado de la carpeta aún no se sirve mediante el enlace. Actualiza la carpeta compartida.';
+
+  @override
+  String get cloudShareHostingExpired =>
+      'El enlace ha caducado. Revócalo y crea uno nuevo.';
+
+  @override
   String get cloudPublicImport => 'Abrir un enlace privado';
 
   @override

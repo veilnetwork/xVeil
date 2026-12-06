@@ -205,6 +205,7 @@ class _ShareFixture implements CloudCapabilityService {
   bool refreshResult = false;
   bool failLookup = false;
   bool historyRecorded = true;
+  CloudShareHostingState hostingState = CloudShareHostingState.ready;
   int folderLookups = 0;
   int fileCreations = 0;
   int folderCreations = 0;
@@ -252,6 +253,7 @@ class _ShareFixture implements CloudCapabilityService {
       link: 'fixture://file',
       expiresAtMs: 1,
       historyRecorded: historyRecorded,
+      hostingState: hostingState,
     );
     files.add(share);
     return share;
@@ -271,6 +273,7 @@ class _ShareFixture implements CloudCapabilityService {
       folderName: folderName,
       link: 'fixture://folder',
       listingRevision: 1,
+      hostingState: hostingState,
       expiresAtMs: 1,
     );
     folders.add(share);
@@ -462,7 +465,7 @@ void main() {
       folderName: fixture.folder.name,
       link: 'fixture://existing-folder',
       listingRevision: 1,
-      expiresAtMs: 1,
+      expiresAtMs: 1, hostingState: CloudShareHostingState.ready,
     ));
     final l = await showShareCloud(tester, fixture.service, caps);
     await selectShare(tester, l, fixture.folder.id, folder: true);
@@ -498,7 +501,7 @@ void main() {
     final caps = _ShareFixture();
     caps.files.add(CloudPublicShare(
       shareId: 'existing-file', itemId: fixture.item.id, contentId: fixture.item.contentId!,
-      link: 'fixture://existing-file', expiresAtMs: 1, historyRecorded: true,
+      link: 'fixture://existing-file', expiresAtMs: 1, historyRecorded: true, hostingState: CloudShareHostingState.ready,
     ));
     final l = await showShareCloud(tester, fixture.service, caps);
     await selectShare(tester, l, fixture.item.id);
@@ -607,6 +610,54 @@ void main() {
     );
   }
 
+  for (final folder in [false, true]) {
+    testWidgets(
+      'saved link warns separately about pending hosting, folder=$folder',
+      (tester) async {
+        final fixture = await shareCloud(tester, fileInsideFolder: folder);
+        final caps = _ShareFixture()
+          ..hostingState = CloudShareHostingState.pending;
+        final l = await showShareCloud(tester, fixture.service, caps);
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (_) async => null,
+        );
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+        );
+        final id = folder ? fixture.folder.id : fixture.item.id;
+        await selectShare(tester, l, id, folder: folder);
+        await tester.pumpAndSettle();
+        expect(find.textContaining(l.cloudShareHostingPending), findsOneWidget);
+        expect(
+          find.textContaining(
+            folder ? l.cloudFolderShareCreated : l.cloudPublicCopied,
+          ),
+          findsOneWidget,
+        );
+        expect(folder ? caps.folderCreations : caps.fileCreations, 1);
+
+        await selectShare(tester, l, id, folder: folder);
+        await _pumpTransition(tester);
+        expect(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text(l.cloudShareHostingPending),
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(find.text(l.cloudPublicCopy));
+        await tester.pumpAndSettle();
+        expect(folder ? caps.folderCreations : caps.fileCreations, 1);
+        await tester.pumpWidget(const SizedBox());
+        unawaited(fixture.close());
+        await tester.pump();
+      },
+    );
+  }
+
   testWidgets('file link shows unconfirmed history separately from copy', (tester) async {
     final fixture = await shareCloud(tester);
     final caps = _ShareFixture()..historyRecorded = false;
@@ -647,7 +698,7 @@ void main() {
     final next = _ShareFixture();
     old.folders.add(CloudFolderShareInfo(
       shareId: 'old-folder', folderId: fixture.folder.id, folderName: fixture.folder.name,
-      link: 'fixture://old-folder', listingRevision: 1, expiresAtMs: 1,
+      link: 'fixture://old-folder', listingRevision: 1, expiresAtMs: 1, hostingState: CloudShareHostingState.ready,
     ));
     var active = old;
     final container = ProviderContainer(overrides: [

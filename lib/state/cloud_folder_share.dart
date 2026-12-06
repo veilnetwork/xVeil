@@ -356,6 +356,11 @@ class CloudFolderShareHost {
   int _spentBytes = 0;
 
   int get revision => _listing.revision;
+  bool get hasPublishedListing =>
+      _sealedListing.isNotEmpty && !_admission.isClosed;
+  bool get needsListingRefresh =>
+      _sealedListing.isEmpty && _initialPublicationFailed;
+  bool _initialPublicationFailed = false;
 
   /// Whether this nonce is new, remembering it if so.
   ///
@@ -424,6 +429,7 @@ class CloudFolderShareHost {
       if (beforePublish != null) await beforePublish();
       _listing = listing;
       _sealedListing = sealed;
+      _initialPublicationFailed = false;
       _served
         ..clear()
         ..addAll(served);
@@ -431,7 +437,12 @@ class CloudFolderShareHost {
     // Registering the handler here also marks [work]'s error as handled, so a
     // caller that awaits it still sees the throw and one that does not cannot
     // raise an unhandled async error.
-    _settled = work.then((_) {}, onError: (_) {});
+    _settled = work.then(
+      (_) {},
+      onError: (Object _, StackTrace _) {
+        if (_sealedListing.isEmpty) _initialPublicationFailed = true;
+      },
+    );
     return _ready = work;
   }
 

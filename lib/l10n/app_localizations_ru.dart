@@ -2815,6 +2815,18 @@ class AppL10nRu extends AppL10n {
       'Очистка локальных служебных записей ещё не подтверждена. Приложение повторит попытку при следующей синхронизации.';
 
   @override
+  String get cloudShareHostingPending =>
+      'Ссылка сохранена, но сетевой обработчик на этом устройстве пока не готов. Доступность с других устройств не проверена.';
+
+  @override
+  String get cloudShareHostingNeedsRefresh =>
+      'Сохранённое содержимое общей папки пока не выдаётся по ссылке. Обновите общую папку.';
+
+  @override
+  String get cloudShareHostingExpired =>
+      'Срок действия ссылки истёк. Отзовите её и создайте новую.';
+
+  @override
   String get cloudPublicImport => 'Открыть приватную ссылку';
 
   @override

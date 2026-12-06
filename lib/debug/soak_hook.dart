@@ -4310,6 +4310,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
         'cid': share.contentId,
         'expiresAtMs': share.expiresAtMs,
         'historyRecorded': share.historyRecorded,
+        'hostingState': share.hostingState.name,
         'link': share.link,
       });
     } catch (error) {
@@ -4334,6 +4335,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
             'cid': share.contentId,
             'expiresAtMs': share.expiresAtMs,
             'historyRecorded': share.historyRecorded,
+            'hostingState': share.hostingState.name,
           },
       ],
     });
@@ -4417,6 +4419,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
             'shareId': share.shareId,
             'folderId': share.folderId,
             'listingRevision': share.listingRevision,
+            'hostingState': share.hostingState.name,
             'link': share.link,
           });
         case 'refresh':
@@ -4472,6 +4475,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
             'folderId': share.folderId,
             'name': share.folderName,
             'listingRevision': share.listingRevision,
+            'hostingState': share.hostingState.name,
             'expiresAtMs': share.expiresAtMs,
           },
       ],

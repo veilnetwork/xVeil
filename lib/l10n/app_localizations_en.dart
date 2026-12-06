@@ -2784,6 +2784,18 @@ class AppL10nEn extends AppL10n {
       'Cleanup of local share records is not yet confirmed. It can be retried during a later synchronization.';
 
   @override
+  String get cloudShareHostingPending =>
+      'This link is saved, but hosting on this device is not ready. Availability from other devices has not been verified.';
+
+  @override
+  String get cloudShareHostingNeedsRefresh =>
+      'The saved folder listing is not being served. Refresh the shared folder to publish its contents again.';
+
+  @override
+  String get cloudShareHostingExpired =>
+      'This link has expired. Revoke it and create a new one.';
+
+  @override
   String get cloudPublicImport => 'Open private link';
 
   @override

@@ -4784,6 +4784,24 @@ abstract class AppL10n {
   /// **'Cleanup of local share records is not yet confirmed. It can be retried during a later synchronization.'**
   String get cloudShareCleanupPending;
 
+  /// No description provided for @cloudShareHostingPending.
+  ///
+  /// In en, this message translates to:
+  /// **'This link is saved, but hosting on this device is not ready. Availability from other devices has not been verified.'**
+  String get cloudShareHostingPending;
+
+  /// No description provided for @cloudShareHostingNeedsRefresh.
+  ///
+  /// In en, this message translates to:
+  /// **'The saved folder listing is not being served. Refresh the shared folder to publish its contents again.'**
+  String get cloudShareHostingNeedsRefresh;
+
+  /// No description provided for @cloudShareHostingExpired.
+  ///
+  /// In en, this message translates to:
+  /// **'This link has expired. Revoke it and create a new one.'**
+  String get cloudShareHostingExpired;
+
   /// No description provided for @cloudPublicImport.
   ///
   /// In en, this message translates to:

@@ -2744,6 +2744,10 @@ void main() {
         folderClientTimeout: const Duration(milliseconds: 400),
       );
 
+      await reopened.start();
+      expect((await reopened.listFolderSharesSettled()).single.hostingState,
+          CloudShareHostingState.needsRefresh);
+
       expect(
         await reopened.refreshFolderShare(
           f.share.shareId,
@@ -2753,6 +2757,8 @@ void main() {
         isTrue,
         reason: 'the share was unrepairable: registered, but never hosted',
       );
+      expect((await reopened.listFolderSharesSettled()).single.hostingState,
+          CloudShareHostingState.ready);
       final listing = await downloader.fetchFolderListing(f.share.link);
       expect(listing.revision, 3);
       expect(listing.totalEntries, 1);
@@ -2856,6 +2862,231 @@ void main() {
 
   /// A revoke the person is told succeeded must not come back.
   ///
+  group('saved share hosting availability', () {
+    for (final folder in [false, true]) {
+      test(
+        'lost stream is pending and recovers without delaying lookup, folder=$folder',
+        () async {
+          errorJournal.clear();
+          addTearDown(errorJournal.clear);
+          final f = await _publicDownloadFixture(folder);
+          Future<CloudShareHostingState> state() async => folder
+              ? (await f.owner.listFolderSharesSettled()).single.hostingState
+              : (await f.owner.listShares()).single.hostingState;
+          expect(await state(), CloudShareHostingState.ready);
+          final old = f.network.endpoints.single;
+          final entered = Completer<void>(), release = Completer<void>();
+          f.network.hostGate = release;
+          f.network.enteredHost = entered;
+          if (folder) {
+            await old.controller.close();
+          } else {
+            old.controller.addError(StateError('fixture stream interrupted'));
+          }
+          try {
+            await pumpEventQueue();
+            expect(await state(), CloudShareHostingState.pending);
+            expect(old.closed, isTrue);
+            expect(
+              errorJournal.entries.any(
+                (e) =>
+                    e.kind ==
+                    (folder
+                        ? 'cloud-folder-host-stream'
+                        : 'cloud-file-host-stream'),
+              ),
+              isTrue,
+            );
+            // The retry is now inside its network wait. A normal metadata
+            // lookup must not wait for it or initiate another registration.
+            await entered.future.timeout(const Duration(seconds: 3));
+            expect(
+              await state().timeout(const Duration(milliseconds: 300)),
+              CloudShareHostingState.pending,
+            );
+            expect(release.isCompleted, isFalse);
+            expect(f.network.endpoints, hasLength(1));
+          } finally {
+            f.network.hostGate = null;
+            release.complete();
+          }
+          var recovered = CloudShareHostingState.pending;
+          for (
+            var i = 0;
+            i < 100 && recovered != CloudShareHostingState.ready;
+            i++
+          ) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            recovered = await state();
+          }
+          expect(recovered, CloudShareHostingState.ready);
+          expect(f.network.endpoints.where((e) => !e.closed), hasLength(1));
+          final link = folder
+              ? (await f.owner.listFolderSharesSettled()).single.link
+              : (await f.owner.listShares()).single.link;
+          expect(link, f.link);
+        },
+      );
+    }
+
+    test(
+      'local rehost cannot reinstall a share withdrawn while registration waits',
+      () async {
+        final f = await _publicDownloadFixture(true);
+        final endpoint = f.network.endpoints.single;
+        final entered = Completer<void>(), release = Completer<void>();
+        f.network.hostGate = release;
+        f.network.enteredHost = entered;
+        await endpoint.controller.close();
+        try {
+          await entered.future.timeout(const Duration(seconds: 3));
+          expect(
+            await f.owner
+                .revokeFolderShare(f.shareId)
+                .timeout(const Duration(milliseconds: 300)),
+            isTrue,
+          );
+          expect(await f.owner.listFolderSharesSettled(), isEmpty);
+          expect(release.isCompleted, isFalse);
+        } finally {
+          f.network.hostGate = null;
+          release.complete();
+        }
+        for (var i = 0; i < 100 && f.network.endpoints.length < 2; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        for (
+          var i = 0;
+          i < 100 && f.network.endpoints.any((e) => !e.closed);
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(f.network.endpoints, hasLength(2));
+        expect(f.network.endpoints.every((e) => e.closed), isTrue);
+        expect(await f.owner.listFolderSharesSettled(), isEmpty);
+      },
+    );
+
+    test(
+      'background sync commits rows before waiting for registration',
+      () async {
+        final source = await _publicDownloadFixture(false);
+        final event = (await source.owner.archivableCloudEvents()).single;
+        final storage = FakeHvContainer().storage();
+        await storage.open(password: 'target', createIfMissing: true);
+        addTearDown(storage.close);
+        final backend = _SyncBackend();
+        addTearDown(backend.changes.close);
+        final network = _Network();
+        final service = CloudCapabilityService(
+          storage,
+          network,
+          sync: _SyncPort(backend, 2),
+          now: () => DateTime(2030),
+        );
+        addTearDown(service.close);
+        await service.start();
+
+        final entered = Completer<void>(), release = Completer<void>();
+        network.hostGate = release;
+        network.enteredHost = entered;
+        backend.rows.add((
+          event: event,
+          author: NodeId.fromHex('1'.padLeft(64, '0')),
+        ));
+        backend.changes.add(null);
+        try {
+          await entered.future.timeout(const Duration(seconds: 3));
+          final share = (await service.listShares().timeout(
+            const Duration(milliseconds: 300),
+          )).single;
+          expect(share.link, source.link);
+          expect(share.historyRecorded, isTrue);
+          expect(share.hostingState, CloudShareHostingState.pending);
+          expect(
+            await service
+                .revoke(share.shareId)
+                .timeout(const Duration(milliseconds: 300)),
+            isTrue,
+          );
+          expect(await service.listShares(), isEmpty);
+          expect(release.isCompleted, isFalse);
+        } finally {
+          network.hostGate = null;
+          release.complete();
+        }
+        for (
+          var i = 0;
+          i < 100 &&
+              (network.endpoints.isEmpty ||
+                  network.endpoints.any((e) => !e.closed));
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(network.endpoints, hasLength(1));
+        expect(network.endpoints.single.closed, isTrue);
+        expect(await service.listShares(), isEmpty);
+      },
+    );
+
+    test(
+      'saved shares distinguish elapsed lifetime from pending hosting',
+      () async {
+        final storage = FakeHvContainer().storage();
+        await storage.open(password: 'fixture', createIfMissing: true);
+        addTearDown(storage.close);
+        var now = DateTime(2030);
+        final service = CloudCapabilityService(
+          storage,
+          _Network(),
+          now: () => now,
+          random: _Random(),
+        );
+        addTearDown(service.close);
+        final bytes = Uint8List.fromList([1, 2, 3]);
+        final manifest = ContentManifest.fromBytes('fixture.bin', bytes);
+        await storage.storeFile(manifest.contentId, bytes);
+        await storage.storeFile(
+          'mf:${manifest.contentId}',
+          Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+        );
+        final file = await service.createShare(
+          CloudItem(
+            id: 'fixture',
+            kind: CloudItemKind.file,
+            name: manifest.name,
+            contentId: manifest.contentId,
+            size: bytes.length,
+            createdAtMs: 1,
+            modifiedAtMs: 1,
+            revision: 1,
+            deleted: false,
+          ),
+          lifetime: const Duration(seconds: 1),
+        );
+        final folder = await service.createFolderShare(
+          folderId: 'fixture-folder',
+          folderName: 'Fixture',
+          entries: [],
+          lifetime: const Duration(seconds: 1),
+        );
+        expect(file.hostingState, CloudShareHostingState.ready);
+        expect(folder.hostingState, CloudShareHostingState.ready);
+        now = now.add(const Duration(seconds: 2));
+        expect(
+          (await service.listShares()).single.hostingState,
+          CloudShareHostingState.expired,
+        );
+        expect(
+          (await service.listFolderSharesSettled()).single.hostingState,
+          CloudShareHostingState.expired,
+        );
+      },
+    );
+  });
+
   group('staged cloud share creation', () {
     const fileRegistry = 'cloud.capabilities.registry.v2';
     const folderRegistry = 'cloud.folder.capabilities.registry.v1';

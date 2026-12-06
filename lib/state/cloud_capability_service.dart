@@ -35,6 +35,9 @@ class _FolderShareStorageAdapter implements CloudFolderShareStorage {
       _storage.readFileRange(contentId, offset, length);
 }
 
+/// Local hosting state only, not a remote reachability guarantee.
+enum CloudShareHostingState { ready, pending, needsRefresh, expired }
+
 /// Public handle to one hosted folder bearer share.
 class CloudFolderShareInfo {
   const CloudFolderShareInfo({
@@ -44,6 +47,7 @@ class CloudFolderShareInfo {
     required this.link,
     required this.listingRevision,
     required this.expiresAtMs,
+    required this.hostingState,
   });
   final String shareId;
   final String folderId;
@@ -51,6 +55,7 @@ class CloudFolderShareInfo {
   final String link;
   final int listingRevision;
   final int expiresAtMs;
+  final CloudShareHostingState hostingState;
 }
 
 /// The local withdrawal may be durable before old registry records have
@@ -432,6 +437,7 @@ class CloudPublicShare {
     required this.link,
     required this.expiresAtMs,
     required this.historyRecorded,
+    required this.hostingState,
   });
 
   final String shareId;
@@ -441,8 +447,9 @@ class CloudPublicShare {
   final int expiresAtMs;
 
   /// Whether local restoration/sync history is confirmed on disk. This is
-  /// independent of the already persisted, usable local link.
+  /// independent of the persisted local link.
   final bool historyRecorded;
+  final CloudShareHostingState hostingState;
 }
 
 class CloudCapabilityService implements ArchiveCloud {
@@ -517,7 +524,6 @@ class CloudCapabilityService implements ArchiveCloud {
     String after,
     _FolderRegistryRow row,
     CloudFolderCapability capability,
-    CloudFolderListing listing,
   })?
   _pendingFolderCreate;
   final Map<int, CloudCapabilityEndpointPort> _provisionalEndpoints = {};
@@ -534,6 +540,9 @@ class CloudCapabilityService implements ArchiveCloud {
   final Set<int> _lateCreatingEndpoints = {};
   StreamSubscription<void>? _syncSubscription;
   Timer? _syncTimer;
+  Timer? _hostingRetryTimer;
+  bool _hostingRetryActive = false;
+  Duration _hostingRetryDelay = _restoreWait;
   Future<void>? _started, _closing, _closeWait;
   final _metadataTasks = AsyncTasks();
   Future<void> _mutation = Future.value();
@@ -674,6 +683,7 @@ class CloudCapabilityService implements ArchiveCloud {
       // was installed. No parallel mutation may run during initial restore.
       _scheduleRestoreReconcile();
     }
+    _scheduleHostRecovery();
     devLog(
       () =>
           'xVeil[capability-start]: ready generation=$generation ${timing!.elapsedMilliseconds}ms',
@@ -844,7 +854,7 @@ class CloudCapabilityService implements ArchiveCloud {
       }
       final key = _shareKey(capability.shareId);
       if (_closed ||
-          _folderRows[key]?.link != row.link ||
+          !identical(_folderRows[key], row) ||
           _events[key]?.payload['deleted'] == true) {
         throw StateError('folder share changed during restore');
       }
@@ -862,7 +872,7 @@ class CloudCapabilityService implements ArchiveCloud {
         host,
         providerSlot,
       );
-      hosted.listen();
+      _listenFolder(hosted);
       await _installFolder(_shareKey(capability.shareId), hosted);
       // A STORED listing that will not seal must not cost the share its host.
       // It used to: the throw closed the endpoint and the row stayed in the
@@ -899,8 +909,8 @@ class CloudCapabilityService implements ArchiveCloud {
       // must not observe another operation's provisional in-memory rows.
       await _recordMissingFileEvents();
       await _repairRegistryCaches();
-      await _restoreUnhostedFiles();
       _requireOpen();
+      _scheduleHostRecovery();
       return [
         for (final entry in _capabilities.entries)
           _publicFileShare(entry.key, _rows[entry.key]!, entry.value),
@@ -919,7 +929,41 @@ class CloudCapabilityService implements ArchiveCloud {
     link: row.link,
     expiresAtMs: capability.expiresAtMs,
     historyRecorded: _fileEventMatches(_events[key], row),
+    hostingState: _fileHostingState(key, capability),
   );
+
+  CloudShareHostingState _fileHostingState(
+    String key,
+    CloudCapability capability,
+  ) {
+    if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) {
+      return CloudShareHostingState.expired;
+    }
+    final hosted = _shares[key];
+    return hosted != null && _canServe(hosted)
+        ? CloudShareHostingState.ready
+        : CloudShareHostingState.pending;
+  }
+
+  CloudShareHostingState _folderHostingState(
+    String key,
+    CloudFolderCapability capability,
+  ) {
+    if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) {
+      return CloudShareHostingState.expired;
+    }
+    final hosted = _folderShares[key];
+    if (_closed || hosted == null || !hosted.streamReady) {
+      return CloudShareHostingState.pending;
+    }
+    if (hosted.host.hasPublishedListing &&
+        hosted.host.revision == _folderRows[key]?.listingRevision) {
+      return CloudShareHostingState.ready;
+    }
+    return hosted.host.needsListingRefresh
+        ? CloudShareHostingState.needsRefresh
+        : CloudShareHostingState.pending;
+  }
 
   static bool _fileEventMatches(DeviceSyncEvent? event, _RegistryRow row) {
     if (event?.payload['deleted'] != false) return false;
@@ -982,8 +1026,13 @@ class CloudCapabilityService implements ArchiveCloud {
         }
         await _recordMissingFileEvents();
         if (_rows[key]?.link != row.link) continue;
-        await _restoreUnhostedFiles();
+        if (!_shares.containsKey(key)) {
+          try {
+            await _host(row, capability);
+          } catch (_) {}
+        }
         _requireOpen();
+        _scheduleHostRecovery();
         _recoveredFileCreations.remove(key);
         return _publicFileShare(key, row, capability);
       }
@@ -1075,6 +1124,7 @@ class CloudCapabilityService implements ArchiveCloud {
         } else {
           _retireProvisionalEndpoint(endpointId);
         }
+        _scheduleHostRecovery();
         return _publicFileShare(shareKey, row, capability);
       });
     } catch (_) {
@@ -1097,15 +1147,22 @@ class CloudCapabilityService implements ArchiveCloud {
 
   List<CloudFolderShareInfo> listFolderShares() => [
     for (final entry in _folderCaps.entries)
-      CloudFolderShareInfo(
-        shareId: entry.key,
-        folderId: _folderRows[entry.key]!.folderId,
-        folderName: _folderRows[entry.key]!.folderName,
-        link: _folderRows[entry.key]!.link,
-        listingRevision: _folderRows[entry.key]!.listingRevision,
-        expiresAtMs: entry.value.expiresAtMs,
-      ),
+      _publicFolderShare(entry.key, _folderRows[entry.key]!, entry.value),
   ];
+
+  CloudFolderShareInfo _publicFolderShare(
+    String key,
+    _FolderRegistryRow row,
+    CloudFolderCapability capability,
+  ) => CloudFolderShareInfo(
+    shareId: key,
+    folderId: row.folderId,
+    folderName: row.folderName,
+    link: row.link,
+    listingRevision: row.listingRevision,
+    expiresAtMs: capability.expiresAtMs,
+    hostingState: _folderHostingState(key, capability),
+  );
 
   /// User actions require a settled snapshot, not a provisional row or
   /// an unresolved storage acknowledgement.
@@ -1117,8 +1174,7 @@ class CloudCapabilityService implements ArchiveCloud {
       await _recoverPendingEventWrite();
       await _repairRegistryCaches();
       _requireOpen();
-      await _restoreUnhostedFolders();
-      _requireOpen();
+      _scheduleHostRecovery();
       return listFolderShares();
     });
   }
@@ -1161,8 +1217,13 @@ class CloudCapabilityService implements ArchiveCloud {
             jsonEncode(row.listingJson) != jsonEncode(listing.toJson())) {
           continue;
         }
-        await _restoreUnhostedFolders();
+        if (!_folderShares.containsKey(key)) {
+          try {
+            await _hostFolder(row, capability, listing);
+          } catch (_) {}
+        }
         _requireOpen();
+        _scheduleHostRecovery();
         _recoveredFolderCreations.remove(key);
         return listFolderShares().firstWhere((share) => share.shareId == key);
       }
@@ -1234,17 +1295,18 @@ class CloudCapabilityService implements ArchiveCloud {
           throw StateError('cloud capability service is closed or full');
         }
         final shareKey = _shareKey(capability.capability.shareId);
-        await _stageFolderCreation(row, capability.capability, listing);
+        await _stageFolderCreation(row, capability.capability);
         _folderRows[shareKey] = row;
         _folderCaps[shareKey] = capability.capability;
         if (!_closed) {
-          hosted.listen();
+          _listenFolder(hosted);
           await _installFolder(shareKey, hosted);
           _provisionalEndpoints.remove(endpointId);
         } else {
           _retireProvisionalEndpoint(endpointId);
         }
-        return hosted.public;
+        _scheduleHostRecovery();
+        return _publicFolderShare(shareKey, row, capability.capability);
       });
     } catch (_) {
       _retireProvisionalEndpoint(endpointId);
@@ -1591,7 +1653,6 @@ class CloudCapabilityService implements ArchiveCloud {
   Future<void> _stageFolderCreation(
     _FolderRegistryRow row,
     CloudFolderCapability capability,
-    CloudFolderListing listing,
   ) async {
     final before = await _primaryRegistrySnapshot(_folderRegistryFile);
     if (_metadataList(
@@ -1612,7 +1673,6 @@ class CloudCapabilityService implements ArchiveCloud {
         after: after,
         row: row,
         capability: capability,
-        listing: listing,
       );
       _scheduleRestoreReconcile();
       rethrow;
@@ -1639,11 +1699,7 @@ class CloudCapabilityService implements ArchiveCloud {
           _rows[key] = pending.row;
           _capabilities[key] = pending.capability;
           _recoveredFileCreations.add(key);
-          try {
-            await _host(pending.row, pending.capability);
-          } catch (_) {
-            _scheduleRestoreReconcile();
-          }
+          _scheduleHostRecovery();
         }
       }
     }
@@ -1663,11 +1719,7 @@ class CloudCapabilityService implements ArchiveCloud {
           _folderRows[key] = pending.row;
           _folderCaps[key] = pending.capability;
           _recoveredFolderCreations.add(key);
-          try {
-            await _hostFolder(pending.row, pending.capability, pending.listing);
-          } catch (_) {
-            _scheduleRestoreReconcile();
-          }
+          _scheduleHostRecovery();
         }
       }
     }
@@ -1927,7 +1979,7 @@ class CloudCapabilityService implements ArchiveCloud {
       }
       final key = _shareKey(capability.shareId);
       if (_closed ||
-          _rows[key]?.link != row.link ||
+          !identical(_rows[key], row) ||
           _events[key]?.payload['deleted'] == true) {
         throw StateError('share changed during restore');
       }
@@ -1943,9 +1995,65 @@ class CloudCapabilityService implements ArchiveCloud {
   }
 
   void _listen(_HostedShare share) {
-    share.subscription = share.endpoint.messages.listen((data) {
-      unawaited(_serve(share, data));
-    });
+    share.streamReady = true;
+    share.subscription = share.endpoint.messages.listen(
+      (data) => unawaited(_serve(share, data)),
+      onError: (Object error, StackTrace stack) =>
+          _fileHostLost(share, error, stack),
+      onDone: () => _fileHostLost(
+        share,
+        StateError('file share endpoint stream ended'),
+        StackTrace.current,
+      ),
+    );
+  }
+
+  void _fileHostLost(_HostedShare share, Object error, StackTrace stack) {
+    share.streamReady = false;
+    final key = _shareKey(share.capability.shareId);
+    if (_closed || !identical(_shares[key], share)) return;
+    _shares.remove(key);
+    _recordCloudFailure('cloud-file-host-stream', error, stack);
+    unawaited(
+      _retireEndpoint(
+        share.endpoint.endpointId,
+        share.close,
+      ).catchError((Object _, StackTrace _) {}),
+    );
+    _scheduleHostRecovery();
+  }
+
+  void _listenFolder(_HostedFolderShare share) {
+    share.streamReady = true;
+    share.subscription = share.endpoint.messages.listen(
+      (data) => unawaited(share.host.serve(data)),
+      onError: (Object error, StackTrace stack) =>
+          _folderHostLost(share, error, stack),
+      onDone: () => _folderHostLost(
+        share,
+        StateError('folder share endpoint stream ended'),
+        StackTrace.current,
+      ),
+    );
+  }
+
+  void _folderHostLost(
+    _HostedFolderShare share,
+    Object error,
+    StackTrace stack,
+  ) {
+    share.streamReady = false;
+    final key = _shareKey(share.capability.shareId);
+    if (_closed || !identical(_folderShares[key], share)) return;
+    _folderShares.remove(key);
+    _recordCloudFailure('cloud-folder-host-stream', error, stack);
+    unawaited(
+      _retireEndpoint(
+        share.endpoint.endpointId,
+        share.close,
+      ).catchError((Object _, StackTrace _) {}),
+    );
+    _scheduleHostRecovery();
   }
 
   Future<void> _serve(_HostedShare share, Uint8List wire) async {
@@ -1980,6 +2088,7 @@ class CloudCapabilityService implements ArchiveCloud {
 
   bool _canServe(_HostedShare share) =>
       !_closed &&
+      share.streamReady &&
       !share.admission.isClosed &&
       _now().millisecondsSinceEpoch < share.capability.expiresAtMs;
 
@@ -2252,10 +2361,15 @@ class CloudCapabilityService implements ArchiveCloud {
     }
     Future<void> apply() async {
       if (_closed) return;
-      await _absorbCapabilityEvents([
-        for (final record in remote)
-          if (record.event.kind == DeviceSyncKind.cloudCapability) record.event,
-      ], providerSlot: providerSlot);
+      await _absorbCapabilityEvents(
+        [
+          for (final record in remote)
+            if (record.event.kind == DeviceSyncKind.cloudCapability)
+              record.event,
+        ],
+        providerSlot: providerSlot,
+        deferHosting: background,
+      );
       final remoteBodies = {
         for (final record in remote)
           if (record.event.kind == DeviceSyncKind.cloudCapability)
@@ -2268,6 +2382,9 @@ class CloudCapabilityService implements ArchiveCloud {
 
     if (background) {
       await _serialized(apply);
+      // Registration and descriptor withdrawal can wait on the network.
+      // The history is already durable, so do not hold the metadata lane.
+      await _reconcileHosts(providerSlot);
     } else {
       await apply();
     }
@@ -2283,6 +2400,7 @@ class CloudCapabilityService implements ArchiveCloud {
   Future<void> _absorbCapabilityEvents(
     Iterable<DeviceSyncEvent> incoming, {
     int? providerSlot,
+    bool deferHosting = false,
   }) async {
     await _recoverPendingRegistryCreations();
     await _recoverPendingEventWrite();
@@ -2317,7 +2435,10 @@ class CloudCapabilityService implements ArchiveCloud {
     // failed event write is a retry, not an already-applied sync operation.
     await _commitEventSnapshot(snapshot);
     if (_closed) return;
-    await _applyCommittedEvents(providerSlot: providerSlot);
+    await _applyCommittedEvents(
+      providerSlot: providerSlot,
+      deferHosting: deferHosting,
+    );
     if (!_closed) await _recordMissingFileEvents();
   }
 
@@ -2412,15 +2533,28 @@ class CloudCapabilityService implements ArchiveCloud {
     }
   }
 
-  Future<void> _applyCommittedEvents({int? providerSlot}) async {
+  Future<void> _applyCommittedEvents({
+    int? providerSlot,
+    bool deferHosting = false,
+  }) async {
     await _mergeCommittedRows();
     if (_closed) return;
     await _repairRegistryCaches();
-    if (_closed || providerSlot == null) return;
-    for (final entry in _rows.entries) {
+    if (deferHosting) return;
+    await _reconcileHosts(providerSlot);
+  }
+
+  Future<void> _reconcileHosts(int? providerSlot) async {
+    if (_closed || providerSlot == null) {
+      _scheduleHostRecovery();
+      return;
+    }
+    for (final entry in _rows.entries.toList()) {
       if (_closed) return;
       final key = entry.key;
-      final capability = _capabilities[key]!;
+      if (!identical(_rows[key], entry.value)) continue;
+      final capability = _capabilities[key];
+      if (capability == null) continue;
       if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) continue;
       final hosted = _shares[key];
       if (hosted != null && hosted.providerSlot == providerSlot) continue;
@@ -2443,18 +2577,26 @@ class CloudCapabilityService implements ArchiveCloud {
         }
       }
       if (_closed) return;
+      if (!identical(_rows[key], entry.value) || _shares.containsKey(key)) {
+        continue;
+      }
       try {
         await _host(entry.value, capability, providerSlot: providerSlot);
       } catch (_) {}
     }
     await _restoreUnhostedFolders();
+    _scheduleHostRecovery();
   }
 
   Future<void> _restoreUnhostedFiles() async {
-    for (final entry in _rows.entries) {
+    for (final entry in _rows.entries.toList()) {
       if (_closed) return;
-      if (_shares.containsKey(entry.key)) continue;
-      final capability = _capabilities[entry.key]!;
+      if (_shares.containsKey(entry.key) ||
+          !identical(_rows[entry.key], entry.value)) {
+        continue;
+      }
+      final capability = _capabilities[entry.key];
+      if (capability == null) continue;
       if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) continue;
       try {
         await _host(entry.value, capability);
@@ -2463,16 +2605,80 @@ class CloudCapabilityService implements ArchiveCloud {
   }
 
   Future<void> _restoreUnhostedFolders() async {
-    for (final entry in _folderRows.entries) {
+    for (final entry in _folderRows.entries.toList()) {
       if (_closed) return;
-      if (_folderShares.containsKey(entry.key)) continue;
-      final capability = _folderCaps[entry.key]!;
+      if (_folderShares.containsKey(entry.key) ||
+          !identical(_folderRows[entry.key], entry.value)) {
+        continue;
+      }
+      final capability = _folderCaps[entry.key];
+      if (capability == null) continue;
       if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) continue;
       final listing = CloudFolderListing.fromJson(entry.value.listingJson);
       if (listing == null) continue;
       try {
         await _hostFolder(entry.value, capability, listing);
       } catch (_) {}
+    }
+  }
+
+  bool get _hasRetryableUnhostedShares {
+    final now = _now().millisecondsSinceEpoch;
+    return _capabilities.entries.any(
+          (entry) =>
+              !_shares.containsKey(entry.key) &&
+              entry.value.expiresAtMs > now &&
+              !_failedRetiringEndpoints.contains(entry.value.endpointId),
+        ) ||
+        _folderCaps.entries.any(
+          (entry) =>
+              !_folderShares.containsKey(entry.key) &&
+              entry.value.expiresAtMs > now &&
+              !_failedRetiringEndpoints.contains(entry.value.endpointId),
+        );
+  }
+
+  /// An ordinary metadata lookup must not start a network wait merely to
+  /// check a saved link. Retry missing hosts separately.
+  void _scheduleHostRecovery() {
+    if (_closed || _hostingRetryActive || _hostingRetryTimer != null) return;
+    if (!_hasRetryableUnhostedShares) {
+      _hostingRetryDelay = _restoreWait;
+      return;
+    }
+    _hostingRetryTimer = Timer(_hostingRetryDelay, () {
+      _hostingRetryTimer = null;
+      if (_closed) return;
+      if (!_hasRetryableUnhostedShares) {
+        _hostingRetryDelay = _restoreWait;
+        return;
+      }
+      _hostingRetryActive = true;
+      unawaited(
+        _retryMissingHosts()
+            .then<void>(
+              (_) {},
+              onError: (Object error, StackTrace stack) =>
+                  _recordCloudFailure('cloud-host-retry', error, stack),
+            )
+            .whenComplete(() {
+              _hostingRetryActive = false;
+              if (_closed) return;
+              _hostingRetryDelay = Duration(
+                milliseconds: min(_hostingRetryDelay.inMilliseconds * 2, 30000),
+              );
+              _scheduleHostRecovery();
+            }),
+      );
+    });
+  }
+
+  Future<void> _retryMissingHosts() async {
+    if (_sync != null) {
+      await _reconcileSync(background: true);
+    } else {
+      await _restoreUnhostedFiles();
+      await _restoreUnhostedFolders();
     }
   }
 
@@ -2649,8 +2855,9 @@ class CloudCapabilityService implements ArchiveCloud {
   /// installed; the caller's own bookkeeping is in-memory and going away with
   /// the service, so a refusal needs no unwinding beyond this.
   Future<bool> _install(String key, _HostedShare hosted) async {
-    if (_closed) {
-      await hosted.close();
+    if (_closed || !hosted.streamReady) {
+      await _retireEndpoint(hosted.endpoint.endpointId, hosted.close);
+      _scheduleHostRecovery();
       return false;
     }
     _shares[key] = hosted;
@@ -2659,8 +2866,9 @@ class CloudCapabilityService implements ArchiveCloud {
 
   /// The folder twin of [_install]. Same race, same answer.
   Future<bool> _installFolder(String key, _HostedFolderShare hosted) async {
-    if (_closed) {
-      await hosted.close();
+    if (_closed || !hosted.streamReady) {
+      await _retireEndpoint(hosted.endpoint.endpointId, hosted.close);
+      _scheduleHostRecovery();
       return false;
     }
     _folderShares[key] = hosted;
@@ -2700,6 +2908,8 @@ class CloudCapabilityService implements ArchiveCloud {
 
   Future<void> _close() async {
     _syncTimer?.cancel();
+    _hostingRetryTimer?.cancel();
+    _hostingRetryTimer = null;
     final shares = _shares.values.toList();
     final folders = _folderShares.values.toList();
     final provisional = _provisionalEndpoints.values.toList();
@@ -3013,23 +3223,11 @@ class _HostedFolderShare {
   StreamSubscription<Uint8List>? subscription;
   Future<void>? _closing;
 
-  CloudFolderShareInfo get public => CloudFolderShareInfo(
-    shareId: _shareKey(capability.shareId),
-    folderId: row.folderId,
-    folderName: row.folderName,
-    link: row.link,
-    listingRevision: row.listingRevision,
-    expiresAtMs: capability.expiresAtMs,
-  );
-
-  void listen() {
-    subscription = endpoint.messages.listen((data) {
-      unawaited(host.serve(data));
-    });
-  }
+  bool streamReady = false;
 
   Future<void> close() {
     if (_closing case final closing?) return closing;
+    streamReady = false;
     final current = subscription;
     subscription = null;
     return _closing = _closeHostedEndpoint(
@@ -3047,6 +3245,7 @@ class _HostedShare {
   final CloudCapabilityEndpointPort endpoint;
   final int providerSlot;
   StreamSubscription<Uint8List>? subscription;
+  bool streamReady = false;
   Future<void>? _closing;
 
   /// Per share, not per service: a holder who floods can only crowd out the
@@ -3056,6 +3255,7 @@ class _HostedShare {
 
   Future<void> close() {
     if (_closing case final closing?) return closing;
+    streamReady = false;
     final current = subscription;
     subscription = null;
     return _closing = _closeHostedEndpoint(
