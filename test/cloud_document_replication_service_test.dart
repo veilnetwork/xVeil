@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart' show sha256;
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/core/error_journal.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/veil_mailbox.dart';
 import 'package:xveil/domain/cloud_capability.dart';
@@ -2663,6 +2664,298 @@ void main() {
     },
   );
 
+  test('startup rediscovers idle compaction and retries a refused commit', () {
+    fakeAsync((clock) {
+      final storage = FakeHvContainer().storage();
+      final store = _RefusedCompactionStore(storage);
+      final owner = _id(1);
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      final envelopes = CloudDocumentEnvelopeService(
+        LoopbackMailboxCrypto(senderForOpen: owner),
+      );
+      CloudDocumentReplicationService makeService(int threshold) => _service(
+        self: owner,
+        store: store,
+        envelopes: envelopes,
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(180),
+        automaticCompactionEntries: threshold,
+        automaticQuiescenceDelay: Duration.zero,
+        now: () => DateTime.fromMillisecondsSinceEpoch(
+          9000 + clock.elapsed.inMilliseconds,
+        ),
+      );
+      unawaited(storage.open(password: 'pw', createIfMissing: true));
+      clock.flushMicrotasks();
+      var service = makeService(0);
+      late String id;
+      unawaited(service.createDocument().then((r) => id = r!.documentId));
+      clock.flushMicrotasks();
+      unawaited(
+        service.appendRichTextEdits(id, [
+          CloudRichTextEdit.insert(afterAtomId: null, text: 'first'),
+          CloudRichTextEdit.insert(afterAtomId: null, text: 'second'),
+        ]),
+      );
+      clock.flushMicrotasks();
+      late String before;
+      unawaited(
+        service.loadRichText(id).then((r) => before = r!.snapshot.text),
+      );
+      clock.flushMicrotasks();
+      expect(before, isNotEmpty);
+      late CloudDocumentStoredBundle stored;
+      void read() {
+        unawaited(
+          store.load(id, requireCurrent: true).then((r) => stored = r!),
+        );
+        clock.flushMicrotasks();
+      }
+
+      read();
+      expect(stored.operations, hasLength(2));
+      expect(stored.publicationPeers, isEmpty);
+      stored.wipeLocalEpochKeys();
+      unawaited(service.close());
+      clock.flushMicrotasks();
+
+      // No unsent frames remain. Restart discovery must still schedule the
+      // owner history which had not yet been compacted.
+      service = makeService(2);
+      store.refuseNextCompaction = true;
+      errorJournal.clear();
+      service.startPublicationRetry();
+      clock.flushMicrotasks();
+      clock.elapse(Duration.zero);
+      clock.flushMicrotasks();
+      expect(store.compactionAttempts, 1);
+      expect(
+        errorJournal.entries.map((e) => e.kind),
+        contains('cloud-document-compaction'),
+      );
+      read();
+      expect(stored.root.generation, 0);
+      expect(stored.operations, hasLength(2));
+      stored.wipeLocalEpochKeys();
+      // A single transient write error must not permanently lose an idle
+      // document's maintenance job. No rapid retry loop.
+      clock.elapse(const Duration(seconds: 59));
+      expect(store.compactionAttempts, 1);
+      clock.elapse(const Duration(seconds: 1));
+      clock.flushMicrotasks();
+      expect(store.compactionAttempts, 2);
+      read();
+      expect(stored.root.generation, 1);
+      expect(stored.operations, hasLength(1));
+      stored.wipeLocalEpochKeys();
+      late String after;
+      unawaited(service.loadRichText(id).then((r) => after = r!.snapshot.text));
+      clock.flushMicrotasks();
+      expect(after, before);
+      unawaited(service.close());
+      clock.flushMicrotasks();
+      clock.elapse(const Duration(minutes: 2));
+      expect(store.compactionAttempts, 2);
+      unawaited(storage.close());
+      clock.flushMicrotasks();
+      errorJournal.clear();
+    });
+  });
+
+  test('automatic quiescence retries refused proposal admission', () {
+    fakeAsync((clock) {
+      final storage = FakeHvContainer().storage();
+      final store = CloudDocumentStore(storage);
+      final owner = _id(1), editor = _id(2);
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      final proposalIds = <String?>[];
+      var refused = true;
+      final service = _service(
+        self: owner,
+        store: store,
+        envelopes: CloudDocumentEnvelopeService(
+          LoopbackMailboxCrypto(senderForOpen: owner),
+        ),
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(179),
+        automaticCompactionEntries: 2,
+        automaticQuiescenceDelay: Duration.zero,
+        now: () => DateTime.fromMillisecondsSinceEpoch(
+          9000 + clock.elapsed.inMilliseconds,
+        ),
+        frameSender: (peer, id, json) async {
+          final frame = CloudDocumentFrame.decode(json)!;
+          if (frame.kind == CloudDocumentFrameKind.quiescence) {
+            proposalIds.add(frame.quiescenceId);
+            if (refused) throw StateError('fixture proposal queue full');
+          }
+          sent.add((peer: peer, documentId: id, json: json));
+        },
+      );
+      unawaited(storage.open(password: 'pw', createIfMissing: true));
+      clock.flushMicrotasks();
+      late String id;
+      unawaited(service.createDocument().then((r) => id = r!.documentId));
+      clock.flushMicrotasks();
+      unawaited(service.grant(id, editor, CloudDocumentRole.editor));
+      clock.flushMicrotasks();
+      unawaited(
+        service.appendRichTextEdits(id, [
+          CloudRichTextEdit.insert(afterAtomId: null, text: 'one edit'),
+        ]),
+      );
+      clock.flushMicrotasks();
+      clock.elapse(Duration.zero);
+      expect(proposalIds, hasLength(1));
+      expect(service.quiescenceStatus(id)!.complete, isFalse);
+      refused = false;
+      clock.elapse(const Duration(seconds: 59));
+      expect(proposalIds, hasLength(1));
+      clock.elapse(const Duration(seconds: 1));
+      expect(proposalIds, hasLength(2));
+      expect(proposalIds.last, proposalIds.first);
+      expect(
+        sent.where(
+          (row) =>
+              CloudDocumentFrame.decode(row.json)!.kind ==
+              CloudDocumentFrameKind.quiescence,
+        ),
+        hasLength(1),
+      );
+      expect(service.quiescenceStatus(id)!.complete, isFalse);
+      clock.elapse(const Duration(minutes: 2));
+      expect(
+        proposalIds,
+        hasLength(2),
+        reason: 'an admitted proposal is the durable transport’s job',
+      );
+      refused = true;
+      unawaited(service.requestQuiescence(id, ignoreThreshold: true));
+      clock.flushMicrotasks();
+      final failedRound = proposalIds.last;
+      expect(failedRound, isNot(proposalIds.first));
+      clock.elapse(const Duration(minutes: 10));
+      expect(
+        proposalIds,
+        hasLength(5),
+        reason: 'retry the same round only within its acknowledgement lifetime',
+      );
+      expect(proposalIds.skip(2), everyElement(failedRound));
+      unawaited(service.requestQuiescence(id, ignoreThreshold: true));
+      clock.flushMicrotasks();
+      expect(proposalIds, hasLength(6));
+      unawaited(service.close());
+      clock.flushMicrotasks();
+      clock.elapse(const Duration(minutes: 2));
+      expect(proposalIds, hasLength(6), reason: 'close cancels queued retries');
+      clock.flushMicrotasks();
+      unawaited(storage.close());
+      clock.flushMicrotasks();
+      errorJournal.clear();
+    });
+  });
+
+  test('compaction retry retains the completed editor round', () {
+    fakeAsync((clock) {
+      T run<T>(Future<T> operation) {
+        late T value;
+        unawaited(operation.then((result) => value = result));
+        clock.flushMicrotasks();
+        return value;
+      }
+
+      final ownerStorage = FakeHvContainer().storage();
+      final editorStorage = FakeHvContainer().storage();
+      final ownerStore = _RefusedCompactionStore(ownerStorage);
+      final editorStore = CloudDocumentStore(editorStorage);
+      final owner = _id(1), editor = _id(2);
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      final envelopes = CloudDocumentEnvelopeService(
+        LoopbackMailboxCrypto(senderForOpen: owner),
+      );
+      DateTime now() => DateTime.fromMillisecondsSinceEpoch(
+        9000 + clock.elapsed.inMilliseconds,
+      );
+      final ownerService = _service(
+        self: owner,
+        store: ownerStore,
+        envelopes: envelopes,
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(176),
+        automaticCompactionEntries: 2,
+        automaticQuiescenceDelay: Duration.zero,
+        now: now,
+      );
+      final editorService = _service(
+        self: editor,
+        store: editorStore,
+        envelopes: envelopes,
+        sent: sent,
+        signer: _Signer(editor, 2),
+        random: Random(177),
+        now: now,
+      );
+      run(ownerStorage.open(password: 'pw', createIfMissing: true));
+      run(editorStorage.open(password: 'pw', createIfMissing: true));
+      final id = run(ownerService.createDocument())!.documentId;
+      expect(
+        run(ownerService.grant(id, editor, CloudDocumentRole.editor)),
+        isNotNull,
+      );
+      final invite = sent.single;
+      expect(run(editorService.ingest(owner, invite.json)), isTrue);
+      expect(run(editorService.adopt(id)), isTrue);
+      sent.clear();
+      expect(
+        run(
+          ownerService.appendRichTextEdits(id, [
+            CloudRichTextEdit.insert(afterAtomId: null, text: 'shared edit'),
+          ]),
+        ),
+        isNotNull,
+      );
+      clock.elapse(Duration.zero);
+      final proposal = sent.singleWhere(
+        (entry) =>
+            CloudDocumentFrame.decode(entry.json)!.kind ==
+            CloudDocumentFrameKind.quiescence,
+      );
+      final delta = sent.singleWhere(
+        (entry) =>
+            CloudDocumentFrame.decode(entry.json)!.kind ==
+            CloudDocumentFrameKind.delta,
+      );
+      expect(run(editorService.ingest(owner, delta.json)), isTrue);
+      sent.clear();
+      expect(run(editorService.ingest(owner, proposal.json)), isTrue);
+      final ack = sent.single;
+      sent.clear();
+      ownerStore.refuseNextCompaction = true;
+      expect(run(ownerService.ingest(editor, ack.json)), isTrue);
+      expect(ownerStore.compactionAttempts, 1);
+      expect(ownerService.quiescenceStatus(id)!.complete, isTrue);
+      expect(sent, isEmpty);
+      clock.elapse(const Duration(minutes: 1));
+      expect(ownerStore.compactionAttempts, 2);
+      final snapshot = CloudDocumentFrame.decode(sent.single.json)!;
+      expect(snapshot.kind, CloudDocumentFrameKind.snapshot);
+      expect(snapshot.root.generation, 1);
+      expect(run(editorService.ingest(owner, snapshot.encode())), isTrue);
+      expect(run(editorService.loadRichText(id))!.snapshot.text, 'shared edit');
+      expect(run(ownerService.loadRichText(id))!.snapshot.text, 'shared edit');
+      unawaited(ownerService.close());
+      unawaited(editorService.close());
+      clock.flushMicrotasks();
+      unawaited(ownerStorage.close());
+      unawaited(editorStorage.close());
+      clock.flushMicrotasks();
+      errorJournal.clear();
+    });
+  });
+
   test(
     'automatic quiescence ACK compacts only an exact frozen editor state',
     () async {
@@ -4623,6 +4916,28 @@ class _MemberNetEndpoint implements CloudCapabilityEndpointPort {
   Future<void> close() async {
     closed = true;
     await controller.close();
+  }
+}
+
+class _RefusedCompactionStore extends CloudDocumentStore {
+  _RefusedCompactionStore(super.storage);
+
+  bool refuseNextCompaction = false;
+  int compactionAttempts = 0;
+
+  @override
+  Future<void> saveReplacing(
+    CloudDocumentStoredBundle bundle, {
+    required CloudDocumentStoredBundle? previous,
+  }) async {
+    if (previous != null && bundle.root.generation > previous.root.generation) {
+      compactionAttempts++;
+      if (refuseNextCompaction) {
+        refuseNextCompaction = false;
+        throw StateError('fixture compaction commit refused');
+      }
+    }
+    await super.saveReplacing(bundle, previous: previous);
   }
 }
 

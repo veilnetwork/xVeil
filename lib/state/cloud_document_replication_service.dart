@@ -108,9 +108,11 @@ class _QuiescenceDispatch {
     required this.documentId,
     required this.frameJson,
     required this.recipients,
+    required this.roundId,
   });
 
   final String documentId;
+  final String roundId;
   final String frameJson;
   final List<NodeId> recipients;
 }
@@ -770,7 +772,10 @@ class CloudDocumentReplicationService {
                 bundle,
                 recoveryInvites: bundle.pendingPublications.keys.toSet(),
               );
-              if (bundle.publicationPeers.isNotEmpty && failed.isEmpty) {
+              // Discovery also runs at startup for documents with no pending
+              // publication. A crash after an edit but before its debounce
+              // elapsed must not permanently drop the compaction candidate.
+              if (bundle.root.owner == localNodeId && failed.isEmpty) {
                 _scheduleAutomaticQuiescence(
                   id,
                   entryCount: bundle.controls.length + bundle.operations.length,
@@ -2506,23 +2511,60 @@ class CloudDocumentReplicationService {
       return;
     }
     _automaticQuiescenceTimers.remove(documentId)?.cancel();
-    _automaticQuiescenceTimers[documentId] = Timer(
-      _automaticQuiescenceDelay,
-      () {
+    _scheduleQuiescenceAttempt(documentId, _automaticQuiescenceDelay);
+  }
+
+  void _scheduleQuiescenceAttempt(
+    String documentId,
+    Duration delay, {
+    String? retryRoundId,
+  }) {
+    if (_memberHostsClosed || _automaticCompactionEntries <= 0) return;
+    _automaticQuiescenceTimers.putIfAbsent(
+      documentId,
+      () => Timer(delay, () {
         _automaticQuiescenceTimers.remove(documentId);
+        if (retryRoundId != null) {
+          final round = _ownerRounds[documentId];
+          // A failed local attempt may retry the exact live round, but must
+          // not continually create new freezes when a member is unavailable.
+          if (round == null ||
+              round.roundId != retryRoundId ||
+              _now().millisecondsSinceEpoch - round.startedAtMs >
+                  _quiescenceAckMaxAge.inMilliseconds) {
+            return;
+          }
+        }
         unawaited(
-          requestQuiescence(documentId).then<void>(
-            (_) {},
-            onError: (Object error, StackTrace stack) => errorJournal.record(
-              kind: 'cloud-document-quiescence',
-              error: error,
-              stack: stack,
-              atMs: _now().millisecondsSinceEpoch,
-            ),
-          ),
+          _runAutomaticQuiescence(documentId, retryRoundId: retryRoundId),
         );
-      },
+      }),
     );
+  }
+
+  Future<void> _runAutomaticQuiescence(
+    String documentId, {
+    String? retryRoundId,
+  }) async {
+    if (_memberHostsClosed) return;
+    try {
+      await _requestQuiescence(documentId, retryRoundId: retryRoundId);
+    } catch (error, stack) {
+      if (_memberHostsClosed) return;
+      errorJournal.record(
+        kind: 'cloud-document-quiescence',
+        error: error,
+        stack: stack,
+        atMs: _now().millisecondsSinceEpoch,
+      );
+      // Re-read current state and the threshold after a transient failure.
+      // Do not spin or keep a stale snapshot in RAM while storage is failing.
+      _scheduleQuiescenceAttempt(
+        documentId,
+        const Duration(minutes: 1),
+        retryRoundId: retryRoundId ?? _ownerRounds[documentId]?.roundId,
+      );
+    }
   }
 
   void _rememberOwnerRound(String documentId, _OwnerQuiescenceRound round) {
@@ -2546,15 +2588,26 @@ class CloudDocumentReplicationService {
   Future<bool> requestQuiescence(
     String documentId, {
     bool ignoreThreshold = false,
+  }) => _requestQuiescence(documentId, ignoreThreshold: ignoreThreshold);
+
+  Future<bool> _requestQuiescence(
+    String documentId, {
+    bool ignoreThreshold = false,
+    String? retryRoundId,
   }) async {
     final dispatch = await _serialized(
-      () => _prepareQuiescence(documentId, ignoreThreshold: ignoreThreshold),
+      () => _prepareQuiescence(
+        documentId,
+        ignoreThreshold: ignoreThreshold,
+        retryRoundId: retryRoundId,
+      ),
     );
     if (dispatch == null) return false;
     // Network delivery is intentionally outside [_serialized]. A recipient
     // sends its signed ACK before returning the transport-level terminal ACK;
     // holding the document lock while awaiting this send would deadlock that
     // response on the owner's ingress path.
+    var admissionFailed = false;
     for (final recipient in dispatch.recipients) {
       try {
         await _sendWhileOpen(
@@ -2562,10 +2615,27 @@ class CloudDocumentReplicationService {
           dispatch.documentId,
           dispatch.frameJson,
         );
-      } catch (_) {
-        // Durable transport retries queued frames. A local queue failure is
-        // deliberately not converted into liveness/presence information.
+      } catch (error, stack) {
+        // The durable transport retries admitted frames, not an admission
+        // that was refused. Keep the maintenance job without inventing
+        // liveness/presence information about the recipient.
+        admissionFailed = true;
+        if (!_memberHostsClosed) {
+          errorJournal.record(
+            kind: 'cloud-document-quiescence-admission',
+            error: error,
+            stack: stack,
+            atMs: _now().millisecondsSinceEpoch,
+          );
+        }
       }
+    }
+    if (admissionFailed) {
+      _scheduleQuiescenceAttempt(
+        documentId,
+        const Duration(minutes: 1),
+        retryRoundId: dispatch.roundId,
+      );
     }
     return true;
   }
@@ -2580,6 +2650,7 @@ class CloudDocumentReplicationService {
   Future<_QuiescenceDispatch?> _prepareQuiescence(
     String documentId, {
     required bool ignoreThreshold,
+    String? retryRoundId,
   }) async {
     final signer = _signer;
     if (signer == null || signer.selfId != localNodeId) return null;
@@ -2612,6 +2683,12 @@ class CloudDocumentReplicationService {
           prior?.rootHash == stored.root.recordHash &&
           _now().millisecondsSinceEpoch - prior!.startedAtMs <=
               _quiescenceAckMaxAge.inMilliseconds;
+      // The serialized reread may have waited behind an edit or identity
+      // change. A retry cannot start a new freeze for a different version.
+      if (retryRoundId != null &&
+          (!reusePrior || prior.roundId != retryRoundId)) {
+        return null;
+      }
       final round = _OwnerQuiescenceRound(
         rootHash: stored.root.recordHash,
         generation: stored.root.generation,
@@ -2625,11 +2702,14 @@ class CloudDocumentReplicationService {
       if (reusePrior) {
         round.acknowledgements.addAll(prior.acknowledgements);
       }
-      _rememberOwnerRound(documentId, round);
-      if (requiredEditors.isEmpty) {
+      if (requiredEditors.every(round.acknowledgements.containsKey)) {
+        // A refused commit may already have every signed acknowledgement.
+        // Reuse that exact live round rather than waiting for new ACKs.
+        _rememberOwnerRound(documentId, round);
         _scheduleQuiescentCompaction(documentId, stateHash);
         return _QuiescenceDispatch(
           documentId: documentId,
+          roundId: round.roundId,
           frameJson: '',
           recipients: const [],
         );
@@ -2639,13 +2719,17 @@ class CloudDocumentReplicationService {
         stored,
         quiescenceId: round.roundId,
       );
+      final encoded = proposal.encode();
       if (!_completeAndValid(proposal, fold) ||
-          CloudDocumentFrame.decode(proposal.encode()) == null) {
+          CloudDocumentFrame.decode(encoded) == null) {
+        _ownerRounds.remove(documentId);
         return null;
       }
+      _rememberOwnerRound(documentId, round);
       return _QuiescenceDispatch(
         documentId: documentId,
-        frameJson: proposal.encode(),
+        roundId: round.roundId,
+        frameJson: encoded,
         recipients: [
           for (final member in requiredEditors)
             if (!round.acknowledgements.containsKey(member))
@@ -2661,7 +2745,28 @@ class CloudDocumentReplicationService {
     if (!_scheduledQuiescentCompactions.add(documentId)) return;
     scheduleMicrotask(() async {
       try {
+        if (_memberHostsClosed) return;
         await _compactDocumentIfQuiescent(documentId, stateHash);
+      } catch (error, stack) {
+        // The microtask is detached from the caller that accepted a signed
+        // ACK. Refused persistence or teardown must never escape to the
+        // application's root zone as an unhandled asynchronous exception.
+        if (!_memberHostsClosed) {
+          errorJournal.record(
+            kind: 'cloud-document-compaction',
+            error: error,
+            stack: stack,
+            atMs: _now().millisecondsSinceEpoch,
+          );
+          final round = _ownerRounds[documentId];
+          if (round != null && round.stateHash == stateHash) {
+            _scheduleQuiescenceAttempt(
+              documentId,
+              const Duration(minutes: 1),
+              retryRoundId: round.roundId,
+            );
+          }
+        }
       } finally {
         _scheduledQuiescentCompactions.remove(documentId);
       }
@@ -2954,6 +3059,7 @@ class CloudDocumentReplicationService {
     final stored = await _store.load(documentId, requireCurrent: true);
     if (stored == null || stored.root.owner != localNodeId) return null;
     final cleartexts = <Uint8List>[];
+    var durableCommitStarted = false;
     try {
       if (_hasUnpublishedRootTransition(stored)) return null;
       final oldFrame = _frameFromStored(
@@ -3125,6 +3231,7 @@ class CloudDocumentReplicationService {
             return null;
           }
         }
+        durableCommitStarted = true;
         final saved = await _saveDocument(
           bundle,
           previous: stored,
@@ -3155,7 +3262,19 @@ class CloudDocumentReplicationService {
           key.fillRange(0, key.length, 0);
         }
       }
-    } catch (_) {
+    } catch (error, stack) {
+      // An automatic attempt is responsible for reporting and rescheduling
+      // an interrupted write. Returning null would silently consume the job
+      // as if the state had deliberately declined compaction.
+      if (expectedStateHash != null && durableCommitStarted) rethrow;
+      if (!_memberHostsClosed) {
+        errorJournal.record(
+          kind: 'cloud-document-compaction',
+          error: error,
+          stack: stack,
+          atMs: _now().millisecondsSinceEpoch,
+        );
+      }
       return null;
     } finally {
       for (final clear in cleartexts) {

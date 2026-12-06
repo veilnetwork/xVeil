@@ -410,6 +410,17 @@ Fresh invite/adopt works directly from a compacted root without old epoch keys
 or records. The owner-only Storage control and loopback metadata hook expose
 compaction; the hook never returns checkpoint cleartext or ciphertext.
 
+Automatic quiescence candidates are rediscovered when a hosted document
+service starts, even when all publication intents have already been
+admitted. A refused proposal admission or interrupted durable compaction
+is reported to the error journal and retried after one minute while the
+same acknowledgement round is still valid. A completed round can retry
+the commit without asking editors to acknowledge again. A retry is bound
+to the exact current state and cannot create another round after that
+one expires; this avoids repeatedly extending an editor's freeze solely
+because local maintenance failed. A failed preparation does not leave
+a phantom active round, and session retirement cancels pending timers.
+
 ## Why ordinary `GroupMessage` is not sufficient yet
 
 The current group message signs `groupId/author/seq/body/policyVersion/time`.
