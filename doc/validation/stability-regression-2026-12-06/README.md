@@ -140,3 +140,13 @@ Logs and synthetic test results:
 `/private/tmp/xveil-stability-opt-in.ItjGp0/` (private, not shipped).
 All owned test processes exited. No Windows/Android hardware
 qualification or production changes were performed in this run.
+
+The headless runtime's opt-in native test also passed (25 seconds).
+The test fixture now explicitly disables bundled seeds and all public
+meeting points in both daemon configurations rather than relying on
+fresh identity defaults. It exercises the real daemon API, persisted
+identity, group and message reopen, local contact admission and
+message receipt. Its shutdown removes the first runtime's leased
+directory contents and closes all runtime instances. Evidence:
+`headless-local.log` in the same opt-in directory. Production code
+was unchanged by this fixture adjustment.

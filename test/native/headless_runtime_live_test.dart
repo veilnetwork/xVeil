@@ -109,6 +109,8 @@ void main() {
         apiPort: 0,
         anonymous: false,
         bootstrapPeers: const [],
+        useBundledSeeds: false,
+        meetingPoints: const [],
       );
       const token = 'headless-live-token-0123456789abcdef0123456789';
       HeadlessRuntime? first;
@@ -182,6 +184,8 @@ void main() {
           apiPort: 0,
           anonymous: false,
           bootstrapPeers: const [],
+          useBundledSeeds: false,
+          meetingPoints: const [],
         );
         const peerToken = 'headless-peer-token-0123456789abcdef0123456789';
         peer = await HeadlessRuntime.start(
