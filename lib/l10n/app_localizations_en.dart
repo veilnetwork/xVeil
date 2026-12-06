@@ -4764,6 +4764,14 @@ class AppL10nEn extends AppL10n {
       'That contact has not accepted yet, so nothing was sent';
 
   @override
+  String get oproxyShareSendRefused =>
+      'The link was not sent or saved. Try again.';
+
+  @override
+  String get oproxyShareSendUnconfirmed =>
+      'The link was saved in the chat, but network submission was not confirmed. Check the chat before resending.';
+
+  @override
   String get oproxyName => 'Name';
 
   @override

@@ -9,6 +9,7 @@ import '../api/attachment_downloads.dart';
 import '../api/blob_sources.dart';
 import '../api/direct_file_api.dart';
 import '../api/group_api_adapter.dart';
+import '../api/text_submission.dart';
 import '../api/webhook_pump.dart';
 import '../core/async_tasks.dart';
 import '../core/cleanup_legs.dart';
@@ -866,14 +867,7 @@ class HeadlessRuntime {
     MessagingService messaging,
     String toHex,
     String body,
-  ) async {
-    try {
-      await messaging.sendText(NodeId.fromHex(toHex), body);
-      return null;
-    } catch (e) {
-      return '$e';
-    }
-  }
+  ) => submitApiText(() => messaging, toHex, body);
 
   /// The headless twin of `ApiServerController._requestContact`, and it carried
   /// the same defect: a bare node id was accepted and answered `ok`, having

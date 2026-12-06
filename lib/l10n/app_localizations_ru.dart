@@ -4806,6 +4806,14 @@ class AppL10nRu extends AppL10n {
       'Контакт ещё не подтвердил, поэтому ничего не отправлено';
 
   @override
+  String get oproxyShareSendRefused =>
+      'Ссылка не отправлена и не сохранена. Попробуйте снова.';
+
+  @override
+  String get oproxyShareSendUnconfirmed =>
+      'Ссылка сохранена в чате, но отправка в сеть не подтверждена. Проверьте чат перед повторной отправкой.';
+
+  @override
   String get oproxyName => 'Название';
 
   @override

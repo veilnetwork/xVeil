@@ -42,7 +42,7 @@ void main() {
     expectBefore(
       source,
       'current.status != ContactStatus.accepted',
-      'sendText(chosen.nodeId, uri)',
+      'sendText(',
     );
   });
 

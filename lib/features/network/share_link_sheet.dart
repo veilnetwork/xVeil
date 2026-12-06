@@ -8,6 +8,8 @@ import '../../domain/chat.dart';
 import '../../l10n/app_localizations.dart';
 import '../common/shown_cause.dart';
 import '../../state/messaging_providers.dart';
+import '../../state/app_controller.dart';
+import '../../state/identity_guard.dart';
 
 /// Hand a link to somebody: the link, a QR of it, and the contact list.
 ///
@@ -50,23 +52,45 @@ class _ShareLinkSheetState extends ConsumerState<ShareLinkSheet> {
   /// contact" with no contacts produced nothing visible at all. A button that
   /// answers in a place the person cannot see has not answered.
   String? _notice;
+  bool _busy = false;
+  late final IdentityLease _lease;
+
+  @override
+  void initState() {
+    super.initState();
+    _lease = ref.leaseIdentity();
+  }
+
+  bool get _current => mounted && ref.holdsIdentity(_lease);
+
+  void _dismissObsolete(BuildContext routeContext) {
+    final route = ModalRoute.of(routeContext);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!routeContext.mounted || _current || route?.isActive != true) return;
+      Navigator.of(routeContext).removeRoute(route!);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
+    ref.watch(appControllerProvider);
+    if (!_current) {
+      _dismissObsolete(context);
+      return const SizedBox.shrink();
+    }
+    // Keep the contacts stream active even when the chat list is not mounted.
+    ref.watch(conversationsProvider);
     final uri = widget.uri;
 
     return SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              widget.title,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
+            Text(widget.title, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 4),
             // Admission is a SEPARATE decision on the server. Sending the link
             // to someone who is not on the allowlist gives them something that
@@ -98,13 +122,28 @@ class _ShareLinkSheetState extends ConsumerState<ShareLinkSheet> {
               children: [
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: () async {
-                      await Clipboard.setData(ClipboardData(text: uri));
-                      if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(l.chatLinkCopied)),
-                      );
-                    },
+                    onPressed: _busy
+                        ? null
+                        : () async {
+                            if (!_current) return;
+                            try {
+                              await Clipboard.setData(ClipboardData(text: uri));
+                            } catch (e) {
+                              if (_current) {
+                                setState(
+                                  () => _notice = shownCause(
+                                    e,
+                                    kind: 'link-copy',
+                                  ),
+                                );
+                              }
+                              return;
+                            }
+                            if (!context.mounted || !_current) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(l.chatLinkCopied)),
+                            );
+                          },
                     icon: const Icon(Icons.copy),
                     label: Text(l.linkCopy),
                   ),
@@ -112,7 +151,7 @@ class _ShareLinkSheetState extends ConsumerState<ShareLinkSheet> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: FilledButton.icon(
-                    onPressed: () => _sendToContact(uri),
+                    onPressed: _busy ? null : () => _sendToContact(uri),
                     icon: const Icon(Icons.send),
                     label: Text(l.oproxyShareSend),
                   ),
@@ -126,10 +165,35 @@ class _ShareLinkSheetState extends ConsumerState<ShareLinkSheet> {
   }
 
   Future<void> _sendToContact(String uri) async {
+    if (!_current || _busy) return;
+    setState(() {
+      _notice = null;
+      _busy = true;
+    });
+    try {
+      await _chooseAndSend(uri);
+    } finally {
+      if (_current) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _chooseAndSend(String uri) async {
     final l = AppL10n.of(context);
-    setState(() => _notice = null);
-    final conversations =
-        ref.read(conversationsProvider).value ?? const <Conversation>[];
+    try {
+      await ref
+          .read(conversationsProvider.future)
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {
+      if (_current) setState(() => _notice = l.errorLoadFailed);
+      return;
+    }
+    if (!mounted || !_current) return;
+    final registry = ref.read(conversationsProvider);
+    if (registry.isLoading || registry.hasError || registry.asData == null) {
+      setState(() => _notice = l.errorLoadFailed);
+      return;
+    }
+    final conversations = registry.asData!.value;
     // ACCEPTED only, not merely "not blocked".
     //
     // `sendText` has a consent gate and returns silently for anything else, so
@@ -148,37 +212,57 @@ class _ShareLinkSheetState extends ConsumerState<ShareLinkSheet> {
     final chosen = await showAppModalBottomSheet<Contact>(
       context: context,
       isScrollControlled: true,
-      builder: (sheet) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            ListTile(
-              title: Text(
-                l.oproxyShareSend,
-                style: Theme.of(sheet).textTheme.titleMedium,
-              ),
-            ),
-            for (final contact in contacts)
-              ListTile(
-                leading: const Icon(Icons.person_outline),
-                title: Text(contact.name ?? contact.nodeId.hex.substring(0, 8)),
-                subtitle: Text(
-                  contact.nodeId.hex,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+      builder: (sheet) => Consumer(
+        builder: (sheet, pickerRef, _) {
+          pickerRef.watch(appControllerProvider);
+          pickerRef.watch(conversationsProvider);
+          if (!_current) {
+            _dismissObsolete(sheet);
+            return const SizedBox.shrink();
+          }
+          return SafeArea(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                ListTile(
+                  title: Text(
+                    l.oproxyShareSend,
+                    style: Theme.of(sheet).textTheme.titleMedium,
+                  ),
                 ),
-                onTap: () => Navigator.of(sheet).pop(contact),
-              ),
-          ],
-        ),
+                for (final contact in contacts)
+                  ListTile(
+                    leading: const Icon(Icons.person_outline),
+                    title: Text(
+                      contact.name ?? contact.nodeId.hex.substring(0, 8),
+                    ),
+                    subtitle: Text(
+                      contact.nodeId.hex,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                      ),
+                    ),
+                    onTap: () => Navigator.of(sheet).pop(contact),
+                  ),
+              ],
+            ),
+          );
+        },
       ),
     );
-    if (chosen == null || !mounted) return;
+    if (chosen == null || !_current) return;
     // Asked again, from the list as it stands NOW. The picker was built before
     // it was shown, and a contact can be un-accepted while it is open — after
     // which the send is a silent no-op and this would still say it went.
-    final current = (ref.read(conversationsProvider).value ?? const <Conversation>[])
+    final latest = ref.read(conversationsProvider);
+    if (latest.isLoading || latest.hasError || latest.asData == null) {
+      setState(() => _notice = l.errorLoadFailed);
+      return;
+    }
+    final current = latest.asData!.value
         .map((c) => c.peer)
         .where((c) => c.nodeId == chosen.nodeId)
         .firstOrNull;
@@ -186,19 +270,24 @@ class _ShareLinkSheetState extends ConsumerState<ShareLinkSheet> {
       setState(() => _notice = l.oproxyShareNotAccepted);
       return;
     }
+    var stored = false;
+    var sent = false;
     try {
-      await ref
+      sent = await ref
           .read(messagingServiceProvider)
-          .sendText(chosen.nodeId, uri);
+          .sendText(chosen.nodeId, uri, onStored: () => stored = true);
     } catch (error) {
-      if (!mounted) return;
-      // Through shownCause, never raw: a send failure quotes node ids, and a
-      // message carrying one goes into whatever screenshot the person sends
-      // while asking for help. In the sheet, not a snackbar — see [_notice].
-      setState(() => _notice = shownCause(error, kind: 'oproxy-share'));
+      if (!_current) return;
+      if (!stored) {
+        setState(() => _notice = shownCause(error, kind: 'oproxy-share'));
+        return;
+      }
+    }
+    if (!mounted || !_current) return;
+    if (!sent && !stored) {
+      setState(() => _notice = l.oproxyShareSendRefused);
       return;
     }
-    if (!mounted) return;
     // The messenger is taken BEFORE the sheet closes, and this ONE message is a
     // snackbar rather than a [_notice]: the sheet is about to go away, so there
     // is nowhere in it left to read. Looking the messenger up through a context
@@ -209,7 +298,11 @@ class _ShareLinkSheetState extends ConsumerState<ShareLinkSheet> {
     messenger.showSnackBar(
       SnackBar(
         content: Text(
-          l.oproxyShareSent(chosen.name ?? chosen.nodeId.hex.substring(0, 8)),
+          sent
+              ? l.oproxyShareSent(
+                  chosen.name ?? chosen.nodeId.hex.substring(0, 8),
+                )
+              : l.oproxyShareSendUnconfirmed,
         ),
       ),
     );

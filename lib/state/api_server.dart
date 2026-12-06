@@ -13,6 +13,7 @@ import '../api/blob_sources.dart';
 import '../api/cloud_api_adapter.dart';
 import '../api/direct_file_api.dart';
 import '../api/group_api_adapter.dart';
+import '../api/text_submission.dart';
 import '../api/webhook_pump.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
@@ -309,25 +310,8 @@ class ApiServerController extends Notifier<ApiConfig> {
 
   /// Send a text message to [toHex] via the messaging service. Returns null on
   /// success, or an error string (bad peer / send failure).
-  Future<String?> _send(String toHex, String text) async {
-    final NodeId peer;
-    try {
-      peer = NodeId.fromHex(toHex);
-    } catch (_) {
-      return 'invalid peer';
-    }
-    try {
-      final sent = await ref
-          .read(messagingServiceProvider)
-          .sendText(peer, text);
-      return sent
-          ? null
-          : 'not sent — the peer is not an accepted contact, or the text is '
-                'empty';
-    } catch (e) {
-      return '$e';
-    }
-  }
+  Future<String?> _send(String toHex, String text) =>
+      submitApiText(() => ref.read(messagingServiceProvider), toHex, text);
 
   /// The most-recent [limit] messages of the conversation with [peerHex].
   Future<List<Map<String, dynamic>>> _messages(

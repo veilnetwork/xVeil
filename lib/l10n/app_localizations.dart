@@ -8318,6 +8318,18 @@ abstract class AppL10n {
   /// **'That contact has not accepted yet, so nothing was sent'**
   String get oproxyShareNotAccepted;
 
+  /// No description provided for @oproxyShareSendRefused.
+  ///
+  /// In en, this message translates to:
+  /// **'The link was not sent or saved. Try again.'**
+  String get oproxyShareSendRefused;
+
+  /// No description provided for @oproxyShareSendUnconfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'The link was saved in the chat, but network submission was not confirmed. Check the chat before resending.'**
+  String get oproxyShareSendUnconfirmed;
+
   /// No description provided for @oproxyName.
   ///
   /// In en, this message translates to:

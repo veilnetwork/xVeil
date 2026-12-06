@@ -1899,6 +1899,8 @@
   "oproxyShareSent": "Enviado a {name}",
   "oproxyShareNoContacts": "Aún no hay contactos a quien enviarlo",
   "oproxyShareNotAccepted": "Ese contacto aún no ha aceptado, así que no se envió nada",
+  "oproxyShareSendRefused": "El enlace no se envió ni se guardó. Inténtalo de nuevo.",
+  "oproxyShareSendUnconfirmed": "El enlace se guardó en el chat, pero no se confirmó el envío a la red. Comprueba el chat antes de reenviarlo.",
   "oproxyName": "Nombre",
   "oproxyEmpty": "Añade antes al menos una salida oproxy.",
   "oproxyNoDefault": "No hay ningún oproxy predeterminado configurado",
