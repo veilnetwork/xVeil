@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../core/log.dart';
 
 /// A playback request owns its observations, not the platform's completion
@@ -111,3 +113,112 @@ final class PlaybackRetirements<T extends Object> {
     return results.every((released) => released) && _owned.isEmpty;
   }
 }
+
+/// One user-visible media playback owner per application container. Native
+/// call audio is deliberately outside this coordinator: playing a clip must
+/// not hang up or change an in-progress call.
+final class PlaybackClaim {
+  PlaybackClaim._(this._revoke, this._drain);
+  final void Function() _revoke;
+  final Future<bool> Function() _drain;
+  bool _active = true;
+  bool _revokeFailed = false;
+  bool get active => _active;
+}
+
+final class PlaybackCoordinator {
+  PlaybackClaim? _current;
+  bool _covered = false;
+  Object _privacyEpoch = Object();
+  Object get privacyEpoch => _privacyEpoch;
+  final _retiring = <PlaybackClaim, Future<bool>?>{};
+
+  PlaybackClaim acquire({
+    required void Function() revoke,
+    required Future<bool> Function() drain,
+    Object? privacyEpoch,
+  }) {
+    if (_covered ||
+        (privacyEpoch != null && !identical(privacyEpoch, _privacyEpoch))) {
+      return PlaybackClaim._(revoke, drain).._active = false;
+    }
+    final previous = _current;
+    final claim = _current = PlaybackClaim._(revoke, drain);
+    if (previous != null) _retire(previous, revoke: true);
+    return claim;
+  }
+
+  /// A local owner has already fenced its own UI and submitted native close.
+  void release(PlaybackClaim claim) => _retire(claim, revoke: false);
+
+  void cover() {
+    _covered = true;
+    stopForPrivacy();
+  }
+
+  void uncover() => _covered = false;
+
+  void stopForPrivacy() {
+    _privacyEpoch = Object();
+    final current = _current;
+    if (current != null) _retire(current, revoke: true);
+  }
+
+  void _retire(PlaybackClaim claim, {required bool revoke}) {
+    if (!claim.active) return;
+    claim._active = false;
+    if (identical(_current, claim)) _current = null;
+    _retiring[claim] = null;
+    if (revoke) {
+      try {
+        claim._revoke();
+      } catch (_) {
+        // An unconfirmed retirement is not permission to start new audio.
+        claim._revokeFailed = true;
+        devLog(() => 'xVeil[playback]: owner retirement failed');
+      }
+    }
+    unawaited(_drain(claim));
+  }
+
+  Future<bool> _drain(PlaybackClaim claim) {
+    final pending = _retiring[claim];
+    if (pending != null) return pending;
+    final result = Completer<bool>();
+    _retiring[claim] = result.future;
+    unawaited(
+      Future<bool>.sync(claim._drain).then<void>(
+        (released) {
+          final confirmed = released && !claim._revokeFailed;
+          if (confirmed) {
+            _retiring.remove(claim);
+          } else {
+            _retiring[claim] = null;
+          }
+          result.complete(confirmed);
+        },
+        onError: (Object _, StackTrace _) {
+          _retiring[claim] = null;
+          result.complete(false);
+        },
+      ),
+    );
+    return result.future;
+  }
+
+  /// Join actual native release, not a caller's observation timeout. A later
+  /// claim cannot skip an earlier unresolved release by superseding a waiter.
+  Future<bool> waitForAdmission(PlaybackClaim claim) async {
+    if (!identical(_current, claim) || !claim.active) return false;
+    final retired = _retiring.keys.toList();
+    final results = await Future.wait(retired.map(_drain));
+    return identical(_current, claim) &&
+        claim.active &&
+        results.every((released) => released) &&
+        _retiring.isEmpty;
+  }
+}
+
+final playbackCoordinatorProvider = Provider<PlaybackCoordinator>(
+  (ref) => PlaybackCoordinator(),
+);

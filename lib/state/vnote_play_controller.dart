@@ -109,6 +109,8 @@ class VnotePlayController extends Notifier<VnotePlayState> {
   final _retirements = PlaybackRetirements<VoicePlayer>((p) => p.dispose());
   Timer? _poll;
   PlaybackAttempt? _attempt;
+  PlaybackClaim? _claim;
+  PlaybackCoordinator? _coordinator;
   PlaybackAttempt? _ticking;
   String? _openingId;
 
@@ -154,12 +156,25 @@ class VnotePlayController extends Notifier<VnotePlayState> {
     if (_openingId == messageId) return;
     _stopPlayer();
     final a = _attempt = PlaybackAttempt();
+    final coordinator = ref.read(playbackCoordinatorProvider);
+    _coordinator = coordinator;
+    final claim = _claim = coordinator.acquire(
+      revoke: () {
+        if (_current(a)) stopForPrivacy();
+      },
+      drain: _retirements.drain,
+    );
     _openingId = messageId;
     state = const VnotePlayState();
     try {
       final storage = ref.read(storageProvider);
       final frameFactory = ref.read(vnoteFramePlayerFactoryProvider);
       final audioFactory = ref.read(voicePlayerFactoryProvider);
+      final admitted = await a.observe(
+        () => coordinator.waitForAdmission(claim),
+      );
+      if (!_current(a)) return;
+      if (admitted != true) return _fail(a);
       final released = await a.observe(_retirements.drain);
       if (!_current(a)) return;
       if (released != true) return _fail(a);
@@ -271,6 +286,9 @@ class VnotePlayController extends Notifier<VnotePlayState> {
       devLog(() => 'xVeil[playback]: video note frame disposal failed');
     }
     frame.value = null;
+    final claim = _claim;
+    _claim = null;
+    if (claim != null) _coordinator?.release(claim);
   }
 
   void stopForPrivacy() {

@@ -13,6 +13,9 @@ import '../core/capture_resource_lifetime.dart';
 import '../core/local_authentication.dart';
 import '../domain/screen_lock.dart';
 import 'providers.dart';
+import 'owned_playback.dart';
+import 'voice_record_controller.dart';
+import 'vnote_record_controller.dart';
 
 /// Checks the password that lifts the screen lock, without closing anything.
 ///
@@ -194,6 +197,9 @@ class ScreenLockController extends Notifier<ScreenLockState> {
     ref.onDispose(() => storage.isOpen);
     // A background-window challenge survives a storage view switch. Only
     // the access owner may restore its verifier after that switch.
+    if (_protectedBackgroundWindow == null) {
+      ref.read(playbackCoordinatorProvider).uncover();
+    }
     return ScreenLockState(
       locked: _protectedBackgroundWindow != null,
       backgroundWindow: _protectedBackgroundWindow,
@@ -314,6 +320,7 @@ class ScreenLockController extends Notifier<ScreenLockState> {
     _verifier = null;
     _leftForegroundAt = null;
     _protectedBackgroundWindow = null;
+    ref.read(playbackCoordinatorProvider).uncover();
     state = state.copyWith(
       locked: false,
       clearBackgroundWindow: true,
@@ -380,6 +387,9 @@ class ScreenLockController extends Notifier<ScreenLockState> {
         (Object _) => devLog(() => 'attachment privacy cleanup incomplete'),
       ),
     );
+    ref.read(playbackCoordinatorProvider).cover();
+    ref.read(voiceRecordControllerProvider.notifier).stopForPrivacy();
+    ref.read(vnoteRecordControllerProvider.notifier).stopForPrivacy();
     state = state.copyWith(locked: true, wrongPassword: false);
   }
 
@@ -459,6 +469,7 @@ class ScreenLockController extends Notifier<ScreenLockState> {
     _failures = 0;
     _blockedUntil = Duration.zero;
     _protectedBackgroundWindow = null;
+    ref.read(playbackCoordinatorProvider).uncover();
     state = state.copyWith(
       locked: false,
       clearBackgroundWindow: true,
@@ -602,6 +613,7 @@ class ScreenLockController extends Notifier<ScreenLockState> {
       }
       _failures = 0;
       _blockedUntil = Duration.zero;
+      ref.read(playbackCoordinatorProvider).uncover();
       state = state.copyWith(locked: false, wrongPassword: false);
       return true;
     } finally {

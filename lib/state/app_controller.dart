@@ -84,6 +84,7 @@ import 'notifications.dart';
 import 'vnote_play_controller.dart';
 import 'vnote_record_controller.dart';
 import 'voice_play_controller.dart';
+import 'owned_playback.dart';
 import 'voice_record_controller.dart';
 import '../core/capture_resource_lifetime.dart';
 import 'providers.dart';
@@ -4151,6 +4152,7 @@ class AppController extends Notifier<AppState> {
         (Object _) => devLog(() => 'attachment privacy cleanup incomplete'),
       ),
     );
+    ref.read(playbackCoordinatorProvider).stopForPrivacy();
     ref.read(voicePlayControllerProvider.notifier).stopForPrivacy();
     ref.read(vnotePlayControllerProvider.notifier).stopForPrivacy();
     ref.read(voiceRecordControllerProvider.notifier).stopForPrivacy();

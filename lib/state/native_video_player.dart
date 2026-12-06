@@ -97,6 +97,7 @@ class NativeVideoPlayer extends ChangeNotifier {
   bool _ended = false;
   bool _disposed = false;
   bool _failed = false;
+  bool _frameReleaseFailed = false;
   final _operations = PlaybackAttempt();
   final _audioRetirements = PlaybackRetirements<VoicePlayer>(
     (p) => p.dispose(),
@@ -504,8 +505,16 @@ class NativeVideoPlayer extends ChangeNotifier {
     try {
       frames?.dispose();
     } catch (_) {
+      _frameReleaseFailed = true;
       devLog(() => 'xVeil[video]: frame window disposal failed');
     }
+  }
+
+  /// Disposal initiates native release synchronously; a successor may wait
+  /// for the audio backend's actual completion without keeping this UI alive.
+  Future<bool> waitForRelease() async {
+    final audioReleased = await _audioRetirements.drain();
+    return _disposed && audioReleased && !_frameReleaseFailed;
   }
 
   @override

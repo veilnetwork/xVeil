@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:veil_media/veil_media.dart';
 import 'package:xveil/state/owned_playback.dart';
 import 'package:xveil/state/providers.dart';
+import 'package:xveil/state/screen_lock_controller.dart';
 import 'package:xveil/state/voice_play_controller.dart';
 import 'package:xveil/state/vnote_play_controller.dart';
 
@@ -115,6 +116,81 @@ class _Harness {
 }
 
 void main() {
+  test('cover rejects new and stale deferred claims', () async {
+    final c = PlaybackCoordinator();
+    final epoch = c.privacyEpoch;
+    PlaybackClaim claim({Object? epoch}) =>
+        c.acquire(revoke: () {}, drain: () async => true, privacyEpoch: epoch);
+    final old = claim();
+    expect(await c.waitForAdmission(old), isTrue);
+    c.cover();
+    expect(old.active, isFalse);
+    expect(await c.waitForAdmission(claim()), isFalse);
+    c.uncover();
+    expect(await c.waitForAdmission(claim(epoch: epoch)), isFalse);
+    expect(await c.waitForAdmission(claim()), isTrue);
+  });
+
+  for (final video in [false, true]) {
+    testWidgets('alternating media joins previous native release ($video)', (
+      tester,
+    ) async {
+      final old = _Player()..disposeGate = Completer<void>();
+      final next = _Player();
+      final h = _Harness(video, [old, next]);
+      await h.init();
+      try {
+        await h.toggle('old');
+        final pending = video
+            ? h.c
+                  .read(voicePlayControllerProvider.notifier)
+                  .toggleBytes('next', Uint8List(1))
+            : h.c
+                  .read(vnotePlayControllerProvider.notifier)
+                  .toggle('next', 'clip');
+        await tester.pump();
+        expect(h.id, isNull);
+        expect(old.disposed, 1);
+        expect(h.factories, 1);
+        expect(next.started, 0);
+        old.disposeGate!.complete();
+        await pending;
+        expect(next.started, 1);
+        expect(h.id, isNull);
+      } finally {
+        h.c.dispose();
+        await tester.pump();
+      }
+    });
+
+    testWidgets(
+      'screen cover retires and denies playback until unlock ($video)',
+      (tester) async {
+        final old = _Player(), next = _Player();
+        final h = _Harness(video, [old, next]);
+        await h.init();
+        try {
+          final lock = h.c.read(screenLockProvider.notifier);
+          lock.rememberPassword('fixture');
+          await h.toggle('old');
+          expect(lock.guardBackgroundWindow(), isTrue);
+          expect(h.c.read(screenLockProvider).locked, isTrue);
+          expect(old.disposed, 1);
+          expect(h.id, isNull);
+          await h.toggle('blocked');
+          expect(h.factories, 1);
+          expect(h.id, isNull);
+          expect(lock.tryUnlock('fixture'), isTrue);
+          await h.toggle('next');
+          expect(h.id, 'next');
+          expect(next.started, 1);
+        } finally {
+          h.c.dispose();
+          await tester.pump();
+        }
+      },
+    );
+  }
   for (final video in [false, true]) {
     testWidgets('lock retires player while native start is pending ($video)', (
       tester,

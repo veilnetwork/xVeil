@@ -87,6 +87,11 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   final _server = LocalMediaServer();
   final _retired = Completer<void>();
   final _attempt = PlaybackAttempt();
+  late final PlaybackCoordinator _coordinator;
+  late final Object _openingEpoch;
+  PlaybackClaim? _claim;
+  Future<bool>? _releaseConfirmation;
+  Future<bool>? _sourceRelease;
   RangeSource? _pendingSource;
   late final Storage _storage;
   VideoPlayerController? _opening;
@@ -106,18 +111,36 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   void initState() {
     super.initState();
     _storage = widget.ownerStorage;
+    _coordinator = ref.read(playbackCoordinatorProvider);
+    _openingEpoch = _coordinator.privacyEpoch;
     ref.listenManual(storageProvider, (_, next) {
       if (identical(next, _storage) || _retired.isCompleted) return;
       _retirePlayback();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        final route = ModalRoute.of(context);
-        if (route != null && route.isActive && !route.isFirst) {
-          route.navigator?.removeRoute(route);
-        }
-      });
+      _closeRetiredRoute();
     }, fireImmediately: true);
-    if (!_retired.isCompleted) unawaited(_load());
+    // Claiming may notify an inline player's provider. Do not mutate that
+    // provider during the route's widget initialization/build.
+    scheduleMicrotask(() {
+      if (_isCurrent) unawaited(_load());
+    });
+  }
+
+  void _closeRetiredRoute() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final route = ModalRoute.of(context);
+      if (route != null && route.isActive && !route.isFirst) {
+        route.navigator?.removeRoute(route);
+      }
+    });
+  }
+
+  void _superseded() {
+    _retirePlayback();
+    if (mounted) {
+      setState(() {});
+      _closeRetiredRoute();
+    }
   }
 
   bool get _isCurrent =>
@@ -135,6 +158,20 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
 
   Future<void> _load() async {
     try {
+      final claim = _claim = _coordinator.acquire(
+        privacyEpoch: _openingEpoch,
+        revoke: _superseded,
+        drain: () => _releaseConfirmation ?? Future.value(false),
+      );
+      if (!claim.active) {
+        _superseded();
+        return;
+      }
+      final admitted = await _attempt.observe(
+        () => _coordinator.waitForAdmission(claim),
+      );
+      if (!_isCurrent) return;
+      if (admitted != true) throw StateError('Previous player did not release');
       if (_useNative) {
         await _loadNative();
         return;
@@ -149,7 +186,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
           return;
         }
         if (source == null) {
-          setState(() => _error = StateError('blob missing'));
+          _fail(StateError('blob missing'));
           return;
         }
         // The server takes ownership and disposes it on stop().
@@ -256,7 +293,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       return;
     }
     if (source == null) {
-      setState(() => _error = StateError('blob missing'));
+      _fail(StateError('blob missing'));
       return;
     }
     _pendingSource = source;
@@ -271,18 +308,15 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
             : null,
       );
       bytes = await drainRangeSource(guarded, limit: kNativeVideoMaxBytes);
-    } on RangeSourceTooLarge catch (e) {
-      if (_isCurrent) setState(() => _error = e);
-      return;
     } finally {
       if (identical(_pendingSource, source)) {
         _pendingSource = null;
-        unawaited(_release(source.dispose));
+        _sourceRelease = _release(source.dispose);
       }
     }
     if (!_isCurrent) return;
     if (bytes == null) {
-      setState(() => _error = StateError('blob missing'));
+      _fail(StateError('blob missing'));
       return;
     }
     final native = await NativeVideoPlayer.open(
@@ -299,6 +333,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       // Honest boundary: the codec-stripped native layer plays WebM (VP8 +
       // Opus). H.264/mp4 attachments cannot decode on Linux — say so.
       setState(() => _unsupported = true);
+      _releasePlayback();
       return;
     }
     setState(() => _native = native);
@@ -312,32 +347,48 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   }
 
   void _releasePlayback() {
+    if (_releaseConfirmation != null) return;
     _attempt.retire();
     final source = _pendingSource;
     _pendingSource = null;
-    if (source != null) unawaited(_release(source.dispose));
-    // Close the source even if the native widget is still initializing or
-    // its platform dispose call never returns.
-    unawaited(_release(_server.stop));
     final controller = _opening ?? _controller;
     _opening = null;
     _controller = null;
-    if (controller != null) {
-      controller.removeListener(_platformChanged);
-      unawaited(_release(controller.dispose));
-    }
     final native = _native;
     _native = null;
-    native?.dispose();
+    if (controller != null) controller.removeListener(_platformChanged);
+    final releases = <Future<bool>>[
+      ?_sourceRelease,
+      if (source != null) _release(source.dispose),
+      _release(_server.stop),
+      if (controller != null) _release(controller.dispose),
+    ];
+    if (native != null) {
+      try {
+        native.dispose();
+        releases.add(native.waitForRelease());
+      } catch (_) {
+        releases.add(Future.value(false));
+      }
+    }
+    _releaseConfirmation = Future.wait(releases).then(
+      (results) => results.every((released) => released),
+      onError: (Object _) => false,
+    );
+    final claim = _claim;
+    _claim = null;
+    if (claim != null) _coordinator.release(claim);
   }
 
-  Future<void> _release(Future<void> Function() close) async {
+  Future<bool> _release(Future<void> Function() close) async {
     try {
       await close();
+      return true;
     } catch (error) {
       devLog(
         () => 'xVeil[video]: playback cleanup failed (${error.runtimeType})',
       );
+      return false;
     }
   }
 
