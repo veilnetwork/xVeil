@@ -278,6 +278,17 @@ void main() {
   });
   tearDown(() => storage.close());
 
+  test('unreadable sync history does not perform file operations', () async {
+    final raw = Uint8List.fromList(utf8.encode('{"base":[null]}'));
+    await storage.storeFile('foldersync.state.v1:p1', raw);
+    disk.files['new.txt'] = 'fixture';
+    await expectLater(engine.runOnce(pair),
+        throwsA(isA<FolderSyncMetadataUnreadable>()));
+    expect(disk.calls, isEmpty);
+    expect(cloud.calls, isEmpty);
+    expect(await storage.loadFile('foldersync.state.v1:p1'), raw);
+  });
+
   test(
     'timed out scans keep one worker and recover when it releases',
     () async {

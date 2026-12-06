@@ -7271,6 +7271,21 @@ class AppL10nEn extends AppL10n {
   String get folderSyncEmpty => 'No folders are being mirrored yet.';
 
   @override
+  String get folderSyncRegistryLoading => 'Reading saved folder sync settings…';
+
+  @override
+  String get folderSyncRegistryUnreadable =>
+      'Could not read the saved folder sync list. No changes were written. Try again.';
+
+  @override
+  String get folderSyncHistoryUnreadable =>
+      'Could not read this folder’s sync history. Sync is paused for this folder until the history can be read.';
+
+  @override
+  String get folderSyncChangeFailed =>
+      'Could not save the folder sync change. Check storage and try again.';
+
+  @override
   String get folderSyncAdd => 'Add a folder';
 
   @override

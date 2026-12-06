@@ -12710,6 +12710,30 @@ abstract class AppL10n {
   /// **'No folders are being mirrored yet.'**
   String get folderSyncEmpty;
 
+  /// No description provided for @folderSyncRegistryLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading saved folder sync settings…'**
+  String get folderSyncRegistryLoading;
+
+  /// No description provided for @folderSyncRegistryUnreadable.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read the saved folder sync list. No changes were written. Try again.'**
+  String get folderSyncRegistryUnreadable;
+
+  /// No description provided for @folderSyncHistoryUnreadable.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read this folder’s sync history. Sync is paused for this folder until the history can be read.'**
+  String get folderSyncHistoryUnreadable;
+
+  /// No description provided for @folderSyncChangeFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save the folder sync change. Check storage and try again.'**
+  String get folderSyncChangeFailed;
+
   /// No description provided for @folderSyncAdd.
   ///
   /// In en, this message translates to:

@@ -35,6 +35,7 @@ class FolderSyncPairView {
     this.rootRefusal,
     this.readIssue,
     this.writeIssue,
+    this.metadataUnreadable = false,
   });
 
   final FolderSyncPair pair;
@@ -45,7 +46,10 @@ class FolderSyncPairView {
   final FolderSyncRefusal? rootRefusal;
   final FolderSyncFileIssue? readIssue;
   final FolderSyncFileIssue? writeIssue;
+  final bool metadataUnreadable;
 }
+
+enum FolderSyncRegistryStatus { loading, ready, unavailable }
 
 /// Owns the configured pairs and runs their passes.
 ///
@@ -58,6 +62,9 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
   Object _buildToken = Object();
   int _reloadTicket = 0;
   bool _admitted = false;
+  FolderSyncRegistryStatus _registryStatus = FolderSyncRegistryStatus.ready;
+  FolderSyncRegistryStatus get registryStatus => _registryStatus;
+  Timer? _registryRetry;
   final Map<String, FolderSyncRefusal> _rootRefusals = {};
 
   /// Long enough that a save, an unpack or our own downloads settle into one
@@ -106,8 +113,15 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
     _scheduler = null;
     final token = _buildToken = Object();
     _admitted = ref.watch(folderSyncAdmissionProvider);
+    _registryStatus = _admitted
+        ? FolderSyncRegistryStatus.loading
+        : FolderSyncRegistryStatus.ready;
     ref.onDispose(() {
-      if (identical(_buildToken, token)) _buildToken = Object();
+      if (identical(_buildToken, token)) {
+        _buildToken = Object();
+        _registryRetry?.cancel();
+        _registryRetry = null;
+      }
     });
     if (!_admitted) return const [];
     _store = ref.watch(folderSyncStoreProvider);
@@ -193,10 +207,39 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
     final store = _store;
     final token = _buildToken;
     final ticket = ++_reloadTicket;
-    final pairs = await store.pairs();
+    final List<FolderSyncPair> pairs;
+    try {
+      pairs = await store.pairs();
+    } catch (error, stack) {
+      if (!_current(store, token) || ticket != _reloadTicket) return;
+      _recordBackgroundFailure(store, token, error, stack);
+      _registryStatus = FolderSyncRegistryStatus.unavailable;
+      state = <FolderSyncPairView>[];
+      _rewatch(const []);
+      // If the initial read failed there is no pair schedule to retry it.
+      // A separate bounded retry keeps automation recoverable without UI.
+      if (_scheduler != null) {
+        _registryRetry ??= Timer(const Duration(seconds: 30), () {
+          _registryRetry = null;
+          if (_current(store, token)) unawaited(reload());
+        });
+      }
+      return;
+    }
     final views = <FolderSyncPairView>[];
     for (final pair in pairs) {
-      final saved = await store.state(pair.id);
+      if (!_current(store, token) || ticket != _reloadTicket) return;
+      FolderSyncState saved;
+      var unreadable = false;
+      try {
+        saved = await store.state(pair.id);
+      } catch (error, stack) {
+        _recordBackgroundFailure(store, token, error, stack);
+        unreadable = true;
+        // This is display-only. The engine always loads its own authoritative
+        // history and refuses to act if that read fails.
+        saved = FolderSyncState.empty;
+      }
       views.add(
         FolderSyncPairView(
           pair: pair,
@@ -207,10 +250,14 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
           rootRefusal: _rootRefusals[pair.id],
           readIssue: saved.readIssue,
           writeIssue: saved.writeIssue,
+          metadataUnreadable: unreadable,
         ),
       );
     }
     if (!_current(store, token) || ticket != _reloadTicket) return;
+    _registryRetry?.cancel();
+    _registryRetry = null;
+    _registryStatus = FolderSyncRegistryStatus.ready;
     state = views;
     _rewatch([for (final view in views) view.pair]);
   }
@@ -507,6 +554,14 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
             throw const FolderFsFailure(FolderFsFailureKind.rootChanged);
           }
         },
+      );
+    } on FolderSyncMetadataUnreadable catch (error, stack) {
+      _recordBackgroundFailure(store, token, error, stack);
+      return FolderSyncReport(
+        applied: const [],
+        failed: const [],
+        conflicts: const {},
+        refusedReason: 'metadataUnreadable',
       );
     } finally {
       _running.remove(key);

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/storage/folder_sync_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
+import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/domain/folder_sync.dart';
 
 import 'support/fake_hv_container.dart';
@@ -99,48 +100,88 @@ void main() {
     expect(read.pendingConflicts, isEmpty);
   });
 
-  test('a corrupt record degrades to empty — the SAFE direction', () async {
-    // With no base every file reads as new, so the next pass uploads and
-    // downloads but can never infer a deletion. Throwing here, or guessing,
-    // would be the dangerous alternative.
-    await storage.storeFile(
-      'foldersync.state.v1:p1',
-      Uint8List.fromList(utf8.encode('{not json at all')),
-    );
-    final read = await store.state('p1');
-    expect(read.base, isEmpty);
-    expect(read.pendingConflicts, isEmpty);
-
-    await storage.storeFile(
-      'foldersync.pairs.v1',
-      Uint8List.fromList(utf8.encode('[[[')),
-    );
-    expect(await store.pairs(), isEmpty);
+  test('corrupt metadata is not an editable empty snapshot', () async {
+    final bad = Uint8List.fromList(utf8.encode('{not json at all'));
+    await storage.storeFile('foldersync.state.v1:p1', bad);
+    await storage.storeFile('foldersync.pairs.v1', bad);
+    const unreadable = TypeMatcher<FolderSyncMetadataUnreadable>();
+    await expectLater(store.state('p1'), throwsA(unreadable));
+    await expectLater(store.pairs(), throwsA(unreadable));
+    var changed = false;
+    await expectLater(store.updatePairs((_) {
+      changed = true;
+      return [];
+    }), throwsA(unreadable));
+    await expectLater(store.updateState('p1', (_) {
+      changed = true;
+      return FolderSyncState.empty;
+    }), throwsA(unreadable));
+    expect(changed, isFalse);
+    expect(await storage.loadFile('foldersync.state.v1:p1'), bad);
+    expect(await storage.loadFile('foldersync.pairs.v1'), bad);
   });
 
-  test('rows that do not describe a file are dropped, the rest survive',
-      () async {
-    await storage.storeFile(
-      'foldersync.state.v1:p1',
-      Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({
-            'base': [
-              {'p': 'good.txt', 'c': 'cid', 's': 1, 'm': 2},
-              {'p': 'no-size.txt', 'c': 'cid'},
-              {'c': 'cid', 's': 1, 'm': 2},
-              'not even a map',
-            ],
-            'conflicts': ['x.txt', 42],
-          }),
-        ),
-      ),
-    );
+  test('one malformed row refuses the whole history', () async {
+    final raw = Uint8List.fromList(utf8.encode(jsonEncode({
+      'base': [
+        {'p': 'good.txt', 'c': 'cid', 's': 1, 'm': 2},
+        {'p': 'no-size.txt', 'c': 'cid'},
+      ],
+      'conflicts': ['x.txt'],
+    })));
+    await storage.storeFile('foldersync.state.v1:p1', raw);
+    await expectLater(store.state('p1'),
+        throwsA(isA<FolderSyncMetadataUnreadable>()));
+    expect(await storage.loadFile('foldersync.state.v1:p1'), raw);
+  });
 
-    final read = await store.state('p1');
+  test('a partial registry and invalid field types are refused', () async {
+    const key = 'foldersync.pairs.v1';
+    final valid = {'id': 'p1', 'local': '/fixture'};
+    for (final rows in [
+      [valid, {'id': 'bad'}],
+      [valid, valid],
+      [valid, {'id': 'p2', 'local': '/other', 'del': 'false'}],
+      [valid, {'id': 'p2', 'local': '/other', 'del': null}],
+      [valid, {'id': 'p2', 'local': '/other', 'folder': 7}],
+    ]) {
+      final raw = Uint8List.fromList(utf8.encode(jsonEncode(rows)));
+      await storage.storeFile(key, raw);
+      await expectLater(store.pairs(), throwsA(isA<FolderSyncMetadataUnreadable>()));
+      expect(await storage.loadFile(key), raw);
+    }
+    await storage.storeFile(key, Uint8List.fromList([0xff]));
+    await expectLater(store.pairs(), throwsA(isA<FolderSyncMetadataUnreadable>()));
+  });
 
-    expect(read.base.map((f) => f.path), ['good.txt']);
-    expect(read.pendingConflicts, {'x.txt'});
+  test('missing payload with recorded size is not an absent record', () async {
+    final partial = FolderSyncStore(_MissingPayloadStorage());
+    await expectLater(partial.pairs(), throwsA(isA<FolderSyncMetadataUnreadable>()));
+    await expectLater(partial.state('p1'), throwsA(isA<FolderSyncMetadataUnreadable>()));
+  });
+
+  test('legacy forgotten state and omitted optional fields remain readable', () async {
+    await storage.storeFile('foldersync.state.v1:old', Uint8List(0));
+    expect(await store.state('old'), same(FolderSyncState.empty));
+    await storage.storeFile('foldersync.pairs.v1', Uint8List.fromList(
+      utf8.encode('[{"id":"old","local":"/fixture"}]'),
+    ));
+    expect((await store.pairs()).single.deletePropagates, isTrue);
+    await storage.storeFile('foldersync.state.v1:old', Uint8List.fromList(
+      utf8.encode('{"base":[],"conflicts":null}'),
+    ));
+    await expectLater(store.state('old'), throwsA(isA<FolderSyncMetadataUnreadable>()));
+    await store.forget('old');
+    expect((await store.state('old')).base, isEmpty);
+  });
+
+  test('duplicate new pair cannot replace existing valid registry', () async {
+    const pair = FolderSyncPair(id: 'p', localPath: '/fixture');
+    await store.savePairs([pair]);
+    final before = await storage.loadFile('foldersync.pairs.v1');
+    await expectLater(store.updatePairs((rows) => [...rows, pair]),
+        throwsArgumentError);
+    expect(await storage.loadFile('foldersync.pairs.v1'), before);
   });
 
   test('forget clears a pair without touching its neighbour', () async {
@@ -164,4 +205,11 @@ void main() {
     expect((await store.state('p1')).base, isEmpty);
     expect((await store.state('p2')).base, hasLength(1));
   });
+}
+
+class _MissingPayloadStorage extends Fake implements Storage {
+  @override
+  Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async => null;
+  @override
+  Future<int?> fileSize(String fileId) async => 10;
 }

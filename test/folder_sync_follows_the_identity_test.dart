@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/core/posix_file_facts.dart';
@@ -136,6 +137,40 @@ void main() {
     container.invalidate(folderSyncAdmissionProvider);
     await container.read(folderSyncControllerProvider.notifier).reload();
     expect(attached, 2);
+  });
+
+  test('automatic sync retries a failed initial registry without navigation', () async {
+    final storage = await opened('fixture');
+    addTearDown(storage.close);
+    fakeAsync((async) {
+      final store = _FlakyRegistry(storage);
+      var attached = 0;
+      final events = StreamController<void>.broadcast(
+        onListen: () => attached++,
+      );
+      final c = ProviderContainer(overrides: [
+        folderSyncAdmissionProvider.overrideWithValue(true),
+        folderSyncAutomationProvider.overrideWithValue(true),
+        folderSyncStoreProvider.overrideWithValue(store),
+        cloudServiceProvider.overrideWithValue(null),
+        folderSyncWatchProvider.overrideWithValue((_) => events.stream),
+      ]);
+      try {
+        final controller = c.read(folderSyncControllerProvider.notifier);
+        async.flushMicrotasks();
+        expect(controller.registryStatus, FolderSyncRegistryStatus.unavailable);
+        expect(attached, 0);
+        store.refuse = false;
+        async.elapse(const Duration(seconds: 30));
+        expect(controller.registryStatus, FolderSyncRegistryStatus.ready);
+        expect(c.read(folderSyncControllerProvider).single.pair.id, 'fixture');
+        expect(attached, 1);
+      } finally {
+        c.dispose();
+        unawaited(events.close());
+        async.flushMicrotasks();
+      }
+    });
   });
 
   test('a switch rebuilds the controller against the new identity', () async {
@@ -351,4 +386,16 @@ class _GatedStore extends FolderSyncStore {
     }
     return super.pairs();
   }
+}
+
+class _FlakyRegistry extends FolderSyncStore {
+  _FlakyRegistry(super.storage);
+  bool refuse = true;
+  @override
+  Future<List<FolderSyncPair>> pairs() async {
+    if (refuse) throw const FolderSyncMetadataUnreadable();
+    return const [FolderSyncPair(id: 'fixture', localPath: '/fixture')];
+  }
+  @override
+  Future<FolderSyncState> state(String pairId) async => FolderSyncState.empty;
 }

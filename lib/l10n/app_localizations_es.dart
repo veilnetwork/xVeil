@@ -7363,6 +7363,22 @@ class AppL10nEs extends AppL10n {
       'Todavía no se está reflejando ninguna carpeta.';
 
   @override
+  String get folderSyncRegistryLoading =>
+      'Leyendo la configuración guardada de sincronización…';
+
+  @override
+  String get folderSyncRegistryUnreadable =>
+      'No se pudo leer la lista guardada de carpetas sincronizadas. No se escribieron cambios. Inténtalo de nuevo.';
+
+  @override
+  String get folderSyncHistoryUnreadable =>
+      'No se pudo leer el historial de sincronización de esta carpeta. La sincronización está en pausa hasta que se pueda leer el historial.';
+
+  @override
+  String get folderSyncChangeFailed =>
+      'No se pudo guardar el cambio de sincronización. Comprueba el almacenamiento e inténtalo de nuevo.';
+
+  @override
   String get folderSyncAdd => 'Add a folder';
 
   @override

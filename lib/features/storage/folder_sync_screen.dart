@@ -29,6 +29,7 @@ class FolderSyncScreen extends ConsumerWidget {
     final l = AppL10n.of(context);
     final pairs = ref.watch(folderSyncControllerProvider);
     final controller = ref.read(folderSyncControllerProvider.notifier);
+    final registry = controller.registryStatus;
 
     return Scaffold(
       appBar: AppBar(
@@ -36,32 +37,37 @@ class FolderSyncScreen extends ConsumerWidget {
         title: Text(l.folderSyncTitle),
       ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () async {
-          // Taken BEFORE the native picker, which is the long await here. The
-          // notifier is reused across a switch and its store is repointed to
-          // B, so a path chosen from A's screen became a pair of B's and B's
-          // scheduler uploaded those local files into B's cloud.
-          final lease = ref.leaseIdentity();
-          final path = await (pickDirectory ?? FilePicker.getDirectoryPath)();
-          if (path == null || path.isEmpty) return;
-          if (!ref.holdsIdentity(lease)) return;
-          final id = 'pair-${DateTime.now().microsecondsSinceEpoch}';
-          final refusal = await controller.addPair(
-            localPath: path,
-            id: id,
-            owner: lease,
-          );
-          if (refusal == null || !context.mounted) return;
-          await _reviewRoot(context, refusal, (approval) async {
-            if (!context.mounted || !ref.holdsIdentity(lease)) return null;
-            return controller.addPair(
-              localPath: path,
-              id: id,
-              owner: lease,
-              rootApproval: approval,
-            );
-          }, adding: true);
-        },
+        onPressed: registry != FolderSyncRegistryStatus.ready
+            ? null
+            : () => _folderAction(context, controller, () async {
+                // Taken BEFORE the native picker, which is the long await here. The
+                // notifier is reused across a switch and its store is repointed to
+                // B, so a path chosen from A's screen became a pair of B's and B's
+                // scheduler uploaded those local files into B's cloud.
+                final lease = ref.leaseIdentity();
+                final path =
+                    await (pickDirectory ?? FilePicker.getDirectoryPath)();
+                if (path == null || path.isEmpty) return;
+                if (!context.mounted || !ref.holdsIdentity(lease)) return;
+                final id = 'pair-${DateTime.now().microsecondsSinceEpoch}';
+                final refusal = await controller.addPair(
+                  localPath: path,
+                  id: id,
+                  owner: lease,
+                );
+                if (refusal == null || !context.mounted) return;
+                await _reviewRoot(context, refusal, (approval) async {
+                  if (!context.mounted || !ref.holdsIdentity(lease)) {
+                    return null;
+                  }
+                  return controller.addPair(
+                    localPath: path,
+                    id: id,
+                    owner: lease,
+                    rootApproval: approval,
+                  );
+                }, adding: true);
+              }),
         icon: const Icon(Icons.create_new_folder_outlined),
         label: Text(l.folderSyncAdd),
       ),
@@ -81,7 +87,25 @@ class FolderSyncScreen extends ConsumerWidget {
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
-          if (pairs.isEmpty)
+          if (registry == FolderSyncRegistryStatus.loading)
+            Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(l.folderSyncRegistryLoading),
+            ),
+          if (registry == FolderSyncRegistryStatus.unavailable)
+            Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                children: [
+                  Text(l.folderSyncRegistryUnreadable),
+                  TextButton(
+                    onPressed: controller.reload,
+                    child: Text(l.startupRetry),
+                  ),
+                ],
+              ),
+            ),
+          if (registry == FolderSyncRegistryStatus.ready && pairs.isEmpty)
             Padding(
               padding: const EdgeInsets.all(24),
               child: Center(child: Text(l.folderSyncEmpty)),
@@ -89,6 +113,25 @@ class FolderSyncScreen extends ConsumerWidget {
           for (final view in pairs) _PairCard(view: view),
         ],
       ),
+    );
+  }
+}
+
+/// A storage read/write refusal is a recoverable UI failure, not an
+/// unhandled asynchronous event. Reload the authoritative view after it.
+Future<void> _folderAction(
+  BuildContext context,
+  FolderSyncController controller,
+  Future<void> Function() run,
+) async {
+  try {
+    await run();
+  } catch (_) {
+    if (!context.mounted) return;
+    await controller.reload();
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(AppL10n.of(context).folderSyncChangeFailed)),
     );
   }
 }
@@ -256,7 +299,9 @@ class _PairCard extends ConsumerWidget {
                       : view.pair.cloudFolderId!,
                 ),
                 Text(
-                  view.lastPassAtMs == null
+                  view.metadataUnreadable
+                      ? l.folderSyncHistoryUnreadable
+                      : view.lastPassAtMs == null
                       ? l.folderSyncNever
                       : l.folderSyncLastPass(
                           formatAgoL10n(
@@ -275,7 +320,13 @@ class _PairCard extends ConsumerWidget {
             trailing: IconButton(
               icon: const Icon(Icons.delete_outline),
               tooltip: l.folderSyncRemove,
-              onPressed: () => controller.removePair(view.pair.id),
+              onPressed: view.busy || view.metadataUnreadable
+                  ? null
+                  : () => _folderAction(
+                      context,
+                      controller,
+                      () => controller.removePair(view.pair.id),
+                    ),
             ),
           ),
           if (refusal != null || readRefusal != null)
@@ -298,9 +349,9 @@ class _PairCard extends ConsumerWidget {
             Align(
               alignment: AlignmentDirectional.centerStart,
               child: TextButton(
-                onPressed: view.busy
+                onPressed: view.busy || view.metadataUnreadable
                     ? null
-                    : () async {
+                    : () => _folderAction(context, controller, () async {
                         final lease = ref.leaseIdentity();
                         final accepted = await showDialog<bool>(
                           context: context,
@@ -339,7 +390,7 @@ class _PairCard extends ConsumerWidget {
                             owner: lease,
                           ),
                         );
-                      },
+                      }),
                 child: Text(l.folderSyncConfirmRoot),
               ),
             ),
@@ -347,21 +398,25 @@ class _PairCard extends ConsumerWidget {
             title: Text(l.folderSyncPropagateDeletions),
             subtitle: Text(l.folderSyncPropagateDeletionsHelp),
             value: view.pair.deletePropagates,
-            onChanged: view.busy
+            onChanged: view.busy || view.metadataUnreadable
                 ? null
-                : (enabled) => controller.setDeletePropagation(
-                    view.pair.id,
-                    enabled,
-                    owner: ref.leaseIdentity(),
+                : (enabled) => _folderAction(
+                    context,
+                    controller,
+                    () => controller.setDeletePropagation(
+                      view.pair.id,
+                      enabled,
+                      owner: ref.leaseIdentity(),
+                    ),
                   ),
           ),
           if (rootRefusal?.aclWarning != null)
             Align(
               alignment: AlignmentDirectional.centerStart,
               child: TextButton(
-                onPressed: view.busy
+                onPressed: view.busy || view.metadataUnreadable
                     ? null
-                    : () async {
+                    : () => _folderAction(context, controller, () async {
                         final lease = ref.leaseIdentity();
                         await _reviewRoot(
                           context,
@@ -372,7 +427,7 @@ class _PairCard extends ConsumerWidget {
                             owner: lease,
                           ),
                         );
-                      },
+                      }),
                 child: Text(l.folderSyncAclReview),
               ),
             ),
@@ -402,18 +457,26 @@ class _PairCard extends ConsumerWidget {
                   spacing: 8,
                   children: [
                     TextButton(
-                      onPressed: () => controller.resolveConflict(
-                        view.pair.id,
-                        path,
-                        keepLocal: true,
+                      onPressed: () => _folderAction(
+                        context,
+                        controller,
+                        () => controller.resolveConflict(
+                          view.pair.id,
+                          path,
+                          keepLocal: true,
+                        ),
                       ),
                       child: Text(l.folderSyncKeepLocal),
                     ),
                     TextButton(
-                      onPressed: () => controller.resolveConflict(
-                        view.pair.id,
-                        path,
-                        keepLocal: false,
+                      onPressed: () => _folderAction(
+                        context,
+                        controller,
+                        () => controller.resolveConflict(
+                          view.pair.id,
+                          path,
+                          keepLocal: false,
+                        ),
                       ),
                       child: Text(l.folderSyncKeepCloud),
                     ),
@@ -501,7 +564,9 @@ class _PairCard extends ConsumerWidget {
                 FilledButton.tonalIcon(
                   onPressed: view.busy
                       ? null
-                      : () => controller.runOnce(view.pair),
+                      : () => _folderAction(context, controller, () async {
+                          await controller.runOnce(view.pair);
+                        }),
                   icon: const Icon(Icons.play_arrow),
                   label: Text(l.folderSyncRunNow),
                 ),

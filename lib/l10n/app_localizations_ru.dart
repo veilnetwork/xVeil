@@ -7331,6 +7331,22 @@ class AppL10nRu extends AppL10n {
   String get folderSyncEmpty => 'Пока ни одна папка не зеркалируется.';
 
   @override
+  String get folderSyncRegistryLoading =>
+      'Читаем сохранённые настройки синхронизации…';
+
+  @override
+  String get folderSyncRegistryUnreadable =>
+      'Не удалось прочитать сохранённый список папок синхронизации. Изменения не записаны. Повторите попытку.';
+
+  @override
+  String get folderSyncHistoryUnreadable =>
+      'Не удалось прочитать историю синхронизации этой папки. Синхронизация приостановлена до восстановления доступа к истории.';
+
+  @override
+  String get folderSyncChangeFailed =>
+      'Не удалось сохранить изменение синхронизации папок. Проверьте хранилище и повторите попытку.';
+
+  @override
   String get folderSyncAdd => 'Добавить папку';
 
   @override

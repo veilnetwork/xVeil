@@ -2,6 +2,7 @@
 library;
 
 import 'dart:io';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -9,6 +10,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/posix_file_facts.dart';
 import 'package:xveil/data/storage/storage.dart';
+import 'package:xveil/data/storage/folder_sync_store.dart';
+import 'package:xveil/domain/folder_sync.dart';
 import 'package:xveil/features/storage/folder_sync_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/providers.dart';
@@ -34,6 +37,12 @@ class _FileOnlyStorage implements Storage {
   @override
   Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async =>
       files[fileId];
+
+  @override
+  Future<int?> fileSize(String fileId) async => files[fileId]?.length;
+
+  @override
+  Future<bool> hasFile(String fileId) async => files.containsKey(fileId);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -90,6 +99,55 @@ void main() {
   // learn from a button that does nothing is that the app is broken — so they
   // stop trusting the mirror, or they go looking for a folder that "works",
   // which here means one they were being protected from.
+  testWidgets('unreadable registry is not empty and retry restores valid pairs',
+      (tester) async {
+    final storage = _FileOnlyStorage();
+    await storage.storeFile('foldersync.pairs.v1', Uint8List.fromList([0xff]));
+    var pickerCalls = 0;
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        folderSyncAdmissionProvider.overrideWithValue(true),
+        storageProvider.overrideWithValue(storage),
+      ],
+      child: MaterialApp(
+        localizationsDelegates: AppL10n.localizationsDelegates,
+        supportedLocales: AppL10n.supportedLocales,
+        home: FolderSyncScreen(pickDirectory: () async {
+          pickerCalls++;
+          return null;
+        }),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(FolderSyncScreen)));
+    expect(find.text(l.folderSyncRegistryUnreadable), findsOneWidget);
+    expect(find.text(l.folderSyncEmpty), findsNothing);
+    expect(tester.widget<FloatingActionButton>(
+        find.byType(FloatingActionButton)).onPressed, isNull);
+    expect(pickerCalls, 0);
+    await FolderSyncStore(storage).savePairs(const [
+      FolderSyncPair(id: 'good', localPath: '/fixture-good'),
+      FolderSyncPair(id: 'bad', localPath: '/fixture-bad'),
+    ]);
+    await storage.storeFile('foldersync.state.v1:bad',
+        Uint8List.fromList(utf8.encode('invalid')));
+    await tester.tap(find.text(l.startupRetry));
+    await tester.pumpAndSettle();
+    expect(find.text(l.folderSyncRegistryUnreadable), findsNothing);
+    expect(find.text('/fixture-good'), findsOneWidget);
+    expect(find.text('/fixture-bad'), findsOneWidget);
+    expect(find.text(l.folderSyncHistoryUnreadable), findsOneWidget);
+    expect(find.text(l.folderSyncEmpty), findsNothing);
+    await FolderSyncStore(storage).saveState('bad', FolderSyncState.empty);
+    final controller = ProviderScope.containerOf(
+      tester.element(find.byType(FolderSyncScreen)),
+    ).read(folderSyncControllerProvider.notifier);
+    final reload = controller.reload();
+    await tester.runAsync(() async => reload);
+    await tester.pumpAndSettle();
+    expect(find.text(l.folderSyncHistoryUnreadable), findsNothing);
+  });
+
   testWidgets('a folder another account can write to says WHY it was refused',
       (tester) async {
     final tmp = tempRoot('xveil_sync_screen_open');
