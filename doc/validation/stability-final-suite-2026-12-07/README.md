@@ -74,3 +74,40 @@ in the user's Android screenshots.
 Evidence: `/private/tmp/xveil-final-android-qa.CkWNEF/final-abi-quick-unlock-result.json`.
 The QA process was stopped, debug forwarding removed, and no primary
 xVeil data or OS settings were modified.
+
+## Windows 11 reconnect and matched ABI qualification
+
+The independently trusted SSH host entry was restored and password
+authentication succeeded without relaxing host-key verification.
+On the Windows 11 Y: stand, applied the source delta to the prior
+verified checkout and compared the SHA-256 of every transferred file.
+Rebuilt native Veil `85486446` and the matching Flutter profile AOT.
+The actual bundled DLL passed the exported ABI-contract check.
+
+- DLL SHA-256: `3D49192575A83491AF55A1F48CCA5EF4171860DA84050BD9DDFD293C970141A6`
+- AOT SHA-256: `5BC5DDEC28FE61D6AFBBD0D12BBE5494DB2F5D579B178BB722EF557F89074E23`
+- 48 tests passed on the actual Windows 11 host (mixed native
+  three-node scenario, stream credit and diagnostic journal), exit zero.
+  This includes real messages/files, cold reopen, and port teardown.
+
+Interactive AOT launch created the expected Y: process but the unlocked
+window/native runtime could not be confirmed without the desktop user's
+response. The process was stopped and its temporary scheduled task
+removed; both were confirmed absent. No system disk build or production
+change was made. Windows 10 qualification of this exact ABI remains
+pending.
+
+Evidence: `/private/tmp/xveil-final-windows.PbV32N/final-rebuild-native.ps1.log`,
+`final-hook3-build.ps1.log`, `final-abi-win11-tests.log` (same directory).
+
+## Poco follow-up
+
+The user confirmed installation of the separate QA package. Created a
+new synthetic encrypted identity, using the testnet build, and observed
+the real native stack ready. Enabled post-restart biometric unlock
+without a pattern, entered the synthetic password and pressed Save.
+The actual system biometric prompt displayed its fingerprint request.
+No successful physical scan was observed before the stand was closed.
+The synthetic external recovery file and debug forwarding were removed;
+the QA app remains installed for a later attended test, stopped. The
+primary xVeil installation was not touched.
