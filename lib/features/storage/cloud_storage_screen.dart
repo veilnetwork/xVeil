@@ -157,32 +157,6 @@ enum _CloudMenu {
 class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
   bool _busy = false;
 
-  @override
-  void initState() {
-    super.initState();
-    // Restore any published public directory so the folder menu can offer
-    // "unpublish" for the right folder (start is idempotent + republishes).
-    final directory = ref.read(publicDirectoryServiceProvider);
-    if (directory != null) {
-      unawaited(
-        directory.start().then<void>(
-          (_) {
-            if (mounted && identical(_publicDirectory, directory)) {
-              setState(() {});
-            }
-          },
-          onError: (Object _, StackTrace _) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted && identical(_publicDirectory, directory)) {
-                _notice(AppL10n.of(context).cloudPublicDirStateUnavailable);
-              }
-            });
-          },
-        ),
-      );
-    }
-  }
-
   /// The flat folder currently open; null renders the root. If the folder is
   /// tombstoned by another device the view falls back to the root on its own
   /// (the id simply stops resolving to a live folder).
@@ -608,9 +582,12 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
       }
       if (directory.status.publicationPending ||
           directory.status.cleanupPending) {
-        final wasPending = directory.status.publicationPending;
         await directory.republishNow();
         if (!current()) return;
+        if (directory.status.withdrawalPending) {
+          _notice(l.cloudPublicDirWithdrawPending);
+          return;
+        }
         if (directory.status.publicationPending) {
           _notice(l.cloudPublicDirPublishPending);
           return;
@@ -619,10 +596,11 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
           _notice(l.cloudPublicDirCleanupPending);
           return;
         }
-        if (wasPending && directory.status.folderId == folder.id) {
-          _notice(l.cloudPublicDirPublished);
-          return;
-        }
+      }
+      // A popup may have been opened before a background refresh completed.
+      if (directory.status.folderId == folder.id) {
+        _notice(l.cloudPublicDirPublished);
+        return;
       }
       final share = await capabilities.createFolderShare(
         folderId: folder.id,
@@ -665,17 +643,18 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
   /// Stop publishing this identity's public directory: withdraw the pointer
   /// (it stops being republished and expires) and revoke the folder share so
   /// it no longer serves bytes.
-  Future<void> _unpublishDirectory() async {
+  Future<void> _unpublishDirectory(CloudFolder folder) async {
     final directory = _publicDirectory;
     if (directory == null || _busy) return;
     final l = AppL10n.of(context);
     setState(() => _busy = true);
     try {
       await directory.start();
-      await directory.withdraw();
+      final previous = await directory.withdrawIfFolder(folder.id);
+      if (previous == null) return;
       if (mounted && identical(_publicDirectory, directory)) {
         _notice(
-          directory.status.isPublished
+          directory.status.referencesFolder(folder.id)
               ? l.cloudPublicDirWithdrawPending
               : l.cloudPublicDirUnpublished,
         );
@@ -1595,6 +1574,11 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
     final service = ref.watch(cloudServiceProvider);
+    final directory = ref.watch(publicDirectoryServiceProvider);
+    final directoryState = ref.watch(publicDirectoryStatusProvider);
+    final directoryStatus = directoryState.isLoading
+        ? null
+        : directoryState.asData?.value;
     final items = ref.watch(cloudItemsProvider);
     final folders =
         ref.watch(cloudFoldersProvider).asData?.value ?? const <CloudFolder>[];
@@ -1897,9 +1881,29 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
                                       case 'share':
                                         unawaited(_shareFolder(folder));
                                       case 'publishPublic':
-                                        unawaited(_publishFolderPublic(folder));
+                                        if (identical(
+                                              _publicDirectory,
+                                              directory,
+                                            ) &&
+                                            identical(_service, service)) {
+                                          unawaited(
+                                            _publishFolderPublic(folder),
+                                          );
+                                        }
                                       case 'unpublishPublic':
-                                        unawaited(_unpublishDirectory());
+                                        if (identical(
+                                              _publicDirectory,
+                                              directory,
+                                            ) &&
+                                            identical(_service, service)) {
+                                          unawaited(
+                                            _unpublishDirectory(folder),
+                                          );
+                                        }
+                                      case 'retryPublic':
+                                        ref.invalidate(
+                                          publicDirectoryStatusProvider,
+                                        );
                                       case 'delete':
                                         unawaited(_deleteFolder(folder));
                                     }
@@ -1918,15 +1922,22 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
                                         value: 'share',
                                         child: Text(l.cloudFolderShare),
                                       ),
-                                    if (_publicDirectory != null &&
-                                        _publicDirectory!.status.folderId !=
-                                            folder.id)
+                                    if (directory != null &&
+                                        directoryStatus == null &&
+                                        directoryState.hasError)
+                                      PopupMenuItem(
+                                        value: 'retryPublic',
+                                        child: Text(
+                                          '${l.cloudPublicDirStateUnavailable} ${l.startupRetry}',
+                                        ),
+                                      ),
+                                    if (directoryStatus != null &&
+                                        directoryStatus.folderId != folder.id)
                                       PopupMenuItem(
                                         value: 'publishPublic',
                                         child: Text(l.cloudPublicDirPublish),
                                       ),
-                                    if (_publicDirectory?.status.folderId ==
-                                        folder.id)
+                                    if (directoryStatus?.folderId == folder.id)
                                       PopupMenuItem(
                                         value: 'unpublishPublic',
                                         child: Text(l.cloudPublicDirUnpublish),

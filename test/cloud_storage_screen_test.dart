@@ -201,16 +201,29 @@ class _CapNetwork implements CloudCapabilityNetworkPort {
 }
 
 class _DirectoryFixture implements PublicDirectoryService {
-  _DirectoryFixture(this.status);
+  _DirectoryFixture(this._status);
+  final _changes = StreamController<PublicDirectoryStatus>.broadcast();
+  PublicDirectoryStatus _status;
   @override
-  PublicDirectoryStatus status;
+  PublicDirectoryStatus get status => _status;
+  set status(PublicDirectoryStatus value) {
+    _status = value;
+    _changes.add(value);
+  }
+  @override
+  Stream<PublicDirectoryStatus> get statusChanges => _changes.stream;
+  Completer<void>? startGate;
+  int starts = 0;
   bool withdrawalSucceeds = false;
   int attempts = 0;
   PublicDirectoryPublishResult publishResult =
       const PublicDirectoryPublishResult(accepted: true, published: true);
 
   @override
-  Future<void> start() async {}
+  Future<void> start() async {
+    starts++;
+    await startGate?.future;
+  }
 
   @override
   Future<PublicDirectoryStatus> withdraw() async {
@@ -512,6 +525,87 @@ void main() {
     await tester.tap(find.text(folder ? l.cloudFolderShare : l.cloudPublicLink));
     await tester.pump();
   }
+
+  testWidgets(
+    'directory menu follows late service restore and subsequent status changes',
+    (tester) async {
+      final fixture = await shareCloud(tester, fileInsideFolder: true);
+      PublicDirectoryService? active;
+      final directory = _DirectoryFixture(const PublicDirectoryStatus())
+        ..startGate = Completer<void>();
+      final container = ProviderContainer(retry: (_, _) => null, overrides: [
+        cloudServiceProvider.overrideWithValue(fixture.service),
+        cloudCapabilityServiceProvider.overrideWithValue(_ShareFixture()),
+        publicDirectoryServiceProvider.overrideWith((_) => active),
+      ]);
+      addTearDown(container.dispose);
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          locale: Locale('en'),
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+          home: CloudStorageScreen(),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      final l = AppL10n.of(tester.element(find.byType(CloudStorageScreen)));
+      final menu = find.byKey(ValueKey('cloud-folder-menu-${fixture.folder.id}'));
+      Future<void> openMenu() async {
+        await tester.tap(menu);
+        await tester.pumpAndSettle();
+      }
+      Future<void> closeMenu() async {
+        tester.state<NavigatorState>(find.byType(Navigator)).pop();
+        await tester.pumpAndSettle();
+      }
+
+      // The signer and capability service arrive after the screen.
+      active = directory;
+      container.invalidate(publicDirectoryServiceProvider);
+      await tester.pumpAndSettle();
+      expect(directory.starts, 1);
+      await openMenu();
+      expect(find.text(l.cloudPublicDirPublish), findsNothing);
+      expect(find.text(l.cloudPublicDirUnpublish), findsNothing);
+      await closeMenu();
+      // Refusal is not an empty directory; retry the read explicitly.
+      directory.startGate!.completeError(StateError('fixture read refused'));
+      await tester.pumpAndSettle();
+      await openMenu();
+      expect(find.text(l.cloudPublicDirPublish), findsNothing);
+      expect(find.text(l.cloudPublicDirUnpublish), findsNothing);
+      directory.startGate = Completer<void>();
+      await tester.tap(find.textContaining(l.cloudPublicDirStateUnavailable));
+      await tester.pumpAndSettle();
+      expect(directory.starts, 2);
+      directory.status = PublicDirectoryStatus(
+        folderId: fixture.folder.id, shareId: 'directory', link: 'fixture://dir',
+      );
+      directory.startGate!.complete();
+      await tester.pumpAndSettle();
+      await openMenu();
+      expect(find.text(l.cloudPublicDirUnpublish), findsOneWidget);
+      expect(find.text(l.cloudPublicDirPublish), findsNothing);
+      // A stale menu must not withdraw a different folder.
+      directory.status = const PublicDirectoryStatus(
+        folderId: 'other-folder', shareId: 'other-directory', link: 'fixture://other',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.cloudPublicDirUnpublish));
+      await tester.pumpAndSettle();
+      expect(directory.attempts, 0);
+      directory.status = const PublicDirectoryStatus();
+      await tester.pumpAndSettle();
+      await openMenu();
+      expect(find.text(l.cloudPublicDirPublish), findsOneWidget);
+      expect(find.text(l.cloudPublicDirUnpublish), findsNothing);
+      await closeMenu();
+      await tester.pumpWidget(const SizedBox());
+      unawaited(fixture.close());
+      await tester.pump();
+    },
+  );
 
   testWidgets('pending public publication retains the saved share', (tester) async {
     final fixture = await shareCloud(tester, fileInsideFolder: true);

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,11 +9,45 @@ import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/routing/router.dart';
 import 'package:xveil/state/app_controller.dart';
 import 'package:xveil/state/model_exchange_service.dart';
+import 'package:xveil/state/public_directory_providers.dart';
+import 'package:xveil/state/public_directory_service.dart';
 
 import 'support/fake_messaging.dart';
 import 'support/fake_setting_storage.dart';
 
+class _DirectoryBootProbe extends Fake implements PublicDirectoryService {
+  final changes = StreamController<PublicDirectoryStatus>.broadcast();
+  int starts = 0;
+  @override
+  Stream<PublicDirectoryStatus> get statusChanges => changes.stream;
+  @override
+  PublicDirectoryStatus get status => const PublicDirectoryStatus();
+  @override
+  Future<void> start() async {
+    starts++;
+  }
+}
+
 void main() {
+  testWidgets('public directory starts without visiting cloud storage', (
+    tester,
+  ) async {
+    final directory = _DirectoryBootProbe();
+    addTearDown(directory.changes.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          publicDirectoryServiceProvider.overrideWithValue(directory),
+        ],
+        child: const XVeilApp(),
+      ),
+    );
+    await tester.pump();
+    expect(directory.starts, 1);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+
   testWidgets('a failed identity selection is reported on the current screen', (
     tester,
   ) async {

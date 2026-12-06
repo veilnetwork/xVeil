@@ -221,6 +221,15 @@ class PublicDirectoryService {
   final Duration _resolveTimeout;
 
   PublicDirectoryStatus _status = const PublicDirectoryStatus();
+  final _statusChanges = StreamController<PublicDirectoryStatus>.broadcast();
+
+  Stream<PublicDirectoryStatus> get statusChanges => _statusChanges.stream;
+
+  void _setStatus(PublicDirectoryStatus value) {
+    _status = value;
+    if (!_statusChanges.isClosed) _statusChanges.add(value);
+  }
+
   Timer? _timer;
   bool _started = false;
   bool _closed = false;
@@ -300,7 +309,7 @@ class PublicDirectoryService {
       rethrow;
     }
     if (_closed) return;
-    _status = restored;
+    _setStatus(restored);
     _withdrawalIntentCommitted = restored.withdrawalPending;
     _publicationIntentCommitted = restored.publicationPending;
     _started = true;
@@ -403,7 +412,7 @@ class PublicDirectoryService {
       } catch (_) {}
       _publicationIntentCommitted = false;
     }
-    _status = next;
+    _setStatus(next);
     _publicationSentAtMs = null;
     _armTimer();
     return _finishPublicationLocked();
@@ -442,7 +451,7 @@ class PublicDirectoryService {
       }
       final confirmed = _status.confirmedPublication(_publicationSentAtMs!);
       await _persistStatus(confirmed);
-      _status = confirmed;
+      _setStatus(confirmed);
       _publicationIntentCommitted = false;
       _publicationSentAtMs = null;
     } catch (error, stack) {
@@ -474,7 +483,7 @@ class PublicDirectoryService {
     final cleaned = _status.withoutRetirement();
     try {
       await _persistStatus(cleaned);
-      _status = cleaned;
+      _setStatus(cleaned);
     } catch (error, stack) {
       _recordFailure('public-directory-replacement-cleanup', error, stack);
       _armTimer();
@@ -514,7 +523,7 @@ class PublicDirectoryService {
       // Stop refreshing the pointer immediately, but do not revoke until
       // the intent is confirmed durable. An unconfirmed write must not
       // accidentally cause another republish.
-      _status = previous.pendingWithdrawal();
+      _setStatus(previous.pendingWithdrawal());
       _withdrawalIntentCommitted = false;
       _publicationIntentCommitted = false;
       _publicationSentAtMs = null;
@@ -547,7 +556,7 @@ class PublicDirectoryService {
     // and never republish; the next retry can finish the same withdrawal.
     try {
       await _persistStatus(const PublicDirectoryStatus());
-      _status = const PublicDirectoryStatus();
+      _setStatus(const PublicDirectoryStatus());
       _withdrawalIntentCommitted = false;
       _timer?.cancel();
       _timer = null;
@@ -624,6 +633,7 @@ class PublicDirectoryService {
 
   Future<void> close() async {
     _closed = true;
+    unawaited(_statusChanges.close());
     _timer?.cancel();
     _timer = null;
     // A barrier, not a flag: whatever is mid-flight finishes before the
@@ -649,7 +659,7 @@ class PublicDirectoryService {
     if (await _publishRecord(refreshed)) {
       try {
         await _persistStatus(refreshed);
-        _status = refreshed;
+        _setStatus(refreshed);
       } catch (error, stack) {
         _recordFailure('public-directory-refresh-write', error, stack);
       }

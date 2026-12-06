@@ -18,6 +18,7 @@ import 'package:xveil/domain/clear_request.dart';
 import 'package:xveil/state/app_controller.dart';
 import 'package:xveil/state/cloud_document_providers.dart';
 import 'package:xveil/state/group_service_providers.dart';
+import 'package:xveil/state/public_directory_providers.dart';
 import 'package:xveil/state/messaging_core.dart';
 import 'package:xveil/state/messaging_providers.dart';
 import 'package:xveil/state/notifications.dart';
@@ -603,6 +604,7 @@ void main() {
         }
         expect(c.read(groupServiceProvider), isNull);
         expect(c.read(cloudDocumentReplicationServiceProvider), isNull);
+        expect(c.read(publicDirectoryServiceProvider), isNull);
         expect(dependencyReads, 0);
       },
     );

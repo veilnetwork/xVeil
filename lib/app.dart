@@ -22,6 +22,7 @@ import 'state/app_controller.dart';
 import 'state/call_log.dart';
 import 'state/cloud_capability_service.dart';
 import 'state/cloud_service.dart';
+import 'state/public_directory_providers.dart';
 import 'state/device_sync_bridge.dart';
 import 'state/resume_reconnect.dart';
 import 'state/network_reconnect.dart';
@@ -230,6 +231,7 @@ class _GroupBridge extends ConsumerWidget {
     ref.watch(networkReconnectProvider);
     ref.watch(cloudServiceProvider);
     ref.watch(cloudCapabilityServiceProvider);
+    ref.watch(publicDirectoryStatusProvider);
     // A contact's live inventory question must be answered without opening
     // Settings first. The provider follows the active identity's own pipeline.
     ref.watch(modelExchangeServiceProvider);
