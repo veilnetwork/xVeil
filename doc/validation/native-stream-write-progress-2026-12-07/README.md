@@ -91,3 +91,38 @@ Evidence: `/private/tmp/xveil-background-qa.HmD6cB/upload-profile-results.json`,
 `upload-progress-results.json`, `raw-lan-throughput.json` in the same
 directory, and the native/Dart test logs in
 `/private/tmp/xveil-final-windows.PbV32N/` and `/private/tmp/`.
+
+## Matched macOS qualification
+
+With xVeil `416b17705` and Veil `85486446`, rebuilt the macOS profile
+AOT bundle from the updated Dart sources and the native release library
+from the pinned Veil checkout (separate checkout-specific target,
+strip disabled). Verified the generated header SHA-256, Dart ABI constant
+and exported native ABI hash all equal
+`819b487704aaafa8af802a9846c3da4fca15a58b710b3cebdb02e589a57a6a27`.
+The signed stand contains the new progress entrypoint and passes strict
+deep signature verification. Signed native SHA-256:
+`aac8994eb76c6aacf8653f532251aa92b23ac80bd0f303e2b97e3ee54f777967`.
+The AOT application launched to the normal locked profile screen
+with the expected build version and without a reported startup error.
+Interactive unlock was not performed because screen capture and
+accessibility access were unavailable.
+
+Using the exact signed bundle's native libraries, the current source
+passed the actual mixed-identity native local-network scenario and all
+content-stream and credit regressions: **191 tests passed** (2m43s).
+This covers real node startup, messaging, file bytes, cold reopen and
+port release, alongside loss/recovery, cancellation and credit bounds.
+The test package configuration resolves Veil Flutter to the pinned
+local submodule. The matched Android qualification above remains valid.
+
+Windows matched-ABI qualification is pending authenticated access to
+the test host; the earlier scratch known-hosts file was unavailable.
+No SSH trust checks were disabled, and no Windows system disk or
+production configuration was changed in this cycle. Both temporary
+application processes were stopped and the Android debug forward removed.
+
+Evidence: `/private/tmp/xveil-background-qa.HmD6cB/final-native-tests.log`,
+`final-abi-mac.log`, `final-aot.log` and `final-sign.log` in the same
+directory; native build log
+`/private/tmp/xveil-final-windows.PbV32N/mac-final-progress-native-build.log`.
