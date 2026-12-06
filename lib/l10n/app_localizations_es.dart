@@ -3898,6 +3898,15 @@ class AppL10nEs extends AppL10n {
   String get chatForwarded => 'Reenviado';
 
   @override
+  String chatForwardResult(int retained, int total, int unconfirmed) {
+    return 'Se guardaron $retained de $total en el chat de destino. Envíos a la red sin confirmar: $unconfirmed.';
+  }
+
+  @override
+  String get chatForwardPrepareFailed =>
+      'No se pudo preparar el reenvío. No se reenvió nada.';
+
+  @override
   String get chatYou => 'tú';
 
   @override

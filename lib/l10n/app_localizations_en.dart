@@ -3861,6 +3861,15 @@ class AppL10nEn extends AppL10n {
   String get chatForwarded => 'Forwarded';
 
   @override
+  String chatForwardResult(int retained, int total, int unconfirmed) {
+    return 'Saved $retained of $total in the destination chat. Network submission unconfirmed: $unconfirmed.';
+  }
+
+  @override
+  String get chatForwardPrepareFailed =>
+      'Could not prepare forwarding. Nothing was forwarded.';
+
+  @override
   String get chatYou => 'you';
 
   @override

@@ -18,6 +18,7 @@ import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/loopback_transport.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/inline_custom_emoji.dart';
 import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/domain/file_download_policy.dart';
 import 'package:xveil/features/chat/cancelable_download_progress.dart';
@@ -136,6 +137,28 @@ class _AttachmentStatusFixture extends MessagingService {
 
   @override
   Future<int> sweepDisappearing(NodeId peer) async => 0;
+}
+
+class _ForwardOutcome extends MessagingService {
+  _ForwardOutcome(super.transport, super.storage);
+  final bodies = <String>[];
+  bool retryAllowed = false;
+
+  @override
+  Future<bool> sendText(
+    NodeId dst,
+    String text, {
+    String? replyToId,
+    String? forwardedFrom,
+    List<InlineCustomEmoji> customEmoji = const [],
+    void Function()? onStored,
+  }) async {
+    bodies.add(text);
+    if (text == 'retry me' && !retryAllowed) return false;
+    onStored?.call();
+    // First item is retained, but not yet submitted.
+    return text != 'already saved';
+  }
 }
 
 class _CountingStorage extends HiddenVolumeStorage {
@@ -763,6 +786,62 @@ void main() {
     timestamp: DateTime(2026, 1, 1),
     edited: edited,
   );
+
+  testWidgets('partial forwarding keeps only unsaved items selected', (tester) async {
+    final storage = _CountingStorage(FakeKvLogStore());
+    final transport = LoopbackTransport();
+    final messaging = _ForwardOutcome(transport, storage);
+    final peer = Contact(
+      nodeId: NodeId.fromHex(_hex),
+      name: 'Forward fixture',
+      status: ContactStatus.accepted,
+    );
+    await storage.open(password: 'fixture', createIfMissing: true);
+    await storage.upsertContact(peer);
+    try {
+      await tester.pumpWidget(_host(
+        peer,
+        storage: storage,
+        messaging: messaging,
+        messages: [
+          txt('already saved', dir: MessageDirection.incoming),
+          txt('retry me', dir: MessageDirection.incoming),
+        ],
+      ));
+      await tester.pumpAndSettle();
+      final l = AppL10n.of(tester.element(find.byType(ChatScreen)));
+      await tester.longPress(find.text('already saved'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.chatMsgSelect));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('retry me'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, '2'), findsOneWidget);
+      await tester.tap(find.byTooltip(l.chatMsgForward));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Forward fixture').last);
+      await tester.pumpAndSettle();
+      expect(find.text(l.chatForwardResult(1, 2, 1)), findsOneWidget);
+      expect(find.widgetWithText(AppBar, '1'), findsOneWidget);
+      expect(messaging.bodies, ['already saved', 'retry me']);
+
+      // Retry only the item that was never saved. The first is already in
+      // the destination chat and must not be duplicated.
+      messaging.retryAllowed = true;
+      await tester.tap(find.byTooltip(l.chatMsgForward));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Forward fixture').last);
+      await tester.pumpAndSettle();
+      expect(messaging.bodies, ['already saved', 'retry me', 'retry me']);
+      expect(find.widgetWithText(AppBar, '1'), findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await messaging.dispose();
+      await transport.dispose();
+      await storage.close();
+    }
+  });
 
   testWidgets('long-press on own message offers edit + both deletes', (
     tester,

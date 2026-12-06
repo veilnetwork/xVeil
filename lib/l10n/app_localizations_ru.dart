@@ -3897,6 +3897,15 @@ class AppL10nRu extends AppL10n {
   String get chatForwarded => 'Переслано';
 
   @override
+  String chatForwardResult(int retained, int total, int unconfirmed) {
+    return 'В целевом чате сохранено $retained из $total. Отправка в сеть не подтверждена для $unconfirmed.';
+  }
+
+  @override
+  String get chatForwardPrepareFailed =>
+      'Не удалось подготовить пересылку. Ничего не переслано.';
+
+  @override
   String get chatYou => 'вы';
 
   @override

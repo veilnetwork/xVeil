@@ -1621,6 +1621,9 @@
   "chatQuoteUnavailable": "Quoted message",
   "chatFileLabel": "File",
   "chatForwarded": "Forwarded",
+  "chatForwardResult": "Saved {retained} of {total} in the destination chat. Network submission unconfirmed: {unconfirmed}.",
+  "@chatForwardResult": {"placeholders": {"retained": {"type": "int"}, "total": {"type": "int"}, "unconfirmed": {"type": "int"}}},
+  "chatForwardPrepareFailed": "Could not prepare forwarding. Nothing was forwarded.",
   "chatYou": "you",
   "@chatForwardedFrom": {
     "placeholders": {

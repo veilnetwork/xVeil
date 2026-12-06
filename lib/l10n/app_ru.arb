@@ -1562,6 +1562,8 @@
   "chatQuoteUnavailable": "Цитируемое сообщение",
   "chatFileLabel": "Файл",
   "chatForwarded": "Переслано",
+  "chatForwardResult": "В целевом чате сохранено {retained} из {total}. Отправка в сеть не подтверждена для {unconfirmed}.",
+  "chatForwardPrepareFailed": "Не удалось подготовить пересылку. Ничего не переслано.",
   "chatYou": "вы",
   "@chatForwardedFrom": {
     "placeholders": {

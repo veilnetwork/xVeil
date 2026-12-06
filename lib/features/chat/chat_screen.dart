@@ -53,6 +53,7 @@ import '../../state/media_availability.dart';
 import '../../state/media_ffi.dart';
 import '../../data/storage/storage.dart';
 import '../../state/messaging.dart';
+import '../../state/message_forwarding.dart';
 import '../../state/group_service_providers.dart';
 import '../../state/nickname_peers.dart';
 import '../../state/notifications.dart';
@@ -191,6 +192,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// Multi-select mode: the set of selected message ids. Non-empty ⇒ the app bar
   /// switches to the selection bar (count + bulk copy/forward/delete).
   final Set<String> _selected = <String>{};
+  bool _forwarding = false;
   bool get _selecting => _selected.isNotEmpty;
 
   /// Whether the user has scrolled far enough up that a "jump to latest"
@@ -1667,6 +1669,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 ),
               if (!recommendation && (!m.isFile || fileHeld))
                 ListTile(
+                  enabled: !_forwarding,
                   leading: const Icon(Icons.forward_outlined),
                   title: Text(l.chatMsgForward),
                   onTap: () {
@@ -1839,63 +1842,62 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// no cryptographic signature (that would make authorship non-repudiable and
   /// break veil's deniability). Sends in on-screen order to the chosen peer.
   Future<void> _forwardMessages(List<Message> msgs) async {
-    // Files forward ONLY to Saved Messages, and only when the blob is already
-    // held locally — the saved row is a copy-reference to the same stored
-    // blob, so nothing is re-sent or re-downloaded. Wire-forwarding a file to
-    // another peer is a real (re-)send and stays out of scope here.
-    final storage = _storage;
+    if (_forwarding || !_stillOurs() || msgs.isEmpty) return;
+    final app = ref.read(appControllerProvider.notifier);
+    final lease = app.leaseIdentity();
+    final peerHex = widget.peerHex;
     final myHex = ref.read(appControllerProvider).identity?.nodeId.hex;
-    final savedHex = await _messaging.savedSelfHex();
-    final heldFiles = <String>{};
-    for (final m in msgs.where((m) => m.isFile)) {
-      final key = m.fileId ?? m.fileContentId;
-      if (key != null && await storage.hasFile(key)) heldFiles.add(m.id);
-    }
-    final toForward = msgs
-        .where((m) => !m.isFile || heldFiles.contains(m.id))
-        .toList(growable: false);
-    if (toForward.isEmpty) return;
-    if (!mounted) return;
-    // A files-only forward can land nowhere but Saved — offer only that.
-    final target = await _pickForwardTarget(
-      savedOnly: toForward.every((m) => m.isFile),
-    );
-    if (target == null || !mounted) return;
-    final svc = _messaging;
-    final toSaved = target.hex == savedHex;
-    for (final m in toForward) {
-      // Preserve the true origin when re-forwarding an already-forwarded
-      // message; else the author is me (outgoing) or the conversation peer /
-      // recorded event-log author (incoming).
-      final originHex =
-          m.forwardedFrom ??
-          (m.direction == MessageDirection.outgoing
-              ? (myHex ?? widget.peerHex)
-              : (m.author ?? widget.peerHex));
-      if (m.isFile) {
-        // Held-file copy-reference; skipped for a wire target (mixed
-        // selections keep the pre-existing text-only behavior there).
-        if (toSaved) await svc.saveFileNoteRef(m, forwardedFrom: originHex);
-      } else if (toSaved) {
-        await svc.saveNote(
-          m.body,
-          forwardedFrom: originHex,
-          customEmoji: m.customEmoji,
-        );
-      } else {
-        await svc.sendText(
-          target,
-          m.body,
-          forwardedFrom: originHex,
-          customEmoji: m.customEmoji,
-        );
+    final l = AppL10n.of(context);
+    bool current() =>
+        _stillOurs() && app.holdsIdentity(lease) && widget.peerHex == peerHex;
+    if (!current()) return;
+    setState(() => _forwarding = true);
+    var started = false;
+    try {
+      final savedHex = await _messaging.savedSelfHex().timeout(
+        const Duration(seconds: 10),
+      );
+      if (!mounted || !current()) return;
+      final saved = NodeId.fromHex(savedHex);
+      // A files-only forward can land nowhere but Saved. Mixed selections
+      // may still go to a contact; any skipped files remain selected.
+      final target = await _pickForwardTarget(
+        saved: saved,
+        current: current,
+        savedOnly: msgs.every((m) => m.isFile),
+      );
+      if (target == null || !current()) return;
+      started = true;
+      final result = await forwardMessages(
+        messaging: _messaging,
+        messages: msgs,
+        target: target,
+        saved: saved,
+        sourcePeerHex: peerHex,
+        ownHex: myHex,
+        current: current,
+      );
+      if (!mounted || !current()) return;
+      // Do not ask the user to repeat items already retained in the target,
+      // even when their transport submission could not be confirmed.
+      setState(() => _selected.removeAll(result.retainedIds));
+      _snack(
+        result.complete && result.unconfirmed == 0
+            ? l.chatForwarded
+            : l.chatForwardResult(
+                result.retained,
+                result.total,
+                result.unconfirmed,
+              ),
+      );
+      if (result.complete && _selected.isEmpty && target.hex != peerHex) {
+        context.push('/chat/${target.hex}');
       }
-    }
-    _clearSelection();
-    if (mounted) {
-      _snack(AppL10n.of(context).chatForwarded);
-      // Jump to the target conversation so the user sees it landed.
-      if (target.hex != widget.peerHex) context.push('/chat/${target.hex}');
+    } catch (error) {
+      devLog(() => 'forward: operation failed (${error.runtimeType})');
+      if (!started && current()) _snack(l.chatForwardPrepareFailed);
+    } finally {
+      if (mounted) setState(() => _forwarding = false);
     }
   }
 
@@ -1903,60 +1905,82 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// polish — the accepted set is small). Returns the chosen peer or null.
   /// [savedOnly] hides the contact list — a files-only forward is a local
   /// copy-reference, so Saved Messages is the only honest destination.
-  Future<NodeId?> _pickForwardTarget({bool savedOnly = false}) async {
+  Future<NodeId?> _pickForwardTarget({
+    required NodeId saved,
+    required bool Function() current,
+    required bool savedOnly,
+  }) async {
     final l = AppL10n.of(context);
-    final self = NodeId.fromHex(await _messaging.savedSelfHex());
-    final convs = await _storage.loadConversations();
-    if (!mounted) return null;
+    final convs = savedOnly
+        ? const <Conversation>[]
+        : await _storage.loadConversations().timeout(
+            const Duration(seconds: 10),
+          );
+    if (!mounted || !current()) return null;
     final accepted = savedOnly
         ? const <Conversation>[]
         : convs
               .where(
                 (c) =>
                     c.peer.status == ContactStatus.accepted &&
-                    c.peer.nodeId != self,
+                    c.peer.nodeId != saved,
               )
               .toList(growable: false);
     return showAppModalBottomSheet<NodeId>(
       context: context,
-      builder: (sheet) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              title: Text(
-                l.chatForwardTo,
-                style: Theme.of(sheet).textTheme.titleMedium,
-              ),
-            ),
-            // Saved Messages is always a target (forward to self, local).
-            ListTile(
-              leading: const CircleAvatar(
-                child: Icon(Icons.bookmark_outline, size: 18),
-              ),
-              title: Text(l.savedMessages),
-              onTap: () => Navigator.of(sheet).pop(self),
-            ),
-            if (accepted.isNotEmpty)
-              Flexible(
-                child: ListView(
-                  shrinkWrap: true,
-                  children: [
-                    for (final c in accepted)
-                      ListTile(
-                        leading: CircleAvatar(
-                          child: Text(
-                            c.peer.label.characters.first.toUpperCase(),
-                          ),
-                        ),
-                        title: Text(c.peer.label),
-                        onTap: () => Navigator.of(sheet).pop(c.peer.nodeId),
-                      ),
-                  ],
+      builder: (sheet) => Consumer(
+        builder: (sheet, pickerRef, _) {
+          pickerRef.watch(appControllerProvider);
+          pickerRef.watch(storageProvider);
+          if (!current()) {
+            final route = ModalRoute.of(sheet);
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (sheet.mounted && !current() && route?.isActive == true) {
+                Navigator.of(sheet).removeRoute(route!);
+              }
+            });
+            return const SizedBox.shrink();
+          }
+          return SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  title: Text(
+                    l.chatForwardTo,
+                    style: Theme.of(sheet).textTheme.titleMedium,
+                  ),
                 ),
-              ),
-          ],
-        ),
+                // Saved Messages is always a target (forward to self, local).
+                ListTile(
+                  leading: const CircleAvatar(
+                    child: Icon(Icons.bookmark_outline, size: 18),
+                  ),
+                  title: Text(l.savedMessages),
+                  onTap: () => Navigator.of(sheet).pop(saved),
+                ),
+                if (accepted.isNotEmpty)
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final c in accepted)
+                          ListTile(
+                            leading: CircleAvatar(
+                              child: Text(
+                                c.peer.label.characters.first.toUpperCase(),
+                              ),
+                            ),
+                            title: Text(c.peer.label),
+                            onTap: () => Navigator.of(sheet).pop(c.peer.nodeId),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }
@@ -2462,11 +2486,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               IconButton(
                 tooltip: l.chatMsgForward,
                 icon: const Icon(Icons.forward_outlined),
-                onPressed: () => _forwardMessages(
-                  (messages.value ?? const [])
-                      .where((m) => _selected.contains(m.id))
-                      .toList(),
-                ),
+                onPressed: _forwarding
+                    ? null
+                    : () => _forwardMessages(
+                        (messages.value ?? const [])
+                            .where((m) => _selected.contains(m.id))
+                            .toList(),
+                      ),
               ),
               IconButton(
                 tooltip: l.chatMsgDelete,

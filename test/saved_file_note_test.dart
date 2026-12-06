@@ -17,6 +17,7 @@ import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/state/messaging.dart';
+import 'package:xveil/state/message_forwarding.dart';
 
 NodeId _id(int s) => NodeId(Uint8List.fromList(List.filled(32, s)));
 Uint8List _bytes(int n) {
@@ -259,6 +260,41 @@ void main() {
       expect(tA.sent, isEmpty, reason: 'forward-to-saved is purely local');
     },
   );
+
+  test('file reference retained locally even when publication fails', () async {
+    final bytes = _bytes(100);
+    await sA.storeFile('held-fixture', bytes);
+    final original = Message(
+      id: 'source-file',
+      conversationId: b.hex,
+      direction: MessageDirection.incoming,
+      body: 'file',
+      timestamp: DateTime.now(),
+      fileId: 'held-fixture',
+      fileName: 'fixture.bin',
+      fileSize: bytes.length,
+    );
+    mA.onMessageStored = (_, _) async => throw StateError('publication failed');
+    try {
+      final report = await forwardMessages(
+        messaging: mA,
+        messages: [original],
+        target: a,
+        saved: a,
+        sourcePeerHex: b.hex,
+        ownHex: a.hex,
+        current: () => true,
+      );
+      expect(report.retainedIds, {'source-file'});
+      expect(report.complete, isTrue);
+      final saved = (await sA.loadMessages(a.hex)).single;
+      expect(saved.fileId, original.fileId);
+      expect(await sA.loadFile(saved.fileId!), bytes);
+      expect(tA.sent, isEmpty);
+    } finally {
+      mA.onMessageStored = null;
+    }
+  });
 
   test(
     'forward of an UNDOWNLOADED offer is refused (no row, no wire)',

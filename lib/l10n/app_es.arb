@@ -1569,6 +1569,8 @@
   "chatQuoteUnavailable": "Mensaje citado",
   "chatFileLabel": "Archivo",
   "chatForwarded": "Reenviado",
+  "chatForwardResult": "Se guardaron {retained} de {total} en el chat de destino. Envíos a la red sin confirmar: {unconfirmed}.",
+  "chatForwardPrepareFailed": "No se pudo preparar el reenvío. No se reenvió nada.",
   "chatYou": "tú",
   "@chatForwardedFrom": {
     "placeholders": {

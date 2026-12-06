@@ -361,7 +361,11 @@ class _MessagingLocalChat {
   }
 
   /// Copy an already-held file reference into Saved Messages without bytes.
-  Future<bool> saveFileNoteRef(Message message, {String? forwardedFrom}) async {
+  Future<bool> saveFileNoteRef(
+    Message message, {
+    String? forwardedFrom,
+    void Function()? onStored,
+  }) async {
     final key = message.fileId ?? message.fileContentId;
     if (key == null || !await _owner._storage.hasFile(key)) return false;
     final selfId = NodeId.fromHex(await _owner._selfHex());
@@ -377,6 +381,7 @@ class _MessagingLocalChat {
       thumb: message.thumb,
       forwardedFrom: forwardedFrom,
       timestamp: _owner._now(),
+      onStored: onStored,
     );
     if (stored == null) return false;
     _owner._signal();

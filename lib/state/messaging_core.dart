@@ -2308,8 +2308,15 @@ class MessagingService {
     forwardedFrom: forwardedFrom,
   );
 
-  Future<bool> saveFileNoteRef(Message m, {String? forwardedFrom}) =>
-      _localChat.saveFileNoteRef(m, forwardedFrom: forwardedFrom);
+  Future<bool> saveFileNoteRef(
+    Message m, {
+    String? forwardedFrom,
+    void Function()? onStored,
+  }) => _localChat.saveFileNoteRef(
+    m,
+    forwardedFrom: forwardedFrom,
+    onStored: onStored,
+  );
 
   /// Null means the row expired/was erased or pre-consent admission declined.
   /// If an appended row expires/is erased, durable deletion finishes before

@@ -6734,6 +6734,18 @@ abstract class AppL10n {
   /// **'Forwarded'**
   String get chatForwarded;
 
+  /// No description provided for @chatForwardResult.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved {retained} of {total} in the destination chat. Network submission unconfirmed: {unconfirmed}.'**
+  String chatForwardResult(int retained, int total, int unconfirmed);
+
+  /// No description provided for @chatForwardPrepareFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not prepare forwarding. Nothing was forwarded.'**
+  String get chatForwardPrepareFailed;
+
   /// No description provided for @chatYou.
   ///
   /// In en, this message translates to:
