@@ -152,11 +152,10 @@ final cloudDocumentReplicationServiceProvider =
         );
         Future<bool> handler(NodeId peer, String frameJson) async {
           try {
-            // Invalid/unauthorized input is a terminal silent drop (ACK it so
-            // the sender does not retry forever). A thrown storage failure is
-            // retryable: Messaging deliberately withholds the durable ACK.
-            await service.ingest(peer, frameJson);
-            return true;
+            // Invalid/unauthorized input is a terminal silent drop. A valid
+            // owner version awaiting its predecessor, or a thrown storage
+            // failure, is retryable: Messaging withholds the durable ACK.
+            return await service.ingestForTransport(peer, frameJson);
           } catch (_) {
             return false;
           }

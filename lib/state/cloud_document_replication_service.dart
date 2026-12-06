@@ -3599,14 +3599,37 @@ class CloudDocumentReplicationService {
   Future<bool> ingest(NodeId sender, String frameJson) =>
       _serialized(() => _ingest(sender, frameJson));
 
-  Future<bool> _ingest(NodeId sender, String frameJson) async {
+  /// Whether the current transport copy reached a terminal result. Invalid
+  /// input is still terminal, but a valid owner version received before its
+  /// predecessor must remain in the sender's durable outbox. Persistence
+  /// exceptions continue to propagate to the caller's retry boundary.
+  Future<bool> ingestForTransport(NodeId sender, String frameJson) =>
+      _serialized(() async {
+        var waitingForPredecessor = false;
+        await _ingest(
+          sender,
+          frameJson,
+          onPredecessorPending: () => waitingForPredecessor = true,
+        );
+        return !waitingForPredecessor;
+      });
+
+  Future<bool> _ingest(
+    NodeId sender,
+    String frameJson, {
+    void Function()? onPredecessorPending,
+  }) async {
     final incoming = CloudDocumentFrame.decode(frameJson);
     if (incoming == null) return false;
     if (incoming.kind == CloudDocumentFrameKind.quiescenceAck) {
       return _ingestQuiescenceAck(sender, incoming);
     }
     if (incoming.kind == CloudDocumentFrameKind.invite) {
-      return _ingestInvite(sender, incoming);
+      return _ingestInvite(
+        sender,
+        incoming,
+        onPredecessorPending: onPredecessorPending,
+      );
     }
     if (incoming.kind == CloudDocumentFrameKind.quiescence &&
         sender != incoming.root.owner) {
@@ -3617,7 +3640,11 @@ class CloudDocumentReplicationService {
       requireCurrent: true,
     );
     if (existing == null) {
-      return _ingestInertOwnerUpdate(sender, incoming);
+      return _ingestInertOwnerUpdate(
+        sender,
+        incoming,
+        onPredecessorPending: onPredecessorPending,
+      );
     }
     try {
       final existingFrame = _frameFromStored(
@@ -3675,6 +3702,7 @@ class CloudDocumentReplicationService {
               sender,
               incoming,
               committedEpoch: latestEpoch,
+              onPredecessorPending: onPredecessorPending,
             );
           }
         }
@@ -3688,7 +3716,13 @@ class CloudDocumentReplicationService {
             sender,
             incoming,
             committedEpoch: latestEpoch,
+            onPredecessorPending: onPredecessorPending,
           );
+        }
+        if (onPredecessorPending != null &&
+            sender == existing.root.owner &&
+            _awaitingOwnerRoot(existingFrame, oldFold, incoming)) {
+          onPredecessorPending();
         }
         return false;
       }
@@ -3822,6 +3856,31 @@ class CloudDocumentReplicationService {
     }
   }
 
+  bool _awaitingOwnerRoot(
+    CloudDocumentFrame current,
+    CloudDocumentFoldResult currentFold,
+    CloudDocumentFrame incoming,
+  ) {
+    final older = current.root, newer = incoming.root;
+    if ((incoming.kind != CloudDocumentFrameKind.snapshot &&
+            incoming.kind != CloudDocumentFrameKind.delta) ||
+        newer.generation <= older.generation ||
+        !sameCloudDocumentLineage(older, newer)) {
+      return false;
+    }
+    final nextFold = _fold(incoming);
+    if (!_completeAndValid(incoming, nextFold)) return false;
+    // Never apply a skipped generation here. Only the exact missing
+    // predecessor can establish ancestry on a subsequent delivery.
+    if (newer.generation > older.generation + 1) return true;
+    if (!isDirectCloudDocumentRootTransition(older, newer)) return false;
+    final epoch = currentFold.epochs.keys.reduce((a, b) => a > b ? a : b);
+    if (newer.baseEpoch > epoch) return true;
+    // A complete delta may arrive before the root-transition snapshot.
+    return incoming.kind == CloudDocumentFrameKind.delta &&
+        _transitionCoversKnownHistory(older, currentFold, newer);
+  }
+
   /// Latest membership epoch of a locally stored bundle, or null when it
   /// cannot be folded (unreadable local state supersedes nothing).
   int? _storedLatestEpoch(CloudDocumentStoredBundle stored) {
@@ -3844,6 +3903,7 @@ class CloudDocumentReplicationService {
     NodeId sender,
     CloudDocumentFrame incoming, {
     int? committedEpoch,
+    void Function()? onPredecessorPending,
   }) async {
     if (sender != incoming.root.owner || !_isOwnerStateForOffer(incoming.kind)) {
       return false;
@@ -3856,7 +3916,12 @@ class CloudDocumentReplicationService {
       final offered = _latestFrameEpoch(pending.frame);
       if (offered == null) return false;
       if (committedEpoch == null || offered > committedEpoch) {
-        return _advancePendingInvite(pending, incoming, explicitInvite: false);
+        return _advancePendingInvite(
+          pending,
+          incoming,
+          explicitInvite: false,
+          onPredecessorPending: onPredecessorPending,
+        );
       }
     }
     // The durable transport can deliver a newer owner snapshot (or a
@@ -3991,6 +4056,7 @@ class CloudDocumentReplicationService {
     CloudDocumentPendingInvite previous,
     CloudDocumentFrame incoming, {
     required bool explicitInvite,
+    void Function()? onPredecessorPending,
   }) async {
     final prior = previous.frame;
     if (previous.sender != prior.root.owner ||
@@ -4054,7 +4120,17 @@ class CloudDocumentReplicationService {
         }
       }
     }
-    if (combined == null) return false;
+    if (combined == null) {
+      if (onPredecessorPending != null &&
+          _awaitingOwnerRoot(
+            prior,
+            oldFold,
+            _asPendingFrame(incoming, awaitingInvite: true),
+          )) {
+        onPredecessorPending();
+      }
+      return false;
+    }
     final fold = _fold(combined);
     if (!_completeAndValid(combined, fold)) return false;
     final latest = fold.epochs.keys.reduce((a, b) => a > b ? a : b);
@@ -4092,7 +4168,11 @@ class CloudDocumentReplicationService {
     return true;
   }
 
-  Future<bool> _ingestInvite(NodeId sender, CloudDocumentFrame frame) async {
+  Future<bool> _ingestInvite(
+    NodeId sender,
+    CloudDocumentFrame frame, {
+    void Function()? onPredecessorPending,
+  }) async {
     if (sender != frame.root.owner) return false;
     final fold = _fold(frame);
     if (!_completeAndValid(frame, fold) || !_canAdoptInvite(frame, fold)) {
@@ -4120,7 +4200,12 @@ class CloudDocumentReplicationService {
     }
     final pending = await _store.loadPendingInvite(id, requireCurrent: true);
     if (pending != null) {
-      return _advancePendingInvite(pending, frame, explicitInvite: true);
+      return _advancePendingInvite(
+        pending,
+        frame,
+        explicitInvite: true,
+        onPredecessorPending: onPredecessorPending,
+      );
     }
     await _localWrites.runRequired(
       () => _store.savePendingInviteReplacing(

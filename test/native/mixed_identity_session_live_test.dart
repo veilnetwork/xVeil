@@ -28,6 +28,7 @@ import 'package:xveil/domain/roster.dart';
 import 'package:xveil/domain/storage_protection.dart';
 import 'package:xveil/state/app_controller.dart';
 import 'package:xveil/state/multi_identity_session.dart';
+import 'package:xveil/state/messaging.dart' show ContentDownloadResult;
 import 'package:xveil/state/providers.dart';
 import 'package:xveil/state/startup_unlock.dart';
 import 'package:xveil/state/storage_router_providers.dart';
@@ -233,6 +234,59 @@ void main() {
         }, 'real messages and peer ACKs for $phase');
       }
 
+      final receivedFiles = <({String label, String id, Uint8List bytes})>[];
+
+      bool filePair(String from, String to) =>
+          (from == 'hidden' && to == 'encrypted') ||
+          (from == 'encrypted' && to == 'hidden');
+
+      Future<void> exchangeFiles(MultiIdentitySession session) async {
+        var sequence = 0;
+        for (final (from, to) in [
+          ('hidden', 'encrypted'),
+          ('encrypted', 'hidden'),
+        ]) {
+          final sender = session.messagingFor(from)!;
+          final receiver = session.messagingFor(to)!;
+          final storage = session.storageFor(to)!;
+          await receiver.setFileDownloadPolicy(
+            receiver.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
+          );
+          final seed = ++sequence;
+          final bytes = Uint8List.fromList(
+            List.generate(
+              1024 * 1024,
+              (index) => (index ^ (index >> 8) ^ seed) & 255,
+            ),
+          );
+          final cid = await sender.sendFileStreaming(
+            expectedIds[to]!,
+            'native-file-$from-$to.bin',
+            bytes.length,
+            (offset, length) async =>
+                Uint8List.sublistView(bytes, offset, offset + length),
+            close: () async {},
+          );
+          expect(cid, isNotNull);
+          await _until(
+            () async => (await storage.loadMessages(
+              expectedIds[from]!.hex,
+            )).any((message) => message.fileContentId == cid),
+            'native file offer $from/$to',
+          );
+          expect(
+            await receiver.downloadContent(expectedIds[from]!, cid!),
+            ContentDownloadResult.started,
+          );
+          await _until(
+            () async => await storage.hasFile(cid),
+            'native file delivery $from/$to',
+          );
+          expect(await storage.loadFile(cid), bytes);
+          receivedFiles.add((label: to, id: cid, bytes: bytes));
+        }
+      }
+
       Future<void> released(int base) async {
         for (var i = 1; i <= 3; i++) {
           final socket = await RawDatagramSocket.bind(
@@ -339,6 +393,7 @@ void main() {
           }
         }
         await exchange(first, 'after-maintenance');
+        await exchangeFiles(first);
         for (final from in first.labels) {
           expect(first.stackFor(from)!.ratchetState!.list(), isNotEmpty);
           for (final to in first.labels.where((label) => label != from)) {
@@ -349,7 +404,10 @@ void main() {
                       .loadMessages(expectedIds[to]!.hex))
                 m.id: m.body,
             };
-            expect(expectedBodies['$from/$to'], hasLength(4));
+            expect(
+              expectedBodies['$from/$to'],
+              hasLength(filePair(from, to) ? 6 : 4),
+            );
           }
         }
         await controller.lock();
@@ -384,13 +442,20 @@ void main() {
             }, expectedBodies['$from/$to']);
           }
         }
+        for (final file in receivedFiles) {
+          expect(
+            await cold.storageFor(file.label)!.loadFile(file.id),
+            file.bytes,
+            reason: 'verified native file survives cold reopen',
+          );
+        }
         await peer(cold, portRanges.last);
         await exchange(cold, 'cold');
         for (final from in cold.labels) {
           for (final to in cold.labels.where((label) => label != from)) {
             expect(
               await cold.storageFor(from)!.loadMessages(expectedIds[to]!.hex),
-              hasLength(6),
+              hasLength(filePair(from, to) ? 8 : 6),
             );
           }
         }

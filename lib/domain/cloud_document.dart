@@ -871,6 +871,15 @@ bool isDirectCloudDocumentRootTransition(
     next.version == 2 &&
     next.generation == current.generation + 1 &&
     next.predecessorRootHash == current.recordHash &&
+    sameCloudDocumentLineage(current, next);
+
+/// Immutable identity of the document across signed root generations.
+/// This is not a proof of ancestry: importing a newer root still requires
+/// the exact direct predecessor and the known operation/control frontiers.
+bool sameCloudDocumentLineage(
+  CloudDocumentRoot current,
+  CloudDocumentRoot next,
+) =>
     next.documentId == current.documentId &&
     next.owner == current.owner &&
     _bytesEqual(next.ownerPubKey, current.ownerPubKey) &&

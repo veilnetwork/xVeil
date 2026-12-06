@@ -74,3 +74,39 @@ concurrency fixture is included. Its log is
 `/private/tmp/xveil-stability-qualified.R6IL9ozd/integrated-tests.log`.
 This qualifies the changed paths on top of the pinned full run; it is not
 a claim that the full suite was rerun on the integrated revision.
+
+## Second pinned full run and native exchange
+
+The integrated revision
+`39951e5529a113ac5c95a5a62aa84a72526da696` was held fixed throughout a
+second complete test run using the same pinned library hashes and
+environment described above. Terminal result: **13,717 passed, 224
+gated skips, zero failures**, 14m00s. Log:
+`/private/tmp/xveil-stability-qualified.R6IL9ozd/full-integrated-39951.log`.
+
+After that run completed, the [root-order receipt fix](../cloud-document-root-order-2026-12-06/README.md)
+and the expanded native mixed-identity regression were integrated. The
+affected-path suite passed **343 tests** with no skips or failures; full
+library and changed-test analysis found no issues. The integrated
+opt-in `test/native/mixed_identity_session_live_test.dart` ran separately
+with `XVEIL_MIXED_NATIVE_LIVE=1` and passed. It hosts three synthetic
+identities in real local native nodes, exercises text delivery and
+storage lifecycle, sends two 1 MiB files in opposite directions between
+encrypted and hidden identities, verifies the exact bytes including
+after closing and reopening the receiver's storage, and checks port
+cleanup. This is an actual embedded native loopback integration, not a
+production-seed, throughput, physical-device, or cross-OS measurement.
+
+Logs: `root-order-integrated.log`,
+`root-order-integrated-analyze.log`, and
+`mixed-native-files-integrated.log` in the same temporary qualification
+directory. This is a full pinned parent qualification plus incremental
+verification of the two new patches; the full suite was not rerun on
+the post-patch revision. No release or production changes.
+
+Separately reran the two widget regressions for the manual-only
+discovery dialog, each passing individually: an already connected
+identity is not prompted, and a dialog shown before a peer connects is
+retired automatically once the peer arrives. The discovery preference
+remains unchanged. Logs: `reoffer-connected-early.log` and
+`reoffer-connected-late.log`.

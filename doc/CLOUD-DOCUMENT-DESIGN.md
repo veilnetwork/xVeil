@@ -406,6 +406,17 @@ transition instead of silently losing that edit. Operationally, the owner
 should compact after replicas have converged; a future acknowledgement protocol
 can automate that quiescence decision.
 
+The durable transport distinguishes a terminal rejection from an owner
+snapshot/delta awaiting an earlier transition. If an otherwise complete,
+valid owner frame for the same immutable document lineage arrives before
+its predecessor (or before the required earlier membership epoch or
+transition snapshot), it is not applied and its terminal receipt is
+withheld. The sender retains the transfer for retry. This also applies
+while an invitation is pending. The exact direct ancestor and known
+frontier checks remain mandatory when it is delivered again; retaining a
+copy does not authorize adopting a skipped root. A missing predecessor
+that is never delivered is not reconstructed from the later root.
+
 Fresh invite/adopt works directly from a compacted root without old epoch keys
 or records. The owner-only Storage control and loopback metadata hook expose
 compaction; the hook never returns checkpoint cleartext or ciphertext.

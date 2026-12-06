@@ -3462,6 +3462,140 @@ void main() {
     },
   );
 
+  for (final adopted in [true, false]) {
+    test(
+      'out-of-order owner root receipts stay retryable (adopted=$adopted)',
+      () async {
+        final owner = _id(1), member = _id(2);
+        final envelopes = CloudDocumentEnvelopeService(
+          LoopbackMailboxCrypto(senderForOpen: owner),
+        );
+        final ownerStore = await _openStore(FakeHvContainer());
+        final memberStore = await _openStore(FakeHvContainer());
+        final sent = <({NodeId peer, String documentId, String json})>[];
+        final ownerService = _service(
+          self: owner,
+          store: ownerStore,
+          envelopes: envelopes,
+          sent: sent,
+          signer: _Signer(owner, 1),
+          random: Random(271),
+        );
+        final memberService = _service(
+          self: member,
+          store: memberStore,
+          envelopes: envelopes,
+          sent: sent,
+          signer: _Signer(member, 2),
+          random: Random(272),
+        );
+        addTearDown(ownerService.close);
+        addTearDown(memberService.close);
+        final id = (await ownerService.createDocument())!.documentId;
+        expect(
+          await ownerService.grant(id, member, CloudDocumentRole.viewer),
+          isNotNull,
+        );
+        expect(await memberService.ingest(owner, sent.single.json), isTrue);
+        if (adopted) expect(await memberService.adopt(id), isTrue);
+        sent.clear();
+        await ownerService.appendRichTextEdits(id, [
+          CloudRichTextEdit.insert(afterAtomId: null, text: 'first'),
+        ]);
+        sent.clear();
+        expect((await ownerService.compactDocument(id))!.generation, 1);
+        final first = sent.single.json;
+        sent.clear();
+        await ownerService.appendRichTextEdits(id, [
+          CloudRichTextEdit.insert(afterAtomId: null, text: 'second'),
+        ]);
+        final delta = sent.single.json;
+        sent.clear();
+        expect((await ownerService.compactDocument(id))!.generation, 2);
+        final second = sent.single.json;
+        // This is the actual handler result used by Messaging to decide
+        // whether it may acknowledge and retire the complete transfer.
+        expect(await memberService.ingestForTransport(owner, second), isFalse);
+        if (adopted) {
+          expect(await memberService.ingestForTransport(owner, delta), isFalse);
+          final held = (await memberStore.load(id))!;
+          expect(held.root.generation, 0);
+          held.wipeLocalEpochKeys();
+        } else {
+          // Inert offers can consume a complete direct transition regardless
+          // of its original publication kind; the skipped root still waits.
+          expect(
+            (await memberService.pendingInvites()).single.frame.root.generation,
+            0,
+          );
+        }
+        expect(await memberService.ingestForTransport(owner, first), isTrue);
+        expect(await memberService.ingestForTransport(owner, delta), isTrue);
+        expect(await memberService.ingestForTransport(owner, second), isTrue);
+        if (!adopted) expect(await memberService.adopt(id), isTrue);
+        final finalState = (await memberStore.load(id))!;
+        expect(finalState.root.generation, 2);
+        finalState.wipeLocalEpochKeys();
+        expect(
+          (await memberService.loadRichText(id))!.snapshot.text,
+          (await ownerService.loadRichText(id))!.snapshot.text,
+        );
+        expect(
+          await memberService.ingestForTransport(owner, first),
+          isTrue,
+          reason: 'old replays are terminal, not a new missing-predecessor job',
+        );
+      },
+    );
+  }
+
+  test('a direct root transition waits for an earlier epoch update', () async {
+    final owner = _id(1), member = _id(2);
+    final envelopes = CloudDocumentEnvelopeService(
+      LoopbackMailboxCrypto(senderForOpen: owner),
+    );
+    final ownerStore = await _openStore(FakeHvContainer());
+    final memberStore = await _openStore(FakeHvContainer());
+    final sent = <({NodeId peer, String documentId, String json})>[];
+    final ownerService = _service(
+      self: owner,
+      store: ownerStore,
+      envelopes: envelopes,
+      sent: sent,
+      signer: _Signer(owner, 1),
+      random: Random(273),
+    );
+    final memberService = _service(
+      self: member,
+      store: memberStore,
+      envelopes: envelopes,
+      sent: sent,
+      signer: _Signer(member, 2),
+      random: Random(274),
+    );
+    addTearDown(ownerService.close);
+    addTearDown(memberService.close);
+    final id = (await ownerService.createDocument())!.documentId;
+    expect(
+      await ownerService.grant(id, member, CloudDocumentRole.viewer),
+      isNotNull,
+    );
+    expect(await memberService.ingest(owner, sent.single.json), isTrue);
+    expect(await memberService.adopt(id), isTrue);
+    sent.clear();
+    expect(await ownerService.rotateEpoch(id), isNotNull);
+    final epochUpdate = sent.single.json;
+    sent.clear();
+    expect((await ownerService.compactDocument(id))!.generation, 1);
+    final nextRoot = sent.single.json;
+    expect(await memberService.ingestForTransport(owner, nextRoot), isFalse);
+    expect(await memberService.ingestForTransport(owner, epochUpdate), isTrue);
+    expect(await memberService.ingestForTransport(owner, nextRoot), isTrue);
+    final held = (await memberStore.load(id))!;
+    expect(held.root.generation, 1);
+    held.wipeLocalEpochKeys();
+  });
+
   test(
     'signed root compaction shrinks history, converges and rejects replay',
     () async {
