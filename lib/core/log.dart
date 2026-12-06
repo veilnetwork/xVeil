@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:developer' as developer;
 import 'dart:io' as io;
@@ -68,6 +69,40 @@ int _devLogSeq = 0;
 /// on a path that runs thousands of times a minute on a busy node.
 final bool _echoToStdout =
     !_productMode && io.Platform.environment['XVEIL_LOG_STDOUT'] == '1';
+
+/// An optional diagnostic sink must not interrupt the operation it describes.
+/// A detached Windows GUI has no usable console; a daemon's log collector can
+/// also close its pipe during a write. Observe both the immediate write and
+/// the IOSink's asynchronous failure, and retire just this sink on either.
+class DiagnosticStdoutEcho {
+  DiagnosticStdoutEcho(this._open);
+
+  final io.IOSink Function() _open;
+  io.IOSink? _sink;
+  bool _retired = false;
+
+  void write(String line) {
+    if (_retired) return;
+    try {
+      var sink = _sink;
+      if (sink == null) {
+        sink = _open();
+        _sink = sink;
+        unawaited(
+          sink.done.then<void>(
+            (_) => _retired = true,
+            onError: (Object _, StackTrace _) => _retired = true,
+          ),
+        );
+      }
+      sink.writeln(line);
+    } catch (_) {
+      _retired = true;
+    }
+  }
+}
+
+final _stdoutEcho = DiagnosticStdoutEcho(() => io.stdout);
 
 /// The file a debug build writes its log to, opened once and appended to.
 ///
@@ -330,7 +365,7 @@ void devLog(String Function() message) {
     // OFTEN — while the ring right beside it had the answer.
     final stamped = '${DateTime.now().toIso8601String()} #$_devLogSeq $line';
     if (_echoToStdout) {
-      io.stdout.writeln('xVeil: $stamped');
+      _stdoutEcho.write('xVeil: $stamped');
     }
     // ANDROID HAS NOWHERE ELSE TO PUT IT.
     //
