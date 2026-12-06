@@ -8982,7 +8982,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get notificationPermissionUnknown =>
-      'xVeil could not check the system notification setting. Check your desktop notification settings.';
+      'xVeil could not check the system notification setting. Check your device’s notification settings.';
 
   @override
   String get networkBackgroundPermissionUnknown =>

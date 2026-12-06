@@ -455,6 +455,9 @@ class _PermissionNotifications extends NotificationService {
     if (isReady) prompts++;
     return false;
   }
+
+  @override
+  Future<bool?> permissionStatus() async => false;
 }
 
 Future<void> _pump(WidgetTester tester) async {

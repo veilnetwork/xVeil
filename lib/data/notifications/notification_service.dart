@@ -11,6 +11,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/diagnostic_journal.dart';
 import '../../core/log.dart';
+import '../../core/permission_request_gate.dart';
 import 'windows_toast_content.dart';
 
 /// Windows keeps both toast history and the COM activator outside our data
@@ -58,6 +59,11 @@ enum NotificationPermissionIssue { policy, manifest, unavailable }
 
 class NotificationService {
   NotificationPermissionIssue? _permissionIssue;
+  final _permissionRequest = PermissionRequestGate<bool?>(
+    deadline: const Duration(minutes: 2),
+    unavailable: null,
+  );
+  int _permissionGeneration = 0;
   NotificationPermissionIssue? get permissionIssue => _permissionIssue;
 
   final Map<int, Future<void>> _posts = {};
@@ -333,6 +339,27 @@ class NotificationService {
     if (!Platform.isIOS && !Platform.isMacOS && !Platform.isAndroid) {
       return null;
     }
+    final generation = ++_permissionGeneration;
+    final granted = await _permissionRequest.request(_requestNativePermission);
+    if (generation == _permissionGeneration) {
+      _permissionIssue = granted == null
+          ? NotificationPermissionIssue.unavailable
+          : null;
+    }
+    diagnosticJournal.record(
+      DiagnosticEvent.notificationPermission,
+      values: {
+        DiagnosticMetric.state: switch (granted) {
+          true => 1,
+          false => 0,
+          null => -1,
+        },
+      },
+    );
+    return granted;
+  }
+
+  Future<bool?> _requestNativePermission() async {
     bool? granted;
     try {
       if (Platform.isIOS) {
@@ -357,23 +384,23 @@ class NotificationService {
     } catch (e) {
       devLog(() => 'xVeil[notify]: permission request failed: $e');
     }
-    diagnosticJournal.record(
-      DiagnosticEvent.notificationPermission,
-      values: {
-        DiagnosticMetric.state: switch (granted) {
-          true => 1,
-          false => 0,
-          null => -1,
-        },
-      },
-    );
     return granted;
   }
 
   /// Recheck the system setting without showing a permission prompt.
   Future<bool?> permissionStatus() async {
     if (!_ready) return null;
-    _permissionIssue = null;
+    final generation = ++_permissionGeneration;
+    final (enabled, issue) = await _readPermissionStatus().timeout(
+      const Duration(seconds: 3),
+      onTimeout: () => (null, NotificationPermissionIssue.unavailable),
+    );
+    // A delayed read must not overwrite a newer permission decision.
+    if (generation == _permissionGeneration) _permissionIssue = issue;
+    return enabled;
+  }
+
+  Future<(bool?, NotificationPermissionIssue?)> _readPermissionStatus() async {
     try {
       const channel = MethodChannel('xveil/notification_permissions');
       if (Platform.isWindows) {
@@ -385,31 +412,31 @@ class NotificationService {
             ),
           ).appUserModelId,
         );
-        _permissionIssue = switch (status) {
-          'policy' => NotificationPermissionIssue.policy,
-          'manifest' => NotificationPermissionIssue.manifest,
-          'enabled' || 'disabled' || bool() => null,
-          _ => NotificationPermissionIssue.unavailable,
-        };
         return switch (status) {
-          'enabled' || true => true,
-          'disabled' || 'policy' || 'manifest' || false => false,
-          _ => null,
+          'enabled' || true => (true, null),
+          'disabled' || false => (false, null),
+          'policy' => (false, NotificationPermissionIssue.policy),
+          'manifest' => (false, NotificationPermissionIssue.manifest),
+          _ => (null, NotificationPermissionIssue.unavailable),
         };
       }
       if (Platform.isLinux) {
         final enabled = await channel.invokeMethod<bool>('status');
-        if (enabled == null) {
-          _permissionIssue = NotificationPermissionIssue.unavailable;
-        }
-        return enabled;
+        return (
+          enabled,
+          enabled == null ? NotificationPermissionIssue.unavailable : null,
+        );
       }
       if (Platform.isAndroid) {
-        return await _plugin
+        final enabled = await _plugin
             .resolvePlatformSpecificImplementation<
               AndroidFlutterLocalNotificationsPlugin
             >()
             ?.areNotificationsEnabled();
+        return (
+          enabled,
+          enabled == null ? NotificationPermissionIssue.unavailable : null,
+        );
       }
       final options = Platform.isIOS
           ? await _plugin
@@ -425,13 +452,10 @@ class NotificationService {
                 ?.checkPermissions()
           : null;
       return options == null
-          ? null
-          : options.isEnabled || options.isProvisionalEnabled;
+          ? (null, NotificationPermissionIssue.unavailable)
+          : (options.isEnabled || options.isProvisionalEnabled, null);
     } catch (_) {
-      if (Platform.isLinux || Platform.isWindows) {
-        _permissionIssue = NotificationPermissionIssue.unavailable;
-      }
-      return null;
+      return (null, NotificationPermissionIssue.unavailable);
     }
   }
 

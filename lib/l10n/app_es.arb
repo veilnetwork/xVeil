@@ -3494,7 +3494,7 @@
   "profileEraseExtraFiles": "Si apruebas y reintentas, estos archivos adicionales se eliminarán con el perfil. La eliminación es irreversible.",
   "notificationPermissionPolicy": "La política del sistema bloquea las notificaciones de xVeil. Consulta al administrador del dispositivo.",
   "notificationPermissionManifest": "Esta instalación no puede enviar notificaciones del sistema.",
-  "notificationPermissionUnknown": "xVeil no pudo comprobar las notificaciones del sistema. Revisa los ajustes del escritorio.",
+  "notificationPermissionUnknown": "xVeil no pudo comprobar las notificaciones del sistema. Revisa los ajustes de notificaciones del dispositivo.",
   "networkBackgroundPermissionUnknown": "xVeil no pudo comprobar la exención de batería del sistema.",
   "networkBackgroundPermissionGranted": "La optimización de batería de Android está desactivada para xVeil.",
   "networkBackgroundServiceInactive": "El funcionamiento en segundo plano está activado, pero el servicio o el bloqueo de activación de CPU no están activos. Las transferencias pueden ralentizarse con la pantalla apagada.",

@@ -9094,7 +9094,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get notificationPermissionUnknown =>
-      'xVeil no pudo comprobar las notificaciones del sistema. Revisa los ajustes del escritorio.';
+      'xVeil no pudo comprobar las notificaciones del sistema. Revisa los ajustes de notificaciones del dispositivo.';
 
   @override
   String get networkBackgroundPermissionUnknown =>

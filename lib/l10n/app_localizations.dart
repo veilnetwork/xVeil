@@ -15435,7 +15435,7 @@ abstract class AppL10n {
   /// No description provided for @notificationPermissionUnknown.
   ///
   /// In en, this message translates to:
-  /// **'xVeil could not check the system notification setting. Check your desktop notification settings.'**
+  /// **'xVeil could not check the system notification setting. Check your device’s notification settings.'**
   String get notificationPermissionUnknown;
 
   /// No description provided for @networkBackgroundPermissionUnknown.

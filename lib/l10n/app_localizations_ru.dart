@@ -9058,7 +9058,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get notificationPermissionUnknown =>
-      'Не удалось проверить состояние системных уведомлений. Проверьте настройки уведомлений рабочего стола.';
+      'Не удалось проверить состояние системных уведомлений. Проверьте настройки уведомлений устройства.';
 
   @override
   String get networkBackgroundPermissionUnknown =>

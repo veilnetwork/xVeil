@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import '../core/permission_request_gate.dart';
+
 enum MediaPermissionStatus { allowed, denied, restricted, unavailable }
 
 /// Apple/Android microphone and camera permission via a MethodChannel.
@@ -12,6 +14,13 @@ enum MediaPermissionStatus { allowed, denied, restricted, unavailable }
 /// access to do it. No-op (granted) on the remaining platforms.
 class MacMediaPermissions {
   static const _ch = MethodChannel('xveil/media_permissions');
+  static final _requests = {
+    for (final type in ['audio', 'video'])
+      type: PermissionRequestGate<MediaPermissionStatus>(
+        deadline: const Duration(minutes: 2),
+        unavailable: MediaPermissionStatus.unavailable,
+      ),
+  };
 
   static Future<bool> requestMicrophone() async =>
       await requestMicrophoneAccess() == MediaPermissionStatus.allowed;
@@ -31,7 +40,7 @@ class MacMediaPermissions {
 
   static Future<MediaPermissionStatus> _request(String type) async {
     if (!hasPermissionBridge) return MediaPermissionStatus.allowed;
-    try {
+    return _requests[type]!.request(() async {
       final granted = await _ch.invokeMethod<Object>('request', {'type': type});
       return switch (granted) {
         true => MediaPermissionStatus.allowed,
@@ -39,9 +48,7 @@ class MacMediaPermissions {
         'restricted' => MediaPermissionStatus.restricted,
         _ => MediaPermissionStatus.unavailable,
       };
-    } catch (_) {
-      return MediaPermissionStatus.unavailable;
-    }
+    });
   }
 
   static Future<String> _status(String type) async {
@@ -49,7 +56,9 @@ class MacMediaPermissions {
       return 'unsupported';
     }
     try {
-      return (await _ch.invokeMethod<String>('status', {'type': type})) ??
+      return (await _ch
+              .invokeMethod<String>('status', {'type': type})
+              .timeout(const Duration(seconds: 3))) ??
           'unknown';
     } catch (_) {
       return 'error';
