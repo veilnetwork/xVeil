@@ -53,6 +53,18 @@ class CloudFolderShareInfo {
   final int expiresAtMs;
 }
 
+/// The local withdrawal may be durable before old registry records have
+/// been removed/reclaimed. Keep these outcomes distinct.
+class CloudShareRevocationResult {
+  const CloudShareRevocationResult({
+    required this.revoked,
+    this.cleanupPending = false,
+  });
+
+  final bool revoked;
+  final bool cleanupPending;
+}
+
 abstract interface class CloudCapabilitySyncPort {
   NodeId get selfId;
   Stream<void> get changes;
@@ -495,7 +507,9 @@ class CloudCapabilityService implements ArchiveCloud {
   Map<String, DeviceSyncEvent>? _pendingEventWrite;
   bool _fileRegistryDirty = false;
   bool _folderRegistryDirty = false;
+  bool _shareScrubPending = false;
   final Map<int, Future<void>> _retiringEndpoints = {};
+  final Set<int> _failedRetiringEndpoints = {};
   final Set<int> _creatingEndpoints = {};
   final Set<int> _lateCreatingEndpoints = {};
   StreamSubscription<void>? _syncSubscription;
@@ -583,7 +597,10 @@ class CloudCapabilityService implements ArchiveCloud {
     }
     for (final (row, capability) in files) {
       final key = _shareKey(capability.shareId);
-      if (_events[key]?.payload['deleted'] == true) continue;
+      if (_events[key]?.payload['deleted'] == true) {
+        _shareScrubPending = true;
+        continue;
+      }
       _rows[key] = row;
       _capabilities[key] = capability;
     }
@@ -760,7 +777,8 @@ class CloudCapabilityService implements ArchiveCloud {
     if (_closed ||
         _creatingEndpoints.contains(endpointId) ||
         _lateCreatingEndpoints.contains(endpointId) ||
-        _retiringEndpoints.containsKey(endpointId)) {
+        _retiringEndpoints.containsKey(endpointId) ||
+        _failedRetiringEndpoints.contains(endpointId)) {
       return Future.error(StateError('share endpoint still retiring'));
     }
     _creatingEndpoints.add(endpointId);
@@ -1011,36 +1029,13 @@ class CloudCapabilityService implements ArchiveCloud {
     }
   }
 
-  Future<bool> revoke(String shareId) async {
-    await start();
-    return _serialized(() async {
-      if (!_rows.containsKey(shareId)) return false;
-      // The tombstone goes down BEFORE the active row comes out.
-      //
-      // The registry says what was last written; the event log says what was
-      // revoked, and a restart reads the log to decide. Taking the row out
-      // first and recording the tombstone after left a window where the log
-      // still held the OLD active row — and if that write then failed, the
-      // window never closed: the next start folded the stale row and re-hosted
-      // the very capability the person had just withdrawn, for the rest of its
-      // lifetime, which defaults to seven days.
-      //
-      // In this order a crash in the middle leaves a tombstone and a row that
-      // is still in the registry, and `_start` reads the log before it hosts
-      // anything, so the row is never served. The opposite order had no such
-      // safe middle.
-      if (!await _recordCapabilityEvent(shareId, deleted: true)) return false;
-      final hosted = _shares.remove(shareId);
-      _rows.remove(shareId);
-      _capabilities.remove(shareId);
-      if (hosted != null) {
-        unawaited(_retireEndpoint(hosted.endpoint.endpointId, hosted.close));
-      }
-      await _saveCurrentRows();
-      await _storage.scrubDeleted();
-      return true;
-    });
-  }
+  /// True means confirmed local withdrawal, not confirmation of every
+  /// subsequent cleanup or delivery to another device.
+  Future<bool> revoke(String shareId) async =>
+      (await revokeWithStatus(shareId)).revoked;
+
+  Future<CloudShareRevocationResult> revokeWithStatus(String shareId) =>
+      _revokeLocally(shareId, folder: false);
 
   List<CloudFolderShareInfo> listFolderShares() => [
     for (final entry in _folderCaps.entries)
@@ -1211,34 +1206,45 @@ class CloudCapabilityService implements ArchiveCloud {
     });
   }
 
-  Future<bool> revokeFolderShare(String shareId) async {
+  Future<bool> revokeFolderShare(String shareId) async =>
+      (await revokeFolderShareWithStatus(shareId)).revoked;
+
+  Future<CloudShareRevocationResult> revokeFolderShareWithStatus(
+    String shareId,
+  ) => _revokeLocally(shareId, folder: true);
+
+  Future<CloudShareRevocationResult> _revokeLocally(
+    String shareId, {
+    required bool folder,
+  }) async {
     await start();
     return _serialized(() async {
-      if (!_folderRows.containsKey(shareId)) return false;
-      // The tombstone goes down BEFORE the active row comes out — the same
-      // order [revoke] uses for a file share, and for the same reason.
-      //
-      // This one used to tear the share out of memory and save the registry
-      // afterwards. A registry write that failed then left the row on disk
-      // with nothing recording that it had been withdrawn, and the next
-      // launch re-hosted it: the bearer link the person had just revoked
-      // served again for the rest of its lifetime, which defaults to seven
-      // days. No attacker needed — a full container is enough (report22
-      // XV-CAP-REVOKE). Worse, the runtime state was already gone, so the
-      // caller could not retry what it had lost.
-      //
-      // In this order a crash in the middle leaves a tombstone and a row that
-      // is still in the registry, and startup reads the log
-      // before it hosts anything, so the row is never served again.
-      if (!await _recordCapabilityEvent(shareId, deleted: true)) return false;
-      final hosted = _folderShares.remove(shareId);
-      _folderRows.remove(shareId);
-      _folderCaps.remove(shareId);
-      if (hosted != null) {
-        unawaited(_retireEndpoint(hosted.endpoint.endpointId, hosted.close));
+      _requireOpen();
+      try {
+        await _recoverPendingEventWrite();
+      } catch (_) {
+        return const CloudShareRevocationResult(revoked: false);
       }
-      await _saveFolderRows();
-      return true;
+      final alreadyWithdrawn = _events[shareId]?.payload['deleted'] == true;
+      if (!alreadyWithdrawn) {
+        final exists = folder
+            ? _folderRows.containsKey(shareId)
+            : _rows.containsKey(shareId);
+        if (!exists || !await _recordCapabilityEvent(shareId, deleted: true)) {
+          return const CloudShareRevocationResult(revoked: false);
+        }
+      }
+      // The confirmed tombstone is the authority. A stale registry row
+      // cannot re-host this link after a restart. A cache or scrub failure
+      // must not turn the already completed withdrawal into a false failure.
+      _withdrawCommittedShare(shareId);
+      await _repairRegistryCaches();
+      return CloudShareRevocationResult(
+        revoked: true,
+        cleanupPending: folder
+            ? _folderRegistryDirty
+            : _fileRegistryDirty || _shareScrubPending,
+      );
     });
   }
 
@@ -1825,6 +1831,15 @@ class CloudCapabilityService implements ArchiveCloud {
         _recordCloudFailure('cloud-folder-registry-write', error, stack);
       }
     }
+    if (!_closed && _shareScrubPending && !_fileRegistryDirty) {
+      try {
+        await _metadataTasks.runRequired(_storage.scrubDeleted);
+        _shareScrubPending = false;
+      } catch (error, stack) {
+        failed = true;
+        _recordCloudFailure('cloud-share-scrub', error, stack);
+      }
+    }
     if (failed) _scheduleRestoreReconcile();
   }
 
@@ -2083,34 +2098,41 @@ class CloudCapabilityService implements ArchiveCloud {
     }
   }
 
+  void _withdrawCommittedShare(String key) {
+    _restoringFolderKeys.remove(key);
+    if (_rows.remove(key) != null) {
+      _fileRegistryDirty = true;
+      _shareScrubPending = true;
+    }
+    _capabilities.remove(key);
+    final file = _shares.remove(key);
+    if (file != null) {
+      unawaited(
+        _retireEndpoint(
+          file.endpoint.endpointId,
+          file.close,
+        ).catchError((Object _, StackTrace _) {}),
+      );
+    }
+    if (_folderRows.remove(key) != null) _folderRegistryDirty = true;
+    _folderCaps.remove(key);
+    final folder = _folderShares.remove(key);
+    if (folder != null) {
+      unawaited(
+        _retireEndpoint(
+          folder.endpoint.endpointId,
+          folder.close,
+        ).catchError((Object _, StackTrace _) {}),
+      );
+    }
+  }
+
   /// Make the in-memory rows agree with confirmed history. This step needs
   /// no network provider slot, so it also repairs local-only startup.
   Future<void> _mergeCommittedRows() async {
     for (final event in _events.values) {
-      if (event.payload['deleted'] != true) continue;
-      final key = event.key;
-      _restoringFolderKeys.remove(key);
-      if (_rows.remove(key) != null) _fileRegistryDirty = true;
-      _capabilities.remove(key);
-      final file = _shares.remove(key);
-      if (file != null) {
-        unawaited(
-          _retireEndpoint(
-            file.endpoint.endpointId,
-            file.close,
-          ).catchError((Object _, StackTrace _) {}),
-        );
-      }
-      if (_folderRows.remove(key) != null) _folderRegistryDirty = true;
-      _folderCaps.remove(key);
-      final folder = _folderShares.remove(key);
-      if (folder != null) {
-        unawaited(
-          _retireEndpoint(
-            folder.endpoint.endpointId,
-            folder.close,
-          ).catchError((Object _, StackTrace _) {}),
-        );
+      if (event.payload['deleted'] == true) {
+        _withdrawCommittedShare(event.key);
       }
     }
     for (final event in _events.values) {
@@ -2443,6 +2465,7 @@ class CloudCapabilityService implements ArchiveCloud {
       for (final capability in _capabilities.values) capability.endpointId,
       for (final capability in _folderCaps.values) capability.endpointId,
       ..._retiringEndpoints.keys,
+      ..._failedRetiringEndpoints,
       ..._creatingEndpoints,
       ..._lateCreatingEndpoints,
     };
@@ -2507,7 +2530,15 @@ class CloudCapabilityService implements ArchiveCloud {
     final closing = Future<void>.sync(close);
     final pending = Future.wait<void>([
       ?_retiringEndpoints[endpointId],
-      closing.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+      closing.then<void>(
+        (_) {},
+        onError: (Object error, StackTrace stack) {
+          // A failed withdrawal does not establish that the native endpoint
+          // is gone. Keep its slot reserved for this service lifetime.
+          _failedRetiringEndpoints.add(endpointId);
+          _recordCloudFailure('cloud-share-endpoint-retire', error, stack);
+        },
+      ),
     ]);
     late final Future<void> withdrawal;
     withdrawal = pending.then<void>((_) {
@@ -2674,8 +2705,11 @@ Future<void> _closeHostedEndpoint(
   try {
     await subscription?.cancel();
   } finally {
-    await draining;
-    await endpoint.close();
+    try {
+      await draining;
+    } finally {
+      await endpoint.close();
+    }
   }
 }
 

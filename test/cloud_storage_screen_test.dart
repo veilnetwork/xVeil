@@ -201,6 +201,7 @@ class _ShareFixture implements CloudCapabilityService {
   Completer<void>? restoreGate;
   bool started = false;
   bool revokeResult = false;
+  bool cleanupPending = false;
   bool refreshResult = false;
   bool failLookup = false;
   bool historyRecorded = true;
@@ -283,6 +284,21 @@ class _ShareFixture implements CloudCapabilityService {
     if (revokeResult) folders.removeWhere((s) => s.shareId == shareId);
     return revokeResult;
   }
+
+  @override
+  Future<CloudShareRevocationResult> revokeWithStatus(String shareId) async =>
+      CloudShareRevocationResult(
+        revoked: await revoke(shareId),
+        cleanupPending: cleanupPending,
+      );
+
+  @override
+  Future<CloudShareRevocationResult> revokeFolderShareWithStatus(
+    String shareId,
+  ) async => CloudShareRevocationResult(
+    revoked: await revokeFolderShare(shareId),
+    cleanupPending: cleanupPending,
+  );
 
   @override
   Future<bool> refreshFolderShare(
@@ -538,6 +554,51 @@ void main() {
     unawaited(fixture.close());
     await tester.pump();
     });
+  }
+
+  for (final folder in [false, true]) {
+    testWidgets(
+      'confirmed revoke reports pending cleanup separately, folder=$folder',
+      (tester) async {
+        final fixture = await shareCloud(tester, fileInsideFolder: folder);
+        final caps = _ShareFixture()
+          ..revokeResult = true
+          ..cleanupPending = true;
+        if (folder) {
+          await caps.createFolderShare(
+            folderId: fixture.folder.id,
+            folderName: fixture.folder.name,
+            entries: [],
+          );
+        } else {
+          await caps.createShare(fixture.item);
+        }
+        final l = await showShareCloud(tester, fixture.service, caps);
+        await selectShare(
+          tester,
+          l,
+          folder ? fixture.folder.id : fixture.item.id,
+          folder: folder,
+        );
+        await _pumpTransition(tester);
+        await tester.tap(
+          find.text(folder ? l.cloudFolderShareRevoke : l.cloudPublicRevoke),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining(
+            folder ? l.cloudFolderShareRevoked : l.cloudPublicRevoked,
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining(l.cloudShareCleanupPending), findsOneWidget);
+        expect(find.text(l.cloudFolderShareRevokeFailed), findsNothing);
+        expect(folder ? caps.folders : caps.files, isEmpty);
+        await tester.pumpWidget(const SizedBox());
+        unawaited(fixture.close());
+        await tester.pump();
+      },
+    );
   }
 
   testWidgets('file link shows unconfirmed history separately from copy', (tester) async {

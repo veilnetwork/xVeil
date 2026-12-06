@@ -4346,7 +4346,11 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
     if (service == null || shareId == null) {
       return _json(req, {'ok': false, 'error': 'need service+share'});
     }
-    return _json(req, {'ok': await service.revoke(shareId)});
+    final result = await service.revokeWithStatus(shareId);
+    return _json(req, {
+      'ok': result.revoked,
+      'cleanupPending': result.cleanupPending,
+    });
   }
 
   Future<void> _cloudPublicDownloadHook(HttpRequest req) async {
@@ -4440,8 +4444,10 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
           if (share == null) {
             return _json(req, {'ok': false, 'error': 'need share'});
           }
+          final result = await capabilities.revokeFolderShareWithStatus(share);
           return _json(req, {
-            'ok': await capabilities.revokeFolderShare(share),
+            'ok': result.revoked,
+            'cleanupPending': result.cleanupPending,
           });
         default:
           return _json(req, {'ok': false, 'error': 'bad action'});

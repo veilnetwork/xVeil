@@ -4778,6 +4778,12 @@ abstract class AppL10n {
   /// **'The link is saved on this device, but its recovery and synchronization record was not confirmed. Open sharing again to retry saving it.'**
   String get cloudShareHistoryUnconfirmed;
 
+  /// No description provided for @cloudShareCleanupPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Cleanup of local share records is not yet confirmed. It can be retried during a later synchronization.'**
+  String get cloudShareCleanupPending;
+
   /// No description provided for @cloudPublicImport.
   ///
   /// In en, this message translates to:

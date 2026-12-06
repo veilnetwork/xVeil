@@ -2807,6 +2807,10 @@ class AppL10nEs extends AppL10n {
       'El enlace está guardado en este dispositivo, pero no se confirmó su registro de recuperación y sincronización. Vuelve a abrir las opciones de compartir para intentar guardarlo de nuevo.';
 
   @override
+  String get cloudShareCleanupPending =>
+      'Aún no se confirmó la limpieza de los registros locales del enlace. Se podrá reintentar durante una sincronización posterior.';
+
+  @override
   String get cloudPublicImport => 'Abrir un enlace privado';
 
   @override

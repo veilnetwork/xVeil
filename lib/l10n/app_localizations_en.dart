@@ -2780,6 +2780,10 @@ class AppL10nEn extends AppL10n {
       'The link is saved on this device, but its recovery and synchronization record was not confirmed. Open sharing again to retry saving it.';
 
   @override
+  String get cloudShareCleanupPending =>
+      'Cleanup of local share records is not yet confirmed. It can be retried during a later synchronization.';
+
+  @override
   String get cloudPublicImport => 'Open private link';
 
   @override

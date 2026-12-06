@@ -84,9 +84,18 @@ class _DownloadWriteFails extends HiddenVolumeStorage {
   int? rejectedPiece;
   String? rejectedFile;
   String? rejectedReadFile;
+  bool rejectScrub = false;
+  int scrubCalls = 0;
   Future<void> Function(String fileId)? beforeWrite;
   Future<void> Function(String fileId)? afterWrite;
   Future<void> Function(String fileId)? beforeRead;
+
+  @override
+  Future<void> scrubDeleted() async {
+    scrubCalls++;
+    if (rejectScrub) throw failure;
+    await super.scrubDeleted();
+  }
 
   @override
   Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async {
@@ -180,6 +189,7 @@ class _Endpoint implements CloudCapabilityEndpointPort {
   send;
   final controller = StreamController<Uint8List>.broadcast();
   bool closed = false;
+  Object? closeError;
   int sentCount = 0;
   Future<void> Function()? beforeSend;
   @override
@@ -207,6 +217,7 @@ class _Endpoint implements CloudCapabilityEndpointPort {
     closed = true;
     await closeGate?.future;
     await controller.close();
+    if (closeError case final error?) throw error;
   }
 }
 
@@ -2845,6 +2856,144 @@ void main() {
 
   /// A revoke the person is told succeeded must not come back.
   ///
+  group('confirmed share withdrawal and cleanup', () {
+    const eventsFile = 'cloud.capability.events.v2';
+    const fileRegistry = 'cloud.capabilities.registry.v2';
+    const folderRegistry = 'cloud.folder.capabilities.registry.v1';
+
+    for (final folder in [false, true]) {
+      test(
+        'registry refusal does not undo a confirmed withdrawal, folder=$folder',
+        () async {
+          final f = await _publicDownloadFixture(folder);
+          final registry = folder ? folderRegistry : fileRegistry;
+          final before = (await f.ownerStorage.loadFile(registry))!;
+          final scrubsBefore = f.ownerStorage.scrubCalls;
+          f.ownerStorage.rejectedFile = registry;
+          Future<CloudShareRevocationResult> revoke() => folder
+              ? f.owner.revokeFolderShareWithStatus(f.shareId)
+              : f.owner.revokeWithStatus(f.shareId);
+
+          final result = await revoke();
+          expect(result.revoked, isTrue);
+          expect(result.cleanupPending, isTrue);
+          expect(await f.ownerStorage.loadFile(registry), before);
+          expect(f.ownerStorage.scrubCalls, scrubsBefore);
+          expect(
+            (await f.owner.archivableCloudEvents()).single.payload['deleted'],
+            isTrue,
+          );
+          expect(f.network.endpoints.first.closed, isTrue);
+          expect(
+            folder ? f.owner.listFolderShares() : await f.owner.listShares(),
+            isEmpty,
+          );
+
+          // An absent runtime row is not a reason to report failure for an
+          // already-confirmed withdrawal. The old cache can still be cleaned.
+          f.ownerStorage.rejectedFile = null;
+          final retry = await revoke();
+          expect(retry.revoked, isTrue);
+          expect(retry.cleanupPending, isFalse);
+          expect(
+            jsonDecode(utf8.decode((await f.ownerStorage.loadFile(registry))!)),
+            isEmpty,
+          );
+          expect(f.ownerStorage.scrubCalls, scrubsBefore + (folder ? 0 : 1));
+
+          await f.owner.close();
+          final reopened = CloudCapabilityService(
+            f.ownerStorage,
+            _Network(),
+            now: () => DateTime(2030),
+          );
+          addTearDown(reopened.close);
+          await reopened.start();
+          expect(
+            folder ? reopened.listFolderShares() : await reopened.listShares(),
+            isEmpty,
+          );
+          expect(
+            folder
+                ? await reopened.revokeFolderShare(f.shareId)
+                : await reopened.revoke(f.shareId),
+            isTrue,
+          );
+          expect(await reopened.revoke('not-a-saved-share'), isFalse);
+        },
+      );
+    }
+
+    test('scrub refusal is a separate retryable cleanup result', () async {
+      final f = await _publicDownloadFixture(false);
+      f.ownerStorage.rejectScrub = true;
+      final before = f.ownerStorage.scrubCalls;
+      final result = await f.owner.revokeWithStatus(f.shareId);
+      expect(result.revoked, isTrue);
+      expect(result.cleanupPending, isTrue);
+      expect(f.ownerStorage.scrubCalls, before + 1);
+      expect(
+        jsonDecode(utf8.decode((await f.ownerStorage.loadFile(fileRegistry))!)),
+        isEmpty,
+      );
+      f.ownerStorage.rejectScrub = false;
+      final retry = await f.owner.revokeWithStatus(f.shareId);
+      expect(retry.revoked, isTrue);
+      expect(retry.cleanupPending, isFalse);
+      expect(f.ownerStorage.scrubCalls, before + 2);
+    });
+
+    test(
+      'uncertain withdrawal can be confirmed by a later idempotent retry',
+      () async {
+        final f = await _publicDownloadFixture(false);
+        f.ownerStorage.afterWrite = (id) async {
+          if (id == eventsFile) {
+            throw StateError('fixture acknowledgement lost');
+          }
+        };
+        f.ownerStorage.rejectedReadFile = eventsFile;
+        final first = await f.owner.revokeWithStatus(f.shareId);
+        expect(first.revoked, isFalse);
+        expect(f.network.endpoints.first.closed, isFalse);
+
+        f.ownerStorage.rejectedReadFile = null;
+        f.ownerStorage.afterWrite = null;
+        final retry = await f.owner.revokeWithStatus(f.shareId);
+        expect(retry.revoked, isTrue);
+        expect(retry.cleanupPending, isFalse);
+        expect(await f.owner.listShares(), isEmpty);
+        expect(f.network.endpoints.first.closed, isTrue);
+      },
+    );
+
+    test(
+      'failed endpoint retirement is journaled and its slot is not reused',
+      () async {
+        errorJournal.clear();
+        addTearDown(errorJournal.clear);
+        final f = await _publicDownloadFixture(false);
+        final endpoint = f.network.endpoints.first;
+        endpoint.closeError = StateError('fixture endpoint withdrawal refused');
+        expect(await f.owner.revoke(f.shareId), isTrue);
+        await pumpEventQueue();
+        expect(
+          errorJournal.entries.any(
+            (e) => e.kind == 'cloud-share-endpoint-retire',
+          ),
+          isTrue,
+        );
+        await f.owner.createFolderShare(
+          folderId: 'next',
+          folderName: 'Next',
+          entries: const [],
+        );
+        expect(f.network.endpoints.last.endpointId, isNot(endpoint.endpointId));
+        expect(f.owner.listFolderShares(), hasLength(1));
+      },
+    );
+  });
+
   group('cloud capability reconcile persistence', () {
     const eventsFile = 'cloud.capability.events.v2';
     const fileRegistry = 'cloud.capabilities.registry.v2';

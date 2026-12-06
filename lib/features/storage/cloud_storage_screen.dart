@@ -426,11 +426,17 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
         if (!current()) return;
         if (action == 'revoke') {
           failure = l.cloudFolderShareRevokeFailed;
-          final revoked = await capabilities.revokeFolderShare(
+          final result = await capabilities.revokeFolderShareWithStatus(
             existing.shareId,
           );
           if (current()) {
-            _notice(revoked ? l.cloudFolderShareRevoked : failure);
+            _notice(
+              !result.revoked
+                  ? failure
+                  : result.cleanupPending
+                  ? '${l.cloudFolderShareRevoked}\n${l.cloudShareCleanupPending}'
+                  : l.cloudFolderShareRevoked,
+            );
           }
         } else if (action == 'refresh') {
           failure = l.cloudFolderShareRefreshFailed;
@@ -3445,8 +3451,16 @@ class _CloudItemTileState extends ConsumerState<_CloudItemTile> {
         if (!current()) return;
         if (action == 'revoke') {
           failure = l.cloudFolderShareRevokeFailed;
-          final revoked = await capabilities.revoke(existing.shareId);
-          if (current()) _notice(revoked ? l.cloudPublicRevoked : failure);
+          final result = await capabilities.revokeWithStatus(existing.shareId);
+          if (current()) {
+            _notice(
+              !result.revoked
+                  ? failure
+                  : result.cleanupPending
+                  ? '${l.cloudPublicRevoked}\n${l.cloudShareCleanupPending}'
+                  : l.cloudPublicRevoked,
+            );
+          }
         } else if (action == 'copy') {
           failure = l.clipboardCopyUnconfirmed;
           final copied = await copyTextToClipboard(existing.link);
