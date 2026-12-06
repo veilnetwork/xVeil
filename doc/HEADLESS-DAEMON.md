@@ -57,8 +57,8 @@ compiled into the native library. Three states, and the third is not a bug:
 
 * **stated** (`true`/`false`, or `XVEIL_USE_BUNDLED_SEEDS`) — that is the
   answer. `false` composes the node with `builtin_seed_policy = "never"`, so it
-  dials nothing but the peers you named yourself, and a daemon with no
-  `bootstrap_peers` then reaches nothing at all;
+  dials nothing but the peers you named yourself unless you explicitly enable
+  meeting points (below). With neither, the daemon reaches nothing at all;
 * **absent** — the answer stored in the identity's own space is used
   (`network.bundled_seeds.v1`, written by the GUI app when someone answers the
   question during onboarding). A daemon opened on a container whose owner
@@ -75,16 +75,18 @@ with every app build and the Flutter-free gate still green.
 
 ### `meeting_points`: how the daemon discovers peers
 
-The shared seed list and discovery are independent decisions, as in the app.
-An absent or JSON `null` value inherits the identity's stored choice and, for
-a new identity, the existing default. An array restricts discovery to its
+An absent or JSON `null` value follows the effective automatic-discovery
+choice: when shared seeds are refused, discovery is off; otherwise it inherits
+the identity's stored choice and, for a new identity, the existing default.
+This also preserves the GUI's “only nodes I add myself” selection. An explicit
+array can enable discovery independently of shared seeds, and restricts it to its
 named points: `dht_bit_torrent`, `local_network`, and `nostr`. An empty array
 disables discovery. The environment override `XVEIL_MEETING_POINTS` accepts
 comma-separated names or `off`; an empty environment variable is unset.
 
 For an isolated stand, set both `"use_bundled_seeds": false` and
 `"meeting_points": []`, then supply the stand's explicit `bootstrap_peers`.
-Disabling only the shared seed list does not disable discovery.
+Explicitly stating both makes the isolated stand configuration unambiguous.
 
 ### Joining an identity that already exists
 

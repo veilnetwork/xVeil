@@ -1826,7 +1826,32 @@ void main() {
       );
       expect(plan.useBundledSeeds, isFalse);
       expect(plan.bootstrapPeers, isEmpty);
+      expect(plan.meetingPoints, isEmpty);
     });
+
+    test(
+      'manual discovery disables every point and preserves the saved subset',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final backing = FakeMultiSpaceBacking();
+        final space = viewOf(backing, _spaceKeys(23));
+        Future<IdentitySeedPlan> plan() => planIdentitySeeds(
+          storage: space,
+          peersFor: (_) => const <BootstrapPeerCfg>[],
+        );
+        await setBundledSeedsAllowedFor(space, false);
+        expect((await plan()).meetingPoints, isEmpty);
+
+        // A previously configured public point is not consent to search after
+        // the person disabled the parent switch. Do not erase that preference,
+        // because it should be restored when the parent switch is enabled.
+        await setMeetingPointsInSpace(space, const ['nostr']);
+        expect((await plan()).meetingPoints, isEmpty);
+        expect(await meetingPointsInSpace(space), ['nostr']);
+        await setBundledSeedsAllowedFor(space, true);
+        expect((await plan()).meetingPoints, ['nostr']);
+      },
+    );
 
     test('a space that has never been asked still boots on the seeds', () async {
       // The first-run default, deliberately unchanged by the fail-closed branch
@@ -1973,8 +1998,9 @@ void main() {
       // (a read fault is not an unanswered space, report20 XV20-M1), which is
       // a test reporting on its own shape instead of on the code.
       expect(
-        RegExp(r'meetingPoints \?\?\s*await\s+\w+\(\s*storage\s*\)')
-            .hasMatch(start),
+        RegExp(
+          r'meetingPoints \?\?\s*await\s+\w+\(\s*storage,\s*automaticDiscovery: seedsAllowed,?\s*\)',
+        ).hasMatch(start),
         isTrue,
         reason:
             'a boot that was told nothing about meeting points leaves veil at '

@@ -84,7 +84,11 @@ import 'package:xveil/core/log.dart';
 /// somebody's exposure is not a thing to do on a guess. The local segment
 /// announces to machines already on the same wire, which is the one place a
 /// device is not telling anybody new where it is.
-Future<List<String>?> _meetingPointsForBoot(Storage storage) async {
+Future<List<String>?> _meetingPointsForBoot(
+  Storage storage, {
+  required bool automaticDiscovery,
+}) async {
+  if (!automaticDiscovery) return const <String>[];
   final answer = await meetingPointsAnswerInSpace(storage);
   if (!answer.readable) {
     devLog(
@@ -3240,7 +3244,9 @@ class RealVeilStack {
     // (report21 X21-H1). A caller that already resolved them passes them in;
     // null asks the identity's own space, which is what makes the opt-out
     // impossible for a caller to forget.
-    final points = meetingPoints ?? await _meetingPointsForBoot(storage);
+    final points =
+        meetingPoints ??
+        await _meetingPointsForBoot(storage, automaticDiscovery: seedsAllowed);
     final policy = meetingPolicy ?? await meetingPolicyInSpace(storage);
     // Time each phase so the log pinpoints where a slow boot/switch goes (the
     // boot is mining-free when the identity already exists, so a slow switch is

@@ -219,9 +219,10 @@ Future<IdentitySeedPlan> planIdentitySeeds({
   return IdentitySeedPlan(
     useBundledSeeds: allowed,
     bootstrapPeers: peersFor(allowed),
-    // Read from the SAME space as the answer above, in the same place, so a
-    // second identity on one device cannot inherit the first one's choice.
-    meetingPoints: await meetingPointsInSpace(storage),
+    // The GUI's main switch promises NO discovery, not merely no bundled
+    // seeds. Preserve the chosen subset in storage for when the person
+    // enables discovery again, but never give it to the node while off.
+    meetingPoints: allowed ? await meetingPointsInSpace(storage) : const [],
     meetingPolicy: await meetingPolicyInSpace(storage),
   );
 }
