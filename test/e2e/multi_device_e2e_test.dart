@@ -11,6 +11,7 @@ import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/device_sync.dart';
 
 import 'convergence_oracle.dart';
+import 'convergence_wait.dart';
 import 'device_fixture.dart';
 import 'e2e_env.dart';
 
@@ -51,28 +52,15 @@ void main() {
     List<String>? expectedConversationMessageIds,
     required String what,
   }) async {
-    await waitUntil(
-      () async => convergenceOf(
-        await x.snapshot(conversationPeer: conversationPeer),
-        await y.snapshot(conversationPeer: conversationPeer),
-        requireConversationAgreement: requireConversationAgreement,
-        expectedConversationMessageIds: expectedConversationMessageIds,
-      ).agree,
+    final (:a, :b) = await waitForConvergence(
+      () async => (
+        a: await x.snapshot(conversationPeer: conversationPeer),
+        b: await y.snapshot(conversationPeer: conversationPeer),
+      ),
       what: what,
-      describe: () async {
-        final a = await x.snapshot(conversationPeer: conversationPeer);
-        final b = await y.snapshot(conversationPeer: conversationPeer);
-        return convergenceOf(
-          a,
-          b,
-          requireConversationAgreement: requireConversationAgreement,
-          expectedConversationMessageIds: expectedConversationMessageIds,
-        ).describe();
-      },
-      timeout: const Duration(minutes: 3),
+      requireConversationAgreement: requireConversationAgreement,
+      expectedConversationMessageIds: expectedConversationMessageIds,
     );
-    final a = await x.snapshot(conversationPeer: conversationPeer);
-    final b = await y.snapshot(conversationPeer: conversationPeer);
     final verdict = convergenceOf(
       a,
       b,
@@ -99,7 +87,8 @@ void main() {
       await f.linkDevice(master: f.a, target: f.b);
       await f.introduce(f.c, f.a);
       final baselineIds = [
-        for (final row in await f.a.conversationRows(f.c.identityNodeId)) row.id,
+        for (final row in await f.a.conversationRows(f.c.identityNodeId))
+          row.id,
       ];
 
       const body = 'case-3-8 from C to identity X';
@@ -155,8 +144,12 @@ void main() {
       await f.linkDevice(master: f.a, target: f.b);
       await f.introduce(f.a, f.c);
 
+      final baselineIds = [
+        for (final row in await f.a.conversationRows(f.c.identityNodeId))
+          row.id,
+      ];
       const body = 'case-3 from A to C with B online';
-      await f.a.messaging.sendText(f.c.identityNodeId, body);
+      expect(await f.a.messaging.sendText(f.c.identityNodeId, body), isTrue);
       await waitUntil(
         () async => (await f.c.conversation(f.a.identityNodeId)).contains(body),
         what: 'C to receive A\'s message',
@@ -175,6 +168,23 @@ void main() {
         f.c.identityNodeId,
       )).singleWhere((m) => m.id == id);
       expect(mirrored.direction, MessageDirection.outgoing);
+      // A later delivery status is another shared row. Require it to
+      // propagate as well, not just the text that was first mirrored.
+      Future<MessageStatus?> status(E2eDevice d) async {
+        for (final row in await d.conversationRows(f.c.identityNodeId)) {
+          if (row.id == id) return row.status;
+        }
+        return null;
+      }
+
+      await waitUntil(
+        () async =>
+            await status(f.a) == MessageStatus.delivered &&
+            await status(f.b) == MessageStatus.delivered,
+        what: 'A and B both remember the delivered status',
+        describe: () async => 'A=${await status(f.a)} B=${await status(f.b)}',
+        timeout: const Duration(minutes: 3),
+      );
       final onA = await f.a.snapshot(conversationPeer: f.c.identityNodeId);
       final onB = await f.b.snapshot(conversationPeer: f.c.identityNodeId);
       expect(exactlyOnce(onA, id), isNull, reason: 'A: $onA');
@@ -185,6 +195,7 @@ void main() {
         conversationPeer: f.c.identityNodeId,
         requireConversationAgreement: true,
         what: 'A and online B must hold the same outgoing conversation',
+        expectedConversationMessageIds: [...baselineIds, id],
       );
     }, skip: gate.skip);
 

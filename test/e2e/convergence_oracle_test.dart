@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 
 import 'convergence_oracle.dart';
+import 'convergence_wait.dart';
+import 'e2e_env.dart';
 
 /// The oracle's own test — and the ONE file of the e2e subtree that is not
 /// env-gated, on purpose.
@@ -44,6 +46,64 @@ DeviceStateSnapshot _device(
 );
 
 void main() {
+  test('stable convergence returns the pair actually observed', () async {
+    final a1 = _device('A', digest: 'first');
+    final b1 = _device('B', digest: 'first');
+    final a2 = _device('A', digest: 'second');
+    final b2 = _device('B', digest: 'second');
+    final observations = <ConvergenceSample>[
+      (a: a1, b: b1),
+      (a: a2, b: b1),
+      (a: a2, b: b2),
+      (a: a2, b: b2),
+    ];
+    var reads = 0;
+    final result = await waitForConvergence(
+      () => observations[reads++],
+      what: 'a shared receipt',
+      requireConversationAgreement: true,
+      expectedConversationMessageIds: ['m1', 'm2'],
+      interval: Duration.zero,
+    );
+    expect(reads, 4);
+    expect(result.a, same(a2));
+    expect(result.b, same(b2));
+  });
+
+  test('a failed sample interrupts the convergence observation', () async {
+    final sample = (a: _device('A'), b: _device('B'));
+    var reads = 0;
+    final result = await waitForConvergence(
+      () {
+        reads++;
+        if (reads == 2) throw StateError('snapshot unavailable');
+        return sample;
+      },
+      what: 'stable retry',
+      interval: Duration.zero,
+    );
+    expect(reads, 4);
+    expect(result, sample);
+  });
+
+  test('permanent divergence fails with the last observed reason', () async {
+    await expectLater(
+      waitForConvergence(
+        () => (a: _device('A'), b: _device('B', digest: 'different')),
+        what: 'permanent difference',
+        interval: const Duration(milliseconds: 5),
+        timeout: const Duration(milliseconds: 70),
+      ),
+      throwsA(
+        isA<E2eTimeout>().having(
+          (error) => error.lastSeen,
+          'lastSeen',
+          contains('bundle digest differs'),
+        ),
+      ),
+    );
+  });
+
   test(
     'sovereign state rows can be sparse without losing the expected message',
     () {
