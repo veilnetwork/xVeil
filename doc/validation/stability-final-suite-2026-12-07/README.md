@@ -127,3 +127,19 @@ authentication prompt to the separate OS key-store authentication
 prompt. The second prompt was not completed during this run. The test
 process and debug forwarding were again stopped; the primary app
 remains unchanged.
+
+### Successful attended Poco fingerprint test
+
+With the user present, successfully completed biometric-only enrollment
+on the current matched-ABI QA package. The settings screen returned to
+Privacy and, on reopening quick-unlock settings, both biometric and
+post-restart entry remained enabled with the pattern disabled and no
+unconfirmed-storage warning. Then force-stopped the process, verified it
+was gone, and started the app again. The system fingerprint prompt
+appeared automatically without tapping the biometric button. The user
+authenticated; no identity password was entered after restart. The
+same synthetic identity opened and the actual native stack became ready.
+The test process was stopped and the debug forward removed.
+
+Evidence: `/private/tmp/xveil-final-android-qa.CkWNEF/poco-final-biometric-result.json`.
+The primary app and its data were unchanged.
