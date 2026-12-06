@@ -132,6 +132,91 @@ void main() {
   });
 
   test(
+    'a stopped stream never reads another chunk after its late reply',
+    () async {
+      final srv = LocalMediaServer();
+      final entered = Completer<void>();
+      final reading = Completer<Uint8List?>();
+      var reads = 0, closes = 0;
+      final url = await srv.serve(
+        RangeSource(
+          size: kRangeChunkBytes + 1,
+          read: (_, length) async {
+            reads++;
+            if (reads == 1) {
+              entered.complete();
+              return reading.future;
+            }
+            return Uint8List(length);
+          },
+          close: () async => closes++,
+        ),
+      );
+      final client = HttpClient();
+      addTearDown(() async {
+        client.close(force: true);
+        await srv.stop();
+      });
+      // The player's normal full-body read is paused inside the storage call.
+      final request = () async {
+        try {
+          final res = await (await client.getUrl(url)).close();
+          await res.drain<void>();
+        } catch (_) {} // the player sees its connection close on retirement
+      }();
+      await entered.future.timeout(const Duration(seconds: 2));
+      await srv.stop();
+      expect(closes, 1);
+      reading.complete(Uint8List(kRangeChunkBytes));
+      await request.timeout(const Duration(seconds: 2));
+      await pumpEventQueue();
+      expect(reads, 1);
+    },
+  );
+
+  test(
+    'failed source release is not reported as a successful later stop',
+    () async {
+      final server = LocalMediaServer();
+      await server.serve(
+        RangeSource(
+          size: 1,
+          read: (_, _) async => Uint8List(1),
+          close: () async => throw StateError('controlled close refusal'),
+        ),
+      );
+      await expectLater(server.stop(), throwsStateError);
+      await expectLater(server.stop(), throwsStateError);
+    },
+  );
+
+  test('a repeated stop waits for the same pending source release', () async {
+    final server = LocalMediaServer();
+    final release = Completer<void>();
+    var closes = 0;
+    await server.serve(
+      RangeSource(
+        size: 1,
+        read: (_, _) async => Uint8List(1),
+        close: () {
+          closes++;
+          return release.future;
+        },
+      ),
+    );
+    var firstDone = false, secondDone = false;
+    final first = server.stop().then((_) => firstDone = true);
+    final second = server.stop().then((_) => secondDone = true);
+    await pumpEventQueue();
+    expect(closes, 1);
+    expect(firstDone, isFalse);
+    expect(secondDone, isFalse);
+    release.complete();
+    await Future.wait([first, second]);
+    expect(firstDone && secondDone, isTrue);
+  });
+
+  test(
     'serves full body, honors ranges, 416s past-the-end, guards token',
     () async {
       final srv = LocalMediaServer();

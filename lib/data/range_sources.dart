@@ -4,6 +4,8 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 import '../domain/range_source.dart';
 import 'storage/storage.dart';
 
@@ -44,14 +46,31 @@ Future<RangeSource?> fileRangeSource(String path) async {
     return null;
   }
 
-  // Each read waits for the previous one to finish with the cursor. The chain
-  // absorbs failures so one unreadable range does not wedge every later one.
+  return rangeSourceFromOpenedFile(open, size);
+}
+
+/// The descriptor is owned by this source until its sole cursor operation
+/// drains. A caller can retire it immediately without racing close against a
+/// pending setPosition/read (RandomAccessFile permits only one async op).
+@visibleForTesting
+RangeSource rangeSourceFromOpenedFile(RandomAccessFile open, int size) {
   Future<void> gate = Future<void>.value();
+  Future<void>? closing;
+  bool retired = false;
+
   Future<Uint8List?> read(int offset, int length) {
+    if (retired || offset < 0 || length < 0 || offset > size) {
+      return Future.value(null);
+    }
+    final cap = length < size - offset ? length : size - offset;
+    if (cap == 0) return Future.value(Uint8List(0));
     final result = gate.then((_) async {
+      if (retired) return null;
       try {
         await open.setPosition(offset);
-        return await open.read(length);
+        if (retired) return null;
+        final bytes = await open.read(cap);
+        return retired ? null : bytes;
       } catch (_) {
         return null;
       }
@@ -60,15 +79,16 @@ Future<RangeSource?> fileRangeSource(String path) async {
     return result;
   }
 
-  return RangeSource(
-    size: size,
-    read: read,
-    close: () async {
-      try {
-        await open.close();
-      } catch (_) {}
-    },
-  );
+  Future<void> close() {
+    final pending = closing;
+    if (pending != null) return pending;
+    retired = true;
+    // Queued reads will now skip themselves. The accepted operation owns
+    // the descriptor until its actual response, not an observation timeout.
+    return closing = gate.then((_) => open.close());
+  }
+
+  return RangeSource(size: size, read: read, close: close);
 }
 
 /// Open a stored blob for reading in ranges. Null if unknown or incomplete.
@@ -79,9 +99,19 @@ Future<RangeSource?> fileRangeSource(String path) async {
 /// without breaking the no-plaintext-on-disk canon.
 Future<RangeSource?> storageRangeSource(Storage storage, String fileId) async {
   final size = await storage.fileSize(fileId);
-  if (size == null) return null;
+  if (size == null || size < 0) return null;
+  var retired = false;
   return RangeSource(
     size: size,
-    read: (offset, length) => storage.readFileRange(fileId, offset, length),
+    read: (offset, length) async {
+      if (retired || offset < 0 || length < 0 || offset > size) return null;
+      final cap = length < size - offset ? length : size - offset;
+      if (cap == 0) return Uint8List(0);
+      final bytes = await storage.readFileRange(fileId, offset, cap);
+      return retired ? null : bytes;
+    },
+    close: () async {
+      retired = true;
+    },
   );
 }

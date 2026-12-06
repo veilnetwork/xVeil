@@ -13,13 +13,52 @@
 // The interleaving is not a coin toss here — Dart's event loop resumes the
 // two futures in a fixed order — which is what makes this testable at all.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'dart:typed_data';
 
 import 'package:xveil/data/range_sources.dart';
+import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/domain/range_source.dart';
+
+class _ParkedFile extends Fake implements RandomAccessFile {
+  final entered = Completer<void>();
+  final reading = Completer<Uint8List>();
+  int positions = 0, reads = 0, closes = 0;
+
+  @override
+  Future<RandomAccessFile> setPosition(int position) async {
+    positions++;
+    return this;
+  }
+
+  @override
+  Future<Uint8List> read(int count) async {
+    reads++;
+    entered.complete();
+    return reading.future;
+  }
+
+  @override
+  Future<void> close() async {
+    if (!reading.isCompleted) throw StateError('cursor operation still active');
+    closes++;
+  }
+}
+
+class _ParkedStorage extends Fake implements Storage {
+  final reading = Completer<Uint8List?>();
+  int reads = 0;
+  @override
+  Future<int?> fileSize(String fileId) async => 10;
+  @override
+  Future<Uint8List?> readFileRange(String fileId, int offset, int length) {
+    reads++;
+    return reading.future;
+  }
+}
 
 void main() {
   late Directory workdir;
@@ -65,26 +104,98 @@ void main() {
     );
   });
 
-  test('an already-open handle keeps serving the file it was opened on', () async {
-    final source = await fileRangeSource(blob.path);
-    expect(source, isNotNull);
-    addTearDown(source!.dispose);
-    expect(source.size, 2000);
+  test(
+    'an already-open handle keeps serving the file it was opened on',
+    () async {
+      final source = await fileRangeSource(blob.path);
+      expect(source, isNotNull);
+      addTearDown(source!.dispose);
+      expect(source.size, 2000);
 
-    // The name now means a shorter file.
-    final decoy = File('${workdir.path}/decoy.bin');
-    await decoy.writeAsBytes(List<int>.filled(10, 0xEE));
-    await decoy.rename(blob.path);
+      // The name now means a shorter file.
+      final decoy = File('${workdir.path}/decoy.bin');
+      await decoy.writeAsBytes(List<int>.filled(10, 0xEE));
+      await decoy.rename(blob.path);
 
-    expect(source.size, 2000, reason: 'the size followed the name');
-    final tail = await source.read(1900, 100);
-    expect(
-      tail,
-      isNotNull,
-      reason: 'the handle stopped serving the file it was opened on',
-    );
-    expect(tail!.length, 100);
-  });
+      expect(source.size, 2000, reason: 'the size followed the name');
+      final tail = await source.read(1900, 100);
+      expect(
+        tail,
+        isNotNull,
+        reason: 'the handle stopped serving the file it was opened on',
+      );
+      expect(tail!.length, 100);
+    },
+  );
+
+  test(
+    'retirement joins the active descriptor operation and skips queued reads',
+    () async {
+      final opened = _ParkedFile();
+      final source = rangeSourceFromOpenedFile(opened, 100);
+      final first = source.read(0, 10);
+      await opened.entered.future;
+      final queued = source.read(10, 10);
+      final closing = source.dispose();
+      final again = source.dispose();
+      expect(await source.read(20, 10), isNull);
+      expect(opened.closes, 0);
+      opened.reading.complete(Uint8List(10));
+      expect(
+        await first,
+        isNull,
+        reason: 'the retired reply must not supply bytes',
+      );
+      expect(await queued, isNull);
+      await Future.wait([closing, again]);
+      expect(opened.positions, 1);
+      expect(opened.reads, 1);
+      expect(opened.closes, 1);
+    },
+  );
+
+  test(
+    'storage range source drops a reply that arrives after disposal',
+    () async {
+      final storage = _ParkedStorage();
+      final source = (await storageRangeSource(storage, 'fixture'))!;
+      final reading = source.read(0, 10);
+      expect(storage.reads, 1);
+      await source.dispose();
+      expect(await source.read(0, 10), isNull);
+      storage.reading.complete(Uint8List(10));
+      expect(await reading, isNull);
+      expect(storage.reads, 1);
+    },
+  );
+
+  test(
+    'range walker refuses invalid bounds without reading the source',
+    () async {
+      var reads = 0;
+      final source = RangeSource(
+        size: 10,
+        read: (_, length) async {
+          reads++;
+          return Uint8List(length);
+        },
+      );
+      await expectLater(
+        rangeChunks(source, 0, 10, chunkBytes: 0).toList(),
+        throwsArgumentError,
+      );
+      for (final request in [(-1, 5), (0, -1), (9, 2), (11, 0)]) {
+        await expectLater(
+          rangeChunks(source, request.$1, request.$2).toList(),
+          throwsA(isA<RangeSourceUnreadable>()),
+        );
+      }
+      expect(reads, 0);
+      final bytes = bytesRangeSource(Uint8List(10));
+      expect(await bytes.read(-1, 2), isNull);
+      expect(await bytes.read(9, 9), hasLength(1));
+    },
+  );
 
   // Structural, because the half it guards is a RACE: the size is wrong only
   // when the name is repointed between the measurement and the open, and that
@@ -131,43 +242,50 @@ void main() {
 // nothing else. A reader that answers a 256 KiB request with 8 MiB is not
 // hypothetical: it is any source that rounds up to its own block size.
 void _walkerGuards() {
-  test('a hop never exceeds the chunk bound, however much a reader hands back',
-      () async {
-    const total = 1 << 20; // 1 MiB, so the remainder dwarfs the bound
-    const cap = 64 * 1024;
-    var asked = <int>[];
-    final greedy = RangeSource(
-      size: total,
-      // Answers with FOUR times what it was asked for, every time.
-      read: (offset, length) async {
-        asked.add(length);
-        final over = length * 4;
-        final end = offset + over > total ? total - offset : over;
-        return Uint8List(end);
-      },
-    );
-
-    final hops = await rangeChunks(greedy, 0, total, chunkBytes: cap).toList();
-    expect(hops, isNotEmpty);
-    for (final hop in hops) {
-      expect(
-        hop.length,
-        lessThanOrEqualTo(cap),
-        reason:
-            'a hop of ${hop.length} bytes went out under a $cap-byte bound — '
-            'the peak this walker exists to bound is whatever the reader felt '
-            'like returning',
+  test(
+    'a hop never exceeds the chunk bound, however much a reader hands back',
+    () async {
+      const total = 1 << 20; // 1 MiB, so the remainder dwarfs the bound
+      const cap = 64 * 1024;
+      var asked = <int>[];
+      final greedy = RangeSource(
+        size: total,
+        // Answers with FOUR times what it was asked for, every time.
+        read: (offset, length) async {
+          asked.add(length);
+          final over = length * 4;
+          final end = offset + over > total ? total - offset : over;
+          return Uint8List(end);
+        },
       );
-    }
-    expect(
-      hops.fold<int>(0, (a, b) => a + b.length),
-      total,
-      reason: 'the walk must still yield exactly what it promised',
-    );
-    expect(
-      asked.every((n) => n <= cap),
-      isTrue,
-      reason: 'the walker asked for more than its own bound',
-    );
-  });
+
+      final hops = await rangeChunks(
+        greedy,
+        0,
+        total,
+        chunkBytes: cap,
+      ).toList();
+      expect(hops, isNotEmpty);
+      for (final hop in hops) {
+        expect(
+          hop.length,
+          lessThanOrEqualTo(cap),
+          reason:
+              'a hop of ${hop.length} bytes went out under a $cap-byte bound — '
+              'the peak this walker exists to bound is whatever the reader felt '
+              'like returning',
+        );
+      }
+      expect(
+        hops.fold<int>(0, (a, b) => a + b.length),
+        total,
+        reason: 'the walk must still yield exactly what it promised',
+      );
+      expect(
+        asked.every((n) => n <= cap),
+        isTrue,
+        reason: 'the walker asked for more than its own bound',
+      );
+    },
+  );
 }

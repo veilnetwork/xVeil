@@ -58,6 +58,14 @@ Stream<Uint8List> rangeChunks(
   int total, {
   int chunkBytes = kRangeChunkBytes,
 }) async* {
+  if (chunkBytes <= 0) throw ArgumentError.value(chunkBytes, 'chunkBytes');
+  if (source.size < 0 ||
+      start < 0 ||
+      total < 0 ||
+      start > source.size ||
+      total > source.size - start) {
+    throw RangeSourceUnreadable(start);
+  }
   var sent = 0;
   while (sent < total) {
     final want = total - sent;
@@ -103,6 +111,8 @@ Future<Uint8List?> drainRangeSource(
   RangeSource source, {
   required int limit,
 }) async {
+  if (limit < 0) throw ArgumentError.value(limit, 'limit');
+  if (source.size < 0) return null;
   if (source.size > limit) throw RangeSourceTooLarge(source.size, limit);
   final out = BytesBuilder(copy: false);
   try {
@@ -122,12 +132,11 @@ Future<Uint8List?> drainRangeSource(
 RangeSource bytesRangeSource(Uint8List bytes) => RangeSource(
   size: bytes.length,
   read: (offset, length) async {
-    if (offset >= bytes.length) return Uint8List(0);
-    final end = offset + length;
-    return Uint8List.sublistView(
-      bytes,
-      offset,
-      end > bytes.length ? bytes.length : end,
-    );
+    if (offset < 0 || length < 0 || offset > bytes.length) return null;
+    if (offset == bytes.length || length == 0) return Uint8List(0);
+    final end =
+        offset +
+        (length < bytes.length - offset ? length : bytes.length - offset);
+    return Uint8List.sublistView(bytes, offset, end);
   },
 );

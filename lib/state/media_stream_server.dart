@@ -21,6 +21,7 @@ import 'dart:io';
 import 'dart:math';
 
 import '../domain/range_source.dart';
+import 'owned_playback.dart';
 import 'package:flutter/foundation.dart';
 
 /// A parsed `Range: bytes=a-b` header against a body of [total] bytes:
@@ -63,102 +64,143 @@ String mediaMimeFor(String? name) {
   return 'application/octet-stream';
 }
 
+/// A source, token and listening socket share one lifetime. A callback from
+/// an old socket can never resolve the source or token of a replacement.
+class _MediaSession {
+  _MediaSession(this.source, this.mime, this.token);
+  final RangeSource source;
+  final String mime, token;
+  final _reads = PlaybackAttempt();
+  HttpServer? server;
+  int requests = 0;
+  int _inFlightReads = 0;
+  bool get active => _reads.active;
+
+  // Players need a handful of parallel seeks, but a stalled source must not
+  // keep admitting more and more work after the caller's read timed out.
+  static const maxRequests = 8;
+  Future<Uint8List?> read(int offset, int length) {
+    if (!active || _inFlightReads >= maxRequests) return Future.value(null);
+    _inFlightReads++;
+    return _reads.observe<Uint8List?>(() async {
+      try {
+        return await source.read(offset, length);
+      } finally {
+        _inFlightReads--;
+      }
+    });
+  }
+
+  void retire() => _reads.retire();
+}
+
 /// Serves ONE blob over loopback HTTP, in ranges, for the lifetime of a player.
 class LocalMediaServer {
-  /// Bumped by every [serve] and every [stop].
-  ///
-  /// `stop` sweeps what the field holds; `serve` binds and only then assigns.
-  /// A stop landing in that window found nothing to close, and serve then
-  /// published a listener nobody holds a reference to — an open loopback
-  /// socket for the life of the process, answering on a token `stop` had
-  /// already cleared (report9 X-12).
-  int _generation = 0;
-
-  /// Awaited once, between binding the socket and adopting it. Null in
-  /// production; a test uses it to hold that window open.
-  ///
-  /// The window cannot be produced any other way: a loopback bind finishes
-  /// before anything else in the test gets a turn, so the interleaving that
-  /// leaves a socket bound to nobody is unreachable by timing alone. Cleared
-  /// on use, so only the first bind waits.
+  /// Awaited once, between binding the socket and publishing its URL.
   @visibleForTesting
   static Future<void>? debugBindGate;
 
-  HttpServer? _server;
-  RangeSource? _source;
-  String _mime = 'application/octet-stream';
-  String _token = '';
+  _MediaSession? _session;
+  final _closing = <Future<void>>{};
+  bool _releaseFailed = false;
 
-  /// Start serving [source] and return the playback URL. Restarts cleanly if
-  /// already serving (the previous URL dies with its token).
-  ///
-  /// Takes ownership: [stop] disposes the source, so the container handle it
-  /// holds is released when the player closes rather than at the next GC.
+  /// Takes ownership of the source before the first asynchronous operation.
   Future<Uri> serve(RangeSource source, {String? name}) async {
-    final generation = ++_generation;
-    final previous = _detach();
-    // Own the incoming source before any await. A stop during retirement of
-    // the previous source can now revoke this pending start too.
-    _source = source;
+    final String token;
+    try {
+      if (source.size < 0) throw StateError('Invalid media source size');
+      token = _randomToken();
+    } catch (_) {
+      try {
+        await source.dispose();
+      } catch (_) {
+        _releaseFailed = true;
+      }
+      rethrow;
+    }
+    final prior = _detach();
+    final session = _session = _MediaSession(source, mediaMimeFor(name), token);
     HttpServer? binding;
     void requireCurrent() {
-      if (generation != _generation) {
+      if (!identical(_session, session) || !session.active) {
         throw StateError('serving was stopped before the server was ready');
       }
     }
 
     try {
-      await _close(previous);
+      await prior;
       requireCurrent();
       final server = binding = await HttpServer.bind(
         InternetAddress.loopbackIPv4,
         0,
       );
+      requireCurrent();
+      // Adopt immediately so stop can close even a not-yet-published socket.
+      session.server = server;
+      binding = null;
       final gate = debugBindGate;
       if (gate != null) {
         debugBindGate = null;
         await gate;
       }
       requireCurrent();
-      _mime = mediaMimeFor(name);
-      _token = _randomToken();
-      server.listen(_handle, onError: (_) {});
-      _server = server;
-      return Uri.parse('http://127.0.0.1:${server.port}/m/$_token');
+      server.listen((request) => _handle(request, session), onError: (_) {});
+      return Uri.parse('http://127.0.0.1:${server.port}/m/${session.token}');
     } catch (_) {
       try {
         await binding?.close(force: true);
-      } catch (_) {
-        // Preserve the startup failure.
-      }
-      if (generation == _generation) {
+      } catch (_) {}
+      if (identical(_session, session)) {
         try {
-          await stop();
-        } catch (_) {
-          // Preserve the startup failure after attempting to release the source.
-        }
+          await _detach();
+        } catch (_) {}
       }
       rethrow;
     }
   }
 
-  Future<void> _handle(HttpRequest req) async {
-    final source = _source;
+  Future<void> _handle(HttpRequest req, _MediaSession session) async {
     final res = req.response;
+    var admitted = false;
+    var responseEnded = false;
+    unawaited(
+      res.done.then<void>(
+        (_) {
+          responseEnded = true;
+        },
+        onError: (Object _, StackTrace _) {
+          responseEnded = true;
+        },
+      ),
+    );
+    bool current() => session.active && !responseEnded;
     try {
-      if (source == null || req.uri.path != '/m/$_token') {
+      if (!session.active || req.uri.path != '/m/${session.token}') {
         res.statusCode = HttpStatus.notFound;
         await res.close();
         return;
       }
+      if (req.method != 'GET' && req.method != 'HEAD') {
+        res.statusCode = HttpStatus.methodNotAllowed;
+        res.headers.set(HttpHeaders.allowHeader, 'GET, HEAD');
+        await res.close();
+        return;
+      }
+      if (session.requests >= _MediaSession.maxRequests) {
+        res.statusCode = HttpStatus.serviceUnavailable;
+        await res.close();
+        return;
+      }
+      session.requests++;
+      admitted = true;
+      final source = session.source;
       final total = source.size;
       res.headers
         ..set(HttpHeaders.acceptRangesHeader, 'bytes')
-        ..contentType = ContentType.parse(_mime);
+        ..contentType = ContentType.parse(session.mime);
       final rangeHeader = req.headers.value(HttpHeaders.rangeHeader);
       final range = parseRange(rangeHeader, total);
       if (rangeHeader != null && range == null && total > 0) {
-        // A syntactically-valid but unsatisfiable range (start >= total).
         final m = RegExp(r'^bytes=(\d+)-').firstMatch(rangeHeader.trim());
         if (m != null && (int.tryParse(m.group(1)!) ?? 0) >= total) {
           res.statusCode = HttpStatus.requestedRangeNotSatisfiable;
@@ -167,8 +209,7 @@ class LocalMediaServer {
           return;
         }
       }
-      final int start;
-      final int length;
+      final int start, length;
       if (range == null) {
         res.statusCode = HttpStatus.ok;
         start = 0;
@@ -184,47 +225,68 @@ class LocalMediaServer {
       }
       res.contentLength = length;
       if (req.method != 'HEAD') {
-        // Chunk by chunk with a flush between: the awaited flush is what keeps
-        // a player that requested a huge range from pulling the whole thing
-        // into this process ahead of consuming it.
-        await for (final chunk in rangeChunks(source, start, length)) {
+        // Fence before AND after every native range read. A late reply after
+        // stop cannot emit bytes or initiate the next hop on the old source.
+        final guarded = RangeSource(
+          size: total,
+          read: (offset, count) async {
+            if (!current()) return null;
+            final bytes = await session.read(offset, count);
+            return current() ? bytes : null;
+          },
+        );
+        await for (final chunk in rangeChunks(guarded, start, length)) {
+          if (!current()) break;
           res.add(chunk);
           await res.flush();
         }
       }
       await res.close();
     } catch (_) {
-      // Client hung up mid-stream (seek storms do this) — nothing to do.
       try {
         await res.close();
-      } catch (_) {
-        /* already dead */
-      }
-    }
-  }
-
-  /// Stop serving, release the source and its handle.
-  Future<void> stop() {
-    _generation++;
-    return _close(_detach());
-  }
-
-  ({HttpServer? server, RangeSource? source}) _detach() {
-    final stopped = (server: _server, source: _source);
-    _server = null;
-    _source = null;
-    _token = '';
-    return stopped;
-  }
-
-  Future<void> _close(
-    ({HttpServer? server, RangeSource? source}) stopped,
-  ) async {
-    try {
-      await stopped.server?.close(force: true);
+      } catch (_) {}
     } finally {
-      await stopped.source?.dispose();
+      if (admitted) session.requests--;
     }
+  }
+
+  /// Revoke new reads synchronously. Repeated stop joins pending releases
+  /// rather than incorrectly reporting that a detached handle has closed.
+  Future<void> stop() async {
+    _detach();
+    await Future.wait(_closing.toList());
+    if (_releaseFailed) throw StateError('Media source release not confirmed');
+  }
+
+  Future<void> _detach() {
+    final session = _session;
+    _session = null;
+    if (session == null) return Future.value();
+    session.retire();
+    final work = _close(session);
+    _closing.add(work);
+    unawaited(
+      work.then<void>(
+        (_) => _closing.remove(work),
+        onError: (Object _, StackTrace _) {
+          _releaseFailed = true;
+          _closing.remove(work);
+        },
+      ),
+    );
+    return work;
+  }
+
+  Future<void> _close(_MediaSession session) async {
+    // Both legs begin now; an OS socket-close refusal must not delay
+    // revocation of the file/container range source.
+    await Future.wait<void>([
+      Future<void>.sync(() async {
+        await session.server?.close(force: true);
+      }),
+      Future<void>.sync(session.source.dispose),
+    ]);
   }
 
   static String _randomToken() {
