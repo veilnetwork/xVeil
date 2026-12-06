@@ -17,6 +17,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:veil_media/veil_media.dart';
 
 import 'media_ffi.dart';
+import 'owned_playback.dart';
+import '../core/log.dart';
 import 'providers.dart';
 import 'voice_play_controller.dart'
     show VoicePlayer, voicePlayerFactoryProvider;
@@ -102,15 +104,15 @@ class VnotePlayState {
 
 class VnotePlayController extends Notifier<VnotePlayState> {
   VnoteFramePlayer? _frames;
-  VoicePlayer? _audio; // null for a silent note
-  Stopwatch? _silent; // drives position when there is no audio (pause = stop)
+  VoicePlayer? _audio;
+  Stopwatch? _silent;
+  final _retirements = PlaybackRetirements<VoicePlayer>((p) => p.dispose());
   Timer? _poll;
-  int _gen = 0;
-  bool _ticking = false;
+  PlaybackAttempt? _attempt;
+  PlaybackAttempt? _ticking;
+  String? _openingId;
 
-  /// The current frame for the active note; the bubble repaints off this.
   final ValueNotifier<VeilVideoFrame?> frame = ValueNotifier(null);
-
   static const Duration _pollEvery = Duration(milliseconds: 80);
 
   @override
@@ -119,112 +121,164 @@ class VnotePlayController extends Notifier<VnotePlayState> {
     return const VnotePlayState();
   }
 
-  /// Tap on a note: start it, pause/resume the active one, or switch notes.
+  bool _current(PlaybackAttempt a) => identical(_attempt, a) && a.active;
+
   Future<void> toggle(String messageId, String fileKey) async {
-    if (state.isActive(messageId)) {
-      if (state.paused) {
-        await _audio?.resume();
-        _silent?.start();
-        state = state.copyWith(paused: false);
-      } else {
-        await _audio?.pause();
-        _silent?.stop();
-        state = state.copyWith(paused: true);
-      }
+    final owned = _attempt;
+    if (owned != null && state.isActive(messageId)) {
+      await owned.enqueue(() async {
+        if (!_current(owned)) return;
+        final pause = !state.paused;
+        final audio = _audio;
+        final ok = audio == null
+            ? true
+            : await owned.observe(() async {
+                if (pause) {
+                  await audio.pause();
+                } else {
+                  await audio.resume();
+                }
+                return true;
+              });
+        if (!_current(owned)) return;
+        if (ok != true) return _fail(owned);
+        if (pause) {
+          _silent?.stop();
+        } else {
+          _silent?.start();
+        }
+        state = state.copyWith(paused: pause);
+      });
       return;
     }
+    if (_openingId == messageId) return;
     _stopPlayer();
-    final gen = ++_gen;
-    final bytes = await ref.read(storageProvider).loadFile(fileKey);
-    if (bytes == null || gen != _gen) return;
-    final frames = ref.read(vnoteFramePlayerFactoryProvider)(bytes);
-    if (frames == null) return;
-    if (gen != _gen) {
-      frames.dispose();
-      return;
-    }
-    VoicePlayer? audio;
-    final audioBlock = frames.audio();
-    if (audioBlock != null) {
-      audio = await ref.read(voicePlayerFactoryProvider)(audioBlock);
-      if (gen != _gen) {
-        await audio?.dispose();
-        frames.dispose();
-        return;
+    final a = _attempt = PlaybackAttempt();
+    _openingId = messageId;
+    state = const VnotePlayState();
+    try {
+      final storage = ref.read(storageProvider);
+      final frameFactory = ref.read(vnoteFramePlayerFactoryProvider);
+      final audioFactory = ref.read(voicePlayerFactoryProvider);
+      final released = await a.observe(_retirements.drain);
+      if (!_current(a)) return;
+      if (released != true) return _fail(a);
+      final bytes = await a.observe(() => storage.loadFile(fileKey));
+      if (!_current(a)) return;
+      if (bytes == null) return _fail(a);
+      final frames = _frames = frameFactory(bytes);
+      if (frames == null) return _fail(a);
+      final duration = frames.durationMs;
+      final audioBlock = frames.audio();
+      if (audioBlock != null) {
+        final audio = await a.observe(
+          () => audioFactory(audioBlock),
+          discardLate: (p) {
+            if (p != null) unawaited(_retirements.retire(p));
+          },
+        );
+        if (!_current(a)) {
+          if (audio != null) unawaited(_retirements.retire(audio));
+          return;
+        }
+        if (audio == null) return _fail(a);
+        _audio = audio;
+        final started = await a.observe(audio.start);
+        if (!_current(a)) return;
+        if (started != true) return _fail(a);
+      } else {
+        _silent = Stopwatch()..start();
       }
-      if (audio == null || !await audio.start()) {
-        await audio?.dispose();
-        frames.dispose();
-        return;
-      }
-    } else {
-      _silent = Stopwatch()..start();
+      frame.value = frames.frameAt(0);
+      if (!_current(a)) return;
+      _openingId = null;
+      state = VnotePlayState(playingId: messageId, durationMs: duration);
+      if (_current(a)) _poll = Timer.periodic(_pollEvery, (_) => _tick());
+    } catch (_) {
+      _fail(a);
     }
-    _frames = frames;
-    _audio = audio;
-    frame.value = frames.frameAt(0);
-    state = VnotePlayState(playingId: messageId, durationMs: frames.durationMs);
-    _poll = Timer.periodic(_pollEvery, (_) => _tick());
   }
 
   Future<void> _tick() async {
+    final a = _attempt;
     final frames = _frames;
-    if (frames == null || _ticking) return;
-    _ticking = true;
+    if (a == null ||
+        frames == null ||
+        identical(_ticking, a) ||
+        a.hasCommands) {
+      return;
+    }
+    _ticking = a;
+    final revision = a.revision;
     try {
       final int pos;
       final bool stillPlaying;
       final audio = _audio;
       if (audio != null) {
-        pos = await audio.positionMs();
-        if (!identical(frames, _frames)) return; // switched mid-await
-        stillPlaying = audio.isPlaying;
+        final observed = await a.observe(audio.positionMs);
+        if (!_current(a)) return;
+        if (observed == null) return _fail(a);
+        if (revision != a.revision) return;
+        pos = observed;
+        // A transient platform pause/buffering event is not end-of-note.
+        // As with voice messages, require the actual end position too.
+        final duration = audio.durationMs > 0
+            ? audio.durationMs
+            : frames.durationMs;
+        stillPlaying = audio.isPlaying || duration <= 0 || pos < duration - 150;
       } else {
         pos = _silent?.elapsedMilliseconds ?? 0;
         stillPlaying = pos < frames.durationMs;
       }
       final f = frames.frameAt(pos);
       if (f != null) frame.value = f;
+      if (!_current(a)) return;
       state = state.copyWith(positionMs: pos);
-      if (!stillPlaying && !state.paused) {
+      if (_current(a) && !stillPlaying && !state.paused) {
         _stopPlayer();
         state = const VnotePlayState();
       }
+    } catch (_) {
+      _fail(a);
     } finally {
-      _ticking = false;
+      if (identical(_ticking, a)) _ticking = null;
     }
   }
 
+  void _fail(PlaybackAttempt a) {
+    if (!_current(a)) return;
+    devLog(() => 'xVeil[playback]: video note operation failed');
+    _stopPlayer();
+    state = const VnotePlayState();
+  }
+
   void _stopPlayer() {
+    _attempt?.retire();
+    _attempt = null;
+    _openingId = null;
     _poll?.cancel();
     _poll = null;
-    final a = _audio;
+    final audio = _audio;
     _audio = null;
-    if (a != null) unawaited(a.dispose());
-    _frames?.dispose();
+    if (audio != null) unawaited(_retirements.retire(audio));
+    final frames = _frames;
     _frames = null;
+    _silent?.stop();
     _silent = null;
+    try {
+      frames?.dispose();
+    } catch (_) {
+      devLog(() => 'xVeil[playback]: video note frame disposal failed');
+    }
     frame.value = null;
   }
 
-  /// Stop what is playing and refuse a clip still being loaded.
-  ///
-  /// Called synchronously before a lock or an identity switch. The provider is
-  /// not disposed by either — it is global — so without this the clip went on
-  /// playing over the lock screen, and a load that was in flight started
-  /// playing UNDER THE NEXT IDENTITY: a voice from a conversation that
-  /// identity never had (report17 XV17-M5).
-  ///
-  /// Not [_teardown]: that one belongs to provider disposal and disposes
-  /// notifiers that have to outlive any one session.
   void stopForPrivacy() {
-    _gen++;
     _stopPlayer();
     state = const VnotePlayState();
   }
 
   void _teardown() {
-    _gen++;
     _stopPlayer();
     frame.dispose();
   }

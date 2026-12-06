@@ -133,7 +133,11 @@ void main() {
       await ctrl.toggle('m1', 'nkey');
       expect(audio.paused, isFalse);
 
-      audio.playing = false; // end of clip
+      audio.playing = false; // temporarily buffering mid-clip
+      audio.pos = 1000;
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(c.read(vnotePlayControllerProvider).isActive('m1'), isTrue);
+      audio.pos = audio.durationMs; // now the clip really ended
       await Future<void>.delayed(const Duration(milliseconds: 150));
       expect(c.read(vnotePlayControllerProvider).playingId, isNull);
       expect(audio.disposed, isTrue);

@@ -28,6 +28,8 @@ import 'package:video_player/video_player.dart';
 import '../domain/range_source.dart';
 import 'media_ffi.dart';
 import 'media_stream_server.dart';
+import 'owned_playback.dart';
+import '../core/log.dart';
 import 'providers.dart';
 
 /// Minimal player surface the controller drives (fakeable in tests).
@@ -49,6 +51,7 @@ class _WavVoicePlayer implements VoicePlayer {
 
   final LocalMediaServer _server;
   final VideoPlayerController _c;
+  Future<void>? _disposing;
 
   static Future<_WavVoicePlayer?> create(Uint8List voiceOpus) async {
     // The Opus decode is native, so this path needs the engine on EVERY
@@ -58,15 +61,28 @@ class _WavVoicePlayer implements VoicePlayer {
     final wav = VeilMediaNative.guard(() => decodeVoiceWav(voiceOpus));
     if (wav == null) return null;
     final server = LocalMediaServer();
+    VideoPlayerController? controller;
     try {
       // Already decoded in RAM and small (a voice message), so it is handed
       // over as an in-memory source rather than read from anywhere.
       final url = await server.serve(bytesRangeSource(wav), name: 'voice.wav');
-      final c = VideoPlayerController.networkUrl(url);
-      await c.initialize();
+      final c = controller = VideoPlayerController.networkUrl(url);
+      await c.initialize().timeout(PlaybackAttempt.deadline);
       return _WavVoicePlayer._(server, c);
     } catch (_) {
-      await server.stop();
+      // Revoking the decoded bytes must not wait for a hung plugin close.
+      try {
+        await server.stop();
+      } catch (_) {}
+      if (controller != null) {
+        unawaited(
+          controller.dispose().catchError((Object _) {
+            devLog(
+              () => 'xVeil[playback]: failed player initialization cleanup',
+            );
+          }),
+        );
+      }
       return null;
     }
   }
@@ -96,9 +112,17 @@ class _WavVoicePlayer implements VoicePlayer {
   bool get isPlaying => _c.value.isPlaying;
 
   @override
-  Future<void> dispose() async {
-    await _c.dispose();
-    await _server.stop();
+  Future<void> dispose() {
+    final pending = _disposing;
+    if (pending != null) return pending;
+    // Stop serving plaintext immediately, even if the OS player's dispose
+    // fails or never acknowledges its request.
+    final closing = Future.wait<void>([
+      Future<void>.sync(_server.stop),
+      Future<void>.sync(_c.dispose),
+    ]).then<void>((_) {});
+    _disposing = closing;
+    return closing;
   }
 }
 
@@ -191,17 +215,14 @@ class VoicePlayState {
 
 class VoicePlayController extends Notifier<VoicePlayState> {
   VoicePlayer? _player;
+  final _retirements = PlaybackRetirements<VoicePlayer>((p) => p.dispose());
   Timer? _poll;
   double _speed = 1.0;
-  int _gen = 0; // invalidates in-flight toggles when a newer one starts
-  bool _ticking = false;
+  PlaybackAttempt? _attempt;
+  PlaybackAttempt? _ticking;
+  String? _openingId;
 
   static const Duration _pollEvery = Duration(milliseconds: 100);
-
-  /// How close to the duration counts as the end. A platform player stops a
-  /// frame or two short of the declared length, and the poll only samples every
-  /// [_pollEvery], so an exact comparison would never match and the clip would
-  /// stay "playing" after it had finished.
   static const int _endSlackMs = 150;
 
   @override
@@ -210,155 +231,209 @@ class VoicePlayController extends Notifier<VoicePlayState> {
     return const VoicePlayState();
   }
 
-  /// Tap on a clip's play control: start it (loading its bytes), toggle
-  /// pause/resume if it's the active clip, or switch to a different clip.
-  Future<void> toggle(String messageId, String fileKey) =>
-      _toggle(messageId, () => ref.read(storageProvider).loadFile(fileKey));
+  Future<void> toggle(String messageId, String fileKey) async {
+    try {
+      final storage = ref.read(storageProvider);
+      await _toggle(messageId, () => storage.loadFile(fileKey));
+    } catch (_) {
+      devLog(() => 'xVeil[playback]: voice source unavailable');
+    }
+  }
 
-  /// [toggle] for a clip whose bytes are already in hand — a group message's
-  /// inline voice attachment has no file-store key to load from.
   Future<void> toggleBytes(String messageId, Uint8List bytes) =>
       _toggle(messageId, () async => bytes);
+
+  bool _current(PlaybackAttempt a) => identical(_attempt, a) && a.active;
 
   Future<void> _toggle(
     String messageId,
     Future<Uint8List?> Function() load,
   ) async {
-    if (state.isActive(messageId)) {
-      // Same clip: pause/resume.
-      if (state.paused) {
-        await _player?.resume();
-        state = state.copyWith(paused: false);
-      } else {
-        await _player?.pause();
-        state = state.copyWith(paused: true);
-      }
+    final owned = _attempt;
+    final currentPlayer = _player;
+    if (owned != null && currentPlayer != null && state.isActive(messageId)) {
+      await owned.enqueue(() async {
+        if (!_current(owned)) return;
+        final pause = !state.paused;
+        final ok = await owned.observe(() async {
+          if (pause) {
+            await currentPlayer.pause();
+          } else {
+            await currentPlayer.resume();
+          }
+          return true;
+        });
+        if (!_current(owned)) return;
+        if (ok != true) {
+          _fail(owned);
+        } else {
+          state = state.copyWith(paused: pause);
+        }
+      });
       return;
     }
-    // Different (or first) clip: tear down any current player, load + start.
+    if (_openingId == messageId) return;
     _stopPlayer();
-    final gen = ++_gen;
-    final bytes = await load();
-    if (bytes == null || gen != _gen) return;
-    final player = await ref.read(voicePlayerFactoryProvider)(bytes);
-    if (gen != _gen) {
-      await player?.dispose();
-      return;
+    final a = _attempt = PlaybackAttempt();
+    _openingId = messageId;
+    state = VoicePlayState(speed: _speed);
+    try {
+      final factory = ref.read(voicePlayerFactoryProvider);
+      final released = await a.observe(_retirements.drain);
+      if (!_current(a)) return;
+      if (released != true) return _fail(a);
+      final bytes = await a.observe(load);
+      if (!_current(a)) return;
+      if (bytes == null) return _fail(a);
+      final player = await a.observe(
+        () => factory(bytes),
+        discardLate: (p) {
+          if (p != null) unawaited(_retirements.retire(p));
+        },
+      );
+      if (!_current(a)) {
+        if (player != null) unawaited(_retirements.retire(player));
+        return;
+      }
+      if (player == null) return _fail(a);
+      _player = player; // owns it BEFORE native start can park
+      final started = await a.observe(player.start);
+      if (!_current(a)) return;
+      if (started != true) return _fail(a);
+      final speed = _speed;
+      final applied = await a.observe(() async {
+        await player.setSpeed(speed);
+        return true;
+      });
+      if (!_current(a)) return;
+      if (applied != true) return _fail(a);
+      _openingId = null;
+      state = VoicePlayState(
+        playingId: messageId,
+        durationMs: player.durationMs,
+        speed: speed,
+      );
+      if (_current(a)) _poll = Timer.periodic(_pollEvery, (_) => _tick());
+    } catch (_) {
+      _fail(a);
     }
-    if (player == null || !await player.start()) {
-      await player?.dispose();
-      return;
-    }
-    await player.setSpeed(_speed);
-    _player = player;
-    state = VoicePlayState(
-      playingId: messageId,
-      durationMs: player.durationMs,
-      speed: _speed,
-    );
-    _poll = Timer.periodic(_pollEvery, (_) => _tick());
   }
 
-  /// Seek the ACTIVE clip to [fraction] (0..1) of its duration — the bubble
-  /// maps a waveform tap position to this. Ignored for inactive clips.
   Future<void> seekTo(String messageId, double fraction) async {
+    final a = _attempt;
     final p = _player;
-    if (p == null || !state.isActive(messageId)) return;
-    final ms = (state.durationMs * fraction.clamp(0.0, 1.0)).round();
-    await p.seekMs(ms);
-    state = state.copyWith(positionMs: ms);
+    if (a == null ||
+        p == null ||
+        !state.isActive(messageId) ||
+        !fraction.isFinite) {
+      return;
+    }
+    await a.enqueue(() async {
+      if (!_current(a)) return;
+      final ms = (state.durationMs * fraction.clamp(0.0, 1.0)).round();
+      final ok = await a.observe(() async {
+        await p.seekMs(ms);
+        return true;
+      });
+      if (!_current(a)) return;
+      if (ok != true) return _fail(a);
+      state = state.copyWith(positionMs: ms);
+    });
   }
 
-  /// Seek within [messageId], loading and starting it first when it is not the
-  /// clip currently in the player.
-  ///
-  /// [seekTo] alone refuses an inactive clip, which made the waveform look
-  /// dead: touching a voice message you had not played yet did nothing at all,
-  /// and the only way to reach a point in the middle was to start from the
-  /// beginning and wait. Pointing at a moment is the way people ask to hear it.
   Future<void> seekOrStart(
     String messageId,
     String fileKey,
     double fraction,
   ) async {
     if (!state.isActive(messageId)) {
-      await toggle(messageId, fileKey);
-      // Load or decode can fail, and toggle reports that by leaving the clip
-      // inactive; seeking a player that never started would be a no-op anyway.
-      if (!state.isActive(messageId)) return;
+      final opening = toggle(messageId, fileKey);
+      final request = _attempt;
+      await opening;
+      if (request == null || !_current(request) || !state.isActive(messageId)) {
+        return;
+      }
     }
     await seekTo(messageId, fraction);
   }
 
-  /// Cycle playback speed (1.0 → 1.5 → 2.0 → 1.0), applied live.
   void cycleSpeed() {
     final i = kVoiceSpeeds.indexOf(_speed);
-    _speed = kVoiceSpeeds[(i + 1) % kVoiceSpeeds.length];
-    unawaited(_player?.setSpeed(_speed));
-    state = state.copyWith(speed: _speed);
+    final speed = _speed = kVoiceSpeeds[(i + 1) % kVoiceSpeeds.length];
+    final a = _attempt;
+    final p = _player;
+    if (a != null && p != null && state.playingId != null) {
+      unawaited(
+        a.enqueue(() async {
+          final ok = await a.observe(() async {
+            await p.setSpeed(speed);
+            return true;
+          });
+          if (!_current(a)) return;
+          if (ok != true) _fail(a);
+        }),
+      );
+    }
+    state = state.copyWith(speed: speed);
   }
 
-  /// Run one poll now. The end-of-clip decision lives in there and is worth
-  /// testing without waiting on a real 100 ms timer.
   @visibleForTesting
   Future<void> debugTick() => _tick();
 
   Future<void> _tick() async {
+    final a = _attempt;
     final p = _player;
-    if (p == null || _ticking) return;
-    _ticking = true;
+    if (a == null || p == null || identical(_ticking, a) || a.hasCommands) {
+      return;
+    }
+    _ticking = a;
+    final revision = a.revision;
     try {
-      final pos = await p.positionMs();
-      if (!identical(p, _player)) return; // player switched mid-await
-      // Duration can land after start on the platform player; keep it fresh,
-      // because the end check below has nothing to compare against without it.
+      final pos = await a.observe(p.positionMs);
+      if (!_current(a)) return;
+      if (pos == null) return _fail(a);
+      if (revision != a.revision) return;
       final dur = p.durationMs > 0 ? p.durationMs : state.durationMs;
       state = state.copyWith(positionMs: pos, durationMs: dur);
-      // END of the clip — and only that.
-      //
-      // This used to be `!p.isPlaying` alone. That is also true for the moment
-      // after a seek, while the platform player re-primes at the new position,
-      // so touching the middle of a clip played the first instant and then the
-      // next tick declared it finished and reset everything. The predicate has
-      // to be the actual end condition: at the end AND stopped there.
-      final atEnd = dur > 0 && pos >= dur - _endSlackMs;
-      if (atEnd && !p.isPlaying && !state.paused) {
+      if (_current(a) &&
+          dur > 0 &&
+          pos >= dur - _endSlackMs &&
+          !p.isPlaying &&
+          !state.paused) {
         _stopPlayer();
-        state = const VoicePlayState();
+        state = VoicePlayState(speed: _speed);
       }
+    } catch (_) {
+      _fail(a);
     } finally {
-      _ticking = false;
+      if (identical(_ticking, a)) _ticking = null;
     }
   }
 
+  void _fail(PlaybackAttempt a) {
+    if (!_current(a)) return;
+    devLog(() => 'xVeil[playback]: voice operation failed');
+    _stopPlayer();
+    state = VoicePlayState(speed: _speed);
+  }
+
   void _stopPlayer() {
+    _attempt?.retire();
+    _attempt = null;
+    _openingId = null;
     _poll?.cancel();
     _poll = null;
     final p = _player;
     _player = null;
-    if (p != null) unawaited(p.dispose());
+    if (p != null) unawaited(_retirements.retire(p));
   }
 
-  /// Stop what is playing and refuse a clip still being loaded.
-  ///
-  /// Called synchronously before a lock or an identity switch. The provider is
-  /// not disposed by either — it is global — so without this the clip went on
-  /// playing over the lock screen, and a load that was in flight started
-  /// playing UNDER THE NEXT IDENTITY: a voice from a conversation that
-  /// identity never had (report17 XV17-M5).
-  ///
-  /// Not [_teardown]: that one belongs to provider disposal and disposes
-  /// notifiers that have to outlive any one session.
   void stopForPrivacy() {
-    _gen++;
     _stopPlayer();
     state = const VoicePlayState();
   }
 
-  void _teardown() {
-    _gen++;
-    _stopPlayer();
-  }
+  void _teardown() => _stopPlayer();
 }
 
 final voicePlayControllerProvider =

@@ -175,6 +175,7 @@ void main() {
     expect(c.read(voicePlayControllerProvider).speed, 1.0);
     ctrl.cycleSpeed();
     expect(c.read(voicePlayControllerProvider).speed, 1.5);
+    await pumpEventQueue();
     expect(p.speed, 1.5);
     ctrl.cycleSpeed();
     expect(c.read(voicePlayControllerProvider).speed, 2.0);
@@ -410,6 +411,7 @@ void main() {
       gate.release.complete();
       await pending;
 
+      await pumpEventQueue(); // retirement keeps ownership of a late factory
       expect(p.started, isFalse);
       expect(p.disposed, isTrue, reason: 'the player was left open');
       expect(c.read(voicePlayControllerProvider).playingId, isNull);
