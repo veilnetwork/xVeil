@@ -155,6 +155,7 @@ jobs:
       - run: python3 -m unittest discover -s scripts -p test_aot_package_roots.py
       - run: python3 -m unittest discover -s scripts -p test_aot_workspace.py
       - run: python3 -m unittest discover -s scripts -p test_aot_build.py
+      - run: python3 -m unittest discover -s scripts -p test_veil_abi.py
       - run: python3 -m unittest discover -s scripts -p test_strip_macos_debug_info.py
       - run: python3 -m unittest discover -s scripts -p test_check_media_symbols.py
       - run: python3 scripts/test-android-native-deps.py

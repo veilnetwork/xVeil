@@ -234,11 +234,14 @@ with tempfile.TemporaryDirectory() as _tmp:
     _apk_dir = os.path.join(_tmp, "build", "app", "outputs", "flutter-apk")
     os.makedirs(_apk_dir)
     _need = list(builder._REQUIRED_EVERY_ABI) + [builder._MEDIA_SO]
+    from check_veil_abi import read_contract
 
     def _make_apk(_name: str, _abi: str) -> None:
         with zipfile.ZipFile(os.path.join(_apk_dir, _name), "w") as _z:
             for _so in _need:
-                _z.writestr(f"lib/{_abi}/{_so}", "x")
+                payload = (read_contract() + b"\0"
+                           if _so == "libveilclient_ffi.so" else b"x")
+                _z.writestr(f"lib/{_abi}/{_so}", payload)
 
     for _abi in builder._RELEASE_APK_ABIS:
         _make_apk(f"app-{_abi}-release.apk", _abi)

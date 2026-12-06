@@ -126,3 +126,34 @@ Evidence: `/private/tmp/xveil-background-qa.HmD6cB/final-native-tests.log`,
 `final-abi-mac.log`, `final-aot.log` and `final-sign.log` in the same
 directory; native build log
 `/private/tmp/xveil-final-windows.PbV32N/mac-final-progress-native-build.log`.
+
+## Preventing another mismatched package
+
+The prior macOS packaging gate loaded the Veil dylib but only compared the
+storage ABI. An older, loadable SDK could therefore pass packaging and then
+fail the application's Veil ABI check at runtime. A filename, source mtime and
+successful loader operation cannot establish this match.
+
+The desktop neutral AOT gate now compares the actual packaged Veil library's
+exported contract with the generated Dart and C contract in an isolated,
+30-second-bounded child process. It checks staged and copied output before
+replacing an existing artifact. The Windows and Linux branches select the
+exact library shipped alongside the application. Windows CRLF checkout
+conversion of the generated header is supported without accepting changes to
+the actual contract. The macOS gate retains its storage and optional
+library load checks.
+
+Android split-APK packaging now rejects a missing, duplicate or stale Veil
+ABI marker inside each selected ABI's library, not merely in its staging
+directory. This is a necessary static check, not proof of the exported
+function; on-device runtime verification remains authoritative.
+
+Verified against **real** prior and current artifacts: the old loadable Mac
+SDK from the preceding ABI was rejected, the matched signed Mac SDK and all
+five bundled libraries were accepted, and the old Android APK was rejected
+while the current matched ARM64 APK was accepted. The packaging regression
+suite ran 34 unit cases (33 passed, one host-gated skip) plus the standalone
+build-support checks, all successful. Windows/Linux path selection and
+failure preservation have automated fixtures; the new native loader check
+still needs actual Windows/Linux qualification before describing those
+platforms as verified. No build was published.

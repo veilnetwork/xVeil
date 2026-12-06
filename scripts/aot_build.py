@@ -52,6 +52,10 @@ def check_artifact(source: Path, target: str) -> dict:
     if target == "macos":
         _check_macos_native_load(artifact)
         result["native_libraries_loadable"] = True
+    elif target in {"windows", "linux"}:
+        _check_desktop_veil_abi(artifact, target)
+    if target in {"macos", "windows", "linux"}:
+        result["veil_abi_matched"] = True
     return result
 
 
@@ -60,7 +64,19 @@ def _check_macos_native_load(artifact: Path) -> None:
     # accepts the native libraries (for example, malformed Rust LINKEDIT).
     # Use a fresh process so loaded SDK symbols cannot leak between builds.
     subprocess.run([sys.executable, str(Path(__file__).with_name("check_macos_native_load.py")),
-                    str(artifact)], check=True)
+                    str(artifact)], check=True, timeout=30)
+
+
+def _check_desktop_veil_abi(artifact: Path, target: str) -> None:
+    # Desktop Flutter builds run on the target host. Check the actual
+    # packaged library, not a build cache with the same name.
+    relative = {"windows": "veilclient_ffi.dll",
+                "linux": "lib/libveilclient_ffi.so"}[target]
+    library = (artifact / relative).resolve(strict=True)
+    if not library.is_relative_to(artifact.resolve(strict=True)):
+        raise ValueError("Veil native library points outside the bundle")
+    subprocess.run([sys.executable, str(Path(__file__).with_name("check_veil_abi.py")),
+                    str(library)], check=True, timeout=30)
 
 
 def _check_paths(artifact: Path) -> dict:
@@ -152,6 +168,8 @@ def _publish_directory(artifact: Path, destination: Path, *, target: str | None 
         _check_paths(partial)
         if target == "macos":
             _check_macos_native_load(partial)
+        elif target in {"windows", "linux"}:
+            _check_desktop_veil_abi(partial, target)
         if destination.exists():
             destination.rename(backup)
             moved = True

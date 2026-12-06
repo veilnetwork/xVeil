@@ -58,7 +58,10 @@ class AotBuildTest(unittest.TestCase):
             (cwd / "lib/main.dart").write_text("child mutation")
 
     def build(self, command=None):
-        with patch("aot_build._run_command", side_effect=command or self.command):
+        # This fixture produces fake Windows files, not a compiled DLL. The
+        # native contract is separately exercised by real loader fixtures.
+        with patch("aot_build._run_command", side_effect=command or self.command), \
+             patch("aot_build._check_desktop_veil_abi"):
             return run_neutral_build(self.source, "windows", native_versions=VERSIONS,
                                      workspace_base=self.base)
 

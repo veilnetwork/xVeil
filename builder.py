@@ -704,6 +704,8 @@ def _check_android_native_libs() -> None:
     load its media engine. So open each APK and read what is actually in it.
     """
     import zipfile
+    from pathlib import Path
+    from check_veil_abi import check_apk_marker, VeilAbiFailure
 
     apk_dir = os.path.join(ROOT, "build", "app", "outputs", "flutter-apk")
     problems: list[str] = []
@@ -750,6 +752,10 @@ def _check_android_native_libs() -> None:
             problems.append(f"{abi}: missing {', '.join(missing)}")
         else:
             print(f"    {abi}: {len(names)} native libs, all required ones present")
+            try:
+                check_apk_marker(Path(apk), abi)
+            except VeilAbiFailure as error:
+                problems.append(f"{abi}: {error}")
             problems.extend(_android_native_dependency_problems(bundle_path=apk, abi=abi))
             if abi in _MEDIA_ABIS:
                 # Present is not the same as current. The media engine is a

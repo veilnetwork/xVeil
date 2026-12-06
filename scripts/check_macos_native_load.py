@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 from check_hidden_volume_abi import read_contract, verify_loaded
+from check_veil_abi import read_contract as read_veil_contract, verify_loaded as verify_veil
 
 
 LIBRARIES = (
@@ -31,7 +32,9 @@ def check(app: Path) -> int:
         # The media shim resolves the SDK's transport functions globally.
         # Keep each handle alive until all optional libraries are loaded too.
         handles.append(ctypes.CDLL(str(resolved), mode=ctypes.RTLD_GLOBAL))
-        if name == "libhidden_volume_ffi.dylib":
+        if name == "libveilclient_ffi.dylib":
+            verify_veil(handles[-1], read_veil_contract())
+        elif name == "libhidden_volume_ffi.dylib":
             verify_loaded(handles[-1], read_contract())
     return len(handles)
 
@@ -42,4 +45,4 @@ if __name__ == "__main__":
     except (OSError, ValueError, RuntimeError) as error:
         print(f"native macOS load check failed: {error}", file=sys.stderr)
         raise SystemExit(1)
-    print(f"OK: {count} bundled native libraries loaded; storage ABI matched; no app or audio capture started")
+    print(f"OK: {count} bundled native libraries loaded; Veil and storage ABI matched; no app or audio capture started")

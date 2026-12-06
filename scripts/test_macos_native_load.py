@@ -7,6 +7,7 @@ import unittest
 
 from aot_build import artifact_directory, check_artifact, _publish_directory
 from check_hidden_volume_abi import CONTRACT_SYMBOL, read_contract
+from check_veil_abi import read_contract as read_veil_contract
 
 
 @unittest.skipUnless(sys.platform == "darwin", "Requires the Darwin loader")
@@ -18,12 +19,19 @@ class MacosNativeLoadTest(unittest.TestCase):
         self.app = self.source / artifact_directory("macos")
         self.frameworks = self.app / "Contents/Frameworks"
         self.frameworks.mkdir(parents=True)
-        source = self.source / "fixture.c"
-        source.write_text('int veil_load_fixture(void) { return 42; }\n')
-        for name in ("libveilclient_ffi.dylib",):
-            subprocess.run(["xcrun", "clang", "-dynamiclib", str(source),
-                            "-o", str(self.frameworks / name)], check=True, capture_output=True)
+        self.veil_fixture()
         self.storage_fixture()
+
+    def veil_fixture(self, *, omit=False, stale=False, null=False):
+        source = self.source / "veil-fixture.c"
+        digest = ('0' * 64 if stale else read_veil_contract().decode("ascii"))
+        function = ('int veil_load_fixture(void) { return 42; }' if omit else
+                    'const char *veil_abi_contract_hash(void) { return '
+                    + ('0' if null else f'"{digest}"') + '; }')
+        source.write_text(function + '\n')
+        subprocess.run(["xcrun", "clang", "-dynamiclib", str(source),
+                        "-o", str(self.frameworks / "libveilclient_ffi.dylib")],
+                       check=True, capture_output=True)
 
     def storage_fixture(self, *, omit=None, bad_checksum=False, bad_contract=False):
         contract = read_contract()
@@ -53,6 +61,23 @@ class MacosNativeLoadTest(unittest.TestCase):
 
     def test_loadable_matching_storage_contract_passes(self):
         check_artifact(self.source, "macos")
+
+    def test_loadable_wrong_or_missing_veil_contract_is_refused(self):
+        for failure in ('stale', 'omit', 'null'):
+            with self.subTest(failure=failure):
+                self.veil_fixture(**{failure: True})
+                with self.assertRaises(subprocess.CalledProcessError):
+                    check_artifact(self.source, "macos")
+
+    def test_stale_veil_cannot_replace_previous_artifact(self):
+        self.veil_fixture(stale=True)
+        previous = self.source / 'previous-veil.app'
+        previous.mkdir()
+        (previous / 'preserved').write_bytes(b'previous artifact')
+        with self.assertRaises(subprocess.CalledProcessError):
+            _publish_directory(self.app, previous, target='macos')
+        self.assertEqual((previous / 'preserved').read_bytes(), b'previous artifact')
+        self.assertFalse(list(previous.parent.glob('.xveil-aot-publish-*')))
 
     def test_wrong_method_checksum_is_refused(self):
         self.storage_fixture(bad_checksum=True)
