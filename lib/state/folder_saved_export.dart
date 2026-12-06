@@ -37,11 +37,30 @@ FolderSavedDiagnosticFailure folderSavedFailureCode(
 };
 
 class FolderSavedExportCancellation {
-  bool cancelled = false;
+  bool _cancelled = false;
+  bool get cancelled => _cancelled;
   ExportDocument? _document;
+  RangeSource? _source;
+  Future<void>? _sourceClose;
+  Future<void>? _documentAbort;
+
+  // A pending picker or write may never answer. Retire the already opened
+  // descriptor independently, and join its actual close from the export.
+  Future<void> _closeSource() {
+    final source = _source;
+    if (source == null) return Future.value();
+    return _sourceClose ??= Future<void>.sync(source.dispose);
+  }
+
+  Future<void> _abortDocument() {
+    final document = _document;
+    if (document == null) return Future.value();
+    return _documentAbort ??= Future<void>.sync(document.abort);
+  }
+
   Future<void> cancel() async {
-    cancelled = true;
-    await _document?.abort();
+    _cancelled = true;
+    await Future.wait([_closeSource(), _abortDocument()]);
   }
 }
 
@@ -57,22 +76,25 @@ Future<bool> exportFolderSavedVersion({
   ExportDocumentPicker pick = openExportDocument,
   FolderSavedExportCancellation? cancellation,
 }) async {
+  final owner = cancellation ?? FolderSavedExportCancellation();
   void check() {
-    if (cancellation?.cancelled == true || !stillCurrent()) {
+    if (owner.cancelled || !stillCurrent()) {
       throw const FolderSavedOperationCancelled();
     }
   }
 
   check();
   final file = await access.open(root, version, verifyRoot: verifyRoot);
+  owner._source = file.source;
   ExportDocument? document;
   try {
     check();
     document = await pick(version.exportName);
-    if (document == null) return false;
-    if (cancellation != null) cancellation._document = document;
+    owner._document = document;
     check();
+    if (document == null) return false;
     await verifyRoot?.call();
+    check();
     await for (final chunk in rangeChunks(file.source, 0, file.source.size)) {
       check();
       await document.write(chunk);
@@ -80,16 +102,30 @@ Future<bool> exportFolderSavedVersion({
     }
     check();
     await verifyRoot?.call();
+    check();
     if (!file.unchanged()) throw const FolderSavedVersionChanged();
     await document.finish();
     return true;
   } catch (error, stack) {
+    // Attach an error observer now; finally joins the same close and reports
+    // its failure. The provider abort must not keep the source alive.
+    unawaited(owner._closeSource().catchError((Object _) {}));
     Error.throwWithStackTrace(
-      await abortFailedDocument(document, error),
+      await abortFailedDocument(
+        document,
+        error,
+        pendingAbort: owner._abortDocument(),
+      ),
       stack,
     );
   } finally {
-    if (cancellation != null) cancellation._document = null;
-    await file.source.dispose();
+    owner._document = null;
+    try {
+      await owner._closeSource();
+    } finally {
+      owner._source = null;
+      owner._sourceClose = null;
+      owner._documentAbort = null;
+    }
   }
 }

@@ -80,10 +80,11 @@ String documentExportFailureText(AppL10n l, Object error, String fallback) {
 /// Preserve the original failure and add the provider cleanup outcome.
 Future<Object> abortFailedDocument(
   ExportDocument? document,
-  Object error,
-) async {
+  Object error, {
+  Future<void>? pendingAbort,
+}) async {
   try {
-    await document?.abort();
+    await (pendingAbort ?? document?.abort());
     return error;
   } catch (cleanup) {
     return _failure('abort', error).withCleanupFailure(cleanup);

@@ -21,6 +21,7 @@ class _Document implements ExportDocument {
   int finishes = 0, aborts = 0;
   bool failWrite = false, failFinish = false;
   void Function()? onWrite;
+  Completer<void>? abortEntered, abortGate;
   @override
   Future<void> write(List<int> chunk) async {
     if (failWrite) {
@@ -40,6 +41,8 @@ class _Document implements ExportDocument {
   @override
   Future<void> abort() async {
     aborts++;
+    abortEntered?.complete();
+    await abortGate?.future;
   }
 }
 
@@ -547,6 +550,107 @@ void main() {
     final admission = NativeFolderSession.open(root.path, lib: disk.library);
     admission.close();
   });
+
+  test('cancellation releases the source before the picker answers', () async {
+    final version = await saved();
+    final picked = Completer<void>();
+    final picker = Completer<ExportDocument?>();
+    final cancellation = FolderSavedExportCancellation();
+    final document = _Document();
+    final export = exportFolderSavedVersion(
+      access: access,
+      root: root.path,
+      version: version,
+      stillCurrent: () => true,
+      cancellation: cancellation,
+      pick: (_) {
+        picked.complete();
+        return picker.future;
+      },
+    );
+    final failed = expectLater(
+      export,
+      throwsA(isA<FolderSavedOperationCancelled>()),
+    );
+    await picked.future;
+    await cancellation.cancel();
+    expect(access.opened.single.unchanged, throwsStateError);
+    expect(access.readSizes, isEmpty);
+    picker.complete(document);
+    await failed;
+    expect(document.aborts, 1);
+    expect(document.finishes, 0);
+    expect(document.sizes, isEmpty);
+  });
+
+  test(
+    'cancellation during final root check does not finish destination',
+    () async {
+      final version = await saved();
+      final entered = Completer<void>();
+      final verify = Completer<void>();
+      final cancellation = FolderSavedExportCancellation();
+      final document = _Document();
+      var picked = false, checks = 0;
+      final export = exportFolderSavedVersion(
+        access: access,
+        root: root.path,
+        version: version,
+        stillCurrent: () => true,
+        cancellation: cancellation,
+        verifyRoot: () async {
+          if (picked && ++checks == 2) {
+            entered.complete();
+            await verify.future;
+          }
+        },
+        pick: (_) async {
+          picked = true;
+          return document;
+        },
+      );
+      final failed = expectLater(
+        export,
+        throwsA(isA<FolderSavedOperationCancelled>()),
+      );
+      await entered.future;
+      expect(document.sizes, isNotEmpty);
+      await cancellation.cancel();
+      expect(access.opened.single.unchanged, throwsStateError);
+      verify.complete();
+      await failed;
+      expect(document.aborts, 1);
+      expect(document.finishes, 0);
+    },
+  );
+
+  test(
+    'failed write releases source while provider cleanup is pending',
+    () async {
+      final version = await saved();
+      final document = _Document()
+        ..failWrite = true
+        ..abortEntered = Completer<void>()
+        ..abortGate = Completer<void>();
+      final export = exportFolderSavedVersion(
+        access: access,
+        root: root.path,
+        version: version,
+        stillCurrent: () => true,
+        pick: (_) async => document,
+      );
+      final failed = expectLater(
+        export,
+        throwsA(isA<DocumentExportException>()),
+      );
+      await document.abortEntered!.future;
+      expect(access.opened.single.unchanged, throwsStateError);
+      document.abortGate!.complete();
+      await failed;
+      expect(document.aborts, 1);
+      expect(document.finishes, 0);
+    },
+  );
 
   for (final failure in [
     'picker-cancel',
