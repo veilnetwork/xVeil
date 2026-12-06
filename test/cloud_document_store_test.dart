@@ -89,6 +89,57 @@ CloudDocumentStoredBundle _bundle({int operationCount = 0, int keyByte = 7, int 
 
 void main() {
   test(
+    'provisional snapshot is not an invitation or adoptable storage revision',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final store = CloudDocumentStore(storage);
+      final bundle = _bundle();
+      final id = bundle.root.documentId.hex;
+      final provisional = CloudDocumentPendingInvite(
+        sender: bundle.root.owner,
+        receivedAtMs: 1,
+        awaitingInvite: true,
+        frame: CloudDocumentFrame(
+          kind: CloudDocumentFrameKind.snapshot,
+          root: bundle.root,
+          controls: bundle.controls,
+          operations: bundle.operations,
+          envelopes: bundle.envelopes,
+          payloads: bundle.payloads,
+        ),
+      );
+      expect(
+        CloudDocumentPendingInvite.fromJson(provisional.toJson())!.actionable,
+        isFalse,
+      );
+      expect(
+        CloudDocumentPendingInvite.fromJson(
+          provisional.toJson()..remove('awaitingInvite'),
+        ),
+        isNull,
+      );
+      expect(
+        CloudDocumentPendingInvite.fromJson(
+          provisional.toJson()..['withdrawn'] = true,
+        ),
+        isNull,
+      );
+      await store.savePendingInviteReplacing(provisional, previous: null);
+      final loaded = (await store.loadPendingInvite(id, requireCurrent: true))!;
+      expect(loaded.awaitingInvite, isTrue);
+      expect(loaded.frame.kind, CloudDocumentFrameKind.snapshot);
+      expect(loaded.storageRevision, isNotNull);
+      await expectLater(
+        store.saveAdopting(bundle, previous: null, invite: loaded),
+        throwsA(isA<CloudDocumentRevisionChanged>()),
+      );
+      expect(await store.load(id), isNull);
+    },
+  );
+
+  test(
     'pending invitation revision protects replacement, removal and adoption',
     () async {
       final storage = FakeHvContainer().storage();

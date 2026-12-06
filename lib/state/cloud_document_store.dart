@@ -796,6 +796,7 @@ class CloudDocumentStore {
       receivedAtMs: invite.receivedAtMs,
       frame: invite.frame,
       withdrawn: invite.withdrawn,
+      awaitingInvite: invite.awaitingInvite,
       storageRevision: read.revision,
       recovered: read.recovered,
     );
@@ -1096,7 +1097,7 @@ class CloudDocumentStore {
     required CloudDocumentPendingInvite invite,
   }) {
     if (invite.recovered ||
-        invite.withdrawn ||
+        !invite.actionable ||
         invite.storageRevision == null ||
         invite.frame.root.documentId != bundle.root.documentId ||
         (previous != null &&
@@ -1128,7 +1129,7 @@ class CloudDocumentStore {
       final invite = await _readInvite(id, requireCurrent: true);
       if (invite == null ||
           invite.revision != expectedInviteRevision ||
-          invite.value.withdrawn) {
+          !invite.value.actionable) {
         throw const CloudDocumentRevisionChanged();
       }
     }

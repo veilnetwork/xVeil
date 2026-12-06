@@ -3223,7 +3223,7 @@ class CloudDocumentReplicationService {
     for (final id in await _store.listPendingInviteIds(requireCurrent: true)) {
       final invite = await _store.loadPendingInvite(id, requireCurrent: true);
       if (_memberHostsClosed) throw StateError('document service closed');
-      if (invite != null && !invite.withdrawn) {
+      if (invite != null && invite.actionable) {
         // A committed adoption may have been interrupted before its cleanup.
         // Such an invite is no longer an actionable UI entry.
         CloudDocumentStoredBundle? existing;
@@ -3274,47 +3274,7 @@ class CloudDocumentReplicationService {
       requireCurrent: true,
     );
     if (existing == null) {
-      // Owner updates may arrive before the user accepts the invitation. Do
-      // not materialize a document or open keys, but retain the updated state
-      // (including an owner withdrawal) in the inert pending record.
-      if (sender != incoming.root.owner ||
-          (incoming.kind != CloudDocumentFrameKind.snapshot &&
-              incoming.kind != CloudDocumentFrameKind.delta)) {
-        return false;
-      }
-      final pending = await _store.loadPendingInvite(
-        incoming.root.documentId.hex,
-        requireCurrent: true,
-      );
-      if (pending != null) {
-        return _advancePendingInvite(pending, incoming, explicitInvite: false);
-      }
-      // A revocation can overtake its invitation over the durable transport.
-      // Retain a verified withdrawal only if this identity really was a
-      // member in the signed history. Never create an actionable invite from
-      // an unsolicited snapshot.
-      final fold = _fold(incoming);
-      if (!_completeAndValid(incoming, fold)) return false;
-      final latest = fold.epochs.keys.reduce((a, b) => a > b ? a : b);
-      if (fold.epochs[latest]!.members.containsKey(localNodeId.hex) ||
-          !fold.epochs.values.any(
-            (epoch) => epoch.members.containsKey(localNodeId.hex),
-          )) {
-        return false;
-      }
-      await _localWrites.runRequired(
-        () => _store.savePendingInviteReplacing(
-          CloudDocumentPendingInvite(
-            sender: sender,
-            receivedAtMs: _now().millisecondsSinceEpoch,
-            frame: _asInvite(incoming),
-            withdrawn: true,
-          ),
-          previous: null,
-        ),
-      );
-      _emit();
-      return true;
+      return _ingestInertOwnerUpdate(sender, incoming);
     }
     try {
       final existingFrame = _frameFromStored(
@@ -3327,10 +3287,55 @@ class CloudDocumentReplicationService {
       if (!oldFold.epochs[latestEpoch]!.members.containsKey(sender.hex)) {
         return false;
       }
+      // A previously adopted but withdrawn replica must not reopen a new
+      // grant just because a subsequent snapshot overtook its explicit offer.
+      // Keep the old historical document and advance the inert invite instead.
+      if (sender == existing.root.owner &&
+          sender == incoming.root.owner &&
+          !oldFold.epochs[latestEpoch]!.members.containsKey(localNodeId.hex) &&
+          _isOwnerStateForOffer(incoming.kind)) {
+        final nextFold = _fold(incoming);
+        if (!_completeAndValid(incoming, nextFold)) return false;
+        final nextEpoch = nextFold.epochs.keys.reduce((a, b) => a > b ? a : b);
+        if (nextEpoch > latestEpoch &&
+            incoming.root.generation >= existing.root.generation &&
+            (incoming.root.generation != existing.root.generation ||
+                incoming.root.recordHash == existing.root.recordHash)) {
+          if (incoming.root.recordHash == existing.root.recordHash &&
+              !_extendsPendingControlPrefix(existingFrame, incoming)) {
+            return false;
+          }
+          final pending = await _store.loadPendingInvite(
+            incoming.root.documentId.hex,
+            requireCurrent: true,
+          );
+          final offered = pending == null
+              ? null
+              : _latestFrameEpoch(pending.frame);
+          if (nextFold.epochs[nextEpoch]!.members.containsKey(
+                localNodeId.hex,
+              ) ||
+              (offered != null && offered > latestEpoch)) {
+            return _ingestInertOwnerUpdate(
+              sender,
+              incoming,
+              committedEpoch: latestEpoch,
+            );
+          }
+        }
+      }
       final merged = _merge(existingFrame, incoming);
       if (merged == null) return false;
       final fold = _fold(merged);
       if (!_completeAndValid(merged, fold)) return false;
+      final mergedLatest = fold.epochs.keys.reduce((a, b) => a > b ? a : b);
+      if (!oldFold.epochs[latestEpoch]!.members.containsKey(localNodeId.hex) &&
+          fold.epochs[mergedLatest]!.members.containsKey(localNodeId.hex)) {
+        // Only the explicit owner-offer path can restore an already
+        // withdrawn local replica, including when another member relays
+        // signed state. Never open its new epoch keys implicitly.
+        return false;
+      }
       final keys = <int, Uint8List>{
         for (final entry in existing.localEpochKeys.entries)
           if (fold.epochs.containsKey(entry.key))
@@ -3420,14 +3425,80 @@ class CloudDocumentReplicationService {
     }
   }
 
+  bool _isOwnerStateForOffer(CloudDocumentFrameKind kind) =>
+      kind == CloudDocumentFrameKind.snapshot ||
+      kind == CloudDocumentFrameKind.delta ||
+      kind == CloudDocumentFrameKind.quiescence;
+
+  Future<bool> _ingestInertOwnerUpdate(
+    NodeId sender,
+    CloudDocumentFrame incoming, {
+    int? committedEpoch,
+  }) async {
+    if (sender != incoming.root.owner || !_isOwnerStateForOffer(incoming.kind)) {
+      return false;
+    }
+    final pending = await _store.loadPendingInvite(
+      incoming.root.documentId.hex,
+      requireCurrent: true,
+    );
+    if (pending != null) {
+      final offered = _latestFrameEpoch(pending.frame);
+      if (offered == null) return false;
+      if (committedEpoch == null || offered > committedEpoch) {
+        return _advancePendingInvite(pending, incoming, explicitInvite: false);
+      }
+    }
+    // The durable transport can deliver a newer owner snapshot (or a
+    // withdrawal) before the initial offer. Preserve signed state without
+    // making it actionable. Never create an invitation from a snapshot.
+    final fold = _fold(incoming);
+    if (!_completeAndValid(incoming, fold)) return false;
+    final latest = fold.epochs.keys.reduce((a, b) => a > b ? a : b);
+    if (committedEpoch != null && latest <= committedEpoch) return false;
+    final withdrawn = !fold.epochs[latest]!.members.containsKey(
+      localNodeId.hex,
+    );
+    if (withdrawn) {
+      if (!fold.epochs.values.any(
+        (epoch) => epoch.members.containsKey(localNodeId.hex),
+      )) {
+        return false;
+      }
+    } else if (!_canAdoptInvite(incoming, fold)) {
+      return false;
+    }
+    await _localWrites.runRequired(
+      () => _store.savePendingInviteReplacing(
+        CloudDocumentPendingInvite(
+          sender: sender,
+          receivedAtMs: _now().millisecondsSinceEpoch,
+          frame: _asPendingFrame(incoming, awaitingInvite: !withdrawn),
+          withdrawn: withdrawn,
+          awaitingInvite: !withdrawn,
+        ),
+        previous: pending,
+      ),
+    );
+    _emit();
+    return true;
+  }
+
   int? _latestFrameEpoch(CloudDocumentFrame frame) {
     final fold = _fold(frame);
     if (!_completeAndValid(frame, fold)) return null;
     return fold.epochs.keys.reduce((a, b) => a > b ? a : b);
   }
 
-  CloudDocumentFrame _asInvite(CloudDocumentFrame frame) => CloudDocumentFrame(
-    kind: CloudDocumentFrameKind.invite,
+  CloudDocumentFrame _asPendingFrame(
+    CloudDocumentFrame frame, {
+    required bool awaitingInvite,
+  }) => CloudDocumentFrame(
+    // Keep provisional records structurally distinct from invitations, even
+    // on a downgrade to a version that does not recognize the local flag.
+    kind: awaitingInvite
+        ? CloudDocumentFrameKind.snapshot
+        : CloudDocumentFrameKind.invite,
     root: frame.root,
     controls: frame.controls,
     operations: frame.operations,
@@ -3446,6 +3517,51 @@ class CloudDocumentReplicationService {
     );
   }
 
+  bool _continuousLocalMembership(CloudDocumentFoldResult fold, int fromEpoch) {
+    if (!fold.epochs.containsKey(fromEpoch)) return false;
+    return fold.epochs.entries
+        .where((entry) => entry.key >= fromEpoch)
+        .every((entry) => entry.value.members.containsKey(localNodeId.hex));
+  }
+
+  bool _extendsPendingControlPrefix(
+    CloudDocumentFrame older,
+    CloudDocumentFrame newer,
+  ) {
+    final controls = {
+      for (final entry in newer.controls) entry.seq: entry.recordHash,
+    };
+    return older.controls.every(
+      (entry) => controls[entry.seq] == entry.recordHash,
+    );
+  }
+
+  /// An older offer may activate a newer provisional snapshot only if the
+  /// signed history proves the offered membership has never been removed.
+  /// Otherwise require an offer for the later grant, rather than resurrecting
+  /// a withdrawn invitation from another membership interval.
+  bool _offerAuthorizesProvisional(
+    CloudDocumentFrame offered,
+    CloudDocumentFrame current,
+    CloudDocumentFoldResult offeredFold,
+    CloudDocumentFoldResult currentFold,
+    int offeredEpoch,
+  ) {
+    if (offered.root.recordHash == current.root.recordHash) {
+      return _extendsPendingControlPrefix(offered, current) &&
+          _continuousLocalMembership(currentFold, offeredEpoch);
+    }
+    if (!isDirectCloudDocumentRootTransition(offered.root, current.root) ||
+        !_transitionCoversKnownHistory(
+          offered.root,
+          offeredFold,
+          current.root,
+        )) {
+      return false;
+    }
+    return _continuousLocalMembership(currentFold, current.root.baseEpoch);
+  }
+
   Future<bool> _advancePendingInvite(
     CloudDocumentPendingInvite previous,
     CloudDocumentFrame incoming, {
@@ -3457,52 +3573,60 @@ class CloudDocumentReplicationService {
         prior.root.documentId != incoming.root.documentId) {
       return false;
     }
-    final oldEpoch = _latestFrameEpoch(prior);
-    final nextEpoch = _latestFrameEpoch(incoming);
-    if (oldEpoch == null ||
-        nextEpoch == null ||
-        nextEpoch < oldEpoch ||
-        incoming.root.generation < prior.root.generation) {
+    final oldFold = _fold(prior);
+    final nextFold = _fold(incoming);
+    if (!_completeAndValid(prior, oldFold) ||
+        !_completeAndValid(incoming, nextFold)) {
       return false;
     }
-    // A withdrawn invitation is a high-water mark. Only a new explicit
-    // grant at a later membership epoch can make it actionable again.
-    if (previous.withdrawn && nextEpoch <= oldEpoch) return false;
+    final oldEpoch = oldFold.epochs.keys.reduce((a, b) => a > b ? a : b);
+    final nextEpoch = nextFold.epochs.keys.reduce((a, b) => a > b ? a : b);
+    final earlier =
+        nextEpoch < oldEpoch ||
+        incoming.root.generation < prior.root.generation;
     CloudDocumentFrame? combined;
-    if (prior.root.recordHash == incoming.root.recordHash) {
-      combined = _merge(prior, incoming);
-      // A pending document has no local edits to retain. An authoritative,
-      // complete newer owner epoch may close a branch that the old invitation
-      // carried. Do not lose a withdrawal just because that branch is stale.
-      if (nextEpoch > oldEpoch &&
-          (combined == null || !_completeAndValid(combined, _fold(combined)))) {
-        // A newer complete epoch still has to extend the same signed
-        // control prefix, rather than replacing a known owner decision.
-        final controls = {
-          for (final entry in incoming.controls) entry.seq: entry.recordHash,
-        };
-        if (prior.controls.any(
-          (entry) => controls[entry.seq] != entry.recordHash,
-        )) {
-          return false;
-        }
-        combined = incoming;
+    if (earlier) {
+      if (!previous.awaitingInvite ||
+          !explicitInvite ||
+          !_offerAuthorizesProvisional(
+            incoming,
+            prior,
+            nextFold,
+            oldFold,
+            nextEpoch,
+          )) {
+        return false;
       }
-    } else if (incoming.root.generation > prior.root.generation) {
-      if (explicitInvite && nextEpoch > oldEpoch) {
-        // An explicit owner re-grant may come after intervening compactions;
-        // it authorizes adoption of a fresh complete log, not a rollback.
-        combined = incoming;
-      } else {
-        final snapshot = CloudDocumentFrame(
-          kind: CloudDocumentFrameKind.snapshot,
-          root: incoming.root,
-          controls: incoming.controls,
-          operations: incoming.operations,
-          envelopes: incoming.envelopes,
-          payloads: incoming.payloads,
-        );
-        combined = _merge(prior, snapshot);
+      // The delayed offer supplies consent, not a replacement version. Keep
+      // the complete newer state (merge compatible same-root operations).
+      combined = prior;
+      if (incoming.root.recordHash == prior.root.recordHash) {
+        final merged = _merge(prior, incoming);
+        if (merged != null && _completeAndValid(merged, _fold(merged))) {
+          combined = merged;
+        }
+      }
+    } else {
+      if (previous.withdrawn && nextEpoch <= oldEpoch) return false;
+      if (prior.root.recordHash == incoming.root.recordHash) {
+        combined = _merge(prior, incoming);
+        // A complete owner epoch may close a branch in the inert offer.
+        // It still must extend the same signed control history.
+        if (nextEpoch > oldEpoch &&
+            (combined == null ||
+                !_completeAndValid(combined, _fold(combined)))) {
+          if (!_extendsPendingControlPrefix(prior, incoming)) return false;
+          combined = incoming;
+        }
+      } else if (incoming.root.generation > prior.root.generation) {
+        if (explicitInvite && nextEpoch > oldEpoch) {
+          combined = incoming;
+        } else {
+          combined = _merge(
+            prior,
+            _asPendingFrame(incoming, awaitingInvite: true),
+          );
+        }
       }
     }
     if (combined == null) return false;
@@ -3513,23 +3637,27 @@ class CloudDocumentReplicationService {
       localNodeId.hex,
     );
     if (!withdrawn && !_canAdoptInvite(combined, fold)) return false;
-    if ((explicitInvite && withdrawn) ||
-        (previous.withdrawn && !explicitInvite && !withdrawn)) {
-      return false;
-    }
-    final frame = _asInvite(combined);
-    if (previous.withdrawn == withdrawn && frame.encode() == prior.encode()) {
+    if (explicitInvite && withdrawn) return false;
+    final awaitingInvite =
+        !withdrawn &&
+        !explicitInvite &&
+        (!previous.actionable || !_continuousLocalMembership(fold, oldEpoch));
+    final frame = _asPendingFrame(combined, awaitingInvite: awaitingInvite);
+    if (previous.withdrawn == withdrawn &&
+        previous.awaitingInvite == awaitingInvite &&
+        frame.encode() == prior.encode()) {
       return false;
     }
     await _localWrites.runRequired(
       () => _store.savePendingInviteReplacing(
         CloudDocumentPendingInvite(
           sender: previous.sender,
-          receivedAtMs: previous.withdrawn
+          receivedAtMs: !previous.actionable && !withdrawn && !awaitingInvite
               ? _now().millisecondsSinceEpoch
               : previous.receivedAtMs,
           frame: frame,
           withdrawn: withdrawn,
+          awaitingInvite: awaitingInvite,
         ),
         previous: previous,
       ),
@@ -3590,7 +3718,7 @@ class CloudDocumentReplicationService {
       documentId,
       requireCurrent: true,
     );
-    if (pending == null || pending.withdrawn) return false;
+    if (pending == null || !pending.actionable) return false;
     final frame = pending.frame;
     final fold = _fold(frame);
     if (pending.sender != frame.root.owner || !_completeAndValid(frame, fold)) {
@@ -3664,7 +3792,7 @@ class CloudDocumentReplicationService {
       documentId,
       requireCurrent: true,
     );
-    if (pending == null || pending.withdrawn) return;
+    if (pending == null || !pending.actionable) return;
     await _retireInvite(pending);
     _emit();
   });

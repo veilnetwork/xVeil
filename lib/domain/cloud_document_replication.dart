@@ -309,6 +309,7 @@ class CloudDocumentPendingInvite {
     required this.receivedAtMs,
     required this.frame,
     this.withdrawn = false,
+    this.awaitingInvite = false,
     this.storageRevision,
     this.recovered = false,
   });
@@ -320,6 +321,14 @@ class CloudDocumentPendingInvite {
   /// A signed owner update removed this invitation before adoption. Retain
   /// its state as an inert high-water mark, not a visible invitation.
   final bool withdrawn;
+
+  /// A signed owner snapshot arrived before the explicit invitation. This
+  /// state may advance or be withdrawn, but is not an actionable offer.
+  final bool awaitingInvite;
+  bool get actionable =>
+      !withdrawn &&
+      !awaitingInvite &&
+      frame.kind == CloudDocumentFrameKind.invite;
   final String? storageRevision;
   final bool recovered;
 
@@ -329,6 +338,7 @@ class CloudDocumentPendingInvite {
     'receivedAt': receivedAtMs,
     'frame': frame.toJson(),
     if (withdrawn) 'withdrawn': true,
+    if (awaitingInvite) 'awaitingInvite': true,
   };
 
   static CloudDocumentPendingInvite? fromJson(Object? value) {
@@ -337,12 +347,18 @@ class CloudDocumentPendingInvite {
     final receivedAt = value['receivedAt'];
     final frame = CloudDocumentFrame.fromJson(value['frame']);
     final withdrawn = value['withdrawn'];
+    final awaiting = value['awaitingInvite'];
     if (sender is! String ||
         receivedAt is! int ||
         receivedAt < 0 ||
         (value.containsKey('withdrawn') && withdrawn is! bool) ||
+        (value.containsKey('awaitingInvite') && awaiting is! bool) ||
+        (withdrawn == true && awaiting == true) ||
         frame == null ||
-        frame.kind != CloudDocumentFrameKind.invite) {
+        frame.kind !=
+            (awaiting == true
+                ? CloudDocumentFrameKind.snapshot
+                : CloudDocumentFrameKind.invite)) {
       return null;
     }
     try {
@@ -351,6 +367,7 @@ class CloudDocumentPendingInvite {
         receivedAtMs: receivedAt,
         frame: frame,
         withdrawn: withdrawn == true,
+        awaitingInvite: awaiting == true,
       );
     } catch (_) {
       return null;

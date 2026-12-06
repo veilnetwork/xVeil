@@ -182,6 +182,14 @@ the invitation. Pending replacement, dismissal and adoption compare the exact
 pending record revision in the shared write lane; an adoption cannot commit
 after a concurrent withdrawal has replaced its source. A failed post-commit
 cleanup does not resurrect a visible offer or invalidate the committed result.
+An owner state frame may also overtake the initial invitation. Persist it as
+a non-actionable, structurally distinct provisional snapshot (including
+owner quiescence proposals, without acknowledging convergence). An older
+delayed offer can authorize the newer state only when the signed history
+proves uninterrupted membership, including a direct proven root transition.
+A removed/re-granted membership interval requires its own explicit offer.
+Previously adopted, already withdrawn replicas likewise keep newer owner
+state inert until another explicit adoption, without opening the new keys.
 The provider is wired eagerly for every unlocked identity, including every
 hosted pipeline in all-online mode rather than only the identity visible in the
 UI. This matters because a durable frame must never be acknowledged and then

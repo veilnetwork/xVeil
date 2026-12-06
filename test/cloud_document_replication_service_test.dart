@@ -272,11 +272,6 @@ void main() {
         CloudRichTextEdit.insert(afterAtomId: null, text: 'latest edit'),
       ]);
       final delta = sent.removeLast().json;
-      expect(
-        await recipient.ingest(owner, delta),
-        isFalse,
-        reason: 'a snapshot alone must not create an actionable invitation',
-      );
       expect(await recipient.ingest(owner, invite), isTrue);
       expect(await recipient.ingest(owner, delta), isTrue);
       expect(await recipient.ingest(owner, invite), isFalse);
@@ -293,6 +288,274 @@ void main() {
       expect((await recipient.loadRichText(id))!.snapshot.text, 'latest edit');
     },
   );
+
+  test(
+    'owner update before initial offer survives restart without implicit adoption',
+    () async {
+      final ownerStorage = FakeHvContainer().storage();
+      await ownerStorage.open(password: 'pw', createIfMissing: true);
+      final container = FakeHvContainer();
+      final storage = container.storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final store = CloudDocumentStore(storage);
+      final owner = _id(1), peer = _id(2);
+      final envelopes = CloudDocumentEnvelopeService(
+        LoopbackMailboxCrypto(senderForOpen: owner),
+      );
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      final ownerService = _service(
+        self: owner,
+        store: CloudDocumentStore(ownerStorage),
+        envelopes: envelopes,
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(201),
+      );
+      final recipient = _service(
+        self: peer,
+        store: store,
+        envelopes: envelopes,
+        sent: [],
+      );
+      addTearDown(() async {
+        await ownerService.close();
+        await ownerStorage.close();
+      });
+      final id = (await ownerService.createDocument())!.documentId;
+      await ownerService.grant(id, peer, CloudDocumentRole.editor);
+      final offer = sent.removeLast().json;
+      await ownerService.rotateEpoch(id);
+      final rotated = sent.removeLast().json;
+      await ownerService.appendRichTextEdits(id, [
+        CloudRichTextEdit.insert(afterAtomId: null, text: 'not lost'),
+      ]);
+      final delta = sent.removeLast().json;
+      expect(await recipient.ingest(_id(9), delta), isFalse);
+      expect(await store.loadPendingInvite(id), isNull);
+      expect(await recipient.ingest(owner, delta), isTrue);
+      // An older snapshot on the same epoch cannot erase the newer edits.
+      expect(await recipient.ingest(owner, rotated), isFalse);
+      final provisional = (await store.loadPendingInvite(id))!;
+      expect(provisional.awaitingInvite, isTrue);
+      expect(provisional.actionable, isFalse);
+      expect(provisional.frame.kind, CloudDocumentFrameKind.snapshot);
+      expect(await recipient.pendingInvites(), isEmpty);
+      expect(await recipient.adopt(id), isFalse);
+      expect(await store.load(id), isNull);
+      await recipient.close();
+      await storage.close();
+      final reopened = container.storage();
+      await reopened.open(password: 'pw');
+      final reopenedStore = CloudDocumentStore(reopened);
+      final restarted = _service(
+        self: peer,
+        store: reopenedStore,
+        envelopes: envelopes,
+        sent: [],
+      );
+      addTearDown(() async {
+        await restarted.close();
+        await reopened.close();
+      });
+      expect(await restarted.pendingInvites(), isEmpty);
+      expect(await restarted.adopt(id), isFalse);
+      expect(await restarted.ingest(owner, offer), isTrue);
+      expect((await restarted.pendingInvites()).single.actionable, isTrue);
+      expect(await restarted.adopt(id), isTrue);
+      expect((await restarted.loadRichText(id))!.snapshot.text, 'not lost');
+      expect((await restarted.listDocuments()).single.currentEpoch, 2);
+    },
+  );
+
+  for (final oldInviteFirst in [false, true]) {
+    test(
+      'later membership cannot be activated by a cancelled offer (old invite first: $oldInviteFirst)',
+      () async {
+        final ownerStorage = FakeHvContainer().storage();
+        final storage = FakeHvContainer().storage();
+        await ownerStorage.open(password: 'pw', createIfMissing: true);
+        await storage.open(password: 'pw', createIfMissing: true);
+        final store = CloudDocumentStore(storage);
+        final owner = _id(1), peer = _id(2);
+        final envelopes = CloudDocumentEnvelopeService(
+          LoopbackMailboxCrypto(senderForOpen: owner),
+        );
+        final sent = <({NodeId peer, String documentId, String json})>[];
+        final ownerService = _service(
+          self: owner,
+          store: CloudDocumentStore(ownerStorage),
+          envelopes: envelopes,
+          sent: sent,
+          signer: _Signer(owner, 1),
+          random: Random(202),
+        );
+        final recipient = _service(
+          self: peer,
+          store: store,
+          envelopes: envelopes,
+          sent: [],
+        );
+        addTearDown(() async {
+          await ownerService.close();
+          await recipient.close();
+          await ownerStorage.close();
+          await storage.close();
+        });
+        final id = (await ownerService.createDocument())!.documentId;
+        await ownerService.grant(id, peer, CloudDocumentRole.viewer);
+        final oldOffer = sent.removeLast().json;
+        if (oldInviteFirst) {
+          expect(await recipient.ingest(owner, oldOffer), isTrue);
+          expect(await recipient.pendingInvites(), hasLength(1));
+        }
+        await ownerService.revoke(id, peer);
+        sent.clear(); // the withdrawal is delayed by the network
+        await ownerService.grant(id, peer, CloudDocumentRole.editor);
+        final newOffer = sent.removeLast().json;
+        await ownerService.appendRichTextEdits(id, [
+          CloudRichTextEdit.insert(afterAtomId: null, text: 'new grant'),
+        ]);
+        expect(await recipient.ingest(owner, sent.removeLast().json), isTrue);
+        expect(await recipient.pendingInvites(), isEmpty);
+        expect((await store.loadPendingInvite(id))!.awaitingInvite, isTrue);
+        expect(await recipient.ingest(owner, oldOffer), isFalse);
+        expect(await recipient.adopt(id), isFalse);
+        expect(await recipient.ingest(owner, newOffer), isTrue);
+        expect(await recipient.adopt(id), isTrue);
+        expect((await recipient.loadRichText(id))!.snapshot.text, 'new grant');
+        expect((await recipient.listDocuments()).single.currentEpoch, 3);
+      },
+    );
+  }
+
+  test(
+    'delayed offer authorizes a directly compacted provisional snapshot',
+    () async {
+      final ownerStorage = FakeHvContainer().storage();
+      final storage = FakeHvContainer().storage();
+      await ownerStorage.open(password: 'pw', createIfMissing: true);
+      await storage.open(password: 'pw', createIfMissing: true);
+      final owner = _id(1), peer = _id(2);
+      final envelopes = CloudDocumentEnvelopeService(
+        LoopbackMailboxCrypto(senderForOpen: owner),
+      );
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      final ownerService = _service(
+        self: owner,
+        store: CloudDocumentStore(ownerStorage),
+        envelopes: envelopes,
+        sent: sent,
+        signer: _Signer(owner, 1),
+        random: Random(203),
+      );
+      final recipient = _service(
+        self: peer,
+        store: CloudDocumentStore(storage),
+        envelopes: envelopes,
+        sent: [],
+      );
+      addTearDown(() async {
+        await ownerService.close();
+        await recipient.close();
+        await ownerStorage.close();
+        await storage.close();
+      });
+      final id = (await ownerService.createDocument())!.documentId;
+      await ownerService.grant(id, peer, CloudDocumentRole.viewer);
+      final offer = sent.removeLast().json;
+      await ownerService.appendRichTextEdits(id, [
+        CloudRichTextEdit.insert(afterAtomId: null, text: 'compacted state'),
+      ]);
+      expect((await ownerService.compactDocument(id))!.generation, 1);
+      expect(await recipient.ingest(owner, sent.removeLast().json), isTrue);
+      expect(await recipient.pendingInvites(), isEmpty);
+      expect(await recipient.ingest(owner, offer), isTrue);
+      expect(await recipient.adopt(id), isTrue);
+      expect(
+        (await recipient.loadRichText(id))!.snapshot.text,
+        'compacted state',
+      );
+      expect((await recipient.listDocuments()).single.root.generation, 1);
+    },
+  );
+
+  for (final offerFirst in [false, true]) {
+    test(
+      'withdrawn adopted document requires explicit adoption of a new grant (offer first: $offerFirst)',
+      () async {
+        final ownerStorage = FakeHvContainer().storage();
+        final storage = FakeHvContainer().storage();
+        await ownerStorage.open(password: 'pw', createIfMissing: true);
+        await storage.open(password: 'pw', createIfMissing: true);
+        final store = CloudDocumentStore(storage);
+        final owner = _id(1), peer = _id(2);
+        final envelopes = CloudDocumentEnvelopeService(
+          LoopbackMailboxCrypto(senderForOpen: owner),
+        );
+        final sent = <({NodeId peer, String documentId, String json})>[];
+        final service = _service(
+          self: owner,
+          store: CloudDocumentStore(ownerStorage),
+          envelopes: envelopes,
+          sent: sent,
+          signer: _Signer(owner, 1),
+          random: Random(204),
+        );
+        final recipient = _service(
+          self: peer,
+          store: store,
+          envelopes: envelopes,
+          sent: [],
+        );
+        addTearDown(() async {
+          await service.close();
+          await recipient.close();
+          await ownerStorage.close();
+          await storage.close();
+        });
+        final id = (await service.createDocument())!.documentId;
+        await service.grant(id, peer, CloudDocumentRole.viewer);
+        expect(await recipient.ingest(owner, sent.removeLast().json), isTrue);
+        expect(await recipient.adopt(id), isTrue);
+        await service.revoke(id, peer);
+        expect(await recipient.ingest(owner, sent.removeLast().json), isTrue);
+        expect((await recipient.listDocuments()).single.localRole, isNull);
+        await service.grant(id, peer, CloudDocumentRole.editor);
+        final offer = sent.removeLast().json;
+        if (offerFirst) expect(await recipient.ingest(owner, offer), isTrue);
+        await service.appendRichTextEdits(id, [
+          CloudRichTextEdit.insert(afterAtomId: null, text: 'new access'),
+        ]);
+        final delta = sent.removeLast().json;
+        if (offerFirst) {
+          expect(await recipient.ingest(owner, delta), isTrue);
+        } else {
+          // A quiescence proposal is also signed full state. Receiving it
+          // before the offer must not implicitly open the new epoch or ACK.
+          expect(await service.requestQuiescence(id, ignoreThreshold: true), isTrue);
+          expect(CloudDocumentFrame.decode(sent.single.json)!.kind, CloudDocumentFrameKind.quiescence);
+          expect(await recipient.ingest(owner, sent.removeLast().json), isTrue);
+        }
+        final historical = (await store.load(id))!;
+        expect(historical.localEpochKeys.containsKey(3), isFalse);
+        historical.wipeLocalEpochKeys();
+        expect((await recipient.listDocuments()).single.localRole, isNull);
+        expect((await recipient.listDocuments()).single.currentEpoch, 2);
+        if (!offerFirst) {
+          expect(await recipient.pendingInvites(), isEmpty);
+          expect(await recipient.adopt(id), isFalse);
+          expect(await recipient.ingest(owner, offer), isTrue);
+        }
+        expect(await recipient.pendingInvites(), hasLength(1));
+        expect(await recipient.adopt(id), isTrue);
+        expect(
+          (await recipient.listDocuments()).single.localRole,
+          CloudDocumentRole.editor,
+        );
+        expect((await recipient.loadRichText(id))!.snapshot.text, 'new access');
+      },
+    );
+  }
 
   for (final revokeFirst in [false, true]) {
     test(
