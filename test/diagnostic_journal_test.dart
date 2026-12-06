@@ -70,6 +70,32 @@ void main() {
     },
   );
 
+  test('file pull route recovery retains only decision and verified bytes', () {
+    final journal = DiagnosticJournal(enabled: true, capacity: 1);
+    journal.recordFilePullRouteRecovery(
+      retryDirect: true,
+      timedOut: false,
+      verifiedBytes: 4194304,
+    );
+    journal.record(DiagnosticEvent.transportSent);
+    final retained = journal.toJson()['last_evidence'] as Map;
+    expect((retained['filePullRouteRecovery'] as Map)['values'], {
+      'state': 1,
+      'code': 0,
+      'fileRxBytes': 4194304,
+    });
+    journal.recordFilePullRouteRecovery(
+      retryDirect: false,
+      timedOut: true,
+      verifiedBytes: 0,
+    );
+    expect(
+      ((journal.toJson()['last_evidence'] as Map)['filePullRouteRecovery']
+          as Map)['values'],
+      {'state': 0, 'code': 1, 'fileRxBytes': 0},
+    );
+  });
+
   test('public search evidence has stages without query or error text', () {
     final journal = DiagnosticJournal(enabled: true, capacity: 1);
     final cases = <Object, SpaceDiscoveryFailureKind>{

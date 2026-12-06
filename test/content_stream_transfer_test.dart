@@ -229,10 +229,17 @@ class _LegacyOffsetParser implements ReliableStream {
 /// turns into a blackhole. Writes still resolve (like a lower layer accepting
 /// cells into a dead path), but the peer receives no more bytes and no EOF.
 class _BlackholeWriteStream implements ReliableStream {
-  _BlackholeWriteStream(this._inner, {required this.passBytes});
+  _BlackholeWriteStream(
+    this._inner, {
+    required this.passBytes,
+    this.closeOnCut = false,
+    this.onCut,
+  });
 
   final ReliableStream _inner;
   final int passBytes;
+  final bool closeOnCut;
+  final void Function()? onCut;
   int _written = 0;
   bool _blackholed = false;
 
@@ -241,7 +248,7 @@ class _BlackholeWriteStream implements ReliableStream {
     if (_blackholed) return;
     final remaining = passBytes - _written;
     if (remaining <= 0) {
-      _blackholed = true;
+      await _cut();
       return;
     }
     if (data.length <= remaining) {
@@ -251,7 +258,13 @@ class _BlackholeWriteStream implements ReliableStream {
     }
     await _inner.write(Uint8List.sublistView(data, 0, remaining));
     _written += remaining;
+    await _cut();
+  }
+
+  Future<void> _cut() async {
     _blackholed = true;
+    onCut?.call();
+    if (closeOnCut) await _inner.close();
   }
 
   @override
@@ -2092,6 +2105,75 @@ void main() {
         });
       },
     );
+  }
+
+  for (final range in [false, true]) {
+    for (final scenario in [
+      'recovered',
+      'second reset',
+      'substantial second reset',
+      'consent revoked',
+    ]) {
+      test(
+        'productive direct ${range ? 'range' : 'sequential'} reset: $scenario',
+        () async {
+          await mA.dispose();
+          await mB.dispose();
+          var allowed = true;
+          final substantial = scenario == 'substantial second reset';
+          mA = MessagingService(
+            tA,
+            sA,
+            contentPacing: Duration.zero,
+            p2pStreamAllowed: (_) async => true,
+          )..start();
+          mB = MessagingService(
+            tB,
+            sB,
+            contentPacing: Duration.zero,
+            p2pStreamAllowed: (_) async => allowed,
+            streamRangeEnabled: range,
+            streamRangeParallelism: range ? 1 : null,
+            streamRangeTargetBytes: substantial ? 16 * 1024 * 1024 : 1024 * 1024,
+            streamPullMaxAttempts: 1,
+            streamPayloadIdleTimeout: const Duration(milliseconds: 200),
+          )..start();
+          final bytes = _rnd(substantial ? 12 * 1024 * 1024 : 1000000, 812);
+          final cid = await advertiseFromA(bytes, name: 'productive-reset.bin');
+          final resets = scenario.contains('second reset') ? 2 : 1;
+          var opened = 0;
+          tA.wrapAcceptedP2P = (stream) {
+            if (opened++ >= resets) return stream;
+            return _BlackholeWriteStream(
+              stream,
+              passBytes: substantial ? 5 * 1024 * 1024 : 350 * 1024,
+              closeOnCut: true,
+              onCut: () {
+                if (scenario == 'consent revoked') allowed = false;
+              },
+            );
+          };
+          final received = mB.contentReceived.firstWhere(
+            (e) => e.contentId == cid,
+          );
+          received.ignore();
+          expect(
+            await mB.downloadContent(a, cid).timeout(const Duration(seconds: 4)),
+            ContentDownloadResult.started,
+          );
+          await received.timeout(const Duration(seconds: 15));
+          expect(await sB.loadFile(cid), bytes);
+          expect(
+            tB.p2pOpenedStreamCount,
+            scenario == 'consent revoked' ? 1 : (substantial ? 3 : 2),
+          );
+          expect(
+            tB.openStreamAttemptCount,
+            scenario == 'recovered' || substantial ? 0 : 1,
+          );
+        },
+      );
+    }
   }
 
   test('datagram retries advance past holders that send no pieces', () async {

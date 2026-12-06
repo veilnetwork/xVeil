@@ -1,5 +1,11 @@
 part of 'messaging_core.dart';
 
+// Re-arm a productive route after two full maximum credit windows have been
+// verified and saved. A route repeatedly resetting after only a small amount
+// of data does not get unbounded same-route retries instead of its fallback.
+const _productiveDirectRetryRearmBytes =
+    2 * ContentStreamCredit.maxFlowControlledWindowBytes;
+
 /// Receive-side reliable content transfer.
 ///
 /// Source selection, manifest probing, resumable range/swarm reads, verified
@@ -2066,6 +2072,8 @@ extension _MessagingContentPull on MessagingService {
     Object? lastError;
     var legacy = false;
     var retryAnonymously = false;
+    var retrySameDirect = false;
+    var retriedProductiveDirect = false;
     for (
       var attempt = 1;
       got < rangeLen &&
@@ -2076,22 +2084,26 @@ extension _MessagingContentPull on MessagingService {
       attempt++
     ) {
       final startGot = got;
+      final startPieceIndex = pieceIndex;
       final alternate = retryAnonymously;
+      final sameRoute = retrySameDirect;
       retryAnonymously = false;
+      retrySameDirect = false;
       var openedDirect = false;
       var manifestValidated = false;
       var processingPiece = false;
+      var readingPayload = false;
       try {
         if (current == null && beforeStreamOpen != null) {
           await beforeStreamOpen();
         }
         if (task.isFinished) break;
         if (current == null) {
-          final reopened = alternate
+          final reopened = alternate || sameRoute
               ? await _openInitialPullStream(
                   peer,
                   cid,
-                  anonymousOnly: true,
+                  anonymousOnly: alternate,
                   stop: task.finished,
                   timeout: MessagingService._streamRangeRetryOpenTimeout,
                 )
@@ -2163,6 +2175,7 @@ extension _MessagingContentPull on MessagingService {
           final maxBytes = remainingInPiece < MessagingService._streamReadChunk
               ? remainingInPiece
               : MessagingService._streamReadChunk;
+          readingPayload = true;
           final chunk = await MessagingService._awaitPayloadChunk(
             current.read(maxBytes: maxBytes),
             idle: idle,
@@ -2178,6 +2191,7 @@ extension _MessagingContentPull on MessagingService {
               'pieces $firstPiece..$lastPiece EOF after $got/$rangeLen',
             );
           }
+          readingPayload = false;
           if (chunk.length > maxBytes) {
             throw StateError('range stream exceeded requested read');
           }
@@ -2231,9 +2245,32 @@ extension _MessagingContentPull on MessagingService {
         // the range scheduler. The byte cursor below is only for read errors.
         if (processingPiece) rethrow;
         if (openedDirect && (manifestValidated || e is TimeoutException)) {
-          // Give this holder's other route a chance before counting an
-          // exhausted attempt, including when no payload arrived at all.
-          retryAnonymously = true;
+          // An abrupt reset of a productive direct stream can leave its
+          // authenticated peer session usable. Try one fresh stream before
+          // spending a manifest/connection deadline on the alternate route.
+          // Silence and short repeated resets still switch routes immediately.
+          // A sustained new verified flight earns another recovery attempt.
+          // The opener rechecks direct consent.
+          final verifiedBytes =
+              (pieceIndex - startPieceIndex) * expected.pieceSize;
+          if (readingPayload &&
+              e is! TimeoutException &&
+              verifiedBytes > 0 &&
+              (!retriedProductiveDirect ||
+                  verifiedBytes >= _productiveDirectRetryRearmBytes)) {
+            retriedProductiveDirect = true;
+            retrySameDirect = true;
+            _bulkStreamLog(
+              () => 'xVeil[content]: range retry productive direct',
+            );
+          } else {
+            retryAnonymously = true;
+          }
+          diagnosticJournal.recordFilePullRouteRecovery(
+            retryDirect: retrySameDirect,
+            timedOut: e is TimeoutException,
+            verifiedBytes: verifiedBytes,
+          );
           attempt--;
           continue;
         }
@@ -2440,6 +2477,8 @@ extension _MessagingContentPull on MessagingService {
     var attemptsWithoutProgress = 0;
     final legacyPeers = <NodeId>{};
     NodeId? anonymousRetry;
+    NodeId? immediateDirectRetry;
+    final retriedProductiveDirectPeers = <NodeId>{};
     ContentManifest? resumeManifest;
     var resumePiece = 0;
     _pullStarted(cid);
@@ -2477,9 +2516,12 @@ extension _MessagingContentPull on MessagingService {
         stream = null;
         ReliableStream? current;
         final alternate = anonymousRetry;
+        final sameRoute = immediateDirectRetry;
         anonymousRetry = null;
+        immediateDirectRetry = null;
         final attemptPeer =
             alternate ??
+            sameRoute ??
             (attemptStream != null
                 ? peer
                 : peers[(attempt - 1) % peers.length]);
@@ -2522,11 +2564,11 @@ extension _MessagingContentPull on MessagingService {
           readPrefix() async {
             final opened =
                 attemptStream ??
-                (alternate != null
+                (alternate != null || sameRoute != null
                     ? await _openInitialPullStream(
                         attemptPeer,
                         cid,
-                        anonymousOnly: true,
+                        anonymousOnly: alternate != null,
                         stop: stopNegotiating,
                       )
                     : await _openRetryStream(
@@ -2818,7 +2860,33 @@ extension _MessagingContentPull on MessagingService {
               (payloadStarted || e is TimeoutException)) {
             // Before the manifest, EOF can be an explicit refusal. Switch
             // routes on silence, or after the holder started serving the file.
-            anonymousRetry = attemptPeer;
+            // A productive stream which was abruptly closed is different:
+            // its authenticated direct session may still be usable. Allow
+            // one immediate reopen per holder before the alternate route.
+            // Re-arm only after sustained verified progress on a fresh stream,
+            // not repeated tiny advances. The opener still checks current
+            // direct-connection policy.
+            final newVerifiedBytes =
+                (resumePiece - previousResumePiece) *
+                (resumeManifest?.pieceSize ?? 0);
+            if (newVerifiedBytes > 0 &&
+                e is! TimeoutException &&
+                (retriedProductiveDirectPeers.add(attemptPeer) ||
+                    newVerifiedBytes >= _productiveDirectRetryRearmBytes)) {
+              immediateDirectRetry = attemptPeer;
+              devLog(
+                () =>
+                    'xVeil[content]: stream-pull retry productive direct '
+                    '${cid.substring(0, 12)} -> ${attemptPeer.short}',
+              );
+            } else {
+              anonymousRetry = attemptPeer;
+            }
+            diagnosticJournal.recordFilePullRouteRecovery(
+              retryDirect: immediateDirectRetry != null,
+              timedOut: e is TimeoutException,
+              verifiedBytes: newVerifiedBytes,
+            );
             attempt--;
             continue;
           }

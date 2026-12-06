@@ -91,6 +91,7 @@ enum DiagnosticEvent {
   inboundStreamFailed,
   transportEventRegistrationFailed,
   nativeSendRejected,
+  filePullRouteRecovery,
 }
 
 enum InboundStreamFailure {
@@ -880,6 +881,22 @@ class DiagnosticJournal {
     );
   }
 
+  /// Recovery decision for a failed direct file stream. Only numeric evidence
+  /// is retained: state 1 = same direct route, 0 = alternate; code 1 = timeout,
+  /// 0 = other interruption. Progress counts newly verified bytes.
+  void recordFilePullRouteRecovery({
+    required bool retryDirect,
+    required bool timedOut,
+    required int verifiedBytes,
+  }) => record(
+    DiagnosticEvent.filePullRouteRecovery,
+    values: {
+      DiagnosticMetric.state: retryDirect ? 1 : 0,
+      DiagnosticMetric.code: timedOut ? 1 : 0,
+      DiagnosticMetric.fileRxBytes: verifiedBytes,
+    },
+  );
+
   /// Coarse source-owned codes only: no query, route hash, identity or error
   /// message is accepted by this API or retained in the exported report.
   void recordSpaceDiscoveryFailure({
@@ -927,6 +944,7 @@ class DiagnosticJournal {
     DiagnosticEvent.androidCameraPreview,
     DiagnosticEvent.folderSavedFailure,
     DiagnosticEvent.fileServeStalled,
+    DiagnosticEvent.filePullRouteRecovery,
     DiagnosticEvent.fileTransferSample,
     DiagnosticEvent.audioRoute,
     DiagnosticEvent.backgroundSnapshot,
