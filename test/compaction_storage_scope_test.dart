@@ -46,6 +46,22 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  test('owned root never inventories blobs for a legacy compaction offer', () async {
+    final controller = _Controller(managed: true);
+    var storageReads = 0;
+    final container = ProviderContainer(overrides: [
+      appControllerProvider.overrideWith(() => controller),
+      storageProvider.overrideWith((_) {
+        storageReads++;
+        throw StateError('legacy offer must not touch an owned store');
+      }),
+    ]);
+    addTearDown(container.dispose);
+    container.read(appControllerProvider);
+    expect(await controller.compactionOffer(), isNull);
+    expect(storageReads, 0);
+  });
+
   for (final managed in [false, true]) {
     for (final repair in [false, true]) {
       test(

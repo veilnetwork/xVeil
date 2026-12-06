@@ -709,9 +709,15 @@ SendPort _serveWorker(
     // ACTUAL serving stream, so reads, writes and close keep their FIFO order
     // and cannot observe/tear down an in-progress native prepared operation.
     subscription.pause();
+    final timing = devLogEnabled ? (Stopwatch()..start()) : null;
+    devLog(() => 'xVeil[storage-worker]: reclaim begin force=$force');
     unawaited(() async {
       try {
         final report = await reclaim!(force);
+        devLog(
+          () =>
+              'xVeil[storage-worker]: reclaim complete ${timing!.elapsedMilliseconds}ms changed=${report.changed}',
+        );
         if (report.changed || force) reclamationFailed = false;
         reply?.send(_Ok(report));
       } catch (error) {
@@ -739,10 +745,18 @@ SendPort _serveWorker(
       return;
     }
     void run<T>(T Function() body) {
+      final timing = devLogEnabled ? (Stopwatch()..start()) : null;
       try {
         msg.reply.send(_Ok(body()));
       } catch (e) {
         msg.reply.send(_workerErrorReply(e, managed: managed));
+      } finally {
+        if ((timing?.elapsedMilliseconds ?? 0) >= 500) {
+          devLog(
+            () =>
+                'xVeil[storage-worker]: ${msg.runtimeType} ${timing!.elapsedMilliseconds}ms',
+          );
+        }
       }
     }
 
@@ -1130,8 +1144,11 @@ class WorkerKvLogStore
     if (_closed) throw StateError('WorkerKvLogStore is closed');
     _requestFrontier++;
     final reply = ReceivePort();
+    final timing = devLogEnabled ? (Stopwatch()..start()) : null;
+    _Req? request;
     try {
-      _toWorker.send(build(reply.sendPort));
+      request = build(reply.sendPort);
+      _toWorker.send(request);
       // Raced against the worker's death (audit XV-07): without it a crashed
       // worker leaves this pending forever, and every later call joins it.
       final r = await _watch.race(reply.first);
@@ -1158,6 +1175,12 @@ class WorkerKvLogStore
       }
       return (r as _Ok).value as T;
     } finally {
+      if (request != null && (timing?.elapsedMilliseconds ?? 0) >= 500) {
+        devLog(
+          () =>
+              'xVeil[storage-call]: ${request.runtimeType} ${timing!.elapsedMilliseconds}ms',
+        );
+      }
       reply.close();
     }
   }

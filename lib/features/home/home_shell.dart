@@ -227,6 +227,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   /// more often than" measures from the asking.
   Future<void> _offerCompactionIfDue() async {
     final ctrl = ref.read(appControllerProvider.notifier);
+    if (ctrl.usesManagedStorage) return;
     final lease = ctrl.leaseIdentity();
     final offer = await ctrl.compactionOffer();
     if (offer == null || offer.verdict != CompactionOfferVerdict.offer) return;

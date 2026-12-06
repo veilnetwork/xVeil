@@ -3884,6 +3884,13 @@ class AppController extends Notifier<AppState> {
   /// Rust and would drift the day it changed.
   Future<({CompactionOfferVerdict verdict, CompactionEstimate estimate})?>
   compactionOffer({DateTime? now}) async {
+    // This offer is for the legacy shared hidden container. Independently
+    // owned storage has its own reclamation route and policy. Its reported
+    // size includes external blobs, while the utilization below would refer
+    // only to the content store. Moreover a full blob inventory holds the
+    // storage worker for its entire walk; never trigger it on unlock for an
+    // estimate which cannot be used or displayed on this storage type.
+    if (usesManagedStorage) return null;
     final size = await containerSizeBytes();
     if (size == null) return null;
     final SlotUtilization? utilization;

@@ -24,6 +24,9 @@ import 'dart:io' as io;
 const _releaseDiagnosticLog = bool.fromEnvironment('XVEIL_RELEASE_LOG');
 const _productMode = bool.fromEnvironment('dart.vm.product');
 
+/// Compile-time gate for diagnostics that need a timer or other setup.
+const devLogEnabled = !_productMode || _releaseDiagnosticLog;
+
 /// True in a debug build — the same value as Flutter's `kDebugMode`, computed
 /// from the same two compile-time constants, WITHOUT importing Flutter.
 ///
@@ -356,7 +359,7 @@ Future<void> flushDevLogFile() async {
 }
 
 void devLog(String Function() message) {
-  if (!_productMode || _releaseDiagnosticLog) {
+  if (devLogEnabled) {
     final line = message();
     developer.log(line, name: 'xVeil');
     _devLogSeq++;

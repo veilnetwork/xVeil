@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 import '../core/async_read_scope.dart';
 import '../core/error_journal.dart';
 import '../core/ids.dart';
+import '../core/log.dart';
 import '../data/storage/file_store.dart'
     show
         StoredContentManifestReads,
@@ -338,7 +339,12 @@ class CloudService implements ArchiveCloud {
   }
 
   Future<void> _start() async {
+    final timing = devLogEnabled ? (Stopwatch()..start()) : null;
     await _ensureLocalLoaded();
+    devLog(
+      () =>
+          'xVeil[cloud-start]: local index ready ${timing!.elapsedMilliseconds}ms',
+    );
     // `close` sweeps once and sets the flag; everything below it is installed
     // AFTER awaits. A close that lands in one of those windows cancelled
     // subscriptions that did not exist yet, and this then went on to install
@@ -356,8 +362,16 @@ class CloudService implements ArchiveCloud {
       // prevent using it. An actual index write failure still propagates.
       _recordSyncFailure(error, stack);
     }
+    devLog(
+      () =>
+          'xVeil[cloud-start]: inventory settled ${timing!.elapsedMilliseconds}ms available=${remote != null}',
+    );
     if (_closed) return;
     if (remote != null) await _reconcile(remote);
+    devLog(
+      () =>
+          'xVeil[cloud-start]: reconcile settled ${timing!.elapsedMilliseconds}ms',
+    );
     if (_closed) return;
     // No await between the check and the two `listen` calls, so the check is
     // exact rather than hopeful.
@@ -395,6 +409,7 @@ class CloudService implements ArchiveCloud {
     _autoReplicate();
     if (_reconcilePending) _scheduleReconcile();
     if (integrityChecks) await _scheduleIntegrityCheck();
+    devLog(() => 'xVeil[cloud-start]: ready ${timing!.elapsedMilliseconds}ms');
   }
 
   Stream<List<CloudItem>> watchItems() async* {
@@ -514,18 +529,32 @@ class CloudService implements ArchiveCloud {
   }
 
   Future<void> _loadLocal() async {
+    final timing = devLogEnabled ? (Stopwatch()..start()) : null;
     final profile = CloudReplicationProfile.decode(
       await _storage.getSetting(_profileSetting),
+    );
+    devLog(
+      () =>
+          'xVeil[cloud-start]: profile loaded ${timing!.elapsedMilliseconds}ms',
     );
     final indexRaw = await _loadMaterialized(
       _indexSetting,
       requirePublishedContents: true,
     );
+    devLog(
+      () => 'xVeil[cloud-start]: index loaded ${timing!.elapsedMilliseconds}ms',
+    );
     final events = indexRaw == null
         ? const <DeviceSyncEvent>[]
         : _decodeIndex(indexRaw);
     final claimsRaw = await _loadMaterialized(_claimsSetting);
+    devLog(
+      () => 'xVeil[cloud-start]: claims loaded ${timing!.elapsedMilliseconds}ms',
+    );
     final seenRaw = await _loadMaterialized(_seenSetting, object: true);
+    devLog(
+      () => 'xVeil[cloud-start]: seen loaded ${timing!.elapsedMilliseconds}ms',
+    );
 
     // A previous attempt may have loaded an earlier generation before failing
     // to reconcile. Start each attempt from the current durable snapshot.

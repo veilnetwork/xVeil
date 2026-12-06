@@ -145,6 +145,65 @@ void main() {
     expect(() => messaging.registerShutdownTask(() async {}), throwsStateError);
   });
 
+  test('a timed-out provider close remains owned by the session', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'fixture', createIfMissing: true);
+    addTearDown(storage.close);
+    final messaging = MessagingService(LoopbackTransport(), storage);
+    final release = Completer<void>();
+    final entered = Completer<void>();
+    var attempts = 0;
+    final closeProvider = messaging.registerShutdownTask(() async {
+      if (++attempts == 1) throw TimeoutException('pending native close');
+      entered.complete();
+      await release.future;
+      expect(storage.isOpen, isTrue);
+    });
+    await expectLater(closeProvider(), throwsA(isA<TimeoutException>()));
+    var closed = false;
+    final disposal = messaging.dispose().then((_) => closed = true);
+    try {
+      await entered.future.timeout(const Duration(seconds: 2));
+      expect(attempts, 2);
+      expect(closed, isFalse);
+    } finally {
+      release.complete();
+      await disposal;
+    }
+    expect(closed, isTrue);
+    await closeProvider();
+    expect(attempts, 2);
+  });
+
+  test(
+    'a session can retry a failed provider retirement without replaying teardown',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'fixture', createIfMissing: true);
+      addTearDown(storage.close);
+      final messaging = MessagingService(LoopbackTransport(), storage);
+      var attempts = 0;
+      var other = 0;
+      messaging.registerShutdownTask(() async {
+        if (++attempts == 1) throw TimeoutException('pending provider close');
+      });
+      messaging.registerShutdownTask(() async {
+        other++;
+      });
+      await expectLater(messaging.dispose(), throwsA(isA<TimeoutException>()));
+      expect(other, 1);
+      expect(attempts, 1);
+      await messaging.dispose();
+      await messaging.dispose();
+      expect(attempts, 2);
+      expect(other, 1);
+      await messaging.changes
+          .listen((_) {})
+          .asFuture<void>()
+          .timeout(const Duration(seconds: 1));
+    },
+  );
+
   test(
     'failed cleanup does not skip other cleanup or closing message streams',
     () async {

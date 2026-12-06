@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:crypto/crypto.dart' as crypto;
 
 import '../core/ids.dart';
+import '../core/error_journal.dart';
 import '../core/async_tasks.dart';
 import '../core/async_read_scope.dart';
 import '../core/log.dart';
@@ -517,14 +518,28 @@ class CloudCapabilityService implements ArchiveCloud {
   }
 
   Future<void> _start() async {
+    final timing = devLogEnabled ? (Stopwatch()..start()) : null;
+    final generation = devLogEnabled ? identityHashCode(this) : 0;
+    devLog(
+      () =>
+          'xVeil[capability-start]: begin generation=$generation sync=${_sync != null}',
+    );
     // The event log is read FIRST, because it is the authority on what was
     // revoked; the registry is only what was last written. Hosting from the
     // registry and consulting the log afterwards meant a revoked share was
     // served again from the moment the app opened until the first reconcile —
     // and if its row had survived a crash, served for its whole lifetime.
     await _loadEvents();
+    devLog(
+      () =>
+          'xVeil[capability-start]: events loaded generation=$generation ${timing!.elapsedMilliseconds}ms',
+    );
     if (_closed) return;
     final raw = await _loadMetadata(_registryFile, _registrySetting);
+    devLog(
+      () =>
+          'xVeil[capability-start]: registry loaded generation=$generation ${timing!.elapsedMilliseconds}ms',
+    );
     if (_closed) return;
     final keep = <_RegistryRow>[];
     if (raw != null) {
@@ -563,6 +578,10 @@ class CloudCapabilityService implements ArchiveCloud {
     }
     if (_closed) return;
     await _saveRows(keep);
+    devLog(
+      () =>
+          'xVeil[capability-start]: registry saved generation=$generation ${timing!.elapsedMilliseconds}ms',
+    );
     if (_closed) return;
     for (final entry in _rows.entries) {
       if (_closed) return;
@@ -576,6 +595,10 @@ class CloudCapabilityService implements ArchiveCloud {
     }
     if (_closed) return;
     await _reconcileSync();
+    devLog(
+      () =>
+          'xVeil[capability-start]: inventory settled generation=$generation ${timing!.elapsedMilliseconds}ms',
+    );
     if (_closed) return;
     final sync = _sync;
     if (sync != null) {
@@ -588,6 +611,10 @@ class CloudCapabilityService implements ArchiveCloud {
       });
     }
     await _loadFolderShares();
+    devLog(
+      () =>
+          'xVeil[capability-start]: ready generation=$generation ${timing!.elapsedMilliseconds}ms',
+    );
   }
 
   /// Re-host every persisted folder bearer share. A row whose network host
@@ -1993,6 +2020,9 @@ class CloudCapabilityService implements ArchiveCloud {
 
   Future<void> close() {
     if (_closing != null) return _awaitClose();
+    final timing = devLogEnabled ? (Stopwatch()..start()) : null;
+    final generation = devLogEnabled ? identityHashCode(this) : 0;
+    devLog(() => 'xVeil[capability-close]: begin generation=$generation');
     _closed = true;
     _contentReads.close();
     _returnEndpoints.stopReceiving();
@@ -2000,7 +2030,12 @@ class CloudCapabilityService implements ArchiveCloud {
       (_) => _returnEndpoints.drain(),
       onError: (Object _, StackTrace _) => _returnEndpoints.drain(),
     );
-    _closing = Future.wait([reads, _close()]).then((_) {});
+    _closing = Future.wait([reads, _close()]).then((_) {
+      devLog(
+        () =>
+            'xVeil[capability-close]: done generation=$generation ${timing!.elapsedMilliseconds}ms',
+      );
+    });
     return _awaitClose();
   }
 
@@ -2528,15 +2563,34 @@ final cloudCapabilityServiceProvider = Provider<CloudCapabilityService?>((ref) {
   final transport = ref.watch(veilTransportProvider);
   if (transport is! VeilFlutterTransport) return null;
   final group = ref.watch(groupServiceProvider);
+  // The group provider is null while its signer is loading after unlock.
+  // Do not build a temporary unbound host, read its registry, and immediately
+  // retire it when the authenticated group service appears. A group service
+  // with no linked devices is still enough for ordinary local bearer shares.
+  if (group == null) return null;
   final service = CloudCapabilityService(
     ref.read(storageProvider),
     VeilCloudCapabilityNetwork(transport),
-    sync: group == null ? null : GroupCloudCapabilitySyncPort(group),
+    sync: GroupCloudCapabilitySyncPort(group),
   );
   final close = ref
       .read(messagingServiceProvider)
       .registerShutdownTask(service.close);
-  unawaited(service.start());
+  unawaited(
+    service.start().then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stack) {
+        if (!service._closed) {
+          errorJournal.record(
+            kind: 'cloud-capability-start',
+            error: error,
+            stack: stack,
+            atMs: DateTime.now().millisecondsSinceEpoch,
+          );
+        }
+      },
+    ),
+  );
   ref.onDispose(() => unawaited(close()));
   return service;
 });

@@ -464,16 +464,44 @@ class MessagingService {
 
   /// Riverpod disposal cannot await. A provider registers its asynchronous
   /// cleanup here so the session owner can join it before closing storage.
-  /// The returned closer is idempotent and removes itself only after settling.
+  /// Share concurrent attempts, but remove ownership only on confirmed
+  /// success. A provider's bounded close can time out while native/storage
+  /// retirement is still running; the session must be able to join it later.
   Future<void> Function() registerShutdownTask(
     Future<void> Function() cleanup,
   ) {
     if (_disposed) throw StateError('messaging is disposing');
     Future<void>? closing;
     late Future<void> Function() close;
-    close = () => closing ??= Future<void>.sync(cleanup).whenComplete(() {
-      _shutdownTasks.remove(close);
-    });
+    close = () {
+      final active = closing;
+      if (active != null) return active;
+      late final Future<void> attempt;
+      attempt = Future<void>.sync(cleanup).then<void>(
+        (_) => _shutdownTasks.remove(close),
+        onError: (Object error, StackTrace stack) {
+          if (identical(closing, attempt)) closing = null;
+          Error.throwWithStackTrace(error, stack);
+        },
+      );
+      closing = attempt;
+      // onDispose callers cannot await. Observe the failure without changing
+      // the result for an explicit waiter or discarding the retained owner.
+      unawaited(
+        attempt.then<void>(
+          (_) {},
+          onError: (Object error, StackTrace stack) {
+            errorJournal.record(
+              kind: 'session-provider-shutdown',
+              error: error,
+              stack: stack,
+              atMs: DateTime.now().millisecondsSinceEpoch,
+            );
+          },
+        ),
+      );
+      return attempt;
+    };
     _shutdownTasks.add(close);
     return close;
   }
@@ -5432,10 +5460,33 @@ class MessagingService {
   }
 
   Future<void>? _disposal;
+  bool _shutdownTasksOnly = false;
 
   /// Riverpod cannot await onDispose. A session owner can join that same
-  /// shutdown before closing the native node and encrypted container.
-  Future<void> dispose() => _disposal ??= _dispose();
+  /// shutdown before closing the native node and encrypted container. If all
+  /// other teardown completed but a provider timed out, retry only retained
+  /// provider owners; never tear down ratchets/transports a second time.
+  Future<void> dispose() {
+    final active = _disposal;
+    if (active != null) return active;
+    late final Future<void> attempt;
+    attempt = (_shutdownTasksOnly ? _joinShutdownTasks() : _dispose())
+        .then<void>(
+          (_) => _shutdownTasksOnly = false,
+          onError: (Object error, StackTrace stack) {
+            if (_shutdownTasksOnly && identical(_disposal, attempt)) {
+              _disposal = null;
+            }
+            Error.throwWithStackTrace(error, stack);
+          },
+        );
+    _disposal = attempt;
+    return attempt;
+  }
+
+  Future<void> _joinShutdownTasks() async {
+    await Future.wait([for (final close in _shutdownTasks.toList()) close()]);
+  }
 
   final _fileActivity = DiagnosticFileActivity();
 
@@ -5506,7 +5557,7 @@ class MessagingService {
     Object? shutdownError;
     StackTrace? shutdownTrace;
     try {
-      await Future.wait([for (final close in _shutdownTasks.toList()) close()]);
+      await _joinShutdownTasks();
     } catch (error, trace) {
       // Finish ratchet/resource cleanup even when an owned task failed.
       shutdownError = error;
@@ -5536,6 +5587,7 @@ class MessagingService {
     unawaited(_contentFailed.close());
     unawaited(_contentCancelled.close());
     if (shutdownError != null) {
+      _shutdownTasksOnly = true;
       Error.throwWithStackTrace(shutdownError, shutdownTrace!);
     }
   }
