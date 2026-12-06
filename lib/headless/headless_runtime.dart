@@ -32,6 +32,7 @@ import '../data/transport/veil_mailbox.dart';
 import '../data/veil_stack.dart';
 import '../domain/chat.dart';
 import '../domain/identity.dart';
+import '../domain/peer_authorization.dart';
 import '../domain/space_public_feed_transport.dart';
 import '../state/group_epoch_service.dart';
 import '../state/group_service.dart';
@@ -262,14 +263,27 @@ class HeadlessRuntime {
         await storage.saveProfile(const UserProfile());
       }
 
-      messaging = MessagingService(stack.transport, storage, anonymous: config.anonymous)
-        ..sourceOpener = veilSourceOpener
-        // A daemon runs for weeks and restarts like anything else. Without this
-        // its ratchet sessions would be rebuilt from scratch on every start,
-        // which is the same silent loss the app path exists to close — and a
-        // headless peer is the one most likely to be restarted by a supervisor
-        // while the other side keeps sending.
-        ..ratchet = ratchetPersistenceFor(stack, storage);
+      // Like the GUI, resolve a contact's device only through the live native
+      // authority. Without it a verified sovereign device is learned, but
+      // every subsequent file serve to that device fails closed.
+      final Object? deviceAuthority = stack.ratchetState;
+      messaging =
+          MessagingService(
+              stack.transport,
+              storage,
+              anonymous: config.anonymous,
+              deviceAuthorization:
+                  deviceAuthority is PeerDeviceAuthorizationHandle
+                  ? deviceAuthority
+                  : null,
+            )
+            ..sourceOpener = veilSourceOpener
+            // A daemon runs for weeks and restarts like anything else. Without this
+            // its ratchet sessions would be rebuilt from scratch on every start,
+            // which is the same silent loss the app path exists to close — and a
+            // headless peer is the one most likely to be restarted by a supervisor
+            // while the other side keeps sending.
+            ..ratchet = ratchetPersistenceFor(stack, storage);
       messaging.start();
 
       final identityToml = await storage.loadNodeConfig();
