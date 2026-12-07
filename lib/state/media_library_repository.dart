@@ -1,0 +1,484 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
+
+import '../data/storage/storage.dart';
+import '../domain/content_manifest.dart';
+import '../domain/file_names.dart';
+import '../domain/media_library.dart';
+import '../domain/range_source.dart';
+
+const mediaLibraryIndexId = 'media-library-state-v1';
+const _maxIndexBytes = 2 * 1024 * 1024;
+final _privateBlob = RegExp(r'^media-local:[a-f0-9]{32}$');
+final _playlistId = RegExp(r'^[a-f0-9]{32}$');
+
+String _randomId() {
+  final random = Random.secure();
+  return List.generate(
+    16,
+    (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ).join();
+}
+
+class LibraryPlaylist {
+  LibraryPlaylist({
+    required this.id,
+    required this.title,
+    required this.kind,
+    required Iterable<String> keys,
+  }) : keys = List.unmodifiable(keys);
+  final String id;
+  final String title;
+  final LibraryMediaKind kind;
+  final List<String> keys;
+
+  LibraryPlaylist withKeys(Iterable<String> next) =>
+      LibraryPlaylist(id: id, title: title, kind: kind, keys: next);
+}
+
+class LibraryPlaybackMark {
+  const LibraryPlaybackMark({
+    required this.contentId,
+    required this.positionMs,
+    required this.durationMs,
+    required this.playedAtMs,
+  });
+  final String contentId;
+  final int positionMs;
+  final int durationMs;
+  final int playedAtMs;
+}
+
+/// Local-only catalogue and preferences. Remote rows are never persisted here:
+/// a bookmark must still resolve against the current cloud/channel projection.
+class MediaLibrarySnapshot {
+  MediaLibrarySnapshot({
+    Iterable<LibraryMediaItem> local = const [],
+    Iterable<String> favorites = const [],
+    Map<String, LibraryPlaybackMark> history = const {},
+    Iterable<LibraryPlaylist> playlists = const [],
+    Iterable<String> pending = const [],
+  }) : local = List.unmodifiable(local),
+       favorites = Set.unmodifiable(favorites),
+       history = Map.unmodifiable(history),
+       playlists = List.unmodifiable(playlists),
+       pending = Set.unmodifiable(pending);
+
+  final List<LibraryMediaItem> local;
+  final Set<String> favorites;
+  final Map<String, LibraryPlaybackMark> history;
+  final List<LibraryPlaylist> playlists;
+  // Durable cleanup intentions, never shared-content IDs.
+  final Set<String> pending;
+
+  int resumePositionMs(LibraryMediaItem item) {
+    final mark = history[item.key];
+    if (mark == null ||
+        mark.contentId != item.contentId ||
+        mark.positionMs >= mark.durationMs) {
+      return 0;
+    }
+    return mark.positionMs;
+  }
+
+  MediaLibrarySnapshot copyWith({
+    Iterable<LibraryMediaItem>? local,
+    Iterable<String>? favorites,
+    Map<String, LibraryPlaybackMark>? history,
+    Iterable<LibraryPlaylist>? playlists,
+    Iterable<String>? pending,
+  }) => MediaLibrarySnapshot(
+    local: local ?? this.local,
+    favorites: favorites ?? this.favorites,
+    history: history ?? this.history,
+    playlists: playlists ?? this.playlists,
+    pending: pending ?? this.pending,
+  );
+
+  Map<String, Object> toJson() => {
+    'v': 1,
+    'local': [
+      for (final item in local)
+        {
+          'id': item.contentId,
+          'name': item.title,
+          'size': item.size,
+          'at': item.modifiedAtMs,
+          'mime': item.mime,
+        },
+    ],
+    'favorites': favorites.toList(),
+    'history': {
+      for (final entry in history.entries)
+        entry.key: {
+          'cid': entry.value.contentId,
+          'position': entry.value.positionMs,
+          'duration': entry.value.durationMs,
+          'at': entry.value.playedAtMs,
+        },
+    },
+    'playlists': [
+      for (final p in playlists)
+        {'id': p.id, 'title': p.title, 'kind': p.kind.name, 'keys': p.keys},
+    ],
+    'pending': pending.toList(),
+  };
+
+  factory MediaLibrarySnapshot.fromJson(Map<String, dynamic> json) {
+    if (json['v'] != 1) throw const FormatException('media library version');
+    final local = <LibraryMediaItem>[];
+    final ids = <String>{};
+    for (final row in json['local'] as List) {
+      final id = row['id'] as String;
+      final name = row['name'] as String;
+      final mime = row['mime'] as String?;
+      final size = row['size'] as int;
+      final at = row['at'] as int;
+      final kind = libraryMediaKind(name, mime);
+      if (!_privateBlob.hasMatch(id) ||
+          !ids.add(id) ||
+          !isSafeFileLabel(name) ||
+          kind == null ||
+          size <= 0 ||
+          at < 0) {
+        throw const FormatException('invalid local media');
+      }
+      local.add(
+        LibraryMediaItem(
+          key: 'device:$id',
+          kind: kind,
+          source: LibraryMediaSource.device,
+          title: name,
+          size: size,
+          modifiedAtMs: at,
+          contentId: id,
+          mime: mime,
+        ),
+      );
+    }
+    final pending = (json['pending'] as List).cast<String>().toSet();
+    if (pending.any((id) => !_privateBlob.hasMatch(id) || ids.contains(id))) {
+      throw const FormatException('invalid media cleanup intent');
+    }
+    final history = <String, LibraryPlaybackMark>{};
+    for (final entry in (json['history'] as Map<String, dynamic>).entries) {
+      final row = entry.value;
+      final position = row['position'] as int;
+      final duration = row['duration'] as int;
+      final at = row['at'] as int;
+      if (position < 0 || duration < position || at < 0) {
+        throw const FormatException('invalid media playback mark');
+      }
+      history[entry.key] = LibraryPlaybackMark(
+        contentId: row['cid'] as String,
+        positionMs: position,
+        durationMs: duration,
+        playedAtMs: at,
+      );
+    }
+    final playlists = <LibraryPlaylist>[];
+    final playlistIds = <String>{};
+    for (final row in json['playlists'] as List) {
+      final id = row['id'] as String;
+      final title = row['title'] as String;
+      if (!_playlistId.hasMatch(id) ||
+          !playlistIds.add(id) ||
+          title.trim().isEmpty ||
+          title.length > 255) {
+        throw const FormatException('invalid media playlist');
+      }
+      playlists.add(
+        LibraryPlaylist(
+          id: id,
+          title: title,
+          kind: LibraryMediaKind.values.byName(row['kind'] as String),
+          keys: (row['keys'] as List).cast<String>(),
+        ),
+      );
+    }
+    return MediaLibrarySnapshot(
+      local: local,
+      pending: pending,
+      favorites: (json['favorites'] as List).cast<String>(),
+      history: history,
+      playlists: playlists,
+    );
+  }
+}
+
+/// Single writer, owned by a single open identity storage. Imports have a
+/// durable intent before the first byte, then publish the index only once all
+/// pieces exist. An interruption can leave retriable cleanup work, not a
+/// playable partial file or an untracked blob.
+class MediaLibraryRepository {
+  MediaLibraryRepository(this.storage);
+
+  final Storage storage;
+  Future<void> _tail = Future.value();
+  MediaLibrarySnapshot? _snapshot;
+  bool _closed = false;
+  final _changes = StreamController<MediaLibrarySnapshot>.broadcast();
+
+  Stream<MediaLibrarySnapshot> get changes => _changes.stream;
+
+  Future<T> _serialized<T>(Future<T> Function() action) {
+    final work = _tail.then((_) {
+      _checkOpen();
+      return action();
+    });
+    _tail = work.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return work;
+  }
+
+  void _checkOpen() {
+    if (_closed || !storage.isOpen) throw StateError('media library closed');
+  }
+
+  Future<MediaLibrarySnapshot> _load() async {
+    final cached = _snapshot;
+    if (cached != null) return cached;
+    final bytes = await storage.loadFile(
+      mediaLibraryIndexId,
+      maxBytes: _maxIndexBytes,
+    );
+    if (bytes == null && await storage.hasFile(mediaLibraryIndexId)) {
+      throw const FormatException('media library index unreadable');
+    }
+    final loaded = bytes == null
+        ? MediaLibrarySnapshot()
+        : MediaLibrarySnapshot.fromJson(
+            jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>,
+          );
+    _snapshot = loaded;
+    // Do not discard a cleanup intent when the underlying delete fails.
+    await _cleanPending(loaded);
+    return _snapshot!;
+  }
+
+  Future<void> _publish(MediaLibrarySnapshot next) async {
+    final bytes = Uint8List.fromList(utf8.encode(jsonEncode(next.toJson())));
+    if (bytes.length > _maxIndexBytes) {
+      throw StateError('media library index full');
+    }
+    try {
+      await storage.storeFile(mediaLibraryIndexId, bytes);
+    } catch (_) {
+      // Publication may have committed before the backend reported failure.
+      // Re-read the durable index before making another decision about blobs.
+      _snapshot = null;
+      rethrow;
+    }
+    _snapshot = next;
+    if (!_closed) _changes.add(next);
+  }
+
+  Future<void> _cleanPending(MediaLibrarySnapshot state) async {
+    final done = <String>{};
+    for (final id in state.pending) {
+      try {
+        await storage.deleteStoredFile(id);
+        done.add(id);
+      } catch (_) {
+        // Keep the durable intent; retry on a later read/operation.
+      }
+    }
+    if (done.isNotEmpty) {
+      await _publish(state.copyWith(pending: state.pending.difference(done)));
+    }
+  }
+
+  Future<MediaLibrarySnapshot> read() => _serialized(() async {
+    final state = await _load();
+    if (state.pending.isNotEmpty) await _cleanPending(state);
+    return _snapshot!;
+  });
+
+  /// The caller owns [source] and must dispose it after this completes.
+  Future<LibraryMediaItem> importLocal({
+    required String name,
+    required RangeSource source,
+    String? mime,
+    bool Function()? cancelled,
+    void Function(int bytes, int total)? onProgress,
+  }) => _serialized(() async {
+    final state = await _load();
+    final label = safeFileLeaf(name);
+    final kind = libraryMediaKind(label, mime);
+    if (kind == null || source.size <= 0) {
+      throw ArgumentError('not a media file');
+    }
+    final id = 'media-local:${_randomId()}';
+    final staged = state.copyWith(pending: {...state.pending, id});
+    await _publish(staged);
+    final size = source.size;
+    try {
+      // Bound RAM, including a huge local media file.
+      final pieceSize = min(
+        ContentManifest.adaptivePieceSize(size),
+        1024 * 1024,
+      );
+      final count = (size + pieceSize - 1) ~/ pieceSize;
+      for (var i = 0; i < count; i++) {
+        _checkOpen();
+        if (cancelled?.call() == true) {
+          throw StateError('media import cancelled');
+        }
+        final offset = i * pieceSize;
+        final length = min(pieceSize, size - offset);
+        final bytes = await source.read(offset, length);
+        if (bytes == null || bytes.length != length) {
+          throw StateError('media source became unreadable');
+        }
+        _checkOpen();
+        if (cancelled?.call() == true) {
+          throw StateError('media import cancelled');
+        }
+        await storage.storeFilePiece(
+          id,
+          i,
+          count,
+          pieceSize,
+          size,
+          bytes,
+          name: label,
+        );
+        onProgress?.call(offset + length, size);
+      }
+      _checkOpen();
+      if (cancelled?.call() == true) throw StateError('media import cancelled');
+      if (!await storage.hasFile(id) || await storage.fileSize(id) != size) {
+        throw StateError('incomplete media import');
+      }
+      _checkOpen();
+    } catch (_) {
+      // Leave the intention durable if either cleanup or its publication fails.
+      // Never let a cleanup error replace the actual import error.
+      try {
+        await _cleanPending(staged);
+      } catch (_) {}
+      rethrow;
+    }
+    final item = LibraryMediaItem(
+      key: 'device:$id',
+      kind: kind,
+      source: LibraryMediaSource.device,
+      title: label,
+      size: size,
+      modifiedAtMs: DateTime.now().millisecondsSinceEpoch,
+      contentId: id,
+      mime: mime,
+    );
+    await _publish(
+      staged.copyWith(local: [...state.local, item], pending: state.pending),
+    );
+    return item;
+  });
+
+  Future<void> toggleFavorite(String key) => _serialized(() async {
+    final state = await _load();
+    final favorites = {...state.favorites};
+    if (!favorites.remove(key)) favorites.add(key);
+    await _publish(state.copyWith(favorites: favorites));
+  });
+
+  Future<void> recordPlayback(
+    LibraryMediaItem item,
+    int positionMs,
+    int durationMs,
+  ) => _serialized(() async {
+    final state = await _load();
+    if (item.contentId == null || durationMs <= 0 || positionMs < 0) return;
+    final history = {
+      ...state.history,
+      item.key: LibraryPlaybackMark(
+        contentId: item.contentId!,
+        positionMs: min(positionMs, durationMs),
+        durationMs: durationMs,
+        playedAtMs: DateTime.now().millisecondsSinceEpoch,
+      ),
+    };
+    // Keep the most recent 1000 entries; preferences don't grow forever.
+    if (history.length > 1000) {
+      final oldest = history.entries.toList()
+        ..sort((a, b) => a.value.playedAtMs.compareTo(b.value.playedAtMs));
+      for (final entry in oldest.take(history.length - 1000)) {
+        history.remove(entry.key);
+      }
+    }
+    await _publish(state.copyWith(history: history));
+  });
+
+  Future<LibraryPlaylist> createPlaylist(String title, LibraryMediaKind kind) =>
+      _serialized(() async {
+        final state = await _load();
+        final label = title.trim();
+        if (label.isEmpty || label.length > 255) {
+          throw ArgumentError('invalid playlist title');
+        }
+        final playlist = LibraryPlaylist(
+          id: _randomId(),
+          title: label,
+          kind: kind,
+          keys: [],
+        );
+        await _publish(
+          state.copyWith(playlists: [...state.playlists, playlist]),
+        );
+        return playlist;
+      });
+
+  Future<void> updatePlaylist(LibraryPlaylist playlist) => _serialized(
+    () async {
+      final state = await _load();
+      final previous = state.playlists.where((p) => p.id == playlist.id).single;
+      if (previous.kind != playlist.kind ||
+          playlist.title.trim().isEmpty ||
+          playlist.title.length > 255) {
+        throw ArgumentError('invalid playlist');
+      }
+      await _publish(
+        state.copyWith(
+          playlists: [
+            for (final p in state.playlists) p.id == playlist.id ? playlist : p,
+          ],
+        ),
+      );
+    },
+  );
+
+  Future<void> deletePlaylist(String id) => _serialized(() async {
+    final state = await _load();
+    await _publish(
+      state.copyWith(playlists: state.playlists.where((p) => p.id != id)),
+    );
+  });
+
+  Future<void> removeLocal(String key) => _serialized(() async {
+    final state = await _load();
+    final item = state.local.where((e) => e.key == key).single;
+    final id = item.contentId!;
+    if (!_privateBlob.hasMatch(id)) {
+      throw StateError('not a private media blob');
+    }
+    final staged = state.copyWith(
+      local: state.local.where((e) => e.key != key),
+      favorites: state.favorites.where((e) => e != key),
+      history: {...state.history}..remove(key),
+      playlists: state.playlists.map(
+        (p) => p.withKeys(p.keys.where((e) => e != key)),
+      ),
+      pending: {...state.pending, id},
+    );
+    await _publish(staged);
+    await _cleanPending(staged);
+  });
+
+  Future<void> close() async {
+    _closed = true;
+    await _tail;
+    // A paused broadcast listener must not hold identity shutdown.
+    unawaited(_changes.close());
+  }
+}

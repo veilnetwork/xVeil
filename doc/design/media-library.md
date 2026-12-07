@@ -9,8 +9,10 @@ lifetimes; do not add an external indexing/analytics service.
 - Separate menu destinations for Video and Music; All, On this device,
   Cloud, Channels, Favorites, History, and playlists.
 - Import explicitly selected local files without silently scanning
-  other users' directories or sharing them to the network. Show
-  unavailable/moved files and let the owner select a replacement.
+  other users' directories or sharing them to the network. Explicitly import a
+  private managed copy, so moving the original file does not break playback.
+  The owner can delete that copy without touching the original or any shared
+  content. Report missing/corrupt managed copies and allow reimport.
 - Use the existing personal cloud index (including remote devices);
   resolve actual content availability through the cloud service.
   Present admitted channel media from the existing signed feed,
@@ -55,3 +57,21 @@ lifetimes; do not add an external indexing/analytics service.
 
 Do not build AI translation, centralized global search/recommendation,
 or any feature requiring infrastructure not present in the application.
+
+## Storage implementation notes
+
+The local catalogue is a bounded, versioned file inside each identity's own
+storage. Local imports use random private blob IDs (not network content IDs),
+bounded range reads, and an intention persisted before the first piece. The
+completed entry is published only after the stored size and completeness have
+been confirmed. Failed/interrupted imports and explicit local deletion keep
+retriable cleanup intentions. A malformed catalogue is not reset silently;
+the cleanup namespace excludes content-addressed shared blobs. A possibly
+committed publication whose acknowledgment is lost is reread before cleanup.
+
+Playlists, favorites and recent playback positions are local to the identity.
+A playback position is bound to the exact content revision, not only the
+logical cloud item. Channel projection uses the same admitted feed as the
+existing UI, retains the signed-post context and continues across pages with
+no media. The feed's own subscription and visibility policy still applies.
+The local history never grants access to an unavailable cloud or channel row.

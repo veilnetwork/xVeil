@@ -1,0 +1,247 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/data/storage/storage.dart';
+import 'package:xveil/domain/media_library.dart';
+import 'package:xveil/domain/range_source.dart';
+import 'package:xveil/state/media_library_repository.dart';
+
+class _Storage implements Storage {
+  @override
+  bool isOpen = true;
+  final files = <String, Uint8List>{};
+  final partial = <String, BytesBuilder>{};
+  final deleted = <String>[];
+  bool failDelete = false;
+  bool failPublicationAfterCommit = false;
+
+  @override
+  Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async {
+    final bytes = files[fileId];
+    return bytes != null && (maxBytes == null || bytes.length <= maxBytes)
+        ? bytes
+        : null;
+  }
+
+  @override
+  Future<void> storeFile(
+    String fileId,
+    Uint8List bytes, {
+    String? name,
+    List<String> retireHints = const [],
+  }) async {
+    files[fileId] = bytes;
+    if (failPublicationAfterCommit &&
+        fileId == mediaLibraryIndexId &&
+        (jsonDecode(utf8.decode(bytes))['local'] as List).isNotEmpty) {
+      failPublicationAfterCommit = false;
+      throw StateError('publication acknowledgement lost');
+    }
+  }
+
+  @override
+  Future<bool> hasFile(String fileId) async => files.containsKey(fileId);
+
+  @override
+  Future<int?> fileSize(String fileId) async => files[fileId]?.length;
+
+  @override
+  Future<void> storeFilePiece(
+    String fileId,
+    int pieceIndex,
+    int pieceCount,
+    int pieceSize,
+    int totalSize,
+    Uint8List bytes, {
+    String? name,
+  }) async {
+    final index = jsonDecode(utf8.decode(files[mediaLibraryIndexId]!));
+    expect(index['pending'], contains(fileId));
+    final builder = partial.putIfAbsent(fileId, BytesBuilder.new);
+    expect(builder.length, pieceIndex * pieceSize);
+    builder.add(bytes);
+    if (pieceIndex == pieceCount - 1) {
+      expect(builder.length, totalSize);
+      files[fileId] = builder.takeBytes();
+      partial.remove(fileId);
+    }
+  }
+
+  @override
+  Future<void> deleteStoredFile(String fileId) async {
+    if (failDelete) throw StateError('disk error');
+    deleted.add(fileId);
+    files.remove(fileId);
+    partial.remove(fileId);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+RangeSource source(int size, {bool failAfterFirst = false}) => RangeSource(
+  size: size,
+  read: (offset, length) async {
+    if (failAfterFirst && offset != 0) return null;
+    return Uint8List(length)..fillRange(0, length, 42);
+  },
+);
+
+void main() {
+  test(
+    'imports bounded pieces, persists playlists and marks per identity',
+    () async {
+      final storage = _Storage();
+      final repository = MediaLibraryRepository(storage);
+      final item = await repository.importLocal(
+        name: 'movie.mp4',
+        source: source(900000),
+      );
+      expect(item.source, LibraryMediaSource.device);
+      expect(item.contentId, startsWith('media-local:'));
+      expect(storage.files[item.contentId]!.length, 900000);
+      expect((await repository.read()).pending, isEmpty);
+      await repository.toggleFavorite(item.key);
+      await repository.recordPlayback(item, 2500, 9000);
+      final playlist = await repository.createPlaylist(
+        'films',
+        LibraryMediaKind.video,
+      );
+      await repository.updatePlaylist(playlist.withKeys([item.key]));
+      await repository.close();
+
+      final reopened = MediaLibraryRepository(storage);
+      final state = await reopened.read();
+      expect(state.local.single.key, item.key);
+      expect(state.favorites, {item.key});
+      expect(state.resumePositionMs(item), 2500);
+      expect(state.playlists.single.keys, [item.key]);
+      final other = MediaLibraryRepository(_Storage());
+      expect((await other.read()).local, isEmpty);
+      expect((await other.read()).history, isEmpty);
+      await other.close();
+
+      await reopened.removeLocal(item.key);
+      final removed = await reopened.read();
+      expect(removed.local, isEmpty);
+      expect(removed.favorites, isEmpty);
+      expect(removed.history, isEmpty);
+      expect(removed.playlists.single.keys, isEmpty);
+      expect(storage.files.containsKey(item.contentId), isFalse);
+      await reopened.close();
+    },
+  );
+
+  test(
+    'interrupted import keeps durable cleanup intent until deletion works',
+    () async {
+      final storage = _Storage()..failDelete = true;
+      final repository = MediaLibraryRepository(storage);
+      await expectLater(
+        repository.importLocal(
+          name: 'music.flac',
+          source: source(800000, failAfterFirst: true),
+        ),
+        throwsStateError,
+      );
+      final state = await repository.read();
+      expect(state.local, isEmpty);
+      final id = state.pending.single;
+      expect(storage.partial.containsKey(id), isTrue);
+      await repository.close();
+
+      storage.failDelete = false;
+      final reopened = MediaLibraryRepository(storage);
+      expect((await reopened.read()).pending, isEmpty);
+      expect(storage.deleted, [id]);
+      expect(storage.partial, isEmpty);
+      await reopened.close();
+    },
+  );
+
+  test(
+    'lost acknowledgement of completed import never deletes published blob',
+    () async {
+      final storage = _Storage()..failPublicationAfterCommit = true;
+      final repository = MediaLibraryRepository(storage);
+      await expectLater(
+        repository.importLocal(name: 'music.mp3', source: source(2000)),
+        throwsStateError,
+      );
+      final item = (await repository.read()).local.single;
+      expect(storage.files[item.contentId], hasLength(2000));
+      expect(storage.deleted, isEmpty);
+      await repository.close();
+    },
+  );
+
+  test(
+    'malformed index is never reset or used to delete shared content',
+    () async {
+      final storage = _Storage();
+      final data = MediaLibrarySnapshot(pending: ['a' * 64]).toJson();
+      final bytes = Uint8List.fromList(utf8.encode(jsonEncode(data)));
+      storage.files[mediaLibraryIndexId] = bytes;
+      final repository = MediaLibraryRepository(storage);
+      await expectLater(repository.read(), throwsFormatException);
+      await expectLater(
+        repository.toggleFavorite('cloud:item'),
+        throwsFormatException,
+      );
+      expect(storage.deleted, isEmpty);
+      expect(storage.files[mediaLibraryIndexId], same(bytes));
+      await repository.close();
+    },
+  );
+
+  test('close waits for in-flight read and prevents further writes', () async {
+    final storage = _Storage();
+    final repository = MediaLibraryRepository(storage);
+    final entered = Completer<void>();
+    final response = Completer<Uint8List?>();
+    final work = repository.importLocal(
+      name: 'song.mp3',
+      source: RangeSource(
+        size: 100,
+        read: (_, _) {
+          entered.complete();
+          return response.future;
+        },
+      ),
+    );
+    final failure = expectLater(work, throwsStateError);
+    await entered.future;
+    var closed = false;
+    final closing = repository.close().then((_) => closed = true);
+    await Future<void>.delayed(Duration.zero);
+    expect(closed, isFalse);
+    response.complete(Uint8List(100));
+    await failure;
+    await closing;
+    expect(storage.partial, isEmpty);
+    expect(storage.deleted, hasLength(1));
+    expect(storage.files.keys, [mediaLibraryIndexId]);
+    await expectLater(repository.read(), throwsStateError);
+  });
+
+  test('resume mark never applies to replaced cloud content', () async {
+    final storage = _Storage();
+    final repository = MediaLibraryRepository(storage);
+    LibraryMediaItem cloud(String cid) => LibraryMediaItem(
+      key: 'cloud:logical',
+      kind: LibraryMediaKind.video,
+      source: LibraryMediaSource.cloud,
+      title: 'file.mp4',
+      size: 1000,
+      modifiedAtMs: 1,
+      contentId: cid,
+    );
+    await repository.recordPlayback(cloud('a' * 64), 250, 1000);
+    final snapshot = await repository.read();
+    expect(snapshot.resumePositionMs(cloud('a' * 64)), 250);
+    expect(snapshot.resumePositionMs(cloud('b' * 64)), 0);
+    await repository.close();
+  });
+}
