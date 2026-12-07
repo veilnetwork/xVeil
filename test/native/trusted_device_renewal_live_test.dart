@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:veil_flutter/veil_flutter.dart' as veil;
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/core/log.dart';
 import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
@@ -194,7 +195,14 @@ void main() {
         await tester.pumpAndSettle();
         final l = AppL10n.of(pageContext);
         expect(find.byType(SovereignSecretDialog), findsNothing);
-        expect(find.text(l.trustedDeviceRenewed), findsOneWidget);
+        expect(
+          find.text(l.trustedDeviceRenewed),
+          findsOneWidget,
+          reason:
+              'Visible renewal result: '
+              '${tester.widgetList<Text>(find.descendant(of: find.byType(SnackBar), matching: find.byType(Text))).map((widget) => widget.data).toList()}; '
+              'identity trace: ${devLogSnapshot(limit: 150).lines.where((line) => line.contains("xVeil[identity]")).toList()}',
+        );
         await tester.runAsync(() async {
           final after = live.ownDeviceDelegationHealth();
           expect(after.validUntilUnix, greaterThan(previousUntil));

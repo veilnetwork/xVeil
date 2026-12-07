@@ -33,6 +33,7 @@ class AndroidNetworkAssets(unittest.TestCase):
             with patch.object(builder, 'ROOT', tmp), \
                  patch.object(builder, '_REQUIRED_EVERY_ABI', ()), \
                  patch.object(builder, '_MEDIA_ABIS', ()), \
+                 patch('check_veil_abi.check_apk_marker'), \
                  patch.dict(os.environ, {'XVEIL_NETWORK': network}), \
                  contextlib.redirect_stdout(io.StringIO()):
                 builder._check_android_native_libs()

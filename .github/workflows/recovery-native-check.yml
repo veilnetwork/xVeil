@@ -1,0 +1,27 @@
+# Small manually dispatched Linux qualification for the real recovery path.
+# The release's complete test suite is still mandatory.
+name: recovery-native-check
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: '3.44.0'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+        with:
+          toolchain: '1.97.1'
+      - name: Build and load isolated native test libraries
+        run: bash scripts/prepare_native_tests.sh
+      - name: Real certificate and trusted renewal
+        run: flutter test --reporter expanded test/native/trusted_device_renewal_live_test.dart test/native/certificate_restores_the_identity_test.dart
