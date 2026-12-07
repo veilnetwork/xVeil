@@ -56,3 +56,14 @@ with the fix, including the exact same identity renewal and cold handle
 regression. The APK asset fixture was also updated to isolate the ABI marker
 check as intended. The release workflow still requires its full tests and
 artifact checks before publishing.
+
+## Release packaging preflight
+
+The second Linux release gate passed all analyzer/native/Dart checks, but
+packaging exposed a missing allowlisted vendored Windows player in the neutral
+build workspace and conflicting Jammy LLVM libunwind development packages.
+The workspace now copies that package (not its caches); offline locked pub
+resolution and neutral package-root remapping completed against the real
+source. The shared system package installation script passed on both
+ubuntu-22.04 and ubuntu-22.04-arm (run 47751123404). No release validation
+was bypassed.
