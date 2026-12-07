@@ -20,6 +20,9 @@ import '../../domain/chat_file_export.dart';
 import '../../domain/media_file_name.dart';
 import '../../domain/media_object.dart' show kInlineImageMaxBytes;
 import '../../domain/space_post.dart';
+import '../../domain/video_publication.dart';
+import '../../domain/media_subtitles.dart';
+import 'video_publication_media.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/group_service_providers.dart';
 import '../../state/messaging.dart'
@@ -263,6 +266,9 @@ class SpacePostMediaList extends StatelessWidget {
       spaceId: spaceId,
       author: post.author,
       media: post.media,
+      postId: post.postId,
+      postTitle: post.title,
+      videoPublication: VideoPublicationDetails.fromPost(post),
       compact: compact,
       publicOnly: publicOnly,
     );
@@ -280,6 +286,9 @@ class MediaObjectList extends StatelessWidget {
     required this.media,
     this.compact = false,
     this.publicOnly = false,
+    this.postId,
+    this.postTitle,
+    this.videoPublication,
   });
 
   final NodeId spaceId;
@@ -287,6 +296,8 @@ class MediaObjectList extends StatelessWidget {
   final List<MediaObject> media;
   final bool compact;
   final bool publicOnly;
+  final String? postId, postTitle;
+  final VideoPublicationDetails? videoPublication;
 
   @override
   Widget build(BuildContext context) {
@@ -305,6 +316,12 @@ class MediaObjectList extends StatelessWidget {
               media: item,
               compact: compact,
               publicOnly: publicOnly,
+              postId: postId,
+              postTitle: postTitle,
+              videoPublication:
+                  videoPublication?.video.contentId == item.contentId
+                  ? videoPublication
+                  : null,
             ),
         ],
       ),
@@ -320,6 +337,9 @@ class _SpacePostMediaTile extends ConsumerStatefulWidget {
     required this.media,
     required this.compact,
     required this.publicOnly,
+    this.postId,
+    this.postTitle,
+    this.videoPublication,
   });
 
   final NodeId spaceId;
@@ -327,6 +347,8 @@ class _SpacePostMediaTile extends ConsumerStatefulWidget {
   final MediaObject media;
   final bool compact;
   final bool publicOnly;
+  final String? postId, postTitle;
+  final VideoPublicationDetails? videoPublication;
 
   @override
   ConsumerState<_SpacePostMediaTile> createState() =>
@@ -343,6 +365,29 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
   bool Function()? _saveCurrent;
   bool get _busy => _tap != null;
   String get _cid => widget.media.contentId!;
+  bool get _isImage =>
+      widget.media.kind == 'image' || widget.media.kind == videoCoverKind;
+
+  List<MediaSubtitleOption> _subtitles(
+    Storage storage,
+    bool Function() current,
+  ) {
+    final details = widget.videoPublication;
+    final postId = widget.postId;
+    if (details == null || postId == null) return const [];
+    final service = ref.read(groupServiceProvider);
+    if (service == null) return const [];
+    return videoPublicationSubtitleOptions(
+      details: details,
+      service: service,
+      messaging: ref.read(messagingServiceProvider),
+      storage: storage,
+      spaceId: widget.spaceId,
+      postId: postId,
+      publicOnly: widget.publicOnly,
+      current: current,
+    );
+  }
 
   @override
   void didUpdateWidget(covariant _SpacePostMediaTile oldWidget) {
@@ -382,7 +427,9 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
     final request = _imageRead = Object();
     Uint8List? bytes;
     try {
-      bytes = await storage.loadFile(_cid, maxBytes: kInlineImageMaxBytes);
+      bytes = widget.media.kind == videoCoverKind
+          ? await readHeldVideoCover(storage, widget.media)
+          : await storage.loadFile(_cid, maxBytes: kInlineImageMaxBytes);
     } catch (_) {}
     if (!mounted ||
         !identical(_imageRead, request) ||
@@ -455,16 +502,24 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
     final name = widget.media.name ?? '';
     if (held) {
       if (widget.media.kind == 'video') {
+        final subtitles = _subtitles(storage, current);
+        final title =
+            widget.videoPublication != null &&
+                widget.postTitle?.trim().isNotEmpty == true
+            ? widget.postTitle!
+            : name;
         await Navigator.of(context).push(
           MaterialPageRoute<void>(
             builder: (_) => VideoPlayerScreen(
               fileKey: cid,
-              name: name,
+              name: title,
+              sourceName: name,
+              subtitleOptions: subtitles,
               ownerStorage: storage,
             ),
           ),
         );
-      } else if (widget.media.kind == 'image') {
+      } else if (_isImage) {
         // The same ceiling as the inline render above. `maxBytes` is opt-in
         // — without it `loadFile` builds the whole blob in RAM and
         // `Image.memory` decodes on top of that, at a size whoever sent it
@@ -473,7 +528,9 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
         final preview = identical(_imageStorage, storage) ? _image : null;
         final bytes =
             preview ??
-            await storage.loadFile(_cid, maxBytes: kInlineImageMaxBytes);
+            (widget.media.kind == videoCoverKind
+                ? await readHeldVideoCover(storage, widget.media)
+                : await storage.loadFile(_cid, maxBytes: kInlineImageMaxBytes));
         if (!mounted || !current()) return;
         if (bytes != null) {
           final save = await showDialog<bool>(
@@ -513,11 +570,19 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
     if (!mounted || !current()) return;
     if (sourcePath != null) {
       if (widget.media.kind == 'video') {
+        final subtitles = _subtitles(storage, current);
+        final title =
+            widget.videoPublication != null &&
+                widget.postTitle?.trim().isNotEmpty == true
+            ? widget.postTitle!
+            : name;
         await Navigator.of(context).push(
           MaterialPageRoute<void>(
             builder: (_) => VideoPlayerScreen(
               sourcePath: sourcePath,
-              name: name,
+              name: title,
+              sourceName: name,
+              subtitleOptions: subtitles,
               ownerStorage: storage,
             ),
           ),
@@ -636,9 +701,9 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
     final cid = _cid;
     final service = ref.read(messagingServiceProvider);
     void resume() => service.resumePausedContentDownload(cid);
-    if (downloading && widget.media.kind == 'image') {
+    if (downloading && _isImage) {
       _imageReadAttempted = false;
-    } else if (_image == null && widget.media.kind == 'image') {
+    } else if (_image == null && _isImage) {
       unawaited(_loadImage(storage));
     }
     return FutureBuilder<bool>(
@@ -662,16 +727,14 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
             borderRadius: BorderRadius.circular(12),
             child: Container(
               width: width,
-              constraints: BoxConstraints(
-                minHeight: widget.media.kind == 'image' ? 128 : 72,
-              ),
+              constraints: BoxConstraints(minHeight: _isImage ? 128 : 72),
               clipBehavior: Clip.antiAlias,
               decoration: BoxDecoration(
                 color: scheme.surfaceContainerHighest,
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: scheme.outlineVariant),
               ),
-              child: widget.media.kind == 'image' && _image != null
+              child: _isImage && _image != null
                   ? Stack(
                       fit: StackFit.passthrough,
                       children: [
@@ -784,7 +847,8 @@ class _SpacePostMediaTileState extends ConsumerState<_SpacePostMediaTile> {
 }
 
 IconData spacePostMediaIcon(String kind) => switch (kind) {
-  'image' => Icons.image_outlined,
+  'image' || videoCoverKind => Icons.image_outlined,
+  videoSubtitleKind => Icons.subtitles_outlined,
   'video' => Icons.movie_outlined,
   'audio' => Icons.audio_file_outlined,
   'voice' => Icons.mic_none_outlined,

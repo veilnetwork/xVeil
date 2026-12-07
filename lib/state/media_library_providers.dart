@@ -7,6 +7,7 @@ import '../data/storage/storage.dart';
 import '../domain/cloud.dart';
 import '../domain/media_library.dart';
 import '../domain/space_post.dart';
+import '../domain/video_publication.dart';
 import 'app_controller.dart';
 import 'group_service_providers.dart';
 import 'media_library_repository.dart';
@@ -65,10 +66,16 @@ final mediaLibrarySnapshotProvider =
 /// A source reference carries its actual authorization context. A bare blob
 /// ID cannot decide whether to fetch it through cloud or a channel.
 class LibraryMediaEntry {
-  const LibraryMediaEntry(this.item, {this.cloud, this.channel});
+  const LibraryMediaEntry(
+    this.item, {
+    this.cloud,
+    this.channel,
+    this.videoPublication,
+  });
   final LibraryMediaItem item;
   final CloudItem? cloud;
   final SpaceFeedItem? channel;
+  final VideoPublicationDetails? videoPublication;
 }
 
 class LibraryChannelPage {
@@ -86,21 +93,34 @@ List<LibraryMediaEntry> projectLibraryCloud(Iterable<CloudItem> items) => [
       LibraryMediaEntry(media, cloud: item),
 ];
 
-List<LibraryMediaEntry> projectLibraryChannels(Iterable<SpaceFeedItem> posts) =>
-    [
-      for (final row in posts)
-        if (!row.post.mediaHiddenByRetention)
-          for (final attachment in row.post.media)
-            if (LibraryMediaItem.fromChannel(
-                  channelId: row.spaceId.hex,
-                  channelName: row.spaceName,
-                  postId: row.post.postId,
-                  publishedAtMs: row.post.orderedAtMs,
-                  media: attachment,
-                )
-                case final media?)
-              LibraryMediaEntry(media, channel: row),
-    ];
+List<LibraryMediaEntry> projectLibraryChannels(Iterable<SpaceFeedItem> posts) {
+  final entries = <LibraryMediaEntry>[];
+  for (final row in posts) {
+    if (row.post.mediaHiddenByRetention) continue;
+    final details = VideoPublicationDetails.fromPost(row.post);
+    for (final attachment in row.post.media) {
+      if (isVideoSupplement(attachment)) continue;
+      final ownDetails = details?.video.contentId == attachment.contentId
+          ? details
+          : null;
+      final media = LibraryMediaItem.fromChannel(
+        channelId: row.spaceId.hex,
+        channelName: row.spaceName,
+        postId: row.post.postId,
+        publishedAtMs: row.post.orderedAtMs,
+        media: attachment,
+        publicationTitle: ownDetails != null ? row.post.title : null,
+        tags: ownDetails?.tags ?? const [],
+      );
+      if (media != null) {
+        entries.add(
+          LibraryMediaEntry(media, channel: row, videoPublication: ownDetails),
+        );
+      }
+    }
+  }
+  return entries;
+}
 
 /// Read only the current admitted feed projection. Pagination walks the
 /// signed-post cursor, including posts without media, so a page of text

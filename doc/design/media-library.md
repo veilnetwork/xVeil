@@ -146,3 +146,29 @@ player retirement, editing/jumping and wrapping to the first remaining
 entry on completion. Playback currently remains an owned player route;
 background/minimized music playback and rich album/artist metadata are
 not claimed by this slice.
+
+## Video creator tools and signed supplements
+
+Video Studio uses the current identity's member channels and their existing
+publication ACL. A video can be published, scheduled, edited or withdrawn
+using the same signed publication lifecycle as the channel. Upload requires
+one primary video in the studio. Optional cover is regenerated as a bounded
+PNG (512 pixels, 64 kB), subtitle supplements are validated UTF-8 SRT or VTT,
+and tags are readable hashtags in the signed body. No new wire fields or
+central upload service are required. Supplements are ordinary signed media
+references with distinct kinds; ambiguous multi-video associations and
+retention-hidden media do not receive a supplement projection. The library
+does not show cover or subtitle references as separate videos.
+
+The Video library exposes tags, the actual publication title, a details
+view, comments, reactions and the channel. Decoder filenames remain distinct
+from display titles. Cover and subtitle loading is scoped to the current
+admitted post and identity, with bounded storage reads and cancellable
+network waits. The selected subtitle is retrieved only on demand; closing
+the player retires the selection and discards late results.
+
+Qualification: Unicode tag normalization, old media reference codec,
+retention and association checks, generated PNG, current-authority checks
+for held subtitles, actual signed creator-composer publication and player
+retirement during a deferred subtitle selection. These tests do not qualify
+native multi-track or broad desktop codecs.

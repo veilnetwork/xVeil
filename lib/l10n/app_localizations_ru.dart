@@ -2838,6 +2838,97 @@ class AppL10nRu extends AppL10n {
   }
 
   @override
+  String get mediaCreatorStudio => 'Студия автора';
+
+  @override
+  String get mediaPublishVideo => 'Опубликовать видео';
+
+  @override
+  String get mediaCreatorAdvanced => 'Расширенные настройки видео';
+
+  @override
+  String get mediaAddCover => 'Добавить обложку';
+
+  @override
+  String get mediaReplaceCover => 'Заменить обложку';
+
+  @override
+  String get mediaCover => 'Обложка';
+
+  @override
+  String get mediaAddSubtitleTrack => 'Добавить субтитры (SRT, VTT)';
+
+  @override
+  String mediaSubtitleTrackCount(int number) {
+    return 'Дорожек субтитров: $number';
+  }
+
+  @override
+  String get mediaVideoTags => 'Рубрики и теги';
+
+  @override
+  String get mediaVideoTagsHint =>
+      'До 12 тегов через запятую. Они попадут в описание как хештеги.';
+
+  @override
+  String get mediaTagInvalid =>
+      'Проверьте теги: не более 12, буквы, цифры, подчёркивания или дефисы.';
+
+  @override
+  String get mediaSupplementFailed =>
+      'Не удалось прикрепить обложку или субтитры. Проверьте формат, размер и доступ к файлу.';
+
+  @override
+  String get mediaVideoRequired => 'Выберите один основной видеофайл.';
+
+  @override
+  String get mediaInvalidVideoSupplements =>
+      'Обложка и субтитры относятся к одной видеопубликации. Выберите одно видео или удалите дополнительные материалы.';
+
+  @override
+  String get mediaCreatorAudioHint =>
+      'Для нескольких языков звука загрузите видеофайл с соответствующими дорожками. Зритель сможет выбрать их на поддерживаемом проигрывателе.';
+
+  @override
+  String get mediaCreatorChannelHint =>
+      'Выберите канал для управления своими видео. Его правила определяют, кто может публиковать и просматривать их.';
+
+  @override
+  String get mediaCreatorNoChannels =>
+      'У вас пока нет каналов, в которых вы состоите.';
+
+  @override
+  String get mediaMembersOnly => 'Только участники';
+
+  @override
+  String get mediaAudienceUnknown => 'Аудитория неизвестна';
+
+  @override
+  String get mediaCreatorCanPublish => 'Можно публиковать';
+
+  @override
+  String get mediaCreatorManageOnly => 'Свои публикации';
+
+  @override
+  String get mediaSubtitleUnavailable =>
+      'Не удалось загрузить эту дорожку субтитров.';
+
+  @override
+  String get mediaLoadingSubtitles => 'Загрузка субтитров';
+
+  @override
+  String get mediaVideoComments => 'Комментарии';
+
+  @override
+  String get mediaOpenChannel => 'Открыть канал';
+
+  @override
+  String get mediaAllTopics => 'Все рубрики';
+
+  @override
+  String get mediaVideoDetails => 'О видео';
+
+  @override
   String get navMenuTiles => 'Меню';
 
   @override

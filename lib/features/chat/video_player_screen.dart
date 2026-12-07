@@ -42,6 +42,7 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
     super.key,
     required this.name,
     required this.ownerStorage,
+    this.sourceName,
     this.fileKey,
     this.sourcePath,
     this.audioOnly = false,
@@ -49,6 +50,7 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
     this.onProgress,
     this.onCompleted,
     this.subtitleTracks = const [],
+    this.subtitleOptions = const [],
     this.playbackQueue,
     this.queueLabels = const {},
     this.onQueueChanged,
@@ -63,11 +65,13 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
   /// layer re-hashes the file against the signed content id.
   final String? sourcePath;
   final String name;
+  final String? sourceName;
   final bool audioOnly;
   final int initialPositionMs;
   final void Function(int positionMs, int durationMs)? onProgress;
   final VoidCallback? onCompleted;
   final List<MediaSubtitleTrack> subtitleTracks;
+  final List<MediaSubtitleOption> subtitleOptions;
   final LibraryPlaybackQueue? playbackQueue;
   final Map<String, String> queueLabels;
   final Future<void> Function()? onQueueChanged;
@@ -129,10 +133,63 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   bool _settingsOpen = false;
   bool _queueLeaving = false;
   Route<dynamic>? _settingsRoute;
-  late final List<MediaSubtitleTrack> _captionTracks = [
-    ...widget.subtitleTracks,
+  late final List<MediaSubtitleOption> _captionTracks = [
+    ...widget.subtitleTracks.map(MediaSubtitleOption.loaded),
+    ...widget.subtitleOptions,
   ];
   MediaSubtitleTrack? _caption;
+  MediaSubtitleOption? _captionChoice;
+  MediaSubtitleOption? _captionPending;
+  Completer<void>? _captionCancel;
+  final Map<MediaSubtitleOption, MediaSubtitleTrack> _loadedCaptions = {};
+
+  void _cancelCaptionLoad() {
+    final cancel = _captionCancel;
+    _captionCancel = null;
+    if (cancel != null && !cancel.isCompleted) cancel.complete();
+  }
+
+  void _selectCaption(MediaSubtitleOption? option) {
+    if (!_isCurrent) return;
+    if (identical(option, _captionPending) && _captionCancel != null) return;
+    _cancelCaptionLoad();
+    if (option == null || _loadedCaptions.containsKey(option)) {
+      setState(() {
+        _captionPending = null;
+        _captionChoice = option;
+        _caption = _loadedCaptions[option];
+      });
+      return;
+    }
+    final cancel = Completer<void>();
+    _captionCancel = cancel;
+    setState(() => _captionPending = option);
+    final l = AppL10n.of(context);
+    unawaited(() async {
+      try {
+        final track = await option.load(cancel.future);
+        if (!_isCurrent || !identical(_captionCancel, cancel)) return;
+        if (track == null) {
+          _playerMessage(l.mediaSubtitleUnavailable);
+        } else {
+          setState(() {
+            _loadedCaptions[option] = track;
+            _captionChoice = option;
+            _caption = track;
+          });
+        }
+      } catch (_) {
+        if (_isCurrent && identical(_captionCancel, cancel)) {
+          _playerMessage(l.mediaSubtitleUnavailable);
+        }
+      } finally {
+        if (_isCurrent && identical(_captionCancel, cancel)) {
+          _captionCancel = null;
+          setState(() => _captionPending = null);
+        }
+      }
+    }());
+  }
 
   void _toggleFullView() {
     if (_isCurrent) setState(() => _fullView = !_fullView);
@@ -169,8 +226,13 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         }
         final parsed = MediaSubtitleTrack.parse(file.name, bytes);
         setState(() {
-          _captionTracks.add(parsed);
+          final option = MediaSubtitleOption.loaded(parsed);
+          _captionTracks.add(option);
+          _loadedCaptions[option] = parsed;
+          _captionChoice = option;
+          _captionPending = null;
           _caption = parsed;
+          _cancelCaptionLoad();
         });
       } finally {
         await source.dispose();
@@ -265,7 +327,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         speed: c?.value.playbackSpeed ?? n!.speed,
         volume: c?.value.volume ?? n?.volume,
         audioTrack: selected,
-        caption: _caption,
+        caption: _captionPending ?? _captionChoice,
       );
       final result = await showDialog<_PlayerOptions>(
         context: context,
@@ -290,7 +352,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       );
       _settingsRoute = null;
       if (!_isCurrent || result == null) return;
-      setState(() => _caption = result.caption);
+      _selectCaption(result.caption);
       if (n != null && identical(n, _native)) {
         final rateApplied = await n.setSpeed(result.speed);
         if (_isCurrent && !rateApplied) {
@@ -452,7 +514,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   }
 
   bool get _useNative => VideoPlayerScreen.prefersNativeEngine(
-    name: widget.name,
+    name: widget.sourceName ?? widget.name,
     isLinux: Platform.isLinux,
     isAndroid: Platform.isAndroid,
     override: VideoPlayerScreen.debugUseNative,
@@ -558,7 +620,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
           },
         );
         final url = await _attempt.observe(
-          () => _server.serve(guarded, name: widget.name),
+          () => _server.serve(guarded, name: widget.sourceName ?? widget.name),
         );
         if (!_isCurrent) return;
         if (url == null) throw StateError('Media stream did not open');
@@ -736,6 +798,8 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   void _releasePlayback() {
     if (_releaseConfirmation != null) return;
     _attempt.retire();
+    _cancelCaptionLoad();
+    _captionPending = null;
     final source = _pendingSource;
     _pendingSource = null;
     final controller = _opening ?? _controller;
@@ -823,7 +887,44 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
               foregroundColor: Colors.white,
               title: Text(widget.name, overflow: TextOverflow.ellipsis),
             ),
-      body: SafeArea(top: _fullView, bottom: false, child: _body(l)),
+      body: SafeArea(
+        top: _fullView,
+        bottom: false,
+        child: Column(
+          children: [
+            if (_captionPending != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Row(
+                  children: [
+                    const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        l.mediaLoadingSubtitles,
+                        style: const TextStyle(color: Colors.white70),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close, color: Colors.white),
+                      tooltip: l.actionCancel,
+                      onPressed: () {
+                        _cancelCaptionLoad();
+                        setState(() => _captionPending = null);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            Expanded(child: _body(l)),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1278,7 +1379,7 @@ class _PlayerOptions {
   final double speed;
   final double? volume;
   final String? audioTrack;
-  final MediaSubtitleTrack? caption;
+  final MediaSubtitleOption? caption;
   final bool loadCaption, openQueue;
 }
 
@@ -1292,7 +1393,7 @@ class _PlayerSettingsDialog extends StatefulWidget {
   });
   final _PlayerOptions initial;
   final List<VideoAudioTrack> tracks;
-  final List<MediaSubtitleTrack> captions;
+  final List<MediaSubtitleOption> captions;
   final bool audioOnly, hasQueue;
   @override
   State<_PlayerSettingsDialog> createState() => _PlayerSettingsDialogState();
@@ -1302,7 +1403,7 @@ class _PlayerSettingsDialogState extends State<_PlayerSettingsDialog> {
   late double _speed = widget.initial.speed;
   late double? _volume = widget.initial.volume;
   late String? _audioTrack = widget.initial.audioTrack;
-  late MediaSubtitleTrack? _caption = widget.initial.caption;
+  late MediaSubtitleOption? _caption = widget.initial.caption;
 
   _PlayerOptions _result({bool loadCaption = false, bool openQueue = false}) =>
       _PlayerOptions(

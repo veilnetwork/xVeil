@@ -138,3 +138,14 @@ class MediaSubtitleTrack {
         int.parse(match[4]!);
   }
 }
+
+/// A caption choice can be a loaded local track or metadata for a signed
+/// remote subtitle. The latter is fetched only when the viewer selects it.
+class MediaSubtitleOption {
+  const MediaSubtitleOption({required this.label, required this.load});
+  factory MediaSubtitleOption.loaded(MediaSubtitleTrack track) =>
+      MediaSubtitleOption(label: track.label, load: (_) async => track);
+
+  final String label;
+  final Future<MediaSubtitleTrack?> Function(Future<void> cancelled) load;
+}

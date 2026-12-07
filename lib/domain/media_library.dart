@@ -69,6 +69,8 @@ class LibraryMediaItem {
     this.channelId,
     this.postId,
     this.durationMs,
+    this.fileName,
+    this.tags = const [],
   });
 
   final String key;
@@ -84,6 +86,9 @@ class LibraryMediaItem {
   final String? channelId;
   final String? postId;
   final int? durationMs;
+  // A publication title is a display label, never the decoder's file name.
+  final String? fileName;
+  final List<String> tags;
 
   static LibraryMediaItem? fromCloud(CloudItem item) {
     if (item.deleted ||
@@ -111,6 +116,8 @@ class LibraryMediaItem {
     required String postId,
     required int publishedAtMs,
     required MediaObject media,
+    String? publicationTitle,
+    List<String> tags = const [],
   }) {
     final name = media.name;
     final size = media.size;
@@ -128,7 +135,11 @@ class LibraryMediaItem {
       key: 'channel:$identity',
       kind: kind,
       source: LibraryMediaSource.channel,
-      title: name,
+      title: publicationTitle?.trim().isNotEmpty == true
+          ? publicationTitle!
+          : name,
+      fileName: name,
+      tags: List.unmodifiable(tags),
       size: size,
       modifiedAtMs: publishedAtMs,
       contentId: media.contentId,
@@ -164,7 +175,13 @@ List<LibraryMediaItem> filterLibraryMedia(
     if (!matches) continue;
     if (needle.isNotEmpty &&
         !item.title.toLowerCase().contains(needle) &&
-        !(item.sourceName?.toLowerCase().contains(needle) ?? false)) {
+        !(item.sourceName?.toLowerCase().contains(needle) ?? false) &&
+        !(item.fileName?.toLowerCase().contains(needle) ?? false) &&
+        !item.tags.any(
+          (tag) =>
+              tag.toLowerCase().contains(needle) ||
+              '#${tag.toLowerCase()}'.contains(needle),
+        )) {
       continue;
     }
     final previous = unique[item.key];

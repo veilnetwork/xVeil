@@ -11,6 +11,8 @@ import '../../core/log.dart';
 import '../../domain/group_policy.dart';
 import '../../domain/group_reaction.dart';
 import '../../domain/space_post.dart';
+import '../../domain/video_publication.dart';
+import 'video_publication_media.dart';
 import '../../state/mac_media_permissions.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
@@ -40,12 +42,17 @@ class SpacePostsScreen extends ConsumerStatefulWidget {
     this.mediaPicker,
     this.voiceMediaRegistrar,
     this.vnoteMediaRegistrar,
+    this.videoSupplementPicker,
+    this.videoCreatorMode = false,
   });
 
   final String spaceIdHex;
   final Future<SpacePostMediaPickResult> Function(int remaining)? mediaPicker;
   final SpacePostVoiceMediaRegistrar? voiceMediaRegistrar;
   final SpacePostVnoteMediaRegistrar? vnoteMediaRegistrar;
+  final Future<MediaObject?> Function(VideoPublicationSupplement)?
+  videoSupplementPicker;
+  final bool videoCreatorMode;
 
   @override
   ConsumerState<SpacePostsScreen> createState() => _SpacePostsScreenState();
@@ -143,13 +150,21 @@ class _SpacePostsScreenState extends ConsumerState<SpacePostsScreen> {
         builder: (_) => _PostComposerDialog(
           initialTitle: saved?.title ?? '',
           initialBody: saved?.body ?? '',
-          initialType: saved?.type ?? SpacePostType.post,
+          initialType:
+              saved?.type ??
+              (widget.videoCreatorMode
+                  ? SpacePostType.video
+                  : SpacePostType.post),
+          requirePrimaryVideo: widget.videoCreatorMode,
           initialMedia: saved?.media ?? const [],
           initialScheduledAtMs: saved?.scheduledAtMs,
           mentionTargets: mentionTargets,
           onPickMedia: (remaining) =>
               widget.mediaPicker?.call(remaining) ??
               pickAndRegisterSpacePostMedia(ref, remaining: remaining),
+          onPickSupplement: (kind) =>
+              widget.videoSupplementPicker?.call(kind) ??
+              pickAndRegisterVideoSupplement(ref, kind),
           onRecordVoice: (clip) => _registerVoice(ref, clip),
           onRecordVnote: (clip) => _registerVnote(ref, clip),
           onSaveDraft: (draft) async {
@@ -237,6 +252,9 @@ class _SpacePostsScreenState extends ConsumerState<SpacePostsScreen> {
           onPickMedia: (remaining) =>
               widget.mediaPicker?.call(remaining) ??
               pickAndRegisterSpacePostMedia(ref, remaining: remaining),
+          onPickSupplement: (kind) =>
+              widget.videoSupplementPicker?.call(kind) ??
+              pickAndRegisterVideoSupplement(ref, kind),
           onRecordVoice: (clip) => _registerVoice(ref, clip),
           onRecordVnote: (clip) => _registerVnote(ref, clip),
           onSubmit: (draft) async {
@@ -457,10 +475,24 @@ class _SpacePostsScreenState extends ConsumerState<SpacePostsScreen> {
             );
           }
           final state = snapshot.data![0] as GroupState?;
-          final posts = snapshot.data![1] as List<SpacePostView>;
+          final allPosts = snapshot.data![1] as List<SpacePostView>;
+          final posts = widget.videoCreatorMode
+              ? allPosts
+                    .where(
+                      (post) =>
+                          post.author == service.selfId &&
+                          isVideoPublicationType(post.type),
+                    )
+                    .toList()
+              : allPosts;
           final enabled = snapshot.data![2] as bool;
           final reactions = snapshot.data![3] as Map<String, MessageReactions>;
-          final scheduled = snapshot.data![4] as List<ScheduledSpacePost>?;
+          final allScheduled = snapshot.data![4] as List<ScheduledSpacePost>?;
+          final scheduled = widget.videoCreatorMode
+              ? allScheduled
+                    ?.where((post) => isVideoPublicationType(post.type))
+                    .toList()
+              : allScheduled;
           if (state == null) {
             // An unknown or already-left space (stale deep link) must still
             // offer a way out — a bare error body would be a dead end.
@@ -494,40 +526,53 @@ class _SpacePostsScreenState extends ConsumerState<SpacePostsScreen> {
               ),
             ),
           ];
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            unawaited(service.markSpaceFeedSeen(spaceId));
-          });
+          if (!widget.videoCreatorMode) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              unawaited(service.markSpaceFeedSeen(spaceId));
+            });
+          }
           return Scaffold(
             appBar: AppBar(
               leading: BackButton(
                 key: const ValueKey('space-posts-back'),
                 onPressed: _goBack,
               ),
-              title: Text(l.spacePostsTitle),
+              title: Text(
+                widget.videoCreatorMode
+                    ? l.mediaCreatorStudio
+                    : l.spacePostsTitle,
+              ),
               actions: [
-                IconButton(
-                  tooltip: enabled ? l.spaceFeedDisable : l.spaceFeedEnable,
-                  onPressed: () =>
-                      service.setSpaceFeedEnabled(spaceId, !enabled),
-                  icon: Icon(
-                    enabled
-                        ? Icons.dynamic_feed_outlined
-                        : Icons.comments_disabled_outlined,
+                if (!widget.videoCreatorMode)
+                  IconButton(
+                    tooltip: enabled ? l.spaceFeedDisable : l.spaceFeedEnable,
+                    onPressed: () =>
+                        service.setSpaceFeedEnabled(spaceId, !enabled),
+                    icon: Icon(
+                      enabled
+                          ? Icons.dynamic_feed_outlined
+                          : Icons.comments_disabled_outlined,
+                    ),
                   ),
-                ),
               ],
             ),
             floatingActionButton: canPublish
                 ? FloatingActionButton(
                     heroTag: 'xveil-space-post-${widget.spaceIdHex}',
-                    tooltip: l.spacePostCreateTitle,
+                    tooltip: widget.videoCreatorMode
+                        ? l.mediaPublishVideo
+                        : l.spacePostCreateTitle,
                     onPressed: () => _compose(
                       context,
                       ref,
                       spaceId,
                       state.members.values.map((member) => member.nodeId),
                     ),
-                    child: const Icon(Icons.edit_outlined),
+                    child: Icon(
+                      widget.videoCreatorMode
+                          ? Icons.video_call_outlined
+                          : Icons.edit_outlined,
+                    ),
                   )
                 : null,
             body: Column(
@@ -793,6 +838,8 @@ class _PostComposerDialog extends ConsumerStatefulWidget {
     this.initialScheduledAtMs,
     this.editing = false,
     this.onPickMedia,
+    this.onPickSupplement,
+    this.requirePrimaryVideo = false,
     this.onRecordVoice,
     this.onRecordVnote,
     this.onSaveDraft,
@@ -808,6 +855,9 @@ class _PostComposerDialog extends ConsumerStatefulWidget {
   final Iterable<NodeId> mentionTargets;
   final bool editing;
   final Future<SpacePostMediaPickResult> Function(int remaining)? onPickMedia;
+  final Future<MediaObject?> Function(VideoPublicationSupplement)?
+  onPickSupplement;
+  final bool requirePrimaryVideo;
   final SpacePostVoiceMediaRegistrar? onRecordVoice;
   final SpacePostVnoteMediaRegistrar? onRecordVnote;
   final Future<bool> Function(_PostComposerValue draft)? onSaveDraft;
@@ -818,7 +868,7 @@ class _PostComposerDialog extends ConsumerStatefulWidget {
       _PostComposerDialogState();
 }
 
-enum _PostComposerError { draft, submission }
+enum _PostComposerError { draft, submission, videoMetadata, videoRequired }
 
 class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
   late final TextEditingController _title;
@@ -920,6 +970,17 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
     if (_saving || (publish && _recordingBusy)) return;
     final value = _value;
     if (publish && !value.hasContent) return;
+    if (publish &&
+        widget.requirePrimaryVideo &&
+        (!isVideoPublicationType(value.type) ||
+            value.media.where(isPrimaryVideo).length != 1)) {
+      setState(() => _saveError = _PostComposerError.videoRequired);
+      return;
+    }
+    if (publish && !validVideoSupplements(value.type, value.media)) {
+      setState(() => _saveError = _PostComposerError.videoMetadata);
+      return;
+    }
     _draftTimer?.cancel();
     _draftTimer = null;
     setState(() {
@@ -1173,6 +1234,141 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
     _scheduleDraft();
   }
 
+  Future<void> _pickVideoSupplement(VideoPublicationSupplement kind) async {
+    final picker = widget.onPickSupplement;
+    if (picker == null ||
+        _saving ||
+        _recordingBusy ||
+        _media.where(isPrimaryVideo).length != 1) {
+      return;
+    }
+    final isCover = kind == VideoPublicationSupplement.cover;
+    final existingCover = _media
+        .where((e) => e.kind == videoCoverKind)
+        .firstOrNull;
+    if (_media.length >= kSpacePostMediaMax &&
+        !(isCover && existingCover != null)) {
+      return;
+    }
+    if (!isCover &&
+        _media.where((e) => e.kind == videoSubtitleKind).length >=
+            maxVideoSubtitleTracks) {
+      return;
+    }
+    setState(() => _saving = true);
+    MediaObject? result;
+    try {
+      result = await picker(kind);
+    } catch (_) {}
+    if (!mounted) return;
+    final valid =
+        result != null &&
+        (isCover ? validVideoCover(result) : validVideoSubtitle(result)) &&
+        !_media.any(
+          (e) =>
+              e.contentId == result!.contentId &&
+              !(isCover && e.kind == videoCoverKind),
+        );
+    setState(() {
+      if (valid) {
+        if (isCover) _media.removeWhere((e) => e.kind == videoCoverKind);
+        _media.add(result!);
+      }
+      _saving = false;
+    });
+    if (valid) {
+      _scheduleDraft();
+    } else {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(AppL10n.of(context).mediaSupplementFailed)),
+      );
+    }
+  }
+
+  Future<void> _editVideoTags() async {
+    final initial = splitVideoBody(_body.text);
+    final tags = await showDialog<List<String>>(
+      context: context,
+      builder: (_) => _VideoTagsDialog(initial: initial.tags),
+    );
+    if (!mounted || tags == null) return;
+    final body = composeVideoBody(initial.description, tags);
+    if (body.length > kSpacePostBodyMax) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(AppL10n.of(context).mediaTagInvalid)),
+      );
+      return;
+    }
+    _body.value = _body.value.copyWith(
+      text: body,
+      selection: TextSelection.collapsed(offset: body.length),
+      composing: TextRange.empty,
+    );
+    _scheduleDraft();
+  }
+
+  Widget _videoAdvanced(AppL10n l) {
+    final hasVideo = _media.where(isPrimaryVideo).length == 1;
+    final cover = _media.where((e) => e.kind == videoCoverKind).firstOrNull;
+    final subtitles = _media.where((e) => e.kind == videoSubtitleKind).length;
+    final tags = splitVideoBody(_body.text).tags;
+    final enabled = !_saving && !_recordingBusy;
+    return ExpansionTile(
+      key: const ValueKey('space-video-advanced'),
+      tilePadding: EdgeInsets.zero,
+      title: Text(l.mediaCreatorAdvanced),
+      children: [
+        if (!hasVideo)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(l.mediaVideoRequired),
+          ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.image_outlined),
+          title: Text(cover == null ? l.mediaAddCover : l.mediaReplaceCover),
+          subtitle: cover == null ? null : Text(cover.name ?? ''),
+          onTap:
+              enabled &&
+                  hasVideo &&
+                  widget.onPickSupplement != null &&
+                  (_media.length < kSpacePostMediaMax || cover != null)
+              ? () => _pickVideoSupplement(VideoPublicationSupplement.cover)
+              : null,
+        ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.subtitles_outlined),
+          title: Text(l.mediaAddSubtitleTrack),
+          subtitle: subtitles == 0
+              ? null
+              : Text(l.mediaSubtitleTrackCount(subtitles)),
+          onTap:
+              enabled &&
+                  hasVideo &&
+                  widget.onPickSupplement != null &&
+                  _media.length < kSpacePostMediaMax &&
+                  subtitles < maxVideoSubtitleTracks
+              ? () => _pickVideoSupplement(VideoPublicationSupplement.subtitle)
+              : null,
+        ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.tag),
+          title: Text(l.mediaVideoTags),
+          subtitle: tags.isEmpty
+              ? null
+              : Text(tags.map((e) => '#$e').join(' ')),
+          onTap: enabled ? _editVideoTags : null,
+        ),
+        Text(
+          l.mediaCreatorAudioHint,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
+    );
+  }
+
   void _removeMedia(MediaObject media) {
     setState(() {
       _media.removeWhere((item) => item.contentId == media.contentId);
@@ -1408,6 +1604,8 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
     final error = switch (_saveError) {
       _PostComposerError.draft => l.spacePostDraftWriteFailed,
       _PostComposerError.submission => l.spacePostSubmitFailed,
+      _PostComposerError.videoMetadata => l.mediaInvalidVideoSupplements,
+      _PostComposerError.videoRequired => l.mediaVideoRequired,
       null => null,
     };
     final dialog = AlertDialog(
@@ -1528,6 +1726,7 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
                   label: Text(l.spacePostMediaAttach),
                 ),
               ),
+              if (isVideoPublicationType(_type)) _videoAdvanced(l),
               if (_media.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 Align(
@@ -1546,7 +1745,11 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
                             size: 18,
                           ),
                           label: Text(
-                            media.name ?? media.kind,
+                            media.kind == videoCoverKind
+                                ? l.mediaCover
+                                : media.kind == videoSubtitleKind
+                                ? '${l.mediaSubtitles}: ${media.name ?? ''}'
+                                : media.name ?? media.kind,
                             overflow: TextOverflow.ellipsis,
                           ),
                           onDeleted: _saving ? null : () => _removeMedia(media),
@@ -1665,4 +1868,53 @@ String _formatScheduledPostTime(BuildContext context, DateTime value) {
   final material = MaterialLocalizations.of(context);
   return '${material.formatMediumDate(value)} '
       '${material.formatTimeOfDay(TimeOfDay.fromDateTime(value))}';
+}
+
+class _VideoTagsDialog extends StatefulWidget {
+  const _VideoTagsDialog({required this.initial});
+  final List<String> initial;
+  @override
+  State<_VideoTagsDialog> createState() => _VideoTagsDialogState();
+}
+
+class _VideoTagsDialogState extends State<_VideoTagsDialog> {
+  late String _input = widget.initial.join(', ');
+  bool _invalid = false;
+  @override
+  Widget build(BuildContext context) {
+    final l = AppL10n.of(context);
+    return AlertDialog(
+      title: Text(l.mediaVideoTags),
+      content: TextFormField(
+        initialValue: _input,
+        maxLength: 600,
+        autofocus: true,
+        onChanged: (value) => setState(() {
+          _input = value;
+          _invalid = false;
+        }),
+        decoration: InputDecoration(
+          helperText: l.mediaVideoTagsHint,
+          helperMaxLines: 3,
+          errorText: _invalid ? l.mediaTagInvalid : null,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(l.actionCancel),
+        ),
+        FilledButton(
+          onPressed: () {
+            try {
+              Navigator.pop(context, parseVideoTagInput(_input));
+            } on FormatException {
+              setState(() => _invalid = true);
+            }
+          },
+          child: Text(l.actionSave),
+        ),
+      ],
+    );
+  }
 }

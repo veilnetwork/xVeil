@@ -2836,6 +2836,96 @@ class AppL10nEs extends AppL10n {
   }
 
   @override
+  String get mediaCreatorStudio => 'Estudio del creador';
+
+  @override
+  String get mediaPublishVideo => 'Publicar vídeo';
+
+  @override
+  String get mediaCreatorAdvanced => 'Opciones avanzadas de vídeo';
+
+  @override
+  String get mediaAddCover => 'Añadir portada';
+
+  @override
+  String get mediaReplaceCover => 'Cambiar portada';
+
+  @override
+  String get mediaCover => 'Portada';
+
+  @override
+  String get mediaAddSubtitleTrack => 'Añadir subtítulos (SRT, VTT)';
+
+  @override
+  String mediaSubtitleTrackCount(int number) {
+    return 'Pistas de subtítulos: $number';
+  }
+
+  @override
+  String get mediaVideoTags => 'Categorías y etiquetas';
+
+  @override
+  String get mediaVideoTagsHint =>
+      'Hasta 12 etiquetas separadas por comas. Aparecen como hashtags en la descripción.';
+
+  @override
+  String get mediaTagInvalid =>
+      'Comprueba las etiquetas: hasta 12, letras, números, guiones o guiones bajos.';
+
+  @override
+  String get mediaSupplementFailed =>
+      'No se pudo adjuntar la portada o los subtítulos. Comprueba el formato, tamaño y acceso.';
+
+  @override
+  String get mediaVideoRequired => 'Selecciona un archivo de vídeo principal.';
+
+  @override
+  String get mediaInvalidVideoSupplements =>
+      'La portada y los subtítulos pertenecen a un único vídeo. Selecciona un vídeo o retira los materiales adicionales.';
+
+  @override
+  String get mediaCreatorAudioHint =>
+      'Para varios idiomas de audio, sube un vídeo que contenga las pistas. El espectador podrá seleccionarlas en reproductores compatibles.';
+
+  @override
+  String get mediaCreatorChannelHint =>
+      'Elige un canal para gestionar tus vídeos. Sus reglas determinan quién puede publicar y verlos.';
+
+  @override
+  String get mediaCreatorNoChannels => 'Aún no perteneces a ningún canal.';
+
+  @override
+  String get mediaMembersOnly => 'Solo miembros';
+
+  @override
+  String get mediaAudienceUnknown => 'Audiencia desconocida';
+
+  @override
+  String get mediaCreatorCanPublish => 'Puede publicar';
+
+  @override
+  String get mediaCreatorManageOnly => 'Ver publicaciones propias';
+
+  @override
+  String get mediaSubtitleUnavailable =>
+      'No se pudo cargar esta pista de subtítulos.';
+
+  @override
+  String get mediaLoadingSubtitles => 'Cargando subtítulos';
+
+  @override
+  String get mediaVideoComments => 'Comentarios';
+
+  @override
+  String get mediaOpenChannel => 'Abrir canal';
+
+  @override
+  String get mediaAllTopics => 'Todos los temas';
+
+  @override
+  String get mediaVideoDetails => 'Detalles del vídeo';
+
+  @override
   String get navMenuTiles => 'Menú';
 
   @override

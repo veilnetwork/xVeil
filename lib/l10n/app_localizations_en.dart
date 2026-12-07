@@ -2812,6 +2812,96 @@ class AppL10nEn extends AppL10n {
   }
 
   @override
+  String get mediaCreatorStudio => 'Creator studio';
+
+  @override
+  String get mediaPublishVideo => 'Publish video';
+
+  @override
+  String get mediaCreatorAdvanced => 'Advanced video options';
+
+  @override
+  String get mediaAddCover => 'Add cover';
+
+  @override
+  String get mediaReplaceCover => 'Replace cover';
+
+  @override
+  String get mediaCover => 'Cover';
+
+  @override
+  String get mediaAddSubtitleTrack => 'Add subtitles (SRT, VTT)';
+
+  @override
+  String mediaSubtitleTrackCount(int number) {
+    return 'Subtitle tracks: $number';
+  }
+
+  @override
+  String get mediaVideoTags => 'Categories and tags';
+
+  @override
+  String get mediaVideoTagsHint =>
+      'Separate up to 12 tags with commas. They appear as hashtags in the description.';
+
+  @override
+  String get mediaTagInvalid =>
+      'Check the tags: up to 12, letters, numbers, underscores or hyphens.';
+
+  @override
+  String get mediaSupplementFailed =>
+      'Could not attach the cover or subtitles. Check the file format, size and access.';
+
+  @override
+  String get mediaVideoRequired => 'Select one primary video file.';
+
+  @override
+  String get mediaInvalidVideoSupplements =>
+      'A cover and subtitle tracks belong to one video publication. Select one video or remove the extra attachments.';
+
+  @override
+  String get mediaCreatorAudioHint =>
+      'For multiple audio languages, upload a video file containing the audio tracks. The viewer can select tracks on supported players.';
+
+  @override
+  String get mediaCreatorChannelHint =>
+      'Choose a channel to manage your videos. Its access rules determine who can publish and who can view them.';
+
+  @override
+  String get mediaCreatorNoChannels => 'You have no member channels yet.';
+
+  @override
+  String get mediaMembersOnly => 'Members only';
+
+  @override
+  String get mediaAudienceUnknown => 'Audience unknown';
+
+  @override
+  String get mediaCreatorCanPublish => 'Can publish';
+
+  @override
+  String get mediaCreatorManageOnly => 'View own publications';
+
+  @override
+  String get mediaSubtitleUnavailable =>
+      'This subtitle track could not be loaded.';
+
+  @override
+  String get mediaLoadingSubtitles => 'Loading subtitles';
+
+  @override
+  String get mediaVideoComments => 'Comments';
+
+  @override
+  String get mediaOpenChannel => 'Open channel';
+
+  @override
+  String get mediaAllTopics => 'All topics';
+
+  @override
+  String get mediaVideoDetails => 'Video details';
+
+  @override
   String get navMenuTiles => 'Menu';
 
   @override

@@ -4892,6 +4892,168 @@ abstract class AppL10n {
   /// **'Choose up to {number} items for one queue. Narrow the selection or use a playlist.'**
   String mediaQueueLimit(int number);
 
+  /// No description provided for @mediaCreatorStudio.
+  ///
+  /// In en, this message translates to:
+  /// **'Creator studio'**
+  String get mediaCreatorStudio;
+
+  /// No description provided for @mediaPublishVideo.
+  ///
+  /// In en, this message translates to:
+  /// **'Publish video'**
+  String get mediaPublishVideo;
+
+  /// No description provided for @mediaCreatorAdvanced.
+  ///
+  /// In en, this message translates to:
+  /// **'Advanced video options'**
+  String get mediaCreatorAdvanced;
+
+  /// No description provided for @mediaAddCover.
+  ///
+  /// In en, this message translates to:
+  /// **'Add cover'**
+  String get mediaAddCover;
+
+  /// No description provided for @mediaReplaceCover.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace cover'**
+  String get mediaReplaceCover;
+
+  /// No description provided for @mediaCover.
+  ///
+  /// In en, this message translates to:
+  /// **'Cover'**
+  String get mediaCover;
+
+  /// No description provided for @mediaAddSubtitleTrack.
+  ///
+  /// In en, this message translates to:
+  /// **'Add subtitles (SRT, VTT)'**
+  String get mediaAddSubtitleTrack;
+
+  /// No description provided for @mediaSubtitleTrackCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Subtitle tracks: {number}'**
+  String mediaSubtitleTrackCount(int number);
+
+  /// No description provided for @mediaVideoTags.
+  ///
+  /// In en, this message translates to:
+  /// **'Categories and tags'**
+  String get mediaVideoTags;
+
+  /// No description provided for @mediaVideoTagsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Separate up to 12 tags with commas. They appear as hashtags in the description.'**
+  String get mediaVideoTagsHint;
+
+  /// No description provided for @mediaTagInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Check the tags: up to 12, letters, numbers, underscores or hyphens.'**
+  String get mediaTagInvalid;
+
+  /// No description provided for @mediaSupplementFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not attach the cover or subtitles. Check the file format, size and access.'**
+  String get mediaSupplementFailed;
+
+  /// No description provided for @mediaVideoRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Select one primary video file.'**
+  String get mediaVideoRequired;
+
+  /// No description provided for @mediaInvalidVideoSupplements.
+  ///
+  /// In en, this message translates to:
+  /// **'A cover and subtitle tracks belong to one video publication. Select one video or remove the extra attachments.'**
+  String get mediaInvalidVideoSupplements;
+
+  /// No description provided for @mediaCreatorAudioHint.
+  ///
+  /// In en, this message translates to:
+  /// **'For multiple audio languages, upload a video file containing the audio tracks. The viewer can select tracks on supported players.'**
+  String get mediaCreatorAudioHint;
+
+  /// No description provided for @mediaCreatorChannelHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a channel to manage your videos. Its access rules determine who can publish and who can view them.'**
+  String get mediaCreatorChannelHint;
+
+  /// No description provided for @mediaCreatorNoChannels.
+  ///
+  /// In en, this message translates to:
+  /// **'You have no member channels yet.'**
+  String get mediaCreatorNoChannels;
+
+  /// No description provided for @mediaMembersOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Members only'**
+  String get mediaMembersOnly;
+
+  /// No description provided for @mediaAudienceUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Audience unknown'**
+  String get mediaAudienceUnknown;
+
+  /// No description provided for @mediaCreatorCanPublish.
+  ///
+  /// In en, this message translates to:
+  /// **'Can publish'**
+  String get mediaCreatorCanPublish;
+
+  /// No description provided for @mediaCreatorManageOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'View own publications'**
+  String get mediaCreatorManageOnly;
+
+  /// No description provided for @mediaSubtitleUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'This subtitle track could not be loaded.'**
+  String get mediaSubtitleUnavailable;
+
+  /// No description provided for @mediaLoadingSubtitles.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading subtitles'**
+  String get mediaLoadingSubtitles;
+
+  /// No description provided for @mediaVideoComments.
+  ///
+  /// In en, this message translates to:
+  /// **'Comments'**
+  String get mediaVideoComments;
+
+  /// No description provided for @mediaOpenChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Open channel'**
+  String get mediaOpenChannel;
+
+  /// No description provided for @mediaAllTopics.
+  ///
+  /// In en, this message translates to:
+  /// **'All topics'**
+  String get mediaAllTopics;
+
+  /// No description provided for @mediaVideoDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Video details'**
+  String get mediaVideoDetails;
+
   /// No description provided for @navMenuTiles.
   ///
   /// In en, this message translates to:

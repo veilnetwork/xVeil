@@ -51,6 +51,7 @@ import '../features/spaces/space_rules_screen.dart';
 import '../features/spaces/space_settings_screen.dart';
 import '../features/storage/cloud_storage_screen.dart';
 import '../features/media/media_library_screen.dart';
+import '../features/media/video_creator_channels_screen.dart';
 import '../domain/media_library.dart';
 import '../features/storage/folder_sync_screen.dart';
 import '../state/app_controller.dart';
@@ -266,6 +267,10 @@ final routerProvider = Provider<GoRouter>((ref) {
             const MediaLibraryScreen(kind: LibraryMediaKind.video),
       ),
       GoRoute(
+        path: '/video/creator',
+        builder: (_, _) => const VideoCreatorChannelsScreen(),
+      ),
+      GoRoute(
         path: '/music',
         builder: (_, _) =>
             const MediaLibraryScreen(kind: LibraryMediaKind.audio),
@@ -289,8 +294,10 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/space/:id/posts',
-        builder: (_, state) =>
-            SpacePostsScreen(spaceIdHex: state.pathParameters['id']!),
+        builder: (_, state) => SpacePostsScreen(
+          spaceIdHex: state.pathParameters['id']!,
+          videoCreatorMode: state.uri.queryParameters['studio'] == 'video',
+        ),
       ),
       GoRoute(
         path: '/space/:id/public-posts',

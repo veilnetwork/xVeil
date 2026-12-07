@@ -22,6 +22,7 @@ import 'package:xveil/domain/message_mention.dart';
 import 'package:xveil/domain/space_abuse_report.dart';
 import 'package:xveil/domain/space_discovery_carrier.dart';
 import 'package:xveil/domain/space_post.dart';
+import 'package:xveil/domain/video_publication.dart';
 import 'package:xveil/domain/space_channel.dart';
 import 'package:xveil/features/spaces/space_feed_screen.dart';
 import 'package:xveil/features/spaces/space_list_screen.dart';
@@ -1082,6 +1083,98 @@ void main() {
       await storage.close();
     }
   });
+
+  testWidgets(
+    'Video studio publishes a single video with signed creator metadata',
+    (tester) async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final service = GroupService(storage, _Signer(_id(2)));
+      final spaceId = await service.createSpace(
+        'Studio',
+        visibility: SpaceVisibility.public,
+      );
+      final video = MediaObject(
+        kind: 'video',
+        cid: '1' * 64,
+        name: 'film.mp4',
+        mimeType: 'video/mp4',
+        size: 500,
+      );
+      final cover = MediaObject(
+        kind: videoCoverKind,
+        cid: '2' * 64,
+        name: 'cover.png',
+        mimeType: 'image/png',
+        size: 100,
+        width: 64,
+        height: 64,
+      );
+      final caption = MediaObject(
+        kind: videoSubtitleKind,
+        cid: '3' * 64,
+        name: 'ru.srt',
+        mimeType: 'application/x-subrip',
+        size: 50,
+      );
+      try {
+        await tester.pumpWidget(
+          _host(
+            service,
+            SpacePostsScreen(
+              spaceIdHex: spaceId.hex,
+              videoCreatorMode: true,
+              mediaPicker: (_) async => (media: [video], rejected: 0),
+              videoSupplementPicker: (kind) async =>
+                  kind == VideoPublicationSupplement.cover ? cover : caption,
+            ),
+            storage: storage,
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.video_call_outlined));
+        await tester.pumpAndSettle();
+        final l = AppL10n.of(tester.element(find.byType(SpacePostsScreen)));
+        await tester.enterText(
+          find.byKey(const ValueKey('space-post-title-field')),
+          'Film',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('space-post-body-field')),
+          'Description',
+        );
+        await tester.pumpAndSettle();
+        Future<void> tapVisible(Finder f) async {
+          await tester.ensureVisible(f);
+          await tester.pumpAndSettle();
+          await tester.tap(f);
+          await tester.pumpAndSettle();
+        }
+
+        await tapVisible(find.byKey(const ValueKey('space-post-attach-media')));
+        await tapVisible(find.byKey(const ValueKey('space-video-advanced')));
+        await tapVisible(find.text(l.mediaAddCover));
+        await tapVisible(find.text(l.mediaAddSubtitleTrack));
+        await tapVisible(find.text(l.mediaVideoTags));
+        await tester.enterText(find.byType(TextFormField).last, 'Кино, test');
+        await tester.tap(find.text(l.actionSave).last);
+        await tester.pumpAndSettle();
+        await tapVisible(find.byKey(const ValueKey('space-post-publish')));
+        final post = (await service.postsOf(spaceId)).single;
+        expect(post.title, 'Film');
+        final details = VideoPublicationDetails.fromPost(post)!;
+        expect(details.description, 'Description');
+        expect(details.tags, ['Кино', 'test']);
+        expect(details.video.cid, video.cid);
+        expect(details.cover!.cid, cover.cid);
+        expect(details.subtitles.single.cid, caption.cid);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await service.dispose();
+        await storage.close();
+      }
+    },
+  );
 
   testWidgets('Space publications screen composes and publishes through ACL', (
     tester,

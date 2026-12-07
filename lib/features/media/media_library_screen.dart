@@ -1,13 +1,21 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../core/format.dart';
 import '../../data/range_sources.dart';
 import '../../data/storage/storage.dart';
 import '../../domain/media_library.dart';
+import '../../domain/media_subtitles.dart';
+import '../../domain/media_object.dart';
+import '../spaces/video_publication_media.dart';
+import '../spaces/space_post_body.dart';
+import '../spaces/space_post_reactions.dart';
+import '../../domain/space_post.dart' show SpacePostVisibility;
 import '../../domain/media_playback_queue.dart';
 import 'media_queue_dialog.dart';
 import '../../l10n/app_localizations.dart';
@@ -42,7 +50,7 @@ class MediaLibraryScreen extends ConsumerWidget {
   }
 }
 
-enum _ItemAction { favorite, playlist, queue, playNext, remove }
+enum _ItemAction { favorite, playlist, queue, playNext, details, remove }
 
 class _LibraryView extends ConsumerStatefulWidget {
   const _LibraryView({super.key, required this.kind, required this.repository});
@@ -59,6 +67,7 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
   String? _playlistId;
   int _postLimit = 200;
   String _query = '';
+  String? _tag;
   Completer<void>? _stop;
   double? _progress;
   bool _importing = false;
@@ -275,8 +284,9 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
   Future<void> _itemAction(
     _ItemAction action,
     LibraryMediaItem item,
-    MediaLibrarySnapshot snapshot,
-  ) async {
+    MediaLibrarySnapshot snapshot, {
+    LibraryMediaEntry? entry,
+  }) async {
     final l = AppL10n.of(context);
     final lease = ref.read(appControllerProvider.notifier).leaseIdentity();
     try {
@@ -292,6 +302,8 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
             playNext: action == _ItemAction.playNext,
           );
           if (_current(lease)) _message(l.mediaAddedToQueue);
+        case _ItemAction.details:
+          if (entry?.channel != null) await _showVideoDetails(entry!, lease);
         case _ItemAction.remove:
           final confirmed = await _showOwnedDialog<bool>(
             builder: (dialog) => AlertDialog(
@@ -317,6 +329,164 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
       if (_current(lease)) _message(l.mediaQueueLimit(maxLibraryQueueEntries));
     } catch (_) {
       if (_current(lease)) _message(l.mediaUpdateFailed);
+    }
+  }
+
+  Future<void> _showVideoDetails(
+    LibraryMediaEntry selected,
+    IdentityLease lease,
+  ) async {
+    bool current() => _current(lease);
+    final entry = await _refreshEntry(selected, current);
+    if (!current() || entry?.channel == null || !mounted) return;
+    final row = entry!.channel!;
+    final l = AppL10n.of(context);
+    final service = ref.read(groupServiceProvider);
+    if (service == null) return;
+    final details = entry.videoPublication;
+    final messaging = details?.cover == null
+        ? null
+        : ref.read(messagingServiceProvider);
+    final action = await _showOwnedDialog<String>(
+      builder: (dialog) => AlertDialog(
+        title: Text(entry.item.title),
+        content: SizedBox(
+          width: 520,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  row.spaceName,
+                  style: Theme.of(dialog).textTheme.titleMedium,
+                ),
+                if (details?.cover != null)
+                  Center(
+                    child: _LibraryVideoCover(
+                      storage: _repo.storage,
+                      cover: details!.cover!,
+                      large: true,
+                      loadCover: messaging == null
+                          ? null
+                          : (cancelled) => loadPublishedVideoCover(
+                              details: details,
+                              service: service,
+                              messaging: messaging,
+                              storage: _repo.storage,
+                              spaceId: row.spaceId,
+                              postId: row.post.postId,
+                              publicOnly: row.publicOnly,
+                              current: current,
+                              cancelled: cancelled,
+                            ),
+                    ),
+                  ),
+                SpacePostBody(details?.description ?? row.post.body),
+                if (entry.item.tags.isNotEmpty)
+                  Wrap(
+                    spacing: 6,
+                    children: [
+                      for (final tag in entry.item.tags)
+                        Chip(label: Text('#$tag')),
+                    ],
+                  ),
+                if (details?.subtitles.isNotEmpty == true)
+                  Text(l.mediaSubtitleTrackCount(details!.subtitles.length)),
+                Consumer(
+                  builder: (context, dialogRef, _) {
+                    final state = dialogRef.watch(
+                      mediaLibraryChannelsProvider(_postLimit),
+                    );
+                    final fresh = state.isLoading || state.hasError
+                        ? null
+                        : state.value?.entries
+                              .where((e) => e.item.key == entry.item.key)
+                              .firstOrNull;
+                    if (fresh?.channel == null) return const SizedBox.shrink();
+                    return SpacePostReactionBar(
+                      postId: row.post.postId,
+                      reactions: fresh!.channel!.reactions,
+                      selfId: service.selfId,
+                      onReact: row.publicOnly
+                          ? null
+                          : (emoji) async {
+                              if (!current() ||
+                                  !identical(
+                                    ref.read(groupServiceProvider),
+                                    service,
+                                  )) {
+                                return false;
+                              }
+                              return service.reactToSpacePost(
+                                row.spaceId,
+                                row.post.postId,
+                                emoji,
+                              );
+                            },
+                      onPublicReact:
+                          !row.publicOnly &&
+                              row.post.visibility == SpacePostVisibility.public
+                          ? (emoji) async {
+                              if (!current() ||
+                                  !identical(
+                                    ref.read(groupServiceProvider),
+                                    service,
+                                  )) {
+                                return false;
+                              }
+                              return service.reactToSpacePost(
+                                row.spaceId,
+                                row.post.postId,
+                                emoji,
+                                publiclyVisible: true,
+                              );
+                            }
+                          : null,
+                    );
+                  },
+                ),
+                TextButton.icon(
+                  icon: const Icon(Icons.comment_outlined),
+                  label: Text(l.mediaVideoComments),
+                  onPressed: () => Navigator.pop(dialog, 'comments'),
+                ),
+                TextButton.icon(
+                  icon: const Icon(Icons.subscriptions_outlined),
+                  label: Text(l.mediaOpenChannel),
+                  onPressed: () => Navigator.pop(dialog, 'channel'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: Text(l.actionDone),
+          ),
+          FilledButton.icon(
+            icon: const Icon(Icons.play_arrow),
+            label: Text(l.mediaPlayNow),
+            onPressed: () => Navigator.pop(dialog, 'play'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || !current() || action == null) return;
+    switch (action) {
+      case 'play':
+        await _play([entry]);
+      case 'comments':
+        context.push(
+          '/space/${row.spaceId.hex}/${row.publicOnly ? 'public-comments' : 'comments'}?post=${Uri.encodeQueryComponent(row.post.postId)}',
+        );
+      case 'channel':
+        context.push(
+          row.publicOnly
+              ? '/space/${row.spaceId.hex}/public-posts?post=${Uri.encodeQueryComponent(row.post.postId)}'
+              : '/space/${row.spaceId.hex}/posts',
+        );
     }
   }
 
@@ -516,6 +686,21 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
       final state = await _repo.read();
       if (!mounted || !current()) return null;
       final app = ref.read(appControllerProvider.notifier);
+      final publication = entry.videoPublication;
+      final channel = entry.channel;
+      final group = channel == null ? null : ref.read(groupServiceProvider);
+      final subtitles = publication == null || channel == null || group == null
+          ? const <MediaSubtitleOption>[]
+          : videoPublicationSubtitleOptions(
+              details: publication,
+              service: group,
+              messaging: ref.read(messagingServiceProvider),
+              storage: _repo.storage,
+              spaceId: channel.spaceId,
+              postId: channel.post.postId,
+              publicOnly: channel.publicOnly,
+              current: current,
+            );
       final navigation = await Navigator.of(context)
           .push<LibraryQueueNavigation>(
             MaterialPageRoute(
@@ -532,6 +717,8 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
 
                 return VideoPlayerScreen(
                   name: item.title,
+                  sourceName: item.fileName,
+                  subtitleOptions: subtitles,
                   ownerStorage: _repo.storage,
                   audioOnly: item.kind == LibraryMediaKind.audio,
                   fileKey: sourcePath == null ? cid : null,
@@ -789,7 +976,7 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
         snapshot?.playlists.where((p) => p.kind == widget.kind).toList() ??
         <LibraryPlaylist>[];
     final playlist = playlists.where((p) => p.id == _playlistId).firstOrNull;
-    final displayed = filterLibraryMedia(
+    final filtered = filterLibraryMedia(
       entries.values.map((e) => e.item),
       kind: widget.kind,
       filter: playlist != null ? LibraryMediaFilter.all : _filter,
@@ -797,6 +984,20 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
       favorites: snapshot?.favorites ?? {},
       history: snapshot?.history.keys.toSet() ?? {},
     );
+    final tags = <String, String>{
+      for (final e in entries.values)
+        if (e.item.kind == LibraryMediaKind.video)
+          for (final tag in e.item.tags) tag.toLowerCase(): tag,
+    };
+    final currentTag = tags.containsKey(_tag) ? _tag : null;
+    final displayed = _video && currentTag != null && playlist == null
+        ? filtered
+              .where(
+                (item) =>
+                    item.tags.any((tag) => tag.toLowerCase() == currentTag),
+              )
+              .toList()
+        : filtered;
     final visible = {for (final item in displayed) item.key: item};
     final items = playlist == null
         ? displayed
@@ -831,13 +1032,38 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
       appBar: AppBar(
         title: Text(_video ? l.navVideo : l.navMusic),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.settings_outlined),
-            tooltip: l.mediaLibrarySettings,
-            onPressed: busy || snapshot == null
-                ? null
-                : () => _editLibraryOptions(snapshot),
-          ),
+          if (_video)
+            PopupMenuButton<String>(
+              icon: const Icon(Icons.settings_outlined),
+              tooltip: l.mediaLibrarySettings,
+              enabled: !busy,
+              onSelected: (action) {
+                if (action == 'creator') {
+                  context.push('/video/creator');
+                } else if (snapshot != null) {
+                  _editLibraryOptions(snapshot);
+                }
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: 'settings',
+                  enabled: snapshot != null,
+                  child: Text(l.mediaLibrarySettings),
+                ),
+                PopupMenuItem(
+                  value: 'creator',
+                  child: Text(l.mediaCreatorStudio),
+                ),
+              ],
+            )
+          else
+            IconButton(
+              icon: const Icon(Icons.settings_outlined),
+              tooltip: l.mediaLibrarySettings,
+              onPressed: busy || snapshot == null
+                  ? null
+                  : () => _editLibraryOptions(snapshot),
+            ),
           IconButton(
             icon: const Icon(Icons.create_new_folder_outlined),
             tooltip: l.mediaNewPlaylist,
@@ -899,6 +1125,29 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
                 ],
               ),
             ),
+            if (_video && tags.isNotEmpty && playlist == null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: DropdownButton<String>(
+                  isExpanded: true,
+                  value: currentTag ?? '',
+                  items: [
+                    DropdownMenuItem(value: '', child: Text(l.mediaAllTopics)),
+                    for (final tag in tags.entries)
+                      DropdownMenuItem(
+                        value: tag.key,
+                        child: Text(
+                          '#${tag.value}',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: busy
+                      ? null
+                      : (value) =>
+                            setState(() => _tag = value == '' ? null : value),
+                ),
+              ),
             if (playlists.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -1049,9 +1298,16 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
                   final fav = snapshot?.favorites.contains(item.key) ?? false;
                   return ListTile(
                     key: ValueKey(item.key),
-                    leading: Icon(
-                      _video ? Icons.movie_outlined : Icons.music_note_outlined,
-                    ),
+                    leading: entries[item.key]?.videoPublication?.cover != null
+                        ? _LibraryVideoCover(
+                            storage: _repo.storage,
+                            cover: entries[item.key]!.videoPublication!.cover!,
+                          )
+                        : Icon(
+                            _video
+                                ? Icons.movie_outlined
+                                : Icons.music_note_outlined,
+                          ),
                     title: Text(
                       item.title,
                       maxLines: 2,
@@ -1076,8 +1332,12 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
                     trailing: PopupMenuButton<_ItemAction>(
                       enabled: !busy && snapshot != null,
                       icon: Icon(fav ? Icons.favorite : Icons.more_vert),
-                      onSelected: (action) =>
-                          _itemAction(action, item, snapshot!),
+                      onSelected: (action) => _itemAction(
+                        action,
+                        item,
+                        snapshot!,
+                        entry: entries[item.key],
+                      ),
                       itemBuilder: (_) => [
                         PopupMenuItem(
                           value: _ItemAction.favorite,
@@ -1097,6 +1357,11 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
                           value: _ItemAction.playNext,
                           child: Text(l.mediaPlayNext),
                         ),
+                        if (_video && item.source == LibraryMediaSource.channel)
+                          PopupMenuItem(
+                            value: _ItemAction.details,
+                            child: Text(l.mediaVideoDetails),
+                          ),
                         if (item.source == LibraryMediaSource.device)
                           PopupMenuItem(
                             value: _ItemAction.remove,
@@ -1255,6 +1520,88 @@ class _PlaylistEditorState extends State<_PlaylistEditor> {
           child: Text(l.actionSave),
         ),
       ],
+    );
+  }
+}
+
+class _LibraryVideoCover extends ConsumerStatefulWidget {
+  const _LibraryVideoCover({
+    required this.storage,
+    required this.cover,
+    this.large = false,
+    this.loadCover,
+  });
+  final Storage storage;
+  final MediaObject cover;
+  final bool large;
+  final Future<Uint8List?> Function(Future<void> cancelled)? loadCover;
+  @override
+  ConsumerState<_LibraryVideoCover> createState() => _LibraryVideoCoverState();
+}
+
+class _LibraryVideoCoverState extends ConsumerState<_LibraryVideoCover> {
+  late Future<Uint8List?> _bytes;
+  Completer<void>? _cancel;
+  void _startRead() {
+    if (_cancel != null && !_cancel!.isCompleted) _cancel!.complete();
+    final cancel = _cancel = Completer<void>();
+    _bytes =
+        widget.loadCover?.call(cancel.future) ??
+        readHeldVideoCover(widget.storage, widget.cover);
+  }
+
+  @override
+  void dispose() {
+    if (_cancel != null && !_cancel!.isCompleted) _cancel!.complete();
+    super.dispose();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _startRead();
+  }
+
+  @override
+  void didUpdateWidget(covariant _LibraryVideoCover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.storage, widget.storage) ||
+        oldWidget.cover.contentId != widget.cover.contentId) {
+      _startRead();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!identical(ref.watch(storageProvider), widget.storage)) {
+      return const SizedBox.shrink();
+    }
+    return FutureBuilder<Uint8List?>(
+      future: _bytes,
+      builder: (context, snapshot) {
+        final bytes = snapshot.connectionState == ConnectionState.done
+            ? snapshot.data
+            : null;
+        if (bytes == null) {
+          return widget.large &&
+                  snapshot.connectionState != ConnectionState.done
+              ? const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: CircularProgressIndicator(),
+                )
+              : const Icon(Icons.movie_outlined);
+        }
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: Image.memory(
+            bytes,
+            width: widget.large ? 320 : 64,
+            height: widget.large ? 180 : 48,
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => const Icon(Icons.movie_outlined),
+          ),
+        );
+      },
     );
   }
 }

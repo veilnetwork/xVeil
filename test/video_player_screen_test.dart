@@ -85,6 +85,7 @@ Future<Widget> _host(
   void Function(int, int)? onProgress,
   VoidCallback? onCompleted,
   List<MediaSubtitleTrack> subtitleTracks = const [],
+  List<MediaSubtitleOption> subtitleOptions = const [],
 }) async {
   final storage = FakeHvContainer().storage();
   await storage.open(password: 'pw', createIfMissing: true);
@@ -106,6 +107,7 @@ Future<Widget> _host(
         onProgress: onProgress,
         onCompleted: onCompleted,
         subtitleTracks: subtitleTracks,
+        subtitleOptions: subtitleOptions,
       ),
     ),
   );
@@ -261,6 +263,52 @@ void main() {
       await tester.tap(find.text(l.actionCancel));
       await tester.pump(const Duration(milliseconds: 350));
       await tester.pumpWidget(const SizedBox());
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'deferred subtitle selection is cancelled when the player retires',
+    (tester) async {
+      final delayed = Completer<MediaSubtitleTrack?>();
+      final cancellation = Completer<void>();
+      var loads = 0;
+      final host = await _host(
+        buildStandardWebm(frameCount: 6, keyEvery: 3, durationTicks: 60000),
+        subtitleOptions: [
+          MediaSubtitleOption(
+            label: 'Remote.srt',
+            load: (cancelled) {
+              loads++;
+              unawaited(cancelled.then((_) => cancellation.complete()));
+              return delayed.future;
+            },
+          ),
+        ],
+      );
+      await tester.pumpWidget(host);
+      await _settle(tester);
+      final l = AppL10n.of(tester.element(find.byType(VideoPlayerScreen)));
+      await tester.tap(find.byTooltip(l.mediaPlaybackSettings));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.byType(DropdownButton<int>));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.text('Remote.srt').last);
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.text(l.actionDone));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(loads, 1);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      expect(cancellation.isCompleted, isTrue);
+      delayed.complete(
+        MediaSubtitleTrack(
+          label: 'Remote.srt',
+          cues: const [MediaSubtitleCue(0, 60000, 'Retired caption')],
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Retired caption'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
