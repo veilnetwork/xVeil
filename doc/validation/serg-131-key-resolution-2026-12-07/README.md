@@ -108,3 +108,30 @@ Validation on the rebuilt source: 86 resolver tests, 49 certificate-store,
 key-rotation, publication/topology and runtime reconnect tests, and 11
 self-check/republish tests passed (146 in total). All were local isolated
 tests; the runtime fixtures stopped their listeners and runtimes.
+
+## Follow-up: independent network replica
+
+Added a real TCP loopback test with independent runtime directories and three
+ordinary identities: a core, publishing leaf and reading leaf. Built with no
+builtin seeds; meeting points, PEX and NAT discovery were disabled for the
+scenario, and only the test core was configured as a peer. No debug forced
+republish, manually injected records, or shared publisher/reader DHT store.
+
+The core received the publisher's document, instance registry and certificate
+through normal startup publication. The publisher was fully stopped before the
+reader started. The reader then joined the core, used the ordinary certificate
+resolver to obtain the already-published device's certificate, and resolved
+the identity's device family. The test checks all public key bytes and identity
+and instance bindings against the core's retained certificate. The first
+successful run logged a 17 ms device certificate walk on loopback, not a
+production latency measurement.
+
+This is a positive check of replication and resolution over a separate node
+while the original publisher is offline. It does not prove that production
+replicas have the latest certificate for Sergey's existing identity, nor
+does it exercise a production long-lived identity or multiple remote
+replicas. No production seed or application policy was changed.
+
+The independent-core scenario passed twice on the same rebuilt binary, and
+the 86 resolver tests passed again. All three runtimes stopped, and the test
+process exited after each run.
