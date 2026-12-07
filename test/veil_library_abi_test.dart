@@ -5,6 +5,7 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/data/native_libs.dart';
 import 'package:xveil/data/node/veil_library.dart';
 import 'package:veil_flutter/src/native.dart' show VeilAbiContractMismatch;
 
@@ -47,6 +48,27 @@ void main() {
     expect(verifiedVeilLibrary(lib: lib), isNotNull);
   });
 
+  test('cold embedded-node resolution honors the explicit native artifact', () {
+    final path = envLibPath('VEIL_FFI_DYLIB');
+    if (path == null) {
+      markTestSkipped(
+        'set VEIL_FFI_DYLIB to the isolated native test artifact',
+      );
+      return;
+    }
+    debugResetNativeLibHandles();
+    final expected = DynamicLibrary.open(path);
+    final actual = verifiedVeilLibrary();
+    expect(
+      actual
+          .lookup<NativeFunction<Void Function()>>('veil_abi_contract_hash')
+          .address,
+      expected
+          .lookup<NativeFunction<Void Function()>>('veil_abi_contract_hash')
+          .address,
+    );
+  });
+
   test('the node and the tunnel go through the gate, not around it', () {
     // Structural, because the defect was an absence: both call sites resolved
     // the library themselves. A future edit that reintroduces `processLibFor`
@@ -71,6 +93,8 @@ void main() {
 }
 
 DynamicLibrary? _loadOrNull() {
+  final override = openEnvLib('VEIL_FFI_DYLIB');
+  if (override != null) return override;
   for (final name in const [
     'libveilclient_ffi.dylib',
     'libveilclient_ffi.so',

@@ -211,6 +211,20 @@ DynamicLibrary processLibFor(String base) {
   final opened = _openedLibs[base];
   if (opened != null) return opened;
 
+  // A cold desktop caller (including a worker or test isolate) still needs
+  // the same operator-selected library as the UI/plugin. On glibc an earlier
+  // DynamicLibrary.open in another caller does not put its symbols in the
+  // process image. Do not accidentally check that empty image instead of
+  // the explicitly selected, absolute native artifact.
+  if (base == 'veilclient_ffi' &&
+      (Platform.isLinux || Platform.isWindows || Platform.isMacOS)) {
+    final library = openEnvLib('VEIL_FFI_DYLIB');
+    if (library != null) {
+      rememberNativeLib(base, library);
+      return library;
+    }
+  }
+
   if (Platform.isAndroid) {
     final lib = DynamicLibrary.open(nativeLibFileName(base));
     rememberNativeLib(base, lib);

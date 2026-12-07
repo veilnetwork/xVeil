@@ -24,4 +24,4 @@ jobs:
       - name: Build and load isolated native test libraries
         run: bash scripts/prepare_native_tests.sh
       - name: Real certificate and trusted renewal
-        run: flutter test --reporter expanded test/native/trusted_device_renewal_live_test.dart test/native/certificate_restores_the_identity_test.dart
+        run: flutter test --reporter expanded test/native/trusted_device_renewal_live_test.dart test/native/certificate_restores_the_identity_test.dart test/veil_library_abi_test.dart
