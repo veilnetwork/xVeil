@@ -389,7 +389,7 @@ LONGLONG MyPlayer::updateFrame()
 HRESULT MyPlayer::Play(LONGLONG ms)
 {
     if (!m_pEngine) return E_FAIL;
-   	return m_pEngine->Play();
+    return m_pEngine->Play();
 }
 
 HRESULT MyPlayer::Pause()

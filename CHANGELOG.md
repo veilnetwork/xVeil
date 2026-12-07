@@ -8,6 +8,36 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+## [0.13.131] - 2026-12-07
+
+### Added
+
+- Trust this device for recovery-certificate renewal, and explicitly choose
+  trust during recovery. Reissue a certificate for the same identity with a
+  generated code, a user-selected password, or an explicitly unprotected
+  bearer file. Old offline copies remain valid.
+- Separate Video and Music libraries with local private imports, cloud and
+  channel media, search, favorites, playback history, playlists, resumable
+  queues, shuffle and repeat.
+- Music metadata, artist/album/genre filters, compact player and opt-in
+  background playback that still respects identity privacy.
+- Video creator tools for signed channel publications, including cover,
+  description, tags, scheduled publishing and optional SRT/VTT subtitles.
+- Playback timeline, speed, volume, external subtitles and actual audio
+  track selection on supported system backends. Windows uses Media Foundation;
+  Linux can optionally use its installed GStreamer codecs and embedded tracks.
+
+### Fixed
+
+- Keep local data export available when the device certificate is expired
+  or the network cannot start. Preserve trusted-device choice safely across
+  recovery and restart.
+- Keep mobile modal controls above system navigation and keyboard insets.
+- Improve direct file transfer progress and throughput, including Windows
+  loopback QUIC, bounded stream admission and independent transfer recovery.
+- Recover interrupted storage, shared-document and attachment operations
+  without blocking unrelated work or losing pending changes.
+
 ## [0.13.130] - 2026-12-06
 
 ### Fixed
