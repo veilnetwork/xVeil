@@ -2700,6 +2700,46 @@ class AppL10nEn extends AppL10n {
       'Only the list is removed. Its media files are kept.';
 
   @override
+  String get mediaPlaybackSettings => 'Playback settings';
+
+  @override
+  String get mediaPlaybackSpeed => 'Speed';
+
+  @override
+  String get mediaPlaybackVolume => 'Volume';
+
+  @override
+  String get mediaAudioTrack => 'Audio track';
+
+  @override
+  String mediaTrackNumber(int number) {
+    return 'Track $number';
+  }
+
+  @override
+  String get mediaSubtitles => 'Subtitles';
+
+  @override
+  String get mediaSubtitlesOff => 'Off';
+
+  @override
+  String get mediaLoadSubtitles => 'Open subtitles (SRT, VTT)';
+
+  @override
+  String get mediaSubtitleFailed =>
+      'Could not read the subtitle file. Use a UTF-8 SRT or VTT file up to 2 MB.';
+
+  @override
+  String get mediaPlaybackSettingFailed =>
+      'The player could not apply a playback setting.';
+
+  @override
+  String get mediaFullView => 'Expand player';
+
+  @override
+  String get mediaExitFullView => 'Exit expanded view';
+
+  @override
   String get navMenuTiles => 'Menu';
 
   @override

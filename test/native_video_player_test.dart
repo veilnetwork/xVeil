@@ -55,7 +55,7 @@ class _FakeFactory {
   }
 }
 
-class _FakeAudio implements VoicePlayer {
+class _FakeAudio implements VolumeVoicePlayer {
   _FakeAudio({this.startOk = true, this.durMs = 2000});
   final bool startOk;
   final int durMs;
@@ -95,7 +95,21 @@ class _FakeAudio implements VoicePlayer {
   }
 
   @override
-  Future<void> setSpeed(double s) async {}
+  Future<void> setSpeed(double s) async {
+    speed = s;
+  }
+
+  double speed = 1.0;
+  double volume = 1.0;
+  bool refuseVolume = false;
+  @override
+  bool get supportsVolume => true;
+  @override
+  Future<bool> setVolume(double value) async {
+    if (refuseVolume) return false;
+    volume = value;
+    return true;
+  }
 
   @override
   Future<int> positionMs() async => await positionGate?.future ?? pos;
@@ -196,6 +210,55 @@ void main() {
       expect(p.isPlaying, isTrue, reason: 'video still plays');
       await Future<void>.delayed(const Duration(milliseconds: 120));
       expect(p.positionMs, greaterThan(0), reason: 'stopwatch clock running');
+    },
+  );
+
+  test('audio speed and volume are applied to the actual clock/sink', () async {
+    final audio = _FakeAudio();
+    final p = (await NativeVideoPlayer.open(
+      clip(withAudio: true),
+      frameFactory: _FakeFactory().call,
+      audioFactory: (_) async => audio,
+    ))!;
+    addTearDown(p.dispose);
+    await p.play();
+    await p.setSpeed(1.5);
+    expect(audio.speed, 1.5);
+    expect(p.speed, 1.5);
+    expect(await p.setVolume(0.25), isTrue);
+    expect(audio.volume, 0.25);
+    expect(p.volume, 0.25);
+    audio.refuseVolume = true;
+    expect(await p.setVolume(0.7), isFalse);
+    expect(p.volume, 0.25);
+    expect(p.isPlaying, isTrue);
+    expect(await p.setVolume(double.nan), isFalse);
+  });
+
+  test(
+    'silent playback anchors before a rate change and preserves seeks',
+    () async {
+      final p = (await NativeVideoPlayer.open(
+        buildStandardWebm(frameCount: 6, keyEvery: 3, durationTicks: 60000),
+        frameFactory: _FakeFactory().call,
+        audioFactory: _noAudio,
+      ))!;
+      addTearDown(p.dispose);
+      await p.seekMs(10000);
+      await p.setSpeed(2);
+      expect(p.positionMs, 10000);
+      expect(p.speed, 2);
+      await p.play();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await p.pause();
+      final paused = p.positionMs;
+      expect(paused, greaterThan(10100));
+      await p.setSpeed(0.5);
+      expect(p.positionMs, paused);
+      await p.seekMs(30000);
+      expect(p.positionMs, 30000);
+      await p.setSpeed(1);
+      expect(p.positionMs, 30000);
     },
   );
 

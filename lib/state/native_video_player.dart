@@ -40,7 +40,8 @@ import '../core/log.dart';
 import 'owned_playback.dart';
 import 'vnote_play_controller.dart'
     show VnoteFramePlayer, VnoteFramePlayerFactory;
-import 'voice_play_controller.dart' show VoicePlayer, VoicePlayerFactory;
+import 'voice_play_controller.dart'
+    show VoicePlayer, VoicePlayerFactory, VolumeVoicePlayer;
 
 /// Compressed budget of one native frame window (whole GOPs). The native
 /// player copies its container, so this caps native RAM regardless of the
@@ -90,6 +91,8 @@ class NativeVideoPlayer extends ChangeNotifier {
   bool _audioStarted = false;
   final Stopwatch _silent = Stopwatch();
   int _silentBaseMs = 0;
+  double _speed = 1.0;
+  double _volume = 1.0;
 
   Timer? _poll;
   bool _ticking = false;
@@ -195,6 +198,12 @@ class NativeVideoPlayer extends ChangeNotifier {
 
   int get positionMs => _positionMs;
   int get durationMs => _durationMs;
+  double get speed => _speed;
+  double? get volume {
+    final audio = _audio;
+    return audio is VolumeVoicePlayer && audio.supportsVolume ? _volume : null;
+  }
+
   bool get isPlaying => _operations.active && !_paused && !_ended;
   bool get ended => _ended;
   bool get failed => _failed;
@@ -210,6 +219,59 @@ class NativeVideoPlayer extends ChangeNotifier {
   Future<void> pause() => _command(_pause);
   Future<void> togglePlay() => _command(() => isPlaying ? _pause() : _play());
   Future<void> seekMs(int ms) => _command(() => _seek(ms));
+  Future<bool> setSpeed(double value) async {
+    if (!value.isFinite || value < 0.5 || value > 2.0) return false;
+    var applied = false;
+    await _command(() async {
+      if (!_operations.active) return;
+      if (value == _speed) {
+        applied = true;
+        return;
+      }
+      final audio = _audio;
+      if (audio != null) {
+        final ok = await _operations.observe(() async {
+          await audio.setSpeed(value);
+          return true;
+        });
+        if (ok != true) return;
+      }
+      if (!_operations.active) return;
+      if (!_clockIsAudio) {
+        // Anchor in media time using the OLD speed before changing it.
+        // Otherwise every rate change jumps relative to the last seek.
+        _positionMs = _silentPosition();
+        _speed = value;
+        _startSilentFrom(_positionMs);
+      } else {
+        _speed = value;
+      }
+      applied = true;
+      notifyListeners();
+    });
+    return applied;
+  }
+
+  Future<bool> setVolume(double value) async {
+    if (!value.isFinite || value < 0 || value > 1) return false;
+    var changed = false;
+    await _command(() async {
+      final audio = _audio;
+      if (!_operations.active ||
+          audio is! VolumeVoicePlayer ||
+          !audio.supportsVolume) {
+        return;
+      }
+      final applied = await _operations.observe(() => audio.setVolume(value));
+      if (applied == true && _operations.active) {
+        _volume = value;
+        changed = true;
+        notifyListeners();
+      }
+    });
+    return changed;
+  }
+
   Future<void> seekFraction(double fraction) => fraction.isFinite
       ? seekMs((_durationMs * fraction.clamp(0.0, 1.0)).round())
       : Future.value();
@@ -271,8 +333,9 @@ class NativeVideoPlayer extends ChangeNotifier {
     final audio = _audio;
     if (audio != null && !await _audioCommand(audio.pause)) return;
     if (!_operations.active) return;
+    if (!_clockIsAudio) _positionMs = _silentPosition();
     _paused = true;
-    _silent.stop();
+    _startSilentFrom(_positionMs);
     notifyListeners();
   }
 
@@ -298,6 +361,10 @@ class NativeVideoPlayer extends ChangeNotifier {
     _retargetFrames(target);
     if (_operations.active) notifyListeners();
   }
+
+  int _silentPosition() =>
+      (_silentBaseMs + (_silent.elapsedMicroseconds * _speed / 1000).round())
+          .clamp(0, _durationMs);
 
   void _startSilentFrom(int ms) {
     _silentBaseMs = ms;
@@ -334,7 +401,7 @@ class NativeVideoPlayer extends ChangeNotifier {
           _startSilentFrom(pos);
         }
       } else {
-        pos = _silentBaseMs + _silent.elapsedMilliseconds;
+        pos = _silentPosition();
         if (pos >= _durationMs && !_paused) {
           _finish();
           return;

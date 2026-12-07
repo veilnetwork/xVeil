@@ -2724,6 +2724,46 @@ class AppL10nEs extends AppL10n {
       'Solo se elimina la lista; se conservan los archivos.';
 
   @override
+  String get mediaPlaybackSettings => 'Ajustes de reproducción';
+
+  @override
+  String get mediaPlaybackSpeed => 'Velocidad';
+
+  @override
+  String get mediaPlaybackVolume => 'Volumen';
+
+  @override
+  String get mediaAudioTrack => 'Pista de audio';
+
+  @override
+  String mediaTrackNumber(int number) {
+    return 'Pista $number';
+  }
+
+  @override
+  String get mediaSubtitles => 'Subtítulos';
+
+  @override
+  String get mediaSubtitlesOff => 'Desactivados';
+
+  @override
+  String get mediaLoadSubtitles => 'Abrir subtítulos (SRT, VTT)';
+
+  @override
+  String get mediaSubtitleFailed =>
+      'No se pudo leer el archivo de subtítulos. Usa SRT o VTT en UTF-8 de hasta 2 MB.';
+
+  @override
+  String get mediaPlaybackSettingFailed =>
+      'El reproductor no pudo aplicar un ajuste.';
+
+  @override
+  String get mediaFullView => 'Expandir reproductor';
+
+  @override
+  String get mediaExitFullView => 'Salir de vista ampliada';
+
+  @override
   String get navMenuTiles => 'Menú';
 
   @override

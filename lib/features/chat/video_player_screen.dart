@@ -14,6 +14,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -24,6 +25,7 @@ import '../../l10n/app_localizations.dart';
 import '../../data/range_sources.dart';
 import '../../data/storage/storage.dart';
 import '../../domain/range_source.dart';
+import '../../domain/media_subtitles.dart';
 import '../../state/media_stream_server.dart';
 import '../../state/native_video_player.dart';
 import '../../state/owned_playback.dart';
@@ -44,6 +46,7 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
     this.initialPositionMs = 0,
     this.onProgress,
     this.onCompleted,
+    this.subtitleTracks = const [],
   }) : assert((fileKey == null) != (sourcePath == null));
 
   /// Blob key, exactly like the image preview keys it (fileId when held,
@@ -58,6 +61,7 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
   final int initialPositionMs;
   final void Function(int positionMs, int durationMs)? onProgress;
   final VoidCallback? onCompleted;
+  final List<MediaSubtitleTrack> subtitleTracks;
 
   /// The storage captured when the user requested the route, before the
   /// navigator gets a chance to build it under another identity.
@@ -111,6 +115,220 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   final _reportClock = Stopwatch()..start();
   bool _reportedCompletion = false;
   bool _progressReady = false;
+  bool _fullView = false;
+  bool _settingsOpen = false;
+  Route<dynamic>? _settingsRoute;
+  late final List<MediaSubtitleTrack> _captionTracks = [
+    ...widget.subtitleTracks,
+  ];
+  MediaSubtitleTrack? _caption;
+
+  void _toggleFullView() {
+    if (_isCurrent) setState(() => _fullView = !_fullView);
+  }
+
+  Future<void> _loadSubtitleFile() async {
+    if (!_isCurrent) return;
+    final l = AppL10n.of(context);
+    try {
+      if (_captionTracks.length >= 16) {
+        _playerMessage(l.mediaSubtitleFailed);
+        return;
+      }
+      final result = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['srt', 'vtt'],
+        allowMultiple: false,
+        withData: false,
+      );
+      if (!_isCurrent || result == null || result.files.isEmpty) return;
+      final file = result.files.single;
+      if (file.path == null) throw const FormatException('subtitle path');
+      final source = await fileRangeSource(file.path!);
+      if (source == null) throw const FormatException('subtitle unavailable');
+      try {
+        if (!_isCurrent) return;
+        if (source.size <= 0 || source.size > maxMediaSubtitleBytes) {
+          throw const FormatException('subtitle size');
+        }
+        final bytes = await source.read(0, source.size);
+        if (!_isCurrent) return;
+        if (bytes == null || bytes.length != source.size) {
+          throw const FormatException('subtitle read');
+        }
+        final parsed = MediaSubtitleTrack.parse(file.name, bytes);
+        setState(() {
+          _captionTracks.add(parsed);
+          _caption = parsed;
+        });
+      } finally {
+        await source.dispose();
+      }
+    } catch (_) {
+      if (_isCurrent) _playerMessage(l.mediaSubtitleFailed);
+    }
+  }
+
+  void _playerMessage(String message) {
+    if (mounted) {
+      ScaffoldMessenger.maybeOf(
+        context,
+      )?.showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  Future<void> _openSettings() async {
+    if (!_isCurrent || _settingsOpen) return;
+    final c = _controller;
+    final n = _native;
+    if (c == null && n == null) return;
+    _settingsOpen = true;
+    final l = AppL10n.of(context);
+    try {
+      List<VideoAudioTrack> tracks = [];
+      if (c != null) {
+        try {
+          if (c.isAudioTrackSupportAvailable()) {
+            final unique = <String>{};
+            tracks =
+                (await _attempt.observe(c.getAudioTracks) ??
+                        <VideoAudioTrack>[])
+                    .where((track) => unique.add(track.id))
+                    .take(128)
+                    .toList();
+          }
+        } catch (_) {
+          // Optional metadata must not prevent the other playback controls.
+        }
+      }
+      if (!_isCurrent || !mounted) return;
+      final selected = tracks.where((t) => t.isSelected).firstOrNull?.id;
+      final initial = _PlayerOptions(
+        speed: c?.value.playbackSpeed ?? n!.speed,
+        volume: c?.value.volume ?? n?.volume,
+        audioTrack: selected,
+        caption: _caption,
+      );
+      final result = await showDialog<_PlayerOptions>(
+        context: context,
+        builder: (dialog) {
+          _settingsRoute = ModalRoute.of(dialog);
+          return Consumer(
+            builder: (context, dialogRef, _) {
+              if (!identical(dialogRef.watch(storageProvider), _storage) ||
+                  _retired.isCompleted) {
+                return const SizedBox.shrink();
+              }
+              return _PlayerSettingsDialog(
+                initial: initial,
+                tracks: tracks,
+                captions: _captionTracks,
+                audioOnly: widget.audioOnly,
+              );
+            },
+          );
+        },
+      );
+      _settingsRoute = null;
+      if (!_isCurrent || result == null) return;
+      setState(() => _caption = result.caption);
+      if (n != null && identical(n, _native)) {
+        final rateApplied = await n.setSpeed(result.speed);
+        if (_isCurrent && !rateApplied) {
+          _playerMessage(l.mediaPlaybackSettingFailed);
+        }
+        if (_isCurrent &&
+            result.volume != null &&
+            result.volume != n.volume &&
+            !await n.setVolume(result.volume!)) {
+          if (_isCurrent) _playerMessage(l.mediaPlaybackSettingFailed);
+        }
+      } else if (c != null && identical(c, _controller)) {
+        // Optional settings must not stop an otherwise working player merely
+        // because its backend refuses a track/rate/volume change.
+        await _attempt.enqueue(() async {
+          if (!_isCurrent || !identical(c, _controller)) return;
+          bool stillCurrent() => _isCurrent && identical(c, _controller);
+          Future<bool> apply(
+            Future<void> Function() change, {
+            Future<void> Function()? rollback,
+          }) async {
+            if (!stillCurrent()) return false;
+            final ok = await _attempt.observe(() async {
+              try {
+                await change();
+                return true;
+              } catch (_) {
+                // video_player updates its ValueNotifier before the host
+                // acknowledges. Restore the previous value on explicit
+                // refusal; do not send a rollback against a retired player.
+                if (rollback != null && stillCurrent()) {
+                  try {
+                    await rollback();
+                  } catch (_) {}
+                }
+                return false;
+              }
+            });
+            return ok == true && stillCurrent();
+          }
+
+          final oldRate = c.value.playbackSpeed;
+          final oldVolume = c.value.volume;
+          var ok = true;
+          if (result.speed != oldRate) {
+            ok = await apply(
+              () => c.setPlaybackSpeed(result.speed),
+              rollback: () => c.setPlaybackSpeed(oldRate),
+            );
+          }
+          if (ok && result.volume != null && result.volume != oldVolume) {
+            ok = await apply(
+              () => c.setVolume(result.volume!),
+              rollback: () => c.setVolume(oldVolume),
+            );
+          }
+          if (ok &&
+              result.audioTrack != null &&
+              result.audioTrack != selected) {
+            ok = await apply(() => c.selectAudioTrack(result.audioTrack!));
+            if (ok) {
+              final refreshed = await _attempt.observe(c.getAudioTracks);
+              ok =
+                  refreshed?.any(
+                    (t) => t.id == result.audioTrack && t.isSelected,
+                  ) ==
+                  true;
+            }
+          }
+          if (stillCurrent() && !ok) {
+            _playerMessage(l.mediaPlaybackSettingFailed);
+          }
+        });
+      }
+      if (_isCurrent && result.loadCaption) await _loadSubtitleFile();
+    } catch (_) {
+      if (_isCurrent) _playerMessage(l.mediaPlaybackSettingFailed);
+    } finally {
+      _settingsOpen = false;
+      _settingsRoute = null;
+      // A playlist item can finish while its settings dialog or subtitle
+      // picker has focus. Deliver completion only after those close.
+      if (_isCurrent) {
+        final value = _controller?.value;
+        final player = _native;
+        if (value?.isCompleted == true) {
+          _reportProgress(
+            value!.position.inMilliseconds,
+            value.duration.inMilliseconds,
+            ended: true,
+          );
+        } else if (player?.ended == true) {
+          _reportProgress(player!.positionMs, player.durationMs, ended: true);
+        }
+      }
+    }
+  }
 
   void _reportProgress(
     int position,
@@ -146,11 +364,14 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     }
     if (notifyCompletion &&
         ended &&
+        !_settingsOpen &&
         !_reportedCompletion &&
         widget.onCompleted != null) {
-      _reportedCompletion = true;
       scheduleMicrotask(() {
-        if (_isCurrent) widget.onCompleted!();
+        if (_isCurrent && !_settingsOpen && !_reportedCompletion) {
+          _reportedCompletion = true;
+          widget.onCompleted!();
+        }
       });
     }
   }
@@ -437,6 +658,14 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   void _retirePlayback() {
     if (_retired.isCompleted) return;
     _retired.complete();
+    final dialog = _settingsRoute;
+    _settingsRoute = null;
+    if (dialog != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (dialog.isActive) dialog.navigator?.removeRoute(dialog);
+      });
+    }
+
     _releasePlayback();
   }
 
@@ -523,12 +752,14 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     final l = AppL10n.of(context);
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-        title: Text(widget.name, overflow: TextOverflow.ellipsis),
-      ),
-      body: _body(l),
+      appBar: _fullView
+          ? null
+          : AppBar(
+              backgroundColor: Colors.black,
+              foregroundColor: Colors.white,
+              title: Text(widget.name, overflow: TextOverflow.ellipsis),
+            ),
+      body: SafeArea(top: _fullView, bottom: false, child: _body(l)),
     );
   }
 
@@ -546,28 +777,48 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       );
     }
     final native = _native;
-    if (native != null) return _NativeVideoBody(player: native);
+    if (native != null) {
+      return _NativeVideoBody(
+        player: native,
+        caption: _caption,
+        fullView: _fullView,
+        onSettings: _openSettings,
+        onFullView: widget.audioOnly ? null : _toggleFullView,
+      );
+    }
     final c = _controller;
     if (c == null) return const Center(child: CircularProgressIndicator());
     return Column(
       children: [
         Expanded(
-          child: Center(
-            child: AspectRatio(
-              aspectRatio: c.value.aspectRatio == 0
-                  ? 16 / 9
-                  : c.value.aspectRatio,
-              child: GestureDetector(
-                onTap: () => unawaited(_togglePlatform(c)),
-                child: widget.audioOnly
-                    ? const Icon(
-                        Icons.music_note_outlined,
-                        size: 100,
-                        color: Colors.white70,
-                      )
-                    : VideoPlayer(c),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Center(
+                child: AspectRatio(
+                  aspectRatio: c.value.aspectRatio == 0
+                      ? 16 / 9
+                      : c.value.aspectRatio,
+                  child: GestureDetector(
+                    onTap: () => unawaited(_togglePlatform(c)),
+                    child: widget.audioOnly
+                        ? const Icon(
+                            Icons.music_note_outlined,
+                            size: 100,
+                            color: Colors.white70,
+                          )
+                        : VideoPlayer(c),
+                  ),
+                ),
               ),
-            ),
+              if (!widget.audioOnly && _caption != null)
+                ValueListenableBuilder<VideoPlayerValue>(
+                  valueListenable: c,
+                  builder: (_, value, _) => _SubtitleOverlay(
+                    text: _caption?.textAt(value.position.inMilliseconds) ?? '',
+                  ),
+                ),
+            ],
           ),
         ),
         // Controls: scrubber + play/pause + position.
@@ -602,6 +853,9 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                         ),
                       ),
                       onToggle: () => unawaited(_togglePlatform(c)),
+                      onSettings: _openSettings,
+                      onFullView: widget.audioOnly ? null : _toggleFullView,
+                      fullView: _fullView,
                     );
                   },
                 ),
@@ -621,10 +875,15 @@ class _PlatformVideoControls extends StatefulWidget {
     required this.value,
     required this.onSeek,
     required this.onToggle,
+    required this.onSettings,
+    required this.onFullView,
+    required this.fullView,
   });
   final VideoPlayerValue value;
   final ValueChanged<double> onSeek;
-  final VoidCallback onToggle;
+  final VoidCallback onToggle, onSettings;
+  final VoidCallback? onFullView;
+  final bool fullView;
   @override
   State<_PlatformVideoControls> createState() => _PlatformVideoControlsState();
 }
@@ -658,6 +917,9 @@ class _PlatformVideoControlsState extends State<_PlatformVideoControls> {
           position: v.position,
           duration: v.duration,
           onToggle: widget.onToggle,
+          onSettings: widget.onSettings,
+          onFullView: widget.onFullView,
+          fullView: widget.fullView,
         ),
       ],
     );
@@ -666,9 +928,19 @@ class _PlatformVideoControlsState extends State<_PlatformVideoControls> {
 
 /// The Linux body: frames from the native player, transport off its state.
 class _NativeVideoBody extends StatefulWidget {
-  const _NativeVideoBody({required this.player});
+  const _NativeVideoBody({
+    required this.player,
+    required this.caption,
+    required this.fullView,
+    required this.onSettings,
+    required this.onFullView,
+  });
 
   final NativeVideoPlayer player;
+  final MediaSubtitleTrack? caption;
+  final bool fullView;
+  final VoidCallback onSettings;
+  final VoidCallback? onFullView;
 
   @override
   State<_NativeVideoBody> createState() => _NativeVideoBodyState();
@@ -723,6 +995,10 @@ class _NativeVideoBodyState extends State<_NativeVideoBody> {
                               ? Icons.movie_outlined
                               : Icons.music_note_outlined,
                         ),
+                        if (widget.caption != null)
+                          _SubtitleOverlay(
+                            text: widget.caption!.textAt(p.positionMs),
+                          ),
                         if (p.ended)
                           const ColoredBox(
                             color: Colors.black38,
@@ -770,6 +1046,9 @@ class _NativeVideoBodyState extends State<_NativeVideoBody> {
                       position: position,
                       duration: duration,
                       onToggle: () => unawaited(p.togglePlay()),
+                      onSettings: widget.onSettings,
+                      onFullView: widget.onFullView,
+                      fullView: widget.fullView,
                     ),
                   ],
                 ),
@@ -789,15 +1068,21 @@ class _ControlsRow extends StatelessWidget {
     required this.position,
     required this.duration,
     required this.onToggle,
+    required this.onSettings,
+    required this.onFullView,
+    required this.fullView,
   });
 
   final bool playing;
   final Duration position;
   final Duration duration;
-  final VoidCallback onToggle;
+  final VoidCallback onToggle, onSettings;
+  final VoidCallback? onFullView;
+  final bool fullView;
 
   @override
   Widget build(BuildContext context) {
+    final l = AppL10n.of(context);
     return Row(
       children: [
         IconButton(
@@ -809,6 +1094,20 @@ class _ControlsRow extends StatelessWidget {
           '${_fmt(position)} / ${_fmt(duration)}',
           style: const TextStyle(color: Colors.white70, fontSize: 12),
         ),
+        const Spacer(),
+        IconButton(
+          color: Colors.white,
+          icon: const Icon(Icons.settings_outlined),
+          tooltip: l.mediaPlaybackSettings,
+          onPressed: onSettings,
+        ),
+        if (onFullView != null)
+          IconButton(
+            color: Colors.white,
+            tooltip: fullView ? l.mediaExitFullView : l.mediaFullView,
+            icon: Icon(fullView ? Icons.fullscreen_exit : Icons.fullscreen),
+            onPressed: onFullView,
+          ),
       ],
     );
   }
@@ -818,5 +1117,192 @@ class _ControlsRow extends StatelessWidget {
     final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
     final h = d.inHours;
     return h > 0 ? '$h:$m:$s' : '$m:$s';
+  }
+}
+
+class _SubtitleOverlay extends StatelessWidget {
+  const _SubtitleOverlay({required this.text});
+  final String text;
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: Align(
+      alignment: Alignment.bottomCenter,
+      child: text.isEmpty
+          ? const SizedBox.shrink()
+          : Container(
+              margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              color: Colors.black87,
+              child: Text(
+                text,
+                textAlign: TextAlign.center,
+                maxLines: 6,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white, fontSize: 16),
+              ),
+            ),
+    ),
+  );
+}
+
+class _PlayerOptions {
+  const _PlayerOptions({
+    required this.speed,
+    this.volume,
+    this.audioTrack,
+    this.caption,
+    this.loadCaption = false,
+  });
+  final double speed;
+  final double? volume;
+  final String? audioTrack;
+  final MediaSubtitleTrack? caption;
+  final bool loadCaption;
+}
+
+class _PlayerSettingsDialog extends StatefulWidget {
+  const _PlayerSettingsDialog({
+    required this.initial,
+    required this.tracks,
+    required this.captions,
+    required this.audioOnly,
+  });
+  final _PlayerOptions initial;
+  final List<VideoAudioTrack> tracks;
+  final List<MediaSubtitleTrack> captions;
+  final bool audioOnly;
+  @override
+  State<_PlayerSettingsDialog> createState() => _PlayerSettingsDialogState();
+}
+
+class _PlayerSettingsDialogState extends State<_PlayerSettingsDialog> {
+  late double _speed = widget.initial.speed;
+  late double? _volume = widget.initial.volume;
+  late String? _audioTrack = widget.initial.audioTrack;
+  late MediaSubtitleTrack? _caption = widget.initial.caption;
+
+  _PlayerOptions _result({bool loadCaption = false}) => _PlayerOptions(
+    speed: _speed,
+    volume: _volume,
+    audioTrack: _audioTrack,
+    caption: _caption,
+    loadCaption: loadCaption,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppL10n.of(context);
+    final speeds = <double>{0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, _speed}.toList()
+      ..sort();
+    return AlertDialog(
+      title: Text(l.mediaPlaybackSettings),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(l.mediaPlaybackSpeed),
+              DropdownButton<double>(
+                isExpanded: true,
+                value: _speed,
+                items: [
+                  for (final speed in speeds)
+                    DropdownMenuItem(value: speed, child: Text('$speed×')),
+                ],
+                onChanged: (value) {
+                  if (value != null) setState(() => _speed = value);
+                },
+              ),
+              if (_volume != null) ...[
+                Text('${l.mediaPlaybackVolume} · ${(_volume! * 100).round()}%'),
+                Slider(
+                  value: _volume!.clamp(0.0, 1.0),
+                  onChanged: (value) => setState(() => _volume = value),
+                ),
+              ],
+              if (widget.tracks.length > 1) ...[
+                Text(l.mediaAudioTrack),
+                DropdownButton<String>(
+                  isExpanded: true,
+                  value: _audioTrack,
+                  hint: Text(l.mediaAudioTrack),
+                  items: [
+                    for (final (i, track) in widget.tracks.indexed)
+                      DropdownMenuItem(
+                        value: track.id,
+                        child: Text(
+                          [
+                            if (track.label?.isNotEmpty == true)
+                              track.label!
+                            else
+                              l.mediaTrackNumber(i + 1),
+                            if (track.language?.isNotEmpty == true)
+                              track.language!,
+                          ].join(' · '),
+                          overflow: TextOverflow.ellipsis,
+                          maxLines: 1,
+                        ),
+                      ),
+                  ],
+                  onChanged: (value) => setState(() => _audioTrack = value),
+                ),
+              ],
+              if (!widget.audioOnly) ...[
+                Text(l.mediaSubtitles),
+                if (widget.captions.isNotEmpty)
+                  DropdownButton<int>(
+                    isExpanded: true,
+                    value: _caption == null
+                        ? 0
+                        : widget.captions.indexOf(_caption!) + 1,
+                    items: [
+                      DropdownMenuItem(
+                        value: 0,
+                        child: Text(l.mediaSubtitlesOff),
+                      ),
+                      for (final (index, track) in widget.captions.indexed)
+                        DropdownMenuItem(
+                          value: index + 1,
+                          child: Text(
+                            track.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        setState(
+                          () => _caption = value == 0
+                              ? null
+                              : widget.captions[value - 1],
+                        );
+                      }
+                    },
+                  ),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.subtitles_outlined),
+                  onPressed: () =>
+                      Navigator.pop(context, _result(loadCaption: true)),
+                  label: Text(l.mediaLoadSubtitles),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(l.actionCancel),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _result()),
+          child: Text(l.actionDone),
+        ),
+      ],
+    );
   }
 }

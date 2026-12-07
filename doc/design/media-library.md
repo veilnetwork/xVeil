@@ -94,3 +94,26 @@ This baseline does not yet qualify the platform codec matrix, advanced
 playback controls, track/subtitle selection, music queue modes or creator
 workflow. Those are separate release gates, not asserted by the library UI
 tests.
+
+## Playback controls
+
+The common player has a settings dialog for actual playback rate
+(0.5–2x), per-player volume where supported, enumerated audio tracks
+and textual SRT/WebVTT subtitles. Native video rate uses the audio clock or
+an anchored rate-adjusted silent clock. Volume is a native per-player gain,
+not a change to system audio. The platform track selection is read back
+after a command; an unconfirmed optional change is reported without ending
+playback. The viewer can expand the video within the app and load UTF-8
+subtitles from a local file. Captions are bounded and rendered as text over
+the current playback position, independent of the decoder. A playlist
+completion event is deferred while the settings dialog or subtitle picker
+owns focus.
+
+This slice uses video_player 2.13 audio-track APIs on supported platforms
+and a new additive Veil native volume symbol. macOS engine provenance was
+verified against the current source digest, 108 required symbols matched,
+and a real native player accepted/rejected the expected gain values without
+opening a microphone or speaker. The native WebM multi-track demux,
+embedded captions, broad desktop codec support and persistent/creator
+subtitle associations still require qualification. The current expanded
+view is in-app, not a system window-mode change.

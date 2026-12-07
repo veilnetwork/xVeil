@@ -45,8 +45,15 @@ abstract class VoicePlayer {
   Future<void> dispose();
 }
 
+/// Optional per-player volume, implemented by engines which can change
+/// playback gain without touching the operating system's master volume.
+abstract interface class VolumeVoicePlayer implements VoicePlayer {
+  bool get supportsVolume;
+  Future<bool> setVolume(double volume);
+}
+
 /// The real player: native Opus->WAV decode, loopback serve, video_player.
-class _WavVoicePlayer implements VoicePlayer {
+class _WavVoicePlayer implements VolumeVoicePlayer {
   _WavVoicePlayer._(this._server, this._c);
 
   final LocalMediaServer _server;
@@ -101,6 +108,13 @@ class _WavVoicePlayer implements VoicePlayer {
   Future<void> seekMs(int ms) => _c.seekTo(Duration(milliseconds: ms));
   @override
   Future<void> setSpeed(double speed) => _c.setPlaybackSpeed(speed);
+  @override
+  bool get supportsVolume => true;
+  @override
+  Future<bool> setVolume(double volume) async {
+    await _c.setVolume(volume);
+    return true;
+  }
 
   @override
   Future<int> positionMs() async =>
@@ -130,7 +144,7 @@ class _WavVoicePlayer implements VoicePlayer {
 /// (Linux): play through libveil_media's own decoder + ADM speaker — the
 /// clip is decoded to PCM in RAM and pulled by the platform audio thread,
 /// so nothing plaintext touches disk and no OS media framework is needed.
-class _NativeVoicePlayer implements VoicePlayer {
+class _NativeVoicePlayer implements VolumeVoicePlayer {
   _NativeVoicePlayer._(this._p);
 
   final VeilAudioPlayer _p;
@@ -150,7 +164,14 @@ class _NativeVoicePlayer implements VoicePlayer {
   @override
   Future<void> seekMs(int ms) async => _p.seekMs(ms);
   @override
-  Future<void> setSpeed(double speed) async => _p.setSpeed(speed);
+  Future<void> setSpeed(double speed) async {
+    if (!_p.setSpeed(speed)) throw StateError('native playback rate rejected');
+  }
+
+  @override
+  bool get supportsVolume => _p.supportsVolume;
+  @override
+  Future<bool> setVolume(double volume) async => _p.setVolume(volume);
   @override
   Future<int> positionMs() async => _p.positionMs;
   @override
@@ -165,8 +186,9 @@ class _NativeVoicePlayer implements VoicePlayer {
 typedef VoicePlayerFactory = Future<VoicePlayer?> Function(Uint8List bytes);
 
 final voicePlayerFactoryProvider = Provider<VoicePlayerFactory>(
-  (ref) =>
-      Platform.isLinux ? _NativeVoicePlayer.create : _WavVoicePlayer.create,
+  (ref) => Platform.isLinux || Platform.isWindows
+      ? _NativeVoicePlayer.create
+      : _WavVoicePlayer.create,
 );
 
 /// The available speeds, cycled by the bubble's speed chip.

@@ -4682,6 +4682,78 @@ abstract class AppL10n {
   /// **'Only the list is removed. Its media files are kept.'**
   String get mediaDeletePlaylistBody;
 
+  /// No description provided for @mediaPlaybackSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Playback settings'**
+  String get mediaPlaybackSettings;
+
+  /// No description provided for @mediaPlaybackSpeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Speed'**
+  String get mediaPlaybackSpeed;
+
+  /// No description provided for @mediaPlaybackVolume.
+  ///
+  /// In en, this message translates to:
+  /// **'Volume'**
+  String get mediaPlaybackVolume;
+
+  /// No description provided for @mediaAudioTrack.
+  ///
+  /// In en, this message translates to:
+  /// **'Audio track'**
+  String get mediaAudioTrack;
+
+  /// No description provided for @mediaTrackNumber.
+  ///
+  /// In en, this message translates to:
+  /// **'Track {number}'**
+  String mediaTrackNumber(int number);
+
+  /// No description provided for @mediaSubtitles.
+  ///
+  /// In en, this message translates to:
+  /// **'Subtitles'**
+  String get mediaSubtitles;
+
+  /// No description provided for @mediaSubtitlesOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get mediaSubtitlesOff;
+
+  /// No description provided for @mediaLoadSubtitles.
+  ///
+  /// In en, this message translates to:
+  /// **'Open subtitles (SRT, VTT)'**
+  String get mediaLoadSubtitles;
+
+  /// No description provided for @mediaSubtitleFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read the subtitle file. Use a UTF-8 SRT or VTT file up to 2 MB.'**
+  String get mediaSubtitleFailed;
+
+  /// No description provided for @mediaPlaybackSettingFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The player could not apply a playback setting.'**
+  String get mediaPlaybackSettingFailed;
+
+  /// No description provided for @mediaFullView.
+  ///
+  /// In en, this message translates to:
+  /// **'Expand player'**
+  String get mediaFullView;
+
+  /// No description provided for @mediaExitFullView.
+  ///
+  /// In en, this message translates to:
+  /// **'Exit expanded view'**
+  String get mediaExitFullView;
+
   /// No description provided for @navMenuTiles.
   ///
   /// In en, this message translates to:

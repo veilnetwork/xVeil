@@ -2726,6 +2726,46 @@ class AppL10nRu extends AppL10n {
       'Будет удалён только список. Медиафайлы останутся.';
 
   @override
+  String get mediaPlaybackSettings => 'Настройки воспроизведения';
+
+  @override
+  String get mediaPlaybackSpeed => 'Скорость';
+
+  @override
+  String get mediaPlaybackVolume => 'Громкость';
+
+  @override
+  String get mediaAudioTrack => 'Звуковая дорожка';
+
+  @override
+  String mediaTrackNumber(int number) {
+    return 'Дорожка $number';
+  }
+
+  @override
+  String get mediaSubtitles => 'Субтитры';
+
+  @override
+  String get mediaSubtitlesOff => 'Выключены';
+
+  @override
+  String get mediaLoadSubtitles => 'Открыть субтитры (SRT, VTT)';
+
+  @override
+  String get mediaSubtitleFailed =>
+      'Не удалось прочитать субтитры. Нужен файл SRT или VTT в UTF-8 до 2 МБ.';
+
+  @override
+  String get mediaPlaybackSettingFailed =>
+      'Проигрыватель не смог применить настройку.';
+
+  @override
+  String get mediaFullView => 'Развернуть проигрыватель';
+
+  @override
+  String get mediaExitFullView => 'Свернуть проигрыватель';
+
+  @override
   String get navMenuTiles => 'Меню';
 
   @override

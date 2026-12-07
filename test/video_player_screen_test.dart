@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:veil_media/veil_media.dart' show VeilVideoFrame;
 import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/domain/range_source.dart';
+import 'package:xveil/domain/media_subtitles.dart';
 import 'package:xveil/features/chat/video_player_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/providers.dart';
@@ -83,6 +84,7 @@ Future<Widget> _host(
   int initialPositionMs = 0,
   void Function(int, int)? onProgress,
   VoidCallback? onCompleted,
+  List<MediaSubtitleTrack> subtitleTracks = const [],
 }) async {
   final storage = FakeHvContainer().storage();
   await storage.open(password: 'pw', createIfMissing: true);
@@ -103,6 +105,7 @@ Future<Widget> _host(
         initialPositionMs: initialPositionMs,
         onProgress: onProgress,
         onCompleted: onCompleted,
+        subtitleTracks: subtitleTracks,
       ),
     ),
   );
@@ -211,6 +214,82 @@ void main() {
     expect(completed, 1);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'advanced native controls change rate and render chosen captions',
+    (tester) async {
+      final host = await _host(
+        buildStandardWebm(frameCount: 6, keyEvery: 3, durationTicks: 60000),
+        subtitleTracks: [
+          MediaSubtitleTrack(
+            label: 'English.srt',
+            cues: const [MediaSubtitleCue(0, 60000, 'Selected subtitle')],
+          ),
+        ],
+      );
+      await tester.pumpWidget(host);
+      await _settle(tester);
+      final l = AppL10n.of(tester.element(find.byType(VideoPlayerScreen)));
+      await tester.tap(find.byTooltip(l.mediaPlaybackSettings));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.byType(DropdownButton<double>));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.text('1.5×').last);
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.byType(DropdownButton<int>));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.text('English.srt').last);
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.text(l.actionDone));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('Selected subtitle'), findsOneWidget);
+      await tester.tap(find.byTooltip(l.mediaFullView));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byType(AppBar), findsNothing);
+      expect(find.byTooltip(l.mediaExitFullView), findsOneWidget);
+      await tester.tap(find.byTooltip(l.mediaExitFullView));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byType(AppBar), findsOneWidget);
+      await tester.tap(find.byTooltip(l.mediaPlaybackSettings));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(
+        tester
+            .widget<DropdownButton<double>>(find.byType(DropdownButton<double>))
+            .value,
+        1.5,
+      );
+      await tester.tap(find.text(l.actionCancel));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpWidget(const SizedBox());
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'playlist completion is deferred while playback settings are open',
+    (tester) async {
+      var completed = 0;
+      final host = await _host(
+        buildStandardWebm(frameCount: 6, keyEvery: 3, durationTicks: 1200),
+        onCompleted: () => completed++,
+      );
+      await tester.pumpWidget(host);
+      await _settle(tester);
+      final l = AppL10n.of(tester.element(find.byType(VideoPlayerScreen)));
+      await tester.tap(find.byTooltip(l.mediaPlaybackSettings));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 1400)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(completed, 0);
+      await tester.tap(find.text(l.actionCancel));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(completed, 1);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets('switching identity retires a video that is already playing', (
     tester,
