@@ -92,6 +92,9 @@ enum DiagnosticEvent {
   transportEventRegistrationFailed,
   nativeSendRejected,
   filePullRouteRecovery,
+  nativeRealtimeSendRejected,
+  nativeKeyLookupFailure,
+  nativeRealtimeKeyLookupFailure,
 }
 
 enum InboundStreamFailure {
@@ -418,6 +421,12 @@ enum DiagnosticMetric {
   ancestorDepth,
   ancestorCause,
   runtimeDirectoryRefusal,
+  keyLookupDocument,
+  keyLookupRegistry,
+  keyLookupCertificate,
+  keyLookupExpired,
+  keyLookupAuthorization,
+  keyLookupNegativeCache,
 }
 
 /// Bounded process-local evidence. Monotonic offsets, never wall-clock time,
@@ -505,14 +514,59 @@ class DiagnosticJournal {
   /// An asynchronous local-node send refusal is not a correlated delivery
   /// receipt. Export only the reason code; do not include any message or
   /// endpoint data, even when a native event offers extra fields.
-  void recordNativeSendRejection(int code) {
+  void recordNativeSendRejection(int code, {bool realtime = false}) {
     if (!enabled || code <= 0 || code > 0xffff) return;
-    final previous =
-        _lastEvidence[DiagnosticEvent.nativeSendRejected]?['values'];
+    final event = realtime
+        ? DiagnosticEvent.nativeRealtimeSendRejected
+        : DiagnosticEvent.nativeSendRejected;
+    final previous = _lastEvidence[event]?['values'];
     final same = previous is Map && previous['code'] == code;
     record(
-      DiagnosticEvent.nativeSendRejected,
+      event,
       values: {DiagnosticMetric.code: code},
+      minInterval: same ? const Duration(seconds: 1) : Duration.zero,
+    );
+  }
+
+  /// Fixed local failure categories and cumulative resolver counters.
+  /// No raw payload, identity or destination data is exported.
+  void recordNativeKeyLookupFailure(
+    int reason,
+    List<int>? counters, {
+    bool realtime = false,
+  }) {
+    if (!enabled || reason < 1 || reason > 4) return;
+    const metrics = [
+      DiagnosticMetric.keyLookupDocument,
+      DiagnosticMetric.keyLookupRegistry,
+      DiagnosticMetric.keyLookupCertificate,
+      DiagnosticMetric.keyLookupExpired,
+      DiagnosticMetric.keyLookupAuthorization,
+      DiagnosticMetric.keyLookupNegativeCache,
+    ];
+    if (counters != null &&
+        (counters.length != metrics.length ||
+            counters.any((n) => n < 0 || n > 0xffffffff))) {
+      return;
+    }
+    final event = realtime
+        ? DiagnosticEvent.nativeRealtimeKeyLookupFailure
+        : DiagnosticEvent.nativeKeyLookupFailure;
+    final values = {
+      DiagnosticMetric.code: reason,
+      if (counters != null)
+        for (var i = 0; i < metrics.length; i++) metrics[i]: counters[i],
+    };
+    final previous = _lastEvidence[event]?['values'];
+    final same =
+        previous is Map &&
+        previous.length == values.length &&
+        values.entries.every(
+          (entry) => previous[entry.key.name] == entry.value,
+        );
+    record(
+      event,
+      values: values,
       minInterval: same ? const Duration(seconds: 1) : Duration.zero,
     );
   }
@@ -926,6 +980,9 @@ class DiagnosticJournal {
     DiagnosticEvent.inboundStreamFailed,
     DiagnosticEvent.transportEventRegistrationFailed,
     DiagnosticEvent.nativeSendRejected,
+    DiagnosticEvent.nativeRealtimeSendRejected,
+    DiagnosticEvent.nativeKeyLookupFailure,
+    DiagnosticEvent.nativeRealtimeKeyLookupFailure,
     DiagnosticEvent.callP2PUpgrade,
     DiagnosticEvent.mediaSample,
     DiagnosticEvent.videoDelivery,

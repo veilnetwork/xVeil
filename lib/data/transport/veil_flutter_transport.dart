@@ -127,7 +127,7 @@ Stream<int> observeOverlaySessionCount({
 void _recordEventRegistrationFailure() => diagnosticJournal
     .recordTransportEventRegistrationFailure(TransportEventSource.runtime);
 
-/// The main chat client's asynchronous IPC refusals are best-effort,
+/// A chat or call-signaling client's asynchronous IPC refusals are best-effort,
 /// uncorrelated evidence, not a delivery status for a particular message.
 /// This observer is attached once per diagnostic transport and shares the
 /// existing native event stream. It is retired before the client closes.
@@ -136,20 +136,35 @@ StreamSubscription<VeilEvent> observeNativeSendRejections({
   required Stream<VeilEvent> Function() changes,
   required Stream<void> retirement,
   required DiagnosticJournal journal,
-}) => observeNativeStream(
-  changes,
-  retirement: retirement,
-  onRegistrationFailure: () => journal.recordTransportEventRegistrationFailure(
-    TransportEventSource.runtime,
-  ),
-).listen(
-  (event) {
-    final code = event.sendFailureCode;
-    if (code != null) journal.recordNativeSendRejection(code);
-  },
-  onError: (Object _, StackTrace _) => journal
-      .recordTransportEventRegistrationFailure(TransportEventSource.runtime),
-);
+  bool realtime = false,
+}) =>
+    observeNativeStream(
+      changes,
+      retirement: retirement,
+      onRegistrationFailure: () =>
+          journal.recordTransportEventRegistrationFailure(
+            TransportEventSource.runtime,
+          ),
+    ).listen(
+      (event) {
+        final code = event.sendFailureCode;
+        if (code != null) {
+          journal.recordNativeSendRejection(code, realtime: realtime);
+        }
+        final keyFailure = event.keyLookupFailure;
+        if (keyFailure != null) {
+          journal.recordNativeKeyLookupFailure(
+            keyFailure.reason,
+            keyFailure.counters,
+            realtime: realtime,
+          );
+        }
+      },
+      onError: (Object _, StackTrace _) =>
+          journal.recordTransportEventRegistrationFailure(
+            TransportEventSource.runtime,
+          ),
+    );
 
 /// Decide the path BEFORE anonymity does.
 ///
@@ -309,6 +324,7 @@ class VeilFlutterTransport
     this._socketPath,
     this._nodeId,
     this._client,
+    this._realtimeClient,
     this._capabilityClient,
     this._mediaClient,
     this._mailboxClient,
@@ -330,13 +346,24 @@ class VeilFlutterTransport
         retirement: _streamRetirement.stream,
         journal: diagnosticJournal,
       );
+      // Signaling deliberately has its own IPC connection. The chat event
+      // stream cannot report a refusal on this separate local sender.
+      _realtimeRejectionObserver = observeNativeSendRejections(
+        changes: () =>
+            _disposing ? const Stream.empty() : _realtimeClient.events(),
+        retirement: _streamRetirement.stream,
+        journal: diagnosticJournal,
+        realtime: true,
+      );
     }
   }
 
   StreamSubscription<VeilEvent>? _sendRejectionObserver;
+  StreamSubscription<VeilEvent>? _realtimeRejectionObserver;
   final String _socketPath;
   final NodeId _nodeId;
   final VeilClient _client;
+  final VeilClient _realtimeClient;
   final VeilClient _capabilityClient;
   final VeilClient _mediaClient;
   final VeilClient _mailboxClient;
@@ -878,6 +905,7 @@ class VeilFlutterTransport
         socketPath,
         nodeId,
         client,
+        realtimeClient,
         capabilityClient,
         mediaClient,
         mailboxClient,
@@ -1871,6 +1899,8 @@ class VeilFlutterTransport
     unawaited(_streamRetirement.close());
     await _sendRejectionObserver?.cancel();
     _sendRejectionObserver = null;
+    await _realtimeRejectionObserver?.cancel();
+    _realtimeRejectionObserver = null;
     unawaited(_networkAttachments.close());
     unawaited(_networkChangeStarts.close());
     _configuredControlChannels.clear();
