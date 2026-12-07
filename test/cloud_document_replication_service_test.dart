@@ -4147,6 +4147,23 @@ void main() {
       final epochBeforeGrant = diag[documentId]!.epoch;
       expect(net.hostedSlots, [0], reason: 'constructor default applies');
 
+      // Unexpected local receive termination must retire the stale host
+      // and re-register the same authorized epoch after bounded backoff.
+      final oldEndpoint = net.endpoints.last;
+      await oldEndpoint.controller.close();
+      await pumpEventQueue();
+      expect(ownerService.memberHostDiagnostics(), isEmpty);
+      final deadline = Stopwatch()..start();
+      while (ownerService.memberHostDiagnostics().isEmpty &&
+          deadline.elapsed < const Duration(seconds: 5)) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(oldEndpoint.closed, isTrue);
+      expect(net.endpoints.last, isNot(same(oldEndpoint)));
+      expect(ownerService.memberHostDiagnostics()[documentId]!.epoch,
+          epochBeforeGrant);
+
+
       // A second sovereign device of the SAME identity derives an identical
       // host seed and alias, so only the provider slot separates them. The
       // device list lives in GroupService, which is built after this service

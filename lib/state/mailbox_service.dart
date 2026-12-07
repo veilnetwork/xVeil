@@ -9,7 +9,7 @@ import 'package:crypto/crypto.dart' as crypto;
 
 import 'package:cryptography/helpers.dart' show constantTimeBytesEquality;
 import 'package:veil_flutter/veil_ffi.dart'
-    show VeilClient, VeilEvent, VeilEventKind;
+    show VeilClient, VeilEvent, VeilEventKind, VeilException;
 
 import '../core/diagnostic_journal.dart';
 import '../core/ids.dart';
@@ -408,8 +408,18 @@ class MailboxService implements MailboxSink {
               diagnosticJournal.recordTransportEventRegistrationFailure(
                 TransportEventSource.mailbox,
               ),
+          onUnexpectedSourceClosed: _markHandleDead,
         ).listen(
           (event) {
+            final status = event.sdkReceiveStatus;
+            if (status != null && status.endReason != 0) {
+              _markHandleDead();
+              return;
+            }
+            if (event.kind == VeilEventKind.eventsLagged && event.payload.isEmpty) {
+              if (!_handleDead) nudgeDrain();
+              return;
+            }
             if (event.kind == VeilEventKind.sessionAdmitted &&
                 event.payload.isEmpty) {
               final admission = _registrationAdmission;
@@ -789,20 +799,33 @@ class MailboxService implements MailboxSink {
       // A closed handle never recovers on this transport — stop the retry loop
       // so we don't spam every drain tick. The provider rebuilds a fresh mailbox
       // when the stack comes back up.
-      if (e.toString().contains('handle already closed')) {
-        _handleDead = true;
-        _cancelDrain();
-        _drainTimer?.cancel();
-        _drainTimer = null;
-        devLog(
-          () =>
-              'xVeil[mailbox]: handle dead — stopping retries until a fresh '
-              'stack rebuilds this service',
-        );
+      if (e is LocalIpcClosed || (e is VeilException && e.isClosed) ||
+          e.toString().contains('handle already closed')) {
+        _markHandleDead();
       }
     } finally {
       _registeringRelays.remove(relay);
     }
+  }
+
+  void _markHandleDead() {
+    if (_disposed || _handleDead) return;
+    _handleDead = true;
+    _cancelDrain();
+    _drainTimer?.cancel();
+    _drainTimer = null;
+    for (final timer in _wakeFollowups.values) { timer.cancel(); }
+    _wakeFollowups.clear();
+    _pendingWakeRelays.clear();
+    _interruptedWakeRelays.clear();
+    _pendingDrainNudge = false;
+    _pendingStartRelays = null;
+    final start = _startChanged;
+    if (start != null && !start.isCompleted) start.complete();
+    final wake = _wakeMaintenance;
+    if (wake != null && !wake.isCompleted) wake.complete();
+    for (final retire in _controlWaiters.toList()) { retire(); }
+    devLog(() => 'xVeil[mailbox]: local channel closed; wait for a fresh owner');
   }
 
   /// Seal [payload] (the same `WireEnvelope` bytes we'd send live) for offline

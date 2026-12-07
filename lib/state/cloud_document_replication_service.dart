@@ -1560,14 +1560,16 @@ class CloudDocumentReplicationService {
         await storage.hasFile('$kContentManifestFilePrefix$contentId');
   }
 
-  void _scheduleMemberHostReconcile() {
+  void _scheduleMemberHostReconcile({
+    Duration delay = const Duration(milliseconds: 300),
+  }) {
     if (_memberNetwork == null ||
         _memberStorage == null ||
         _memberHostsClosed) {
       return;
     }
     _memberHostTimer?.cancel();
-    _memberHostTimer = Timer(const Duration(milliseconds: 300), () {
+    _memberHostTimer = Timer(delay, () {
       unawaited(reconcileMemberHosting());
     });
   }
@@ -1822,15 +1824,31 @@ class CloudDocumentReplicationService {
             now: _now,
           );
           final bound = endpoint;
+          var lostDuringListen = false;
+          void lost() {
+            if (_memberHostsClosed) return;
+            if (!identical(_memberHosts[id]?.endpoint, bound)) {
+              lostDuringListen = true;
+              return;
+            }
+            // The old endpoint must be retired before a new host can own
+            // this epoch. Reconcile still checks the revocation fence.
+            unawaited(_retireMemberHost(id).then((_) {
+              if (!_memberHostsClosed) {
+                _scheduleMemberHostReconcile(delay: const Duration(seconds: 2));
+              }
+            }));
+          }
           final subscription = endpoint.messages.listen((wire) {
             unawaited(host.serve(wire));
-          }, onError: (_) {});
+          }, onError: (Object _) => lost(), onDone: lost);
           _memberHosts[id] = _MemberFolderHostState(
             epoch: plan.epoch,
             endpoint: bound,
             host: host,
             subscription: subscription,
           );
+          if (lostDuringListen) lost();
         } catch (_) {
           // Hosting is best-effort (budget exhaustion, network not ready).
           // Metadata replication is unaffected; the next reconcile retries.

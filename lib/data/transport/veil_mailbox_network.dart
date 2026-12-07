@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart' show visibleForTesting;
+import 'veil_transport.dart' show LocalIpcClosed, LocalIpcLane;
 import 'package:veil_flutter/veil_ffi.dart' as veil;
 
 import '../../core/ids.dart';
@@ -505,6 +506,10 @@ class VeilNetworkMailboxRelay implements VeilMailboxRelay, BatchedMailboxFetch {
       } on FormatException {
         // This relay has not returned a usable mailbox response.
       }
+    }, onDone: () {
+      if (!confirmed.isCompleted) confirmed.completeError(const LocalIpcClosed(LocalIpcLane.mailbox));
+    }, onError: (Object error, StackTrace stack) {
+      if (!confirmed.isCompleted) confirmed.completeError(error, stack);
     });
     try {
       final sent = _fetchApp.sendAnonymousAuthenticatedDirectWithReply(

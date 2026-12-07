@@ -45,10 +45,19 @@ void main() {
         chat.add(status(0, [0, 0, 0, 0, 0, 0]));
         chat.add(status(1, [7, 3, 1, 1, 1, 1]));
         realtime.add(status(4, [1, 1, 0, 0, 0, 0]));
-        chat.add(status(8, [0, 0, 0, 0, 0, 0])); // unknown reason
+        chat.add(status(9, [0, 0, 0, 0, 0, 0])); // unknown reason
         chat.add(status(0, [1, 2, 0, 0, 0, 0])); // inconsistent counts
+        VeilEvent daemon(List<int> values) {
+          final data = ByteData(17)..setUint8(0, 1);
+          for (var i = 0; i < values.length; i++) { data.setUint32(1 + i * 4, values[i]); }
+          return event(VeilEventKind.ipcDeliveryStatus, data.buffer.asUint8List());
+        }
+        chat.add(daemon([2, 0, 1, 1]));
+        realtime.add(daemon([0, 1, 0, 0]));
         await pumpEventQueue();
         final latest = journal.toJson()['last_evidence'] as Map;
+        expect(latest['nativeDaemonDeliveryStatus']['values']['daemonReliableRefused'], 1);
+        expect(latest['nativeDaemonRealtimeDeliveryStatus']['values']['daemonReceiverClosed'], 1);
         expect(latest['nativeChatReceiveStatus']['values'], {
           'code': 1,
           'sdkReceived': 7,

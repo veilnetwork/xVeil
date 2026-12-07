@@ -7508,6 +7508,120 @@ abstract class AppL10n {
   /// **'Connected, but nobody can reach you first'**
   String get reachCannotBeReached;
 
+  /// No description provided for @localIpcFailureTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection to the local node interrupted'**
+  String get localIpcFailureTitle;
+
+  /// No description provided for @localIpcFailureDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Network peers may still be connected, but the app cannot use one or more local channels.'**
+  String get localIpcFailureDetail;
+
+  /// No description provided for @localIpcRecover.
+  ///
+  /// In en, this message translates to:
+  /// **'Reconnect local node'**
+  String get localIpcRecover;
+
+  /// No description provided for @localIpcRecoverConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Restarting the local node may interrupt active calls and transfers. Stored messages and files are kept.'**
+  String get localIpcRecoverConfirm;
+
+  /// No description provided for @localIpcRecoveryFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not reconnect the local node. Try again later.'**
+  String get localIpcRecoveryFailed;
+
+  /// No description provided for @localIpcChat.
+  ///
+  /// In en, this message translates to:
+  /// **'Chats'**
+  String get localIpcChat;
+
+  /// No description provided for @localIpcCalls.
+  ///
+  /// In en, this message translates to:
+  /// **'Call signaling'**
+  String get localIpcCalls;
+
+  /// No description provided for @localIpcMailbox.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline mailbox'**
+  String get localIpcMailbox;
+
+  /// No description provided for @localIpcCloud.
+  ///
+  /// In en, this message translates to:
+  /// **'Cloud access'**
+  String get localIpcCloud;
+
+  /// No description provided for @localIpcMedia.
+  ///
+  /// In en, this message translates to:
+  /// **'Call media'**
+  String get localIpcMedia;
+
+  /// No description provided for @localIpcSibling.
+  ///
+  /// In en, this message translates to:
+  /// **'Device synchronization'**
+  String get localIpcSibling;
+
+  /// No description provided for @localIpcIdle.
+  ///
+  /// In en, this message translates to:
+  /// **'inactivity timeout'**
+  String get localIpcIdle;
+
+  /// No description provided for @localIpcCapacity.
+  ///
+  /// In en, this message translates to:
+  /// **'direct stream limit reached; using alternative transfer'**
+  String get localIpcCapacity;
+
+  /// No description provided for @localIpcFiles.
+  ///
+  /// In en, this message translates to:
+  /// **'File transfers'**
+  String get localIpcFiles;
+
+  /// No description provided for @localIpcEof.
+  ///
+  /// In en, this message translates to:
+  /// **'local channel closed'**
+  String get localIpcEof;
+
+  /// No description provided for @localIpcIo.
+  ///
+  /// In en, this message translates to:
+  /// **'local I/O error'**
+  String get localIpcIo;
+
+  /// No description provided for @localIpcProtocol.
+  ///
+  /// In en, this message translates to:
+  /// **'local protocol error'**
+  String get localIpcProtocol;
+
+  /// No description provided for @localIpcWriter.
+  ///
+  /// In en, this message translates to:
+  /// **'local sender stopped'**
+  String get localIpcWriter;
+
+  /// No description provided for @localIpcQueue.
+  ///
+  /// In en, this message translates to:
+  /// **'local queue refused reliable data'**
+  String get localIpcQueue;
+
   /// No description provided for @reachNodeDown.
   ///
   /// In en, this message translates to:

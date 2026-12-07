@@ -26,12 +26,105 @@ import '../../data/node/embedded_node.dart' show EmbeddedNode;
 import '../../data/node/node_controller.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
+import '../../data/transport/veil_transport.dart' show LocalIpcLane;
+import '../../state/app_controller.dart' show appControllerProvider;
 import '../../state/managed_nodes_controller.dart';
 import '../../state/device_delegation_health.dart';
 import '../settings/device_delegation_renewal.dart';
 import '../../state/network_reconnect.dart';
 import '../../state/providers.dart';
 import '../../state/proxy_routing_controller.dart';
+
+class _LocalIpcFailureCard extends ConsumerStatefulWidget {
+  const _LocalIpcFailureCard({required this.failures});
+  final Map<LocalIpcLane, int?> failures;
+  @override
+  ConsumerState<_LocalIpcFailureCard> createState() => _LocalIpcFailureCardState();
+}
+
+class _LocalIpcFailureCardState extends ConsumerState<_LocalIpcFailureCard> {
+  bool _busy = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppL10n.of(context);
+    String lane(LocalIpcLane lane) => switch (lane) {
+      LocalIpcLane.chat => l.localIpcChat,
+      LocalIpcLane.realtime => l.localIpcCalls,
+      LocalIpcLane.mailbox => l.localIpcMailbox,
+      LocalIpcLane.capability => l.localIpcCloud,
+      LocalIpcLane.media => l.localIpcMedia,
+      LocalIpcLane.files => l.localIpcFiles,
+      LocalIpcLane.sibling => l.localIpcSibling,
+    };
+    String reason(int? code) => switch (code) {
+      1 => l.localIpcEof,
+      2 => l.localIpcIo,
+      3 => l.localIpcProtocol,
+      4 => l.localIpcWriter,
+      5 => l.localIpcEof,
+      6 || 8 => l.localIpcQueue,
+      7 => l.localIpcIdle,
+      9 => l.localIpcCapacity,
+      _ => l.localIpcEof,
+    };
+    return Card(
+      color: Theme.of(context).colorScheme.errorContainer,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.failures.values.every((reason) => reason == 9)
+                ? l.localIpcCapacity : l.localIpcFailureTitle,
+                style: Theme.of(context).textTheme.titleMedium),
+            if (widget.failures.values.any((reason) => reason != 9))
+              Text(l.localIpcFailureDetail),
+            for (final entry in widget.failures.entries)
+              Text('${lane(entry.key)} — ${reason(entry.value)}'),
+            if (widget.failures.values.any((reason) => reason != 9))
+              TextButton(
+                onPressed: _busy ? null : () => _recover(l),
+                child: Text(l.localIpcRecover),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _recover(AppL10n l) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(l.localIpcRecover),
+        content: Text(l.localIpcRecoverConfirm),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(l.actionCancel)),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(l.localIpcRecover)),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || _busy) return;
+    setState(() => _busy = true);
+    var ok = false;
+    try {
+      ok = await ref.read(appControllerProvider.notifier).rebootHostedNodes();
+    } catch (_) {
+      // The existing recovery action can fail during a storage/lifecycle step.
+      // Keep the warning visible and report failure rather than an uncaught error.
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        if (!ok) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(l.localIpcRecoveryFailed)),
+          );
+        }
+      }
+    }
+  }
+}
 
 /// The part of a node failure that is safe to put on screen.
 ///
@@ -98,6 +191,7 @@ class NetworkScreen extends ConsumerWidget {
       }
     });
     final peers = ref.watch(sessionCountProvider).asData?.value;
+    final ipcFailures = ref.watch(localIpcFailuresProvider).asData?.value ?? const <LocalIpcLane, int?>{};
     final delegation = ref.watch(deviceDelegationHealthProvider).state;
     final materialUnavailable =
         status.asData?.value.identityMaterialUnavailable == true;
@@ -108,6 +202,11 @@ class NetworkScreen extends ConsumerWidget {
       ),
       body: ListView(
         children: [
+          if (ipcFailures.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: _LocalIpcFailureCard(failures: ipcFailures),
+            ),
           if (delegation == DeviceDelegationState.expired ||
               delegation == DeviceDelegationState.unavailable)
             Padding(

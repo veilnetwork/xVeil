@@ -361,3 +361,49 @@ because this host's stripped dylib was rejected by dyld with a misaligned
 LINKEDIT string pool. The new V3 symbol and generated ABI hash were
 verified against that library. No installation, production probes,
 or seed changes; all test processes exited.
+
+### Follow-up: local IPC lifecycle and degraded delivery
+
+The next pass addresses the independently owned receive lanes (chat, call
+signaling, mailbox, files, sibling inbox, media and capabilities). An overlay
+peer count is not proof that any of these local channels are still usable.
+
+* SDK receive termination retires all pending RPCs and stream admissions,
+  marks the writer closed and distinguishes interrupted reliable reads from
+  normal stream EOF. Reader-side stream cleanup does not wait for a full
+  writer queue. Cancelled stream opens and repeat endpoint close are retired
+  without leaving an orphan or closing a replacement binding.
+* FFI closes admitted app operations before acquiring their sender lock.
+  The Dart app close runs on a worker isolate; unexpected receive EOF and
+  broadcast lag are explicit. Rejected datagrams no longer require a copy.
+* Registry and daemon delivery refusals have separate cumulative counters.
+  A lost reliable frame terminates the affected IPC connection rather than
+  letting a truncated stream appear healthy. The existing idle timeout
+  announces its reason before closing. Queue, authorization and resource
+  limits are unchanged.
+* xVeil marks the affected lane, clears stale primary peer state, stops
+  retrying a permanently closed accept/registration handle and retires
+  interrupted shared-folder member hosts before bounded re-registration.
+  A direct file-stream capacity refusal selects the existing fallback; it
+  is not a reason to reset the quota or media policy.
+* The network settings show the affected lanes and closure reason even
+  when the node still reports peers. A confirmed terminal essential lane
+  schedules one recovery attempt for the current stack with a cooldown;
+  all-online rosters and live calls are excluded. The explicit confirmed
+  recovery action remains available for other cases. This isn't a promise
+  that all failures transparently reconnect.
+
+Diagnostics add SDK event lag, separate native and daemon receive counters
+and explicit idle/reliable-delivery terminal reasons. They contain aggregate
+counts rather than message contents, addresses or peer keys. The historical
+reports still cannot establish that the actual incident on Sergey's PC
+was caused by any one of these defects.
+
+Validation for this follow-up: 553 native unit checks passed (3 pre-existing
+ignored), 34 local SDK integration checks passed, 387 targeted application
+Flutter checks passed; the 61-check cloud/recovery rerun passed with two new
+recovery-policy checks and an expanded shared-folder regression. The freshly
+linked macOS SDK passed 40 Dart SDK/type/ABI/worker checks. Targeted Dart
+analysis was clean in both projects. Five offline release-candidate checks
+and workflow syntax validation passed. No production changes or stand app
+instances were needed for these checks.

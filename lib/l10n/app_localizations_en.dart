@@ -4294,6 +4294,67 @@ class AppL10nEn extends AppL10n {
       'Connected, but nobody can reach you first';
 
   @override
+  String get localIpcFailureTitle => 'Connection to the local node interrupted';
+
+  @override
+  String get localIpcFailureDetail =>
+      'Network peers may still be connected, but the app cannot use one or more local channels.';
+
+  @override
+  String get localIpcRecover => 'Reconnect local node';
+
+  @override
+  String get localIpcRecoverConfirm =>
+      'Restarting the local node may interrupt active calls and transfers. Stored messages and files are kept.';
+
+  @override
+  String get localIpcRecoveryFailed =>
+      'Could not reconnect the local node. Try again later.';
+
+  @override
+  String get localIpcChat => 'Chats';
+
+  @override
+  String get localIpcCalls => 'Call signaling';
+
+  @override
+  String get localIpcMailbox => 'Offline mailbox';
+
+  @override
+  String get localIpcCloud => 'Cloud access';
+
+  @override
+  String get localIpcMedia => 'Call media';
+
+  @override
+  String get localIpcSibling => 'Device synchronization';
+
+  @override
+  String get localIpcIdle => 'inactivity timeout';
+
+  @override
+  String get localIpcCapacity =>
+      'direct stream limit reached; using alternative transfer';
+
+  @override
+  String get localIpcFiles => 'File transfers';
+
+  @override
+  String get localIpcEof => 'local channel closed';
+
+  @override
+  String get localIpcIo => 'local I/O error';
+
+  @override
+  String get localIpcProtocol => 'local protocol error';
+
+  @override
+  String get localIpcWriter => 'local sender stopped';
+
+  @override
+  String get localIpcQueue => 'local queue refused reliable data';
+
+  @override
   String get reachNodeDown => 'The node is not running — tap to see why';
 
   @override

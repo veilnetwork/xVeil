@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (( $# != 4 )); then
-  echo "usage: $0 TAG OWNER/REPO NOTES_FILE ARTIFACT_DIR" >&2
+if (( $# != 4 && $# != 5 )); then
+  echo "usage: $0 TAG OWNER/REPO NOTES_FILE ARTIFACT_DIR [CANDIDATE_SOURCE_SHA]" >&2
   exit 2
 fi
 
@@ -11,6 +11,17 @@ repo=$2
 notes=$3
 artifact_dir=$4
 title="xVeil $tag"
+candidate_sha=${5:-}
+create_flags=(--verify-tag)
+publish_flags=()
+if [[ -n $candidate_sha ]]; then
+  [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ &&
+     $candidate_sha =~ ^[0-9a-f]{40}$ ]] || { echo "invalid candidate tag or source" >&2; exit 1; }
+  create_flags=(--target "$candidate_sha" --prerelease --latest=false)
+  publish_flags=(--prerelease --latest=false)
+else
+  [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid stable release tag" >&2; exit 1; }
+fi
 
 [[ -s $notes ]] || { echo "release notes are empty" >&2; exit 1; }
 mapfile -d '' files < <(find "$artifact_dir" -type f -print0 | sort -z)
@@ -20,12 +31,24 @@ release_exists() {
   gh release view "$tag" --repo "$repo" --json isDraft >/dev/null 2>&1
 }
 
+check_candidate_tag() {
+  local existing_tag
+  existing_tag=$(gh api "repos/$repo/git/ref/tags/$tag" --jq .object.sha 2>/dev/null || true)
+  [[ -z $existing_tag || $existing_tag == "$candidate_sha" ]] || {
+    echo "candidate tag names a different source" >&2; exit 1;
+  }
+}
+
+if [[ -n $candidate_sha ]]; then
+  check_candidate_tag
+fi
+
 if ! release_exists; then
   for attempt in 1 2 3 4 5; do
     # A create call can return HTTP 500 after GitHub actually created a draft.
     # Check by tag before each retry so we never intentionally create another.
     if release_exists; then break; fi
-    if gh release create "$tag" --repo "$repo" --verify-tag --draft \
+    if gh release create "$tag" --repo "$repo" "${create_flags[@]}" --draft \
       --title "$title" --notes-file "$notes"; then
       break
     fi
@@ -37,6 +60,17 @@ for attempt in 1 2 3 4 5; do
   sleep "$attempt"
 done
 release_exists || { echo "could not create or find release $tag" >&2; exit 1; }
+
+# A candidate may be retried after publication; never reuse a release whose
+# immutable source or pre-release marker differs.
+if [[ -n $candidate_sha ]]; then
+  check_candidate_tag
+  candidate_record=$(gh release view "$tag" --repo "$repo" --json isPrerelease,targetCommitish)
+  [[ $(jq -r .isPrerelease <<<"$candidate_record") == true &&
+     $(jq -r .targetCommitish <<<"$candidate_record") == "$candidate_sha" ]] || {
+    echo "candidate release source or type differs" >&2; exit 1;
+  }
+fi
 
 asset_size() {
   gh release view "$tag" --repo "$repo" --json assets \
@@ -79,7 +113,7 @@ done
 # Keep the release private until every asset is verified. Retrying edit is
 # safe: a 500 can arrive after GitHub has already published it.
 for attempt in 1 2 3 4 5; do
-  if gh release edit "$tag" --repo "$repo" --draft=false \
+  if gh release edit "$tag" --repo "$repo" --draft=false "${publish_flags[@]}" \
     --title "$title" --notes-file "$notes"; then
     break
   fi
@@ -93,3 +127,8 @@ for attempt in 1 2 3 4 5; do
   sleep "$attempt"
 done
 [[ $published == false ]] || { echo "release $tag is still a draft" >&2; exit 1; }
+
+if [[ -n $candidate_sha ]]; then
+  [[ $(gh release view "$tag" --repo "$repo" --json isPrerelease --jq '.isPrerelease') == true ]]
+  [[ $(gh api "repos/$repo/git/ref/tags/$tag" --jq .object.sha) == "$candidate_sha" ]]
+fi

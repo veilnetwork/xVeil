@@ -4331,6 +4331,68 @@ class AppL10nRu extends AppL10n {
       'Связь есть, но написать вам первым никто не сможет';
 
   @override
+  String get localIpcFailureTitle =>
+      'Связь приложения с локальным узлом прервана';
+
+  @override
+  String get localIpcFailureDetail =>
+      'Узлы сети могут оставаться подключёнными, но один или несколько локальных каналов приложения недоступны.';
+
+  @override
+  String get localIpcRecover => 'Переподключить локальный узел';
+
+  @override
+  String get localIpcRecoverConfirm =>
+      'Перезапуск локального узла может прервать активные звонки и передачи. Сохранённые сообщения и файлы останутся.';
+
+  @override
+  String get localIpcRecoveryFailed =>
+      'Не удалось переподключить локальный узел. Повторите попытку позже.';
+
+  @override
+  String get localIpcChat => 'Чаты';
+
+  @override
+  String get localIpcCalls => 'Сигнализация звонков';
+
+  @override
+  String get localIpcMailbox => 'Офлайн-почта';
+
+  @override
+  String get localIpcCloud => 'Доступ к облаку';
+
+  @override
+  String get localIpcMedia => 'Звук и видео звонков';
+
+  @override
+  String get localIpcSibling => 'Синхронизация устройств';
+
+  @override
+  String get localIpcIdle => 'истёк срок неактивности';
+
+  @override
+  String get localIpcCapacity =>
+      'достигнут лимит прямых потоков, используется другой способ передачи';
+
+  @override
+  String get localIpcFiles => 'Передача файлов';
+
+  @override
+  String get localIpcEof => 'локальный канал закрыт';
+
+  @override
+  String get localIpcIo => 'ошибка локального ввода-вывода';
+
+  @override
+  String get localIpcProtocol => 'ошибка локального протокола';
+
+  @override
+  String get localIpcWriter => 'локальный отправитель остановлен';
+
+  @override
+  String get localIpcQueue => 'локальная очередь отклонила надёжные данные';
+
+  @override
   String get reachNodeDown =>
       'Узел не запущен — нажмите, чтобы увидеть причину';
 

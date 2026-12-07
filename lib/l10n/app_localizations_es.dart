@@ -4333,6 +4333,67 @@ class AppL10nEs extends AppL10n {
       'Conectado, pero nadie puede escribirte primero';
 
   @override
+  String get localIpcFailureTitle => 'Conexión con el nodo local interrumpida';
+
+  @override
+  String get localIpcFailureDetail =>
+      'Los nodos de la red pueden seguir conectados, pero uno o varios canales locales de la aplicación no están disponibles.';
+
+  @override
+  String get localIpcRecover => 'Reconectar nodo local';
+
+  @override
+  String get localIpcRecoverConfirm =>
+      'Reiniciar el nodo local puede interrumpir llamadas y transferencias activas. Se conservan los mensajes y archivos guardados.';
+
+  @override
+  String get localIpcRecoveryFailed =>
+      'No se pudo reconectar el nodo local. Inténtalo más tarde.';
+
+  @override
+  String get localIpcChat => 'Chats';
+
+  @override
+  String get localIpcCalls => 'Señalización de llamadas';
+
+  @override
+  String get localIpcMailbox => 'Buzón sin conexión';
+
+  @override
+  String get localIpcCloud => 'Acceso a la nube';
+
+  @override
+  String get localIpcMedia => 'Audio y vídeo';
+
+  @override
+  String get localIpcSibling => 'Sincronización de dispositivos';
+
+  @override
+  String get localIpcIdle => 'tiempo de inactividad agotado';
+
+  @override
+  String get localIpcCapacity =>
+      'límite de flujos directos alcanzado; se usa otro método de transferencia';
+
+  @override
+  String get localIpcFiles => 'Transferencia de archivos';
+
+  @override
+  String get localIpcEof => 'canal local cerrado';
+
+  @override
+  String get localIpcIo => 'error local de E/S';
+
+  @override
+  String get localIpcProtocol => 'error de protocolo local';
+
+  @override
+  String get localIpcWriter => 'emisor local detenido';
+
+  @override
+  String get localIpcQueue => 'la cola local rechazó datos fiables';
+
+  @override
   String get reachNodeDown =>
       'El nodo no está en marcha: toca para ver por qué';
 

@@ -23,6 +23,19 @@ Stream<List<PeerInfo>> peerInventory({
   var closed = false;
   var inFlight = false;
   var pending = false;
+  var terminal = false;
+
+  void invalidate() {
+    if (closed || terminal) return;
+    terminal = true;
+    poll?.cancel();
+    // Preserve last-seen history, not a false claim that sessions are
+    // still active or have definitely disconnected at the node.
+    output.add([
+      for (final peer in tracked.values)
+        peer.copyWith(state: PeerState.unknown),
+    ]);
+  }
 
   List<PeerInfo> merge(List<PeerInfo> snapshot) {
     final stamp = now();
@@ -60,7 +73,7 @@ Stream<List<PeerInfo>> peerInventory({
   }
 
   Future<void> refresh() async {
-    if (closed) return;
+    if (closed || terminal) return;
     if (inFlight || outstanding.length >= 2) {
       pending = true;
       return;
@@ -88,12 +101,14 @@ Stream<List<PeerInfo>> peerInventory({
             ),
           );
           final snapshot = await actual.timeout(fetchTimeout);
-          if (!closed) output.add(merge(snapshot));
+          if (!closed && !terminal) output.add(merge(snapshot));
+        } on LocalIpcClosed {
+          invalidate();
         } catch (_) {
           // Keep the last good list on a transient FFI error or lock stall.
           // The next count event or poll will retry.
         }
-      } while (pending && !closed);
+      } while (pending && !closed && !terminal);
     } finally {
       inFlight = false;
     }
@@ -103,10 +118,14 @@ Stream<List<PeerInfo>> peerInventory({
     onListen: () {
       changes = sessionCounts.listen(
         (_) => unawaited(refresh()),
-        onError: (Object _) {},
+        onError: (Object error) {
+          if (error is LocalIpcClosed) invalidate();
+        },
       );
-      poll = Timer.periodic(pollInterval, (_) => unawaited(refresh()));
-      unawaited(refresh());
+      if (!terminal) {
+        poll = Timer.periodic(pollInterval, (_) => unawaited(refresh()));
+        unawaited(refresh());
+      }
     },
     onCancel: () async {
       closed = true;

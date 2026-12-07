@@ -3,6 +3,8 @@ name: release
 # A tag runs the checks and THEN builds the artifacts, in that order and only
 # in that order. `run_checks` still exists, but it can only turn the checks off
 # on a manual dispatch, and that path cannot reach `publish`.
+# An explicitly requested manual candidate on main can reach only the
+# separate pre-release job; it never becomes the latest stable release.
 #
 # builder.py compiles release Flutter artifacts in a protected neutral source
 # workspace, remaps Dart package roots and checks actual output bytes before
@@ -56,7 +58,12 @@ on:
       run_checks:
         description: >-
           Run analyze + the Dart suite. Tags always do; a manual dispatch may
-          skip it, and then it cannot publish.
+          skip it, and then only an explicitly requested candidate can publish.
+        required: false
+        type: boolean
+        default: false
+      publish_candidate:
+        description: 'Publish an untested release candidate (main only; never latest).'
         required: false
         type: boolean
         default: false
@@ -71,12 +78,14 @@ on:
 # `contents: write`, so every job held a token that can push to the repository
 # and create releases — including the three build jobs, which run gradle,
 # flutter pub and depot_tools, i.e. thousands of lines of third-party build
-# script. Only `publish` attaches anything, so only `publish` gets the write.
+# script. Only the two publication jobs get write access.
 permissions:
   contents: read
 
 env:
   FLUTTER_VERSION: '3.44.0'
+  # Only manual RC builds carry this marker into their diagnostic/about version.
+  XVEIL_RC_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_candidate && format('{0}', github.run_id) || '' }}
   # Pinned rather than tracking master: this checkout ends up inside a shipped
   # library, and an unpinned dependency is a supply-chain decision made by
   # whoever pushed to it last.
@@ -146,6 +155,7 @@ jobs:
           python3 -m unittest discover -s scripts -p test_aot_workspace.py
           python3 -m unittest discover -s scripts -p test_aot_build.py
           python3 -m unittest discover -s scripts -p test_veil_abi.py
+          python3 -m unittest discover -s scripts -p test_release_candidate.py
 
   android:
     name: android APKs
@@ -1554,6 +1564,7 @@ jobs:
       - name: Install helper test dependencies
         run: sudo apt-get update -qq && sudo apt-get install -y -qq openssl qrencode
       - name: Verify temporary command transport
+        if: github.event_name != 'workflow_dispatch' || !inputs.publish_candidate
         run: python3 -m unittest discover -s scripts -p test_veil_connect_agent.py -v
       - name: Build standalone script and checksum
         run: |
@@ -1570,7 +1581,18 @@ jobs:
   scan:
     name: scan artifacts
     needs: [android, linux, windows, linux-musl, node-connect]
-    if: ${{ !cancelled() && needs.windows.result == 'success' && (inputs.platform == 'windows' || (needs.android.result == 'success' && needs.linux.result == 'success' && needs.linux-musl.result == 'success' && needs.node-connect.result == 'success')) }}
+    if: >-
+      ${{ !cancelled() &&
+          ((needs.android.result == 'success' && needs.linux.result == 'success' &&
+            needs.windows.result == 'success' && needs.linux-musl.result == 'success' &&
+            needs.node-connect.result == 'success') ||
+           (github.event_name == 'workflow_dispatch' &&
+            ((inputs.platform == 'windows' && needs.windows.result == 'success') ||
+             (inputs.platform == 'android' && needs.android.result == 'success') ||
+             (inputs.platform == 'linux' && needs.linux.result == 'success' &&
+              needs.linux-musl.result == 'success') ||
+             (inputs.platform == 'helper' && needs.node-connect.result == 'success')))) }}
+
     timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
@@ -1596,10 +1618,10 @@ jobs:
   publish:
     name: publish release
     needs: [checks, scan]
-    if: startsWith(github.ref, 'refs/tags/') && needs.checks.result == 'success' && needs.scan.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all')
+    if: startsWith(github.ref, 'refs/tags/') && needs.checks.result == 'success' && needs.scan.result == 'success' && (github.event_name != 'workflow_dispatch' || (inputs.platform == 'all' && !inputs.publish_candidate))
     timeout-minutes: 20
     runs-on: ubuntu-latest
-    # The ONE job that needs to write: it uploads the artifacts and publishes.
+    # Stable publication needs write access to upload and publish.
     permissions:
       contents: write
     steps:
@@ -1624,6 +1646,10 @@ jobs:
       - name: Release notes from the CHANGELOG entry for this tag
         run: |
           set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::stable publication requires an exact stable version tag"
+            exit 1
+          }
           v="${GITHUB_REF_NAME#v}"
           # index(...) == 1 rather than a regex: the version is full of dots,
           # and as a pattern 0.1.0 would match the heading of 0.10.0. The
@@ -1678,3 +1704,49 @@ jobs:
               sys.exit(1)
           print(f"notes on the release page match ({len(want)} bytes)")
           PY
+
+  publish-candidate:
+    name: publish manual-test candidate
+    needs: [checks, scan]
+    # Manual, immutable source from main only. The normal publish job cannot
+    # run on this ref. A failed or cancelled suite is NOT a skipped suite.
+    if: >-
+      ${{ !cancelled() && github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/main' && inputs.publish_candidate &&
+          !inputs.run_checks && needs.checks.result == 'skipped' &&
+          needs.scan.result == 'success' && inputs.platform != 'helper' }}
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: artifacts
+      - name: Publish immutable pre-release with explicit test status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RC_PLATFORM: ${{ inputs.platform }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          version="$(bash scripts/pubspec-version.sh)"
+          base="${version%%+*}"
+          [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$XVEIL_RC_ID" =~ ^[0-9]+$ ]]
+          tag="v${base}-rc.${XVEIL_RC_ID}"
+          {
+            echo "Manual-test candidate; the full automated test suite was intentionally skipped."
+            echo "Not a stable release or an automatic update. Use for controlled testing."
+            echo
+            echo "Platform: $RC_PLATFORM"
+            echo "Source: $GITHUB_SHA"
+            echo "Veil: $(git rev-parse HEAD:third_party/veil)"
+            echo "HiddenVolume: $(git rev-parse HEAD:third_party/hidden-volume)"
+            echo "Workflow: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "$RUNNER_TEMP/candidate-notes.md"
+          bash scripts/publish-release.sh "$tag" "$GITHUB_REPOSITORY" \
+            "$RUNNER_TEMP/candidate-notes.md" artifacts "$GITHUB_SHA"

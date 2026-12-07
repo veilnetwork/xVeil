@@ -160,6 +160,7 @@ jobs:
       - run: python3 -m unittest discover -s scripts -p test_check_media_symbols.py
       - run: python3 scripts/test-android-native-deps.py
       - run: python3 -m unittest discover -s scripts -p test_scan_artifacts.py
+      - run: python3 -m unittest discover -s scripts -p test_release_candidate.py
       - run: python3 -m unittest discover -s scripts -p test_veil_connect_agent.py -v
 
   macos-packaging:

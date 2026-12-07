@@ -112,6 +112,14 @@ enum DiagnosticEvent {
   inboundStreamRegistered,
   nativeChatReceiveStatus,
   nativeRealtimeReceiveStatus,
+  nativeMailboxReceiveStatus,
+  nativeCapabilityReceiveStatus,
+  nativeMediaReceiveStatus,
+  nativeDaemonDeliveryStatus,
+  nativeDaemonRealtimeDeliveryStatus,
+  nativeDaemonMailboxDeliveryStatus,
+  nativeDaemonCapabilityDeliveryStatus,
+  nativeDaemonMediaDeliveryStatus,
 }
 
 enum InboundStreamFailure {
@@ -124,6 +132,8 @@ enum InboundStreamFailure {
   siblingClosed,
   realtimeClosed,
 }
+
+enum DiagnosticIpcLane { chat, realtime, mailbox, capability, media }
 
 enum DiagnosticInboundLane { ordinary, realtime, history }
 
@@ -490,6 +500,10 @@ enum DiagnosticMetric {
   sdkReceiverClosed,
   sdkEndpointMissing,
   sdkMalformed,
+  daemonQueueFull,
+  daemonReceiverClosed,
+  daemonRegistryRefused,
+  daemonReliableRefused,
 }
 
 /// Bounded process-local evidence. Monotonic offsets, never wall-clock time,
@@ -636,18 +650,23 @@ class DiagnosticJournal {
     int endReason,
     List<int> counters, {
     required bool realtime,
+    DiagnosticIpcLane? lane,
   }) {
     if (!enabled ||
         endReason < 0 ||
-        endReason > 5 ||
+        endReason > 8 ||
         counters.length != 6 ||
         counters.any((n) => n < 0 || n > 0xffffffff)) {
       return;
     }
     record(
-      realtime
-          ? DiagnosticEvent.nativeRealtimeReceiveStatus
-          : DiagnosticEvent.nativeChatReceiveStatus,
+      switch (lane ?? (realtime ? DiagnosticIpcLane.realtime : DiagnosticIpcLane.chat)) {
+        DiagnosticIpcLane.chat => DiagnosticEvent.nativeChatReceiveStatus,
+        DiagnosticIpcLane.realtime => DiagnosticEvent.nativeRealtimeReceiveStatus,
+        DiagnosticIpcLane.mailbox => DiagnosticEvent.nativeMailboxReceiveStatus,
+        DiagnosticIpcLane.capability => DiagnosticEvent.nativeCapabilityReceiveStatus,
+        DiagnosticIpcLane.media => DiagnosticEvent.nativeMediaReceiveStatus,
+      },
       values: {
         DiagnosticMetric.code: endReason,
         DiagnosticMetric.sdkReceived: counters[0],
@@ -660,6 +679,23 @@ class DiagnosticJournal {
       minInterval: const Duration(seconds: 1),
       retainLatestWhenSampled: true,
     );
+  }
+
+  void recordDaemonDeliveryStatus(DiagnosticIpcLane lane, List<int> counters) {
+    if (counters.length != 4) return;
+    record(switch (lane) {
+      DiagnosticIpcLane.chat => DiagnosticEvent.nativeDaemonDeliveryStatus,
+      DiagnosticIpcLane.realtime => DiagnosticEvent.nativeDaemonRealtimeDeliveryStatus,
+      DiagnosticIpcLane.mailbox => DiagnosticEvent.nativeDaemonMailboxDeliveryStatus,
+      DiagnosticIpcLane.capability => DiagnosticEvent.nativeDaemonCapabilityDeliveryStatus,
+      DiagnosticIpcLane.media => DiagnosticEvent.nativeDaemonMediaDeliveryStatus,
+    }, values: {
+      DiagnosticMetric.transport: lane.index,
+      DiagnosticMetric.daemonQueueFull: counters[0],
+      DiagnosticMetric.daemonReceiverClosed: counters[1],
+      DiagnosticMetric.daemonRegistryRefused: counters[2],
+      DiagnosticMetric.daemonReliableRefused: counters[3],
+    }, minInterval: const Duration(seconds: 1), retainLatestWhenSampled: true);
   }
 
   /// An asynchronous local-node send refusal is not a correlated delivery
@@ -1217,6 +1253,14 @@ class DiagnosticJournal {
     DiagnosticEvent.inboundStreamRegistered,
     DiagnosticEvent.nativeChatReceiveStatus,
     DiagnosticEvent.nativeRealtimeReceiveStatus,
+    DiagnosticEvent.nativeMailboxReceiveStatus,
+    DiagnosticEvent.nativeCapabilityReceiveStatus,
+    DiagnosticEvent.nativeMediaReceiveStatus,
+    DiagnosticEvent.nativeDaemonDeliveryStatus,
+    DiagnosticEvent.nativeDaemonRealtimeDeliveryStatus,
+    DiagnosticEvent.nativeDaemonMailboxDeliveryStatus,
+    DiagnosticEvent.nativeDaemonCapabilityDeliveryStatus,
+    DiagnosticEvent.nativeDaemonMediaDeliveryStatus,
     DiagnosticEvent.callP2PUpgrade,
     DiagnosticEvent.mediaSample,
     DiagnosticEvent.videoDelivery,

@@ -51,6 +51,7 @@ enum NetworkReach {
 
   /// The local credential cannot be read or does not name this device.
   identityUnavailable,
+  localIpcClosed,
 }
 
 /// The banner's verdict, as a function of what the app knows.
@@ -68,7 +69,9 @@ NetworkReach networkReach({
   required bool canBeReachedFirst,
   required Duration? connectedFor,
   DeviceDelegationState delegation = DeviceDelegationState.notApplicable,
+  bool localIpcClosed = false,
 }) {
+  if (localIpcClosed) return NetworkReach.localIpcClosed;
   if (delegation == DeviceDelegationState.expired) {
     return NetworkReach.identityExpired;
   }
@@ -179,7 +182,7 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
   /// it describes is its own defect, and there is nothing to debounce about
   /// good news.
   void _observe(NetworkReach next) {
-    if (next == NetworkReach.identityExpired) {
+    if (next == NetworkReach.identityExpired || next == NetworkReach.localIpcClosed) {
       _settle?.cancel();
       _pending = null;
       _shown = next;
@@ -187,7 +190,7 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
     }
     // A repaired credential must not be displayed as expired while waiting
     // for the unrelated network-search grace period.
-    if (_shown == NetworkReach.identityExpired ||
+    if (_shown == NetworkReach.identityExpired || _shown == NetworkReach.localIpcClosed ||
         (_shown == NetworkReach.identityUnavailable &&
             next != NetworkReach.identityUnavailable)) {
       _settle?.cancel();
@@ -262,6 +265,7 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
           ? null
           : DateTime.now().difference(_connectedAt!),
       delegation: ref.watch(deviceDelegationHealthProvider).state,
+      localIpcClosed: ref.watch(localIpcFailuresProvider).asData?.value.values.any((reason) => reason != 9) == true,
     );
     _observe(reach);
     if (_shown == NetworkReach.reachable) return const SizedBox.shrink();
@@ -269,6 +273,12 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
     final l = AppL10n.of(context);
     final scheme = Theme.of(context).colorScheme;
     final (text, background, foreground, icon) = switch (_shown) {
+      NetworkReach.localIpcClosed => (
+        l.localIpcFailureTitle,
+        scheme.errorContainer,
+        scheme.onErrorContainer,
+        Icons.link_off,
+      ),
       NetworkReach.identityExpired => (
         l.deviceDelegationExpiredHeadline,
         scheme.errorContainer,

@@ -14,6 +14,37 @@ PeerInfo _peer(int id) => PeerInfo(
 );
 
 void main() {
+  test('terminal IPC failure invalidates active peers and prevents late snapshots', () async {
+    final counts = StreamController<int>();
+    final lateRead = Completer<List<PeerInfo>>();
+    final values = <List<PeerInfo>>[];
+    var reads = 0;
+    final sub = peerInventory(
+      fetch: () => ++reads == 1 ? Future.value([_peer(1)]) : lateRead.future,
+      sessionCounts: counts.stream,
+      pollInterval: const Duration(hours: 1),
+    ).listen(values.add);
+    try {
+      await pumpEventQueue();
+      expect(values.single.single.state, PeerState.active);
+      counts.add(2);
+      await pumpEventQueue();
+      counts.addError(const LocalIpcClosed(LocalIpcLane.chat));
+      await pumpEventQueue();
+      lateRead.complete([_peer(2)]);
+      await pumpEventQueue();
+      expect(values.last.single.nodeId, _peer(1).nodeId);
+      expect(values.last.single.state, PeerState.unknown);
+      expect(values, hasLength(2));
+      counts.add(3);
+      await pumpEventQueue();
+      expect(reads, 2);
+    } finally {
+      await sub.cancel();
+      await counts.close();
+    }
+  });
+
   test('peer polling keeps at most two actual reads outstanding', () async {
     final counts = StreamController<int>();
     final pending = <Completer<List<PeerInfo>>>[];

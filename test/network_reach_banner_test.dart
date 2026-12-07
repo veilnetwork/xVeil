@@ -24,6 +24,7 @@ void main() {
     // cases below, which are about WHAT the silence is rather than when.
     Duration? connectedFor = const Duration(minutes: 5),
     DeviceDelegationState delegation = DeviceDelegationState.notApplicable,
+    bool localIpcClosed = false,
   }) => networkReach(
     phase: phase,
     peers: peers,
@@ -33,7 +34,12 @@ void main() {
     canBeReachedFirst: canBeReachedFirst,
     connectedFor: connectedFor,
     delegation: delegation,
+    localIpcClosed: localIpcClosed,
   );
+
+  test('local IPC failure outranks a previous active peer count', () {
+    expect(reach(peers: 6, localIpcClosed: true), NetworkReach.localIpcClosed);
+  });
 
   test('known credential fault is not ordinary discovery, even during startup', () {
     expect(reach(delegation: DeviceDelegationState.expired,

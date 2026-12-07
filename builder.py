@@ -262,6 +262,13 @@ def _pubspec_version() -> str:
             value = value.strip("\"'")
             if not re.fullmatch(r"\d+\.\d+\.\d+(\+[0-9A-Za-z.-]+)?", value):
                 raise Abort(f"pubspec.yaml version is not a version: {value!r}")
+            rc = os.environ.get("XVEIL_RC_ID", "")
+            if rc:
+                if not re.fullmatch(r"[0-9]+", rc):
+                    raise Abort("invalid XVEIL_RC_ID (expected run ID)")
+                # Build metadata keeps the native OS version and stable
+                # update ordering unchanged, but identifies the tested build.
+                value += (".rc." if "+" in value else "+rc.") + rc
             return value
 
     raise Abort("cannot read 'version:' from pubspec.yaml")

@@ -2,6 +2,21 @@ import 'dart:typed_data';
 
 import '../../core/ids.dart';
 
+/// A local IPC lane has ended; reconnecting the overlay does not revive it.
+enum LocalIpcLane { chat, realtime, mailbox, capability, media, files, sibling }
+
+class LocalIpcClosed implements Exception {
+  const LocalIpcClosed(this.lane, [this.reason]);
+  final LocalIpcLane lane;
+  final int? reason;
+  @override
+  String toString() => 'local IPC connection closed (${lane.name}, ${reason ?? 'unknown'})';
+}
+
+abstract interface class LocalIpcHealthTransport {
+  Stream<Map<LocalIpcLane, int?>> localIpcFailures();
+}
+
 /// How much this device actually KNOWS about an [InboundMessage.src], as
 /// opposed to what the frame merely claimed.
 ///

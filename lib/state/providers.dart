@@ -601,6 +601,15 @@ final sessionCountProvider = StreamProvider<int>((ref) {
   return stack.transport.sessionCount();
 });
 
+/// Terminal local IPC failures are independent of the node's overlay peers.
+final localIpcFailuresProvider = StreamProvider<Map<LocalIpcLane, int?>>((ref) {
+  final transport = ref.watch(realStackProvider)?.transport;
+  if (transport is LocalIpcHealthTransport) {
+    return (transport as LocalIpcHealthTransport).localIpcFailures();
+  }
+  return Stream.value(const {});
+});
+
 /// Live, deduplicated view of the node's peers for the network "peers" screen.
 ///
 /// veil reports a point-in-time snapshot with NO timestamps, so this provider
@@ -617,8 +626,20 @@ final peersProvider = StreamProvider<List<PeerInfo>>((ref) {
   }
   final triggers = StreamController<int>();
   ref.listen(sessionCountProvider, (_, next) {
+    if (triggers.isClosed) return;
+    final error = next.error;
+    if (error is LocalIpcClosed) {
+      triggers.addError(error);
+      return;
+    }
     final count = next.asData?.value;
-    if (count != null && !triggers.isClosed) triggers.add(count);
+    if (count != null) triggers.add(count);
+  });
+  ref.listen(localIpcFailuresProvider, (_, next) {
+    final failures = next.asData?.value;
+    if (failures?.containsKey(LocalIpcLane.chat) == true && !triggers.isClosed) {
+      triggers.addError(LocalIpcClosed(LocalIpcLane.chat, failures![LocalIpcLane.chat]));
+    }
   });
   ref.onDispose(() => unawaited(triggers.close()));
   return peerInventory(

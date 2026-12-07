@@ -79,6 +79,22 @@ flutter analyze
 flutter test
 ```
 
+### Release candidates for manual testing
+
+The GitHub **Actions → release → Run workflow** form on `main` has a
+`publish_candidate` option. Enable it, leave `run_checks` disabled, and
+choose `all`, `android`, `windows` or `linux`. The workflow compiles and
+verifies the selected packages without waiting for the full test suite, then
+publishes `v<version>-rc.<run-id>` as a GitHub pre-release. Its notes identify
+the exact xVeil revision and both pinned submodules; its in-app version and
+diagnostics include the RC run ID. These are manual-test artifacts, not the
+latest stable update. No seed deployment is part of this workflow.
+
+Build provenance, native dependency checks, artifact privacy scanning and
+asset verification remain enabled. A stable version tag still requires the
+normal successful checks and complete release artifacts. Before dispatching,
+ensure the pinned dependency revisions are published and available to CI.
+
 ## Layout
 
 ```

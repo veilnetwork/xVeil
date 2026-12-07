@@ -153,6 +153,24 @@ void main() {
   });
   tearDown(() => svc.dispose());
 
+  test('terminal mailbox IPC makes registration unavailable and stops drain retries', () async {
+    final client = _FakeClient();
+    final service = MailboxService(
+      client: client, me: _id(1), orchestrator: orch, deliver: (_) async {},
+      drainInterval: const Duration(milliseconds: 50),
+    );
+    addTearDown(service.dispose);
+    await service.start(relays: [_id(7)]);
+    expect(service.isRegistered, isTrue);
+    await client.events_.close();
+    await pumpEventQueue();
+    expect(service.isRegistered, isFalse);
+    final before = orch.drains;
+    service.nudgeDrain();
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(orch.drains, before);
+  });
+
   test(
     'round13: expired mailbox verdict retains one pending delivery',
     () async {

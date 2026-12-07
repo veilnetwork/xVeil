@@ -64,6 +64,30 @@ void main() {
     },
   );
 
+  test('lag notice refreshes a stale count and invalidates an earlier read', () async {
+    final events = StreamController<VeilEvent>.broadcast();
+    final older = Completer<int>();
+    var reads = 0;
+    final observed = <int>[];
+    final sub = observeOverlaySessionCount(
+      changes: () => events.stream,
+      snapshot: () => ++reads == 1 ? older.future : Future.value(2),
+    ).listen(observed.add, onError: (Object _) {});
+    try {
+      events.add(_sessions([0, 4]));
+      await pumpEventQueue();
+      events.add(VeilEvent(kind: VeilEventKind.eventsLagged, rawKind: 8, payload: Uint8List(0)));
+      await pumpEventQueue();
+      older.complete(9);
+      await pumpEventQueue();
+      expect(observed, [4, 2]);
+      expect(reads, 2);
+    } finally {
+      await sub.cancel();
+      await events.close();
+    }
+  });
+
   test('an outage and recovery are observed during the first read', () async {
     final actual = <int>[];
     final subscription = counts.listen(actual.add);
@@ -289,7 +313,7 @@ void main() {
       expect(errors, hasLength(1));
       expect(
         errors.single.toString(),
-        contains('local IPC event stream closed'),
+        contains('local IPC connection closed'),
       );
     },
   );

@@ -99,7 +99,7 @@ Stream<int> observeOverlaySessionCount({
         onUnexpectedSourceClosed: () {
           if (!terminalSeen) {
             terminalSeen = true;
-            output.addError(StateError('local IPC event stream closed'));
+            output.addError(const LocalIpcClosed(LocalIpcLane.chat));
           }
         },
         onRegistered: () {
@@ -120,11 +120,18 @@ Stream<int> observeOverlaySessionCount({
             // not proof that this transport can still receive messages.
             retire();
             output.addError(
-              StateError('local IPC connection closed (${status.endReason})'),
+              LocalIpcClosed(LocalIpcLane.chat, status.endReason),
             );
             return;
           }
           if (retired) return;
+          if (event.kind == VeilEventKind.eventsLagged && event.payload.isEmpty) {
+            observedCount = false;
+            retry?.cancel();
+            retrySeconds = 1;
+            unawaited(readSnapshot(++snapshotEpoch));
+            return;
+          }
           final count = event.sessionCount;
           if (count == null) return;
           observedCount = true;
@@ -158,6 +165,8 @@ StreamSubscription<VeilEvent> observeNativeSendRejections({
   required Stream<void> retirement,
   required DiagnosticJournal journal,
   bool realtime = false,
+  DiagnosticIpcLane? lane,
+  void Function(int? reason)? onEnded,
 }) =>
     observeNativeStream(
       changes,
@@ -166,15 +175,29 @@ StreamSubscription<VeilEvent> observeNativeSendRejections({
           journal.recordTransportEventRegistrationFailure(
             TransportEventSource.runtime,
           ),
+      onUnexpectedSourceClosed: () => onEnded?.call(null),
     ).listen(
       (event) {
+        final diagnosticLane = lane ?? (realtime ? DiagnosticIpcLane.realtime : DiagnosticIpcLane.chat);
         final status = event.sdkReceiveStatus;
         if (status != null) {
           journal.recordNativeReceiveStatus(
             status.endReason,
             status.counters,
             realtime: realtime,
+            lane: diagnosticLane,
           );
+          if (status.endReason != 0) onEnded?.call(status.endReason);
+        }
+        final daemonStatus = event.ipcDeliveryStatus;
+        if (daemonStatus != null) {
+          journal.recordDaemonDeliveryStatus(diagnosticLane, daemonStatus);
+        }
+        // Key/send events belong only to the primary and signaling
+        // diagnostic lanes; do not multiply node-wide broadcasts.
+        if (diagnosticLane != DiagnosticIpcLane.chat &&
+            diagnosticLane != DiagnosticIpcLane.realtime) {
+          return;
         }
         final code = event.sendFailureCode;
         if (code != null) {
@@ -360,7 +383,8 @@ class VeilFlutterTransport
         P2PStreamTransport,
         CallMediaChannelOpener,
         NetworkChangeTransport,
-        OverlaySessionAdmissionTransport {
+        OverlaySessionAdmissionTransport,
+        LocalIpcHealthTransport {
   VeilFlutterTransport._(
     this._socketPath,
     this._nodeId,
@@ -380,27 +404,61 @@ class VeilFlutterTransport
     this._siblingApp,
     this._p2pStreamApp,
     this._connectionCleanup,
+    List<(VeilClient, LocalIpcLane)> auxiliaryClients,
   ) {
-    if (kDiagnosticReportEnabled) {
-      _sendRejectionObserver = observeNativeSendRejections(
-        changes: _openEvents,
+    for (final (client, lane, diagnostic) in [
+      (_client, LocalIpcLane.chat, DiagnosticIpcLane.chat),
+      (_realtimeClient, LocalIpcLane.realtime, DiagnosticIpcLane.realtime),
+      (_mailboxClient, LocalIpcLane.mailbox, DiagnosticIpcLane.mailbox),
+      (_capabilityClient, LocalIpcLane.capability, DiagnosticIpcLane.capability),
+      (_mediaClient, LocalIpcLane.media, DiagnosticIpcLane.media),
+    ]) {
+      _ipcObservers.add(observeNativeSendRejections(
+        changes: () => _disposing ? const Stream.empty() : client.events(),
         retirement: _streamRetirement.stream,
         journal: diagnosticJournal,
-      );
-      // Signaling deliberately has its own IPC connection. The chat event
-      // stream cannot report a refusal on this separate local sender.
-      _realtimeRejectionObserver = observeNativeSendRejections(
-        changes: () =>
-            _disposing ? const Stream.empty() : _realtimeClient.events(),
+        realtime: lane == LocalIpcLane.realtime,
+        lane: diagnostic,
+        onEnded: (reason) => _markIpcFailed(lane, reason),
+      ));
+    }
+    for (final (client, lane) in auxiliaryClients) {
+      _ipcObservers.add(observeNativeStream(
+        () => _disposing ? const Stream<VeilEvent>.empty() : client.events(),
         retirement: _streamRetirement.stream,
-        journal: diagnosticJournal,
-        realtime: true,
-      );
+        onRegistrationFailure: _recordEventRegistrationFailure,
+        onUnexpectedSourceClosed: () => _markIpcFailed(lane),
+      ).listen((event) {
+        final status = event.sdkReceiveStatus;
+        if (status != null && status.endReason != 0) {
+          _markIpcFailed(lane, status.endReason);
+        }
+      }, onError: (Object _) {}));
     }
   }
 
-  StreamSubscription<VeilEvent>? _sendRejectionObserver;
-  StreamSubscription<VeilEvent>? _realtimeRejectionObserver;
+  final _ipcObservers = <StreamSubscription<VeilEvent>>[];
+  final _ipcFailures = <LocalIpcLane, int?>{};
+  final _ipcFailureChanges = StreamController<Map<LocalIpcLane, int?>>.broadcast();
+
+  void _markIpcFailed(LocalIpcLane lane, [int? reason]) {
+    if (_disposing) return;
+    if (_ipcFailures.containsKey(lane)) {
+      final previous = _ipcFailures[lane];
+      // A later definitive closure supersedes an earlier quota refusal.
+      if (previous == reason || (previous != null && previous != 9)) return;
+    }
+    _ipcFailures[lane] = reason;
+    _ipcFailureChanges.add(Map.unmodifiable(_ipcFailures));
+  }
+
+  @override
+  Stream<Map<LocalIpcLane, int?>> localIpcFailures() => Stream.multi((out) {
+    final sub = _ipcFailureChanges.stream.listen(out.add, onDone: out.close);
+    out.onCancel = sub.cancel;
+    out.add(Map.unmodifiable(_ipcFailures));
+  });
+
   final String _socketPath;
   final NodeId _nodeId;
   final VeilClient _client;
@@ -719,6 +777,7 @@ class VeilFlutterTransport
     final client = await VeilClient.connect(socketPath);
     // A native app handle keeps its client's IPC connection alive. Register
     // each close as soon as the handle is acquired, before the next await.
+    final auxiliary = <(VeilClient, LocalIpcLane)>[];
     final acquired = <(String, Future<void> Function())>[
       ('chat client', client.close),
     ];
@@ -793,6 +852,7 @@ class VeilFlutterTransport
         endpointId: _p2pStreamEndpointId,
       );
       acquired.add(('file stream endpoint', p2pStreamApp.close));
+      auxiliary.add((p2pStreamClient, LocalIpcLane.files));
       final mediaApp = await mediaClient.bindNamed(
         namespace: veilChatNamespace,
         name: veilMediaName,
@@ -824,6 +884,7 @@ class VeilFlutterTransport
           sourceNamespace: veilChatNamespace,
           sourceName: veilMediaName,
         );
+        auxiliary.add((mediaDeviceClient, LocalIpcLane.media));
       } on Object catch (error) {
         // On an identity whose device and receive addresses coincide the
         // identity binding above already owns this endpoint.
@@ -844,6 +905,7 @@ class VeilFlutterTransport
         endpointId: _mediaAuxEndpointId,
       );
       acquired.add(('auxiliary media endpoint', mediaAuxApp.close));
+      auxiliary.add((mediaAuxClient, LocalIpcLane.media));
       AppHandle? mediaDeviceAuxApp;
       if (mediaDeviceApp != null) {
         final mediaDeviceAuxClient = await VeilClient.connect(socketPath);
@@ -860,6 +922,7 @@ class VeilFlutterTransport
           'auxiliary device media endpoint',
           mediaDeviceAuxApp.close,
         ));
+        auxiliary.add((mediaDeviceAuxClient, LocalIpcLane.media));
       }
       final screenClient = await VeilClient.connect(socketPath);
       acquired.add(('screen client', screenClient.close));
@@ -869,6 +932,7 @@ class VeilFlutterTransport
         endpointId: _screenEndpointId,
       );
       acquired.add(('screen endpoint', screenApp.close));
+      auxiliary.add((screenClient, LocalIpcLane.media));
       AppHandle? screenDeviceApp;
       if (mediaDeviceApp != null) {
         final screenDeviceClient = await VeilClient.connect(socketPath);
@@ -879,6 +943,7 @@ class VeilFlutterTransport
           endpointId: _screenEndpointId,
         );
         acquired.add(('device screen endpoint', screenDeviceApp.close));
+        auxiliary.add((screenDeviceClient, LocalIpcLane.media));
       }
       final realtimeApp = await realtimeClient.bindNamed(
         namespace: veilChatNamespace,
@@ -923,6 +988,7 @@ class VeilFlutterTransport
           endpointId: veilChatEndpointId,
         );
         acquired.add(('sibling inbox endpoint', siblingApp.close));
+        auxiliary.add((siblingClient, LocalIpcLane.sibling));
       } on Object catch (e) {
         // EXPECTED on a node whose two names coincide — one with no sovereign
         // document, where the device id IS the published address. There the
@@ -961,6 +1027,7 @@ class VeilFlutterTransport
         siblingApp,
         p2pStreamApp,
         List.unmodifiable(acquired.reversed),
+        List.unmodifiable(auxiliary),
       );
     } catch (_) {
       await runCleanupLegs('transport-bind', acquired.reversed.toList());
@@ -1717,6 +1784,7 @@ class VeilFlutterTransport
 
   @override
   Future<ReliableStream?> openP2PStream(NodeId dst) async {
+    if (_ipcFailures.containsKey(LocalIpcLane.files)) return null;
     try {
       final s = await _p2pStreamApp.openStream(
         dstNodeId: dst.bytes,
@@ -1725,6 +1793,11 @@ class VeilFlutterTransport
       );
       return _VeilReliableStream(s);
     } catch (e) {
+      if (e is VeilException && e.message.contains('connection stream capacity reached')) {
+        _markIpcFailed(LocalIpcLane.files, 9);
+      } else if (e is VeilException && e.isClosed) {
+        _markIpcFailed(LocalIpcLane.files);
+      }
       devLog(
         () =>
             'xVeil[stream-p2p]: openStream(${dst.short}) failed, '
@@ -1760,7 +1833,7 @@ class VeilFlutterTransport
   @override
   Future<({ReliableStream stream, NodeId src, SenderProvenance provenance})?>
   acceptStream({Duration timeout = const Duration(seconds: 2)}) async {
-    final r = await _client.acceptAnonStream(timeout: timeout);
+    final r = await _acceptFileLane(() => _client.acceptAnonStream(timeout: timeout));
     if (r == null) return null;
     return (
       stream: _VeilAnonReliableStream(r.stream),
@@ -1787,16 +1860,29 @@ class VeilFlutterTransport
     // device had sent waited out its manifest timeout, attempt after attempt.
     final sibling = _siblingApp;
     if (sibling != null) {
-      final s = await sibling.acceptStream(
+      final s = await _acceptFileLane(() => sibling.acceptStream(
         timeout: const Duration(milliseconds: 1),
-      );
+      ));
       if (s != null) {
         return _acceptedP2P(s.stream, s.srcNodeId, s.provenance.wireByte);
       }
     }
-    final r = await _app.acceptStream(timeout: timeout);
+    final r = await _acceptFileLane(() => _app.acceptStream(timeout: timeout));
     if (r == null) return null;
     return _acceptedP2P(r.stream, r.srcNodeId, r.provenance.wireByte);
+  }
+
+  Future<T> _acceptFileLane<T>(Future<T> Function() accept) async {
+    if (_disposing || _ipcFailures.containsKey(LocalIpcLane.chat)) {
+      throw const LocalIpcClosed(LocalIpcLane.files);
+    }
+    try {
+      return await accept();
+    } on VeilException catch (error) {
+      if (!error.isClosed) rethrow;
+      _markIpcFailed(LocalIpcLane.files);
+      throw const LocalIpcClosed(LocalIpcLane.files);
+    }
   }
 
   static ({ReliableStream stream, NodeId src, SenderProvenance provenance})
@@ -1894,6 +1980,13 @@ class VeilFlutterTransport
         _ => failure,
       };
       diagnosticJournal.recordInboundStreamFailure(closed);
+      _markIpcFailed(
+        switch (failure) {
+          InboundStreamFailure.realtimeRegistration => LocalIpcLane.realtime,
+          InboundStreamFailure.siblingRegistration => LocalIpcLane.sibling,
+          _ => LocalIpcLane.chat,
+        },
+      );
     },
   );
 
@@ -1930,7 +2023,8 @@ class VeilFlutterTransport
   Stream<void> get peerAuthorizationChanges => _observeEvents()
       .where(
         (e) =>
-            e.kind == VeilEventKind.peerAuthorizationChanged &&
+            (e.kind == VeilEventKind.peerAuthorizationChanged ||
+                e.kind == VeilEventKind.eventsLagged) &&
             e.payload.isEmpty,
       )
       .map((_) {});
@@ -1940,6 +2034,9 @@ class VeilFlutterTransport
   @override
   Future<List<PeerInfo>> peers() {
     if (_disposing) return Future.error(StateError('transport disposed'));
+    if (_ipcFailures.containsKey(LocalIpcLane.chat)) {
+      return Future.error(LocalIpcClosed(LocalIpcLane.chat, _ipcFailures[LocalIpcLane.chat]));
+    }
     if (_peerReads.length >= 2) return _peerReads.last;
     late final Future<List<PeerInfo>> read;
     read = _readPeers().whenComplete(() => _peerReads.remove(read));
@@ -1977,10 +2074,9 @@ class VeilFlutterTransport
   Future<void> _dispose() async {
     _disposing = true;
     unawaited(_streamRetirement.close());
-    await _sendRejectionObserver?.cancel();
-    _sendRejectionObserver = null;
-    await _realtimeRejectionObserver?.cancel();
-    _realtimeRejectionObserver = null;
+    for (final observer in _ipcObservers) { await observer.cancel(); }
+    _ipcObservers.clear();
+    unawaited(_ipcFailureChanges.close());
     unawaited(_networkAttachments.close());
     unawaited(_networkChangeStarts.close());
     _configuredControlChannels.clear();

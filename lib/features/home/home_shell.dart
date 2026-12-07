@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/log.dart';
 
+import '../../state/local_ipc_recovery.dart';
 import '../../state/app_update_controller.dart';
 import '../../state/whisper_model_controller.dart';
 import '../../l10n/app_localizations.dart';
@@ -395,6 +396,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(localIpcRecoveryProvider);
     void scheduleDelegationOffer() {
       // An all-online identity switch need not remount HomeShell. It still
       // gets its own prompt, without reusing the previous identity's answer.

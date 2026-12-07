@@ -37,6 +37,7 @@ class _InboundContentStreamBroker {
   final StreamTransport _transport;
   _InboundContentStreamLeaseState? _current;
   final _accepting = <_InboundContentRoute>{};
+  final _terminal = <_InboundContentRoute>{};
   static const _acceptTimeout = Duration(seconds: 2);
   static const _acceptRetryDelay = Duration(milliseconds: 200);
 
@@ -76,7 +77,7 @@ class _InboundContentStreamBroker {
   }
 
   void _startLoop(_InboundContentRoute route, _AcceptContentStream accept) {
-    if (_handler(route) == null || !_accepting.add(route)) return;
+    if (_terminal.contains(route) || _handler(route) == null || !_accepting.add(route)) return;
     unawaited(
       _run(route, accept).whenComplete(() {
         _accepting.remove(route);
@@ -122,6 +123,9 @@ class _InboundContentStreamBroker {
         } catch (_) {
           await _abort(accepted.stream);
         }
+      } on LocalIpcClosed {
+        _terminal.add(route);
+        return;
       } catch (e) {
         if (_handler(route) == null) return;
         devLog(() => 'xVeil[content]: ${route.name} stream accept failed: $e');
