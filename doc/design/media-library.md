@@ -180,8 +180,9 @@ implementation, using the OS Media Foundation decoder rather than adding a
 bundled LGPL codec stack. The shared loopback response explicitly forbids
 HTTP caching, and controller initialization is accepted only when the
 platform actually reports it initialized. The WebM native branch is retained.
-The pinned Windows backend does not implement the audio-track enumeration
-API; that option is not fabricated.
+The pinned Windows backend was subsequently adapted locally to expose
+Media Foundation audio-track enumeration and actual selection through
+the current platform API. See the qualification below.
 
 On the owner's Windows 11 stand (all new build and fixture files on Y:), a
 separate release-mode Flutter probe with the actual shared loopback range
@@ -271,3 +272,23 @@ option is off; the platform player uses the corresponding system plugin
 option. Identity lock/switch always retires playback, even when background
 music is enabled. The option does not promise playback after Android or
 another OS has terminated the app.
+
+
+## Windows native track selection
+
+The Windows backend is now a local BSD-preserving adaptation of the exact
+3.3.2 package. It queries the actual Media Foundation audio streams and
+their selected state, changes the selection only among audio streams,
+applies it and reads it back; native control errors are returned rather
+than reported as successes. It acknowledges rate/seek/volume failures
+and handles a rejected open without a duplicate completion. The native
+selection uses the stream's actual language when reported by the OS.
+
+On Windows 11, the release-mode probe opened an MP4 with English and
+Russian audio, switched away from the default selected track and back,
+confirmed both selection changes, sought and changed playback rate.
+A deliberately invalid MP4 failed visibly, then MP3 and FLAC opened and
+played in the same process. All runs exited, and all new stand files
+were on Y:. The stand did not install additional codecs. Windows
+embedded text tracks are not claimed by this backend; supplied SRT/VTT
+captions remain available.
