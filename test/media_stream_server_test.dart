@@ -242,6 +242,10 @@ void main() {
       var res = await get(url);
       expect(res.statusCode, 200);
       expect(res.headers.value('accept-ranges'), 'bytes');
+      expect(
+        res.headers.value(HttpHeaders.cacheControlHeader),
+        'no-store, private',
+      );
       expect(res.headers.contentType.toString(), startsWith('video/mp4'));
       var body = (await res.fold(<int>[], (a, b) => a..addAll(b)));
       expect(body.length, 1000);

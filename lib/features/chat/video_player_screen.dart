@@ -3,8 +3,9 @@
 // so ExoPlayer/AVPlayer can seek and NOTHING plaintext ever touches disk.
 // P0-5: it is decrypted RANGE BY RANGE as the player asks, not read whole
 // first; opening a large video no longer costs an allocation its size, and a
-// viewer who watches ten seconds decrypts ten seconds. Android/iOS/macOS use the official
-// video_player backend. Linux has no such backend and ships no OS media stack
+// viewer who watches ten seconds decrypts ten seconds. Android/iOS/macOS use
+// the official video_player backend, Windows uses Media Foundation. Linux
+// has no such backend and ships no OS media stack
 // (media_kit/libmpv rejected: LGPL + 40-80 MB); it plays through the NATIVE
 // veil_media bricks instead — the WebM is demuxed in Dart, VP8 frames stream
 // through the windowed VNOTE1 player and Opus audio through the voice player,
@@ -633,7 +634,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         return true;
       });
       if (!_isCurrent) return;
-      if (initialized != true) {
+      if (initialized != true || !controller.value.isInitialized) {
         throw StateError('Video player did not initialize');
       }
       setState(() {

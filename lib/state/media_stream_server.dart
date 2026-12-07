@@ -205,6 +205,7 @@ class LocalMediaServer {
       final source = session.source;
       final total = source.size;
       res.headers
+        ..set(HttpHeaders.cacheControlHeader, 'no-store, private')
         ..set(HttpHeaders.acceptRangesHeader, 'bytes')
         ..contentType = ContentType.parse(session.mime);
       final rangeHeader = req.headers.value(HttpHeaders.rangeHeader);

@@ -172,3 +172,25 @@ retention and association checks, generated PNG, current-authority checks
 for held subtitles, actual signed creator-composer publication and player
 retirement during a deferred subtitle selection. These tests do not qualify
 native multi-track or broad desktop codecs.
+
+## Windows system playback
+
+Windows registers the pinned BSD-3-Clause `video_player_win 3.3.2` platform
+implementation, using the OS Media Foundation decoder rather than adding a
+bundled LGPL codec stack. The shared loopback response explicitly forbids
+HTTP caching, and controller initialization is accepted only when the
+platform actually reports it initialized. The WebM native branch is retained.
+The pinned Windows backend does not implement the audio-track enumeration
+API; that option is not fabricated.
+
+On the owner's Windows 11 stand (all new build and fixture files on Y:), a
+separate release-mode Flutter probe with the actual shared loopback range
+server played synthetic H.264/AAC MP4, MP3, and FLAC on Media Foundation;
+position advanced, seek to 3 s and 1.5x rate advanced to 4.62–4.72 s within
+1.2 s, and all three sources closed. Opening took 60–163 ms on the final
+probe. Earlier all-silent FLAC produced one raw position beyond duration;
+the official controller clamps display position, but this is not evidence
+of correct FLAC seeking for all encodings. No codec installers were run,
+no microphone was used, and the runner exited. This is backend
+qualification, not yet full xVeil physical playback qualification. The
+31 focused player, library and range-server regressions passed.
