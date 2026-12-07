@@ -11,6 +11,7 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import builder
+from xveil_build_support import Abort
 
 MOCK_GH = r'''#!/usr/bin/env python3
 import json, os, pathlib, sys
@@ -23,8 +24,12 @@ def value(flag):
     return args[args.index(flag)+1]
 if args[0] == "api":
     if not state.get("tag"):
+        print(json.dumps({"status": state.get("api_error", "404"), "message": "Not Found"}))
         sys.exit(1)
-    print(state["tag"])
+    if "--jq" in args:
+        print(state["tag"])
+    else:
+        print(json.dumps({"object": {"sha": state["tag"], "type": "commit"}}))
 elif args[:2] == ["release", "view"]:
     if "record" not in state:
         sys.exit(1)
@@ -71,7 +76,7 @@ class ReleaseCandidateTest(unittest.TestCase):
             self.assertEqual(builder._pubspec_version(),
                              stable + (".rc.123" if "+" in stable else "+rc.123"))
         with patch.dict(os.environ, {"XVEIL_RC_ID": "invalid"}):
-            with self.assertRaises(builder.Abort):
+            with self.assertRaises(Abort):
                 builder._pubspec_version()
 
     def run_publication(self, tag, source=None, state=None):
@@ -115,6 +120,11 @@ class ReleaseCandidateTest(unittest.TestCase):
 
     def test_reject_different_tag_source_before_creation(self):
         result, state = self.run_publication("v0.13.131-rc.123", self.sha, {"tag": "b"*40})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("record", state)
+
+    def test_reject_api_failure_before_creation(self):
+        result, state = self.run_publication("v0.13.131-rc.123", self.sha, {"api_error": "403"})
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("record", state)
 

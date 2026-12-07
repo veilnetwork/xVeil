@@ -32,11 +32,16 @@ release_exists() {
 }
 
 check_candidate_tag() {
-  local existing_tag
-  existing_tag=$(gh api "repos/$repo/git/ref/tags/$tag" --jq .object.sha 2>/dev/null || true)
-  [[ -z $existing_tag || $existing_tag == "$candidate_sha" ]] || {
-    echo "candidate tag names a different source" >&2; exit 1;
-  }
+  local response
+  if response=$(gh api "repos/$repo/git/ref/tags/$tag" 2>/dev/null); then
+    jq -e --arg sha "$candidate_sha" '.object.type == "commit" and .object.sha == $sha'       <<<"$response" >/dev/null || {
+      echo "candidate tag names a different source" >&2; exit 1;
+    }
+  elif ! jq -e '(.status | tostring) == "404"' <<<"$response" >/dev/null 2>&1; then
+    # gh prints the raw API error body on stdout even with --jq. Only a
+    # confirmed missing ref permits creation; transport/auth failures do not.
+    echo "could not verify candidate tag" >&2; exit 1
+  fi
 }
 
 if [[ -n $candidate_sha ]]; then
