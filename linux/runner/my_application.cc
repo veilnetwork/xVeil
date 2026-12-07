@@ -1,6 +1,7 @@
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>
+#include <dlfcn.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
@@ -49,6 +50,23 @@ static void notification_permission_call(FlMethodChannel* channel,
   g_autoptr(FlValue) allowed =
       fl_value_new_bool(g_settings_get_boolean(settings, "enable"));
   fl_method_call_respond_success(call, allowed, nullptr);
+}
+
+// Load the optional module only from the installed bundle, not from a
+// user-controlled working directory. Missing distro codecs do not stop startup.
+static void register_system_media(FlView* view) {
+  g_autofree gchar* executable = g_file_read_link("/proc/self/exe", nullptr);
+  if (!executable) return;
+  g_autofree gchar* directory = g_path_get_dirname(executable);
+  g_autofree gchar* module = g_build_filename(directory, "lib", "libxveil_system_media.so", nullptr);
+  void* handle = dlopen(module, RTLD_NOW | RTLD_LOCAL);
+  if (!handle) return;
+  using Register = void (*)(FlView*);
+  auto register_media = reinterpret_cast<Register>(dlsym(handle, "xveil_system_media_register"));
+  if (register_media) register_media(view);
+  else dlclose(handle);
+  // Keep a successful module loaded: registered GObject types live for the
+  // process lifetime even after all media players are closed.
 }
 
 // Implements GApplication::activate.
@@ -106,6 +124,7 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  register_system_media(view);
   g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
   g_autoptr(FlMethodChannel) notifications = fl_method_channel_new(
       fl_engine_get_binary_messenger(fl_view_get_engine(view)),

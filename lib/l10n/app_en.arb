@@ -2601,7 +2601,7 @@
   "settingsNickname": "Nickname",
   "settingsNicknameHint": "Claim an @name others can find you by",
   "videoPlayError": "Could not play this video",
-  "videoPlayUnsupported": "This format can't be played here. On Linux only WebM (VP8) videos play.",
+  "videoPlayUnsupported": "The built-in decoder cannot play this format. On Linux, system GStreamer codecs can enable additional formats.",
   "emojiSearchHint": "Search emoji",
   "chatEmojiTooltip": "Emoji",
   "chatMoreActions": "More actions",
@@ -4222,5 +4222,8 @@
   "mediaMinimizeMusic": "Minimize player",
   "mediaExpandMusic": "Open player",
   "mediaCloseMusic": "Stop and close player",
-  "mediaPause": "Pause"
+  "mediaPause": "Pause",
+  "mediaEmbeddedSubtitles": "Embedded subtitles",
+  "mediaBackgroundMusic": "Continue music in background",
+  "mediaBackgroundMusicBody": "If the OS permits, music keeps playing when you minimize the app or turn off the screen. Locking or changing the xVeil identity always stops it."
 }

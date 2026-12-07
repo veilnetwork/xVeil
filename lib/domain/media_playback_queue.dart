@@ -11,30 +11,36 @@ class LibraryPlaybackOptions {
     this.shuffle = false,
     this.repeat = LibraryRepeat.off,
     this.sort = LibrarySort.recent,
+    this.backgroundMusic = false,
   });
   final bool shuffle;
   final LibraryRepeat repeat;
   final LibrarySort sort;
+  final bool backgroundMusic;
 
   LibraryPlaybackOptions copyWith({
     bool? shuffle,
     LibraryRepeat? repeat,
     LibrarySort? sort,
+    bool? backgroundMusic,
   }) => LibraryPlaybackOptions(
     shuffle: shuffle ?? this.shuffle,
     repeat: repeat ?? this.repeat,
     sort: sort ?? this.sort,
+    backgroundMusic: backgroundMusic ?? this.backgroundMusic,
   );
   Map<String, Object> toJson() => {
     'shuffle': shuffle,
     'repeat': repeat.name,
     'sort': sort.name,
+    if (backgroundMusic) 'backgroundMusic': true,
   };
   factory LibraryPlaybackOptions.fromJson(Map<String, dynamic> json) =>
       LibraryPlaybackOptions(
         shuffle: json['shuffle'] as bool,
         repeat: LibraryRepeat.values.byName(json['repeat'] as String),
         sort: LibrarySort.values.byName(json['sort'] as String),
+        backgroundMusic: json['backgroundMusic'] == true,
       );
 }
 

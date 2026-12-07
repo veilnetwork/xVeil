@@ -6412,7 +6412,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get videoPlayUnsupported =>
-      'Этот формат здесь не воспроизвести. На Linux играются только WebM (VP8).';
+      'Встроенный декодер не поддерживает этот формат. В Linux системные кодеки GStreamer могут добавить поддержку других форматов.';
 
   @override
   String get emojiSearchHint => 'Поиск эмодзи';
@@ -9695,4 +9695,14 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get mediaPause => 'Пауза';
+
+  @override
+  String get mediaEmbeddedSubtitles => 'Встроенные субтитры';
+
+  @override
+  String get mediaBackgroundMusic => 'Музыка в фоне';
+
+  @override
+  String get mediaBackgroundMusicBody =>
+      'Если ОС разрешает, музыка продолжит играть при сворачивании приложения или выключении экрана. Блокировка или смена личности xVeil всегда останавливает проигрыватель.';
 }

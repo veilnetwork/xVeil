@@ -447,6 +447,109 @@ void main() {
   });
 
   testWidgets(
+    'background music is opt-in and never survives identity privacy cover',
+    (tester) async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'test', createIfMissing: true);
+      final repo = MediaLibraryRepository(storage);
+      final bytes = buildTestWebm(
+        includeVideo: false,
+        includeAudio: true,
+        durationTicks: 60000,
+        clusterBodies: [
+          clusterBody(0, [
+            simpleBlock(kTestAudioTrack, 0, [0xf8, 0xff, 0xfe]),
+          ]),
+        ],
+      );
+      final item = await repo.importLocal(
+        name: 'music.webm',
+        mime: 'audio/webm',
+        source: RangeSource(
+          size: bytes.length,
+          read: (o, n) async => Uint8List.sublistView(bytes, o, o + n),
+        ),
+      );
+      final players = <_QueueAudio>[];
+      final container = _providers(repo, players: players);
+      VideoPlayerScreen.debugUseNative = true;
+      addTearDown(() => VideoPlayerScreen.debugUseNative = null);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      try {
+        await tester.pumpWidget(_host(container, LibraryMediaKind.audio));
+        await tester.pumpAndSettle();
+        final l = AppL10n.of(tester.element(find.byType(MediaLibraryScreen)));
+        await tester.tap(find.widgetWithText(ChoiceChip, l.mediaDevice));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(ValueKey(item.key)));
+        await _pumpPlayer(tester);
+        expect(players.last.playing, isTrue);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        await _pumpPlayer(tester);
+        expect(players.last.playing, isFalse);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await _pumpPlayer(tester);
+        expect(players.last.playing, isTrue);
+        await tester.tap(find.byTooltip(l.mediaCloseMusic));
+        await _pumpPlayer(tester);
+        await repo.savePlaybackOptions(
+          LibraryMediaKind.audio,
+          const LibraryPlaybackOptions(backgroundMusic: true),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(ValueKey(item.key)));
+        await _pumpPlayer(tester);
+        expect(
+          tester
+              .widget<VideoPlayerScreen>(find.byType(VideoPlayerScreen))
+              .allowBackgroundMusic,
+          isTrue,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        await _pumpPlayer(tester);
+        expect(players.last.playing, isTrue);
+        container.read(playbackCoordinatorProvider).cover();
+        await _pumpPlayer(tester);
+        expect(players.last.disposed, isTrue);
+        // Hidden apps need not draw new frames; the privacy claim has already
+        // stopped audio. The panel is removed before returning to the UI.
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await _pumpPlayer(tester);
+        expect(find.byType(VideoPlayerScreen), findsNothing);
+        expect(tester.takeException(), isNull);
+      } finally {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+        container.dispose();
+        await repo.close();
+        await storage.close();
+      }
+    },
+  );
+
+  testWidgets(
     'file picker imports a private copy and narrow layout stays usable',
     (tester) async {
       final repo = await _repo('local', LibraryMediaKind.video);

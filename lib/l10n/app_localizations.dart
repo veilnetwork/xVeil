@@ -11159,7 +11159,7 @@ abstract class AppL10n {
   /// No description provided for @videoPlayUnsupported.
   ///
   /// In en, this message translates to:
-  /// **'This format can\'t be played here. On Linux only WebM (VP8) videos play.'**
+  /// **'The built-in decoder cannot play this format. On Linux, system GStreamer codecs can enable additional formats.'**
   String get videoPlayUnsupported;
 
   /// No description provided for @emojiSearchHint.
@@ -16535,6 +16535,24 @@ abstract class AppL10n {
   /// In en, this message translates to:
   /// **'Pause'**
   String get mediaPause;
+
+  /// No description provided for @mediaEmbeddedSubtitles.
+  ///
+  /// In en, this message translates to:
+  /// **'Embedded subtitles'**
+  String get mediaEmbeddedSubtitles;
+
+  /// No description provided for @mediaBackgroundMusic.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue music in background'**
+  String get mediaBackgroundMusic;
+
+  /// No description provided for @mediaBackgroundMusicBody.
+  ///
+  /// In en, this message translates to:
+  /// **'If the OS permits, music keeps playing when you minimize the app or turn off the screen. Locking or changing the xVeil identity always stops it.'**
+  String get mediaBackgroundMusicBody;
 }
 
 class _AppL10nDelegate extends LocalizationsDelegate<AppL10n> {

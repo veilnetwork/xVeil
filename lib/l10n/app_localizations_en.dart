@@ -6361,7 +6361,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get videoPlayUnsupported =>
-      'This format can\'t be played here. On Linux only WebM (VP8) videos play.';
+      'The built-in decoder cannot play this format. On Linux, system GStreamer codecs can enable additional formats.';
 
   @override
   String get emojiSearchHint => 'Search emoji';
@@ -9615,4 +9615,14 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get mediaPause => 'Pause';
+
+  @override
+  String get mediaEmbeddedSubtitles => 'Embedded subtitles';
+
+  @override
+  String get mediaBackgroundMusic => 'Continue music in background';
+
+  @override
+  String get mediaBackgroundMusicBody =>
+      'If the OS permits, music keeps playing when you minimize the app or turn off the screen. Locking or changing the xVeil identity always stops it.';
 }

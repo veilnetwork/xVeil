@@ -2515,7 +2515,7 @@
   "settingsNickname": "Никнейм",
   "settingsNicknameHint": "Занять @имя, по которому вас найдут",
   "videoPlayError": "Не удалось воспроизвести видео",
-  "videoPlayUnsupported": "Этот формат здесь не воспроизвести. На Linux играются только WebM (VP8).",
+  "videoPlayUnsupported": "Встроенный декодер не поддерживает этот формат. В Linux системные кодеки GStreamer могут добавить поддержку других форматов.",
   "emojiSearchHint": "Поиск эмодзи",
   "chatEmojiTooltip": "Эмодзи",
   "chatMoreActions": "Дополнительные действия",
@@ -3659,5 +3659,8 @@
   "mediaMinimizeMusic": "Свернуть проигрыватель",
   "mediaExpandMusic": "Открыть проигрыватель",
   "mediaCloseMusic": "Остановить и закрыть проигрыватель",
-  "mediaPause": "Пауза"
+  "mediaPause": "Пауза",
+  "mediaEmbeddedSubtitles": "Встроенные субтитры",
+  "mediaBackgroundMusic": "Музыка в фоне",
+  "mediaBackgroundMusicBody": "Если ОС разрешает, музыка продолжит играть при сворачивании приложения или выключении экрана. Блокировка или смена личности xVeil всегда останавливает проигрыватель."
 }

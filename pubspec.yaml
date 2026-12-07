@@ -151,6 +151,7 @@ dependencies:
   # demuxed in Dart, VP8 via the windowed VNOTE1 player, Opus via the voice
   # player — NativeVideoPlayer).
   video_player: ^2.13.0
+  video_player_platform_interface: ^6.9.0
   # Windows uses its built-in Media Foundation codecs (no bundled libmpv).
   video_player_win: 3.3.2
   url_launcher: ^6.3.0
@@ -171,7 +172,6 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   fake_async: ^1.3.3
-  video_player_platform_interface: ^6.9.0
 
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is

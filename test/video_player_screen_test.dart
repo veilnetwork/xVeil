@@ -489,7 +489,7 @@ void main() {
     await _settle(tester);
     expect(
       find.text(
-        "This format can't be played here. On Linux only WebM (VP8) videos play.",
+        "The built-in decoder cannot play this format. On Linux, system GStreamer codecs can enable additional formats.",
       ),
       findsOneWidget,
     );

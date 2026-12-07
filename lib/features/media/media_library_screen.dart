@@ -756,6 +756,9 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
                 const LibraryQueueNavigation(LibraryQueueMove.completed),
               ),
         compactMusic: compact,
+        allowBackgroundMusic:
+            item.kind == LibraryMediaKind.audio &&
+            state.optionsFor(LibraryMediaKind.audio).backgroundMusic,
         onToggleMusicPanel: onTogglePanel,
         onDismissMusic: onDismiss,
       );
@@ -897,8 +900,10 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
   Future<void> _editLibraryOptions(MediaLibrarySnapshot snapshot) async {
     final lease = ref.read(appControllerProvider.notifier).leaseIdentity();
     final result = await _showOwnedDialog<LibraryPlaybackOptions>(
-      builder: (_) =>
-          MediaLibraryOptionsDialog(initial: snapshot.optionsFor(widget.kind)),
+      builder: (_) => MediaLibraryOptionsDialog(
+        initial: snapshot.optionsFor(widget.kind),
+        includeBackgroundMusic: !_video,
+      ),
     );
     if (result == null || !_current(lease)) return;
     try {

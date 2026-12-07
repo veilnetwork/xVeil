@@ -5,8 +5,8 @@
 // first; opening a large video no longer costs an allocation its size, and a
 // viewer who watches ten seconds decrypts ten seconds. Android/iOS/macOS use
 // the official video_player backend, Windows uses Media Foundation. Linux
-// has no such backend and ships no OS media stack
-// (media_kit/libmpv rejected: LGPL + 40-80 MB); it plays through the NATIVE
+// optionally uses distro GStreamer. Without it, no OS codec stack is
+// bundled (media_kit/libmpv rejected); playback uses the NATIVE
 // veil_media bricks instead — the WebM is demuxed in Dart, VP8 frames stream
 // through the windowed VNOTE1 player and Opus audio through the voice player,
 // which doubles as the clock (see NativeVideoPlayer). Same screen, same
@@ -30,6 +30,9 @@ import '../../domain/media_subtitles.dart';
 import '../../domain/media_playback_queue.dart';
 import '../media/media_queue_dialog.dart';
 import '../../state/media_stream_server.dart';
+import '../../state/linux_system_video_player.dart';
+import 'package:video_player_platform_interface/video_player_platform_interface.dart'
+    show VideoPlayerPlatform;
 import '../../state/native_video_player.dart';
 import '../../state/owned_playback.dart';
 import '../../state/providers.dart';
@@ -57,6 +60,7 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
     this.onQueueChanged,
     this.onQueueNavigate,
     this.compactMusic = false,
+    this.allowBackgroundMusic = false,
     this.onToggleMusicPanel,
     this.onDismissMusic,
   }) : assert((fileKey == null) != (sourcePath == null));
@@ -83,7 +87,7 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
 
   /// An identity-owned music panel can change presentation without disposing
   /// this player or its native source.
-  final bool compactMusic;
+  final bool compactMusic, allowBackgroundMusic;
   final VoidCallback? onToggleMusicPanel, onDismissMusic;
 
   /// The storage captured when the user requested the route, before the
@@ -118,7 +122,8 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
   ConsumerState<VideoPlayerScreen> createState() => _VideoPlayerScreenState();
 }
 
-class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
+class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen>
+    with WidgetsBindingObserver {
   final _server = LocalMediaServer();
   final _retired = Completer<void>();
   final _attempt = PlaybackAttempt();
@@ -138,6 +143,8 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   final _reportClock = Stopwatch()..start();
   bool _reportedCompletion = false;
   bool _progressReady = false;
+  bool _resumeNativeWhenVisible = false;
+  bool _visible = true;
   bool _fullView = false;
   bool _settingsOpen = false;
   bool _queueLeaving = false;
@@ -315,6 +322,11 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     final l = AppL10n.of(context);
     try {
       List<VideoAudioTrack> tracks = [];
+      List<SystemMediaTextTrack> embeddedTracks = [];
+      final platform = VideoPlayerPlatform.instance;
+      final linux = platform is LinuxSystemVideoPlayer
+          ? platform.activeTextSession
+          : null;
       if (c != null) {
         try {
           if (c.isAudioTrackSupportAvailable()) {
@@ -330,13 +342,23 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
           // Optional metadata must not prevent the other playback controls.
         }
       }
+      if (c != null && linux != null && !widget.audioOnly) {
+        try {
+          embeddedTracks = await _attempt.observe(linux.tracks) ?? [];
+        } catch (_) {}
+      }
       if (!_isCurrent || !mounted) return;
+      final selectedEmbedded = embeddedTracks
+          .where((track) => track.isSelected)
+          .firstOrNull
+          ?.id;
       final selected = tracks.where((t) => t.isSelected).firstOrNull?.id;
       final initial = _PlayerOptions(
         speed: c?.value.playbackSpeed ?? n!.speed,
         volume: c?.value.volume ?? n?.volume,
         audioTrack: selected,
         caption: _captionPending ?? _captionChoice,
+        embeddedCaption: selectedEmbedded,
       );
       final result = await showDialog<_PlayerOptions>(
         context: context,
@@ -352,6 +374,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                 initial: initial,
                 tracks: tracks,
                 captions: _captionTracks,
+                embeddedTracks: embeddedTracks,
                 audioOnly: widget.audioOnly,
                 hasQueue: widget.playbackQueue != null,
               );
@@ -361,7 +384,30 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       );
       _settingsRoute = null;
       if (!_isCurrent || result == null) return;
-      _selectCaption(result.caption);
+      if (linux == null || c == null) {
+        _selectCaption(result.caption);
+      } else {
+        final target = result.loadCaption || result.caption != null
+            ? null
+            : result.embeddedCaption;
+        if (target != selectedEmbedded ||
+            result.loadCaption ||
+            result.caption != null) {
+          final ok = await _attempt.observe(() async {
+            await linux.select(target);
+            final confirmed = await linux.tracks();
+            return target == null
+                ? !confirmed.any((t) => t.isSelected)
+                : confirmed.any((t) => t.id == target && t.isSelected);
+          });
+          if (!_isCurrent) return;
+          if (ok != true) {
+            _playerMessage(l.mediaPlaybackSettingFailed);
+            return;
+          }
+        }
+        _selectCaption(result.caption);
+      }
       if (n != null && identical(n, _native)) {
         final rateApplied = await n.setSpeed(result.speed);
         if (_isCurrent && !rateApplied) {
@@ -532,6 +578,12 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   @override
   void initState() {
     super.initState();
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _visible =
+        lifecycle != AppLifecycleState.hidden &&
+        lifecycle != AppLifecycleState.paused &&
+        lifecycle != AppLifecycleState.detached;
+    WidgetsBinding.instance.addObserver(this);
     _storage = widget.ownerStorage;
     _coordinator = ref.read(playbackCoordinatorProvider);
     _openingEpoch = _coordinator.privacyEpoch;
@@ -547,13 +599,37 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     });
   }
 
+  bool get _backgroundMusic => widget.audioOnly && widget.allowBackgroundMusic;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive) return;
+    final visible = state == AppLifecycleState.resumed;
+    if (_visible == visible) return;
+    _visible = visible;
+    if (_backgroundMusic || !_isCurrent) return;
+    final native = _native;
+    if (native == null) return;
+    if (!visible) {
+      _resumeNativeWhenVisible = native.isPlaying;
+      if (native.isPlaying) unawaited(native.pause());
+    } else if (_resumeNativeWhenVisible) {
+      _resumeNativeWhenVisible = false;
+      unawaited(native.play());
+    }
+  }
+
   void _closeRetiredRoute() {
+    if (widget.onDismissMusic != null) {
+      // A hidden app may not draw another frame. Finish the owning queue
+      // once the current synchronous privacy transition has completed.
+      scheduleMicrotask(() {
+        if (mounted) widget.onDismissMusic?.call();
+      });
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (widget.onDismissMusic != null) {
-        widget.onDismissMusic!();
-        return;
-      }
       final route = ModalRoute.of(context);
       if (route != null && route.isActive && !route.isFirst) {
         route.navigator?.removeRoute(route);
@@ -598,13 +674,23 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       );
       if (!_isCurrent) return;
       if (admitted != true) throw StateError('Previous player did not release');
-      if (_useNative) {
+      final linuxSystem =
+          Platform.isLinux &&
+          VideoPlayerScreen.debugUseNative == null &&
+          await LinuxSystemVideoPlayer.installIfAvailable();
+      if (!_isCurrent) return;
+      if (_useNative && !linuxSystem) {
         await _loadNative();
         return;
       }
       final VideoPlayerController controller;
-      if (widget.sourcePath != null) {
-        controller = VideoPlayerController.file(File(widget.sourcePath!));
+      if (widget.sourcePath != null && !linuxSystem) {
+        controller = VideoPlayerController.file(
+          File(widget.sourcePath!),
+          videoPlayerOptions: _backgroundMusic
+              ? VideoPlayerOptions(allowBackgroundPlayback: true)
+              : null,
+        );
       } else {
         final source = await _observeSource();
         if (!_isCurrent) {
@@ -637,7 +723,12 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         );
         if (!_isCurrent) return;
         if (url == null) throw StateError('Media stream did not open');
-        controller = VideoPlayerController.networkUrl(url);
+        controller = VideoPlayerController.networkUrl(
+          url,
+          videoPlayerOptions: _backgroundMusic
+              ? VideoPlayerOptions(allowBackgroundPlayback: true)
+              : null,
+        );
       }
       _opening = controller;
       controller.addListener(_platformChanged);
@@ -790,7 +881,11 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     }
     if (_isCurrent) {
       _progressReady = true;
-      await native.play();
+      if (_backgroundMusic || _visible) {
+        await native.play();
+      } else {
+        _resumeNativeWhenVisible = true;
+      }
     }
   }
 
@@ -859,6 +954,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     final c = _controller;
     final n = _native;
     if (c != null && c.value.isInitialized && !c.value.hasError) {
@@ -1509,6 +1605,7 @@ class _PlayerOptions {
     this.volume,
     this.audioTrack,
     this.caption,
+    this.embeddedCaption,
     this.loadCaption = false,
     this.openQueue = false,
   });
@@ -1516,6 +1613,7 @@ class _PlayerOptions {
   final double? volume;
   final String? audioTrack;
   final MediaSubtitleOption? caption;
+  final String? embeddedCaption;
   final bool loadCaption, openQueue;
 }
 
@@ -1524,12 +1622,14 @@ class _PlayerSettingsDialog extends StatefulWidget {
     required this.initial,
     required this.tracks,
     required this.captions,
+    required this.embeddedTracks,
     required this.audioOnly,
     required this.hasQueue,
   });
   final _PlayerOptions initial;
   final List<VideoAudioTrack> tracks;
   final List<MediaSubtitleOption> captions;
+  final List<SystemMediaTextTrack> embeddedTracks;
   final bool audioOnly, hasQueue;
   @override
   State<_PlayerSettingsDialog> createState() => _PlayerSettingsDialogState();
@@ -1540,6 +1640,7 @@ class _PlayerSettingsDialogState extends State<_PlayerSettingsDialog> {
   late double? _volume = widget.initial.volume;
   late String? _audioTrack = widget.initial.audioTrack;
   late MediaSubtitleOption? _caption = widget.initial.caption;
+  late String? _embeddedCaption = widget.initial.embeddedCaption;
 
   _PlayerOptions _result({bool loadCaption = false, bool openQueue = false}) =>
       _PlayerOptions(
@@ -1547,6 +1648,7 @@ class _PlayerSettingsDialogState extends State<_PlayerSettingsDialog> {
         volume: _volume,
         audioTrack: _audioTrack,
         caption: _caption,
+        embeddedCaption: _embeddedCaption,
         loadCaption: loadCaption,
         openQueue: openQueue,
       );
@@ -1620,10 +1722,17 @@ class _PlayerSettingsDialogState extends State<_PlayerSettingsDialog> {
                 ),
               if (!widget.audioOnly) ...[
                 Text(l.mediaSubtitles),
-                if (widget.captions.isNotEmpty)
+                if (widget.captions.isNotEmpty ||
+                    widget.embeddedTracks.isNotEmpty)
                   DropdownButton<int>(
                     isExpanded: true,
-                    value: _caption == null
+                    value: _embeddedCaption != null
+                        ? widget.captions.length +
+                              widget.embeddedTracks.indexWhere(
+                                (t) => t.id == _embeddedCaption,
+                              ) +
+                              1
+                        : _caption == null
                         ? 0
                         : widget.captions.indexOf(_caption!) + 1,
                     items: [
@@ -1640,14 +1749,36 @@ class _PlayerSettingsDialogState extends State<_PlayerSettingsDialog> {
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
+                      for (final (index, track)
+                          in widget.embeddedTracks.indexed)
+                        DropdownMenuItem(
+                          value: widget.captions.length + index + 1,
+                          child: Text(
+                            [
+                              l.mediaEmbeddedSubtitles,
+                              track.label ?? l.mediaTrackNumber(index + 1),
+                              if (track.language != null) track.language!,
+                            ].join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
                     ],
                     onChanged: (value) {
                       if (value != null) {
-                        setState(
-                          () => _caption = value == 0
-                              ? null
-                              : widget.captions[value - 1],
-                        );
+                        setState(() {
+                          _caption =
+                              value > 0 && value <= widget.captions.length
+                              ? widget.captions[value - 1]
+                              : null;
+                          _embeddedCaption = value > widget.captions.length
+                              ? widget
+                                    .embeddedTracks[value -
+                                        widget.captions.length -
+                                        1]
+                                    .id
+                              : null;
+                        });
                       }
                     },
                   ),

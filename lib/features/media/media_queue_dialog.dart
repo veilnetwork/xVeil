@@ -9,10 +9,11 @@ class MediaLibraryOptionsFields extends StatelessWidget {
     required this.options,
     required this.onChanged,
     this.includeSort = true,
+    this.includeBackgroundMusic = false,
   });
   final LibraryPlaybackOptions options;
   final ValueChanged<LibraryPlaybackOptions> onChanged;
-  final bool includeSort;
+  final bool includeSort, includeBackgroundMusic;
 
   @override
   Widget build(BuildContext context) {
@@ -50,6 +51,15 @@ class MediaLibraryOptionsFields extends StatelessWidget {
             if (value != null) onChanged(options.copyWith(repeat: value));
           },
         ),
+        if (includeBackgroundMusic)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(l.mediaBackgroundMusic),
+            subtitle: Text(l.mediaBackgroundMusicBody),
+            value: options.backgroundMusic,
+            onChanged: (value) =>
+                onChanged(options.copyWith(backgroundMusic: value)),
+          ),
         if (includeSort) ...[
           Text(l.mediaSort),
           DropdownButton<LibrarySort>(
@@ -80,8 +90,13 @@ class MediaLibraryOptionsFields extends StatelessWidget {
 }
 
 class MediaLibraryOptionsDialog extends StatefulWidget {
-  const MediaLibraryOptionsDialog({super.key, required this.initial});
+  const MediaLibraryOptionsDialog({
+    super.key,
+    required this.initial,
+    this.includeBackgroundMusic = false,
+  });
   final LibraryPlaybackOptions initial;
+  final bool includeBackgroundMusic;
   @override
   State<MediaLibraryOptionsDialog> createState() =>
       _MediaLibraryOptionsDialogState();
@@ -99,6 +114,7 @@ class _MediaLibraryOptionsDialogState extends State<MediaLibraryOptionsDialog> {
         child: SingleChildScrollView(
           child: MediaLibraryOptionsFields(
             options: _options,
+            includeBackgroundMusic: widget.includeBackgroundMusic,
             onChanged: (options) => setState(() => _options = options),
           ),
         ),

@@ -236,3 +236,38 @@ promise of playback over the system lock screen.
 Twenty player/library regressions pass, including minimize/expand without
 decoder recreation, queue advance while minimized, switching to an item
 outside the current queue, and synchronous privacy-cover retirement.
+
+## Optional Linux system decoder and background music
+
+Linux builds an optional system-media module when the distribution
+GStreamer development libraries are available (the release runners install
+those headers). The executable loads that module from its own installed
+bundle only. It does not link the main runner to GStreamer or redistribute
+GStreamer/libav codecs. A missing module or missing runtime libraries leaves
+the previous native WebM path available; users of a minimal Linux install
+can install their distribution's GStreamer base/good plugins and, if they
+need the additional formats, its libav plugin. Existing native playback
+is not removed. The optional module uses an owned loopback source, bounded
+RGBA textures, actual audio track enumeration/selection and embedded text
+track selection through the installed decoder. External SRT/VTT still works
+and the app selects at most one caption source.
+
+On Ubuntu 22.04 x64 with GStreamer 1.20 and the pinned Flutter 3.44 engine,
+native component probes decoded an MP4 with two audio tracks and one
+embedded text track, MP3 and FLAC. The initial probe found and corrected a
+seek/rate race (an asynchronous seek's old position was accidentally sent
+back to the decoder by an immediately following rate change). An actual
+release-mode Flutter/GTK probe using the same module and Dart range server
+then opened all three formats, confirmed both selected audio and embedded
+caption tracks on MP4, advanced and sought every file, and closed all
+players. The test used synthetic fixtures and a null audio sink, not user
+content. The Linux UI/control adapter also has lifecycle and rejected
+creation regressions.
+
+Advanced music settings optionally allow continuing when the app is
+backgrounded, subject to OS policy and process lifetime. This is disabled
+by default. A native player pauses/resumes with app visibility when the
+option is off; the platform player uses the corresponding system plugin
+option. Identity lock/switch always retires playback, even when background
+music is enabled. The option does not promise playback after Android or
+another OS has terminated the app.
