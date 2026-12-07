@@ -24,7 +24,7 @@ from check_aot_source_paths import source_home_uri_count, directory_alias
 
 SOURCE_TREES = (
     "lib", "assets", "android", "ios", "linux", "macos", "windows", "native", "scripts",
-    "third_party/veil", "third_party/hidden-volume",
+    "third_party/veil", "third_party/hidden-volume", "third_party/video_player_win",
 )
 ROOT_FILES = (
     "pubspec.yaml", "pubspec.lock", "pubspec_overrides.yaml", "l10n.yaml",

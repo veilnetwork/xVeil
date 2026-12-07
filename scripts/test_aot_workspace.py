@@ -78,6 +78,18 @@ class AotWorkspaceTest(unittest.TestCase):
         second, _ = self.prepare()
         self.assertNotEqual(first["input_sha256"], second["input_sha256"])
 
+    def test_vendored_windows_player_is_present_in_neutral_workspace(self):
+        self.write("third_party/video_player_win/pubspec.yaml", b"name: video_player_win\n")
+        self.write("third_party/video_player_win/lib/video_player_win.dart", b"library video_player_win;")
+        self.write("third_party/video_player_win/windows/my_grabber_player.cpp")
+        self.write("third_party/video_player_win/build/cache")
+        _, staged = self.prepare()
+        vendor = staged / "third_party/video_player_win"
+        self.assertEqual((vendor / "pubspec.yaml").read_bytes(), b"name: video_player_win\n")
+        self.assertTrue((vendor / "lib/video_player_win.dart").is_file())
+        self.assertTrue((vendor / "windows/my_grabber_player.cpp").is_file())
+        self.assertFalse((vendor / "build").exists())
+
     def test_build_git_and_stand_caches_do_not_enter_copy(self):
         for name in [".git/config", "build/huge", "artifacts/stand.store", ".dev-stand/data",
                      "lib/.dart_tool/cache", "third_party/veil/target/object",

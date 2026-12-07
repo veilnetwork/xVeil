@@ -1,0 +1,18 @@
+# Exercise the same system package transaction the release uses, without
+# waiting for Flutter/Rust compilation or creating a tag.
+name: release-preflight
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux-packages:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: bash scripts/install-linux-release-packages.sh
