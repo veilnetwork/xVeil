@@ -14,6 +14,85 @@ VeilEvent event(VeilEventKind kind, List<int> bytes) => VeilEvent(
 
 void main() {
   test(
+    'stage observations are retained once across IPC broadcast lanes',
+    () async {
+      final chat = StreamController<VeilEvent>.broadcast();
+      final realtime = StreamController<VeilEvent>.broadcast();
+      final retirement = StreamController<void>.broadcast();
+      final journal = DiagnosticJournal(enabled: true, capacity: 1);
+      final primary = observeNativeSendRejections(
+        changes: () => chat.stream,
+        retirement: retirement.stream,
+        journal: journal,
+      );
+      final signaling = observeNativeSendRejections(
+        changes: () => realtime.stream,
+        retirement: retirement.stream,
+        journal: journal,
+        realtime: true,
+      );
+      addTearDown(primary.cancel);
+      addTearDown(signaling.cancel);
+      addTearDown(chat.close);
+      addTearDown(realtime.close);
+      void send(int stage, int kind, List<int> values) {
+        final data = ByteData(31)
+          ..setUint8(0, 1)
+          ..setUint8(1, stage)
+          ..setUint8(2, kind);
+        for (var i = 0; i < values.length; i++) {
+          data.setUint32(3 + 4 * i, values[i]);
+        }
+        final ev = event(
+          VeilEventKind.keyDiagnosticDetail,
+          data.buffer.asUint8List(),
+        );
+        chat.add(ev);
+        realtime.add(ev);
+      }
+
+      send(1, 1, [3, 2, 0, 1, 1, 0, 0]);
+      send(3, 2, [2, 1, 0]);
+      send(1, 3, [1, 0]);
+      send(4, 4, [3, 7, 1, 0]);
+      send(3, 5, [3]);
+      send(3, 5, [99]); // unknown category, never exported
+      await pumpEventQueue();
+      final report = journal.toJson();
+      final counts = report['counts'] as Map;
+      final retained = report['last_evidence'] as Map;
+      expect(counts['nativeKeyDocumentQuery'], 1);
+      expect(retained['nativeKeyDocumentQuery']['values'], {
+        'keyQuerySelected': 3,
+        'keyQueryAdmitted': 2,
+        'keyQueryValueReplies': 0,
+        'keyQueryEmptyReplies': 1,
+        'keyQueryTimeouts': 1,
+        'keyQueryClosed': 0,
+        'keyQueryRejected': 0,
+      });
+      expect(retained['nativeKeyCertificateSelection']['values'], {
+        'keyCandidates': 2,
+        'keyVerifiedCandidates': 1,
+        'keyOlderCandidates': 0,
+      });
+      expect(retained['nativeKeyDocumentAuthorization']['values'], {
+        'keyCheckpointPending': 1,
+        'keyAuthorizationReady': 0,
+      });
+      expect(retained['nativeKeyPublication']['values'], {
+        'keyPublicationSessions': 3,
+        'keyPublicationLocalMask': 7,
+        'keyPublicationOfferedOne': 1,
+        'keyPublicationOfferedThree': 0,
+      });
+      expect(retained['nativeKeyCertificateRejection']['values'], {'code': 3});
+      expect(counts['nativeKeyCertificateRejection'], 1);
+      await retirement.close();
+    },
+  );
+
+  test(
     'chat and signaling IPC refusals remain distinct and both retire',
     () async {
       final chat = StreamController<VeilEvent>.broadcast();

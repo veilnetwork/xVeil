@@ -151,6 +151,18 @@ StreamSubscription<VeilEvent> observeNativeSendRejections({
         if (code != null) {
           journal.recordNativeSendRejection(code, realtime: realtime);
         }
+        // Stage details are broadcast by the node to every IPC connection.
+        // Observe once, on the primary client, not again on the realtime lane.
+        if (!realtime) {
+          final detail = event.keyDiagnosticDetail;
+          if (detail != null) {
+            journal.recordNativeKeyDetail(
+              detail.stage,
+              detail.kind,
+              detail.values,
+            );
+          }
+        }
         final keyFailure = event.keyLookupFailure;
         if (keyFailure != null) {
           journal.recordNativeKeyLookupFailure(

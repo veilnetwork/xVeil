@@ -135,3 +135,36 @@ replicas. No production seed or application policy was changed.
 The independent-core scenario passed twice on the same rebuilt binary, and
 the 86 resolver tests passed again. All three runtimes stopped, and the test
 process exited after each run.
+
+## Detailed local stage diagnostics
+
+The next diagnostic revision adds a separate bounded local IPC event
+(`KEY_DIAGNOSTIC_DETAIL`, version 1), without changing the old send-refusal
+event, overlay wire format or verification rules. The Flutter journal
+records the event once on the primary IPC client (broadcast copies on the
+signaling connection are ignored), retains the latest observation for each
+stage through ordinary ring eviction, and exports only named numeric fields.
+
+| Events | Values and meaning |
+| --- | --- |
+| `nativeKeyDocumentQuery`, `nativeKeyRegistryQuery`, `nativeKeyCertificateQuery` | selected live sessions, admitted queries, nonempty/empty replies, timeouts, closed waiters, and nonempty replies rejected by the query prefilter. Selected but not admitted means a local scheduling/admission failure; an empty reply differs from a timeout. |
+| `nativeKeyDocumentSelection`, `nativeKeyRegistrySelection`, `nativeKeyCertificateSelection` | distinct candidate count, verified candidate count, older verified candidate count relative to the selected newest record. A local mirror can also supply a candidate; the selection alone is not proof of remote visibility. |
+| `nativeKeyDocumentAuthorization` | whether a host checkpoint was pending and whether authorization completed. Reported when the immediate authorization check does not pass. |
+| `nativeKeyCertificateRejection` | verification evaluation category: 1 decoding, 2 identity/device binding, 3 validity window, 4 signing key unavailable, 5 signature rejected, 6 unsupported/other. It may repeat across evaluations and does not imply all candidates failed. |
+| `nativeKeyPublication` | live session count, success mask of local writes (1 document, 2 registry, 4 certificate), and whether the tracked bundle was offered to at least one / three live registrations. Queue admission is not a remote storage receipt. |
+
+The previous aggregate lookup-failure counters and the original send refusal
+remain useful alongside these observations. New events are stage-local, not
+correlated to a specific sender, message, or destination; simultaneous
+lookups can interleave. Only completed queries emit a summary (a cancelled
+future does not). A record that was already in RAM can satisfy a lookup
+without a network query event. The bus is bounded; observations before IPC
+subscription, or lost during subscriber lag, cannot prove either success or
+failure. Neither keys, content, addresses, path names nor stable peer or
+message identifiers are exported. No production release or seed change.
+
+Validation on final rebuilt source: 87 resolver tests (including the new
+no-session/no-document detail assertion), the real independent-core scenario,
+the first-session publication event assertion, and 10 republish tests passed.
+All 55 Flutter journal, transport and SDK type tests passed; targeted analyzer
+reported no issues. Total: 154 passing checks. Local runtime processes exited.

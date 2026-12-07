@@ -95,6 +95,15 @@ enum DiagnosticEvent {
   nativeRealtimeSendRejected,
   nativeKeyLookupFailure,
   nativeRealtimeKeyLookupFailure,
+  nativeKeyDocumentQuery,
+  nativeKeyRegistryQuery,
+  nativeKeyCertificateQuery,
+  nativeKeyDocumentSelection,
+  nativeKeyRegistrySelection,
+  nativeKeyCertificateSelection,
+  nativeKeyDocumentAuthorization,
+  nativeKeyPublication,
+  nativeKeyCertificateRejection,
 }
 
 enum InboundStreamFailure {
@@ -427,6 +436,22 @@ enum DiagnosticMetric {
   keyLookupExpired,
   keyLookupAuthorization,
   keyLookupNegativeCache,
+  keyQuerySelected,
+  keyQueryAdmitted,
+  keyQueryValueReplies,
+  keyQueryEmptyReplies,
+  keyQueryTimeouts,
+  keyQueryClosed,
+  keyQueryRejected,
+  keyCandidates,
+  keyVerifiedCandidates,
+  keyOlderCandidates,
+  keyCheckpointPending,
+  keyAuthorizationReady,
+  keyPublicationSessions,
+  keyPublicationLocalMask,
+  keyPublicationOfferedOne,
+  keyPublicationOfferedThree,
 }
 
 /// Bounded process-local evidence. Monotonic offsets, never wall-clock time,
@@ -556,6 +581,72 @@ class DiagnosticJournal {
       DiagnosticMetric.code: reason,
       if (counters != null)
         for (var i = 0; i < metrics.length; i++) metrics[i]: counters[i],
+    };
+    final previous = _lastEvidence[event]?['values'];
+    final same =
+        previous is Map &&
+        previous.length == values.length &&
+        values.entries.every(
+          (entry) => previous[entry.key.name] == entry.value,
+        );
+    record(
+      event,
+      values: values,
+      minInterval: same ? const Duration(seconds: 1) : Duration.zero,
+    );
+  }
+
+  /// A native broadcast stage observation (not correlated with a particular
+  /// send). The source supplies only fixed categories and bounded integers.
+  void recordNativeKeyDetail(int stage, int kind, List<int> counters) {
+    if (!enabled ||
+        counters.length != 7 ||
+        counters.any((n) => n < 0 || n > 0xffffffff)) {
+      return;
+    }
+    final event = switch ((stage, kind)) {
+      (1, 1) => DiagnosticEvent.nativeKeyDocumentQuery,
+      (2, 1) => DiagnosticEvent.nativeKeyRegistryQuery,
+      (3, 1) => DiagnosticEvent.nativeKeyCertificateQuery,
+      (1, 2) => DiagnosticEvent.nativeKeyDocumentSelection,
+      (2, 2) => DiagnosticEvent.nativeKeyRegistrySelection,
+      (3, 2) => DiagnosticEvent.nativeKeyCertificateSelection,
+      (1, 3) => DiagnosticEvent.nativeKeyDocumentAuthorization,
+      (4, 4) => DiagnosticEvent.nativeKeyPublication,
+      (3, 5) => DiagnosticEvent.nativeKeyCertificateRejection,
+      _ => null,
+    };
+    if (event == null) return;
+    final metrics = switch (kind) {
+      1 => const [
+        DiagnosticMetric.keyQuerySelected,
+        DiagnosticMetric.keyQueryAdmitted,
+        DiagnosticMetric.keyQueryValueReplies,
+        DiagnosticMetric.keyQueryEmptyReplies,
+        DiagnosticMetric.keyQueryTimeouts,
+        DiagnosticMetric.keyQueryClosed,
+        DiagnosticMetric.keyQueryRejected,
+      ],
+      2 => const [
+        DiagnosticMetric.keyCandidates,
+        DiagnosticMetric.keyVerifiedCandidates,
+        DiagnosticMetric.keyOlderCandidates,
+      ],
+      3 => const [
+        DiagnosticMetric.keyCheckpointPending,
+        DiagnosticMetric.keyAuthorizationReady,
+      ],
+      4 => const [
+        DiagnosticMetric.keyPublicationSessions,
+        DiagnosticMetric.keyPublicationLocalMask,
+        DiagnosticMetric.keyPublicationOfferedOne,
+        DiagnosticMetric.keyPublicationOfferedThree,
+      ],
+      5 => const [DiagnosticMetric.code],
+      _ => const <DiagnosticMetric>[],
+    };
+    final values = {
+      for (var i = 0; i < metrics.length; i++) metrics[i]: counters[i],
     };
     final previous = _lastEvidence[event]?['values'];
     final same =
@@ -983,6 +1074,15 @@ class DiagnosticJournal {
     DiagnosticEvent.nativeRealtimeSendRejected,
     DiagnosticEvent.nativeKeyLookupFailure,
     DiagnosticEvent.nativeRealtimeKeyLookupFailure,
+    DiagnosticEvent.nativeKeyDocumentQuery,
+    DiagnosticEvent.nativeKeyRegistryQuery,
+    DiagnosticEvent.nativeKeyCertificateQuery,
+    DiagnosticEvent.nativeKeyDocumentSelection,
+    DiagnosticEvent.nativeKeyRegistrySelection,
+    DiagnosticEvent.nativeKeyCertificateSelection,
+    DiagnosticEvent.nativeKeyDocumentAuthorization,
+    DiagnosticEvent.nativeKeyPublication,
+    DiagnosticEvent.nativeKeyCertificateRejection,
     DiagnosticEvent.callP2PUpgrade,
     DiagnosticEvent.mediaSample,
     DiagnosticEvent.videoDelivery,
