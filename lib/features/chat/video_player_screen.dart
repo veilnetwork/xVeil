@@ -40,6 +40,10 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
     required this.ownerStorage,
     this.fileKey,
     this.sourcePath,
+    this.audioOnly = false,
+    this.initialPositionMs = 0,
+    this.onProgress,
+    this.onCompleted,
   }) : assert((fileKey == null) != (sourcePath == null));
 
   /// Blob key, exactly like the image preview keys it (fileId when held,
@@ -50,6 +54,10 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
   /// layer re-hashes the file against the signed content id.
   final String? sourcePath;
   final String name;
+  final bool audioOnly;
+  final int initialPositionMs;
+  final void Function(int positionMs, int durationMs)? onProgress;
+  final VoidCallback? onCompleted;
 
   /// The storage captured when the user requested the route, before the
   /// navigator gets a chance to build it under another identity.
@@ -99,6 +107,64 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   NativeVideoPlayer? _native;
   Object? _error;
   bool _unsupported = false;
+  int _lastReportedPosition = -1;
+  final _reportClock = Stopwatch()..start();
+  bool _reportedCompletion = false;
+  bool _progressReady = false;
+
+  void _reportProgress(
+    int position,
+    int duration, {
+    bool ended = false,
+    bool force = false,
+    bool notifyCompletion = true,
+    bool retiring = false,
+  }) {
+    if (widget.onProgress == null && widget.onCompleted == null) return;
+    if (!_progressReady || duration <= 0) return;
+    // The storage listener synchronously retires this claim on identity
+    // replacement. During dispose Riverpod's WidgetRef is already unusable.
+    if (retiring) {
+      if (_retired.isCompleted ||
+          !_attempt.active ||
+          !identical(_coordinator.privacyEpoch, _openingEpoch)) {
+        return;
+      }
+    } else if (!_isCurrent) {
+      return;
+    }
+    if (ended) position = duration;
+    if (widget.onProgress != null &&
+        (force ||
+            ended ||
+            _lastReportedPosition < 0 ||
+            _reportClock.elapsed >= const Duration(seconds: 15)) &&
+        _lastReportedPosition != position) {
+      _lastReportedPosition = position;
+      _reportClock.reset();
+      widget.onProgress!(position.clamp(0, duration), duration);
+    }
+    if (notifyCompletion &&
+        ended &&
+        !_reportedCompletion &&
+        widget.onCompleted != null) {
+      _reportedCompletion = true;
+      scheduleMicrotask(() {
+        if (_isCurrent) widget.onCompleted!();
+      });
+    }
+  }
+
+  void _nativeChanged() {
+    final player = _native;
+    if (player != null && !player.failed) {
+      _reportProgress(
+        player.positionMs,
+        player.durationMs,
+        ended: player.ended,
+      );
+    }
+  }
 
   bool get _useNative => VideoPlayerScreen.prefersNativeEngine(
     name: widget.name,
@@ -227,6 +293,17 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         _opening = null;
         _controller = controller;
       });
+      if (widget.initialPositionMs > 0 &&
+          widget.initialPositionMs < controller.value.duration.inMilliseconds) {
+        await _platformCommand(
+          controller,
+          () => controller.seekTo(
+            Duration(milliseconds: widget.initialPositionMs),
+          ),
+        );
+      }
+      if (!_isCurrent) return;
+      _progressReady = true;
       await _platformCommand(controller, controller.play);
     } catch (e) {
       _fail(e);
@@ -242,7 +319,16 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
 
   void _platformChanged() {
     final controller = _opening ?? _controller;
-    if (controller == null || !controller.value.hasError || !_attempt.active) {
+    if (controller == null || !_attempt.active) return;
+    final value = controller.value;
+    if (!value.hasError) {
+      if (identical(_controller, controller) && value.isInitialized) {
+        _reportProgress(
+          value.position.inMilliseconds,
+          value.duration.inMilliseconds,
+          ended: value.isCompleted,
+        );
+      }
       return;
     }
     scheduleMicrotask(() {
@@ -337,7 +423,15 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
       return;
     }
     setState(() => _native = native);
-    await native.play();
+    native.addListener(_nativeChanged);
+    if (widget.initialPositionMs > 0 &&
+        widget.initialPositionMs < native.durationMs) {
+      await native.seekMs(widget.initialPositionMs);
+    }
+    if (_isCurrent) {
+      _progressReady = true;
+      await native.play();
+    }
   }
 
   void _retirePlayback() {
@@ -365,6 +459,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     ];
     if (native != null) {
       try {
+        native.removeListener(_nativeChanged);
         native.dispose();
         releases.add(native.waitForRelease());
       } catch (_) {
@@ -394,6 +489,27 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
 
   @override
   void dispose() {
+    final c = _controller;
+    final n = _native;
+    if (c != null && c.value.isInitialized && !c.value.hasError) {
+      _reportProgress(
+        c.value.position.inMilliseconds,
+        c.value.duration.inMilliseconds,
+        ended: c.value.isCompleted,
+        force: true,
+        notifyCompletion: false,
+        retiring: true,
+      );
+    } else if (n != null && !n.failed) {
+      _reportProgress(
+        n.positionMs,
+        n.durationMs,
+        ended: n.ended,
+        force: true,
+        notifyCompletion: false,
+        retiring: true,
+      );
+    }
     _retirePlayback();
     super.dispose();
   }
@@ -443,7 +559,13 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                   : c.value.aspectRatio,
               child: GestureDetector(
                 onTap: () => unawaited(_togglePlatform(c)),
-                child: VideoPlayer(c),
+                child: widget.audioOnly
+                    ? const Icon(
+                        Icons.music_note_outlined,
+                        size: 100,
+                        color: Colors.white70,
+                      )
+                    : VideoPlayer(c),
               ),
             ),
           ),

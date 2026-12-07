@@ -2597,6 +2597,109 @@ class AppL10nEn extends AppL10n {
   String get navStorage => 'Storage';
 
   @override
+  String get navVideo => 'Video';
+
+  @override
+  String get navMusic => 'Music';
+
+  @override
+  String get mediaAll => 'All';
+
+  @override
+  String get mediaDevice => 'On this device';
+
+  @override
+  String get mediaCloud => 'Cloud';
+
+  @override
+  String get mediaChannels => 'Channels';
+
+  @override
+  String get mediaFavorites => 'Favorites';
+
+  @override
+  String get mediaHistory => 'History';
+
+  @override
+  String get mediaImport => 'Import private copies';
+
+  @override
+  String get mediaImportFailed =>
+      'Some files could not be imported. Check their availability and free space.';
+
+  @override
+  String get mediaPlaylistName => 'Playlist name';
+
+  @override
+  String get mediaNewPlaylist => 'New playlist';
+
+  @override
+  String get mediaPlaylists => 'Playlists';
+
+  @override
+  String get mediaAddToPlaylist => 'Add to playlist';
+
+  @override
+  String get mediaAddedToPlaylist => 'Added to playlist';
+
+  @override
+  String get mediaRemoveLocal => 'Remove local copy';
+
+  @override
+  String get mediaRemoveLocalBody =>
+      'This removes the imported copy from this identity’s library, not the original file or any cloud or channel media.';
+
+  @override
+  String get mediaUnavailable => 'Media is unavailable';
+
+  @override
+  String get mediaUpdateFailed => 'Could not update the media library.';
+
+  @override
+  String get mediaPlayAll => 'Play playlist';
+
+  @override
+  String get mediaEditPlaylist => 'Edit playlist';
+
+  @override
+  String get mediaSomeUnavailable =>
+      'Some entries are not currently available or loaded.';
+
+  @override
+  String get mediaImporting => 'Importing a private copy';
+
+  @override
+  String get mediaPreparing => 'Preparing media';
+
+  @override
+  String get mediaStopWaiting => 'Stop waiting';
+
+  @override
+  String get mediaSourceError => 'Some sources could not be read.';
+
+  @override
+  String get mediaRetry => 'Retry';
+
+  @override
+  String get mediaEmpty => 'No media in this selection.';
+
+  @override
+  String get mediaLoadOlder => 'Load older channel posts';
+
+  @override
+  String get mediaAddFavorite => 'Add to favorites';
+
+  @override
+  String get mediaRemoveFavorite => 'Remove from favorites';
+
+  @override
+  String get mediaDeletePlaylist => 'Delete playlist';
+
+  @override
+  String get mediaDeletePlaylistBody =>
+      'Only the list is removed. Its media files are kept.';
+
+  @override
   String get navMenuTiles => 'Menu';
 
   @override

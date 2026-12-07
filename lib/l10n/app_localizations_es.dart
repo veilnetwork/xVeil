@@ -2621,6 +2621,109 @@ class AppL10nEs extends AppL10n {
   String get navStorage => 'Almacenamiento';
 
   @override
+  String get navVideo => 'Vídeo';
+
+  @override
+  String get navMusic => 'Música';
+
+  @override
+  String get mediaAll => 'Todo';
+
+  @override
+  String get mediaDevice => 'En este dispositivo';
+
+  @override
+  String get mediaCloud => 'Nube';
+
+  @override
+  String get mediaChannels => 'Canales';
+
+  @override
+  String get mediaFavorites => 'Favoritos';
+
+  @override
+  String get mediaHistory => 'Historial';
+
+  @override
+  String get mediaImport => 'Importar copias privadas';
+
+  @override
+  String get mediaImportFailed =>
+      'No se pudieron importar algunos archivos. Comprueba su disponibilidad y el espacio libre.';
+
+  @override
+  String get mediaPlaylistName => 'Nombre de la lista';
+
+  @override
+  String get mediaNewPlaylist => 'Nueva lista';
+
+  @override
+  String get mediaPlaylists => 'Listas de reproducción';
+
+  @override
+  String get mediaAddToPlaylist => 'Añadir a una lista';
+
+  @override
+  String get mediaAddedToPlaylist => 'Añadido a la lista';
+
+  @override
+  String get mediaRemoveLocal => 'Eliminar copia local';
+
+  @override
+  String get mediaRemoveLocalBody =>
+      'Se elimina la copia importada de esta identidad, no el archivo original ni el contenido de la nube o los canales.';
+
+  @override
+  String get mediaUnavailable => 'Contenido no disponible';
+
+  @override
+  String get mediaUpdateFailed => 'No se pudo actualizar la biblioteca.';
+
+  @override
+  String get mediaPlayAll => 'Reproducir lista';
+
+  @override
+  String get mediaEditPlaylist => 'Editar lista';
+
+  @override
+  String get mediaSomeUnavailable =>
+      'Algunos elementos no están disponibles o aún no se han cargado.';
+
+  @override
+  String get mediaImporting => 'Importando una copia privada';
+
+  @override
+  String get mediaPreparing => 'Preparando el contenido';
+
+  @override
+  String get mediaStopWaiting => 'Dejar de esperar';
+
+  @override
+  String get mediaSourceError => 'No se pudieron leer algunas fuentes.';
+
+  @override
+  String get mediaRetry => 'Reintentar';
+
+  @override
+  String get mediaEmpty => 'No hay contenido en esta selección.';
+
+  @override
+  String get mediaLoadOlder => 'Cargar publicaciones anteriores';
+
+  @override
+  String get mediaAddFavorite => 'Añadir a favoritos';
+
+  @override
+  String get mediaRemoveFavorite => 'Quitar de favoritos';
+
+  @override
+  String get mediaDeletePlaylist => 'Eliminar lista';
+
+  @override
+  String get mediaDeletePlaylistBody =>
+      'Solo se elimina la lista; se conservan los archivos.';
+
+  @override
   String get navMenuTiles => 'Menú';
 
   @override

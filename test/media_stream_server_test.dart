@@ -27,6 +27,10 @@ void main() {
     expect(mediaMimeFor('a.mp4'), 'video/mp4');
     expect(mediaMimeFor('A.MOV'), 'video/quicktime');
     expect(mediaMimeFor('x.webm'), 'video/webm');
+    expect(mediaMimeFor('song.MP3'), 'audio/mpeg');
+    expect(mediaMimeFor('song.m4a'), 'audio/mp4');
+    expect(mediaMimeFor('song.flac'), 'audio/flac');
+    expect(mediaMimeFor('song.opus'), 'audio/ogg');
     expect(mediaMimeFor('x.bin'), 'application/octet-stream');
     expect(mediaMimeFor(null), 'application/octet-stream');
   });

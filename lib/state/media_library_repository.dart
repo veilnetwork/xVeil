@@ -410,43 +410,73 @@ class MediaLibraryRepository {
     await _publish(state.copyWith(history: history));
   });
 
-  Future<LibraryPlaylist> createPlaylist(String title, LibraryMediaKind kind) =>
+  Future<LibraryPlaylist> createPlaylist(
+    String title,
+    LibraryMediaKind kind, {
+    String? initialKey,
+  }) => _serialized(() async {
+    final state = await _load();
+    final label = title.trim();
+    if (label.isEmpty || label.length > 255) {
+      throw ArgumentError('invalid playlist title');
+    }
+    final playlist = LibraryPlaylist(
+      id: _randomId(),
+      title: label,
+      kind: kind,
+      keys: [?initialKey],
+    );
+    await _publish(state.copyWith(playlists: [...state.playlists, playlist]));
+    return playlist;
+  });
+
+  /// Append under the writer gate, not a read/modify/write in the UI.
+  Future<void> addPlaylistEntry(String id, LibraryMediaItem item) =>
       _serialized(() async {
         final state = await _load();
-        final label = title.trim();
-        if (label.isEmpty || label.length > 255) {
-          throw ArgumentError('invalid playlist title');
-        }
-        final playlist = LibraryPlaylist(
-          id: _randomId(),
-          title: label,
-          kind: kind,
-          keys: [],
-        );
+        final playlist = state.playlists.where((p) => p.id == id).single;
+        if (playlist.kind != item.kind) throw ArgumentError('wrong media kind');
+        if (playlist.keys.contains(item.key)) return;
         await _publish(
-          state.copyWith(playlists: [...state.playlists, playlist]),
+          state.copyWith(
+            playlists: [
+              for (final p in state.playlists)
+                p.id == id ? p.withKeys([...p.keys, item.key]) : p,
+            ],
+          ),
         );
-        return playlist;
       });
 
-  Future<void> updatePlaylist(LibraryPlaylist playlist) => _serialized(
-    () async {
-      final state = await _load();
-      final previous = state.playlists.where((p) => p.id == playlist.id).single;
-      if (previous.kind != playlist.kind ||
-          playlist.title.trim().isEmpty ||
-          playlist.title.length > 255) {
-        throw ArgumentError('invalid playlist');
-      }
-      await _publish(
-        state.copyWith(
-          playlists: [
-            for (final p in state.playlists) p.id == playlist.id ? playlist : p,
-          ],
-        ),
-      );
-    },
-  );
+  Future<void> updatePlaylist(
+    LibraryPlaylist playlist, {
+    LibraryPlaylist? expected,
+  }) => _serialized(() async {
+    final state = await _load();
+    final previous = state.playlists.where((p) => p.id == playlist.id).single;
+    if (expected != null &&
+        (expected.id != previous.id ||
+            expected.title != previous.title ||
+            expected.kind != previous.kind ||
+            previous.keys.length != expected.keys.length ||
+            !Iterable.generate(
+              previous.keys.length,
+              (i) => i,
+            ).every((i) => previous.keys[i] == expected.keys[i]))) {
+      throw StateError('playlist changed during edit');
+    }
+    if (previous.kind != playlist.kind ||
+        playlist.title.trim().isEmpty ||
+        playlist.title.length > 255) {
+      throw ArgumentError('invalid playlist');
+    }
+    await _publish(
+      state.copyWith(
+        playlists: [
+          for (final p in state.playlists) p.id == playlist.id ? playlist : p,
+        ],
+      ),
+    );
+  });
 
   Future<void> deletePlaylist(String id) => _serialized(() async {
     final state = await _load();

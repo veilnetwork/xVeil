@@ -2623,6 +2623,109 @@ class AppL10nRu extends AppL10n {
   String get navStorage => 'Хранилище';
 
   @override
+  String get navVideo => 'Видео';
+
+  @override
+  String get navMusic => 'Музыка';
+
+  @override
+  String get mediaAll => 'Все';
+
+  @override
+  String get mediaDevice => 'На устройстве';
+
+  @override
+  String get mediaCloud => 'Облако';
+
+  @override
+  String get mediaChannels => 'Каналы';
+
+  @override
+  String get mediaFavorites => 'Избранное';
+
+  @override
+  String get mediaHistory => 'История';
+
+  @override
+  String get mediaImport => 'Импортировать локальные копии';
+
+  @override
+  String get mediaImportFailed =>
+      'Не удалось импортировать часть файлов. Проверьте доступность файлов и свободное место.';
+
+  @override
+  String get mediaPlaylistName => 'Название плейлиста';
+
+  @override
+  String get mediaNewPlaylist => 'Новый плейлист';
+
+  @override
+  String get mediaPlaylists => 'Плейлисты';
+
+  @override
+  String get mediaAddToPlaylist => 'Добавить в плейлист';
+
+  @override
+  String get mediaAddedToPlaylist => 'Добавлено в плейлист';
+
+  @override
+  String get mediaRemoveLocal => 'Удалить локальную копию';
+
+  @override
+  String get mediaRemoveLocalBody =>
+      'Будет удалена импортированная копия из медиатеки этой личности. Оригинал, файлы облака и каналов не затрагиваются.';
+
+  @override
+  String get mediaUnavailable => 'Медиафайл недоступен';
+
+  @override
+  String get mediaUpdateFailed => 'Не удалось обновить медиатеку.';
+
+  @override
+  String get mediaPlayAll => 'Воспроизвести плейлист';
+
+  @override
+  String get mediaEditPlaylist => 'Редактировать плейлист';
+
+  @override
+  String get mediaSomeUnavailable =>
+      'Некоторые записи сейчас недоступны или ещё не загружены.';
+
+  @override
+  String get mediaImporting => 'Импорт локальной копии';
+
+  @override
+  String get mediaPreparing => 'Подготовка медиафайла';
+
+  @override
+  String get mediaStopWaiting => 'Прекратить ожидание';
+
+  @override
+  String get mediaSourceError => 'Не удалось прочитать часть источников.';
+
+  @override
+  String get mediaRetry => 'Повторить';
+
+  @override
+  String get mediaEmpty => 'В этой категории медиафайлов пока нет.';
+
+  @override
+  String get mediaLoadOlder => 'Загрузить более ранние публикации';
+
+  @override
+  String get mediaAddFavorite => 'Добавить в избранное';
+
+  @override
+  String get mediaRemoveFavorite => 'Убрать из избранного';
+
+  @override
+  String get mediaDeletePlaylist => 'Удалить плейлист';
+
+  @override
+  String get mediaDeletePlaylistBody =>
+      'Будет удалён только список. Медиафайлы останутся.';
+
+  @override
   String get navMenuTiles => 'Меню';
 
   @override

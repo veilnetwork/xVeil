@@ -48,6 +48,16 @@ class MenuTilesScreen extends ConsumerWidget {
             onTap: () => context.push('/storage'),
           ),
           _MenuTile(
+            icon: Icons.movie_outlined,
+            label: l.navVideo,
+            onTap: () => context.push('/video'),
+          ),
+          _MenuTile(
+            icon: Icons.music_note_outlined,
+            label: l.navMusic,
+            onTap: () => context.push('/music'),
+          ),
+          _MenuTile(
             icon: Icons.hub_outlined,
             label: l.navNetwork,
             onTap: () => context.push('/network'),

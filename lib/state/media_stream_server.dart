@@ -61,6 +61,15 @@ String mediaMimeFor(String? name) {
   if (n.endsWith('.mkv')) return 'video/x-matroska';
   if (n.endsWith('.avi')) return 'video/x-msvideo';
   if (n.endsWith('.wav')) return 'audio/wav';
+  if (n.endsWith('.mp3')) return 'audio/mpeg';
+  if (n.endsWith('.m4a') || n.endsWith('.alac')) return 'audio/mp4';
+  if (n.endsWith('.aac')) return 'audio/aac';
+  if (n.endsWith('.flac')) return 'audio/flac';
+  if (n.endsWith('.ogg') || n.endsWith('.opus')) return 'audio/ogg';
+  if (n.endsWith('.aiff')) return 'audio/aiff';
+  if (n.endsWith('.wma')) return 'audio/x-ms-wma';
+  if (n.endsWith('.ogv')) return 'video/ogg';
+  if (n.endsWith('.mpeg') || n.endsWith('.mpg')) return 'video/mpeg';
   return 'application/octet-stream';
 }
 

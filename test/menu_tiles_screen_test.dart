@@ -12,7 +12,8 @@ Widget _host() {
       GoRoute(path: '/', builder: (_, _) => const MenuTilesScreen()),
       GoRoute(
         path: '/calls',
-        builder: (_, _) => const Scaffold(body: Text('calls-route')),
+        builder: (_, _) =>
+            Scaffold(appBar: AppBar(), body: const Text('calls-route')),
       ),
       GoRoute(
         path: '/network',
@@ -25,6 +26,15 @@ Widget _host() {
       GoRoute(
         path: '/spaces',
         builder: (_, _) => const Scaffold(body: Text('spaces-route')),
+      ),
+      GoRoute(
+        path: '/video',
+        builder: (_, _) =>
+            Scaffold(appBar: AppBar(), body: const Text('video-route')),
+      ),
+      GoRoute(
+        path: '/music',
+        builder: (_, _) => const Scaffold(body: Text('music-route')),
       ),
       GoRoute(
         path: '/storage',
@@ -55,12 +65,24 @@ void main() {
       expect(find.text(l.navNetwork), findsOneWidget);
       expect(find.text(l.navSettings), findsOneWidget);
       expect(find.text(l.navStorage), findsOneWidget);
+      expect(find.text(l.navVideo), findsOneWidget);
+      expect(find.text(l.navMusic), findsOneWidget);
       expect(find.text(l.settingsLockNow), findsOneWidget);
       expect(find.byType(SnackBar), findsNothing);
 
       await tester.tap(find.text(l.navCalls));
       await tester.pumpAndSettle();
       expect(find.text('calls-route'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.navVideo));
+      await tester.pumpAndSettle();
+      expect(find.text('video-route'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.navMusic));
+      await tester.pumpAndSettle();
+      expect(find.text('music-route'), findsOneWidget);
     },
   );
 }

@@ -226,6 +226,40 @@ void main() {
     await expectLater(repository.read(), throwsStateError);
   });
 
+  test(
+    'concurrent playlist additions do not overwrite an earlier edit',
+    () async {
+      final repo = MediaLibraryRepository(_Storage());
+      final first = await repo.importLocal(name: 'one.mp3', source: source(10));
+      final second = await repo.importLocal(
+        name: 'two.mp3',
+        source: source(10),
+      );
+      final playlist = await repo.createPlaylist(
+        'Music',
+        LibraryMediaKind.audio,
+      );
+      await Future.wait([
+        repo.addPlaylistEntry(playlist.id, first),
+        repo.addPlaylistEntry(playlist.id, second),
+      ]);
+      final current = (await repo.read()).playlists.single;
+      expect(current.keys, [first.key, second.key]);
+      await expectLater(
+        repo.updatePlaylist(
+          playlist.withKeys([second.key]),
+          expected: playlist,
+        ),
+        throwsStateError,
+      );
+      expect((await repo.read()).playlists.single.keys, [
+        first.key,
+        second.key,
+      ]);
+      await repo.close();
+    },
+  );
+
   test('resume mark never applies to replaced cloud content', () async {
     final storage = _Storage();
     final repository = MediaLibraryRepository(storage);

@@ -50,6 +50,8 @@ import '../features/spaces/space_screen.dart';
 import '../features/spaces/space_rules_screen.dart';
 import '../features/spaces/space_settings_screen.dart';
 import '../features/storage/cloud_storage_screen.dart';
+import '../features/media/media_library_screen.dart';
+import '../domain/media_library.dart';
 import '../features/storage/folder_sync_screen.dart';
 import '../state/app_controller.dart';
 import '../state/providers.dart';
@@ -258,6 +260,16 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/calls', builder: (_, _) => const CallLogScreen()),
       GoRoute(path: '/spaces', builder: (_, _) => const SpaceListScreen()),
       GoRoute(path: '/storage', builder: (_, _) => const CloudStorageScreen()),
+      GoRoute(
+        path: '/video',
+        builder: (_, _) =>
+            const MediaLibraryScreen(kind: LibraryMediaKind.video),
+      ),
+      GoRoute(
+        path: '/music',
+        builder: (_, _) =>
+            const MediaLibraryScreen(kind: LibraryMediaKind.audio),
+      ),
       GoRoute(
         path: '/space/:id',
         builder: (_, state) =>

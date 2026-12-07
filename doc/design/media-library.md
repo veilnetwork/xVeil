@@ -75,3 +75,22 @@ logical cloud item. Channel projection uses the same admitted feed as the
 existing UI, retains the signed-post context and continues across pages with
 no media. The feed's own subscription and visibility policy still applies.
 The local history never grants access to an unavailable cloud or channel row.
+
+## Library UI baseline
+
+The menu now routes to separate Video and Music screens. Both expose source
+categories, title/channel search, favorites, recent playback and playlists.
+Local imports use the system picker and an opened range source (not a whole
+file allocation). Playlist creation, additions, renames, reordering and
+deletion are persisted; concurrent appends are serialized and edits reject a
+stale base. Playback re-resolves cloud and signed channel rows before opening,
+and waits for requested content with a cancellable UI. A channel wait expires
+on inactivity, not simply because the file is large; stopping the wait does
+not cancel a shared background transfer. The player's position is recorded
+after applying resume, and a completed playlist item advances to the next.
+Identity changes retire both the player and playlist dialogs.
+
+This baseline does not yet qualify the platform codec matrix, advanced
+playback controls, track/subtitle selection, music queue modes or creator
+workflow. Those are separate release gates, not asserted by the library UI
+tests.

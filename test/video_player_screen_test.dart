@@ -78,7 +78,12 @@ Widget _videoRoute(ProviderContainer providers, Storage owner) =>
       ),
     );
 
-Future<Widget> _host(Uint8List blob) async {
+Future<Widget> _host(
+  Uint8List blob, {
+  int initialPositionMs = 0,
+  void Function(int, int)? onProgress,
+  VoidCallback? onCompleted,
+}) async {
   final storage = FakeHvContainer().storage();
   await storage.open(password: 'pw', createIfMissing: true);
   await storage.storeFile('vid', blob, name: 'clip.webm');
@@ -95,6 +100,9 @@ Future<Widget> _host(Uint8List blob) async {
         fileKey: 'vid',
         name: 'clip.webm',
         ownerStorage: storage,
+        initialPositionMs: initialPositionMs,
+        onProgress: onProgress,
+        onCompleted: onCompleted,
       ),
     ),
   );
@@ -158,6 +166,50 @@ void main() {
     expect(find.byIcon(Icons.replay), findsOneWidget);
     expect(find.byIcon(Icons.play_arrow), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('library resume is applied before reporting a playback mark', (
+    tester,
+  ) async {
+    final positions = <int>[];
+    final host = await _host(
+      buildStandardWebm(frameCount: 6, keyEvery: 3, durationTicks: 60000),
+      initialPositionMs: 30000,
+      onProgress: (position, duration) {
+        expect(duration, 60000);
+        positions.add(position);
+      },
+    );
+    await tester.pumpWidget(host);
+    await _settle(tester);
+    expect(positions, isNotEmpty);
+    expect(positions.every((p) => p >= 30000), isTrue);
+    await tester.pumpWidget(const SizedBox());
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('completion reports the end once and notifies the queue once', (
+    tester,
+  ) async {
+    var completed = 0;
+    final marks = <(int, int)>[];
+    final host = await _host(
+      buildStandardWebm(frameCount: 6, keyEvery: 3),
+      onProgress: (position, duration) => marks.add((position, duration)),
+      onCompleted: () => completed++,
+    );
+    await tester.pumpWidget(host);
+    await _settle(tester);
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 450)),
+    );
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(completed, 1);
+    expect(marks.last.$1, marks.last.$2);
+    await tester.pumpWidget(const SizedBox());
+    expect(completed, 1);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('switching identity retires a video that is already playing', (

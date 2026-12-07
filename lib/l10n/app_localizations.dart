@@ -4484,6 +4484,204 @@ abstract class AppL10n {
   /// **'Storage'**
   String get navStorage;
 
+  /// No description provided for @navVideo.
+  ///
+  /// In en, this message translates to:
+  /// **'Video'**
+  String get navVideo;
+
+  /// No description provided for @navMusic.
+  ///
+  /// In en, this message translates to:
+  /// **'Music'**
+  String get navMusic;
+
+  /// No description provided for @mediaAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get mediaAll;
+
+  /// No description provided for @mediaDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'On this device'**
+  String get mediaDevice;
+
+  /// No description provided for @mediaCloud.
+  ///
+  /// In en, this message translates to:
+  /// **'Cloud'**
+  String get mediaCloud;
+
+  /// No description provided for @mediaChannels.
+  ///
+  /// In en, this message translates to:
+  /// **'Channels'**
+  String get mediaChannels;
+
+  /// No description provided for @mediaFavorites.
+  ///
+  /// In en, this message translates to:
+  /// **'Favorites'**
+  String get mediaFavorites;
+
+  /// No description provided for @mediaHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'History'**
+  String get mediaHistory;
+
+  /// No description provided for @mediaImport.
+  ///
+  /// In en, this message translates to:
+  /// **'Import private copies'**
+  String get mediaImport;
+
+  /// No description provided for @mediaImportFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Some files could not be imported. Check their availability and free space.'**
+  String get mediaImportFailed;
+
+  /// No description provided for @mediaPlaylistName.
+  ///
+  /// In en, this message translates to:
+  /// **'Playlist name'**
+  String get mediaPlaylistName;
+
+  /// No description provided for @mediaNewPlaylist.
+  ///
+  /// In en, this message translates to:
+  /// **'New playlist'**
+  String get mediaNewPlaylist;
+
+  /// No description provided for @mediaPlaylists.
+  ///
+  /// In en, this message translates to:
+  /// **'Playlists'**
+  String get mediaPlaylists;
+
+  /// No description provided for @mediaAddToPlaylist.
+  ///
+  /// In en, this message translates to:
+  /// **'Add to playlist'**
+  String get mediaAddToPlaylist;
+
+  /// No description provided for @mediaAddedToPlaylist.
+  ///
+  /// In en, this message translates to:
+  /// **'Added to playlist'**
+  String get mediaAddedToPlaylist;
+
+  /// No description provided for @mediaRemoveLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove local copy'**
+  String get mediaRemoveLocal;
+
+  /// No description provided for @mediaRemoveLocalBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This removes the imported copy from this identity’s library, not the original file or any cloud or channel media.'**
+  String get mediaRemoveLocalBody;
+
+  /// No description provided for @mediaUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Media is unavailable'**
+  String get mediaUnavailable;
+
+  /// No description provided for @mediaUpdateFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not update the media library.'**
+  String get mediaUpdateFailed;
+
+  /// No description provided for @mediaPlayAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Play playlist'**
+  String get mediaPlayAll;
+
+  /// No description provided for @mediaEditPlaylist.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit playlist'**
+  String get mediaEditPlaylist;
+
+  /// No description provided for @mediaSomeUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Some entries are not currently available or loaded.'**
+  String get mediaSomeUnavailable;
+
+  /// No description provided for @mediaImporting.
+  ///
+  /// In en, this message translates to:
+  /// **'Importing a private copy'**
+  String get mediaImporting;
+
+  /// No description provided for @mediaPreparing.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing media'**
+  String get mediaPreparing;
+
+  /// No description provided for @mediaStopWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop waiting'**
+  String get mediaStopWaiting;
+
+  /// No description provided for @mediaSourceError.
+  ///
+  /// In en, this message translates to:
+  /// **'Some sources could not be read.'**
+  String get mediaSourceError;
+
+  /// No description provided for @mediaRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry'**
+  String get mediaRetry;
+
+  /// No description provided for @mediaEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No media in this selection.'**
+  String get mediaEmpty;
+
+  /// No description provided for @mediaLoadOlder.
+  ///
+  /// In en, this message translates to:
+  /// **'Load older channel posts'**
+  String get mediaLoadOlder;
+
+  /// No description provided for @mediaAddFavorite.
+  ///
+  /// In en, this message translates to:
+  /// **'Add to favorites'**
+  String get mediaAddFavorite;
+
+  /// No description provided for @mediaRemoveFavorite.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove from favorites'**
+  String get mediaRemoveFavorite;
+
+  /// No description provided for @mediaDeletePlaylist.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete playlist'**
+  String get mediaDeletePlaylist;
+
+  /// No description provided for @mediaDeletePlaylistBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Only the list is removed. Its media files are kept.'**
+  String get mediaDeletePlaylistBody;
+
   /// No description provided for @navMenuTiles.
   ///
   /// In en, this message translates to:
