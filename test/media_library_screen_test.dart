@@ -22,6 +22,7 @@ import 'package:xveil/state/app_controller.dart';
 import 'package:xveil/state/cloud_service.dart';
 import 'package:xveil/state/media_library_providers.dart';
 import 'package:xveil/state/media_library_repository.dart';
+import 'package:xveil/state/owned_playback.dart';
 import 'package:xveil/state/providers.dart';
 
 import 'support/fake_hv_container.dart';
@@ -289,6 +290,17 @@ void main() {
       '01.webm',
     );
     expect(players.single.playing, isTrue);
+    await tester.tap(find.byTooltip(l.mediaMinimizeMusic));
+    await _pumpPlayer(tester);
+    expect(find.byTooltip(l.mediaExpandMusic), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, l.mediaDevice), findsOneWidget);
+    expect(players.single.playing, isTrue);
+    expect(
+      tester
+          .widget<VideoPlayerScreen>(find.byType(VideoPlayerScreen))
+          .compactMusic,
+      isTrue,
+    );
     await tester.tap(find.byTooltip(l.mediaNext));
     await _pumpPlayer(tester);
     expect(
@@ -296,6 +308,16 @@ void main() {
       '02.webm',
     );
     expect(players.first.disposed, isTrue);
+    expect(players.last.playing, isTrue);
+    expect(
+      tester
+          .widget<VideoPlayerScreen>(find.byType(VideoPlayerScreen))
+          .compactMusic,
+      isTrue,
+    );
+    await tester.tap(find.byTooltip(l.mediaExpandMusic));
+    await _pumpPlayer(tester);
+    expect(players.length, 2);
     expect(players.last.playing, isTrue);
 
     await tester.tap(find.byTooltip(l.mediaPlaybackSettings));
@@ -326,7 +348,7 @@ void main() {
     expect(saved.entries.map((e) => e.key), [items[1].key, items[2].key]);
     expect(players.where((p) => p.playing), hasLength(1));
 
-    await tester.pageBack();
+    await tester.tap(find.byTooltip(l.mediaCloseMusic));
     await _pumpPlayer(tester);
     expect(find.text(l.mediaResumeQueue), findsOneWidget);
     await tester.tap(find.text(l.mediaResumeQueue));
@@ -347,12 +369,81 @@ void main() {
       (await repo.read()).queues[LibraryMediaKind.audio]!.currentKey,
       items[1].key,
     );
-    await tester.pageBack();
+    await tester.tap(find.byTooltip(l.mediaCloseMusic));
     await _pumpPlayer(tester);
     expect(players.every((p) => p.disposed), isTrue);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('minimized music can switch queues and stops on privacy cover', (
+    tester,
+  ) async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'test', createIfMissing: true);
+    final repo = MediaLibraryRepository(storage);
+    final bytes = buildTestWebm(
+      includeVideo: false,
+      includeAudio: true,
+      durationTicks: 60000,
+      clusterBodies: [
+        clusterBody(0, [
+          simpleBlock(kTestAudioTrack, 0, [0xf8, 0xff, 0xfe]),
+        ]),
+      ],
+    );
+    for (final name in ['alpha.webm', 'beta.webm']) {
+      await repo.importLocal(
+        name: name,
+        mime: 'audio/webm',
+        source: RangeSource(
+          size: bytes.length,
+          read: (offset, length) async =>
+              Uint8List.sublistView(bytes, offset, offset + length),
+        ),
+      );
+    }
+    final players = <_QueueAudio>[];
+    final container = _providers(repo, players: players);
+    VideoPlayerScreen.debugUseNative = true;
+    addTearDown(() => VideoPlayerScreen.debugUseNative = null);
+    await tester.binding.setSurfaceSize(const Size(360, 780));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    try {
+      await tester.pumpWidget(_host(container, LibraryMediaKind.audio));
+      await tester.pumpAndSettle();
+      final l = AppL10n.of(tester.element(find.byType(MediaLibraryScreen)));
+      await tester.enterText(find.byType(TextField), 'alpha');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('alpha.webm'));
+      await _pumpPlayer(tester);
+      await tester.tap(find.byTooltip(l.mediaMinimizeMusic));
+      await _pumpPlayer(tester);
+      expect(players.single.playing, isTrue);
+      await tester.enterText(find.byType(TextField), 'beta');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('beta.webm'));
+      await _pumpPlayer(tester);
+      expect(players.first.disposed, isTrue);
+      expect(players.last.playing, isTrue);
+      expect(
+        tester.widget<VideoPlayerScreen>(find.byType(VideoPlayerScreen)).name,
+        'beta.webm',
+      );
+      await tester.tap(find.byTooltip(l.mediaMinimizeMusic));
+      await _pumpPlayer(tester);
+      container.read(playbackCoordinatorProvider).cover();
+      await _pumpPlayer(tester);
+      expect(players.every((p) => p.disposed), isTrue);
+      expect(find.byType(VideoPlayerScreen), findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+      await repo.close();
+      await storage.close();
+    }
   });
 
   testWidgets(

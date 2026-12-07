@@ -4218,5 +4218,9 @@
   "mediaMusicAllTracks": "All tracks",
   "mediaMusicTagged": "Music tags: {tagged} of {total} tracks. Only files already on this device were read.",
   "mediaMusicTagLimit": "The music tag index is full. Playback and playlists remain available.",
-  "@mediaMusicTagged": {"placeholders":{"tagged":{"type":"int"},"total":{"type":"int"}}}
+  "@mediaMusicTagged": {"placeholders":{"tagged":{"type":"int"},"total":{"type":"int"}}},
+  "mediaMinimizeMusic": "Minimize player",
+  "mediaExpandMusic": "Open player",
+  "mediaCloseMusic": "Stop and close player",
+  "mediaPause": "Pause"
 }

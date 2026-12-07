@@ -9721,4 +9721,16 @@ class AppL10nEs extends AppL10n {
   @override
   String get mediaMusicTagLimit =>
       'El índice de etiquetas está lleno. La reproducción y las listas siguen disponibles.';
+
+  @override
+  String get mediaMinimizeMusic => 'Minimizar reproductor';
+
+  @override
+  String get mediaExpandMusic => 'Abrir reproductor';
+
+  @override
+  String get mediaCloseMusic => 'Detener y cerrar reproductor';
+
+  @override
+  String get mediaPause => 'Pausa';
 }

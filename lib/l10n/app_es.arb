@@ -3673,5 +3673,9 @@
   "mediaMusicIndexTags": "Leer etiquetas de la música disponible",
   "mediaMusicAllTracks": "Todas las pistas",
   "mediaMusicTagged": "Etiquetas: {tagged} de {total} pistas. Solo se leyeron los archivos disponibles en este dispositivo.",
-  "mediaMusicTagLimit": "El índice de etiquetas está lleno. La reproducción y las listas siguen disponibles."
+  "mediaMusicTagLimit": "El índice de etiquetas está lleno. La reproducción y las listas siguen disponibles.",
+  "mediaMinimizeMusic": "Minimizar reproductor",
+  "mediaExpandMusic": "Abrir reproductor",
+  "mediaCloseMusic": "Detener y cerrar reproductor",
+  "mediaPause": "Pausa"
 }

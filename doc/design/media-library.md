@@ -219,3 +219,20 @@ tests cover Unicode, bounds, large FLAC picture skipping, actual local
 import, held-only remote indexing, source revision replacement, category
 selection and native encrypted catalogue reopen. There is no external
 music metadata lookup.
+
+## Minimized music player
+
+Music uses an identity-owned panel within the music library. Its full and
+compact presentations share the same player, so minimizing does not reopen
+the file, reset the clock, or create another native decoder. While compact,
+the library can be searched and filtered, queue items can be selected, and
+a different selection replaces the previous queue only after retiring its
+player. The mini-player exposes previous/next, play/pause and close; the
+expanded presentation retains the timeline, settings and queue editing.
+Leaving the music destination or locking/switching the identity retires
+the panel and its playback claim. This is in-library minimization, not a
+promise of playback over the system lock screen.
+
+Twenty player/library regressions pass, including minimize/expand without
+decoder recreation, queue advance while minimized, switching to an item
+outside the current queue, and synchronous privacy-cover retirement.

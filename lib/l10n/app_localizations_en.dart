@@ -9603,4 +9603,16 @@ class AppL10nEn extends AppL10n {
   @override
   String get mediaMusicTagLimit =>
       'The music tag index is full. Playback and playlists remain available.';
+
+  @override
+  String get mediaMinimizeMusic => 'Minimize player';
+
+  @override
+  String get mediaExpandMusic => 'Open player';
+
+  @override
+  String get mediaCloseMusic => 'Stop and close player';
+
+  @override
+  String get mediaPause => 'Pause';
 }

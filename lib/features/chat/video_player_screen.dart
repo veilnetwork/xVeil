@@ -56,6 +56,9 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
     this.queueLabels = const {},
     this.onQueueChanged,
     this.onQueueNavigate,
+    this.compactMusic = false,
+    this.onToggleMusicPanel,
+    this.onDismissMusic,
   }) : assert((fileKey == null) != (sourcePath == null));
 
   /// Blob key, exactly like the image preview keys it (fileId when held,
@@ -77,6 +80,11 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
   final Map<String, String> queueLabels;
   final Future<void> Function()? onQueueChanged;
   final bool Function(LibraryQueueNavigation)? onQueueNavigate;
+
+  /// An identity-owned music panel can change presentation without disposing
+  /// this player or its native source.
+  final bool compactMusic;
+  final VoidCallback? onToggleMusicPanel, onDismissMusic;
 
   /// The storage captured when the user requested the route, before the
   /// navigator gets a chance to build it under another identity.
@@ -542,6 +550,10 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   void _closeRetiredRoute() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      if (widget.onDismissMusic != null) {
+        widget.onDismissMusic!();
+        return;
+      }
       final route = ModalRoute.of(context);
       if (route != null && route.isActive && !route.isFirst) {
         route.navigator?.removeRoute(route);
@@ -876,9 +888,14 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   Widget build(BuildContext context) {
     if (!identical(ref.watch(storageProvider), _storage) ||
         _retired.isCompleted) {
-      return Scaffold(appBar: AppBar());
+      return widget.onDismissMusic != null
+          ? const SizedBox.shrink()
+          : Scaffold(appBar: AppBar());
     }
     final l = AppL10n.of(context);
+    if (widget.compactMusic && widget.onToggleMusicPanel != null) {
+      return _compactMusic(l);
+    }
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: _fullView
@@ -887,6 +904,22 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
               backgroundColor: Colors.black,
               foregroundColor: Colors.white,
               title: Text(widget.name, overflow: TextOverflow.ellipsis),
+              automaticallyImplyLeading: widget.onToggleMusicPanel == null,
+              leading: widget.onToggleMusicPanel == null
+                  ? null
+                  : IconButton(
+                      icon: const Icon(Icons.keyboard_arrow_down),
+                      tooltip: l.mediaMinimizeMusic,
+                      onPressed: widget.onToggleMusicPanel,
+                    ),
+              actions: [
+                if (widget.onDismissMusic != null)
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    tooltip: l.mediaCloseMusic,
+                    onPressed: widget.onDismissMusic,
+                  ),
+              ],
             ),
       body: SafeArea(
         top: _fullView,
@@ -927,6 +960,108 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         ),
       ),
     );
+  }
+
+  Widget _compactMusic(AppL10n l) {
+    Widget controls(
+      bool playing,
+      int position,
+      int duration,
+      VoidCallback? toggle,
+    ) {
+      return Material(
+        color: Theme.of(context).colorScheme.surfaceContainerHigh,
+        elevation: 6,
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (duration > 0)
+                LinearProgressIndicator(
+                  value: (position / duration).clamp(0.0, 1.0),
+                ),
+              ListTile(
+                dense: true,
+                title: Text(
+                  widget.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: _error != null || _unsupported
+                    ? Text(
+                        l.videoPlayError,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      )
+                    : null,
+                onTap: widget.onToggleMusicPanel,
+                trailing: IconButton(
+                  icon: const Icon(Icons.close),
+                  tooltip: l.mediaCloseMusic,
+                  onPressed: widget.onDismissMusic,
+                ),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.skip_previous),
+                    tooltip: l.mediaPrevious,
+                    onPressed: widget.playbackQueue?.canPrevious == true
+                        ? () => _navigateQueue(LibraryQueueMove.previous)
+                        : null,
+                  ),
+                  IconButton(
+                    icon: Icon(playing ? Icons.pause : Icons.play_arrow),
+                    tooltip: playing ? l.mediaPause : l.mediaPlayNow,
+                    onPressed: toggle,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.skip_next),
+                    tooltip: l.mediaNext,
+                    onPressed: widget.playbackQueue?.canNext == true
+                        ? () => _navigateQueue(LibraryQueueMove.next)
+                        : null,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.keyboard_arrow_up),
+                    tooltip: l.mediaExpandMusic,
+                    onPressed: widget.onToggleMusicPanel,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final p = _native;
+    if (p != null) {
+      return AnimatedBuilder(
+        animation: p,
+        builder: (_, _) => controls(
+          p.isPlaying,
+          p.positionMs,
+          p.durationMs,
+          p.failed ? null : p.togglePlay,
+        ),
+      );
+    }
+    final c = _controller;
+    if (c != null) {
+      return ValueListenableBuilder<VideoPlayerValue>(
+        valueListenable: c,
+        builder: (_, value, _) => controls(
+          value.isPlaying,
+          value.position.inMilliseconds,
+          value.duration.inMilliseconds,
+          value.hasError ? null : () => unawaited(_togglePlatform(c)),
+        ),
+      );
+    }
+    return controls(false, 0, 0, null);
   }
 
   Widget _body(AppL10n l) {

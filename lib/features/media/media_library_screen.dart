@@ -61,6 +61,19 @@ class _LibraryView extends ConsumerStatefulWidget {
   ConsumerState<_LibraryView> createState() => _LibraryViewState();
 }
 
+class _MusicPanelSession {
+  _MusicPanelSession(this.queue, this.builder);
+  final LibraryPlaybackQueue? queue;
+  final Widget Function(bool compact) builder;
+  final key = UniqueKey();
+  final done = Completer<LibraryQueueNavigation?>();
+  bool finish(LibraryQueueNavigation? movement) {
+    if (done.isCompleted) return false;
+    done.complete(movement);
+    return true;
+  }
+}
+
 class _LibraryViewState extends ConsumerState<_LibraryView> {
   final _search = TextEditingController();
   LibraryMediaFilter _filter = LibraryMediaFilter.all;
@@ -72,6 +85,10 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
   Completer<void>? _stop;
   double? _progress;
   bool _importing = false;
+  _MusicPanelSession? _musicPanel;
+  bool _musicMinimized = false;
+  bool _switchingMusic = false;
+  Completer<void>? _playFinished;
 
   MediaLibraryRepository get _repo => widget.repository;
   bool get _video => widget.kind == LibraryMediaKind.video;
@@ -79,6 +96,7 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
   @override
   void dispose() {
     _cancel();
+    _musicPanel?.finish(null);
     _search.dispose();
     super.dispose();
   }
@@ -86,6 +104,7 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
   void _cancel() {
     final signal = _stop;
     if (signal != null && !signal.isCompleted) signal.complete();
+    _musicPanel?.finish(null);
   }
 
   bool _current(IdentityLease lease) =>
@@ -702,57 +721,83 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
               publicOnly: channel.publicOnly,
               current: current,
             );
-      final navigation = await Navigator.of(context)
-          .push<LibraryQueueNavigation>(
-            MaterialPageRoute(
-              builder: (playerContext) {
-                bool navigate(LibraryQueueNavigation movement) {
-                  if (current() &&
-                      playerContext.mounted &&
-                      ModalRoute.of(playerContext)?.isCurrent == true) {
-                    Navigator.of(playerContext).pop(movement);
-                    return true;
-                  }
-                  return false;
-                }
-
-                return VideoPlayerScreen(
-                  name: state.musicFor(item)?.title ?? item.title,
-                  sourceName: item.fileName ?? item.title,
-                  subtitleOptions: subtitles,
-                  ownerStorage: _repo.storage,
-                  audioOnly: item.kind == LibraryMediaKind.audio,
-                  fileKey: sourcePath == null ? cid : null,
-                  sourcePath: sourcePath,
-                  initialPositionMs: resumePosition
-                      ? state.resumePositionMs(item)
-                      : 0,
-                  playbackQueue: queue,
-                  queueLabels: labels,
-                  onQueueChanged: queue == null
-                      ? null
-                      : () => _persistQueue(queue, lease),
-                  onQueueNavigate: queue == null ? null : navigate,
-                  onProgress: (position, duration) {
-                    if (!stop.isCompleted && app.holdsIdentity(lease)) {
-                      unawaited(
-                        _repo
-                            .recordPlayback(item, position, duration)
-                            .catchError((Object _) {}),
-                      );
-                    }
-                  },
-                  onCompleted: queue == null
-                      ? null
-                      : () => navigate(
-                          const LibraryQueueNavigation(
-                            LibraryQueueMove.completed,
-                          ),
-                        ),
-                );
-              },
-            ),
-          );
+      Widget player(
+        bool Function(LibraryQueueNavigation) navigate, {
+        bool compact = false,
+        VoidCallback? onTogglePanel,
+        VoidCallback? onDismiss,
+      }) => VideoPlayerScreen(
+        name: state.musicFor(item)?.title ?? item.title,
+        sourceName: item.fileName ?? item.title,
+        subtitleOptions: subtitles,
+        ownerStorage: _repo.storage,
+        audioOnly: item.kind == LibraryMediaKind.audio,
+        fileKey: sourcePath == null ? cid : null,
+        sourcePath: sourcePath,
+        initialPositionMs: resumePosition ? state.resumePositionMs(item) : 0,
+        playbackQueue: queue,
+        queueLabels: labels,
+        onQueueChanged: queue == null
+            ? null
+            : () => _persistQueue(queue, lease),
+        onQueueNavigate: queue == null ? null : navigate,
+        onProgress: (position, duration) {
+          if (!stop.isCompleted && app.holdsIdentity(lease)) {
+            unawaited(
+              _repo
+                  .recordPlayback(item, position, duration)
+                  .catchError((Object _) {}),
+            );
+          }
+        },
+        onCompleted: queue == null
+            ? null
+            : () => navigate(
+                const LibraryQueueNavigation(LibraryQueueMove.completed),
+              ),
+        compactMusic: compact,
+        onToggleMusicPanel: onTogglePanel,
+        onDismissMusic: onDismiss,
+      );
+      final LibraryQueueNavigation? navigation;
+      if (item.kind == LibraryMediaKind.audio) {
+        late final _MusicPanelSession panel;
+        panel = _MusicPanelSession(
+          queue,
+          (compact) => player(
+            (movement) =>
+                current() &&
+                identical(_musicPanel, panel) &&
+                panel.finish(movement),
+            compact: compact,
+            onTogglePanel: () {
+              if (current() && identical(_musicPanel, panel)) {
+                setState(() => _musicMinimized = !_musicMinimized);
+              }
+            },
+            onDismiss: () => panel.finish(null),
+          ),
+        );
+        setState(() => _musicPanel = panel);
+        navigation = await panel.done.future;
+        if (mounted && identical(_musicPanel, panel)) {
+          setState(() => _musicPanel = null);
+        }
+      } else {
+        navigation = await Navigator.of(context).push<LibraryQueueNavigation>(
+          MaterialPageRoute(
+            builder: (playerContext) => player((movement) {
+              if (current() &&
+                  playerContext.mounted &&
+                  ModalRoute.of(playerContext)?.isCurrent == true) {
+                Navigator.of(playerContext).pop(movement);
+                return true;
+              }
+              return false;
+            }),
+          ),
+        );
+      }
       return current() ? navigation : null;
     } catch (_) {
       if (current()) _message(l.mediaUnavailable);
@@ -919,6 +964,42 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
     }
   }
 
+  Future<void> _chooseMusic(List<LibraryMediaEntry> entries, String key) async {
+    if (_stop == null) {
+      await _play(entries, sequential: true, startKey: key);
+      return;
+    }
+    final panel = _musicPanel;
+    final selected = entries.where((e) => e.item.key == key).firstOrNull;
+    if (!_musicMinimized ||
+        panel == null ||
+        selected == null ||
+        _switchingMusic) {
+      return;
+    }
+    if (panel.queue?.entries.any((e) => e.matches(selected.item)) == true) {
+      if (panel.queue?.current.matches(selected.item) == true) {
+        setState(() => _musicMinimized = false);
+      } else {
+        panel.finish(LibraryQueueNavigation(LibraryQueueMove.jump, key: key));
+      }
+      return;
+    }
+    final lease = ref.read(appControllerProvider.notifier).leaseIdentity();
+    final previous = _playFinished;
+    if (previous == null) return;
+    _switchingMusic = true;
+    try {
+      panel.finish(null);
+      await previous.future;
+    } finally {
+      _switchingMusic = false;
+    }
+    if (_current(lease) && _stop == null) {
+      await _play(entries, sequential: true, startKey: key);
+    }
+  }
+
   Future<void> _play(
     List<LibraryMediaEntry> entries, {
     bool sequential = false,
@@ -929,10 +1010,13 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
     final l = AppL10n.of(context);
     final lease = ref.read(appControllerProvider.notifier).leaseIdentity();
     final stop = Completer<void>();
+    final finished = Completer<void>();
+    _playFinished = finished;
     setState(() {
       _stop = stop;
       _progress = null;
       _importing = false;
+      _musicMinimized = false;
     });
     bool current() => !stop.isCompleted && _current(lease);
     try {
@@ -1019,10 +1103,14 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
     } catch (_) {
       if (current()) _message(l.mediaUpdateFailed);
     } finally {
+      if (identical(_playFinished, finished)) _playFinished = null;
+      finished.complete();
       if (mounted && identical(_stop, stop)) {
         setState(() {
           _stop = null;
           _progress = null;
+          _musicPanel = null;
+          _musicMinimized = false;
         });
       }
     }
@@ -1127,7 +1215,9 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
       }
     }
     final busy = _stop != null;
-    return Scaffold(
+    final panel = _musicPanel;
+    final browsing = !busy || panel != null && _musicMinimized;
+    final scaffold = Scaffold(
       appBar: AppBar(
         title: Text(_video ? l.navVideo : l.navMusic),
         actions: [
@@ -1228,7 +1318,7 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
                       child: ChoiceChip(
                         label: Text(_label(l, filter)),
                         selected: playlist == null && _filter == filter,
-                        onSelected: busy
+                        onSelected: !browsing
                             ? null
                             : (_) => setState(() {
                                 _playlistId = null;
@@ -1256,7 +1346,7 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
                         ),
                       ),
                   ],
-                  onChanged: busy
+                  onChanged: !browsing
                       ? null
                       : (value) =>
                             setState(() => _tag = value == '' ? null : value),
@@ -1283,7 +1373,7 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
                         ),
                       ),
                   ],
-                  onChanged: busy
+                  onChanged: !browsing
                       ? null
                       : (value) => setState(
                           () => _musicField = value == '' ? null : value,
@@ -1309,7 +1399,7 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
                         ),
                       ),
                   ],
-                  onChanged: busy
+                  onChanged: !browsing
                       ? null
                       : (value) => setState(() {
                           _playlistId = value == '' ? null : value;
@@ -1366,7 +1456,7 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
                         saved: snapshot!.queues[widget.kind],
                       ),
               ),
-            if (busy)
+            if (busy && panel == null)
               ListTile(
                 title: Text(_importing ? l.mediaImporting : l.mediaPreparing),
                 subtitle: LinearProgressIndicator(value: _progress),
@@ -1399,7 +1489,11 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
               const LinearProgressIndicator(),
             Expanded(
               child: ListView.builder(
-                padding: const EdgeInsets.only(bottom: 16),
+                padding: EdgeInsets.only(
+                  bottom: panel != null && _musicMinimized
+                      ? 150 + MediaQuery.paddingOf(context).bottom
+                      : 16,
+                ),
                 itemCount: items.length + 1,
                 itemBuilder: (context, index) {
                   if (index == items.length) {
@@ -1464,9 +1558,18 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    onTap: busy
+                    onTap: !browsing
                         ? null
                         : () {
+                            if (!_video) {
+                              unawaited(
+                                _chooseMusic([
+                                  for (final media in items)
+                                    entries[media.key]!,
+                                ], item.key),
+                              );
+                              return;
+                            }
                             final queued = !_video || playlist != null;
                             _play(
                               queued
@@ -1525,6 +1628,31 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
             ),
           ],
         ),
+      ),
+    );
+    if (panel == null) return scaffold;
+    return PopScope(
+      canPop: _musicMinimized,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && mounted && !_musicMinimized) {
+          setState(() => _musicMinimized = true);
+        }
+      },
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Offstage(offstage: !_musicMinimized, child: scaffold),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            top: _musicMinimized ? null : 0,
+            child: KeyedSubtree(
+              key: panel.key,
+              child: panel.builder(_musicMinimized),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -9683,4 +9683,16 @@ class AppL10nRu extends AppL10n {
   @override
   String get mediaMusicTagLimit =>
       'Индекс музыкальных тегов заполнен. Воспроизведение и плейлисты доступны.';
+
+  @override
+  String get mediaMinimizeMusic => 'Свернуть проигрыватель';
+
+  @override
+  String get mediaExpandMusic => 'Открыть проигрыватель';
+
+  @override
+  String get mediaCloseMusic => 'Остановить и закрыть проигрыватель';
+
+  @override
+  String get mediaPause => 'Пауза';
 }

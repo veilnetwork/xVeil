@@ -16511,6 +16511,30 @@ abstract class AppL10n {
   /// In en, this message translates to:
   /// **'The music tag index is full. Playback and playlists remain available.'**
   String get mediaMusicTagLimit;
+
+  /// No description provided for @mediaMinimizeMusic.
+  ///
+  /// In en, this message translates to:
+  /// **'Minimize player'**
+  String get mediaMinimizeMusic;
+
+  /// No description provided for @mediaExpandMusic.
+  ///
+  /// In en, this message translates to:
+  /// **'Open player'**
+  String get mediaExpandMusic;
+
+  /// No description provided for @mediaCloseMusic.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop and close player'**
+  String get mediaCloseMusic;
+
+  /// No description provided for @mediaPause.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause'**
+  String get mediaPause;
 }
 
 class _AppL10nDelegate extends LocalizationsDelegate<AppL10n> {
