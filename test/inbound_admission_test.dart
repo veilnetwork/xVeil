@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/core/diagnostic_journal.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/state/inbound_admission.dart';
 
@@ -19,6 +20,63 @@ InboundMessage _frame(
 );
 
 void main() {
+  test(
+    'the sampled report retains exact lane counts and last refusal',
+    () async {
+      final journal = DiagnosticJournal(enabled: true, capacity: 1);
+      final lane = InboundAdmission(
+        label: 'test',
+        maxFrames: 1,
+        diagnosticLane: DiagnosticInboundLane.ordinary,
+        journal: journal,
+      );
+      final pending = Completer<void>();
+      final first = _frame(2, 16);
+      final active = lane.admit(
+        first,
+        known: true,
+        handle: (_) => pending.future,
+        coalesceIdentical: true,
+      )!;
+      expect(
+        lane.admit(
+          first,
+          known: true,
+          handle: (_) async {},
+          coalesceIdentical: true,
+        ),
+        same(active),
+      );
+      expect(
+        lane.admit(_frame(3, 16), known: true, handle: (_) async {}),
+        isNull,
+      );
+      pending.complete();
+      await active;
+      // Ring sampling and eviction must not lose the latest counts or refusal.
+      journal.record(DiagnosticEvent.startup);
+      final evidence = journal.toJson()['last_evidence'] as Map;
+      expect(evidence['ordinaryInboundAdmission']['values'], {
+        'code': DiagnosticInboundOutcome.settled.index,
+        'inboundArrived': 3,
+        'inboundAdmitted': 1,
+        'inboundCoalesced': 1,
+        'inboundRefused': 1,
+        'inboundSettled': 1,
+        'inboundQueuedFrames': 0,
+        'inboundQueuedBytes': 0,
+      });
+      expect(
+        evidence['inboundAdmissionRefused']['values']['code'],
+        DiagnosticInboundOutcome.frames.index,
+      );
+      expect(
+        evidence['inboundAdmissionRefused']['values']['transport'],
+        DiagnosticInboundLane.ordinary.index,
+      );
+    },
+  );
+
   late Completer<void> stall;
   late InboundAdmission lane;
 

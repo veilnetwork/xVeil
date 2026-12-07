@@ -22,6 +22,7 @@ class _Storage extends HiddenVolumeStorage {
     : super(({required password, required create}) => FakeKvLogStore());
   final failedReads = <String>{};
   Object? reconnectWriteFailure;
+  Future<void> Function(String peerHex)? beforeReconnectWrite;
   Future<void> Function(String id)? beforeConversationRead;
   bool failSyncFloor = false;
   int syncFloorReads = 0;
@@ -98,7 +99,10 @@ class _Storage extends HiddenVolumeStorage {
     Uint8List wire,
   ) async {
     final failure = reconnectWriteFailure;
-    if (failure != null && frameId.startsWith('reconnect:')) throw failure;
+    if (frameId.startsWith('reconnect:')) {
+      if (failure != null) throw failure;
+      await beforeReconnectWrite?.call(peerHex);
+    }
     await super.enqueueOutboxFrame(frameId, peerHex, wire);
   }
 
@@ -1742,6 +1746,96 @@ void main() {
     await expectLater(service.flushOutbox(), throwsA(same(refusal)));
     expect(ids(2), ['pending', 'new-message']);
     expect(await storage.pendingOutboxFrames(), isEmpty);
+
+    // A transient refusal did NOT admit the probe. Recover within the same
+    // cooldown window instead of waiting for another fifteen minutes.
+    storage.reconnectWriteFailure = null;
+    await service.flushOutbox();
+    expect(
+      (await storage.pendingOutboxFrames()).any(
+        (f) => f.frameId == 'reconnect:${_id(2).hex}',
+      ),
+      isTrue,
+    );
+  });
+
+  test(
+    'a waiting reconnect write does not retain the whole retry pass',
+    () async {
+      final now = DateTime.now();
+      testNow = now;
+      await queue(
+        2,
+        'old',
+        timestamp: now.subtract(const Duration(minutes: 3)),
+      );
+      await queue(3, 'first');
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      var reconnectWrites = 0;
+      storage.beforeReconnectWrite = (peer) async {
+        if (peer != _id(2).hex) return;
+        reconnectWrites++;
+        if (!entered.isCompleted) entered.complete();
+        await release.future;
+      };
+      try {
+        final first = expectLater(
+          service.flushOutbox(),
+          throwsA(isA<TimeoutException>()),
+        );
+        await entered.future;
+        await first;
+        expect(ids(3), contains('first'));
+        await queue(3, 'later', seq: 2);
+        await expectLater(
+          service.flushOutbox(),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(ids(3), contains('later'));
+        expect(
+          reconnectWrites,
+          1,
+          reason: 'the original write still owns admission',
+        );
+      } finally {
+        release.complete();
+        await barrier();
+      }
+    },
+  );
+
+  test('shutdown joins a reconnect write after retry wait times out', () async {
+    final now = DateTime.now();
+    testNow = now;
+    await queue(2, 'old', timestamp: now.subtract(const Duration(minutes: 3)));
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    storage.beforeReconnectWrite = (_) async {
+      entered.complete();
+      await release.future;
+    };
+    final retry = expectLater(
+      service.flushOutbox(),
+      throwsA(isA<TimeoutException>()),
+    );
+    await entered.future;
+    await retry;
+    var closed = false;
+    final closing = service.dispose().then<void>((_) => closed = true);
+    try {
+      await barrier();
+      expect(closed, isFalse);
+    } finally {
+      release.complete();
+      await closing;
+    }
+    expect(
+      (await storage.pendingOutboxFrames()).any(
+        (f) => f.frameId == 'reconnect:${_id(2).hex}',
+      ),
+      isTrue,
+    );
   });
 
   test('concurrent callers keep the four-contact bound', () async {

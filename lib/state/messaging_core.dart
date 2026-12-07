@@ -2565,7 +2565,9 @@ class MessagingService {
   /// What the un-awaited durable lane may hold before it starts dropping.
   /// Public so a caller (and a test) can read what was refused: silent drops
   /// would trade one invisible failure for another.
-  final InboundAdmission inboundAdmission = InboundAdmission(label: 'recv');
+  final InboundAdmission inboundAdmission = InboundAdmission(
+    label: 'recv', diagnosticLane: DiagnosticInboundLane.ordinary,
+  );
 
   /// The latency lane's own bound, for tests that assert both are in place.
   InboundAdmission get realtimeAdmissionForTest => _realtimeControl.admission;

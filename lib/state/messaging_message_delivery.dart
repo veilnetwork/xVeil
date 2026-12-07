@@ -966,17 +966,34 @@ class _MessagingMessageDelivery {
     if (last != null && retryNow.difference(last) < _reconnectInterval) {
       return (expired, maintenanceError);
     }
-    _lastReconnectAt[peer.hex] = retryNow;
-    _owner._mailboxDelivery.removeStashed(peer.hex, reconnectFrameId);
     try {
-      await _owner.sendDurable(
-        peer,
-        reconnectFrameId,
-        const WireEnvelope.reconnect(''),
-        liveSender: (wire) =>
-            _owner._send(peer, wire, admitTransport: isCurrent),
+      // A reconnect is ordinary durable work. Keep its actual admission
+      // owned by this per-peer flight even after the pass stops waiting.
+      // Only a successful durable enqueue starts the long probe cooldown.
+      await _retryReads.read<void>(
+        ('reconnect-enqueue', peer.hex),
+        () async {
+          if (!isCurrent()) return;
+          _owner._mailboxDelivery.removeStashed(peer.hex, reconnectFrameId);
+          await _owner._outbox.send(
+            peer,
+            reconnectFrameId,
+            const WireEnvelope.reconnect(''),
+            liveSender: (wire) =>
+                _owner._send(peer, wire, admitTransport: isCurrent),
+            awaitLive: false,
+            canPublish: isCurrent,
+            ownEnqueue: _terminalWrites.runRequired,
+            onEnqueued: () {
+              if (isCurrent()) _lastReconnectAt[peer.hex] = _owner._retryNow();
+            },
+          );
+          devLog(() => 'xVeil[reconnect]: -> ${peer.short}');
+        },
+        const Duration(seconds: 2),
+        onClosed: () {},
+        rejectIfTimedOut: true,
       );
-      devLog(() => 'xVeil[reconnect]: -> ${peer.short}');
     } catch (error, stack) {
       maintenanceError ??= AsyncError(error, stack);
     }

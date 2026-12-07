@@ -163,6 +163,37 @@ void main() {
     });
   }
 
+  for (final sourceEnds in [true, false]) {
+    test(
+      'only a native source end reports unexpected closure ($sourceEnds)',
+      () async {
+        final retirement = StreamController<void>.broadcast();
+        final source = StreamController<InboundMessage>.broadcast();
+        var unexpected = 0;
+        var closed = 0;
+        final done = Completer<void>();
+        final sub = observeNativeStream(
+          () => source.stream,
+          retirement: retirement.stream,
+          onRegistrationFailure: () => fail('registration succeeds'),
+          onSourceClosed: () => closed++,
+          onUnexpectedSourceClosed: () => unexpected++,
+        ).listen((_) {}, onDone: done.complete);
+        if (sourceEnds) {
+          await source.close();
+        } else {
+          await retirement.close();
+        }
+        await done.future;
+        expect(closed, 1);
+        expect(unexpected, sourceEnds ? 1 : 0);
+        if (!retirement.isClosed) await retirement.close();
+        if (!source.isClosed) await source.close();
+        await sub.cancel();
+      },
+    );
+  }
+
   test('retiring the transport releases a paused inbox subscription', () async {
     final retirement = StreamController<void>.broadcast();
     var inboundCanceled = false;

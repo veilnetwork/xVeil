@@ -104,6 +104,7 @@ class _MessagingRealtimeControl {
   /// a deep queue on it is worse than a dropped frame either way.
   final InboundAdmission admission = InboundAdmission(
     label: 'call-sig',
+    diagnosticLane: DiagnosticInboundLane.realtime,
     maxBytes: 1 << 20,
     maxFrames: 512,
     maxKnownPeerBytes: 256 << 10,

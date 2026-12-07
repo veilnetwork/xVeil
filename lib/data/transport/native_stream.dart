@@ -10,6 +10,7 @@ Stream<T> observeNativeStream<T>(
   required void Function() onRegistrationFailure,
   void Function()? onRegistered,
   void Function()? onSourceClosed,
+  void Function()? onUnexpectedSourceClosed,
 }) => Stream.multi((output) {
   StreamSubscription<T>? inbound;
   late final StreamSubscription<void>? shutdown;
@@ -33,12 +34,13 @@ Stream<T> observeNativeStream<T>(
         );
   }
 
-  void finish() {
+  void finish({bool sourceEnded = false}) {
     if (stopped) return;
     // A paused consumer may defer its done event. Release the native stream
     // subscription now so endpoint shutdown can still finish.
     unawaited(cancel());
     onSourceClosed?.call();
+    if (sourceEnded) onUnexpectedSourceClosed?.call();
     unawaited(output.close());
   }
 
@@ -52,7 +54,7 @@ Stream<T> observeNativeStream<T>(
         onError: (Object error, StackTrace stack) {
           if (!stopped) output.addErrorSync(error, stack);
         },
-        onDone: finish,
+        onDone: () => finish(sourceEnded: true),
       );
       inbound = subscription;
       if (output.isPaused) subscription.pause();
@@ -65,7 +67,7 @@ Stream<T> observeNativeStream<T>(
     if (!stopped) onRegistered?.call();
   }
 
-  shutdown = retirement?.listen(null, onDone: finish);
+  shutdown = retirement?.listen(null, onDone: () => finish());
   output.onCancel = cancel;
   output.onPause = () => inbound?.pause();
   output.onResume = () => inbound?.resume();

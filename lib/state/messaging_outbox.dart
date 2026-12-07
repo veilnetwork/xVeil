@@ -685,6 +685,7 @@ class _MessagingOutbox {
     bool waitForFastRetry = true,
     bool Function()? canPublish,
     void Function()? onEnqueued,
+    Future<void> Function(Future<void> Function())? ownEnqueue,
   }) async {
     bool current() =>
         canPublish?.call() != false && _pieceRequestCurrent(peer.hex, frameId);
@@ -763,8 +764,16 @@ class _MessagingOutbox {
     var acknowledgedEarly = false;
     try {
       if (!current()) return;
-      await enqueue(peer, frameId, wire);
-      onEnqueued?.call();
+      Future<void> persist() async {
+        await enqueue(peer, frameId, wire);
+        onEnqueued?.call();
+      }
+
+      if (ownEnqueue == null) {
+        await persist();
+      } else {
+        await ownEnqueue(persist);
+      }
     } finally {
       if (earlyLive != null) {
         _sendingUnpersisted.remove(unpersistedKey);

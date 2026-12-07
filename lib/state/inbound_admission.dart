@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:crypto/crypto.dart' as crypto;
 
 import '../core/log.dart';
+import '../core/diagnostic_journal.dart';
 import '../data/transport/veil_transport.dart';
 
 /// Admission control for a serialized inbound lane whose stream listener does
@@ -40,7 +41,31 @@ class InboundAdmission {
     this.maxKnownPeerBytes = 1 << 20,
     this.maxStrangerPeerBytes = 256 << 10,
     this.maxStrangerBytes = 1 << 20,
-  });
+    this.diagnosticLane,
+    DiagnosticJournal? journal,
+  }) : _journal = journal ?? diagnosticJournal;
+
+  final DiagnosticInboundLane? diagnosticLane;
+  final DiagnosticJournal _journal;
+  int _arrivedFrames = 0;
+  int _admittedFrames = 0;
+  int _settledFrames = 0;
+
+  void _observe(DiagnosticInboundOutcome outcome) {
+    final diagnostic = diagnosticLane;
+    if (diagnostic == null || !_journal.enabled) return;
+    _journal.recordInboundAdmission(
+      diagnostic,
+      outcome,
+      arrived: _arrivedFrames,
+      admitted: _admittedFrames,
+      coalesced: coalescedFrames,
+      refused: droppedFrames,
+      settled: _settledFrames,
+      queuedFrames: _frames,
+      queuedBytes: _bytes,
+    );
+  }
 
   /// Lane name, for the drop log.
   final String label;
@@ -104,6 +129,7 @@ class InboundAdmission {
     required Future<void> Function(InboundMessage message) handle,
     bool coalesceIdentical = false,
   }) {
+    _arrivedFrames++;
     // Pending only: a later retransmit must still reach the handler to ACK or
     // rebuild an expired chunk assembly. No callback-bearing mailbox verdict
     // or new return route is consumed on behalf of another delivery.
@@ -127,12 +153,17 @@ class InboundAdmission {
     final pending = key == null ? null : _pendingIdentical[key];
     if (pending != null) {
       coalescedFrames++;
+      _observe(DiagnosticInboundOutcome.coalesced);
       return pending;
     }
     if (!_reserve(message, known: known)) return null;
+    _admittedFrames++;
+    _observe(DiagnosticInboundOutcome.admitted);
     final result = Future<void>.sync(() => handle(message)).whenComplete(() {
       if (key != null) _pendingIdentical.remove(key);
       _release(message, known: known);
+      _settledFrames++;
+      _observe(DiagnosticInboundOutcome.settled);
     });
     if (key != null) _pendingIdentical[key] = result;
     return result;
@@ -143,15 +174,21 @@ class InboundAdmission {
     final peer = message.src.hex;
     final peerHeld = _peerBytes[peer] ?? 0;
     final peerCap = known ? maxKnownPeerBytes : maxStrangerPeerBytes;
-    final refuse =
-        _closed ||
-        _frames >= maxFrames ||
-        _bytes + weight > maxBytes ||
-        peerHeld + weight > peerCap ||
-        (!known && _strangerBytes + weight > maxStrangerBytes);
-    if (refuse) {
+    final reason = _closed
+        ? DiagnosticInboundOutcome.closed
+        : _frames >= maxFrames
+        ? DiagnosticInboundOutcome.frames
+        : _bytes + weight > maxBytes
+        ? DiagnosticInboundOutcome.laneBytes
+        : peerHeld + weight > peerCap
+        ? DiagnosticInboundOutcome.peerBytes
+        : !known && _strangerBytes + weight > maxStrangerBytes
+        ? DiagnosticInboundOutcome.strangerBytes
+        : null;
+    if (reason != null) {
       droppedFrames++;
       droppedBytes += weight;
+      _observe(reason);
       // Once per power of two: a lane that is dropping is dropping a LOT, and
       // a line per frame would bury the fact under its own volume.
       if (droppedFrames & (droppedFrames - 1) == 0) {

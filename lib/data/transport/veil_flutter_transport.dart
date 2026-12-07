@@ -1850,6 +1850,22 @@ class VeilFlutterTransport
     retirement: _streamRetirement.stream,
     onRegistrationFailure: () =>
         diagnosticJournal.recordInboundStreamFailure(failure),
+    onRegistered: () {
+      if (!_disposing) diagnosticJournal.recordInboundStreamRegistered(failure);
+    },
+    onUnexpectedSourceClosed: () {
+      if (_disposing) return;
+      final closed = switch (failure) {
+        InboundStreamFailure.identityRegistration =>
+          InboundStreamFailure.identityClosed,
+        InboundStreamFailure.siblingRegistration =>
+          InboundStreamFailure.siblingClosed,
+        InboundStreamFailure.realtimeRegistration =>
+          InboundStreamFailure.realtimeClosed,
+        _ => failure,
+      };
+      diagnosticJournal.recordInboundStreamFailure(closed);
+    },
   );
 
   @override

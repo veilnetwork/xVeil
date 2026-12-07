@@ -13,6 +13,7 @@ class _MessagingOwnHistory {
   // live-only and retries, so overflow drops instead of growing another queue.
   final admission = InboundAdmission(
     label: 'device-history',
+    diagnosticLane: DiagnosticInboundLane.history,
     maxBytes: 1 << 20,
     maxFrames: 512,
     maxKnownPeerBytes: 256 << 10,

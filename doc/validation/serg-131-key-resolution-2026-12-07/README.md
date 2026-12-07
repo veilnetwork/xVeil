@@ -242,3 +242,58 @@ targeted analysis was clean. This is 378 passing checks on final relevant
 test groups. All isolated runtimes and test processes exited.
 
 No production release or seed change. The incident itself remains unreproduced.
+
+## Follow-up: independent delivery and publication review
+
+Two rounds of three parallel read-only reviews separated the historical
+evidence from reproducible local defects. No new report or production trace
+was available to prove which defect affected this specific conversation.
+
+* A transient read error no longer consumes the identity document's observed
+  file revision. The next ordinary watcher poll retries it. A successful
+  change goes through the full, tracked document/registry/certificate
+  publication path; a document already installed by explicit reload must also
+  be tracked if the task's previous snapshot is stale. The periodic task
+  reads the accepted current identity snapshot instead of continuing to
+  republish an older captured handle. Identity validation remains unchanged
+  or stricter; publication receipts still describe local placement only.
+* A failed reconnect enqueue previously started the full 15-minute cooldown
+  even though there was no durable request. A slow enqueue could also keep
+  the conversation pass busy. The revised flow starts cooldown only after
+  actual admission, keeps one pending operation per contact across the
+  logical wait timeout, and lets other conversations continue. Shutdown
+  joins an already admitted durable write, but need not wait for an
+  unadmitted preliminary read. Existing contact consent remains enforced.
+* Added bounded diagnostic snapshots for ordinary, realtime and own-history
+  inbound admissions, recording arrival, admission, coalescing, refusal,
+  queue size, and settlement. Refusal distinguishes a closed queue, frame
+  limit and lane/peer/stranger byte limits. Registration and unexpected Dart
+  stream closure are separate from expected provider retirement. Values are
+  aggregate counts, not peer identities or packet contents. The latest
+  snapshot is for the observed queue instance (counters may reset on
+  identity/service recreation); event counts count transitions, not frames.
+  Settlement means the handler's Future finished, not successful delivery.
+  Last registration/refusal/failure evidence is shared among the respective
+  stream or lane categories; it is not a complete per-stream history.
+
+Remaining observational gap: the native SDK's local delivery enqueue result
+and IPC-reader termination are not yet reliably represented by these Dart
+events. A reader that exits without ending its exported Dart stream can still
+look like an idle receiver. A subsequent review needs to distinguish native
+receipt, SDK enqueue, bridge delivery, and orderly/failed reader shutdown.
+An ACK queue can also be delayed behind another contact's pending write; this
+is not an explanation for the historical absence of transport ingress.
+The old reports cannot distinguish these scenarios. Do not infer remote
+delivery or a successful network connection solely from local handoff.
+
+No changes to cryptographic validation, production seed configuration or
+release artifacts were made.
+
+Final follow-up validation: 122 native checks (11 republish unit checks,
+one current-cell full-publication regression, three isolated network
+publication/renewal checks, 20 placement and 87 resolution checks), plus
+279 Flutter delivery, admission, stream, journal, retry and call-signal
+checks, all passing. The current-cell regression compares the new signed
+document and full registry bytes and verifies the accompanying certificate
+using the normal verifier. Targeted Flutter analysis passed. No stand or
+test processes remained running.

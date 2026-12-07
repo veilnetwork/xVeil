@@ -105,6 +105,11 @@ enum DiagnosticEvent {
   nativeKeyPublication,
   nativeKeyCertificateRejection,
   mailboxBuild,
+  ordinaryInboundAdmission,
+  realtimeInboundAdmission,
+  historyInboundAdmission,
+  inboundAdmissionRefused,
+  inboundStreamRegistered,
 }
 
 enum InboundStreamFailure {
@@ -113,6 +118,23 @@ enum InboundStreamFailure {
   realtimeRegistration,
   ordinaryStream,
   realtimeStream,
+  identityClosed,
+  siblingClosed,
+  realtimeClosed,
+}
+
+enum DiagnosticInboundLane { ordinary, realtime, history }
+
+/// Fixed outcomes, with refusal categories separated from normal settlement.
+enum DiagnosticInboundOutcome {
+  admitted,
+  coalesced,
+  settled,
+  closed,
+  frames,
+  laneBytes,
+  peerBytes,
+  strangerBytes,
 }
 
 enum TransportEventSource { runtime, mailbox }
@@ -453,6 +475,13 @@ enum DiagnosticMetric {
   keyPublicationLocalMask,
   keyPublicationOfferedOne,
   keyPublicationOfferedThree,
+  inboundArrived,
+  inboundAdmitted,
+  inboundCoalesced,
+  inboundRefused,
+  inboundSettled,
+  inboundQueuedFrames,
+  inboundQueuedBytes,
 }
 
 /// Bounded process-local evidence. Monotonic offsets, never wall-clock time,
@@ -483,13 +512,15 @@ class DiagnosticJournal {
     DiagnosticEvent event, {
     Map<DiagnosticMetric, num> values = const {},
     Duration minInterval = Duration.zero,
+    bool retainLatestWhenSampled = false,
   }) {
     if (!enabled) return;
     _counts.update(event, (n) => n + 1, ifAbsent: () => 1);
     final at = _clock.elapsedMilliseconds;
     final last = _lastAt[event];
-    if (last != null && at - last < minInterval.inMilliseconds) return;
-    _lastAt[event] = at;
+    final sampled = last != null && at - last < minInterval.inMilliseconds;
+    if (sampled && !retainLatestWhenSampled) return;
+    if (!sampled) _lastAt[event] = at;
     final row = <String, Object>{
       'elapsed_ms': at,
       'event': event.name,
@@ -499,6 +530,11 @@ class DiagnosticJournal {
             entry.key.name: entry.value,
       },
     };
+    if (sampled) {
+      // Counters can remain exact without putting every packet in the ring.
+      if (_retainedEvidence.contains(event)) _lastEvidence[event] = row;
+      return;
+    }
     _events.add(row);
     if (event == DiagnosticEvent.callState) {
       _callStates.add(row);
@@ -523,6 +559,55 @@ class DiagnosticJournal {
         values: {DiagnosticMetric.code: operation.index},
         minInterval: const Duration(seconds: 1),
       );
+
+  void recordInboundAdmission(
+    DiagnosticInboundLane lane,
+    DiagnosticInboundOutcome outcome, {
+    required int arrived,
+    required int admitted,
+    required int coalesced,
+    required int refused,
+    required int settled,
+    required int queuedFrames,
+    required int queuedBytes,
+  }) {
+    final event = switch (lane) {
+      DiagnosticInboundLane.ordinary =>
+        DiagnosticEvent.ordinaryInboundAdmission,
+      DiagnosticInboundLane.realtime =>
+        DiagnosticEvent.realtimeInboundAdmission,
+      DiagnosticInboundLane.history => DiagnosticEvent.historyInboundAdmission,
+    };
+    final values = {
+      DiagnosticMetric.code: outcome.index,
+      DiagnosticMetric.inboundArrived: arrived,
+      DiagnosticMetric.inboundAdmitted: admitted,
+      DiagnosticMetric.inboundCoalesced: coalesced,
+      DiagnosticMetric.inboundRefused: refused,
+      DiagnosticMetric.inboundSettled: settled,
+      DiagnosticMetric.inboundQueuedFrames: queuedFrames,
+      DiagnosticMetric.inboundQueuedBytes: queuedBytes,
+    };
+    record(
+      event,
+      values: values,
+      minInterval: const Duration(seconds: 1),
+      retainLatestWhenSampled: true,
+    );
+    if (outcome.index >= DiagnosticInboundOutcome.closed.index) {
+      record(
+        DiagnosticEvent.inboundAdmissionRefused,
+        values: {...values, DiagnosticMetric.transport: lane.index},
+        minInterval: const Duration(seconds: 1),
+        retainLatestWhenSampled: true,
+      );
+    }
+  }
+
+  void recordInboundStreamRegistered(InboundStreamFailure source) => record(
+    DiagnosticEvent.inboundStreamRegistered,
+    values: {DiagnosticMetric.code: source.index},
+  );
 
   void recordInboundStreamFailure(InboundStreamFailure failure) => record(
     DiagnosticEvent.inboundStreamFailed,
@@ -1085,6 +1170,11 @@ class DiagnosticJournal {
     DiagnosticEvent.nativeKeyPublication,
     DiagnosticEvent.nativeKeyCertificateRejection,
     DiagnosticEvent.mailboxBuild,
+    DiagnosticEvent.ordinaryInboundAdmission,
+    DiagnosticEvent.realtimeInboundAdmission,
+    DiagnosticEvent.historyInboundAdmission,
+    DiagnosticEvent.inboundAdmissionRefused,
+    DiagnosticEvent.inboundStreamRegistered,
     DiagnosticEvent.callP2PUpgrade,
     DiagnosticEvent.mediaSample,
     DiagnosticEvent.videoDelivery,
