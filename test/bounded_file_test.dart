@@ -108,7 +108,8 @@ void main() {
   test(
     'every accepted Unicode certificate wrapper fits the file budget',
     () async {
-      final bytes = Uint8List(38)..setRange(0, 5, [0x58, 0x56, 0x52, 0x43, 1]);
+      final bytes = Uint8List(38)
+        ..setRange(0, 6, [0x58, 0x56, 0x52, 0x43, 1, 1]);
       final raw = SovereignRecoveryCertificate.fromBytes(bytes).toText();
       final text =
           '${'界' * (kMaxRecoveryCertificateTextChars - raw.length)}$raw';

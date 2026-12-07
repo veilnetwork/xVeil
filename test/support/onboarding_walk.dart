@@ -98,6 +98,7 @@ MintedRecovery fakeMintedIdentity() {
   final bytes = Uint8List(64);
   bytes.setAll(0, ascii.encode('XVRC'));
   bytes[4] = 1;
+  bytes[5] = 1;
   for (var i = 6; i < 38; i++) {
     bytes[i] = 0xAB;
   }

@@ -575,7 +575,7 @@ class _RecoveryCertificateStepState extends State<RecoveryCertificateStep> {
                   Text(
                     minted.protection == RecoveryProtection.password
                         ? l.recoveryPasswordSaved
-                        : l.recoveryFileOnlyRisk,
+                        : l.recoveryFileOnlySaved,
                   ),
                 const SizedBox(height: 12),
                 if (_nagged && !_kept)

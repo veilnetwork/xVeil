@@ -19,6 +19,7 @@ import '../../domain/space_post.dart' show SpacePostVisibility;
 import '../../domain/media_playback_queue.dart';
 import 'media_queue_dialog.dart';
 import '../../l10n/app_localizations.dart';
+import '../../routing/back_affordance.dart';
 import '../../state/app_controller.dart';
 import '../../state/cloud_service.dart';
 import '../../state/group_service_providers.dart';
@@ -39,6 +40,7 @@ class MediaLibraryScreen extends ConsumerWidget {
     if (owner == null) {
       return Scaffold(
         appBar: AppBar(
+          leading: const RootedBackButton(),
           title: Text(kind == LibraryMediaKind.video ? l.navVideo : l.navMusic),
         ),
         body: const SizedBox.shrink(),
@@ -1224,6 +1226,7 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
     final browsing = !busy || panel != null && _musicMinimized;
     final scaffold = Scaffold(
       appBar: AppBar(
+        leading: const RootedBackButton(),
         title: Text(_video ? l.navVideo : l.navMusic),
         actions: [
           if (_video)

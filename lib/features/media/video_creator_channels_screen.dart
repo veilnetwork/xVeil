@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../domain/group.dart';
 import '../../domain/group_policy.dart';
 import '../../l10n/app_localizations.dart';
+import '../../routing/back_affordance.dart';
 import '../../state/group_service_providers.dart';
 
 /// Creator tools operate only on this identity's existing member channels.
@@ -19,7 +20,10 @@ class VideoCreatorChannelsScreen extends ConsumerWidget {
     final result = ref.watch(spaceListProvider);
     final rows = result.isLoading || result.hasError ? null : result.value;
     return Scaffold(
-      appBar: AppBar(title: Text(l.mediaCreatorStudio)),
+      appBar: AppBar(
+        leading: const RootedBackButton(),
+        title: Text(l.mediaCreatorStudio),
+      ),
       body: SafeArea(
         top: false,
         child: Column(

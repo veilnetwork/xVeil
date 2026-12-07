@@ -196,6 +196,10 @@ void main() {
     final fields = find.byType(TextField);
     await tester.enterText(fields.last, fakeMintedIdentity().code);
     await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.text(l(tester).onboardRestoreCertificateSubmit),
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text(l(tester).onboardRestoreCertificateSubmit));
     await tester.pumpAndSettle();
     await tester.tap(find.text(l(tester).actionContinue));
@@ -256,16 +260,21 @@ void main() {
     final restored = Uint8List.fromList([
       ...ascii.encode('XVRC'),
       1,
-      0,
+      1,
       ...List<int>.filled(58, 0xCD),
     ]);
     final pasted =
         'xveil-recovery:v1:${base64Url.encode(restored).replaceAll('=', '')}';
     final fields = find.byType(TextField);
     await tester.enterText(fields.at(0), pasted);
+    await tester.pumpAndSettle();
     await tester.enterText(
-      fields.at(1),
+      find.byType(TextField).last,
       'xvrc-a-code-longer-than-thirty-two-bytes',
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.text(l(tester).onboardRestoreCertificateSubmit),
     );
     await tester.pumpAndSettle();
     await tester.tap(find.text(l(tester).onboardRestoreCertificateSubmit));
