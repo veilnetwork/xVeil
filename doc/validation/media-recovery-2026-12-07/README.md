@@ -46,6 +46,13 @@ The initial complete native-enabled Flutter run produced 13,786 passes,
 225 skips, and five failures (unreachable translation, three AppBar back
 affordances, two legacy fixture/gesture regressions, and a raw-exception
 guard false positive). The five failed cases were corrected. The targeted
-recheck (40 tests) passed and the final analyzer reported no issues. A repeat
-of the full suite is running against the final source; the release workflow
-also requires checks to pass before publishing.
+recheck (40 tests) passed and the final analyzer reported no issues. The repeated complete macOS native-enabled run passed 13,791 tests with 225
+explicit skips and zero failures. Linux CI subsequently identified one cold
+loader error in trusted renewal: the requested native artifact was loaded
+locally but the direct caller tried the empty global process scope. The
+shared loader now honors the validated absolute override, retaining the ABI
+gate. The targeted Linux native recovery workflow (run 47741824578) passed
+with the fix, including the exact same identity renewal and cold handle
+regression. The APK asset fixture was also updated to isolate the ABI marker
+check as intended. The release workflow still requires its full tests and
+artifact checks before publishing.
