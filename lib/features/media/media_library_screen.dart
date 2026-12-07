@@ -8,6 +8,8 @@ import '../../core/format.dart';
 import '../../data/range_sources.dart';
 import '../../data/storage/storage.dart';
 import '../../domain/media_library.dart';
+import '../../domain/media_playback_queue.dart';
+import 'media_queue_dialog.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_controller.dart';
 import '../../state/cloud_service.dart';
@@ -40,7 +42,7 @@ class MediaLibraryScreen extends ConsumerWidget {
   }
 }
 
-enum _ItemAction { favorite, playlist, remove }
+enum _ItemAction { favorite, playlist, queue, playNext, remove }
 
 class _LibraryView extends ConsumerStatefulWidget {
   const _LibraryView({super.key, required this.kind, required this.repository});
@@ -283,6 +285,13 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
           await _repo.toggleFavorite(item.key);
         case _ItemAction.playlist:
           await _addToPlaylist(item, snapshot);
+        case _ItemAction.queue:
+        case _ItemAction.playNext:
+          await _repo.addQueueEntry(
+            item,
+            playNext: action == _ItemAction.playNext,
+          );
+          if (_current(lease)) _message(l.mediaAddedToQueue);
         case _ItemAction.remove:
           final confirmed = await _showOwnedDialog<bool>(
             builder: (dialog) => AlertDialog(
@@ -304,6 +313,8 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
             await _repo.removeLocal(item.key);
           }
       }
+    } on LibraryQueueLimitReached {
+      if (_current(lease)) _message(l.mediaQueueLimit(maxLibraryQueueEntries));
     } catch (_) {
       if (_current(lease)) _message(l.mediaUpdateFailed);
     }
@@ -448,33 +459,35 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
     }
   }
 
-  Future<bool> _playOne(
+  Future<LibraryQueueNavigation?> _playOne(
     LibraryMediaEntry selected,
     Completer<void> stop,
     IdentityLease lease, {
-    required bool advance,
+    required bool resumePosition,
+    LibraryPlaybackQueue? queue,
+    Map<String, String> labels = const {},
   }) async {
     bool current() => !stop.isCompleted && _current(lease);
-    if (!current()) return false;
+    if (!current()) return null;
     final l = AppL10n.of(context);
     try {
       var entry = await _refreshEntry(selected, current);
-      if (!current()) return false;
+      if (!current()) return null;
       if (entry == null) {
         _message(l.mediaUnavailable);
-        return false;
+        return null;
       }
       final item = entry.item;
       final cid = item.contentId!;
       String? sourcePath;
       var held = await _repo.storage.hasFile(cid);
-      if (!current()) return false;
+      if (!current()) return null;
       switch (item.source) {
         case LibraryMediaSource.device:
           break;
         case LibraryMediaSource.cloud:
           final cloud = ref.read(cloudServiceProvider);
-          if (cloud == null) return false;
+          if (cloud == null) return null;
           held = await Future.any<bool>([
             cloud.ensureLocal(entry.cloud!),
             stop.future.then((_) => false),
@@ -483,68 +496,174 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
           if (!held) {
             final messaging = ref.read(messagingServiceProvider);
             sourcePath = await messaging.verifiedGroupContentSourcePath(cid);
-            if (!current()) return false;
+            if (!current()) return null;
             if (sourcePath == null) {
               held = await _waitForChannel(entry, stop, current);
             }
           }
       }
-      if (!current()) return false;
+      if (!current()) return null;
       if (!held && sourcePath == null) {
         _message(l.mediaUnavailable);
-        return false;
+        return null;
       }
       entry = await _refreshEntry(selected, current);
-      if (!current()) return false;
+      if (!current()) return null;
       if (entry == null) {
         _message(l.mediaUnavailable);
-        return false;
+        return null;
       }
       final state = await _repo.read();
-      if (!mounted || !current()) return false;
+      if (!mounted || !current()) return null;
       final app = ref.read(appControllerProvider.notifier);
-      final completed = await Navigator.of(context).push<bool>(
-        MaterialPageRoute(
-          builder: (playerContext) => VideoPlayerScreen(
-            name: item.title,
-            ownerStorage: _repo.storage,
-            audioOnly: item.kind == LibraryMediaKind.audio,
-            fileKey: sourcePath == null ? cid : null,
-            sourcePath: sourcePath,
-            initialPositionMs: state.resumePositionMs(item),
-            onProgress: (position, duration) {
-              if (!stop.isCompleted && app.holdsIdentity(lease)) {
-                unawaited(
-                  _repo
-                      .recordPlayback(item, position, duration)
-                      .catchError((Object _) {}),
-                );
-              }
-            },
-            onCompleted: advance
-                ? () {
-                    if (current() &&
-                        playerContext.mounted &&
-                        ModalRoute.of(playerContext)?.isCurrent == true) {
-                      Navigator.of(playerContext).pop(true);
-                    }
+      final navigation = await Navigator.of(context)
+          .push<LibraryQueueNavigation>(
+            MaterialPageRoute(
+              builder: (playerContext) {
+                bool navigate(LibraryQueueNavigation movement) {
+                  if (current() &&
+                      playerContext.mounted &&
+                      ModalRoute.of(playerContext)?.isCurrent == true) {
+                    Navigator.of(playerContext).pop(movement);
+                    return true;
                   }
-                : null,
-          ),
-        ),
-      );
-      return current() && completed == true;
+                  return false;
+                }
+
+                return VideoPlayerScreen(
+                  name: item.title,
+                  ownerStorage: _repo.storage,
+                  audioOnly: item.kind == LibraryMediaKind.audio,
+                  fileKey: sourcePath == null ? cid : null,
+                  sourcePath: sourcePath,
+                  initialPositionMs: resumePosition
+                      ? state.resumePositionMs(item)
+                      : 0,
+                  playbackQueue: queue,
+                  queueLabels: labels,
+                  onQueueChanged: queue == null
+                      ? null
+                      : () => _persistQueue(queue, lease),
+                  onQueueNavigate: queue == null ? null : navigate,
+                  onProgress: (position, duration) {
+                    if (!stop.isCompleted && app.holdsIdentity(lease)) {
+                      unawaited(
+                        _repo
+                            .recordPlayback(item, position, duration)
+                            .catchError((Object _) {}),
+                      );
+                    }
+                  },
+                  onCompleted: queue == null
+                      ? null
+                      : () => navigate(
+                          const LibraryQueueNavigation(
+                            LibraryQueueMove.completed,
+                          ),
+                        ),
+                );
+              },
+            ),
+          );
+      return current() ? navigation : null;
     } catch (_) {
       if (current()) _message(l.mediaUnavailable);
-      return false;
+      return null;
+    }
+  }
+
+  Future<void> _persistQueue(
+    LibraryPlaybackQueue queue,
+    IdentityLease lease,
+  ) async {
+    if (!_current(lease)) return;
+    try {
+      await _repo.saveQueue(widget.kind, queue.resume, options: queue.options);
+    } catch (_) {
+      if (mounted && _current(lease)) {
+        _message(AppL10n.of(context).mediaUpdateFailed);
+      }
+    }
+  }
+
+  Future<void> _editLibraryOptions(MediaLibrarySnapshot snapshot) async {
+    final lease = ref.read(appControllerProvider.notifier).leaseIdentity();
+    final result = await _showOwnedDialog<LibraryPlaybackOptions>(
+      builder: (_) =>
+          MediaLibraryOptionsDialog(initial: snapshot.optionsFor(widget.kind)),
+    );
+    if (result == null || !_current(lease)) return;
+    try {
+      await _repo.savePlaybackOptions(widget.kind, result);
+    } catch (_) {
+      if (mounted && _current(lease)) {
+        _message(AppL10n.of(context).mediaUpdateFailed);
+      }
+    }
+  }
+
+  Future<void> _editSavedQueue(
+    MediaLibrarySnapshot snapshot,
+    Map<String, LibraryMediaEntry> entries,
+  ) async {
+    final lease = ref.read(appControllerProvider.notifier).leaseIdentity();
+    final saved = snapshot.queues[widget.kind];
+    if (saved == null) return;
+    final queue = LibraryPlaybackQueue(
+      entries: saved.entries,
+      startKey: saved.currentKey,
+      options: snapshot.optionsFor(widget.kind),
+      preserveOrder: true,
+    );
+    final labels = <String, String>{};
+    for (final reference in saved.entries) {
+      final item = entries[reference.key]?.item;
+      if (item != null && reference.matches(item)) {
+        labels[reference.key] = item.title;
+      }
+    }
+    final edit = await _showOwnedDialog<LibraryQueueEdit>(
+      builder: (_) =>
+          MediaQueueDialog(queue: queue, labels: labels, active: false),
+    );
+    if (edit == null || !_current(lease)) return;
+    try {
+      queue.edit(edit.order, edit.options);
+      if (edit.playKey != null) queue.jump(edit.playKey!);
+      await _persistQueue(queue, lease);
+      if (edit.playKey != null && _current(lease)) {
+        await _play(
+          entries.values.toList(),
+          sequential: true,
+          saved: queue.resume,
+        );
+      }
+    } catch (_) {
+      if (mounted && _current(lease)) {
+        _message(AppL10n.of(context).mediaUpdateFailed);
+      }
+    }
+  }
+
+  Future<void> _clearSavedQueue() async {
+    final lease = ref.read(appControllerProvider.notifier).leaseIdentity();
+    try {
+      await _repo.clearQueue(widget.kind);
+    } catch (_) {
+      if (mounted && _current(lease)) {
+        _message(AppL10n.of(context).mediaUpdateFailed);
+      }
     }
   }
 
   Future<void> _play(
     List<LibraryMediaEntry> entries, {
     bool sequential = false,
+    String? startKey,
+    LibraryQueueResume? saved,
   }) async {
     if (_stop != null || entries.isEmpty) return;
+    final l = AppL10n.of(context);
     final lease = ref.read(appControllerProvider.notifier).leaseIdentity();
     final stop = Completer<void>();
     setState(() {
@@ -552,12 +671,90 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
       _progress = null;
       _importing = false;
     });
+    bool current() => !stop.isCompleted && _current(lease);
     try {
-      for (final entry in entries) {
-        if (!_current(lease) || stop.isCompleted) break;
-        final next = await _playOne(entry, stop, lease, advance: sequential);
-        if (!next) break;
+      if (!sequential && saved == null) {
+        await _playOne(entries.first, stop, lease, resumePosition: true);
+        return;
       }
+      final state = await _repo.read();
+      if (!current()) return;
+      final available = {for (final entry in entries) entry.item.key: entry};
+      final refs =
+          saved?.entries ??
+          [for (final entry in entries) LibraryQueueRef.fromItem(entry.item)];
+      if (refs.length > maxLibraryQueueEntries) {
+        _message(l.mediaQueueLimit(maxLibraryQueueEntries));
+        return;
+      }
+      final queue = LibraryPlaybackQueue(
+        entries: refs,
+        startKey: saved?.currentKey ?? startKey ?? refs.first.key,
+        options: state.optionsFor(widget.kind),
+        preserveOrder: saved != null,
+      );
+      LibraryMediaEntry? resolve(LibraryQueueRef reference) {
+        final entry = available[reference.key];
+        return entry != null &&
+                entry.item.kind == widget.kind &&
+                reference.matches(entry.item)
+            ? entry
+            : null;
+      }
+
+      // A saved queue can contain a channel row not loaded yet, or an old
+      // cloud revision. Never play a different file by merely matching its key.
+      if (resolve(queue.current) == null) {
+        final candidates = queue.entries;
+        final next = [
+          ...candidates.skip(queue.index + 1),
+          ...candidates.take(queue.index),
+        ].where((reference) => resolve(reference) != null).firstOrNull;
+        _message(l.mediaSomeUnavailable);
+        if (next == null) return;
+        queue.jump(next.key);
+      }
+      final labels = {
+        for (final reference in refs)
+          if (resolve(reference) case final entry?)
+            reference.key: entry.item.title,
+      };
+      var resumePosition = true;
+      while (current()) {
+        await _persistQueue(queue, lease);
+        if (!current()) break;
+        final entry = resolve(queue.current);
+        if (entry == null) {
+          _message(l.mediaSomeUnavailable);
+          break;
+        }
+        final movement = await _playOne(
+          entry,
+          stop,
+          lease,
+          resumePosition: resumePosition,
+          queue: queue,
+          labels: labels,
+        );
+        if (!current() || movement == null) break;
+        final moved = switch (movement.move) {
+          LibraryQueueMove.completed => queue.complete(),
+          LibraryQueueMove.next => queue.next(),
+          LibraryQueueMove.previous => queue.previous(),
+          LibraryQueueMove.jump =>
+            movement.key != null && queue.jump(movement.key!),
+        };
+        if (!moved) {
+          // A queue which reached its natural end has nothing to resume.
+          if (movement.move == LibraryQueueMove.completed) {
+            await _clearSavedQueue();
+          }
+          break;
+        }
+        resumePosition = false;
+      }
+    } catch (_) {
+      if (current()) _message(l.mediaUpdateFailed);
     } finally {
       if (mounted && identical(_stop, stop)) {
         setState(() {
@@ -604,18 +801,43 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
     final items = playlist == null
         ? displayed
         : [for (final key in playlist.keys) ?visible[key]];
-    if (_filter == LibraryMediaFilter.history && playlist == null) {
-      items.sort(
-        (a, b) => (snapshot?.history[b.key]?.playedAtMs ?? 0).compareTo(
-          snapshot?.history[a.key]?.playedAtMs ?? 0,
-        ),
-      );
+    if (playlist == null) {
+      final sort = snapshot?.optionsFor(widget.kind).sort ?? LibrarySort.recent;
+      switch (sort) {
+        case LibrarySort.recent:
+          if (_filter == LibraryMediaFilter.history) {
+            items.sort(
+              (a, b) => (snapshot?.history[b.key]?.playedAtMs ?? 0).compareTo(
+                snapshot?.history[a.key]?.playedAtMs ?? 0,
+              ),
+            );
+          }
+        case LibrarySort.title:
+          items.sort((a, b) {
+            final title = a.title.toLowerCase().compareTo(
+              b.title.toLowerCase(),
+            );
+            return title == 0 ? a.key.compareTo(b.key) : title;
+          });
+        case LibrarySort.size:
+          items.sort((a, b) {
+            final size = b.size.compareTo(a.size);
+            return size == 0 ? a.key.compareTo(b.key) : size;
+          });
+      }
     }
     final busy = _stop != null;
     return Scaffold(
       appBar: AppBar(
         title: Text(_video ? l.navVideo : l.navMusic),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.settings_outlined),
+            tooltip: l.mediaLibrarySettings,
+            onPressed: busy || snapshot == null
+                ? null
+                : () => _editLibraryOptions(snapshot),
+          ),
           IconButton(
             icon: const Icon(Icons.create_new_folder_outlined),
             tooltip: l.mediaNewPlaylist,
@@ -726,6 +948,33 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
                     ? Text(l.mediaSomeUnavailable)
                     : null,
               ),
+            if (!busy && snapshot?.queues[widget.kind] != null)
+              ListTile(
+                leading: const Icon(Icons.queue_music),
+                title: Text(l.mediaResumeQueue),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: l.mediaQueue,
+                      icon: const Icon(Icons.edit_outlined),
+                      onPressed: () => _editSavedQueue(snapshot!, entries),
+                    ),
+                    IconButton(
+                      tooltip: l.mediaClearQueue,
+                      onPressed: _clearSavedQueue,
+                      icon: const Icon(Icons.clear),
+                    ),
+                  ],
+                ),
+                onTap: entries.isEmpty
+                    ? null
+                    : () => _play(
+                        entries.values.toList(),
+                        sequential: true,
+                        saved: snapshot!.queues[widget.kind],
+                      ),
+              ),
             if (busy)
               ListTile(
                 title: Text(_importing ? l.mediaImporting : l.mediaPreparing),
@@ -809,7 +1058,21 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
                       overflow: TextOverflow.ellipsis,
                     ),
                     subtitle: Text('$source · ${formatBytes(item.size)}'),
-                    onTap: busy ? null : () => _play([entries[item.key]!]),
+                    onTap: busy
+                        ? null
+                        : () {
+                            final queued = !_video || playlist != null;
+                            _play(
+                              queued
+                                  ? [
+                                      for (final media in items)
+                                        entries[media.key]!,
+                                    ]
+                                  : [entries[item.key]!],
+                              sequential: queued,
+                              startKey: item.key,
+                            );
+                          },
                     trailing: PopupMenuButton<_ItemAction>(
                       enabled: !busy && snapshot != null,
                       icon: Icon(fav ? Icons.favorite : Icons.more_vert),
@@ -825,6 +1088,14 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
                         PopupMenuItem(
                           value: _ItemAction.playlist,
                           child: Text(l.mediaAddToPlaylist),
+                        ),
+                        PopupMenuItem(
+                          value: _ItemAction.queue,
+                          child: Text(l.mediaAddToQueue),
+                        ),
+                        PopupMenuItem(
+                          value: _ItemAction.playNext,
+                          child: Text(l.mediaPlayNext),
                         ),
                         if (item.source == LibraryMediaSource.device)
                           PopupMenuItem(

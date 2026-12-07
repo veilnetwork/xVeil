@@ -117,3 +117,32 @@ opening a microphone or speaker. The native WebM multi-track demux,
 embedded captions, broad desktop codec support and persistent/creator
 subtitle associations still require qualification. The current expanded
 view is in-app, not a system window-mode change.
+
+## Music and playlist queue
+
+Music now plays the selected set in its library/playlist order, starting
+at the explicitly chosen item; video playlists use the same queue. Normal
+previous/next controls are separate from automatic completion. Repeat-one
+replays only on natural completion, repeat-all wraps, and shuffle initially
+keeps the selected track first. Enabling shuffle during a queue edit mixes
+its upcoming suffix without moving the current item. Disabling it keeps
+the explicit edited order for the rest of that queue.
+
+Advanced settings expose repeat, shuffle and sorting. The item menu can
+append a file or schedule it next, and both the active player and a saved
+queue can reorder, remove or select entries. Preferences and exact
+content-revision queue references are persisted separately for music and
+video in the identity's catalogue. A queue is limited to 2,000 entries with
+an explicit message rather than silently dropping the rest. Resume checks
+the current source projection and never substitutes a replacement cloud
+revision or bypasses a channel's admission. Finished queues are cleared;
+closed/incomplete queues remain resumable. No queue operation deletes an
+original or grants network-serving permission.
+
+Queue qualification: navigation, shuffle, repeat modes, saved order,
+atomic add/next, old-catalogue defaults and native encrypted reopen are
+tested. A widget regression exercised actual route transitions, previous
+player retirement, editing/jumping and wrapping to the first remaining
+entry on completion. Playback currently remains an owned player route;
+background/minimized music playback and rich album/artist metadata are
+not claimed by this slice.

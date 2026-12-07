@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/domain/media_library.dart';
+import 'package:xveil/domain/media_playback_queue.dart';
 import 'package:xveil/domain/range_source.dart';
 import 'package:xveil/state/media_library_repository.dart';
 
@@ -259,6 +260,102 @@ void main() {
       await repo.close();
     },
   );
+
+  test('queue order and options survive reopen and local removal', () async {
+    final storage = _Storage();
+    final repo = MediaLibraryRepository(storage);
+    final a = await repo.importLocal(name: 'one.mp3', source: source(10));
+    final b = await repo.importLocal(name: 'two.mp3', source: source(10));
+    const options = LibraryPlaybackOptions(
+      shuffle: true,
+      repeat: LibraryRepeat.all,
+      sort: LibrarySort.title,
+    );
+    await repo.saveQueue(
+      LibraryMediaKind.audio,
+      LibraryQueueResume([
+        LibraryQueueRef.fromItem(b),
+        LibraryQueueRef.fromItem(a),
+      ], a.key),
+      options: options,
+    );
+    await repo.close();
+    final reopened = MediaLibraryRepository(storage);
+    final snapshot = await reopened.read();
+    expect(snapshot.optionsFor(LibraryMediaKind.audio).shuffle, isTrue);
+    expect(
+      snapshot.optionsFor(LibraryMediaKind.audio).repeat,
+      LibraryRepeat.all,
+    );
+    expect(
+      snapshot.optionsFor(LibraryMediaKind.video).repeat,
+      LibraryRepeat.off,
+    );
+    expect(snapshot.queues[LibraryMediaKind.audio]!.entries.map((e) => e.key), [
+      b.key,
+      a.key,
+    ]);
+    await reopened.removeLocal(b.key);
+    expect(
+      (await reopened.read())
+          .queues[LibraryMediaKind.audio]!
+          .entries
+          .single
+          .key,
+      a.key,
+    );
+    await reopened.removeLocal(a.key);
+    expect((await reopened.read()).queues, isEmpty);
+    expect(
+      (await reopened.read()).optionsFor(LibraryMediaKind.audio).shuffle,
+      isTrue,
+    );
+    await reopened.close();
+  });
+
+  test(
+    'add and play-next queue changes are atomic and revisions are explicit',
+    () async {
+      final repo = MediaLibraryRepository(_Storage());
+      LibraryMediaItem item(String key, String cid) => LibraryMediaItem(
+        key: 'cloud:$key',
+        kind: LibraryMediaKind.audio,
+        source: LibraryMediaSource.cloud,
+        title: '$key.mp3',
+        size: 10,
+        modifiedAtMs: 1,
+        contentId: cid,
+      );
+      final a = item('a', 'a' * 64);
+      final b = item('b', 'b' * 64);
+      final c = item('c', 'c' * 64);
+      await Future.wait([repo.addQueueEntry(a), repo.addQueueEntry(b)]);
+      await repo.addQueueEntry(c, playNext: true);
+      final state = await repo.read();
+      expect(state.queues[LibraryMediaKind.audio]!.entries.map((e) => e.key), [
+        a.key,
+        c.key,
+        b.key,
+      ]);
+      final updated = item('b', 'd' * 64);
+      await repo.addQueueEntry(updated, playNext: true);
+      final latest = (await repo.read()).queues[LibraryMediaKind.audio]!;
+      expect(latest.currentKey, a.key);
+      expect(latest.entries.map((e) => e.key), [a.key, b.key, c.key]);
+      expect(latest.entries[1].matches(updated), isTrue);
+      expect(latest.entries[1].matches(b), isFalse);
+      await repo.close();
+    },
+  );
+
+  test('old catalogue without queue fields keeps compatible defaults', () {
+    final old = MediaLibrarySnapshot().toJson()
+      ..remove('playback')
+      ..remove('queues');
+    final restored = MediaLibrarySnapshot.fromJson(old);
+    expect(restored.queues, isEmpty);
+    expect(restored.optionsFor(LibraryMediaKind.audio).shuffle, isFalse);
+  });
 
   test('resume mark never applies to replaced cloud content', () async {
     final storage = _Storage();

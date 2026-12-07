@@ -7,6 +7,7 @@ import '../data/storage/storage.dart';
 import '../domain/content_manifest.dart';
 import '../domain/file_names.dart';
 import '../domain/media_library.dart';
+import '../domain/media_playback_queue.dart';
 import '../domain/range_source.dart';
 
 const mediaLibraryIndexId = 'media-library-state-v1';
@@ -60,11 +61,15 @@ class MediaLibrarySnapshot {
     Map<String, LibraryPlaybackMark> history = const {},
     Iterable<LibraryPlaylist> playlists = const [],
     Iterable<String> pending = const [],
+    Map<LibraryMediaKind, LibraryPlaybackOptions> playbackOptions = const {},
+    Map<LibraryMediaKind, LibraryQueueResume> queues = const {},
   }) : local = List.unmodifiable(local),
        favorites = Set.unmodifiable(favorites),
        history = Map.unmodifiable(history),
        playlists = List.unmodifiable(playlists),
-       pending = Set.unmodifiable(pending);
+       pending = Set.unmodifiable(pending),
+       playbackOptions = Map.unmodifiable(playbackOptions),
+       queues = Map.unmodifiable(queues);
 
   final List<LibraryMediaItem> local;
   final Set<String> favorites;
@@ -72,6 +77,11 @@ class MediaLibrarySnapshot {
   final List<LibraryPlaylist> playlists;
   // Durable cleanup intentions, never shared-content IDs.
   final Set<String> pending;
+  final Map<LibraryMediaKind, LibraryPlaybackOptions> playbackOptions;
+  final Map<LibraryMediaKind, LibraryQueueResume> queues;
+
+  LibraryPlaybackOptions optionsFor(LibraryMediaKind kind) =>
+      playbackOptions[kind] ?? const LibraryPlaybackOptions();
 
   int resumePositionMs(LibraryMediaItem item) {
     final mark = history[item.key];
@@ -89,12 +99,16 @@ class MediaLibrarySnapshot {
     Map<String, LibraryPlaybackMark>? history,
     Iterable<LibraryPlaylist>? playlists,
     Iterable<String>? pending,
+    Map<LibraryMediaKind, LibraryPlaybackOptions>? playbackOptions,
+    Map<LibraryMediaKind, LibraryQueueResume>? queues,
   }) => MediaLibrarySnapshot(
     local: local ?? this.local,
     favorites: favorites ?? this.favorites,
     history: history ?? this.history,
     playlists: playlists ?? this.playlists,
     pending: pending ?? this.pending,
+    playbackOptions: playbackOptions ?? this.playbackOptions,
+    queues: queues ?? this.queues,
   );
 
   Map<String, Object> toJson() => {
@@ -124,6 +138,10 @@ class MediaLibrarySnapshot {
         {'id': p.id, 'title': p.title, 'kind': p.kind.name, 'keys': p.keys},
     ],
     'pending': pending.toList(),
+    'playback': {
+      for (final e in playbackOptions.entries) e.key.name: e.value.toJson(),
+    },
+    'queues': {for (final e in queues.entries) e.key.name: e.value.toJson()},
   };
 
   factory MediaLibrarySnapshot.fromJson(Map<String, dynamic> json) {
@@ -204,6 +222,21 @@ class MediaLibrarySnapshot {
       favorites: (json['favorites'] as List).cast<String>(),
       history: history,
       playlists: playlists,
+      playbackOptions: {
+        for (final entry
+            in (json['playback'] as Map<String, dynamic>? ?? const {}).entries)
+          LibraryMediaKind.values.byName(
+            entry.key,
+          ): LibraryPlaybackOptions.fromJson(
+            entry.value as Map<String, dynamic>,
+          ),
+      },
+      queues: {
+        for (final entry
+            in (json['queues'] as Map<String, dynamic>? ?? const {}).entries)
+          LibraryMediaKind.values.byName(entry.key):
+              LibraryQueueResume.fromJson(entry.value as Map<String, dynamic>),
+      },
     );
   }
 }
@@ -376,6 +409,79 @@ class MediaLibraryRepository {
     return item;
   });
 
+  Future<void> savePlaybackOptions(
+    LibraryMediaKind kind,
+    LibraryPlaybackOptions options,
+  ) => _serialized(() async {
+    final state = await _load();
+    await _publish(
+      state.copyWith(
+        playbackOptions: {...state.playbackOptions, kind: options},
+      ),
+    );
+  });
+
+  Future<void> saveQueue(
+    LibraryMediaKind kind,
+    LibraryQueueResume queue, {
+    LibraryPlaybackOptions? options,
+  }) => _serialized(() async {
+    final state = await _load();
+    await _publish(
+      state.copyWith(
+        queues: {...state.queues, kind: queue},
+        playbackOptions: options == null
+            ? state.playbackOptions
+            : {...state.playbackOptions, kind: options},
+      ),
+    );
+  });
+
+  /// Queue additions are serialized alongside edits. Selecting the same
+  /// logical item explicitly may refresh its content revision, but simply
+  /// loading a new cloud projection never changes saved queue references.
+  Future<void> addQueueEntry(
+    LibraryMediaItem item, {
+    bool playNext = false,
+  }) => _serialized(() async {
+    final state = await _load();
+    final entry = LibraryQueueRef.fromItem(item);
+    final old = state.queues[item.kind];
+    final entries = old == null ? <LibraryQueueRef>[] : [...old.entries];
+    final current = old?.currentKey ?? entry.key;
+    final existing = entries.indexWhere((e) => e.key == entry.key);
+    if (existing >= 0) {
+      entries[existing] = entry;
+      if (playNext && entry.key != current) {
+        entries.removeAt(existing);
+        entries.insert(entries.indexWhere((e) => e.key == current) + 1, entry);
+      }
+    } else {
+      if (entries.length >= maxLibraryQueueEntries) {
+        throw const LibraryQueueLimitReached();
+      }
+      if (playNext && entries.isNotEmpty) {
+        entries.insert(entries.indexWhere((e) => e.key == current) + 1, entry);
+      } else {
+        entries.add(entry);
+      }
+    }
+    await _publish(
+      state.copyWith(
+        queues: {
+          ...state.queues,
+          item.kind: LibraryQueueResume(entries, current),
+        },
+      ),
+    );
+  });
+
+  Future<void> clearQueue(LibraryMediaKind kind) => _serialized(() async {
+    final state = await _load();
+    if (!state.queues.containsKey(kind)) return;
+    await _publish(state.copyWith(queues: {...state.queues}..remove(kind)));
+  });
+
   Future<void> toggleFavorite(String key) => _serialized(() async {
     final state = await _load();
     final favorites = {...state.favorites};
@@ -499,6 +605,14 @@ class MediaLibraryRepository {
       playlists: state.playlists.map(
         (p) => p.withKeys(p.keys.where((e) => e != key)),
       ),
+      queues: {
+        for (final entry in state.queues.entries)
+          if (entry.value.currentKey != key)
+            entry.key: LibraryQueueResume(
+              entry.value.entries.where((e) => e.key != key),
+              entry.value.currentKey,
+            ),
+      },
       pending: {...state.pending, id},
     );
     await _publish(staged);

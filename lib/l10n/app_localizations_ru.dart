@@ -2766,6 +2766,78 @@ class AppL10nRu extends AppL10n {
   String get mediaExitFullView => 'Свернуть проигрыватель';
 
   @override
+  String get mediaShuffle => 'Случайный порядок';
+
+  @override
+  String get mediaShuffleBody =>
+      'Перемешивает следующие записи, не прерывая текущую.';
+
+  @override
+  String get mediaRepeat => 'Повтор';
+
+  @override
+  String get mediaRepeatOff => 'Выключен';
+
+  @override
+  String get mediaRepeatAll => 'Вся очередь';
+
+  @override
+  String get mediaRepeatOne => 'Текущая запись';
+
+  @override
+  String get mediaSort => 'Сортировка медиатеки';
+
+  @override
+  String get mediaSortRecent => 'Сначала новые';
+
+  @override
+  String get mediaSortTitle => 'По названию';
+
+  @override
+  String get mediaSortSize => 'По размеру';
+
+  @override
+  String get mediaLibrarySettings => 'Настройки медиатеки';
+
+  @override
+  String get mediaQueue => 'Очередь воспроизведения';
+
+  @override
+  String get mediaNowPlaying => 'Сейчас воспроизводится';
+
+  @override
+  String get mediaPlayNow => 'Воспроизвести сейчас';
+
+  @override
+  String get mediaPrevious => 'Предыдущая запись';
+
+  @override
+  String get mediaNext => 'Следующая запись';
+
+  @override
+  String get mediaResumeQueue => 'Продолжить очередь';
+
+  @override
+  String get mediaClearQueue => 'Очистить очередь';
+
+  @override
+  String get mediaAddToQueue => 'Добавить в очередь';
+
+  @override
+  String get mediaPlayNext => 'Воспроизвести следующим';
+
+  @override
+  String get mediaAddedToQueue => 'Добавлено в очередь';
+
+  @override
+  String get mediaQueueSelected => 'Выбранная запись';
+
+  @override
+  String mediaQueueLimit(int number) {
+    return 'В одной очереди может быть до $number записей. Уточните выбор или используйте плейлист.';
+  }
+
+  @override
   String get navMenuTiles => 'Меню';
 
   @override

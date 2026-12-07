@@ -4754,6 +4754,144 @@ abstract class AppL10n {
   /// **'Exit expanded view'**
   String get mediaExitFullView;
 
+  /// No description provided for @mediaShuffle.
+  ///
+  /// In en, this message translates to:
+  /// **'Shuffle'**
+  String get mediaShuffle;
+
+  /// No description provided for @mediaShuffleBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Mix upcoming items. The current item stays in place.'**
+  String get mediaShuffleBody;
+
+  /// No description provided for @mediaRepeat.
+  ///
+  /// In en, this message translates to:
+  /// **'Repeat'**
+  String get mediaRepeat;
+
+  /// No description provided for @mediaRepeatOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get mediaRepeatOff;
+
+  /// No description provided for @mediaRepeatAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Entire queue'**
+  String get mediaRepeatAll;
+
+  /// No description provided for @mediaRepeatOne.
+  ///
+  /// In en, this message translates to:
+  /// **'Current item'**
+  String get mediaRepeatOne;
+
+  /// No description provided for @mediaSort.
+  ///
+  /// In en, this message translates to:
+  /// **'Sort library'**
+  String get mediaSort;
+
+  /// No description provided for @mediaSortRecent.
+  ///
+  /// In en, this message translates to:
+  /// **'Most recent'**
+  String get mediaSortRecent;
+
+  /// No description provided for @mediaSortTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'By title'**
+  String get mediaSortTitle;
+
+  /// No description provided for @mediaSortSize.
+  ///
+  /// In en, this message translates to:
+  /// **'By size'**
+  String get mediaSortSize;
+
+  /// No description provided for @mediaLibrarySettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Library settings'**
+  String get mediaLibrarySettings;
+
+  /// No description provided for @mediaQueue.
+  ///
+  /// In en, this message translates to:
+  /// **'Playback queue'**
+  String get mediaQueue;
+
+  /// No description provided for @mediaNowPlaying.
+  ///
+  /// In en, this message translates to:
+  /// **'Now playing'**
+  String get mediaNowPlaying;
+
+  /// No description provided for @mediaPlayNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Play now'**
+  String get mediaPlayNow;
+
+  /// No description provided for @mediaPrevious.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous'**
+  String get mediaPrevious;
+
+  /// No description provided for @mediaNext.
+  ///
+  /// In en, this message translates to:
+  /// **'Next'**
+  String get mediaNext;
+
+  /// No description provided for @mediaResumeQueue.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue saved queue'**
+  String get mediaResumeQueue;
+
+  /// No description provided for @mediaClearQueue.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear saved queue'**
+  String get mediaClearQueue;
+
+  /// No description provided for @mediaAddToQueue.
+  ///
+  /// In en, this message translates to:
+  /// **'Add to queue'**
+  String get mediaAddToQueue;
+
+  /// No description provided for @mediaPlayNext.
+  ///
+  /// In en, this message translates to:
+  /// **'Play next'**
+  String get mediaPlayNext;
+
+  /// No description provided for @mediaAddedToQueue.
+  ///
+  /// In en, this message translates to:
+  /// **'Added to queue'**
+  String get mediaAddedToQueue;
+
+  /// No description provided for @mediaQueueSelected.
+  ///
+  /// In en, this message translates to:
+  /// **'Selected item'**
+  String get mediaQueueSelected;
+
+  /// No description provided for @mediaQueueLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose up to {number} items for one queue. Narrow the selection or use a playlist.'**
+  String mediaQueueLimit(int number);
+
   /// No description provided for @navMenuTiles.
   ///
   /// In en, this message translates to:

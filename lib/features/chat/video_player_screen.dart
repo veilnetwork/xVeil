@@ -26,6 +26,8 @@ import '../../data/range_sources.dart';
 import '../../data/storage/storage.dart';
 import '../../domain/range_source.dart';
 import '../../domain/media_subtitles.dart';
+import '../../domain/media_playback_queue.dart';
+import '../media/media_queue_dialog.dart';
 import '../../state/media_stream_server.dart';
 import '../../state/native_video_player.dart';
 import '../../state/owned_playback.dart';
@@ -47,6 +49,10 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
     this.onProgress,
     this.onCompleted,
     this.subtitleTracks = const [],
+    this.playbackQueue,
+    this.queueLabels = const {},
+    this.onQueueChanged,
+    this.onQueueNavigate,
   }) : assert((fileKey == null) != (sourcePath == null));
 
   /// Blob key, exactly like the image preview keys it (fileId when held,
@@ -62,6 +68,10 @@ class VideoPlayerScreen extends ConsumerStatefulWidget {
   final void Function(int positionMs, int durationMs)? onProgress;
   final VoidCallback? onCompleted;
   final List<MediaSubtitleTrack> subtitleTracks;
+  final LibraryPlaybackQueue? playbackQueue;
+  final Map<String, String> queueLabels;
+  final Future<void> Function()? onQueueChanged;
+  final bool Function(LibraryQueueNavigation)? onQueueNavigate;
 
   /// The storage captured when the user requested the route, before the
   /// navigator gets a chance to build it under another identity.
@@ -117,6 +127,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
   bool _progressReady = false;
   bool _fullView = false;
   bool _settingsOpen = false;
+  bool _queueLeaving = false;
   Route<dynamic>? _settingsRoute;
   late final List<MediaSubtitleTrack> _captionTracks = [
     ...widget.subtitleTracks,
@@ -177,6 +188,53 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     }
   }
 
+  Future<void> _editQueue() async {
+    final queue = widget.playbackQueue;
+    if (!_isCurrent || queue == null || !mounted) return;
+    final edit = await showDialog<LibraryQueueEdit>(
+      context: context,
+      builder: (dialog) {
+        _settingsRoute = ModalRoute.of(dialog);
+        return Consumer(
+          builder: (context, dialogRef, _) {
+            if (!identical(dialogRef.watch(storageProvider), _storage) ||
+                _retired.isCompleted) {
+              return const SizedBox.shrink();
+            }
+            return MediaQueueDialog(queue: queue, labels: widget.queueLabels);
+          },
+        );
+      },
+    );
+    _settingsRoute = null;
+    if (!_isCurrent || edit == null) return;
+    queue.edit(edit.order, edit.options);
+    await widget.onQueueChanged?.call();
+    if (!_isCurrent) return;
+    setState(() {});
+    final key = edit.playKey;
+    if (key != null && widget.onQueueNavigate != null) {
+      _queueLeaving = true;
+      _queueLeaving = widget.onQueueNavigate!(
+        LibraryQueueNavigation(LibraryQueueMove.jump, key: key),
+      );
+    }
+  }
+
+  void _navigateQueue(LibraryQueueMove move) {
+    if (!_isCurrent || _settingsOpen || _queueLeaving) return;
+    final queue = widget.playbackQueue;
+    if (queue == null) return;
+    if (move == LibraryQueueMove.next && !queue.canNext ||
+        move == LibraryQueueMove.previous && !queue.canPrevious) {
+      return;
+    }
+    if (widget.onQueueNavigate != null) {
+      _queueLeaving = true;
+      _queueLeaving = widget.onQueueNavigate!(LibraryQueueNavigation(move));
+    }
+  }
+
   Future<void> _openSettings() async {
     if (!_isCurrent || _settingsOpen) return;
     final c = _controller;
@@ -224,6 +282,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                 tracks: tracks,
                 captions: _captionTracks,
                 audioOnly: widget.audioOnly,
+                hasQueue: widget.playbackQueue != null,
               );
             },
           );
@@ -307,6 +366,7 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         });
       }
       if (_isCurrent && result.loadCaption) await _loadSubtitleFile();
+      if (_isCurrent && result.openQueue) await _editQueue();
     } catch (_) {
       if (_isCurrent) _playerMessage(l.mediaPlaybackSettingFailed);
     } finally {
@@ -365,10 +425,14 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     if (notifyCompletion &&
         ended &&
         !_settingsOpen &&
+        !_queueLeaving &&
         !_reportedCompletion &&
         widget.onCompleted != null) {
       scheduleMicrotask(() {
-        if (_isCurrent && !_settingsOpen && !_reportedCompletion) {
+        if (_isCurrent &&
+            !_settingsOpen &&
+            !_queueLeaving &&
+            !_reportedCompletion) {
           _reportedCompletion = true;
           widget.onCompleted!();
         }
@@ -784,6 +848,13 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
         fullView: _fullView,
         onSettings: _openSettings,
         onFullView: widget.audioOnly ? null : _toggleFullView,
+        showQueue: widget.playbackQueue != null,
+        onPrevious: widget.playbackQueue?.canPrevious == true
+            ? () => _navigateQueue(LibraryQueueMove.previous)
+            : null,
+        onNext: widget.playbackQueue?.canNext == true
+            ? () => _navigateQueue(LibraryQueueMove.next)
+            : null,
       );
     }
     final c = _controller;
@@ -856,6 +927,13 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
                       onSettings: _openSettings,
                       onFullView: widget.audioOnly ? null : _toggleFullView,
                       fullView: _fullView,
+                      showQueue: widget.playbackQueue != null,
+                      onPrevious: widget.playbackQueue?.canPrevious == true
+                          ? () => _navigateQueue(LibraryQueueMove.previous)
+                          : null,
+                      onNext: widget.playbackQueue?.canNext == true
+                          ? () => _navigateQueue(LibraryQueueMove.next)
+                          : null,
                     );
                   },
                 ),
@@ -878,11 +956,16 @@ class _PlatformVideoControls extends StatefulWidget {
     required this.onSettings,
     required this.onFullView,
     required this.fullView,
+    required this.showQueue,
+    this.onPrevious,
+    this.onNext,
   });
   final VideoPlayerValue value;
   final ValueChanged<double> onSeek;
   final VoidCallback onToggle, onSettings;
   final VoidCallback? onFullView;
+  final bool showQueue;
+  final VoidCallback? onPrevious, onNext;
   final bool fullView;
   @override
   State<_PlatformVideoControls> createState() => _PlatformVideoControlsState();
@@ -920,6 +1003,9 @@ class _PlatformVideoControlsState extends State<_PlatformVideoControls> {
           onSettings: widget.onSettings,
           onFullView: widget.onFullView,
           fullView: widget.fullView,
+          showQueue: widget.showQueue,
+          onPrevious: widget.onPrevious,
+          onNext: widget.onNext,
         ),
       ],
     );
@@ -934,10 +1020,15 @@ class _NativeVideoBody extends StatefulWidget {
     required this.fullView,
     required this.onSettings,
     required this.onFullView,
+    required this.showQueue,
+    this.onPrevious,
+    this.onNext,
   });
 
   final NativeVideoPlayer player;
   final MediaSubtitleTrack? caption;
+  final bool showQueue;
+  final VoidCallback? onPrevious, onNext;
   final bool fullView;
   final VoidCallback onSettings;
   final VoidCallback? onFullView;
@@ -1049,6 +1140,9 @@ class _NativeVideoBodyState extends State<_NativeVideoBody> {
                       onSettings: widget.onSettings,
                       onFullView: widget.onFullView,
                       fullView: widget.fullView,
+                      showQueue: widget.showQueue,
+                      onPrevious: widget.onPrevious,
+                      onNext: widget.onNext,
                     ),
                   ],
                 ),
@@ -1071,6 +1165,9 @@ class _ControlsRow extends StatelessWidget {
     required this.onSettings,
     required this.onFullView,
     required this.fullView,
+    required this.showQueue,
+    this.onPrevious,
+    this.onNext,
   });
 
   final bool playing;
@@ -1078,23 +1175,44 @@ class _ControlsRow extends StatelessWidget {
   final Duration duration;
   final VoidCallback onToggle, onSettings;
   final VoidCallback? onFullView;
+  final bool showQueue;
+  final VoidCallback? onPrevious, onNext;
   final bool fullView;
 
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
-    return Row(
+    final time = Text(
+      '${_fmt(position)} / ${_fmt(duration)}',
+      style: const TextStyle(color: Colors.white70, fontSize: 12),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+    final controls = Row(
+      mainAxisAlignment: showQueue
+          ? MainAxisAlignment.center
+          : MainAxisAlignment.start,
       children: [
+        if (showQueue)
+          IconButton(
+            color: Colors.white,
+            tooltip: l.mediaPrevious,
+            icon: const Icon(Icons.skip_previous),
+            onPressed: onPrevious,
+          ),
         IconButton(
           color: Colors.white,
           icon: Icon(playing ? Icons.pause : Icons.play_arrow),
           onPressed: onToggle,
         ),
-        Text(
-          '${_fmt(position)} / ${_fmt(duration)}',
-          style: const TextStyle(color: Colors.white70, fontSize: 12),
-        ),
-        const Spacer(),
+        if (showQueue)
+          IconButton(
+            color: Colors.white,
+            tooltip: l.mediaNext,
+            icon: const Icon(Icons.skip_next),
+            onPressed: onNext,
+          ),
+        if (!showQueue) Expanded(child: time),
         IconButton(
           color: Colors.white,
           icon: const Icon(Icons.settings_outlined),
@@ -1110,6 +1228,9 @@ class _ControlsRow extends StatelessWidget {
           ),
       ],
     );
+    return showQueue
+        ? Column(mainAxisSize: MainAxisSize.min, children: [time, controls])
+        : controls;
   }
 
   static String _fmt(Duration d) {
@@ -1152,12 +1273,13 @@ class _PlayerOptions {
     this.audioTrack,
     this.caption,
     this.loadCaption = false,
+    this.openQueue = false,
   });
   final double speed;
   final double? volume;
   final String? audioTrack;
   final MediaSubtitleTrack? caption;
-  final bool loadCaption;
+  final bool loadCaption, openQueue;
 }
 
 class _PlayerSettingsDialog extends StatefulWidget {
@@ -1166,11 +1288,12 @@ class _PlayerSettingsDialog extends StatefulWidget {
     required this.tracks,
     required this.captions,
     required this.audioOnly,
+    required this.hasQueue,
   });
   final _PlayerOptions initial;
   final List<VideoAudioTrack> tracks;
   final List<MediaSubtitleTrack> captions;
-  final bool audioOnly;
+  final bool audioOnly, hasQueue;
   @override
   State<_PlayerSettingsDialog> createState() => _PlayerSettingsDialogState();
 }
@@ -1181,13 +1304,15 @@ class _PlayerSettingsDialogState extends State<_PlayerSettingsDialog> {
   late String? _audioTrack = widget.initial.audioTrack;
   late MediaSubtitleTrack? _caption = widget.initial.caption;
 
-  _PlayerOptions _result({bool loadCaption = false}) => _PlayerOptions(
-    speed: _speed,
-    volume: _volume,
-    audioTrack: _audioTrack,
-    caption: _caption,
-    loadCaption: loadCaption,
-  );
+  _PlayerOptions _result({bool loadCaption = false, bool openQueue = false}) =>
+      _PlayerOptions(
+        speed: _speed,
+        volume: _volume,
+        audioTrack: _audioTrack,
+        caption: _caption,
+        loadCaption: loadCaption,
+        openQueue: openQueue,
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -1249,6 +1374,13 @@ class _PlayerSettingsDialogState extends State<_PlayerSettingsDialog> {
                   onChanged: (value) => setState(() => _audioTrack = value),
                 ),
               ],
+              if (widget.hasQueue)
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.queue_music),
+                  label: Text(l.mediaQueue),
+                  onPressed: () =>
+                      Navigator.pop(context, _result(openQueue: true)),
+                ),
               if (!widget.audioOnly) ...[
                 Text(l.mediaSubtitles),
                 if (widget.captions.isNotEmpty)

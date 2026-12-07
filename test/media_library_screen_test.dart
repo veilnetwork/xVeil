@@ -10,6 +10,11 @@ import 'package:flutter_riverpod/legacy.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/domain/cloud.dart';
 import 'package:xveil/domain/media_library.dart';
+import 'package:xveil/domain/media_playback_queue.dart';
+import 'package:xveil/features/chat/video_player_screen.dart';
+import 'package:xveil/features/media/media_queue_dialog.dart';
+import 'package:xveil/state/voice_play_controller.dart';
+import 'package:xveil/state/vnote_play_controller.dart';
 import 'package:xveil/domain/range_source.dart';
 import 'package:xveil/features/media/media_library_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
@@ -20,6 +25,7 @@ import 'package:xveil/state/media_library_repository.dart';
 import 'package:xveil/state/providers.dart';
 
 import 'support/fake_hv_container.dart';
+import 'support/webm_test_builder.dart';
 
 class _ReadyApp extends AppController {
   @override
@@ -42,7 +48,10 @@ Future<MediaLibraryRepository> _repo(String name, LibraryMediaKind kind) async {
 
 final _selected = StateProvider<MediaLibraryRepository?>((ref) => null);
 
-ProviderContainer _providers(MediaLibraryRepository owner) {
+ProviderContainer _providers(
+  MediaLibraryRepository owner, {
+  List<_QueueAudio>? players,
+}) {
   final container = ProviderContainer(
     overrides: [
       appControllerProvider.overrideWith(_ReadyApp.new),
@@ -50,6 +59,14 @@ ProviderContainer _providers(MediaLibraryRepository owner) {
         (ref) => ref.watch(_selected),
       ),
       storageProvider.overrideWith((ref) => ref.watch(_selected)!.storage),
+      if (players != null) ...[
+        voicePlayerFactoryProvider.overrideWithValue((_) async {
+          final player = _QueueAudio();
+          players.add(player);
+          return player;
+        }),
+        vnoteFramePlayerFactoryProvider.overrideWithValue((_) => null),
+      ],
       cloudItemsProvider.overrideWith((ref) async* {
         yield [
           CloudItem(
@@ -85,6 +102,52 @@ Widget _host(ProviderContainer container, LibraryMediaKind kind) =>
       ),
     );
 
+class _QueueAudio implements VoicePlayer {
+  bool disposed = false;
+  bool playing = false;
+  int position = 0;
+  @override
+  int get durationMs => 60000;
+  @override
+  bool get isPlaying => playing;
+  @override
+  Future<bool> start() async {
+    playing = true;
+    return true;
+  }
+
+  @override
+  Future<void> pause() async {
+    playing = false;
+  }
+
+  @override
+  Future<void> resume() async {
+    playing = true;
+  }
+
+  @override
+  Future<void> seekMs(int ms) async {
+    position = ms;
+  }
+
+  @override
+  Future<void> setSpeed(double speed) async {}
+  @override
+  Future<int> positionMs() async => position;
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+    playing = false;
+  }
+}
+
+Future<void> _pumpPlayer(WidgetTester tester) async {
+  for (var i = 0; i < 14; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+
 class _Picker extends FilePickerPlatform {
   _Picker(this.path);
   final String path;
@@ -113,6 +176,128 @@ class _Picker extends FilePickerPlatform {
 }
 
 void main() {
+  testWidgets('music queue supports next, edit, jump and persisted resume', (
+    tester,
+  ) async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'test', createIfMissing: true);
+    final repo = MediaLibraryRepository(storage);
+    final media = buildTestWebm(
+      includeVideo: false,
+      includeAudio: true,
+      durationTicks: 60000,
+      clusterBodies: [
+        clusterBody(0, [
+          simpleBlock(kTestAudioTrack, 0, [0xf8, 0xff, 0xfe]),
+        ]),
+      ],
+    );
+    final items = <LibraryMediaItem>[];
+    for (final name in ['01.webm', '02.webm', '03.webm']) {
+      items.add(
+        await repo.importLocal(
+          name: name,
+          mime: 'audio/webm',
+          source: RangeSource(
+            size: media.length,
+            read: (offset, length) async =>
+                Uint8List.sublistView(media, offset, offset + length),
+          ),
+        ),
+      );
+    }
+    await repo.savePlaybackOptions(
+      LibraryMediaKind.audio,
+      const LibraryPlaybackOptions(
+        sort: LibrarySort.title,
+        repeat: LibraryRepeat.all,
+      ),
+    );
+    final players = <_QueueAudio>[];
+    final container = _providers(repo, players: players);
+    addTearDown(container.dispose);
+    VideoPlayerScreen.debugUseNative = true;
+    addTearDown(() => VideoPlayerScreen.debugUseNative = null);
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(_host(container, LibraryMediaKind.audio));
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(MediaLibraryScreen)));
+    await tester.tap(find.widgetWithText(ChoiceChip, l.mediaDevice));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('01.webm'));
+    await _pumpPlayer(tester);
+    expect(
+      tester.widget<VideoPlayerScreen>(find.byType(VideoPlayerScreen)).name,
+      '01.webm',
+    );
+    expect(players.single.playing, isTrue);
+    await tester.tap(find.byTooltip(l.mediaNext));
+    await _pumpPlayer(tester);
+    expect(
+      tester.widget<VideoPlayerScreen>(find.byType(VideoPlayerScreen)).name,
+      '02.webm',
+    );
+    expect(players.first.disposed, isTrue);
+    expect(players.last.playing, isTrue);
+
+    await tester.tap(find.byTooltip(l.mediaPlaybackSettings));
+    await _pumpPlayer(tester);
+    await tester.tap(find.text(l.mediaQueue));
+    await _pumpPlayer(tester);
+    expect(find.byType(MediaQueueDialog), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.widgetWithText(ListTile, '01.webm'),
+        matching: find.byTooltip(l.actionRemove),
+      ),
+    );
+    await _pumpPlayer(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.widgetWithText(ListTile, '03.webm'),
+        matching: find.byTooltip(l.mediaPlayNow),
+      ),
+    );
+    await _pumpPlayer(tester);
+    expect(
+      tester.widget<VideoPlayerScreen>(find.byType(VideoPlayerScreen)).name,
+      '03.webm',
+    );
+    final saved = (await repo.read()).queues[LibraryMediaKind.audio]!;
+    expect(saved.currentKey, items[2].key);
+    expect(saved.entries.map((e) => e.key), [items[1].key, items[2].key]);
+    expect(players.where((p) => p.playing), hasLength(1));
+
+    await tester.pageBack();
+    await _pumpPlayer(tester);
+    expect(find.text(l.mediaResumeQueue), findsOneWidget);
+    await tester.tap(find.text(l.mediaResumeQueue));
+    await _pumpPlayer(tester);
+    expect(
+      tester.widget<VideoPlayerScreen>(find.byType(VideoPlayerScreen)).name,
+      '03.webm',
+    );
+    // End the resumed last item: repeat-all wraps to the first remaining one.
+    players.last.position = players.last.durationMs;
+    players.last.playing = false;
+    await _pumpPlayer(tester);
+    expect(
+      tester.widget<VideoPlayerScreen>(find.byType(VideoPlayerScreen)).name,
+      '02.webm',
+    );
+    expect(
+      (await repo.read()).queues[LibraryMediaKind.audio]!.currentKey,
+      items[1].key,
+    );
+    await tester.pageBack();
+    await _pumpPlayer(tester);
+    expect(players.every((p) => p.disposed), isTrue);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets(
     'file picker imports a private copy and narrow layout stays usable',
     (tester) async {

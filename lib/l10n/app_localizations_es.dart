@@ -2764,6 +2764,78 @@ class AppL10nEs extends AppL10n {
   String get mediaExitFullView => 'Salir de vista ampliada';
 
   @override
+  String get mediaShuffle => 'Orden aleatorio';
+
+  @override
+  String get mediaShuffleBody =>
+      'Mezcla los próximos elementos sin interrumpir el actual.';
+
+  @override
+  String get mediaRepeat => 'Repetir';
+
+  @override
+  String get mediaRepeatOff => 'Desactivado';
+
+  @override
+  String get mediaRepeatAll => 'Toda la cola';
+
+  @override
+  String get mediaRepeatOne => 'Elemento actual';
+
+  @override
+  String get mediaSort => 'Ordenar biblioteca';
+
+  @override
+  String get mediaSortRecent => 'Más recientes';
+
+  @override
+  String get mediaSortTitle => 'Por título';
+
+  @override
+  String get mediaSortSize => 'Por tamaño';
+
+  @override
+  String get mediaLibrarySettings => 'Ajustes de biblioteca';
+
+  @override
+  String get mediaQueue => 'Cola de reproducción';
+
+  @override
+  String get mediaNowPlaying => 'En reproducción';
+
+  @override
+  String get mediaPlayNow => 'Reproducir ahora';
+
+  @override
+  String get mediaPrevious => 'Anterior';
+
+  @override
+  String get mediaNext => 'Siguiente';
+
+  @override
+  String get mediaResumeQueue => 'Continuar cola guardada';
+
+  @override
+  String get mediaClearQueue => 'Borrar cola guardada';
+
+  @override
+  String get mediaAddToQueue => 'Añadir a la cola';
+
+  @override
+  String get mediaPlayNext => 'Reproducir a continuación';
+
+  @override
+  String get mediaAddedToQueue => 'Añadido a la cola';
+
+  @override
+  String get mediaQueueSelected => 'Elemento seleccionado';
+
+  @override
+  String mediaQueueLimit(int number) {
+    return 'Elige hasta $number elementos por cola. Reduce la selección o usa una lista.';
+  }
+
+  @override
   String get navMenuTiles => 'Menú';
 
   @override

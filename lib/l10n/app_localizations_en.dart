@@ -2740,6 +2740,78 @@ class AppL10nEn extends AppL10n {
   String get mediaExitFullView => 'Exit expanded view';
 
   @override
+  String get mediaShuffle => 'Shuffle';
+
+  @override
+  String get mediaShuffleBody =>
+      'Mix upcoming items. The current item stays in place.';
+
+  @override
+  String get mediaRepeat => 'Repeat';
+
+  @override
+  String get mediaRepeatOff => 'Off';
+
+  @override
+  String get mediaRepeatAll => 'Entire queue';
+
+  @override
+  String get mediaRepeatOne => 'Current item';
+
+  @override
+  String get mediaSort => 'Sort library';
+
+  @override
+  String get mediaSortRecent => 'Most recent';
+
+  @override
+  String get mediaSortTitle => 'By title';
+
+  @override
+  String get mediaSortSize => 'By size';
+
+  @override
+  String get mediaLibrarySettings => 'Library settings';
+
+  @override
+  String get mediaQueue => 'Playback queue';
+
+  @override
+  String get mediaNowPlaying => 'Now playing';
+
+  @override
+  String get mediaPlayNow => 'Play now';
+
+  @override
+  String get mediaPrevious => 'Previous';
+
+  @override
+  String get mediaNext => 'Next';
+
+  @override
+  String get mediaResumeQueue => 'Continue saved queue';
+
+  @override
+  String get mediaClearQueue => 'Clear saved queue';
+
+  @override
+  String get mediaAddToQueue => 'Add to queue';
+
+  @override
+  String get mediaPlayNext => 'Play next';
+
+  @override
+  String get mediaAddedToQueue => 'Added to queue';
+
+  @override
+  String get mediaQueueSelected => 'Selected item';
+
+  @override
+  String mediaQueueLimit(int number) {
+    return 'Choose up to $number items for one queue. Narrow the selection or use a playlist.';
+  }
+
+  @override
   String get navMenuTiles => 'Menu';
 
   @override

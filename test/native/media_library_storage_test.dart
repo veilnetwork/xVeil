@@ -8,6 +8,8 @@ import 'package:xveil/data/storage/hv_native.dart';
 import 'package:xveil/data/storage/hv_kv_log_store.dart';
 
 import 'package:xveil/domain/range_source.dart';
+import 'package:xveil/domain/media_playback_queue.dart';
+import 'package:xveil/domain/media_library.dart';
 import 'package:xveil/state/media_library_repository.dart';
 
 void main() {
@@ -36,6 +38,11 @@ void main() {
         ),
       );
       await repository.toggleFavorite(item.key);
+      await repository.saveQueue(
+        LibraryMediaKind.video,
+        LibraryQueueResume([LibraryQueueRef.fromItem(item)], item.key),
+        options: const LibraryPlaybackOptions(repeat: LibraryRepeat.one),
+      );
       await repository.close();
       await first.close();
 
@@ -46,6 +53,11 @@ void main() {
         final snapshot = await repo.read();
         expect(snapshot.local.single.contentId, item.contentId);
         expect(snapshot.favorites, {item.key});
+        expect(snapshot.queues[LibraryMediaKind.video]!.currentKey, item.key);
+        expect(
+          snapshot.optionsFor(LibraryMediaKind.video).repeat,
+          LibraryRepeat.one,
+        );
         expect(
           await reopened.readFileRange(item.contentId!, 250000, 20000),
           bytes.sublist(250000, 270000),
