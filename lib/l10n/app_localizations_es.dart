@@ -9697,4 +9697,28 @@ class AppL10nEs extends AppL10n {
   @override
   String get recoveryArchiveFileOnly =>
       'El archivo contiene una credencial de recuperación sin contraseña. Protege el archivo.';
+
+  @override
+  String get mediaMusicArtist => 'Artista';
+
+  @override
+  String get mediaMusicAlbum => 'Álbum';
+
+  @override
+  String get mediaMusicGenre => 'Género';
+
+  @override
+  String get mediaMusicIndexTags => 'Leer etiquetas de la música disponible';
+
+  @override
+  String get mediaMusicAllTracks => 'Todas las pistas';
+
+  @override
+  String mediaMusicTagged(int tagged, int total) {
+    return 'Etiquetas: $tagged de $total pistas. Solo se leyeron los archivos disponibles en este dispositivo.';
+  }
+
+  @override
+  String get mediaMusicTagLimit =>
+      'El índice de etiquetas está lleno. La reproducción y las listas siguen disponibles.';
 }

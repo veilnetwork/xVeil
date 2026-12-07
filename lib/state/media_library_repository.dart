@@ -7,11 +7,14 @@ import '../data/storage/storage.dart';
 import '../domain/content_manifest.dart';
 import '../domain/file_names.dart';
 import '../domain/media_library.dart';
+import '../domain/music_metadata.dart';
 import '../domain/media_playback_queue.dart';
 import '../domain/range_source.dart';
 
 const mediaLibraryIndexId = 'media-library-state-v1';
 const _maxIndexBytes = 2 * 1024 * 1024;
+const _maxMusicTagEntries = 2000;
+final _sharedBlob = RegExp(r'^[0-9a-f]{64}$');
 final _privateBlob = RegExp(r'^media-local:[a-f0-9]{32}$');
 final _playlistId = RegExp(r'^[a-f0-9]{32}$');
 
@@ -52,6 +55,13 @@ class LibraryPlaybackMark {
   final int playedAtMs;
 }
 
+class LibraryMusicTag {
+  const LibraryMusicTag(this.contentId, this.info);
+  final String contentId;
+  final MusicMetadata info;
+  Map<String, Object> toJson() => {'cid': contentId, 'tags': info.toJson()};
+}
+
 /// Local-only catalogue and preferences. Remote rows are never persisted here:
 /// a bookmark must still resolve against the current cloud/channel projection.
 class MediaLibrarySnapshot {
@@ -63,13 +73,15 @@ class MediaLibrarySnapshot {
     Iterable<String> pending = const [],
     Map<LibraryMediaKind, LibraryPlaybackOptions> playbackOptions = const {},
     Map<LibraryMediaKind, LibraryQueueResume> queues = const {},
+    Map<String, LibraryMusicTag> musicTags = const {},
   }) : local = List.unmodifiable(local),
        favorites = Set.unmodifiable(favorites),
        history = Map.unmodifiable(history),
        playlists = List.unmodifiable(playlists),
        pending = Set.unmodifiable(pending),
        playbackOptions = Map.unmodifiable(playbackOptions),
-       queues = Map.unmodifiable(queues);
+       queues = Map.unmodifiable(queues),
+       musicTags = Map.unmodifiable(musicTags);
 
   final List<LibraryMediaItem> local;
   final Set<String> favorites;
@@ -79,6 +91,12 @@ class MediaLibrarySnapshot {
   final Set<String> pending;
   final Map<LibraryMediaKind, LibraryPlaybackOptions> playbackOptions;
   final Map<LibraryMediaKind, LibraryQueueResume> queues;
+  final Map<String, LibraryMusicTag> musicTags;
+  MusicMetadata? musicFor(LibraryMediaItem item) {
+    if (item.kind != LibraryMediaKind.audio) return null;
+    final tag = musicTags[item.key];
+    return tag?.contentId == item.contentId ? tag?.info : null;
+  }
 
   LibraryPlaybackOptions optionsFor(LibraryMediaKind kind) =>
       playbackOptions[kind] ?? const LibraryPlaybackOptions();
@@ -101,6 +119,7 @@ class MediaLibrarySnapshot {
     Iterable<String>? pending,
     Map<LibraryMediaKind, LibraryPlaybackOptions>? playbackOptions,
     Map<LibraryMediaKind, LibraryQueueResume>? queues,
+    Map<String, LibraryMusicTag>? musicTags,
   }) => MediaLibrarySnapshot(
     local: local ?? this.local,
     favorites: favorites ?? this.favorites,
@@ -109,6 +128,7 @@ class MediaLibrarySnapshot {
     pending: pending ?? this.pending,
     playbackOptions: playbackOptions ?? this.playbackOptions,
     queues: queues ?? this.queues,
+    musicTags: musicTags ?? this.musicTags,
   );
 
   Map<String, Object> toJson() => {
@@ -142,6 +162,8 @@ class MediaLibrarySnapshot {
       for (final e in playbackOptions.entries) e.key.name: e.value.toJson(),
     },
     'queues': {for (final e in queues.entries) e.key.name: e.value.toJson()},
+    if (musicTags.isNotEmpty)
+      'musicTags': {for (final e in musicTags.entries) e.key: e.value.toJson()},
   };
 
   factory MediaLibrarySnapshot.fromJson(Map<String, dynamic> json) {
@@ -216,6 +238,33 @@ class MediaLibrarySnapshot {
         ),
       );
     }
+    final musicTags = <String, LibraryMusicTag>{};
+    final rawTags = json['musicTags'];
+    if (rawTags is Map) {
+      for (final entry in rawTags.entries.take(_maxMusicTagEntries)) {
+        final key = entry.key, row = entry.value;
+        if (key is! String ||
+            key.length > 1024 ||
+            row is! Map ||
+            row['cid'] is! String ||
+            row['tags'] is! Map) {
+          continue;
+        }
+        final cid = row['cid'] as String;
+        if (key.startsWith('device:')) {
+          if (!_privateBlob.hasMatch(cid) ||
+              key != 'device:$cid' ||
+              !ids.contains(cid)) {
+            continue;
+          }
+        } else if (!(key.startsWith('cloud:') || key.startsWith('channel:')) ||
+            !_sharedBlob.hasMatch(cid)) {
+          continue;
+        }
+        final info = MusicMetadata.fromJson(row['tags'] as Map);
+        if (!info.isEmpty) musicTags[key] = LibraryMusicTag(cid, info);
+      }
+    }
     return MediaLibrarySnapshot(
       local: local,
       pending: pending,
@@ -237,6 +286,7 @@ class MediaLibrarySnapshot {
           LibraryMediaKind.values.byName(entry.key):
               LibraryQueueResume.fromJson(entry.value as Map<String, dynamic>),
       },
+      musicTags: musicTags,
     );
   }
 }
@@ -403,10 +453,128 @@ class MediaLibraryRepository {
       contentId: id,
       mime: mime,
     );
-    await _publish(
-      staged.copyWith(local: [...state.local, item], pending: state.pending),
+    var next = staged.copyWith(
+      local: [...state.local, item],
+      pending: state.pending,
     );
-    return item;
+    MusicMetadata? music;
+    if (kind == LibraryMediaKind.audio &&
+        state.musicTags.length < _maxMusicTagEntries) {
+      music = await _readMusic(item, cancelled);
+      _checkOpen();
+      if (cancelled?.call() == true) {
+        try {
+          await _cleanPending(staged);
+        } catch (_) {}
+        throw StateError('media import cancelled');
+      }
+      if (!music.isEmpty) {
+        final tagged = next.copyWith(
+          musicTags: {...next.musicTags, item.key: LibraryMusicTag(id, music)},
+        );
+        if (utf8.encode(jsonEncode(tagged.toJson())).length <= _maxIndexBytes) {
+          next = tagged;
+        } else {
+          music = null;
+        }
+      }
+    }
+    await _publish(next);
+    return item.withMusicMetadata(music?.isEmpty == true ? null : music);
+  });
+
+  Future<MusicMetadata> _readMusic(
+    LibraryMediaItem item,
+    bool Function()? cancelled,
+  ) async {
+    final cid = item.contentId;
+    if (cid == null ||
+        item.kind != LibraryMediaKind.audio ||
+        _closed ||
+        cancelled?.call() == true) {
+      return const MusicMetadata();
+    }
+    try {
+      if (!await storage.hasFile(cid).timeout(const Duration(seconds: 3)) ||
+          await storage.fileSize(cid).timeout(const Duration(seconds: 3)) !=
+              item.size ||
+          _closed ||
+          cancelled?.call() == true) {
+        return const MusicMetadata();
+      }
+      return readMusicMetadata(
+        RangeSource(
+          size: item.size,
+          read: (offset, length) async {
+            if (_closed || cancelled?.call() == true || !storage.isOpen) {
+              return null;
+            }
+            return storage.readFileRange(cid, offset, length);
+          },
+        ),
+        cancelled: () => _closed || cancelled?.call() == true,
+      );
+    } catch (_) {
+      return const MusicMetadata();
+    }
+  }
+
+  /// Explicitly index only held bytes. No fetch or publication permission comes
+  /// from music tags. The UI still resolves source keys and revisions.
+  Future<({int tagged, int total, bool capped})> refreshMusicTags(
+    Iterable<LibraryMediaItem> items, {
+    bool Function()? cancelled,
+    void Function(int done, int total)? onProgress,
+  }) => _serialized(() async {
+    final state = await _load();
+    final candidates = items
+        .where(
+          (item) =>
+              item.kind == LibraryMediaKind.audio && item.contentId != null,
+        )
+        .toList();
+    final tags = {...state.musicTags};
+    final keys = candidates.map((item) => item.key).toSet();
+    // Derived remote tags outside this currently shown catalogue are a cache;
+    // evict them only if needed rather than preventing a new local scan.
+    if (tags.length >= _maxMusicTagEntries) {
+      tags.removeWhere(
+        (key, _) => !key.startsWith('device:') && !keys.contains(key),
+      );
+    }
+    var done = 0, tagged = 0, capped = false;
+    for (final item in candidates) {
+      if (_closed || cancelled?.call() == true) break;
+      if (tags.length >= _maxMusicTagEntries && !tags.containsKey(item.key)) {
+        capped = true;
+        break;
+      }
+      final previous = tags[item.key];
+      if (previous?.contentId == item.contentId) {
+        tagged++;
+      } else {
+        tags.remove(item.key);
+        final info = await _readMusic(item, cancelled);
+        if (_closed || cancelled?.call() == true) break;
+        if (!info.isEmpty) {
+          tags[item.key] = LibraryMusicTag(item.contentId!, info);
+          tagged++;
+        }
+      }
+      onProgress?.call(++done, candidates.length);
+    }
+    if (!_closed && cancelled?.call() != true) {
+      final next = state.copyWith(musicTags: tags);
+      if (utf8.encode(jsonEncode(next.toJson())).length <= _maxIndexBytes) {
+        await _publish(next);
+      } else {
+        capped = true;
+        tagged = candidates
+            .where((item) => state.musicFor(item) != null)
+            .length;
+      }
+    }
+    return (tagged: tagged, total: candidates.length, capped: capped);
   });
 
   Future<void> savePlaybackOptions(
@@ -601,6 +769,7 @@ class MediaLibraryRepository {
     final staged = state.copyWith(
       local: state.local.where((e) => e.key != key),
       favorites: state.favorites.where((e) => e != key),
+      musicTags: {...state.musicTags}..remove(key),
       history: {...state.history}..remove(key),
       playlists: state.playlists.map(
         (p) => p.withKeys(p.keys.where((e) => e != key)),

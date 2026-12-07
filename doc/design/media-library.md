@@ -194,3 +194,28 @@ of correct FLAC seeking for all encodings. No codec installers were run,
 no microphone was used, and the runner exited. This is backend
 qualification, not yet full xVeil physical playback qualification. The
 31 focused player, library and range-server regressions passed.
+
+## Music tags and categories
+
+The music library now uses title, artist, album, genre and track number
+when the bytes actually contain them. Device imports index the newly
+stored private copy; an advanced action indexes already-held cloud or
+channel tracks, never downloads a remote library to read tags. Tags are
+local, revision-bound derived data; replacing the cloud content invalidates
+its old metadata, and deleting a local import removes its metadata too.
+The original filename still determines the playback MIME. Artist, album
+and genre filters, search, sorting, playlist labels and playback titles use
+the metadata. The optional tag index is bounded without blocking playback.
+
+Readers use at most 1 MiB of tag data plus a small header budget and a finite
+read deadline. ID3v2/v1, FLAC comments, Ogg Opus/Vorbis comments, M4A metadata
+and WAV INFO are parsed without decoding audio or spilling plaintext.
+Unsupported/malformed tags leave the file name available. Cover/audio
+blocks are skipped by offsets when the container permits.
+
+Five independently encoded FFmpeg fixtures (MP3, FLAC, Opus, M4A, WAV)
+returned their actual tags, reading 146–265 bytes per fixture. Regression
+tests cover Unicode, bounds, large FLAC picture skipping, actual local
+import, held-only remote indexing, source revision replacement, category
+selection and native encrypted catalogue reopen. There is no external
+music metadata lookup.

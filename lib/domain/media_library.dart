@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'cloud.dart';
 import 'media_object.dart';
+import 'music_metadata.dart';
 
 enum LibraryMediaKind { video, audio }
 
@@ -71,6 +72,7 @@ class LibraryMediaItem {
     this.durationMs,
     this.fileName,
     this.tags = const [],
+    this.music,
   });
 
   final String key;
@@ -89,6 +91,37 @@ class LibraryMediaItem {
   // A publication title is a display label, never the decoder's file name.
   final String? fileName;
   final List<String> tags;
+  final MusicMetadata? music;
+
+  String get displayTitle => music?.title ?? title;
+  String? get musicSummary {
+    final fields = [
+      music?.artist,
+      music?.album,
+      music?.genre,
+    ].whereType<String>();
+    return fields.isEmpty ? null : fields.join(' · ');
+  }
+
+  LibraryMediaItem withMusicMetadata(MusicMetadata? metadata) =>
+      LibraryMediaItem(
+        key: key,
+        kind: kind,
+        source: source,
+        title: title,
+        size: size,
+        modifiedAtMs: modifiedAtMs,
+        contentId: contentId,
+        mime: mime,
+        sourceName: sourceName,
+        localPath: localPath,
+        channelId: channelId,
+        postId: postId,
+        durationMs: durationMs,
+        fileName: fileName,
+        tags: tags,
+        music: metadata,
+      );
 
   static LibraryMediaItem? fromCloud(CloudItem item) {
     if (item.deleted ||
@@ -175,6 +208,7 @@ List<LibraryMediaItem> filterLibraryMedia(
     if (!matches) continue;
     if (needle.isNotEmpty &&
         !item.title.toLowerCase().contains(needle) &&
+        !(item.music?.matches(needle) ?? false) &&
         !(item.sourceName?.toLowerCase().contains(needle) ?? false) &&
         !(item.fileName?.toLowerCase().contains(needle) ?? false) &&
         !item.tags.any(

@@ -9579,4 +9579,28 @@ class AppL10nEn extends AppL10n {
   @override
   String get recoveryArchiveFileOnly =>
       'The archive includes a file-only recovery credential. Keep the archive protected.';
+
+  @override
+  String get mediaMusicArtist => 'Artist';
+
+  @override
+  String get mediaMusicAlbum => 'Album';
+
+  @override
+  String get mediaMusicGenre => 'Genre';
+
+  @override
+  String get mediaMusicIndexTags => 'Read tags from available music';
+
+  @override
+  String get mediaMusicAllTracks => 'All tracks';
+
+  @override
+  String mediaMusicTagged(int tagged, int total) {
+    return 'Music tags: $tagged of $total tracks. Only files already on this device were read.';
+  }
+
+  @override
+  String get mediaMusicTagLimit =>
+      'The music tag index is full. Playback and playlists remain available.';
 }

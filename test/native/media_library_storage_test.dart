@@ -12,6 +12,8 @@ import 'package:xveil/domain/media_playback_queue.dart';
 import 'package:xveil/domain/media_library.dart';
 import 'package:xveil/state/media_library_repository.dart';
 
+import '../support/music_tag_fixture.dart';
+
 void main() {
   final available = ensureHiddenVolumeLoaded();
   test(
@@ -37,6 +39,16 @@ void main() {
               Uint8List.sublistView(bytes, offset, offset + length),
         ),
       );
+      final music = taggedMp3();
+      final track = await repository.importLocal(
+        name: 'track.mp3',
+        source: RangeSource(
+          size: music.length,
+          read: (offset, length) async =>
+              Uint8List.sublistView(music, offset, offset + length),
+        ),
+      );
+      expect(track.displayTitle, 'Track name');
       await repository.toggleFavorite(item.key);
       await repository.saveQueue(
         LibraryMediaKind.video,
@@ -51,7 +63,18 @@ void main() {
       try {
         final repo = MediaLibraryRepository(reopened);
         final snapshot = await repo.read();
-        expect(snapshot.local.single.contentId, item.contentId);
+        expect(
+          snapshot.local
+              .firstWhere((e) => e.kind == LibraryMediaKind.video)
+              .contentId,
+          item.contentId,
+        );
+        final restoredTrack = snapshot.local.firstWhere(
+          (e) => e.kind == LibraryMediaKind.audio,
+        );
+        expect(restoredTrack.contentId, track.contentId);
+        expect(snapshot.musicFor(restoredTrack)?.artist, 'Альфа');
+        expect(snapshot.musicFor(restoredTrack)?.album, 'Album One');
         expect(snapshot.favorites, {item.key});
         expect(snapshot.queues[LibraryMediaKind.video]!.currentKey, item.key);
         expect(
@@ -66,6 +89,8 @@ void main() {
         expect(shared.storedContentIds, isNot(contains(item.contentId)));
         await repo.removeLocal(item.key);
         expect(await reopened.hasFile(item.contentId!), isFalse);
+        await repo.removeLocal(track.key);
+        expect((await repo.read()).musicTags, isEmpty);
         expect((await repo.read()).pending, isEmpty);
         await repo.close();
       } finally {

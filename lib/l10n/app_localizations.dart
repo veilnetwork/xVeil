@@ -16469,6 +16469,48 @@ abstract class AppL10n {
   /// In en, this message translates to:
   /// **'The archive includes a file-only recovery credential. Keep the archive protected.'**
   String get recoveryArchiveFileOnly;
+
+  /// No description provided for @mediaMusicArtist.
+  ///
+  /// In en, this message translates to:
+  /// **'Artist'**
+  String get mediaMusicArtist;
+
+  /// No description provided for @mediaMusicAlbum.
+  ///
+  /// In en, this message translates to:
+  /// **'Album'**
+  String get mediaMusicAlbum;
+
+  /// No description provided for @mediaMusicGenre.
+  ///
+  /// In en, this message translates to:
+  /// **'Genre'**
+  String get mediaMusicGenre;
+
+  /// No description provided for @mediaMusicIndexTags.
+  ///
+  /// In en, this message translates to:
+  /// **'Read tags from available music'**
+  String get mediaMusicIndexTags;
+
+  /// No description provided for @mediaMusicAllTracks.
+  ///
+  /// In en, this message translates to:
+  /// **'All tracks'**
+  String get mediaMusicAllTracks;
+
+  /// No description provided for @mediaMusicTagged.
+  ///
+  /// In en, this message translates to:
+  /// **'Music tags: {tagged} of {total} tracks. Only files already on this device were read.'**
+  String mediaMusicTagged(int tagged, int total);
+
+  /// No description provided for @mediaMusicTagLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'The music tag index is full. Playback and playlists remain available.'**
+  String get mediaMusicTagLimit;
 }
 
 class _AppL10nDelegate extends LocalizationsDelegate<AppL10n> {

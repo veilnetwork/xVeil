@@ -3666,5 +3666,12 @@
   "recoveryFileOnlyUse": "Usar el certificado sin contraseña",
   "recoveryPasswordSaved": "Guarda esta contraseña por separado del certificado. No se puede restablecer.",
   "recoveryFileOnlySaved": "Este archivo por sí solo basta para recuperar la identidad.",
-  "recoveryArchiveFileOnly": "El archivo contiene una credencial de recuperación sin contraseña. Protege el archivo."
+  "recoveryArchiveFileOnly": "El archivo contiene una credencial de recuperación sin contraseña. Protege el archivo.",
+  "mediaMusicArtist": "Artista",
+  "mediaMusicAlbum": "Álbum",
+  "mediaMusicGenre": "Género",
+  "mediaMusicIndexTags": "Leer etiquetas de la música disponible",
+  "mediaMusicAllTracks": "Todas las pistas",
+  "mediaMusicTagged": "Etiquetas: {tagged} de {total} pistas. Solo se leyeron los archivos disponibles en este dispositivo.",
+  "mediaMusicTagLimit": "El índice de etiquetas está lleno. La reproducción y las listas siguen disponibles."
 }

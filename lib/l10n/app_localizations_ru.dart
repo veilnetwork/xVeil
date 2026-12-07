@@ -9659,4 +9659,28 @@ class AppL10nRu extends AppL10n {
   @override
   String get recoveryArchiveFileOnly =>
       'Архив содержит сертификат без пароля. Защитите сам архив.';
+
+  @override
+  String get mediaMusicArtist => 'Исполнитель';
+
+  @override
+  String get mediaMusicAlbum => 'Альбом';
+
+  @override
+  String get mediaMusicGenre => 'Жанр';
+
+  @override
+  String get mediaMusicIndexTags => 'Прочитать теги доступной музыки';
+
+  @override
+  String get mediaMusicAllTracks => 'Все композиции';
+
+  @override
+  String mediaMusicTagged(int tagged, int total) {
+    return 'Теги музыки: $tagged из $total композиций. Прочитаны только уже имеющиеся на устройстве файлы.';
+  }
+
+  @override
+  String get mediaMusicTagLimit =>
+      'Индекс музыкальных тегов заполнен. Воспроизведение и плейлисты доступны.';
 }

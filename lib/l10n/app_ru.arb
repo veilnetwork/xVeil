@@ -3648,5 +3648,12 @@
   "recoveryFileOnlyUse": "Использовать сертификат без пароля",
   "recoveryPasswordSaved": "Храните этот пароль отдельно от сертификата. Сбросить его невозможно.",
   "recoveryFileOnlySaved": "Одного этого файла достаточно для восстановления личности.",
-  "recoveryArchiveFileOnly": "Архив содержит сертификат без пароля. Защитите сам архив."
+  "recoveryArchiveFileOnly": "Архив содержит сертификат без пароля. Защитите сам архив.",
+  "mediaMusicArtist": "Исполнитель",
+  "mediaMusicAlbum": "Альбом",
+  "mediaMusicGenre": "Жанр",
+  "mediaMusicIndexTags": "Прочитать теги доступной музыки",
+  "mediaMusicAllTracks": "Все композиции",
+  "mediaMusicTagged": "Теги музыки: {tagged} из {total} композиций. Прочитаны только уже имеющиеся на устройстве файлы.",
+  "mediaMusicTagLimit": "Индекс музыкальных тегов заполнен. Воспроизведение и плейлисты доступны."
 }

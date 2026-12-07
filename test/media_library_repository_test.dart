@@ -8,6 +8,7 @@ import 'package:xveil/domain/media_library.dart';
 import 'package:xveil/domain/media_playback_queue.dart';
 import 'package:xveil/domain/range_source.dart';
 import 'package:xveil/state/media_library_repository.dart';
+import 'support/music_tag_fixture.dart';
 
 class _Storage implements Storage {
   @override
@@ -47,6 +48,18 @@ class _Storage implements Storage {
 
   @override
   Future<int?> fileSize(String fileId) async => files[fileId]?.length;
+
+  @override
+  Future<Uint8List?> readFileRange(
+    String fileId,
+    int offset,
+    int length,
+  ) async {
+    final bytes = files[fileId];
+    return bytes == null
+        ? null
+        : Uint8List.sublistView(bytes, offset, offset + length);
+  }
 
   @override
   Future<void> storeFilePiece(
@@ -91,6 +104,67 @@ RangeSource source(int size, {bool failAfterFirst = false}) => RangeSource(
 );
 
 void main() {
+  test(
+    'music tags persist on import and are bound to exact content revisions',
+    () async {
+      final storage = _Storage();
+      final repo = MediaLibraryRepository(storage);
+      final bytes = taggedMp3();
+      final item = await repo.importLocal(
+        name: 'original.mp3',
+        source: RangeSource(
+          size: bytes.length,
+          read: (offset, length) async =>
+              Uint8List.sublistView(bytes, offset, offset + length),
+        ),
+      );
+      expect(item.displayTitle, 'Track name');
+      expect(item.title, 'original.mp3');
+      expect((await repo.read()).musicFor(item)?.artist, 'Альфа');
+      final cloud = LibraryMediaItem(
+        key: 'cloud:song',
+        kind: LibraryMediaKind.audio,
+        source: LibraryMediaSource.cloud,
+        title: 'remote.mp3',
+        size: bytes.length,
+        modifiedAtMs: 1,
+        contentId: 'a' * 64,
+      );
+      final missing = LibraryMediaItem(
+        key: 'cloud:missing',
+        kind: LibraryMediaKind.audio,
+        source: LibraryMediaSource.cloud,
+        title: 'missing.mp3',
+        size: bytes.length,
+        modifiedAtMs: 1,
+        contentId: 'b' * 64,
+      );
+      storage.files[cloud.contentId!] = bytes;
+      final result = await repo.refreshMusicTags([cloud, missing]);
+      expect(result.tagged, 1);
+      expect((await repo.read()).musicFor(cloud)?.title, 'Track name');
+      expect((await repo.read()).musicFor(missing), isNull);
+      await repo.close();
+      final reopened = MediaLibraryRepository(storage);
+      final restored = await reopened.read();
+      expect(restored.musicFor(restored.local.single)?.album, 'Album One');
+      expect(restored.musicFor(cloud)?.artist, 'Альфа');
+      final replacement = LibraryMediaItem(
+        key: cloud.key,
+        kind: cloud.kind,
+        source: cloud.source,
+        title: cloud.title,
+        size: cloud.size,
+        modifiedAtMs: 2,
+        contentId: 'c' * 64,
+      );
+      expect(restored.musicFor(replacement), isNull);
+      await reopened.removeLocal(item.key);
+      expect((await reopened.read()).musicTags.containsKey(item.key), isFalse);
+      await reopened.close();
+    },
+  );
+
   test(
     'imports bounded pieces, persists playlists and marks per identity',
     () async {

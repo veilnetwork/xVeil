@@ -25,6 +25,7 @@ import 'package:xveil/state/media_library_repository.dart';
 import 'package:xveil/state/providers.dart';
 
 import 'support/fake_hv_container.dart';
+import 'support/music_tag_fixture.dart';
 import 'support/webm_test_builder.dart';
 
 class _ReadyApp extends AppController {
@@ -176,6 +177,62 @@ class _Picker extends FilePickerPlatform {
 }
 
 void main() {
+  testWidgets('music categories use tags and index only held remote tracks', (
+    tester,
+  ) async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'test', createIfMissing: true);
+    final repo = MediaLibraryRepository(storage);
+    for (final track in [
+      (title: 'Local Jazz', artist: 'Альфа', genre: 'Jazz'),
+      (title: 'Local Rock', artist: 'Beta', genre: 'Rock'),
+    ]) {
+      final data = taggedMp3(
+        title: track.title,
+        artist: track.artist,
+        genre: track.genre,
+      );
+      await repo.importLocal(
+        name: '${track.artist}.mp3',
+        source: RangeSource(
+          size: data.length,
+          read: (offset, length) async =>
+              Uint8List.sublistView(data, offset, offset + length),
+        ),
+      );
+    }
+    final remote = taggedMp3(title: 'Cloud Jazz', artist: 'Gamma');
+    final remoteBytes = Uint8List(1000)..setRange(0, remote.length, remote);
+    await storage.storeFile('a' * 64, remoteBytes, name: 'remote.mp3');
+    final container = _providers(repo);
+    try {
+      await tester.pumpWidget(_host(container, LibraryMediaKind.audio));
+      await tester.pumpAndSettle();
+      final l = AppL10n.of(tester.element(find.byType(MediaLibraryScreen)));
+      expect(find.text('Local Jazz'), findsOneWidget);
+      expect(find.text('Local Rock'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('music-category')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('${l.mediaMusicGenre}: Jazz').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Local Jazz'), findsOneWidget);
+      expect(find.text('Local Rock'), findsNothing);
+      await tester.tap(find.byTooltip(l.mediaLibrarySettings));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.mediaMusicIndexTags));
+      await tester.pumpAndSettle();
+      expect(find.text('Cloud Jazz'), findsOneWidget);
+      final indexed = await repo.read();
+      expect(indexed.musicTags['cloud:cloud-song']?.info.artist, 'Gamma');
+      expect(find.text('Local Rock'), findsNothing);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+      await repo.close();
+      await storage.close();
+    }
+  });
+
   testWidgets('music queue supports next, edit, jump and persisted resume', (
     tester,
   ) async {

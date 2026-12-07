@@ -68,6 +68,7 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
   int _postLimit = 200;
   String _query = '';
   String? _tag;
+  String? _musicField;
   Completer<void>? _stop;
   double? _progress;
   bool _importing = false;
@@ -716,8 +717,8 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
                 }
 
                 return VideoPlayerScreen(
-                  name: item.title,
-                  sourceName: item.fileName,
+                  name: state.musicFor(item)?.title ?? item.title,
+                  sourceName: item.fileName ?? item.title,
                   subtitleOptions: subtitles,
                   ownerStorage: _repo.storage,
                   audioOnly: item.kind == LibraryMediaKind.audio,
@@ -773,6 +774,81 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
     }
   }
 
+  Future<void> _indexMusic(Map<String, LibraryMediaEntry> entries) async {
+    if (_stop != null) return;
+    final lease = ref.read(appControllerProvider.notifier).leaseIdentity();
+    final l = AppL10n.of(context);
+    final stop = Completer<void>();
+    setState(() {
+      _stop = stop;
+      _progress = null;
+      _importing = false;
+    });
+    bool current() => !stop.isCompleted && _current(lease);
+    try {
+      final result = await _repo.refreshMusicTags(
+        entries.values.map((entry) => entry.item),
+        cancelled: () => !current(),
+        onProgress: (done, total) {
+          if (current()) {
+            setState(() => _progress = total == 0 ? null : done / total);
+          }
+        },
+      );
+      if (current()) {
+        _message(
+          result.capped
+              ? l.mediaMusicTagLimit
+              : l.mediaMusicTagged(result.tagged, result.total),
+        );
+      }
+    } catch (_) {
+      if (current()) _message(l.mediaUpdateFailed);
+    } finally {
+      if (mounted && identical(_stop, stop)) {
+        setState(() {
+          _stop = null;
+          _progress = null;
+        });
+      }
+    }
+  }
+
+  Map<String, String> _musicCategories(
+    Iterable<LibraryMediaItem> items,
+    AppL10n l,
+  ) {
+    final result = <String, String>{};
+    for (final item in items) {
+      if (item.kind != LibraryMediaKind.audio) continue;
+      final info = item.music;
+      for (final field in [
+        (key: 'artist:', label: l.mediaMusicArtist, value: info?.artist),
+        (key: 'album:', label: l.mediaMusicAlbum, value: info?.album),
+        (key: 'genre:', label: l.mediaMusicGenre, value: info?.genre),
+      ]) {
+        final value = field.value;
+        if (value != null) {
+          result[field.key + value.toLowerCase()] = '${field.label}: $value';
+        }
+      }
+    }
+    return result;
+  }
+
+  bool _matchesMusicCategory(LibraryMediaItem item, String key) {
+    final info = item.music;
+    final index = key.indexOf(':');
+    if (info == null || index < 0) return false;
+    final value = switch (key.substring(0, index)) {
+      'artist' => info.artist,
+      'album' => info.album,
+      'genre' => info.genre,
+      _ => null,
+    };
+    return value?.toLowerCase() == key.substring(index + 1);
+  }
+
   Future<void> _editLibraryOptions(MediaLibrarySnapshot snapshot) async {
     final lease = ref.read(appControllerProvider.notifier).leaseIdentity();
     final result = await _showOwnedDialog<LibraryPlaybackOptions>(
@@ -806,7 +882,7 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
     for (final reference in saved.entries) {
       final item = entries[reference.key]?.item;
       if (item != null && reference.matches(item)) {
-        labels[reference.key] = item.title;
+        labels[reference.key] = item.displayTitle;
       }
     }
     final edit = await _showOwnedDialog<LibraryQueueEdit>(
@@ -904,7 +980,7 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
       final labels = {
         for (final reference in refs)
           if (resolve(reference) case final entry?)
-            reference.key: entry.item.title,
+            reference.key: entry.item.displayTitle,
       };
       var resumePosition = true;
       while (current()) {
@@ -972,6 +1048,19 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
       if (channelPage != null)
         for (final e in channelPage.entries) e.item.key: e,
     };
+    if (!_video && snapshot != null) {
+      for (final row in entries.entries.toList()) {
+        final entry = row.value;
+        final info = snapshot.musicFor(entry.item);
+        if (info == null) continue;
+        entries[row.key] = LibraryMediaEntry(
+          entry.item.withMusicMetadata(info),
+          cloud: entry.cloud,
+          channel: entry.channel,
+          videoPublication: entry.videoPublication,
+        );
+      }
+    }
     final playlists =
         snapshot?.playlists.where((p) => p.kind == widget.kind).toList() ??
         <LibraryPlaylist>[];
@@ -990,12 +1079,22 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
           for (final tag in e.item.tags) tag.toLowerCase(): tag,
     };
     final currentTag = tags.containsKey(_tag) ? _tag : null;
+    final musicCategories = _video
+        ? <String, String>{}
+        : _musicCategories(entries.values.map((e) => e.item), l);
+    final currentMusic = musicCategories.containsKey(_musicField)
+        ? _musicField
+        : null;
     final displayed = _video && currentTag != null && playlist == null
         ? filtered
               .where(
                 (item) =>
                     item.tags.any((tag) => tag.toLowerCase() == currentTag),
               )
+              .toList()
+        : !_video && currentMusic != null && playlist == null
+        ? filtered
+              .where((item) => _matchesMusicCategory(item, currentMusic))
               .toList()
         : filtered;
     final visible = {for (final item in displayed) item.key: item};
@@ -1015,8 +1114,8 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
           }
         case LibrarySort.title:
           items.sort((a, b) {
-            final title = a.title.toLowerCase().compareTo(
-              b.title.toLowerCase(),
+            final title = a.displayTitle.toLowerCase().compareTo(
+              b.displayTitle.toLowerCase(),
             );
             return title == 0 ? a.key.compareTo(b.key) : title;
           });
@@ -1057,12 +1156,27 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
               ],
             )
           else
-            IconButton(
+            PopupMenuButton<String>(
               icon: const Icon(Icons.settings_outlined),
               tooltip: l.mediaLibrarySettings,
-              onPressed: busy || snapshot == null
-                  ? null
-                  : () => _editLibraryOptions(snapshot),
+              enabled: !busy && snapshot != null,
+              onSelected: (action) {
+                if (action == 'index') {
+                  _indexMusic(entries);
+                } else if (snapshot != null) {
+                  _editLibraryOptions(snapshot);
+                }
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: 'settings',
+                  child: Text(l.mediaLibrarySettings),
+                ),
+                PopupMenuItem(
+                  value: 'index',
+                  child: Text(l.mediaMusicIndexTags),
+                ),
+              ],
             ),
           IconButton(
             icon: const Icon(Icons.create_new_folder_outlined),
@@ -1146,6 +1260,34 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
                       ? null
                       : (value) =>
                             setState(() => _tag = value == '' ? null : value),
+                ),
+              ),
+            if (!_video && musicCategories.isNotEmpty && playlist == null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: DropdownButton<String>(
+                  key: const ValueKey('music-category'),
+                  isExpanded: true,
+                  value: currentMusic ?? '',
+                  items: [
+                    DropdownMenuItem(
+                      value: '',
+                      child: Text(l.mediaMusicAllTracks),
+                    ),
+                    for (final entry in musicCategories.entries)
+                      DropdownMenuItem(
+                        value: entry.key,
+                        child: Text(
+                          entry.value,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: busy
+                      ? null
+                      : (value) => setState(
+                          () => _musicField = value == '' ? null : value,
+                        ),
                 ),
               ),
             if (playlists.isNotEmpty)
@@ -1309,11 +1451,19 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
                                 : Icons.music_note_outlined,
                           ),
                     title: Text(
-                      item.title,
+                      item.displayTitle,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    subtitle: Text('$source · ${formatBytes(item.size)}'),
+                    subtitle: Text(
+                      [
+                        ?item.musicSummary,
+                        source,
+                        formatBytes(item.size),
+                      ].join(' · '),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                     onTap: busy
                         ? null
                         : () {
@@ -1456,7 +1606,8 @@ class _PlaylistEditorState extends State<_PlaylistEditor> {
                       child: const Icon(Icons.drag_handle),
                     ),
                     title: Text(
-                      widget.entries[key]?.item.title ?? l.mediaUnavailable,
+                      widget.entries[key]?.item.displayTitle ??
+                          l.mediaUnavailable,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),

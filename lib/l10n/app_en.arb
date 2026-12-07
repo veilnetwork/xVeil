@@ -4210,5 +4210,13 @@
   "recoveryFileOnlyUse": "Use the certificate without a password",
   "recoveryPasswordSaved": "Keep this password separately from the certificate. It cannot be reset.",
   "recoveryFileOnlySaved": "This file alone is sufficient to recover the identity.",
-  "recoveryArchiveFileOnly": "The archive includes a file-only recovery credential. Keep the archive protected."
+  "recoveryArchiveFileOnly": "The archive includes a file-only recovery credential. Keep the archive protected.",
+  "mediaMusicArtist": "Artist",
+  "mediaMusicAlbum": "Album",
+  "mediaMusicGenre": "Genre",
+  "mediaMusicIndexTags": "Read tags from available music",
+  "mediaMusicAllTracks": "All tracks",
+  "mediaMusicTagged": "Music tags: {tagged} of {total} tracks. Only files already on this device were read.",
+  "mediaMusicTagLimit": "The music tag index is full. Playback and playlists remain available.",
+  "@mediaMusicTagged": {"placeholders":{"tagged":{"type":"int"},"total":{"type":"int"}}}
 }
