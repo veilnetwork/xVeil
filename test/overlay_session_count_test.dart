@@ -31,6 +31,39 @@ void main() {
     await changes.close();
   });
 
+  test(
+    'IPC termination invalidates an old peer count without inventing an outage',
+    () async {
+      final actual = <int>[];
+      final errors = <Object>[];
+      final done = Completer<void>();
+      final subscription = counts.listen(
+        actual.add,
+        onError: errors.add,
+        onDone: done.complete,
+      );
+      addTearDown(subscription.cancel);
+      changes.add(_sessions([0, 3]));
+      await pumpEventQueue();
+      final data = ByteData(26)
+        ..setUint8(0, 1)
+        ..setUint8(1, 1);
+      changes.add(
+        VeilEvent(
+          kind: VeilEventKind.sdkReceiveStatus,
+          rawKind: 14,
+          payload: data.buffer.asUint8List(),
+        ),
+      );
+      snapshot.complete(5);
+      await changes.close();
+      await done.future;
+      expect(actual, [3]);
+      expect(errors, hasLength(1));
+      expect(errors.single.toString(), contains('local IPC connection closed'));
+    },
+  );
+
   test('an outage and recovery are observed during the first read', () async {
     final actual = <int>[];
     final subscription = counts.listen(actual.add);
@@ -236,15 +269,44 @@ void main() {
     }
   });
 
-  test('closing the event source does not publish a late snapshot', () async {
-    final actual = <int>[];
-    final subscription = counts.listen(actual.add);
+  test(
+    'closing the event source reports failure and rejects a late snapshot',
+    () async {
+      final actual = <int>[];
+      final errors = <Object>[];
+      final done = Completer<void>();
+      final subscription = counts.listen(
+        actual.add,
+        onError: errors.add,
+        onDone: done.complete,
+      );
+      addTearDown(subscription.cancel);
+      await pumpEventQueue();
+      await changes.close();
+      snapshot.complete(2);
+      await done.future.timeout(const Duration(seconds: 1));
+      expect(actual, isEmpty);
+      expect(errors, hasLength(1));
+      expect(
+        errors.single.toString(),
+        contains('local IPC event stream closed'),
+      );
+    },
+  );
+
+  test('expected retirement does not report a local IPC failure', () async {
+    final retirement = StreamController<void>.broadcast();
+    final errors = <Object>[];
+    final done = Completer<void>();
+    final subscription = observeOverlaySessionCount(
+      changes: () => changes.stream,
+      snapshot: () => snapshot.future,
+      retirement: retirement.stream,
+    ).listen((_) {}, onError: errors.add, onDone: done.complete);
     addTearDown(subscription.cancel);
-    final done = subscription.asFuture<void>();
-    await pumpEventQueue();
-    await changes.close();
+    await retirement.close();
+    await done.future;
     snapshot.complete(2);
-    await done.timeout(const Duration(seconds: 1));
-    expect(actual, isEmpty);
+    expect(errors, isEmpty);
   });
 }

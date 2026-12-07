@@ -110,6 +110,8 @@ enum DiagnosticEvent {
   historyInboundAdmission,
   inboundAdmissionRefused,
   inboundStreamRegistered,
+  nativeChatReceiveStatus,
+  nativeRealtimeReceiveStatus,
 }
 
 enum InboundStreamFailure {
@@ -482,6 +484,12 @@ enum DiagnosticMetric {
   inboundSettled,
   inboundQueuedFrames,
   inboundQueuedBytes,
+  sdkReceived,
+  sdkEnqueued,
+  sdkQueueFull,
+  sdkReceiverClosed,
+  sdkEndpointMissing,
+  sdkMalformed,
 }
 
 /// Bounded process-local evidence. Monotonic offsets, never wall-clock time,
@@ -621,6 +629,38 @@ class DiagnosticJournal {
         values: {DiagnosticMetric.code: source.index},
         minInterval: const Duration(seconds: 1),
       );
+
+  /// Latest connection-local cumulative receive outcomes. No per-message
+  /// attribution or remote delivery receipt.
+  void recordNativeReceiveStatus(
+    int endReason,
+    List<int> counters, {
+    required bool realtime,
+  }) {
+    if (!enabled ||
+        endReason < 0 ||
+        endReason > 5 ||
+        counters.length != 6 ||
+        counters.any((n) => n < 0 || n > 0xffffffff)) {
+      return;
+    }
+    record(
+      realtime
+          ? DiagnosticEvent.nativeRealtimeReceiveStatus
+          : DiagnosticEvent.nativeChatReceiveStatus,
+      values: {
+        DiagnosticMetric.code: endReason,
+        DiagnosticMetric.sdkReceived: counters[0],
+        DiagnosticMetric.sdkEnqueued: counters[1],
+        DiagnosticMetric.sdkQueueFull: counters[2],
+        DiagnosticMetric.sdkReceiverClosed: counters[3],
+        DiagnosticMetric.sdkEndpointMissing: counters[4],
+        DiagnosticMetric.sdkMalformed: counters[5],
+      },
+      minInterval: const Duration(seconds: 1),
+      retainLatestWhenSampled: true,
+    );
+  }
 
   /// An asynchronous local-node send refusal is not a correlated delivery
   /// receipt. Export only the reason code; do not include any message or
@@ -1175,6 +1215,8 @@ class DiagnosticJournal {
     DiagnosticEvent.historyInboundAdmission,
     DiagnosticEvent.inboundAdmissionRefused,
     DiagnosticEvent.inboundStreamRegistered,
+    DiagnosticEvent.nativeChatReceiveStatus,
+    DiagnosticEvent.nativeRealtimeReceiveStatus,
     DiagnosticEvent.callP2PUpgrade,
     DiagnosticEvent.mediaSample,
     DiagnosticEvent.videoDelivery,

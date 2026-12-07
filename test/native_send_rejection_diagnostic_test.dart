@@ -14,6 +14,66 @@ VeilEvent event(VeilEventKind kind, List<int> bytes) => VeilEvent(
 
 void main() {
   test(
+    'latest local receive outcomes survive sampling on both IPC lanes',
+    () async {
+      final chat = StreamController<VeilEvent>.broadcast();
+      final realtime = StreamController<VeilEvent>.broadcast();
+      final retirement = StreamController<void>.broadcast();
+      final journal = DiagnosticJournal(enabled: true, capacity: 1);
+      final first = observeNativeSendRejections(
+        changes: () => chat.stream,
+        retirement: retirement.stream,
+        journal: journal,
+      );
+      final second = observeNativeSendRejections(
+        changes: () => realtime.stream,
+        retirement: retirement.stream,
+        journal: journal,
+        realtime: true,
+      );
+      VeilEvent status(int reason, List<int> counts) {
+        final data = ByteData(26)
+          ..setUint8(0, 1)
+          ..setUint8(1, reason);
+        for (var i = 0; i < counts.length; i++) {
+          data.setUint32(2 + 4 * i, counts[i]);
+        }
+        return event(VeilEventKind.sdkReceiveStatus, data.buffer.asUint8List());
+      }
+
+      try {
+        chat.add(status(0, [0, 0, 0, 0, 0, 0]));
+        chat.add(status(1, [7, 3, 1, 1, 1, 1]));
+        realtime.add(status(4, [1, 1, 0, 0, 0, 0]));
+        chat.add(status(8, [0, 0, 0, 0, 0, 0])); // unknown reason
+        chat.add(status(0, [1, 2, 0, 0, 0, 0])); // inconsistent counts
+        await pumpEventQueue();
+        final latest = journal.toJson()['last_evidence'] as Map;
+        expect(latest['nativeChatReceiveStatus']['values'], {
+          'code': 1,
+          'sdkReceived': 7,
+          'sdkEnqueued': 3,
+          'sdkQueueFull': 1,
+          'sdkReceiverClosed': 1,
+          'sdkEndpointMissing': 1,
+          'sdkMalformed': 1,
+        });
+        expect(latest['nativeRealtimeReceiveStatus']['values']['code'], 4);
+        expect(
+          latest['nativeRealtimeReceiveStatus']['values']['sdkEnqueued'],
+          1,
+        );
+      } finally {
+        await retirement.close();
+        await first.cancel();
+        await second.cancel();
+        await chat.close();
+        await realtime.close();
+      }
+    },
+  );
+
+  test(
     'stage observations are retained once across IPC broadcast lanes',
     () async {
       final chat = StreamController<VeilEvent>.broadcast();

@@ -297,3 +297,67 @@ checks, all passing. The current-cell regression compares the new signed
 document and full registry bytes and verifies the accompanying certificate
 using the normal verifier. Targeted Flutter analysis passed. No stand or
 test processes remained running.
+
+## Follow-up: native IPC receive lifecycle
+
+The native SDK's datagram dispatcher previously discarded the outcome of
+`try_send`. Its read loop also exited on IPC EOF/error without clearing the
+endpoint transmitters retained by split app handles. The FFI receive task
+could therefore stay parked in `recv()` even after the SDK reader had ended.
+
+The corrected local lifecycle:
+
+* Preserve bounded, nonblocking queue admission; count arrival, enqueue,
+  full queue, closed receiver, missing endpoint, and malformed delivery
+  separately. Blocking the reader on a full datagram queue would also block
+  unrelated control replies, so queue refusal is still not a remote-delivery
+  receipt. SDK counters saturate at u32::MAX and are cumulative within one
+  connection; the main and realtime connection snapshots are distinct.
+* The reader terminates on EOF, I/O/protocol failure, writer termination or
+  explicit local stop. It releases bound datagram and incoming-stream
+  senders, stream ingress, pending bind/open waiters and the event sender.
+  Already admitted datagrams drain before receive EOF. New binds on the
+  ended connection are refused. This is not transparent reconnection:
+  a closed IPC connection needs a new transport owner.
+* A compatible new receive registration (V3) sends an explicit terminal
+  callback with null data pointers, never an empty datagram. Legacy V1/V2
+  callback layouts remain unchanged. The terminal state is synchronized
+  with registration and explicit close. Dart closes the stream after the
+  preceding callbacks; explicit retirement stays distinct from unexpected
+  source termination.
+* The SDK retains the last cumulative snapshot through a watch channel.
+  The FFI forwards a baseline, a coalesced update after activity (at most
+  once per second) and a final snapshot outside the bounded ordinary event
+  queue. This needs no idle polling, peer identifiers, payload bytes or
+  network traffic. The ordinary event stream drains before its terminal
+  notification. A late peer-count read cannot overwrite a closed IPC state.
+
+Report fields `nativeChatReceiveStatus` and `nativeRealtimeReceiveStatus`
+carry `code` (0 running, 1 EOF, 2 I/O, 3 protocol, 4 writer stopped,
+5 local close), `sdkReceived`, `sdkEnqueued`, `sdkQueueFull`,
+`sdkReceiverClosed`, `sdkEndpointMissing`, `sdkMalformed`.
+Compare with the previous Dart inbound-admission snapshots; these counters
+are connection aggregates, not exact correlations with individual endpoints
+or messages. A recent active snapshot may lag by up to the coalescing
+interval (plus callback scheduling); the final native snapshot is exact
+after saturation. No production or on-wire peer behavior changed.
+
+The new regression covers actual ordinary message receipt followed by
+orderly shutdown of a local IPC server while two bound receivers remain
+alive; both receivers, incoming stream and event subscriptions finish,
+and a late bind fails. FFI tests verify admitted datagrams drain before one
+explicit EOF, including a true zero-length datagram, and a final status
+snapshot after a full ordinary event queue. A Dart FFI callback fixture
+verifies stream completion and exactly-once buffer/handle ownership.
+The historical Sergey reports did not have this evidence, so the link
+between this defect and that incident is still unconfirmed.
+
+Final IPC validation: 65 SDK unit checks, 194 FFI unit checks and 34
+local IPC integration checks passed; 314 xVeil Flutter regression checks
+and 28 Flutter SDK/type/ABI checks passed (635 total). Both targeted Dart
+analysis runs were clean. The macOS ABI check used a freshly linked
+arm64 library, with debug-symbol stripping disabled for the final link
+because this host's stripped dylib was rejected by dyld with a misaligned
+LINKEDIT string pool. The new V3 symbol and generated ABI hash were
+verified against that library. No installation, production probes,
+or seed changes; all test processes exited.

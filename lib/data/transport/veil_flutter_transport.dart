@@ -53,6 +53,7 @@ Stream<int> observeOverlaySessionCount({
   var observedCount = false;
   var watching = false;
   var retired = false;
+  var terminalSeen = false;
   Timer? retry;
   var retrySeconds = 1;
   var snapshotEpoch = 0;
@@ -89,33 +90,53 @@ Stream<int> observeOverlaySessionCount({
     retrySeconds = (retrySeconds * 2).clamp(1, 30);
   }
 
-  final subscription = observeNativeStream(
-    changes,
-    retirement: retirement,
-    onRegistrationFailure: _recordEventRegistrationFailure,
-    onSourceClosed: retire,
-    onRegistered: () {
-      // Take a fresh baseline after subscribing, including after a failed
-      // registration. An outstanding fallback read belongs to the old view.
-      watching = true;
-      retry?.cancel();
-      retrySeconds = 1;
-      unawaited(readSnapshot(++snapshotEpoch));
-    },
-  ).listen(
-    (event) {
-      final count = event.sessionCount;
-      if (count == null) return;
-      observedCount = true;
-      retry?.cancel();
-      publish(count);
-    },
-    onError: output.addError,
-    onDone: () {
-      retire();
-      unawaited(output.close());
-    },
-  );
+  final subscription =
+      observeNativeStream(
+        changes,
+        retirement: retirement,
+        onRegistrationFailure: _recordEventRegistrationFailure,
+        onSourceClosed: retire,
+        onUnexpectedSourceClosed: () {
+          if (!terminalSeen) {
+            terminalSeen = true;
+            output.addError(StateError('local IPC event stream closed'));
+          }
+        },
+        onRegistered: () {
+          // Take a fresh baseline after subscribing, including after a failed
+          // registration. An outstanding fallback read belongs to the old view.
+          watching = true;
+          retry?.cancel();
+          retrySeconds = 1;
+          unawaited(readSnapshot(++snapshotEpoch));
+        },
+      ).listen(
+        (event) {
+          final status = event.sdkReceiveStatus;
+          if (status != null && status.endReason != 0) {
+            if (terminalSeen) return;
+            terminalSeen = true;
+            // The last peer count now describes an unreachable local runtime,
+            // not proof that this transport can still receive messages.
+            retire();
+            output.addError(
+              StateError('local IPC connection closed (${status.endReason})'),
+            );
+            return;
+          }
+          if (retired) return;
+          final count = event.sessionCount;
+          if (count == null) return;
+          observedCount = true;
+          retry?.cancel();
+          publish(count);
+        },
+        onError: output.addError,
+        onDone: () {
+          retire();
+          unawaited(output.close());
+        },
+      );
   output.onCancel = () {
     retire();
     return subscription.cancel();
@@ -147,6 +168,14 @@ StreamSubscription<VeilEvent> observeNativeSendRejections({
           ),
     ).listen(
       (event) {
+        final status = event.sdkReceiveStatus;
+        if (status != null) {
+          journal.recordNativeReceiveStatus(
+            status.endReason,
+            status.counters,
+            realtime: realtime,
+          );
+        }
         final code = event.sendFailureCode;
         if (code != null) {
           journal.recordNativeSendRejection(code, realtime: realtime);
