@@ -228,7 +228,7 @@ abstract class AppL10n {
   /// No description provided for @onboardRestoreBody.
   ///
   /// In en, this message translates to:
-  /// **'The certificate is what brings this identity back — the same address your contacts hold. Choose the file and enter the code you kept apart from it.'**
+  /// **'The certificate brings this identity back — the same address your contacts hold. Choose the file and enter its recovery code or password if required.'**
   String get onboardRestoreBody;
 
   /// No description provided for @onboardLinkDevice.
@@ -8297,7 +8297,7 @@ abstract class AppL10n {
   /// No description provided for @settingsRecoveryByCertificate.
   ///
   /// In en, this message translates to:
-  /// **'Restoring this identity requires its certificate and code.'**
+  /// **'To restore this identity, keep its certificate and its recovery code or password, if required.'**
   String get settingsRecoveryByCertificate;
 
   /// No description provided for @settingsRecoveryCertificateMissing.
@@ -12143,7 +12143,7 @@ abstract class AppL10n {
   /// No description provided for @devicesCertificateSaved.
   ///
   /// In en, this message translates to:
-  /// **'Saved. The code is NOT in the file — keep it somewhere else, or the file alone is the identity.'**
+  /// **'Saved. Keep the recovery code or password separate from the certificate.'**
   String get devicesCertificateSaved;
 
   /// No description provided for @devicesLoadCertificate.

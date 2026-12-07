@@ -80,7 +80,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get onboardRestoreBody =>
-      'The certificate is what brings this identity back — the same address your contacts hold. Choose the file and enter the code you kept apart from it.';
+      'The certificate brings this identity back — the same address your contacts hold. Choose the file and enter its recovery code or password if required.';
 
   @override
   String get onboardLinkDevice => 'Link to a device you already use';
@@ -4747,7 +4747,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get settingsRecoveryByCertificate =>
-      'Restoring this identity requires its certificate and code.';
+      'To restore this identity, keep its certificate and its recovery code or password, if required.';
 
   @override
   String get settingsRecoveryCertificateMissing =>
@@ -6946,7 +6946,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get devicesCertificateSaved =>
-      'Saved. The code is NOT in the file — keep it somewhere else, or the file alone is the identity.';
+      'Saved. Keep the recovery code or password separate from the certificate.';
 
   @override
   String get devicesLoadCertificate => 'Load from file';

@@ -80,7 +80,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get onboardRestoreBody =>
-      'Именно сертификат возвращает эту личность — тот же адрес, который есть у ваших собеседников. Выберите файл и введите код, который хранили отдельно от него.';
+      'Сертификат возвращает эту личность — тот же адрес, который есть у ваших собеседников. Выберите файл и, если требуется, введите код восстановления или пароль сертификата.';
 
   @override
   String get onboardLinkDevice =>
@@ -4786,7 +4786,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get settingsRecoveryByCertificate =>
-      'Для восстановления этой личности нужны сертификат и его код.';
+      'Для восстановления этой личности сохраните сертификат и, если требуется, код восстановления или пароль.';
 
   @override
   String get settingsRecoveryCertificateMissing =>
@@ -7001,7 +7001,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get devicesCertificateSaved =>
-      'Сохранено. Кода в файле НЕТ — держите его отдельно, иначе один файл и есть личность.';
+      'Сохранено. Храните код восстановления или пароль отдельно от сертификата.';
 
   @override
   String get devicesLoadCertificate => 'Загрузить из файла';

@@ -1157,9 +1157,15 @@ class _RecoveryExportSheetState extends State<_RecoveryExportSheet> {
       if (!saved || !mounted) return;
       await widget.service.markRecoveryCertificateSaved();
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(l.devicesCertificateSaved)));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _protection == RecoveryProtection.fileOnly
+                ? l.recoveryFileOnlySaved
+                : l.devicesCertificateSaved,
+          ),
+        ),
+      );
     } catch (_) {
       if (mounted) setState(() => _failed = true);
     } finally {

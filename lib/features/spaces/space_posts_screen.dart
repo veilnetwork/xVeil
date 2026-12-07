@@ -1358,7 +1358,7 @@ class _PostComposerDialogState extends ConsumerState<_PostComposerDialog> {
           title: Text(l.mediaVideoTags),
           subtitle: tags.isEmpty
               ? null
-              : Text(tags.map((e) => '#$e').join(' ')),
+              : Text(tags.map((tag) => '#$tag').join(' ')),
           onTap: enabled ? _editVideoTags : null,
         ),
         Text(
