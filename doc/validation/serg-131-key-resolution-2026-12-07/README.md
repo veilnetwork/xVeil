@@ -73,3 +73,38 @@ contacts; recreating them would remove the relevant state.
   ratchet send test module also passes.
 - The protocol encoding test and 53 Flutter SDK/journal/transport tests passed;
   targeted Flutter analysis reported no issues.
+
+## Follow-up: certificate lifecycle on existing identities
+
+Two additional resolver regressions passed with the original identity and
+instance unchanged:
+
+1. A valid certificate is remembered on disk. While the resolver is stopped
+   the local DHT fixture receives a newer signed certificate. A fresh resolver
+   selects the newer version rather than the remembered older one, and a
+   second reopening of the certificate store confirms that the renewal was
+   persisted.
+2. An existing identity and registry are available, but the certificate is
+   temporarily absent. The resolver records a certificate-stage miss, not a
+   document miss. With the test's retry window set to zero, a newly available
+   valid certificate is accepted by the next ordinary walk, which clears the
+   miss. This test establishes eventual recovery, not the production retry
+   latency or remote DHT replication.
+
+The startup self-check used full resolution APIs but could select an already
+available local record. Its former success/failure text treated that as proof
+of remote visibility. It also compared only abbreviated key labels. The
+updated diagnostic compares full public keys and labels the result as a local
+consistency observation, explicitly leaving remote availability unverified.
+It no longer logs the key fragments. No changes to acceptance, authorization,
+replication policy or lookup retry timing were made.
+
+The local publication adapter confirms queue admission, not remote storage.
+Consequently the tests of valid local records and reconnect placement do not
+establish that the affected production peer obtained the required records.
+An incident-specific root cause is still unconfirmed.
+
+Validation on the rebuilt source: 86 resolver tests, 49 certificate-store,
+key-rotation, publication/topology and runtime reconnect tests, and 11
+self-check/republish tests passed (146 in total). All were local isolated
+tests; the runtime fixtures stopped their listeners and runtimes.
