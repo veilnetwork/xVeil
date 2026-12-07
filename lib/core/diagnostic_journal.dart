@@ -104,6 +104,7 @@ enum DiagnosticEvent {
   nativeKeyDocumentAuthorization,
   nativeKeyPublication,
   nativeKeyCertificateRejection,
+  mailboxBuild,
 }
 
 enum InboundStreamFailure {
@@ -1083,6 +1084,7 @@ class DiagnosticJournal {
     DiagnosticEvent.nativeKeyDocumentAuthorization,
     DiagnosticEvent.nativeKeyPublication,
     DiagnosticEvent.nativeKeyCertificateRejection,
+    DiagnosticEvent.mailboxBuild,
     DiagnosticEvent.callP2PUpgrade,
     DiagnosticEvent.mediaSample,
     DiagnosticEvent.videoDelivery,

@@ -10,6 +10,87 @@ import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/state/messaging.dart';
 
 void main() {
+  group('mailbox construction recovery', () {
+    test('retries a temporary failure with bounded serialized backoff', () {
+      fakeAsync((clock) {
+        final stopped = Completer<void>();
+        final failures = <int>[];
+        var builds = 0;
+        int? result;
+        unawaited(
+          buildMailboxWithRetry<int>(
+            build: () async {
+              builds++;
+              if (builds < 3) throw StateError('temporary bind failure');
+              return 42;
+            },
+            discard: (_) async => fail('active mailbox was discarded'),
+            stopped: stopped,
+            onFailure: (_, attempt) => failures.add(attempt),
+          ).then((value) => result = value),
+        );
+        clock.flushMicrotasks();
+        expect(builds, 1);
+        clock.elapse(const Duration(seconds: 1));
+        expect(builds, 2);
+        clock.elapse(const Duration(seconds: 2));
+        expect(result, 42);
+        expect(failures, [1, 2]);
+        clock.elapse(const Duration(minutes: 1));
+        expect(builds, 3);
+        stopped.complete();
+        clock.flushMicrotasks();
+        expect(clock.nonPeriodicTimerCount, 0);
+      });
+    });
+
+    test('retirement cancels the retry timer', () {
+      fakeAsync((clock) {
+        final stopped = Completer<void>();
+        var builds = 0;
+        var done = false;
+        unawaited(
+          buildMailboxWithRetry<int>(
+            build: () async {
+              builds++;
+              throw StateError('temporary bind failure');
+            },
+            discard: (_) async {},
+            stopped: stopped,
+            onFailure: (_, _) {},
+          ).then((value) {
+            expect(value, isNull);
+            done = true;
+          }),
+        );
+        clock.flushMicrotasks();
+        expect(builds, 1);
+        stopped.complete();
+        clock.flushMicrotasks();
+        expect(done, isTrue);
+        expect(clock.nonPeriodicTimerCount, 0);
+        clock.elapse(const Duration(minutes: 1));
+        expect(builds, 1);
+      });
+    });
+
+    test('a late successful build is discarded rather than attached', () async {
+      final stopped = Completer<void>();
+      final construction = Completer<int>();
+      final discarded = <int>[];
+      final result = buildMailboxWithRetry<int>(
+        build: () => construction.future,
+        discard: (value) async => discarded.add(value),
+        stopped: stopped,
+        onFailure: (_, _) => fail('unexpected build failure'),
+      );
+      stopped.complete();
+      construction.complete(42);
+      expect(await result, isNull);
+      expect(discarded, [42]);
+    });
+  });
+
   test('mailbox relays deduplicate alternate transports for one seed', () {
     final publicKey = base64.encode(List<int>.generate(32, (i) => i));
     final relays = mailboxRelayCandidates([

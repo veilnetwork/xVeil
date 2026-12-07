@@ -168,3 +168,77 @@ no-session/no-document detail assertion), the real independent-core scenario,
 the first-session publication event assertion, and 10 republish tests passed.
 All 55 Flutter journal, transport and SDK type tests passed; targeted analyzer
 reported no issues. Total: 154 passing checks. Local runtime processes exited.
+
+## Parallel follow-up: three independent hypotheses
+
+Three read-only investigations compared the historical reports, the ordinary
+delivery and mailbox path, and identity publication/reconnect behavior.
+Source and report findings were reviewed before changing implementation.
+
+* The four incident reports have no recorded message acknowledgements,
+  P2P-bootstrap receives or incoming call signals. Occasional ordinary
+  Android ingress coincides with re-driving pending sends; it is not proof of
+  delivery. The Windows 0.13.131 code-3 samples end at about 92 s, long before
+  the third call and later retries. The original observer did not cover the
+  separate call-signaling IPC lane. Thus one early refusal cannot explain
+  every later failed operation.
+* Ordinary text retries alternate direct and identity/relay routes. A stale
+  direct session alone is insufficient to account for every failure. The
+  `transportReceived` journal event is after admission to app processing,
+  not a raw socket/IPC reception counter.
+* The mailbox was constructed only once per living app provider. A temporary
+  IPC bind failure could leave offline delivery absent until provider
+  recreation. The reconnect callback restarted an existing mailbox but could
+  not create a missing one. This is a confirmed code defect, not proof of the
+  incident's cause.
+* Identity placement credited acceptance by the paced publication queue. That
+  queue could later expire work, encounter a replaced registration, or fail
+  to admit it to the session outbox. The tracker had no completion evidence
+  and could stop repair retries. A later periodic DHT republish provides a
+  backstop, but does not guarantee timely availability. This is a confirmed
+  local reliability defect, not a demonstrated failed publication at any
+  production seed.
+* The identity-file polling path advances its remembered modification time
+  even when reloading the local document fails. A temporary read failure could
+  delay a successful reread until a later file change or restart. This is
+  independently confirmed by source inspection; not exercised in the
+  historical incident. It remains a separate follow-up.
+
+### Multi-core ordinary renewal
+
+Added a four-runtime TCP loopback test: two independent cores and two leaf
+profiles. Both cores received the normal initial publication. The reader
+resolved the identity through one core, then stopped. The publisher restarted
+with the same identity and renewed its certificate through the other core.
+Both were independently running and retained different legitimate versions.
+With the publisher stopped, the reader restarted from its original profile,
+joined both cores and selected the latest verified certificate. No artificial
+record injection, forced debug publish, production traffic or policy changes.
+The first test passed.
+
+### Local recovery changes
+
+The app now serializes mailbox construction retries with bounded backoff,
+retires a late result if the provider has gone away, and explicitly releases
+partially acquired IPC endpoints before retrying. The journal retains a
+coarse mailbox build failure/success event without private identifiers.
+
+Tracked local publication now retains a bounded completion receipt until the
+paced worker hands a record to the live session outbox or reports a terminal
+local failure. Pending work does not cause duplicate enqueues. Repair keeps
+checking pending work and retries a failed placement through the existing
+bounded lifecycle. A worker abort resolves outstanding receipts as cancelled.
+This receipt is strictly local and is **not** proof of transmission or remote
+persistence; trusted verification and wire behavior are unchanged.
+
+Validation on final rebuilt source: 20 publisher/placement tests, 10 periodic
+publication tests, 3 isolated network/reconnect tests (including the two-core
+renewal scenario), 87 resolver tests and 10 paced-session replication tests
+passed. The new placement regression verifies that a normal queued record
+that expires during a paused executor is repaired, and that no duplicate is
+enqueued while its completion is pending. Flutter passed 72 mailbox
+recovery/journal tests and 176 delivery, retry, signal and admission tests;
+targeted analysis was clean. This is 378 passing checks on final relevant
+test groups. All isolated runtimes and test processes exited.
+
+No production release or seed change. The incident itself remains unreproduced.

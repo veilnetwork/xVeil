@@ -153,6 +153,62 @@ Future<void> startMailboxWhenCarriersExist({
   }
 }
 
+/// Build a single mailbox for a living session. A temporary local IPC
+/// failure must not permanently disable durable delivery until restart.
+/// The backoff is bounded, attempts are serialized, and cancellation owns
+/// any late successful construction (never attach it to a retired session).
+Future<T?> buildMailboxWithRetry<T>({
+  required Future<T> Function() build,
+  required Future<void> Function(T) discard,
+  required Completer<void> stopped,
+  required void Function(Object error, int attempt) onFailure,
+  Duration initialDelay = const Duration(seconds: 1),
+  Duration maxDelay = const Duration(seconds: 30),
+}) async {
+  if (stopped.isCompleted) return null;
+  var delay = initialDelay;
+  var attempt = 0;
+  Completer<void>? wait;
+  unawaited(
+    stopped.future.then((_) {
+      final pending = wait;
+      if (pending != null && !pending.isCompleted) pending.complete();
+    }),
+  );
+  while (!stopped.isCompleted) {
+    attempt++;
+    T built;
+    try {
+      built = await build();
+    } catch (error) {
+      if (stopped.isCompleted) return null;
+      onFailure(error, attempt);
+      final retry = Completer<void>();
+      wait = retry;
+      final timer = Timer(delay, retry.complete);
+      try {
+        await retry.future;
+      } finally {
+        timer.cancel();
+        wait = null;
+      }
+      delay = Duration(
+        milliseconds: (delay.inMilliseconds * 2).clamp(
+          0,
+          maxDelay.inMilliseconds,
+        ),
+      );
+      continue;
+    }
+    if (stopped.isCompleted) {
+      await discard(built);
+      return null;
+    }
+    return built;
+  }
+  return null;
+}
+
 const _streamRangeParallelismDartDefine = int.fromEnvironment(
   'XVEIL_STREAM_RANGE_PARALLELISM',
   defaultValue: 0,

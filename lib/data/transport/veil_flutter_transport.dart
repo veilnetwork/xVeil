@@ -1393,33 +1393,56 @@ class VeilFlutterTransport
       name: 'mailbox-src',
       endpointId: _mailboxSrcEndpointId,
     );
-    final reply = await _mailboxClient.bind(
-      namespace: veilChatNamespace,
-      name: 'mailbox-reply',
-      endpointId: _mailboxReplyEndpointId,
-    );
-    final relay = VeilNetworkMailboxRelay(
-      client: _mailboxClient,
-      fetchApp: reply,
-      // The relay RETAINS the handle (not just its app_id): a dropped handle
-      // is GC-finalized into veil_app_close → daemon unbind → every deposit
-      // rejected SPOOFED_SRC. See VeilNetworkMailboxRelay.srcApp.
-      srcApp: src,
-      replyEndpointId: _mailboxReplyEndpointId,
-      // The KEM-key-given FETCH: when this relay's published KEM key is cached
-      // (populated at registration), the drain routes straight to it instead of
-      // the flaky rendezvous-ad self-resolve. Best-effort; absent → self-resolve.
-      relayKeyCache: relayKeyCache,
-    );
-    final crypto = VeilFlutterMailboxCrypto(_mailboxClient.mailbox);
-    return MailboxService(
-      client: _mailboxClient,
-      me: me,
-      orchestrator: MailboxOrchestrator(crypto, relay, poisoned: poisonedBlobs),
-      deliver: deliver,
-      relayKeyCache: relayKeyCache,
-      confirmRelay: relay.confirmMailboxRelay,
-    );
+    AppHandle? reply;
+    try {
+      final boundReply = await _mailboxClient.bind(
+        namespace: veilChatNamespace,
+        name: 'mailbox-reply',
+        endpointId: _mailboxReplyEndpointId,
+      );
+      reply = boundReply;
+      final relay = VeilNetworkMailboxRelay(
+        client: _mailboxClient,
+        fetchApp: boundReply,
+        // The relay RETAINS the handle (not just its app_id): a dropped handle
+        // is GC-finalized into veil_app_close → daemon unbind → every deposit
+        // rejected SPOOFED_SRC. See VeilNetworkMailboxRelay.srcApp.
+        srcApp: src,
+        replyEndpointId: _mailboxReplyEndpointId,
+        // The KEM-key-given FETCH: when this relay's published KEM key is cached
+        // (populated at registration), the drain routes straight to it instead of
+        // the flaky rendezvous-ad self-resolve. Best-effort; absent → self-resolve.
+        relayKeyCache: relayKeyCache,
+      );
+      final crypto = VeilFlutterMailboxCrypto(_mailboxClient.mailbox);
+      return MailboxService(
+        client: _mailboxClient,
+        me: me,
+        orchestrator: MailboxOrchestrator(
+          crypto,
+          relay,
+          poisoned: poisonedBlobs,
+        ),
+        deliver: deliver,
+        relayKeyCache: relayKeyCache,
+        confirmRelay: relay.confirmMailboxRelay,
+      );
+    } catch (error, stack) {
+      // The first bind can have succeeded before the second failed. Retire
+      // both acquired handles explicitly, rather than letting GC eventually
+      // unbind them while the next attempt is trying to acquire the endpoint.
+      for (final app in [reply, src]) {
+        if (app == null) continue;
+        try {
+          await app.close();
+        } catch (cleanupError) {
+          devLog(
+            () => 'xVeil[mailbox]: partial bind cleanup failed: $cleanupError',
+          );
+        }
+      }
+      Error.throwWithStackTrace(error, stack);
+    }
   }
 
   Future<void> _diagnosticSend(Future<void> Function() send) async {

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 
+import '../core/diagnostic_journal.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
 import '../data/node/node_controller.dart';
@@ -195,37 +196,59 @@ final messagingServiceProvider = Provider<MessagingService>((ref) {
     // between reachable and silently unreachable for one that has. Chained
     // rather than awaited: this provider body is synchronous, and the mailbox
     // has always been built off a future it does not block on.
-    transport
-        .buildMailboxService(
-            deliver: (message) =>
-                service.deliverInbound(message, waitForReceipts: false),
-            relayKeyCache: relayKeyCache,
-            // Durable quarantine for permanently-undecryptable deposits —
-            // without it one poisoned blob kept the drain at max cadence for
-            // its whole 7-day relay TTL (re-fetch + re-fail + backoff reset
-            // every tick).
-            poisonedBlobs: PoisonedBlobRegistry(
-              getSetting: storage.getSetting,
-              putSetting: storage.putSetting,
-              loadFile: storage.loadFile,
-              storeFile: (id, bytes) =>
-                  storage.storeFile(id, bytes, name: 'poisoned'),
+    unawaited(
+      buildMailboxWithRetry<MailboxService>(
+            build: () => transport.buildMailboxService(
+              deliver: (message) =>
+                  service.deliverInbound(message, waitForReceipts: false),
+              relayKeyCache: relayKeyCache,
+              // Durable quarantine for permanently-undecryptable deposits —
+              // without it one poisoned blob kept the drain at max cadence for
+              // its whole 7-day relay TTL (re-fetch + re-fail + backoff reset
+              // every tick).
+              poisonedBlobs: PoisonedBlobRegistry(
+                getSetting: storage.getSetting,
+                putSetting: storage.putSetting,
+                loadFile: storage.loadFile,
+                storeFile: (id, bytes) =>
+                    storage.storeFile(id, bytes, name: 'poisoned'),
+              ),
             ),
+            discard: (m) => m.dispose(),
+            stopped: providerDisposed,
+            onFailure: (error, attempt) {
+              devLog(
+                () => 'xVeil[mailbox]: build failed (attempt $attempt): $error',
+              );
+              diagnosticJournal.record(
+                DiagnosticEvent.mailboxBuild,
+                values: {
+                  DiagnosticMetric.code: 1,
+                  DiagnosticMetric.attempt: attempt,
+                },
+              );
+            },
           )
-        .then((m) {
-          if (providerDisposed.isCompleted) {
-            // This stack/transport is already gone — don't start a timer on it.
-            unawaited(m.dispose());
-            return;
-          }
-          mailbox = m;
-          service.attachMailbox(m);
-          ref.onDispose(m.dispose);
-          unawaited(startWithLiveRelays(m));
-        })
-        .catchError((e) {
-          devLog(() => 'xVeil[mailbox]: build/start FAILED: $e');
-        });
+          .then((m) {
+            if (m == null) return;
+            if (providerDisposed.isCompleted) {
+              // This stack/transport is already gone — don't start a timer on it.
+              unawaited(m.dispose());
+              return;
+            }
+            mailbox = m;
+            diagnosticJournal.record(
+              DiagnosticEvent.mailboxBuild,
+              values: {DiagnosticMetric.code: 0},
+            );
+            service.attachMailbox(m);
+            ref.onDispose(m.dispose);
+            unawaited(startWithLiveRelays(m));
+          })
+          .catchError((e) {
+            devLog(() => 'xVeil[mailbox]: build/start FAILED: $e');
+          }),
+    );
   } else {
     devLog(
       () =>
