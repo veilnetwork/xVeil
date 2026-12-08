@@ -126,6 +126,15 @@ void main() {
       send(4, 4, [3, 7, 1, 0]);
       send(3, 5, [3]);
       send(3, 5, [99]); // unknown category, never exported
+      final delivery = ByteData(81)..setUint8(0, 1);
+      for (var i = 0; i < 20; i++) {
+        delivery.setUint32(1 + 4 * i, i + 1);
+      }
+      final snapshot = event(VeilEventKind.deliveryDiagnostic, delivery.buffer.asUint8List());
+      chat.add(snapshot);
+      realtime.add(snapshot);
+      chat.add(event(VeilEventKind.deliveryDiagnostic, [1, 0])); // malformed
+
       await pumpEventQueue();
       final report = journal.toJson();
       final counts = report['counts'] as Map;
@@ -157,6 +166,15 @@ void main() {
       });
       expect(retained['nativeKeyCertificateRejection']['values'], {'code': 3});
       expect(counts['nativeKeyCertificateRejection'], 1);
+      expect(counts['nativeDeliveryStages'], 1);
+      final stages = retained['nativeDeliveryStages']['values'] as Map;
+      expect(stages.length, 20);
+      expect(stages['deliveryFamilyCertificates'], 1);
+      expect(stages['deliveryFamilySourceAccepted'], 4);
+      expect(stages['deliveryTerminalAppAccepted'], 13);
+      expect(stages['deliveryEndpointMissing'], 15);
+      expect(stages['deliveryTerminalAdmissionDeferred'], 20);
+
       await retirement.close();
     },
   );

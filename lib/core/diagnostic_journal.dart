@@ -120,6 +120,7 @@ enum DiagnosticEvent {
   nativeDaemonMailboxDeliveryStatus,
   nativeDaemonCapabilityDeliveryStatus,
   nativeDaemonMediaDeliveryStatus,
+  nativeDeliveryStages,
 }
 
 enum InboundStreamFailure {
@@ -504,6 +505,27 @@ enum DiagnosticMetric {
   daemonReceiverClosed,
   daemonRegistryRefused,
   daemonReliableRefused,
+  deliveryFamilyCertificates,
+  deliveryFamilyNoHops,
+  deliveryFamilySealed,
+  deliveryFamilySourceAccepted,
+  deliveryFamilySourceRejected,
+  deliveryFamilySourceTimedOut,
+  deliverySourceRelayAccepted,
+  deliverySourceRelayRefused,
+  deliveryForwardReceived,
+  deliveryForwardExpired,
+  deliveryTerminalReceived,
+  deliveryTerminalOpenRefused,
+  deliveryTerminalAppAccepted,
+  deliveryTerminalAppRefused,
+  deliveryEndpointMissing,
+  deliveryEndpointFull,
+  deliveryEndpointClosed,
+  deliveryRelayAdmitted,
+  deliveryRelayRefused,
+  deliveryTerminalAdmissionDeferred,
+
 }
 
 /// Bounded process-local evidence. Monotonic offsets, never wall-clock time,
@@ -695,6 +717,39 @@ class DiagnosticJournal {
       DiagnosticMetric.daemonReceiverClosed: counters[1],
       DiagnosticMetric.daemonRegistryRefused: counters[2],
       DiagnosticMetric.daemonReliableRefused: counters[3],
+    }, minInterval: const Duration(seconds: 1), retainLatestWhenSampled: true);
+  }
+
+  /// Cumulative independent native stage counters; not per-send receipts.
+  void recordNativeDeliveryStages(List<int> counts) {
+    const metrics = [
+      DiagnosticMetric.deliveryFamilyCertificates,
+      DiagnosticMetric.deliveryFamilyNoHops,
+      DiagnosticMetric.deliveryFamilySealed,
+      DiagnosticMetric.deliveryFamilySourceAccepted,
+      DiagnosticMetric.deliveryFamilySourceRejected,
+      DiagnosticMetric.deliveryFamilySourceTimedOut,
+      DiagnosticMetric.deliverySourceRelayAccepted,
+      DiagnosticMetric.deliverySourceRelayRefused,
+      DiagnosticMetric.deliveryForwardReceived,
+      DiagnosticMetric.deliveryForwardExpired,
+      DiagnosticMetric.deliveryTerminalReceived,
+      DiagnosticMetric.deliveryTerminalOpenRefused,
+      DiagnosticMetric.deliveryTerminalAppAccepted,
+      DiagnosticMetric.deliveryTerminalAppRefused,
+      DiagnosticMetric.deliveryEndpointMissing,
+      DiagnosticMetric.deliveryEndpointFull,
+      DiagnosticMetric.deliveryEndpointClosed,
+      DiagnosticMetric.deliveryRelayAdmitted,
+      DiagnosticMetric.deliveryRelayRefused,
+      DiagnosticMetric.deliveryTerminalAdmissionDeferred,
+    ];
+    if (!enabled || counts.length != metrics.length ||
+        counts.any((n) => n < 0 || n > 0xffffffff)) {
+      return;
+    }
+    record(DiagnosticEvent.nativeDeliveryStages, values: {
+      for (var i = 0; i < metrics.length; i++) metrics[i]: counts[i],
     }, minInterval: const Duration(seconds: 1), retainLatestWhenSampled: true);
   }
 
@@ -1261,6 +1316,7 @@ class DiagnosticJournal {
     DiagnosticEvent.nativeDaemonMailboxDeliveryStatus,
     DiagnosticEvent.nativeDaemonCapabilityDeliveryStatus,
     DiagnosticEvent.nativeDaemonMediaDeliveryStatus,
+    DiagnosticEvent.nativeDeliveryStages,
     DiagnosticEvent.callP2PUpgrade,
     DiagnosticEvent.mediaSample,
     DiagnosticEvent.videoDelivery,

@@ -206,6 +206,8 @@ StreamSubscription<VeilEvent> observeNativeSendRejections({
         // Stage details are broadcast by the node to every IPC connection.
         // Observe once, on the primary client, not again on the realtime lane.
         if (!realtime) {
+          final delivery = event.deliveryDiagnostic;
+          if (delivery != null) journal.recordNativeDeliveryStages(delivery);
           final detail = event.keyDiagnosticDetail;
           if (detail != null) {
             journal.recordNativeKeyDetail(

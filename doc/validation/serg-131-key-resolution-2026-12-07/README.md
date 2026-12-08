@@ -407,3 +407,79 @@ linked macOS SDK passed 40 Dart SDK/type/ABI/worker checks. Targeted Dart
 analysis was clean in both projects. Five offline release-candidate checks
 and workflow syntax validation passed. No production changes or stand app
 instances were needed for these checks.
+
+## 2026-12-08: reports from RC 0.13.131+150.rc.47823199297
+
+Both reports name Veil 3a6e01d and the expected diagnostic RC. The
+Android and Windows reports respectively count 99/107 locally completed
+call-signal sends, 44/40 native signaling refusals, no received call signals,
+2/0 ordinary transport receives and no application message acknowledgements.
+Each outgoing call timed out after 75 s. Mailbox SDK counters reached 69/20
+arrivals, all admitted, and neither report recorded an SDK terminal event,
+queue saturation or daemon delivery refusal. The main receive snapshots
+remain their startup baselines; absence of a sampled event alone is not
+proof of a continuously healthy channel. All retained code-5 signaling
+refusals are the native NO_SESSION result. This result covers no admitted
+direct destination, including no active session, a filtered device or an
+unsuccessful session queue admission; the code alone does not distinguish
+those cases. Parallel non-onion relay submissions also failed to produce an
+application-level receipt.
+
+No NO_E2E_KEY refusal is recorded in either report. Document queries
+often return empty while the selected verified document can be local;
+registry and certificate queries return values and verification succeeds.
+The event stream is aggregate and cannot establish the exact recipient
+device or certificate for a particular send. This narrows the investigation
+but does not exclude every possible stale-routing or credential problem.
+
+### Diagnostic gaps confirmed from source
+
+1. The Dart send-success observation precedes actual delivery. SDK sends
+   without a receipt waiter can complete when local IPC accepts their frame.
+   The native per-device family selection already tracks eligible
+   certificates, missing relay candidates, sealed envelopes and first-hop
+   queue admission in transient local timing evidence, but the report did
+   not carry those observations.
+2. On an intermediate node, successful forwarding may mean admission to
+   an outbox or the existing bounded route-discovery hold (not an onward
+   receipt). A rejected forwarding attempt is not exported to the app.
+3. At the final node, TTL filtering, ratchet opening and local app endpoint
+   admission precede the previously added SDK counters. An unknown app
+   endpoint has no registration watch that could report its failure. Empty
+   SDK receive counters therefore do not distinguish no arrival from these
+   earlier outcomes.
+
+The new local event exports 20 saturating node-lifetime counters in a
+versioned fixed layout: completed family-resolution/seal/admission evidence,
+ordinary relay admission attempts at the final source send loop, Forward
+arrivals and TTL expirations, terminal delivery entry/open refusal/app
+admission, missing/full/closed registry endpoint, intermediate relay
+admission/refusal, and terminal reservation deferrals. The open-refused
+counter includes local opening-policy refusal as well as unsuccessful
+decryption. Counters cover separate stages and may overlap, e.g. a terminal
+app refusal and a missing endpoint; do not sum them as disjoint losses.
+They are not per-message correlations, and a terminal entry can be a
+duplicate or a reassembled envelope. The ordinary first-hop counters do
+not cover every alternative transport or chunk path. A successful relay
+admission includes the bounded hold and is not a remote receipt.
+
+Snapshots reuse the existing 15-second suspension-watch tick and are
+published only when changed. They carry no addressing, payloads, private
+keys, or stable correlation identifiers, are local IPC events only, and
+do not renew the IPC idle deadline. The Dart journal observes one copy
+on the primary client and preserves the latest sampled evidence. A
+missing snapshot (e.g. report exported before the first changed tick)
+is unknown, not zero; wait at least 15–20 s after the last test action
+before collecting both reports. No routing, authorization, encryption,
+retry policy, or production seed change.
+
+Validation: 2,367 native tests passed (registry, dispatcher, IPC, runtime and
+protocol); 14 pre-existing ignores. One pre-existing source-structure test,
+`the_deferred_boot_marks_its_identity_as_a_placeholder`, fails because the
+unchanged embedded wrapper calls the intermediate log-aware wrapper rather
+than the shared helper directly. Confirmed the same structure in the parent
+commit; explicitly excluded that one test in the final rerun. No production
+boot behavior or that test was changed. The ordinary registry-refusal,
+authenticated terminal-delivery, family-admission and fixed wire-layout
+tests assert the new counters. All 25 targeted application tests and 23
+SDK type tests passed; both targeted Dart analysis runs were clean.
