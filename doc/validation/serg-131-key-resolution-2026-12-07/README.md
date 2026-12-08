@@ -483,3 +483,74 @@ boot behavior or that test was changed. The ordinary registry-refusal,
 authenticated terminal-delivery, family-admission and fixed wire-layout
 tests assert the new counters. All 25 targeted application tests and 23
 SDK type tests passed; both targeted Dart analysis runs were clean.
+
+## 2026-12-08: second RC, confirmed terminal open refusals
+
+Sergey's RC 48001657660 reports (18: Windows, 19: Android) contain the
+new stage snapshots. At the last retained native snapshot, Windows
+resolved 88 family certificates, sealed 88 device payloads, had 230
+source queue admissions, zero reported family source refusals/timeouts,
+113 Forward arrivals, 63 terminal entries and 53 terminal open refusals,
+with zero terminal app admissions and zero missing/full/closed endpoint
+observations. Android resolved/sealed 107 device payloads, had 262 source
+queue admissions, and reported zero Forward arrivals in the sampled
+path. Android had two ordinary app-level receives (the counters are
+independent and do not cover every transport). Both retained successful
+key-resolution evidence. The Windows outgoing call was locally cancelled;
+the Android outgoing call timed out. These counts are independent
+node-lifetime totals, not one-to-one message correlations.
+
+This establishes an actual terminal opening failure on Windows, upstream
+of the SDK receive queue; it does not identify an exact cryptographic
+error or prove that every arriving frame came from the phone. The
+asymmetric absence of Forward arrivals on Android is independently
+unresolved. In particular, successful source admission is not proof of
+wire transmission or delivery by a relay.
+
+### Recovery changes
+
+A source review found two ordinary unreplied-initialization cases that
+could keep a peer from establishing a conversation. An outgoing root
+still attaching its initial prologue could survive selection of a
+different verified recipient key, even though the prologue was built
+with the earlier key. Also, the sending position of an unanswered root
+could move beyond the fresh recipient's existing linear skip window,
+including through normal durable sending-floor recovery. Both now
+restart the still-unanswered initiator root using the verified current
+certificate. Only a root with a pending prologue, no received evidence
+and no crossed auxiliary root qualifies; established sessions retain
+their existing continuity rules. Regular certificate/key verification,
+replay rejection, recipient binding, skip limits and host publication
+floors remain unchanged. New ciphertext still cannot leave the host
+before the new root's sending floor is durably authorized. The durable
+application outbox remains untouched.
+
+Signed relayed recovery feedback formerly tried only the inbound session.
+If that local admission fails, it now tries at most one already-live
+known alternate route, without an extra signature, discovery work or an
+additional accepted duplicate. The existing feedback rate limits,
+signature/recipient verification, authorization/replay checks and
+per-device reset scope are unchanged. This does not guarantee an onward
+route when the original admission succeeds.
+
+An additional fixed local event exports 24 bounded counters distinguishing
+relayed ratchet-open outcomes (missing state, wrong instance, sender-key
+change, authentication refusal, unavailable message key, skip limit,
+prologue refusal, and the existing admission policy) and signed recovery
+feedback attempt, signing, admission, arrival, verification, application,
+and forgotten-chain counts. Nested prologue errors deliberately overlap
+the broader prologue-refusal count. Snapshots reuse the 15-second local
+tick and do not extend the IPC idle timeout. No identifiers, payloads,
+secrets or remote diagnostics. The actual Sergey failure has not yet been
+reproduced or assigned to one of these specific reasons.
+
+Final validation: 2,514 native tests passed across application registry,
+dispatcher, E2E, IPC, node runtime and protocol, including the new
+verified-key-change and durable-floor initialization tests, the signed
+feedback alternate-route test, and fixed diagnostic encoding. The same
+14 pre-existing ignored tests and one previously documented stale
+source-structure test were excluded from the passing result. Flutter
+passed the 25 targeted transport/diagnostic tests, the 56-test diagnostic
+and persistence group, and 47 additional reservation/forget tests.
+Both targeted Dart analysis runs were clean. These tests exercise local
+ordinary recovery; no production seed change or release was made.

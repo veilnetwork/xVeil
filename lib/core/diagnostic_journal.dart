@@ -121,6 +121,7 @@ enum DiagnosticEvent {
   nativeDaemonCapabilityDeliveryStatus,
   nativeDaemonMediaDeliveryStatus,
   nativeDeliveryStages,
+  nativeRatchetRecovery,
 }
 
 enum InboundStreamFailure {
@@ -525,6 +526,31 @@ enum DiagnosticMetric {
   deliveryRelayAdmitted,
   deliveryRelayRefused,
   deliveryTerminalAdmissionDeferred,
+  ratchetNoLocalInstance,
+  ratchetWrongInstance,
+  ratchetNoSession,
+  ratchetSenderKeyChanged,
+  ratchetWedgedDropped,
+  ratchetPrologueRefused,
+  ratchetMessageKeyUnavailable,
+  ratchetAuthenticationFailed,
+  ratchetSkipLimit,
+  ratchetOpenBudgetRefused,
+  ratchetOtherOpenRefused,
+  ratchetFeedbackAttempted,
+  ratchetFeedbackSignUnavailable,
+  ratchetFeedbackAdmitted,
+  ratchetFeedbackAdmissionFailed,
+  ratchetFeedbackArrived,
+  ratchetFeedbackQueueRefused,
+  ratchetFeedbackDocumentUnavailable,
+  ratchetFeedbackSignatureRefused,
+  ratchetFeedbackAuthorizationRefused,
+  ratchetFeedbackReplayRefused,
+  ratchetFeedbackApplied,
+  ratchetFeedbackForgottenChains,
+  ratchetFeedbackSuppressed,
+
 
 }
 
@@ -749,6 +775,42 @@ class DiagnosticJournal {
       return;
     }
     record(DiagnosticEvent.nativeDeliveryStages, values: {
+      for (var i = 0; i < metrics.length; i++) metrics[i]: counts[i],
+    }, minInterval: const Duration(seconds: 1), retainLatestWhenSampled: true);
+  }
+
+  void recordNativeRatchetRecovery(List<int> counts) {
+    const metrics = [
+      DiagnosticMetric.ratchetNoLocalInstance,
+      DiagnosticMetric.ratchetWrongInstance,
+      DiagnosticMetric.ratchetNoSession,
+      DiagnosticMetric.ratchetSenderKeyChanged,
+      DiagnosticMetric.ratchetWedgedDropped,
+      DiagnosticMetric.ratchetPrologueRefused,
+      DiagnosticMetric.ratchetMessageKeyUnavailable,
+      DiagnosticMetric.ratchetAuthenticationFailed,
+      DiagnosticMetric.ratchetSkipLimit,
+      DiagnosticMetric.ratchetOpenBudgetRefused,
+      DiagnosticMetric.ratchetOtherOpenRefused,
+      DiagnosticMetric.ratchetFeedbackAttempted,
+      DiagnosticMetric.ratchetFeedbackSignUnavailable,
+      DiagnosticMetric.ratchetFeedbackAdmitted,
+      DiagnosticMetric.ratchetFeedbackAdmissionFailed,
+      DiagnosticMetric.ratchetFeedbackArrived,
+      DiagnosticMetric.ratchetFeedbackQueueRefused,
+      DiagnosticMetric.ratchetFeedbackDocumentUnavailable,
+      DiagnosticMetric.ratchetFeedbackSignatureRefused,
+      DiagnosticMetric.ratchetFeedbackAuthorizationRefused,
+      DiagnosticMetric.ratchetFeedbackReplayRefused,
+      DiagnosticMetric.ratchetFeedbackApplied,
+      DiagnosticMetric.ratchetFeedbackForgottenChains,
+      DiagnosticMetric.ratchetFeedbackSuppressed,
+    ];
+    if (!enabled || counts.length != metrics.length ||
+        counts.any((n) => n < 0 || n > 0xffffffff)) {
+      return;
+    }
+    record(DiagnosticEvent.nativeRatchetRecovery, values: {
       for (var i = 0; i < metrics.length; i++) metrics[i]: counts[i],
     }, minInterval: const Duration(seconds: 1), retainLatestWhenSampled: true);
   }
@@ -1317,6 +1379,7 @@ class DiagnosticJournal {
     DiagnosticEvent.nativeDaemonCapabilityDeliveryStatus,
     DiagnosticEvent.nativeDaemonMediaDeliveryStatus,
     DiagnosticEvent.nativeDeliveryStages,
+    DiagnosticEvent.nativeRatchetRecovery,
     DiagnosticEvent.callP2PUpgrade,
     DiagnosticEvent.mediaSample,
     DiagnosticEvent.videoDelivery,

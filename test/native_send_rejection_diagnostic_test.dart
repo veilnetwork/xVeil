@@ -134,6 +134,16 @@ void main() {
       chat.add(snapshot);
       realtime.add(snapshot);
       chat.add(event(VeilEventKind.deliveryDiagnostic, [1, 0])); // malformed
+      final recovery = ByteData(97)..setUint8(0, 1);
+      for (var i = 0; i < 24; i++) {
+        recovery.setUint32(1 + 4 * i, i + 1);
+      }
+      final recoveryEvent = event(
+        VeilEventKind.ratchetDiagnostic, recovery.buffer.asUint8List());
+      chat.add(recoveryEvent);
+      realtime.add(recoveryEvent);
+      chat.add(event(VeilEventKind.ratchetDiagnostic, [1, 0]));
+
 
       await pumpEventQueue();
       final report = journal.toJson();
@@ -174,6 +184,14 @@ void main() {
       expect(stages['deliveryTerminalAppAccepted'], 13);
       expect(stages['deliveryEndpointMissing'], 15);
       expect(stages['deliveryTerminalAdmissionDeferred'], 20);
+      expect(counts['nativeRatchetRecovery'], 1);
+      final ratchet = retained['nativeRatchetRecovery']['values'] as Map;
+      expect(ratchet.length, 24);
+      expect(ratchet['ratchetNoSession'], 3);
+      expect(ratchet['ratchetFeedbackAdmitted'], 14);
+      expect(ratchet['ratchetFeedbackApplied'], 22);
+      expect(ratchet['ratchetFeedbackSuppressed'], 24);
+
 
       await retirement.close();
     },

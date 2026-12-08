@@ -208,6 +208,8 @@ StreamSubscription<VeilEvent> observeNativeSendRejections({
         if (!realtime) {
           final delivery = event.deliveryDiagnostic;
           if (delivery != null) journal.recordNativeDeliveryStages(delivery);
+          final recovery = event.ratchetDiagnostic;
+          if (recovery != null) journal.recordNativeRatchetRecovery(recovery);
           final detail = event.keyDiagnosticDetail;
           if (detail != null) {
             journal.recordNativeKeyDetail(
