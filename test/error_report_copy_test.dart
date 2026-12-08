@@ -98,6 +98,10 @@ void main() {
     expect(decoded['hidden_volume'], kHiddenVolumeBuildVersion);
     if (kDiagnosticReportEnabled) {
       expect((decoded['diagnostics'] as Map)['schema'], 'xveil-diagnostics/1');
+      expect((decoded['diagnostics'] as Map)['system_clock'], {
+        'unix_seconds': isA<int>(),
+        'utc_offset_minutes': isA<int>(),
+      });
     } else {
       expect(decoded.containsKey('diagnostics'), isFalse);
     }

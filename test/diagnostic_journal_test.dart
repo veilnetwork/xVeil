@@ -12,6 +12,34 @@ class _PrivateValue {
 }
 
 void main() {
+  test('system clock is sampled only for an explicit diagnostic export', () {
+    final journal = DiagnosticJournal(enabled: true)
+      ..record(DiagnosticEvent.transportSent);
+    expect(journal.toJson(), isNot(contains('system_clock')));
+    final before = DateTime.now();
+    final report = journal.toJson(includeSystemClock: true);
+    final after = DateTime.now();
+    final clock = report['system_clock'] as Map;
+    expect(clock.keys, {'unix_seconds', 'utc_offset_minutes'});
+    expect(
+      clock['unix_seconds'],
+      inInclusiveRange(
+        before.millisecondsSinceEpoch ~/ 1000,
+        after.millisecondsSinceEpoch ~/ 1000,
+      ),
+    );
+    expect(clock['utc_offset_minutes'], after.timeZoneOffset.inMinutes);
+    expect((report['events'] as List).single, {
+      'elapsed_ms': isA<int>(),
+      'event': 'transportSent',
+      'values': <String, Object>{},
+    });
+    expect(
+      DiagnosticJournal(enabled: false).toJson(includeSystemClock: true),
+      isNot(contains('system_clock')),
+    );
+  });
+
   test('call alert outcome survives dismissal and busy transport', () {
     final journal = DiagnosticJournal(enabled: true, capacity: 1);
     journal.record(

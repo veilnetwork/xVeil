@@ -554,8 +554,9 @@ enum DiagnosticMetric {
 
 }
 
-/// Bounded process-local evidence. Monotonic offsets, never wall-clock time,
-/// peer/message/content identifiers, paths, names, device labels or payloads.
+/// Bounded process-local evidence. Events use monotonic offsets and contain
+/// no wall-clock time, peer/message/content identifiers, paths, names, device
+/// labels or payloads.
 /// Events survive screen changes but not process exit. Export is explicit.
 class DiagnosticJournal {
   DiagnosticJournal({
@@ -1550,12 +1551,23 @@ class DiagnosticJournal {
     'audio_tx_payload_age_ms': DiagnosticMetric.audioPayloadAgeMs,
   };
 
-  Map<String, Object> toJson() => {
+  // A single, freshly sampled clock reading in an explicitly exported report.
+  // Do not retain wall-clock readings with events or query any network service.
+  static Map<String, int> _systemClockSnapshot() {
+    final now = DateTime.now();
+    return {
+      'unix_seconds': now.millisecondsSinceEpoch ~/ 1000,
+      'utc_offset_minutes': now.timeZoneOffset.inMinutes,
+    };
+  }
+
+  Map<String, Object> toJson({bool includeSystemClock = false}) => {
     'schema': 'xveil-diagnostics/1',
     // Unlike the schema (also used by ordinary error reports), this constant
     // exists in AOT only when the release instrumentation was compiled in.
     if (kDiagnosticReportEnabled) 'build_mode': 'xveil-diagnostics-enabled/1',
     'enabled': enabled,
+    if (enabled && includeSystemClock) 'system_clock': _systemClockSnapshot(),
     'retention': 'memory-until-process-exit',
     'dropped_events': _dropped,
     'counts': {

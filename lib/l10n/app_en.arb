@@ -3262,7 +3262,7 @@
     }
   },
   "settingsCopyDiagnostics": "Copy diagnostic report",
-  "settingsCopyDiagnosticsHint": "Diagnostic build. Startup stages and network and call counters are kept until the app closes. No message text, keys, addresses or filenames. Send only if you choose to.",
+  "settingsCopyDiagnosticsHint": "Diagnostic build. Startup stages and network and call counters are kept until the app closes. Includes the current system time at export. No message text, keys, addresses or filenames. Send only if you choose to.",
   "settingsSaveDiagnostics": "Save diagnostic report",
   "settingsDiagnosticsSaved": "Diagnostic report saved",
   "settingsDiagnosticsSaveFailed": "Could not save the report. You can copy it instead.",

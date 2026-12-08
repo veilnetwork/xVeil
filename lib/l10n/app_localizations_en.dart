@@ -7803,7 +7803,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get settingsCopyDiagnosticsHint =>
-      'Diagnostic build. Startup stages and network and call counters are kept until the app closes. No message text, keys, addresses or filenames. Send only if you choose to.';
+      'Diagnostic build. Startup stages and network and call counters are kept until the app closes. Includes the current system time at export. No message text, keys, addresses or filenames. Send only if you choose to.';
 
   @override
   String get settingsSaveDiagnostics => 'Save diagnostic report';

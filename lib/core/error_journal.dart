@@ -146,8 +146,9 @@ class ErrorJournal {
   /// either: see [RecordedError.toJson].
   ///
   /// Legacy callers can request a coarse profile flag. User-facing exports
-  /// omit it altogether and omit wall-clock timestamps, so the report does not
-  /// disclose secondary-profile presence or an absolute activity timeline.
+  /// omit it altogether and omit per-event wall-clock timestamps. Diagnostic
+  /// builds include one current system-clock reading at manual export for
+  /// checking certificate validity and comparing device clocks.
   String toJson({
     required String platform,
     required String osVersion,
@@ -163,7 +164,8 @@ class ErrorJournal {
     'app': appVersion,
     'veil': ?veilVersion,
     'hidden_volume': ?hiddenVolumeVersion,
-    if (diagnostics != null) 'diagnostics': diagnostics.toJson(),
+    if (diagnostics != null)
+      'diagnostics': diagnostics.toJson(includeSystemClock: true),
     'platform': platform,
     'os': osVersion,
     if (defaultProfile != null)
