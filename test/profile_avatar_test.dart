@@ -14,6 +14,7 @@ import 'package:xveil/domain/profile_avatar.dart';
 import 'package:xveil/features/identity/profile_avatar.dart';
 import 'package:xveil/state/messaging.dart';
 
+import 'support/clock_stand_cases.dart';
 import 'support/fake_hv_container.dart';
 import 'support/fake_setting_storage.dart';
 
@@ -108,13 +109,13 @@ void main() {
     ),
   );
 
-  for (final minutes in [2, 5, 30, 1440]) {
+  for (final seconds in clockStandOffsets) {
     test('clock stand: owner updates an avatar after clock correction '
-        'of ${minutes}min', () async {
+        'with previous offset ${seconds}s', () async {
       // A previous local revision was saved before the owner corrected the
       // device clock. The next local operation must still supersede it.
       final previous = ProfileAvatar(
-        DateTime.now().add(Duration(minutes: minutes)).millisecondsSinceEpoch,
+        DateTime.now().add(Duration(seconds: seconds)).millisecondsSinceEpoch,
         bytes,
       );
       await messaging.applySelfAvatar(previous.encode());

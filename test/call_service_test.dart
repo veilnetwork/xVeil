@@ -22,12 +22,14 @@ import 'package:xveil/state/messaging.dart';
 import 'package:xveil/state/providers.dart';
 import 'package:xveil/state/veil_call_media.dart';
 
+import 'support/clock_stand_cases.dart';
+
 void main() {
   group('clock stand: fresh calls between two normally operating peers', () {
     // Characterize availability before the clock-dependency refactor. These
     // are fresh offers produced by the caller's normal placeCall path, not
     // historical or modified network frames.
-    for (final seconds in [0, -120, 120, -300, 300, -1800, 1800, -86400, 86400]) {
+    for (final seconds in [0, ...clockStandOffsets]) {
       for (final video in [false, true]) {
         test('caller offset ${seconds}s, video=$video', () async {
           final a = NodeId.fromHex('1' * 64);

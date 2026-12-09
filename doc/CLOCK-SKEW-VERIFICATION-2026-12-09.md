@@ -13,7 +13,8 @@ From the xVeil root:
 ```sh
 TMPDIR=/private/tmp/ flutter test --no-pub \
   test/call_service_test.dart test/messaging_outbox_test.dart \
-  test/profile_avatar_test.dart --name 'clock stand'
+  test/profile_avatar_test.dart test/download_auto_resume_test.dart \
+  --name 'clock stand'
 ```
 
 The wider time-related regression selection is:
@@ -42,21 +43,30 @@ TMPDIR=/private/tmp/ flutter test --no-pub \
 
 ## Measured baseline
 
+The shared matrix in `test/support/clock_stand_cases.dart` covers both signed
+offsets of 2 minutes, 1 hour, 1 day, 1 year and 10 years; the earlier 5-minute
+and 30-minute regressions are retained. Years here are elapsed durations of
+365 and 3650 days, not calendar-date operations.
+
 | Ordinary operation | Clock offset | Current outcome |
 |---|---|---|
-| Fresh audio and video offers via actual CallService.placeCall and receiving CallService | 0 | Both ring |
-| Fresh audio and video offers | ±2 min, ±5 min, ±30 min, ±1 day | None ring (16 cases) |
-| Ordinary text after sender wall-clock correction | ±2 min, ±5 min, ±30 min, ±1 day | Received once and delivery acknowledged (8 cases) |
-| Local avatar replacement/clear after correction backwards, with an existing saved avatar revision | 2 min, 5 min, 30 min, 1 day | New revision advances (4 cases) |
+| Fresh audio and video offers via actual CallService.placeCall and receiving CallService | 0 | Both ring (2 cases) |
+| Fresh audio and video offers | All 14 signed offsets | None ring (28 cases) |
+| Ordinary text after sender wall-clock correction | All 14 signed offsets | Received once and delivery acknowledged (14 cases) |
+| Local avatar replacement/clear with an existing saved revision before clock correction | All 14 signed offsets | New revision advances (14 cases) |
+| Ordinary file transfer with receiver application clock offset (400,000 bytes) | All 14 signed offsets | Started; bytes match (14 cases) |
+| Interrupted file transfer recovered after correction to the reference time | All 14 signed offsets | Recovered once; bytes match (14 cases) |
 
-30 new characterization tests pass. These are observations of the current
-behavior, not desired acceptance criteria for the eventual fix: the call
-expectations must change to ringing under skew after the protocol change.
+86 characterization tests pass. They are observations of the current
+behavior, not desired acceptance criteria: the call expectations must change
+to ringing under skew after the protocol change. The file tests inject the
+receiver service wall clock explicitly and use an independent monotonic retry
+clock; other host wall-clock readings and the real native transport are not
+simulated by this fixture.
 
-42 tests passed in the wider regression selection (includes the 30 new
-tests); 85 additional adjacent tests passed. A successful test of an
-intentional expiry rule is not evidence that the application works with
-arbitrary clock drift.
+The previous shorter baseline had 42 tests in the wider regression selection
+and 85 additional adjacent tests. A successful test of an intentional expiry
+rule is not evidence that the application works with arbitrary clock drift.
 
 ## Time-dependent areas and evidence
 
@@ -68,7 +78,7 @@ arbitrary clock drift.
 | Group call | Source inspection: group_call_service.dart uses local wall time for invite age. | Group invite and active route tests under skew/correction. |
 | Avatar ordering and request/reply throttle | Local correction test passed. messaging_profile.dart orders remote updates by timestamp and uses wall-clock cooldowns. Multi-device conflict not confirmed. | Check normal updates across devices after each clock correction, including clear and older cached profile. |
 | Chat send, retry, mailbox pickup | Text matrix and existing clock rollback retry tests passed on app stand. | Native and offline delivery across unequal clocks. |
-| File transfer | Existing recovery-after-clock-correction test passed. | Actual transfer checksum, rate and resume while clocks differ or change. |
+| File transfer | Expanded file transfer and recovery matrix passed on in-memory transport. | Actual transfer checksum, rate and resume while clocks differ or change. |
 | Message edit/order, device history, group/space sync | Selected existing tests passed; some paths already use revisions or bound timestamp ordering. | Full multi-device convergence and restart using actual transports. |
 | Cloud and folder sync | Selected regression and adjacent folder tests passed; no end-to-end skew result. | Concurrent ordinary edits, rename, delete, and conflict handling after corrections. |
 | Call history | Adjacent convergence tests passed at existing fixtures. | History agreement after clock correction and reconnect. |

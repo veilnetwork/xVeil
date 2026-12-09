@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:clock/clock.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/core/error_journal.dart';
@@ -22,6 +21,8 @@ import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/state/messaging.dart';
+
+import 'support/clock_stand_cases.dart';
 
 NodeId _id(int s) => NodeId(Uint8List.fromList(List.filled(32, s)));
 
@@ -224,9 +225,13 @@ MessagingService _makeService(
   HiddenVolumeStorage s, {
   Duration? streamPayloadIdleTimeout,
   int? streamRangeParallelism,
+  DateTime Function()? now,
+  DateTime Function()? retryNow,
 }) => MessagingService(
   t,
   s,
+  now: now,
+  retryNow: retryNow,
   contentPacing: Duration.zero,
   plainFileStream: true,
   streamPullMaxAttempts: 2,
@@ -1526,50 +1531,84 @@ void main() {
     });
   }
 
-  test('a wall clock correction cannot delay download recovery', () async {
-    const backoff = Duration(minutes: 2);
-    final backoffArmed = Completer<void>();
-    var wallOffset = const Duration(hours: -1);
-    await runZoned(
-      () => withClock(Clock(() => DateTime.now().add(wallOffset)), () async {
-        await mB.dispose();
-        mB = _makeService(tB, sB)
-          ..downloadResumeLiveGrace = Duration.zero
-          ..downloadResumeBackoffBase = backoff
-          ..downloadResumeBackoffCap = backoff
-          ..start();
-        final bytes = _rnd(400000, 113);
-        final cid = await offerToB(bytes, 'recover-after-clock-correction.bin');
-        cutLink();
-        tB.sessionCounts.add(0);
-        expect(
-          await mB.downloadContentFromAny([a], cid),
-          ContentDownloadResult.noOffer,
-        );
-        await backoffArmed.future.timeout(const Duration(seconds: 2));
-        expect(await mB.pendingAutoResumeContentIds(), contains(cid));
-        expect(mB.autoResumeTicks, 0);
+  for (final seconds in clockStandOffsets) {
+    test('clock stand: ordinary file transfer with receiver offset '
+        '${seconds}s', () async {
+      final origin = DateTime.now();
+      final elapsed = Stopwatch()..start();
+      DateTime retryNow() => origin.add(elapsed.elapsed);
+      await mB.dispose();
+      mB = _makeService(
+        tB,
+        sB,
+        now: () => retryNow().add(Duration(seconds: seconds)),
+        retryNow: retryNow,
+      )..start();
+      final bytes = _rnd(400000, 113);
+      final cid = await offerToB(bytes, 'clock-stand.bin');
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+      expect(
+        await mB.downloadContentFromAny([a], cid),
+        ContentDownloadResult.started,
+      );
+      await received.timeout(const Duration(seconds: 7));
+      expect(await sB.loadFile(cid), bytes);
+    });
 
-        final received = mB.contentReceived.firstWhere(
-          (e) => e.contentId == cid,
-        );
-        wallOffset = Duration.zero;
-        healLink();
-        tB.sessionCounts.add(1);
-        await received.timeout(const Duration(seconds: 7));
-        expect(await sB.loadFile(cid), bytes);
-        expect(mB.autoResumeTicks, 1);
-      }),
-      zoneSpecification: ZoneSpecification(
-        createTimer: (_, parent, zone, delay, callback) {
-          if (delay == backoff && !backoffArmed.isCompleted) {
-            backoffArmed.complete();
-          }
-          return parent.createTimer(zone, delay, callback);
+    test('clock stand: download recovery after wall clock correction '
+        'from ${seconds}s', () async {
+      const backoff = Duration(minutes: 2);
+      final backoffArmed = Completer<void>();
+      var wallOffset = Duration(seconds: seconds);
+      final origin = DateTime.now();
+      final elapsed = Stopwatch()..start();
+      DateTime retryNow() => origin.add(elapsed.elapsed);
+      await runZoned(
+        () async {
+          await mB.dispose();
+          mB = _makeService(
+            tB,
+            sB,
+            now: () => retryNow().add(wallOffset),
+            retryNow: retryNow,
+          )
+            ..downloadResumeLiveGrace = Duration.zero
+            ..downloadResumeBackoffBase = backoff
+            ..downloadResumeBackoffCap = backoff
+            ..start();
+          final bytes = _rnd(400000, 113);
+          final cid = await offerToB(bytes, 'recover-after-clock-correction.bin');
+          cutLink();
+          tB.sessionCounts.add(0);
+          expect(
+            await mB.downloadContentFromAny([a], cid),
+            ContentDownloadResult.noOffer,
+          );
+          await backoffArmed.future.timeout(const Duration(seconds: 2));
+          expect(await mB.pendingAutoResumeContentIds(), contains(cid));
+          expect(mB.autoResumeTicks, 0);
+
+          final received = mB.contentReceived.firstWhere(
+            (e) => e.contentId == cid,
+          );
+          wallOffset = Duration.zero;
+          healLink();
+          tB.sessionCounts.add(1);
+          await received.timeout(const Duration(seconds: 7));
+          expect(await sB.loadFile(cid), bytes);
+          expect(mB.autoResumeTicks, 1);
         },
-      ),
-    );
-  });
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, parent, zone, delay, callback) {
+            if (delay == backoff && !backoffArmed.isCompleted) {
+              backoffArmed.complete();
+            }
+            return parent.createTimer(zone, delay, callback);
+          },
+        ),
+      );
+    });
+  }
 
   for (final cancelFirst in [false, true]) {
     test('an old stream open cannot send after a new download starts '

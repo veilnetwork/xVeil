@@ -16,6 +16,8 @@ import 'package:xveil/domain/inline_custom_emoji.dart';
 import 'package:xveil/state/mailbox_service.dart';
 import 'package:xveil/state/messaging.dart';
 
+import 'support/clock_stand_cases.dart';
+
 NodeId _id(int seed) => NodeId(Uint8List.fromList(List.filled(32, seed)));
 
 /// Direct 1:1 fake link with an [online] switch: while offline, send() drops
@@ -192,7 +194,7 @@ void main() {
   Future<Message> aMsg(String body) async =>
       (await sA.loadMessages(b.hex)).firstWhere((m) => m.body == body);
 
-  for (final seconds in [-120, 120, -300, 300, -1800, 1800, -86400, 86400]) {
+  for (final seconds in clockStandOffsets) {
     test(
       'clock stand: ordinary text and delivery after offset ${seconds}s',
       () async {
