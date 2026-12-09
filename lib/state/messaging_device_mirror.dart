@@ -848,6 +848,9 @@ class _MessagingDeviceMirror {
       direction: direction,
       body: body,
       timestamp: timestamp,
+      receivedAt: direction == MessageDirection.incoming ? receivedAt : null,
+      // A mirror carries the original bounded timeline timestamp, not the
+      // sender's raw calendar claim. Do not invent that missing metadata.
       status: initialStatus,
       fileContentId: fileContentId,
       fileName: fileName,

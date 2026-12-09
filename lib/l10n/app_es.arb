@@ -1661,6 +1661,8 @@
   "chatHistoryEdited": "Editado",
   "msgInfoId": "ID",
   "msgInfoTime": "Hora",
+  "msgInfoClaimedSentAt": "Reloj del remitente (sin verificar)",
+  "msgInfoReceivedAt": "Recibido en este dispositivo",
   "msgInfoDirection": "Dirección",
   "msgInfoStatus": "Estado",
   "msgInfoFile": "Archivo",

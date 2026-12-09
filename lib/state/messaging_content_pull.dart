@@ -3554,6 +3554,7 @@ extension _MessagingContentPull on MessagingService {
       // a completely unauthenticated send-time. Through the same receive-time
       // bound as every other wire stamp, not a bare fromMillisecondsSinceEpoch.
       timestamp: _wireSentAtMs(ts) ?? _now(),
+      claimedSentAtMs: ts,
     );
     if (stored == null) return _FileOfferAdmission.rejected;
     _emitIncoming(

@@ -7286,6 +7286,18 @@ abstract class AppL10n {
   /// **'Time'**
   String get msgInfoTime;
 
+  /// No description provided for @msgInfoClaimedSentAt.
+  ///
+  /// In en, this message translates to:
+  /// **'Sender’s clock (unverified)'**
+  String get msgInfoClaimedSentAt;
+
+  /// No description provided for @msgInfoReceivedAt.
+  ///
+  /// In en, this message translates to:
+  /// **'Received on this device'**
+  String get msgInfoReceivedAt;
+
   /// No description provided for @msgInfoDirection.
   ///
   /// In en, this message translates to:

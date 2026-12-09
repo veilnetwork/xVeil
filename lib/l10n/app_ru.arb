@@ -1654,6 +1654,8 @@
   "chatHistoryEdited": "Изменено",
   "msgInfoId": "Идентификатор",
   "msgInfoTime": "Время",
+  "msgInfoClaimedSentAt": "По часам отправителя (не проверено)",
+  "msgInfoReceivedAt": "Получено на этом устройстве",
   "msgInfoDirection": "Направление",
   "msgInfoStatus": "Статус",
   "msgInfoFile": "Файл",

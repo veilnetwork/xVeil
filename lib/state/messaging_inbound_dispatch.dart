@@ -781,6 +781,7 @@ extension _MessagingInboundDispatch on MessagingService {
           MessageStatus.delivered,
           id: id,
           timestamp: _wireSentAt(env),
+          claimedSentAtMs: env.sentAtMs,
           replyToId: env.replyTo,
           forwardedFrom: env.forwardedFrom,
           customEmoji: pending == null ? env.customEmoji : pending.customEmoji,
@@ -1489,6 +1490,7 @@ extension _MessagingInboundDispatch on MessagingService {
           MessageStatus.delivered,
           id: id,
           timestamp: _wireSentAt(env),
+          claimedSentAtMs: env.sentAtMs,
           seq: env.seq,
         );
         if (stored == null) {

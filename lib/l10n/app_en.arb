@@ -1717,6 +1717,8 @@
   "chatHistoryEdited": "Edited",
   "msgInfoId": "ID",
   "msgInfoTime": "Time",
+  "msgInfoClaimedSentAt": "Sender’s clock (unverified)",
+  "msgInfoReceivedAt": "Received on this device",
   "msgInfoDirection": "Direction",
   "msgInfoStatus": "Status",
   "msgInfoFile": "File",

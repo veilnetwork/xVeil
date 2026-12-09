@@ -329,6 +329,9 @@ class _MessagingContacts {
         MessageStatus.delivered,
         id: env.id,
         timestamp: _owner._wireSentAt(env) ?? intro?.timestamp,
+        claimedSentAtMs:
+            intro?.claimedSentAt?.millisecondsSinceEpoch ?? env.sentAtMs,
+        receivedAt: intro?.receivedAt,
         seq: env.seq ?? intro?.seq,
         pendingIntroduction: isCurrent,
       );

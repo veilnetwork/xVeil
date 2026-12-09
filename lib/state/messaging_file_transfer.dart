@@ -131,6 +131,7 @@ class _MessagingFileTransfer {
       lastActivity: _owner._now(),
       seq: meta.seq,
       timestamp: timestamp,
+      claimedSentAtMs: meta.sentAtMs,
     );
     devLog(
       () =>
@@ -215,6 +216,7 @@ class _MessagingFileTransfer {
       id: transferId,
       seq: incoming.seq,
       timestamp: incoming.timestamp,
+      claimedSentAtMs: incoming.claimedSentAtMs,
     );
     if (stored == null) {
       await _owner._ackTo(message, transferId, direct: true, repeat: true);
@@ -278,6 +280,7 @@ class _MessagingFileTransfer {
         lastActivity: _owner._now(),
         seq: meta.seq,
         timestamp: timestamp,
+        claimedSentAtMs: meta.sentAtMs,
       );
       _inFlight[transferId] = incoming;
     } else if (incoming.src != message.src) {
@@ -378,6 +381,7 @@ class _IncomingFile {
     required this.lastActivity,
     this.seq,
     required this.timestamp,
+    this.claimedSentAtMs,
   });
 
   final NodeId src;
@@ -385,5 +389,6 @@ class _IncomingFile {
   final FileReassembler reassembler;
   final int? seq;
   final DateTime timestamp;
+  final int? claimedSentAtMs;
   DateTime lastActivity;
 }

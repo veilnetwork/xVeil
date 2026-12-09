@@ -302,6 +302,16 @@ const Duration kMessageClockSkew = Duration(minutes: 5);
 int messageTsOnReceipt(int claimedMs, int nowMs) =>
     claimedMs > nowMs + kMessageClockSkew.inMilliseconds ? nowMs : claimedMs;
 
+/// Decode a calendar claim for display only. Out-of-range numbers are not dates.
+DateTime? informationalMessageTime(int? milliseconds) {
+  if (milliseconds == null) return null;
+  try {
+    return DateTime.fromMillisecondsSinceEpoch(milliseconds);
+  } on ArgumentError {
+    return null;
+  }
+}
+
 /// The largest per-(conversation, author) event sequence this build accepts
 /// from a peer.
 ///
@@ -338,6 +348,8 @@ class Message {
     required this.direction,
     required this.body,
     required this.timestamp,
+    this.receivedAt,
+    this.claimedSentAt,
     this.status = MessageStatus.sent,
     this.fileId,
     this.fileName,
@@ -361,7 +373,16 @@ class Message {
   final String conversationId;
   final MessageDirection direction;
   final String body;
+
+  /// Existing bounded timeline/order value. Not evidence of peer time.
   final DateTime timestamp;
+
+  /// When this device accepted the incoming message for local storage.
+  /// Never used for peer authorization, expiry or wire ordering.
+  final DateTime? receivedAt;
+
+  /// The sender's unverified calendar claim, retained for information only.
+  final DateTime? claimedSentAt;
   final MessageStatus status;
 
   /// True once the body has been replaced via an edit. Surfaced in the UI as
@@ -469,6 +490,8 @@ class Message {
     direction: direction,
     body: body ?? this.body,
     timestamp: timestamp,
+    receivedAt: receivedAt,
+    claimedSentAt: claimedSentAt,
     status: status ?? this.status,
     fileId: fileId ?? this.fileId,
     fileName: fileName,

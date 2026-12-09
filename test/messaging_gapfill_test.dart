@@ -893,6 +893,12 @@ void main() {
       reason: 'inside the tolerance the sender is believed exactly',
     );
 
+    final ordinary = (await sC.loadMessages(a.hex)).firstWhere(
+      (m) => m.id == 'skew-1',
+    );
+    expect(ordinary.receivedAt?.millisecondsSinceEpoch, arrivedAt);
+    expect(ordinary.claimedSentAt?.millisecondsSinceEpoch, honest);
+
     // A stamp no clock produces is replaced by the receive time. Left alone it
     // would own the bottom of this chat, the conversation-list preview and the
     // top of the chat list until 2100.
@@ -945,6 +951,19 @@ void main() {
     );
     // ...and re-reading the log is a pure re-fold, never a re-stamp.
     expect(await tsOf('fut-1'), arrivedAt);
+    final retained = (await sC.loadMessages(a.hex)).firstWhere(
+      (m) => m.id == 'fut-1',
+    );
+    expect(retained.receivedAt?.millisecondsSinceEpoch, arrivedAt);
+    expect(retained.claimedSentAt?.millisecondsSinceEpoch, year2100);
+    await mC.dispose();
+    await sC.close();
+    await sC.open(password: 'c', createIfMissing: false);
+    final reopened = (await sC.loadMessages(a.hex)).firstWhere(
+      (m) => m.id == 'fut-1',
+    );
+    expect(reopened.receivedAt?.millisecondsSinceEpoch, arrivedAt);
+    expect(reopened.claimedSentAt?.millisecondsSinceEpoch, year2100);
   });
 
   test('a peer that LOST its message data re-syncs from zero on reconnect '

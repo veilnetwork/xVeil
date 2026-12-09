@@ -58,6 +58,34 @@ void main() {
     expect(find.text('Delete for me'), findsOneWidget);
   });
 
+  testWidgets('message info keeps local receipt and claimed sender date separate',
+      (tester) async {
+    final received = DateTime(2026, 1, 2, 9);
+    final claimed = DateTime(2036, 1, 2, 10);
+    await tester.pumpWidget(_host([
+      Message(
+        id: 'calendar-info',
+        conversationId: _hex,
+        direction: MessageDirection.incoming,
+        body: 'clock dates',
+        timestamp: received,
+        receivedAt: received,
+        claimedSentAt: claimed,
+      ),
+    ]));
+    await tester.pump();
+    final l = AppL10n.of(tester.element(find.byType(ChatScreen)));
+    await tester.tap(find.text('clock dates'), buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text(l.chatMsgInfo));
+    await tester.tap(find.text(l.chatMsgInfo));
+    await tester.pumpAndSettle();
+    expect(find.text(l.msgInfoClaimedSentAt), findsOneWidget);
+    expect(find.text(l.msgInfoReceivedAt), findsOneWidget);
+    expect(find.text('2036-01-02 10:00:00'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('long-press still opens the sheet; outgoing message can be edited',
       (tester) async {
     await tester.pumpWidget(_host([_msg('mine', MessageDirection.outgoing)]));

@@ -4210,6 +4210,12 @@ class AppL10nEs extends AppL10n {
   String get msgInfoTime => 'Hora';
 
   @override
+  String get msgInfoClaimedSentAt => 'Reloj del remitente (sin verificar)';
+
+  @override
+  String get msgInfoReceivedAt => 'Recibido en este dispositivo';
+
+  @override
   String get msgInfoDirection => 'Dirección';
 
   @override

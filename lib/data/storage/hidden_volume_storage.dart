@@ -3994,6 +3994,8 @@ class HiddenVolumeStorage
             direction: message.direction,
             body: message.body,
             timestamp: message.timestamp,
+            receivedAt: message.receivedAt,
+            claimedSentAt: message.claimedSentAt,
             status: message.status,
             edited: message.edited,
             reflectedEdit: message.reflectedEdit,
@@ -4529,6 +4531,9 @@ class HiddenVolumeStorage
     'd': m.direction.index,
     'b': m.body,
     't': m.timestamp.millisecondsSinceEpoch,
+    if (m.receivedAt != null) 'receivedAt': m.receivedAt!.millisecondsSinceEpoch,
+    if (m.claimedSentAt != null)
+      'claimedSentAt': m.claimedSentAt!.millisecondsSinceEpoch,
     's': m.status.index,
     if (m.edited) 'e': 1,
     if (m.reflectedEdit) 'er': true,
@@ -9327,13 +9332,22 @@ class HiddenVolumeStorage
       // must not replace a resolved edit while leaving its winning revision in
       // the index: that mismatches text and version and can poison subsequent
       // peer reconciliation. Actual edit rows above remain authoritative.
-      final heldEdit = _scanEditWinSeq.containsKey(k) ? _scanById[k] : null;
+      final prior = _scanById[k];
+      final heldEdit = _scanEditWinSeq.containsKey(k) ? prior : null;
       _scanById[k] = Message(
         id: id,
         conversationId: c,
         direction: MessageDirection.values[m['d'] as int],
         body: heldEdit?.body ?? m['b'] as String,
         timestamp: DateTime.fromMillisecondsSinceEpoch(m['t'] as int),
+        receivedAt: prior?.receivedAt ??
+            informationalMessageTime(
+              m['receivedAt'] is int ? m['receivedAt'] as int : null,
+            ),
+        claimedSentAt: prior?.claimedSentAt ??
+            informationalMessageTime(
+              m['claimedSentAt'] is int ? m['claimedSentAt'] as int : null,
+            ),
         status: MessageStatus.values[m['s'] as int],
         edited: heldEdit?.edited ?? (m['e'] == 1),
         reflectedEdit: heldEdit?.reflectedEdit ?? (m['er'] == true),

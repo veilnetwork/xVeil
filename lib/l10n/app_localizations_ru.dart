@@ -4210,6 +4210,12 @@ class AppL10nRu extends AppL10n {
   String get msgInfoTime => 'Время';
 
   @override
+  String get msgInfoClaimedSentAt => 'По часам отправителя (не проверено)';
+
+  @override
+  String get msgInfoReceivedAt => 'Получено на этом устройстве';
+
+  @override
   String get msgInfoDirection => 'Направление';
 
   @override

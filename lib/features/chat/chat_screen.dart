@@ -2389,7 +2389,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     showAppModalBottomSheet<void>(
       context: context,
       builder: (sheet) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -2405,6 +2405,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 label: l.msgInfoTime,
                 value: formatDateTime(m.timestamp.toLocal()),
               ),
+              if (!own && m.claimedSentAt != null)
+                _InfoRow(
+                  label: l.msgInfoClaimedSentAt,
+                  value: formatDateTime(m.claimedSentAt!.toLocal()),
+                ),
+              if (!own && m.receivedAt != null)
+                _InfoRow(
+                  label: l.msgInfoReceivedAt,
+                  value: formatDateTime(m.receivedAt!.toLocal()),
+                ),
               if (own)
                 _InfoRow(
                   label: l.msgInfoStatus,

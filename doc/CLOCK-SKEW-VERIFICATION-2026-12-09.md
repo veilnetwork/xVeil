@@ -985,3 +985,30 @@ explicit retry whose original date survives restart. The 34-test registry,
 restart and cancellation selection passed; seven final focused tests passed
 after fencing calendar-deferred automatic preparations and re-offers.
 Analysis is clean. No actual system clock or release changed.
+
+### User-visible dates independent of direct-message ordering
+
+Direct-message records now retain two optional, local informational
+metadata fields: the receiving device's calendar reading when it accepts
+the inbound row for storage, and the sender's original calendar claim
+when available. Existing bounded timeline/order timestamps, sequence
+handling, signed authorization, expiry and gap-fill are unchanged.
+Duplicates and normal storage copies preserve the previously recorded
+dates; legacy rows remain readable with absent metadata. New rows projected
+from linked-device history record their local arrival without presenting
+the mirrored timeline value as an original unverified sender claim.
+The optional dates are not added to the peer event protocol.
+
+The local message-information sheet displays both dates, explicitly
+labelling the sender's time unverified. It scrolls within its safe-area
+bounds. Direct text, contact introductions, content offers and legacy file
+receipt paths record the available metadata. Original date preservation
+was verified across duplicate arrival, storage close/reopen and a far
+future sender reading without changing the existing timeline bound.
+The UI test confirms distinct local and sender dates.
+
+The 84-test chat/gap-fill selection and 240-test storage/ordering/mirror/
+device-history selection passed. The focused persisted-date and message-info
+widget tests passed, as did static analysis. Group-message local receipt
+metadata, read-watermark ordering and other dated user policies are separate
+work. No native build, release or system calendar change.

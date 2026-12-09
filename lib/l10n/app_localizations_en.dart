@@ -4173,6 +4173,12 @@ class AppL10nEn extends AppL10n {
   String get msgInfoTime => 'Time';
 
   @override
+  String get msgInfoClaimedSentAt => 'Sender’s clock (unverified)';
+
+  @override
+  String get msgInfoReceivedAt => 'Received on this device';
+
+  @override
   String get msgInfoDirection => 'Direction';
 
   @override

@@ -2370,6 +2370,8 @@ class MessagingService {
     List<InlineCustomEmoji> customEmoji = const [],
     String? id,
     DateTime? timestamp,
+    int? claimedSentAtMs,
+    DateTime? receivedAt,
     int? seq,
     String? replyToId,
     String? forwardedFrom,
@@ -2384,6 +2386,7 @@ class MessagingService {
     void Function()? onStored,
   }) async {
     final outgoing = dir == MessageDirection.outgoing;
+    final localAt = _now();
     if (outgoing && _disposed) return null;
     final msgId = id ?? _uuid.v4();
     // Keep an already-installed owner across the async write: its shutdown
@@ -2403,9 +2406,13 @@ class MessagingService {
         thumb: thumb,
         customEmoji: customEmoji,
         body: body,
-        // Incoming messages carry the SENDER's send time (env.sentAtMs) so the
-        // conversation orders by send-order, not the scrambled arrival order.
-        timestamp: timestamp ?? DateTime.now(),
+        // The existing bounded timeline time orders the conversation.
+        // Original calendar claims and local receipt are informational only.
+        timestamp: timestamp ?? localAt,
+        receivedAt: outgoing || selfAuthored ? null : receivedAt ?? localAt,
+        claimedSentAt: outgoing || selfAuthored
+            ? null
+            : informationalMessageTime(claimedSentAtMs),
         status: status,
         fileId: fileId,
         fileName: fileName,
