@@ -12,6 +12,8 @@ import 'package:xveil/domain/chat.dart';
 import 'dart:convert';
 import 'package:xveil/state/messaging.dart';
 
+import 'support/clock_stand_cases.dart';
+
 NodeId _id(int s) => NodeId(Uint8List.fromList(List.filled(32, s)));
 
 class _Capture implements VeilTransport {
@@ -149,6 +151,40 @@ void main() {
       [sibling],
     );
   });
+
+  for (final offset in clockStandOffsets) {
+    test(
+      'presence announcement window follows elapsed time at ${offset}s',
+      () async {
+        final t = _Capture(_id(0x91));
+        final storage = await _storage();
+        final base = DateTime.now();
+        var wall = base;
+        var elapsed = base;
+        final m = MessagingService(
+          t,
+          storage,
+          now: () => wall,
+          retryNow: () => elapsed,
+        )..start();
+        addTearDown(storage.close);
+        addTearDown(t.dispose);
+        addTearDown(m.dispose);
+        m.myOtherDevices = () async => [sibling];
+        int sent() => t.sent.where((e) => e.$2 == WireKind.presence).length;
+        await m.announcePresence();
+        expect(sent(), 1);
+        elapsed = base.add(const Duration(seconds: 29));
+        wall = elapsed.add(Duration(seconds: offset));
+        await m.announcePresence();
+        expect(sent(), 1);
+        elapsed = base.add(const Duration(seconds: 30));
+        wall = elapsed.subtract(Duration(seconds: offset));
+        await m.announcePresence();
+        expect(sent(), 2);
+      },
+    );
+  }
 
   test('simultaneous announcements use one send window', () async {
     final t = _Capture(_id(0x91));
@@ -628,6 +664,103 @@ void main() {
       expect(await myStore.loadMessageById(peer.hex, 'kept'), isNotNull,
           reason: 'what the sibling kept must stay');
     });
+
+    for (final offset in clockStandOffsets) {
+      test(
+        'erasure comparison lifetime follows elapsed time at ${offset}s',
+        () async {
+          final myStore = await _storage();
+          final sibStore = await _storage();
+          final myT = _Capture(me);
+          final sibT = _Capture(sibling);
+          final base = DateTime.now();
+          var wall = base;
+          var elapsed = base;
+          final mine = MessagingService(
+            myT,
+            myStore,
+            now: () => wall,
+            retryNow: () => elapsed,
+          )..start();
+          final sib = MessagingService(sibT, sibStore)..start();
+          addTearDown(myStore.close);
+          addTearDown(sibStore.close);
+          addTearDown(myT.dispose);
+          addTearDown(sibT.dispose);
+          addTearDown(mine.dispose);
+          addTearDown(sib.dispose);
+          mine.selfIdentityHex = sib.selfIdentityHex = () async => identity.hex;
+          mine.isOwnDevice = (p) async => p == identity || p == sibling;
+          sib.isOwnDevice = (p) async => p == identity || p == me;
+          mine.myOtherDevices = () async => [sibling];
+          sib.myOtherDevices = () async => [me];
+
+          Future<String> requestDeleted(String id) async {
+            await _hold(myStore, peer, id);
+            await _hold(sibStore, peer, id);
+            await sibStore.deleteMessage(peer.hex, id);
+            myT.sent.clear();
+            sibT.sent.clear();
+            await mine.deliverInbound(
+              InboundMessage(
+                src: identity,
+                srcDevice: sibling,
+                payload: WireEnvelope.presence(
+                  sibling.hex,
+                  reply: true,
+                ).encode(),
+                provenance: SenderProvenance.signed,
+              ),
+            );
+            for (
+              var i = 0;
+              i < 100 &&
+                  !myT.sent.any((frame) => frame.$2 == WireKind.deviceGone);
+              i++
+            ) {
+              await Future<void>.delayed(const Duration(milliseconds: 5));
+            }
+            final request = myT.sent
+                .singleWhere((frame) => frame.$2 == WireKind.deviceGone)
+                .$3;
+            await sib.deliverInbound(
+              InboundMessage(
+                src: identity,
+                srcDevice: me,
+                payload: WireEnvelope.deviceGone(request).encode(),
+                provenance: SenderProvenance.signed,
+              ),
+            );
+            return sibT.sent
+                .singleWhere((frame) => frame.$2 == WireKind.deviceGone)
+                .$3;
+          }
+
+          Future<void> receive(String reply) => mine.deliverInbound(
+            InboundMessage(
+              src: identity,
+              srcDevice: sibling,
+              payload: WireEnvelope.deviceGone(reply).encode(),
+              provenance: SenderProvenance.signed,
+            ),
+          );
+
+          final active = await requestDeleted('active');
+          elapsed = base.add(const Duration(minutes: 14, seconds: 59));
+          wall = elapsed.add(Duration(seconds: offset));
+          await receive(active);
+          expect(await myStore.loadMessageById(peer.hex, 'active'), isNull);
+
+          elapsed = base.add(const Duration(minutes: 16));
+          wall = elapsed.add(Duration(seconds: offset));
+          final delayed = await requestDeleted('delayed');
+          elapsed = base.add(const Duration(minutes: 32));
+          wall = elapsed.subtract(Duration(seconds: offset));
+          await receive(delayed);
+          expect(await myStore.loadMessageById(peer.hex, 'delayed'), isNotNull);
+        },
+      );
+    }
 
     test('an erase older than the newest page is caught up too', () async {
       // The measured cases on the stand sat deep enough that a new session's

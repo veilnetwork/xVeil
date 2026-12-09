@@ -189,7 +189,7 @@ class _MessagingOwnHistory {
   /// after this authorized recovery signal.
   void wake(NodeId device) {
     if (!_ready) return;
-    final now = _owner._now();
+    final now = _owner._retryNow();
     final last = _lastWake[device.hex];
     if (last != null && now.difference(last) < const Duration(seconds: 30)) {
       return;
@@ -213,7 +213,7 @@ class _MessagingOwnHistory {
         pending.attempts >= _maxAttempts) {
       return;
     }
-    final now = _owner._now();
+    final now = _owner._retryNow();
     final last = pending.lastRequestWakeAt;
     if (last != null && now.difference(last) < const Duration(seconds: 30)) {
       return;
@@ -230,7 +230,7 @@ class _MessagingOwnHistory {
     final sentAt = pending.lastAttemptAt;
     if (sentAt != null) {
       // Recovery can shorten backoff, but must not duplicate startup traffic
-      // or postpone an earlier timer when the wall clock rolls back.
+      // or postpone an earlier elapsed timer.
       if (now.isBefore(sentAt)) return;
       final earliest = sentAt.add(const Duration(seconds: 2));
       if (now.isBefore(earliest)) {
@@ -269,7 +269,7 @@ class _MessagingOwnHistory {
         _pulls.containsKey(device.hex) ||
         _starting.containsKey(device.hex) ||
         _pulls.length + _starting.length >= _maxDevices ||
-        (_nextScan[device.hex]?.isAfter(_owner._now()) ?? false)) {
+        (_nextScan[device.hex]?.isAfter(_owner._retryNow()) ?? false)) {
       return;
     }
     _starting[device.hex] = binding!;
@@ -360,7 +360,7 @@ class _MessagingOwnHistory {
 
   void _scheduleRetry(_OwnHistoryPull pull, Duration delay) {
     pull.timer?.cancel();
-    pull.retryAt = _owner._now().add(delay);
+    pull.retryAt = _owner._retryNow().add(delay);
     pull.timer = Timer(delay, () => _transmit(pull));
   }
 
@@ -385,7 +385,7 @@ class _MessagingOwnHistory {
     pull.retryPending = false;
     final lease = _OwnHistoryRequestSend(pull);
     _requestSends[pull.device.hex] = lease;
-    pull.lastAttemptAt = _owner._now();
+    pull.lastAttemptAt = _owner._retryNow();
     final seconds = (1 << pull.attempts).clamp(2, 30);
     _scheduleRetry(pull, Duration(seconds: seconds));
     final requestId = pull.id;
@@ -498,7 +498,7 @@ class _MessagingOwnHistory {
     pull.record = null;
     if (_pulls[pull.device.hex] == pull) {
       _pulls.remove(pull.device.hex);
-      _nextScan[pull.device.hex] = _owner._now().add(cooldown);
+      _nextScan[pull.device.hex] = _owner._retryNow().add(cooldown);
     }
     if (retirePreparation) _retireRequestPreparation(pull);
   }
@@ -881,7 +881,7 @@ class _MessagingOwnHistory {
     if (answer != null && !identical(answer.binding, binding)) answer = null;
     if (answer?.id == id && answer?.query != encoded) return;
     if (answer != null) {
-      final elapsed = _owner._now().difference(answer.at);
+      final elapsed = _owner._retryNow().difference(answer.at);
       const spacing = Duration(milliseconds: 50);
       if (elapsed < spacing) await Future<void>.delayed(spacing - elapsed);
       if (!await _allowed(device, binding)) return;
@@ -1121,7 +1121,7 @@ class _MessagingOwnHistory {
         query: encoded,
         bytes: bytes,
         binding: binding,
-        at: _owner._now(),
+        at: _owner._retryNow(),
       );
       if (_answers.length >= _maxDevices) _answers.remove(_answers.keys.first);
       _answers[device.hex] = answer;
@@ -1132,7 +1132,7 @@ class _MessagingOwnHistory {
       query: answer.query,
       bytes: bytes,
       binding: binding,
-      at: _owner._now(),
+      at: _owner._retryNow(),
     );
     final parts = (bytes.length + _slice - 1) ~/ _slice;
     for (var part = 0; part < parts; part++) {

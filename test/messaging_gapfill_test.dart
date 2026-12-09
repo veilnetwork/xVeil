@@ -14,6 +14,8 @@ import 'package:xveil/domain/inline_custom_emoji.dart';
 import 'package:xveil/domain/message_edit.dart';
 import 'package:xveil/state/messaging.dart';
 
+import 'support/clock_stand_cases.dart';
+
 NodeId _id(int seed) => NodeId(Uint8List.fromList(List.filled(32, seed)));
 
 /// A 1:1 fake link whose live send can be DROPPED ([drop] = true) to model a
@@ -336,6 +338,59 @@ void main() {
       clock = clock.add(const Duration(minutes: 11));
       expect(await round(1), isTrue, reason: 'the pause is not forever');
     });
+
+    for (final offset in clockStandOffsets) {
+      test('gap-fill reship follows elapsed time at ${offset}s', () async {
+        await mA.dispose();
+        final base = DateTime.now();
+        var wall = base;
+        var elapsed = base;
+        mA = MessagingService(tA, sA, now: () => wall, retryNow: () => elapsed)
+          ..start();
+        mA.selfIdentityHex = () async => a.hex;
+        await mA.sendText(b, 'first');
+        await mA.sendText(b, 'second');
+        await _settle();
+        expect(
+          (await sA.loadMessages(
+            b.hex,
+          )).every((message) => message.status == MessageStatus.delivered),
+          isTrue,
+        );
+        tA.peer = null;
+        tB.peer = null;
+
+        Future<bool> round(int seconds, int skew) async {
+          elapsed = base.add(Duration(seconds: seconds));
+          wall = elapsed.add(Duration(seconds: skew));
+          tA.sentKinds.clear();
+          await mA.deliverInbound(
+            InboundMessage(
+              src: b,
+              payload: vector({a.hex: 0}),
+              provenance: SenderProvenance.sessionPeer,
+            ),
+          );
+          await Future<void>.delayed(Duration.zero);
+          return tA.sentKinds.contains(WireKind.message);
+        }
+
+        expect(await round(6, 0), isTrue);
+        expect(await round(12, offset), isTrue);
+        expect(
+          await round(13, -offset),
+          isFalse,
+          reason: 'five-second act gate',
+        );
+        expect(await round(20, offset), isFalse, reason: 'two-round cap');
+        expect(
+          await round(611, -offset),
+          isFalse,
+          reason: 'still in the pause',
+        );
+        expect(await round(617, -offset), isTrue, reason: 'pause has elapsed');
+      });
+    }
 
     test('a stuck mark is recognised while an up-to-date sibling interleaves '
         'its own beacons under the same identity', () async {

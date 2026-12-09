@@ -454,3 +454,34 @@ This establishes local scheduling behavior, not cloud journal convergence
 between devices whose signed event clocks disagree. The existing
 device-sync admission and conflict policies are unchanged. No release,
 seed or system clock changes.
+
+### Peer gap fill, own-device history and presence intervals
+
+The peer gap-fill beacon cadence, receive action throttle, time spent
+waiting for a stuck gap, recovery of previously skipped ranges, and the
+re-ship/own-echo request and response windows now use the same local
+elapsed clock. Existing beacon wall metadata, original message dates,
+consent and message expiry are unchanged. The two-round suppression
+budget and its ten-minute pause still apply. A clock change cannot
+silence an answering peer for years or repeatedly exhaust the pause.
+
+Own-device history now uses elapsed time for wake suppression,
+retry deadlines/spacing, the scan cooldown and the 50-ms reply pacing.
+The scan still publishes the same durable cursor and uses the existing
+signed-event admission gate. Presence's 30-second per-device cooldown
+and erasure comparison scheduling likewise use elapsed time. The
+erasure request's existing ten-minute repeat limit and 15-minute answer
+window remain intact, including the exact requested-message and device
+authorization checks.
+
+Four sets of fourteen correction cases cover ordinary gap-fill re-ship
+rounds without progress, a complete history inventory rescan and
+newly available old message after the full cooldown, presence announce
+and a real sibling erasure request/response with a delayed reply.
+The full gapfill/history/presence/peer-expiry regression suite passed
+305 tests, followed by 14 additional erasure cases and a fresh passing
+46-test presence suite and 28-test history/gap-fill matrix. Analysis is
+clean (319 distinct tests). The history test uses an ordinary archived
+message whose signed-event timestamp remains eligible; it does not
+prove that fresh signed journal events with arbitrary future timestamps
+can converge. No release, seeds or system-clock changes.

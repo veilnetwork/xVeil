@@ -19,6 +19,8 @@ import 'package:xveil/domain/inline_custom_emoji.dart';
 import 'package:xveil/state/device_history_backfill.dart' show deviceMirrorOf;
 import 'package:xveil/state/messaging.dart';
 
+import 'support/clock_stand_cases.dart';
+
 NodeId id(int n) => NodeId(Uint8List(32)..fillRange(0, 32, n));
 final identity = id(90), a = id(91), b = id(92), peer = id(93);
 
@@ -377,9 +379,10 @@ void main() {
   var applied = 0;
   Future<void> Function(DeviceSyncEvent)? beforeApply;
   var now = DateTime.now();
+  DateTime? elapsedNow;
 
   MessagingService service(_Endpoint t, HiddenVolumeStorage s, NodeId other) {
-    final m = MessagingService(t, s, now: () => now);
+    final m = MessagingService(t, s, now: () => now, retryNow: () => elapsedNow ?? now);
     m.groupBindingsOwner = Object();
     m.selfIdentityHex = () async => identity.hex;
     m.myOtherDevices = () async => t.me == b ? bSiblings : [other];
@@ -430,6 +433,7 @@ void main() {
     applied = 0;
     beforeApply = null;
     now = DateTime.now();
+    elapsedNow = null;
     ma = service(ta, sa, b);
     mb = service(tb, sb, a);
     errorJournal.clear();
@@ -470,6 +474,47 @@ void main() {
   }
 
   Future<int> count() async => (await sb.loadMessages(peer.hex)).length;
+
+  for (final offset in clockStandOffsets) {
+    test(
+      'history rescan and reply pacing follow elapsed time at ${offset}s',
+      () async {
+        final base = now;
+        elapsedNow = base;
+        net.dropPresence = true;
+        net.drop = (from, _, body) => from == a && body['q'] != null;
+        ma.start();
+        mb.start();
+        await until(
+          () async =>
+              await sb.getSetting('device.history.cursor.v2:${a.hex}') == '{}',
+        );
+        await Future<void>.delayed(Duration.zero);
+        int asks() => net.history
+            .where(
+              (frame) => frame.from == b && frame.body['q']?['op'] == 'list',
+            )
+            .length;
+        final previous = asks();
+        expect(previous, greaterThan(0));
+        await seed(1, at: DateTime.utc(2000));
+
+        elapsedNow = base.add(const Duration(minutes: 14, seconds: 59));
+        now = elapsedNow!.add(Duration(seconds: offset));
+        await mb.reconcileOnConnect();
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(asks(), previous);
+        expect(await count(), 0);
+
+        elapsedNow = base.add(const Duration(minutes: 15));
+        now = elapsedNow!.subtract(Duration(seconds: offset));
+        await mb.reconcileOnConnect();
+        await until(() async => await count() == 1);
+        expect(asks(), greaterThan(previous));
+        expect(applied, 1);
+      },
+    );
+  }
 
   test('credential refusal is reported once, and history resumes after repair', () async {
     await seed(3);

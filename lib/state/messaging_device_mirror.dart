@@ -74,7 +74,7 @@ class _MessagingDeviceMirror {
   /// tombstone is a delete this device owes.
   Future<void> askSiblingForErasures(NodeId device) async {
     if (_owner._disposed) return;
-    final now = _owner._now();
+    final now = _owner._retryNow();
     final last = _erasureAskedAt[device.hex];
     if (last != null && now.difference(last) < _erasureAskEvery) return;
     _erasureAskedAt[device.hex] = now;
@@ -189,7 +189,7 @@ class _MessagingDeviceMirror {
       // Only an answer to an ask of ours: a sibling cannot volunteer deletes.
       final asked = _erasureAskedAt[device.hex];
       if (asked == null ||
-          _owner._now().difference(asked) > const Duration(minutes: 15)) {
+          _owner._retryNow().difference(asked) > const Duration(minutes: 15)) {
         return;
       }
       final peer = NodeId.fromHex(answer);

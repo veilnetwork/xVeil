@@ -351,7 +351,7 @@ class _MessagingPeerSync {
   /// made the beacon cadence unchangeable: any throttle stretched the wait for
   /// a hole nobody can fill, so the re-shipping storm those rounds exist to
   /// stop came back. Waiting is measured in time, not in how often we happen to
-  /// ask, and a wall-clock rule lets the cadence be chosen for what it costs.
+  /// ask, and an elapsed-time rule lets the cadence be chosen for what it costs.
   ///
   /// Two minutes is what six rounds at the base interval already meant, so a
   /// peer answering normally sees no change.
@@ -433,7 +433,7 @@ class _MessagingPeerSync {
   /// Send a gap-fill beacon over the live path. Offline peers beacon when they
   /// return, so this intentionally does not create a mailbox deposit.
   Future<void> _send(NodeId peer, {bool force = false}) async {
-    final now = DateTime.now();
+    final now = _owner._retryNow();
     final last = _lastSentAt[peer.hex];
     // Escalate for peers that never answer: 20s → … → 10m — and, separately,
     // for conversations where there is nothing to reconcile. Whichever streak
@@ -508,7 +508,7 @@ class _MessagingPeerSync {
       if (ownAsk?.untilMs != null) 'ou': ownAsk!.untilMs,
       if (ownAsk != null && ownAsk.edits.isNotEmpty) 'oe': ownAsk.edits,
       if (ownAsk != null && ownAsk.hashes.isNotEmpty) 'oh': ownAsk.hashes,
-      'ep': now.millisecondsSinceEpoch,
+      'ep': _owner._now().millisecondsSinceEpoch,
     });
     devLog(
       () =>
@@ -582,8 +582,9 @@ class _MessagingPeerSync {
       final previous = _holeStreak[key];
       final unmoved = previous != null && previous.$1 == signature;
       final rounds = unmoved ? previous.$2 + 1 : 1;
-      final firstSeenAt = unmoved ? previous.$3 : DateTime.now();
-      final waited = DateTime.now().difference(firstSeenAt);
+      final now = _owner._retryNow();
+      final firstSeenAt = unmoved ? previous.$3 : now;
+      final waited = now.difference(firstSeenAt);
       if (rounds < _holeGiveUpRounds && waited < _holeGiveUpAfter) {
         _holeStreak[key] = (signature, rounds, firstSeenAt);
         continue;
@@ -654,9 +655,9 @@ class _MessagingPeerSync {
     bool isCurrent() => consent._consentCurrent(peer, epoch);
     if (!isCurrent()) return;
 
-    // The service clock, like every other ladder here (and so a test can step
-    // it); in the app it is the wall clock.
-    final now = _owner._now();
+    // The local elapsed clock drives every retry and throttle in this walk;
+    // calendar timestamps carried by the messages themselves are unchanged.
+    final now = _owner._retryNow();
     final lastActed = _lastActedAt[peer.hex];
     if (lastActed != null && now.difference(lastActed) < _actInterval) {
       sendBestEffort(peer);
@@ -773,14 +774,14 @@ class _MessagingPeerSync {
         events.isNotEmpty &&
         previous != null &&
         previous.rounds >= _reshipRoundsWithoutProgress &&
-        _owner._now().difference(previous.at) < _reshipPause;
+        _owner._retryNow().difference(previous.at) < _reshipPause;
     // A local defer may happen even after ratchet preparation. Charge only
     // once the first frame of this round reaches transport admission.
     var charged = false;
     void chargeRound() {
       if (charged) return;
       charged = true;
-      final now = _owner._now();
+      final now = _owner._retryNow();
       final marks = _reshipRounds[peer.hex] ??= {};
       final prev = marks[peerHighWater];
       final fresh = prev == null || now.difference(prev.at) >= _reshipPause;
@@ -956,7 +957,7 @@ class _MessagingPeerSync {
       final total = ranges.values.fold<int>(0, (n, v) => n + v.length);
       if (total > _gaveUpMaxRanges) list.removeAt(0);
       // Not straight away: the waiting that just ended is the first try.
-      _gaveUpTriedAt['${peer.hex}|$author|$lo'] = _owner._now();
+      _gaveUpTriedAt['${peer.hex}|$author|$lo'] = _owner._retryNow();
       await _saveGivenUp(peer, ranges);
     } catch (_) {
       // Advisory: without it the range is lost as it was before.
@@ -971,7 +972,7 @@ class _MessagingPeerSync {
     try {
       final ranges = await _loadGivenUp(peer);
       if (ranges.isEmpty) return null;
-      final now = _owner._now();
+      final now = _owner._retryNow();
       var changed = false;
       ({String author, int from})? due;
       for (final e in ranges.entries) {
@@ -1103,7 +1104,7 @@ class _MessagingPeerSync {
         edits[ownEchoKey(m.id)] = seq;
         hashes[ownEchoKey(m.id)] = hash;
       }
-      _ownAskedAt[peer.hex] = _owner._now();
+      _ownAskedAt[peer.hex] = _owner._retryNow();
       return (
         keys: [for (final m in window) ownEchoKey(m.id)],
         edits: edits,
@@ -1230,7 +1231,7 @@ class _MessagingPeerSync {
       '$sinceMs:${(held.toList()..sort()).join()}:'
       '${[for (final m in missing) m.id].join(',')}',
     );
-    final now = _owner._now();
+    final now = _owner._retryNow();
     final prev = _ownAnswered[peer.hex]?[signature];
     final fresh = prev == null || now.difference(prev.at) >= _reshipPause;
     if (!fresh && prev.rounds >= _reshipRoundsWithoutProgress) {
@@ -1248,7 +1249,7 @@ class _MessagingPeerSync {
       final answered = _ownAnswered[peer.hex] ??= {};
       answered[signature] = (
         rounds: fresh ? 1 : prev.rounds + 1,
-        at: fresh ? _owner._now() : prev.at,
+        at: fresh ? _owner._retryNow() : prev.at,
       );
       if (answered.length > 8) answered.remove(answered.keys.first);
     }
@@ -1293,7 +1294,7 @@ class _MessagingPeerSync {
   /// just handed it over.
   Future<void> _applyOwnEcho(NodeId peer, Map<dynamic, dynamic> echo) async {
     final asked = _ownAskedAt[peer.hex];
-    if (asked == null || _owner._now().difference(asked) > _ownAskTtl) return;
+    if (asked == null || _owner._retryNow().difference(asked) > _ownAskTtl) return;
     final id = echo['id'], body = echo['b'], ts = echo['ts'];
     if (id is! String || id.isEmpty || body is! String || ts is! int) return;
     final editSeq = echo['e'];

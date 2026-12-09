@@ -2105,7 +2105,7 @@ class MessagingService {
   /// [WireKind.deviceGone]); also done whenever one says it is online.
   Future<void> _askSiblingsForErasures() async {
     if (_disposed) return;
-    final now = _now();
+    final now = _retryNow();
     final last = _erasuresComparedAt;
     if (last != null && now.difference(last) < const Duration(minutes: 30)) {
       return;
@@ -2143,7 +2143,7 @@ class MessagingService {
     try {
       final devices = await myOtherDevices?.call() ?? const <NodeId>[];
       if (_disposed || devices.isEmpty) return;
-      final now = _now();
+      final now = _retryNow();
       _presenceAnnouncedTo.removeWhere(
         (_, at) => now.difference(at) >= const Duration(seconds: 30),
       );
@@ -2172,7 +2172,7 @@ class MessagingService {
           }(),
       ]);
       if (_disposed) return;
-      final completedAt = _now();
+      final completedAt = _retryNow();
       var told = 0;
       for (var i = 0; i < due.length; i++) {
         if (!sent[i]) continue;
