@@ -2285,6 +2285,56 @@ void main() {
       return (svc: svc, wire: wire, media: media);
     }
 
+    for (final seconds in clockStandOffsets) {
+      test('clock stand: active media and silence after local correction $seconds',
+          () {
+        fakeAsync((async) {
+          final wire = _FakeMessaging();
+          final media = _SnapshotMedia();
+          var offset = Duration.zero;
+          final svc = CallService(
+            wire,
+            now: () => clock.now().add(offset),
+            elapsedNow: clock.now,
+            media: media,
+          )..start();
+          try {
+            const id = 'clock-active';
+            wire.onCallSignal!(peer, offer(id));
+            unawaited(svc.accept());
+            async.flushMicrotasks();
+            expect(svc.current?.status, CallStatus.active);
+            final connectedAt = svc.current?.connectedAt;
+            media.rxAt = clock.now();
+            media.readSnapshot = () async => media.rxAt;
+            // A running receiver does not lose its elapsed-time evidence
+            // just because the displayed local clock changes.
+            offset = Duration(seconds: seconds);
+            for (var i = 0; i < 8; i++) {
+              async.elapse(kCallHeartbeatInterval);
+              media.rxAt = clock.now();
+              async.flushMicrotasks();
+              expect(svc.current?.status, CallStatus.active);
+              expect(svc.current?.connectedAt, connectedAt);
+            }
+            expect(media.repairs, 0);
+            // A real cessation of media must still end the call normally,
+            // without waiting for the corrected calendar time to catch up.
+            offset = -offset;
+            async.elapse(kCallLivenessTimeout + kCallHeartbeatInterval * 2);
+            async.flushMicrotasks();
+            expect(svc.current, isNull);
+            expect(wire.sent.where((s) =>
+                s.type == CallSignalType.end &&
+                s.reason == CallEndReason.timeout), isNotEmpty);
+          } finally {
+            svc.dispose();
+            async.flushMicrotasks();
+          }
+        });
+      });
+    }
+
     test('native liveness keeps healthy media with a stale periodic cache', () {
       fakeAsync((async) {
         final t = snapshotCall(async, 'live-snapshot', () async => clock.now());

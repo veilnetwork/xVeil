@@ -6,3 +6,26 @@ DateTime Function() startElapsedClock() {
   final elapsed = Stopwatch()..start();
   return () => origin.add(elapsed.elapsed);
 }
+
+/// The older local native media ABI expects Unix timestamps and independently
+/// checks freshness. Project a measurement at the boundary, retaining its
+/// actual elapsed age and the original start of any growth hold. A wall-clock
+/// correction cannot turn an old measurement into a new one.
+({DateTime sampledAt, DateTime? growthHoldStartedAt})?
+projectElapsedMediaSample({
+  required DateTime sampledAt,
+  required DateTime? growthHoldStartedAt,
+  required DateTime elapsedNow,
+  required DateTime wallNow,
+}) {
+  if (sampledAt.isAfter(elapsedNow) ||
+      (growthHoldStartedAt?.isAfter(sampledAt) ?? false)) {
+    return null;
+  }
+  return (
+    sampledAt: wallNow.subtract(elapsedNow.difference(sampledAt)),
+    growthHoldStartedAt: growthHoldStartedAt == null
+        ? null
+        : wallNow.subtract(elapsedNow.difference(growthHoldStartedAt)),
+  );
+}

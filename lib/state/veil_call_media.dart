@@ -15,6 +15,7 @@ import '../core/capture_resource_lifetime.dart';
 import '../core/diagnostic_journal.dart';
 import '../core/diagnostic_audio_output.dart';
 import '../core/ids.dart';
+import '../core/elapsed_clock.dart';
 import '../data/storage/profile_preferences.dart';
 import '../data/transport/veil_flutter_transport.dart';
 import '../domain/call.dart';
@@ -453,6 +454,8 @@ class VeilCallMediaController implements CallMediaController {
     @visibleForTesting CallAudioRouter? audioRouter,
     @visibleForTesting MethodChannel? androidAudioDevices,
     @visibleForTesting MethodChannel? androidVideoChannel,
+    DateTime Function()? elapsedNow,
+    @visibleForTesting DateTime Function()? wallNow,
     @visibleForTesting DateTime Function()? statsNow,
     @visibleForTesting bool? androidCameraCapture,
     @visibleForTesting
@@ -481,7 +484,8 @@ class VeilCallMediaController implements CallMediaController {
            : (() async => await requestCamera()
                  ? MediaPermissionStatus.allowed
                  : MediaPermissionStatus.denied),
-       _statsNow = statsNow ?? DateTime.now,
+       _statsNow = elapsedNow ?? statsNow ?? startElapsedClock(),
+       _wallNow = wallNow ?? statsNow ?? DateTime.now,
        _androidCameraCapture = androidCameraCapture ?? Platform.isAndroid,
        _nativeCameraFactory = nativeCameraFactory ?? AndroidNativeCallCamera.new,
        _injectedCameraFactory = cameraCaptureFactory,
@@ -495,6 +499,7 @@ class VeilCallMediaController implements CallMediaController {
   final MethodChannel? _androidVideoChannel;
   final Future<MediaPermissionStatus> Function() _requestCamera;
   final DateTime Function() _statsNow;
+  final DateTime Function() _wallNow;
   final Future<void>? _audioProcessingReady;
   final bool _androidCameraCapture;
   final AndroidNativeCallCamera Function() _nativeCameraFactory;
@@ -677,7 +682,7 @@ class VeilCallMediaController implements CallMediaController {
     if (signal.type == CallSignalType.transportInfo) {
       if (_chanTransport != CallTransportKind.relay) return false;
     } else if (lastRx == null ||
-        DateTime.now().difference(lastRx) >= kCallMediaRepairAfter) {
+        _statsNow().difference(lastRx) >= kCallMediaRepairAfter) {
       return false;
     }
     return _transport.sendCallControl(
@@ -1052,7 +1057,7 @@ class VeilCallMediaController implements CallMediaController {
     // receives. Teardown detaches that engine before any asynchronous cleanup.
     final engine = _engine;
     if (engine == null) return null;
-    return _mediaReceiveActivity.observe(engine.getStats(), DateTime.now());
+    return _mediaReceiveActivity.observe(engine.getStats(), _statsNow());
   }
 
   @override
@@ -1066,7 +1071,7 @@ class VeilCallMediaController implements CallMediaController {
     final engine = _engine;
     if (engine == null) return null;
     final stats = engine.getStats();
-    return CallAudioReceiveActivity.nativeLastRxAt(stats, DateTime.now());
+    return CallAudioReceiveActivity.nativeLastRxAt(stats, _statsNow());
   }
 
   @override
@@ -1085,7 +1090,7 @@ class VeilCallMediaController implements CallMediaController {
 
   @override
   void observePeerAudioPlayout(CallAudioPlayoutFeedback feedback) {
-    _peerAudioPlayout.observe(feedback, DateTime.now());
+    _peerAudioPlayout.observe(feedback, _statsNow());
   }
 
   @override
@@ -1133,9 +1138,9 @@ class VeilCallMediaController implements CallMediaController {
         'receive_only_channels': _receiveOnlyChannels.length,
         'media_repairing': _routeRepairing,
         'audio_rx_supported': _audioReceiveActivity.supported,
-        'peer_audio_playout_ms': _peerAudioPlayout.delayMs(DateTime.now()),
+        'peer_audio_playout_ms': _peerAudioPlayout.delayMs(_statsNow()),
         'peer_audio_buffer_growing': _peerAudioPlayout.bufferGrowing(
-          DateTime.now(),
+          _statsNow(),
         ),
         'local_source_pressured': _sourcePressured,
         'video_audio_buffer_pressure': _bitrateAdapter?.audioBufferPressure,
@@ -1150,7 +1155,7 @@ class VeilCallMediaController implements CallMediaController {
                   : null)
             : _audioReceiveActivity.lastRxAt == null
             ? null
-            : DateTime.now()
+            : _statsNow()
                   .difference(_audioReceiveActivity.lastRxAt!)
                   .inMilliseconds,
         'batching': _mediaBatching,
@@ -1231,7 +1236,7 @@ class VeilCallMediaController implements CallMediaController {
     if (_routeRepairing) return true;
     final ch = _chan;
     if (ch == null) return false;
-    final now = DateTime.now();
+    final now = _statsNow();
     final previous = _lastRepairAt;
     if (previous != null && now.difference(previous) < kCallMediaRepairAfter) {
       return true;
@@ -1430,7 +1435,7 @@ class VeilCallMediaController implements CallMediaController {
     // Keep effects and readiness inside this ownership turn; the callers do
     // not reinterpret an older outcome after another await.
     if (!requireTarget) {
-      _lastRepairAt = DateTime.now();
+      _lastRepairAt = _statsNow();
       devLog(
         () =>
             'xVeil[call-media]: local ${transport.name} session rebuilt '
@@ -2515,11 +2520,21 @@ class VeilCallMediaController implements CallMediaController {
         if (kDiagnosticReportEnabled && _sourcePressure.handoverBufferHold) {
           diagnosticJournal.record(DiagnosticEvent.videoHandoverBufferHold);
         }
-        engine.setAudioSourcePressure(
-          _sourcePressure.measuredAudioPressure,
+        final pressureStamp = projectElapsedMediaSample(
           sampledAt: now,
           growthHoldStartedAt: _sourcePressure.growthHoldStartedAt,
+          elapsedNow: _statsNow(),
+          wallNow: _wallNow(),
         );
+        if (pressureStamp == null) {
+          engine.setAudioSourcePressure(null);
+        } else {
+          engine.setAudioSourcePressure(
+            _sourcePressure.measuredAudioPressure,
+            sampledAt: pressureStamp.sampledAt,
+            growthHoldStartedAt: pressureStamp.growthHoldStartedAt,
+          );
+        }
         // The camera can be enabled after this stats timer starts. Use the
         // current media to request a probe and to evaluate its recovery.
         final currentMedia = _activeCall?.media;
@@ -2532,7 +2547,8 @@ class VeilCallMediaController implements CallMediaController {
         final sourceProbeRoute = stats['audio_rtt_route_epoch'];
         final sourceRecoveryProbeRequested =
             sourceRecoveryProbe && !_sourceFeedbackPending;
-        if ((sourcePressured != null || sourceRecoveryProbe) &&
+        if (pressureStamp != null &&
+            (sourcePressured != null || sourceRecoveryProbe) &&
             !_sourceFeedbackPending) {
           // Keep one report in flight for this engine. The IPC lease uses the
           // original sample time even if its worker finishes after teardown.
@@ -2541,8 +2557,8 @@ class VeilCallMediaController implements CallMediaController {
             Future<bool>.sync(
                   () => _transport.reportLocalSourcePressure(
                     pressured: sourcePressured == true,
-                    sampledAt: now,
-                    growthHoldStartedAt: _sourcePressure.growthHoldStartedAt,
+                    sampledAt: pressureStamp.sampledAt,
+                    growthHoldStartedAt: pressureStamp.growthHoldStartedAt,
                     recoveryProbe: sourceRecoveryProbe,
                   ),
                 )
@@ -3039,7 +3055,7 @@ class VeilCallMediaController implements CallMediaController {
     } catch (_) {
       stats = {'worker_stalled': 1};
     }
-    final now = DateTime.now();
+    final now = _statsNow();
     adapter.prepareVideoSend(
       stats,
       sendAudioExpected: call.media.audio && !_microphoneState.muted,

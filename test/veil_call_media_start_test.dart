@@ -4320,6 +4320,40 @@ void main() {
     }
   });
 
+  test('media snapshots share elapsed time across wall-clock corrections', () async {
+    final origin = DateTime.utc(2026, 12, 9);
+    var elapsed = origin;
+    var wall = origin;
+    final engine = _HandoverEngine();
+    final controller = VeilCallMediaController(
+      _HandoverTransport(),
+      elapsedNow: () => elapsed,
+      wallNow: () => wall,
+      engineFactory:
+          ({required veilChan, required localId, required peerId}) => engine,
+    );
+    try {
+      expect(await controller.start(_call(direct: true)), isTrue);
+      expect(controller.receiveSessionStartedAt, origin);
+      elapsed = elapsed.add(const Duration(seconds: 1));
+      wall = wall.add(const Duration(days: 3650));
+      engine.received = 1;
+      expect(await controller.readLatestMediaRxAt(), elapsed);
+      expect(await controller.readLatestAudioRxAt(),
+          elapsed.subtract(const Duration(milliseconds: 40)));
+      final received = elapsed;
+      elapsed = elapsed.add(const Duration(seconds: 1));
+      wall = wall.subtract(const Duration(days: 7300));
+      expect(await controller.readLatestMediaRxAt(), received);
+      engine.received++;
+      expect(await controller.readLatestMediaRxAt(), elapsed);
+      expect(await controller.readLatestAudioRxAt(),
+          elapsed.subtract(const Duration(milliseconds: 40)));
+    } finally {
+      await controller.stop();
+    }
+  });
+
   for (final audio in [false, true]) {
     test(
       'reads live receive stats during relay qualification, audio=$audio',

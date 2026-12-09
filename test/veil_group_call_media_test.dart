@@ -1358,13 +1358,15 @@ void main() {
             'audio_latency_recovery_count': 0,
           };
         final origin = DateTime(2026, 10, 20);
+        var wallOffset = Duration.zero;
         final controller = VeilGroupCallMediaController(
           networkActivity: CallNetworkActivity(setActive: (_) async => false),
           transport,
           roomMediaSecret: _room(),
           engineFactory: (_) => engine,
           requestMicrophone: () async => true,
-          now: () => origin.add(clock.elapsed),
+          now: () => origin.add(clock.elapsed + wallOffset),
+          elapsedNow: () => origin.add(clock.elapsed),
         );
         controller.start(_call(self, [peer]));
         clock.flushMicrotasks();
@@ -1378,16 +1380,20 @@ void main() {
         expect(transport.pressureReports.last.pressured, isFalse);
         expect(transport.growthHoldReports.last, (at: event, event: event));
         expect(engine.audioSourcePressure.last, isFalse);
+        wallOffset = const Duration(days: 3650);
         clock.elapse(const Duration(seconds: 2));
         expect(
           engine.audioGrowthHolds,
           hasLength(3),
           reason: 'native hold must not wait for SDK admission ACK',
         );
-        expect(engine.audioGrowthHolds.every((r) => r.event == event), isTrue);
+        expect(
+          engine.audioGrowthHolds.map((r) => r.at.difference(r.event)),
+          [Duration.zero, const Duration(seconds: 1), const Duration(seconds: 2)],
+        );
         expect(
           engine.audioGrowthHolds.last.at,
-          origin.add(const Duration(seconds: 18)),
+          origin.add(const Duration(seconds: 18) + wallOffset),
         );
         transport.pendingPressure = null;
         pending.complete(true);

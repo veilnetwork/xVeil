@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 
 import '../core/log.dart';
 import '../core/diagnostic_journal.dart';
+import '../core/elapsed_clock.dart';
 import '../core/ids.dart';
 import '../data/transport/veil_flutter_transport.dart';
 import '../data/transport/veil_transport.dart';
@@ -266,7 +267,7 @@ abstract class CallMediaController {
   /// stop back into local state and announces it to the peer.
   Stream<void> get screenShareStopped => const Stream<void>.empty();
 
-  /// Wall-clock of the last time media packets were seen ARRIVING from the peer
+  /// Local elapsed-clock timestamp of the last media packet from the peer
   /// (rx_pkts increased), or null if none yet / no media. The FSM treats this as
   /// proof of life for the liveness timeout: while the peer's media is flowing,
   /// the call is alive even if the (flakier) durable signaling heartbeat is
@@ -391,7 +392,7 @@ class CallService {
     Stream<NetworkAttachment>? networkAttachments,
     int Function()? readNetworkChangeGeneration,
   }) : _now = now ?? DateTime.now,
-       _elapsedNow = elapsedNow ?? now ?? _startElapsedClock(),
+       _elapsedNow = elapsedNow ?? now ?? startElapsedClock(),
        // ignore: prefer_initializing_formals — public `media:` param → private field.
        _media = media,
        // ignore: prefer_initializing_formals — public `callSlot:` → private field.
@@ -448,15 +449,13 @@ class CallService {
 
   final MessagingService _messaging;
   final DateTime Function() _now;
-  // Used only for process-local intervals. Never put its values on the wire
-  // or compare them with wall-clock media/history timestamps.
+  // Shared with the media controller. Used only for process-local
+  // intervals, never for signed wire timestamps or call history.
   final DateTime Function() _elapsedNow;
-
-  static DateTime Function() _startElapsedClock() {
-    final origin = DateTime.now();
-    final elapsed = Stopwatch()..start();
-    return () => origin.add(elapsed.elapsed);
-  }
+  DateTime? _callStartedElapsed;
+  DateTime? _callConnectedElapsed;
+  DateTime get _callReceiveFloor =>
+      _callConnectedElapsed ?? _callStartedElapsed ?? _elapsedNow();
   final CallMediaController? _media;
   ValueListenable<CallCapturePermissions?>? get capturePermissions =>
       _media?.capturePermissions;
@@ -516,7 +515,7 @@ class CallService {
     if (_finishedCalls.length >= _maxFinishedCalls) {
       _finishedCalls.remove(_finishedCalls.keys.first);
     }
-    _finishedCalls[key] = _now();
+    _finishedCalls[key] = _elapsedNow();
   }
 
   /// An offer for this id would ring a call that is already over. Retain it
@@ -527,7 +526,7 @@ class CallService {
     final key = (peer, callId);
     final at = _finishedCalls[key];
     if (at == null) return false;
-    if (_now().difference(at) > _offerMaxAge + _offerSkewAllowance) {
+    if (_elapsedNow().difference(at) > _offerMaxAge + _offerSkewAllowance) {
       _finishedCalls.remove(key);
       return false;
     }
@@ -1358,7 +1357,7 @@ class CallService {
         _relayHandover = null;
         // A relay rebuild may already be in flight when the interface drops.
         _localNetworkHandoverAt = call.transport == CallTransportKind.relay
-            ? _now()
+            ? _elapsedNow()
             : null;
         return;
       }
@@ -1381,7 +1380,7 @@ class CallService {
       }
       final relay = call.transport == CallTransportKind.relay;
       if (!relay && !_isActiveDirectCall(call)) return;
-      final at = _localNetworkHandoverAt = _now();
+      final at = _localNetworkHandoverAt = _elapsedNow();
       // Route settlement clears the media observation, but it can happen
       // before the overlay admits the first session on this network.
       _pendingHandoverHealth = (
@@ -2554,7 +2553,7 @@ class CallService {
         _peerHealthTimestamps.remove(_peerHealthTimestamps.first);
       }
     }
-    _lastPeerSignalAt = _now();
+    _lastPeerSignalAt = _elapsedNow();
     if (_heartbeatTimer != null) _peerConfirmedAfterConnect = true;
   }
 
@@ -2634,7 +2633,7 @@ class CallService {
     if (capture.isEmpty) {
       _peerMediaResumedAt = null;
     } else if (c.peerCapture?.isEmpty == true) {
-      _peerMediaResumedAt = _now();
+      _peerMediaResumedAt = _elapsedNow();
     }
     _media?.observePeerAudioCapture(capture.audio);
     _set(c.copyWith(peerCapture: capture, peerCaptureAtMs: at));
@@ -2750,7 +2749,7 @@ class CallService {
         _relayRebuildInProgress ||
         _mediaRepair?.epoch == _mediaOperationEpoch ||
         (localRebuild == null &&
-            _currentRelayHandoverProbe(before, _now()) != null) ||
+            _currentRelayHandoverProbe(before, _elapsedNow()) != null) ||
         (_lateP2PBusy && _lateP2PAttempted)) {
       // A peer can become active first and request repair while this side is
       // still opening its initial media channel (Apple TCC prompts make that
@@ -2800,7 +2799,7 @@ class CallService {
     final repair = (
       epoch: epoch,
       networkVersion: networkVersion,
-      until: _now().add(
+      until: _elapsedNow().add(
         before.media.video || before.media.screen
             ? kCallVisualMediaStartTimeout
             : kCallMediaStartTimeout,
@@ -2847,7 +2846,7 @@ class CallService {
     if (!repaired && actual == null) {
       // The OS may already have switched networks while the notification
       // to the node is still queued. A failed rebuild can finish in that gap.
-      final handover = _observedNetworkHandover(networkVersion, _now());
+      final handover = _observedNetworkHandover(networkVersion, _elapsedNow());
       if (cur.transport == CallTransportKind.relay ||
           (handover && _isActiveDirectCall(cur))) {
         if (_relayRebuildAdmission != null) return;
@@ -3007,7 +3006,7 @@ class CallService {
         call.status != CallStatus.active ||
         pending.network != _lastObservedOverlayAdmissionNetwork ||
         pending.network != _overlayAdmissionNetwork ||
-        !_now().isBefore(pending.until)) {
+        !_elapsedNow().isBefore(pending.until)) {
       return;
     }
     _pendingHandoverHealth = null;
@@ -3021,7 +3020,7 @@ class CallService {
           current.peer != call.peer ||
           current.peerDevice != call.peerDevice ||
           pending.network != _overlayAdmissionNetwork ||
-          !_now().isBefore(pending.until)) {
+          !_elapsedNow().isBefore(pending.until)) {
         return null;
       }
       return current;
@@ -3185,7 +3184,7 @@ class CallService {
     final retryAt = trigger == _RelayRetryTrigger.closedDirect || peerLostDirect
         ? retry.until
         : retry.preservedRetryAt;
-    final retryBy = retryAt != null && _now().isBefore(retryAt) ? retryAt : null;
+    final retryBy = retryAt != null && _elapsedNow().isBefore(retryAt) ? retryAt : null;
     _cancelRelayCandidateRetry();
     if (_peerRelayWake == _PeerRelayWake.requested) {
       _peerRelayWake = _PeerRelayWake.used;
@@ -3226,11 +3225,11 @@ class CallService {
       return pending.future;
     }
     if (_relayCandidateRetry?.callId == callId &&
-        _now().isBefore(_relayCandidateRetry!.until)) {
+        _elapsedNow().isBefore(_relayCandidateRetry!.until)) {
       return Future.value();
     }
     final connections = _relayConnectionGeneration;
-    final livenessUntil = _now().add(kCallMediaStartTimeout);
+    final livenessUntil = _elapsedNow().add(kCallMediaStartTimeout);
     _cancelRelayCandidateRetry();
     if (rebuilding) _livenessProbeToken = null;
     late final Future<void> future;
@@ -3396,7 +3395,7 @@ class CallService {
       // A candidate can be locally admitted while its peer echo is late or
       // absent. The old engine still owns its route. Keep it alive and bound
       // retries instead of ending a call on an unproven replacement path.
-      final now = _now();
+      final now = _elapsedNow();
       // A probe can fail while the replacement path is still coming up.
       // Keep the scheduled opportunity, including when it elapsed during
       // this attempt. The following attempt returns to the normal cadence.
@@ -3470,7 +3469,7 @@ class CallService {
   }) async {
     if (_relayFallbackFlight != null ||
         (_relayCandidateRetry?.callId == call.callId &&
-            _now().isBefore(_relayCandidateRetry!.until)) ||
+            _elapsedNow().isBefore(_relayCandidateRetry!.until)) ||
         call.transport != CallTransportKind.p2p ||
         call.localPosture != CallPosture.direct ||
         call.peerPosture != CallPosture.direct) {
@@ -3530,7 +3529,7 @@ class CallService {
         expectedSince == null) {
       return false;
     }
-    var since = call.connectedAt ?? call.startedAt;
+    var since = _callReceiveFloor;
     if (routeStartedAt != null && routeStartedAt.isAfter(since)) {
       since = routeStartedAt;
     }
@@ -3542,7 +3541,7 @@ class CallService {
     // A new receive session or unmute must first establish actual audio.
     // Old counters cannot shorten startup grace on the replacement route.
     return !audioRx.isBefore(since) &&
-        _now().difference(audioRx) >= kCallDirectSessionSilence;
+        _elapsedNow().difference(audioRx) >= kCallDirectSessionSilence;
   }
 
   void _finishMediaWatchdogCheck() {
@@ -3604,8 +3603,8 @@ class CallService {
           routeStartedAt: audioFloor,
         );
 
-    if (!_now().isBefore(checkUntil) ||
-        _now().difference(handoverAt) < kCallDirectSessionSilence ||
+    if (!_elapsedNow().isBefore(checkUntil) ||
+        _elapsedNow().difference(handoverAt) < kCallDirectSessionSilence ||
         !stillOnHandover() ||
         media.isRepairingReceiveSession ||
         !stalled(call, cachedAudio)) {
@@ -3671,7 +3670,7 @@ class CallService {
       epoch = ++_mediaOperationEpoch;
       final retiredCheck = _retireLateP2PCheck();
       final handoverUntil = handoverAt.add(kCallLivenessTimeout);
-      final probeUntil = _now().add(kCallMediaStartTimeout);
+      final probeUntil = _elapsedNow().add(kCallMediaStartTimeout);
       final probe = (
         epoch: epoch,
         networkVersion: networkVersion,
@@ -3683,13 +3682,13 @@ class CallService {
       try {
         refreshed = await media.refreshRelayRoute(
           canCommit: () async {
-            if (ownedCall() == null || !_now().isBefore(probe.until)) {
+            if (ownedCall() == null || !_elapsedNow().isBefore(probe.until)) {
               return false;
             }
             final latest = await readAudio();
             final live = ownedCall();
             if (live == null || latest == null) return false;
-            final now = _now();
+            final now = _elapsedNow();
             if (!now.isBefore(probe.until)) return false;
             originalRelayRecovered =
                 !latest.isBefore(handoverAt) &&
@@ -3711,7 +3710,7 @@ class CallService {
           // Admission during the probe also counts. Allow one probe retry,
           // but keep observing actual audio even after that retry fails.
           _relayHandover =
-              !refreshed && ownedCall() != null && _now().isBefore(checkUntil)
+              !refreshed && ownedCall() != null && _elapsedNow().isBefore(checkUntil)
               ? (
                   at: handoverAt,
                   localNetworkChanged: handover.localNetworkChanged,
@@ -3735,7 +3734,7 @@ class CallService {
 
     // Spend at most one early rebuild per handover.
     _relayHandover = null;
-    final ageMs = _now().difference(latestRxAt).inMilliseconds;
+    final ageMs = _elapsedNow().difference(latestRxAt).inMilliseconds;
     devLog(
       () =>
           'xVeil[call-media]: relay handover audio stalled — early repair '
@@ -3761,7 +3760,7 @@ class CallService {
     // silence interval has elapsed. Use it only to ask for current admission.
     final early = !_directSessionSilent(call);
     if (early &&
-        (handoverDeadline == null || !_now().isBefore(handoverDeadline))) {
+        (handoverDeadline == null || !_elapsedNow().isBefore(handoverDeadline))) {
       return;
     }
     final networkVersion = _networkObservationVersion;
@@ -3793,8 +3792,8 @@ class CallService {
         retry != null &&
         retry.callId == call.callId &&
         retry.handoverLiveness == null &&
-        _now().isBefore(retry.until) &&
-        _now().difference(retry.failedAt) >= _mediaWatchdogInterval;
+        _elapsedNow().isBefore(retry.until) &&
+        _elapsedNow().difference(retry.failedAt) >= _mediaWatchdogInterval;
 
     if (!canAdvanceRetry && _establishedAudioReceiveStalled(call)) {
       _mediaWatchdogCheckBusy = true;
@@ -3829,12 +3828,12 @@ class CallService {
           () =>
               'xVeil[call-media]: established direct audio stalled — '
               'early relay recovery call=${call.callId} '
-              'native_age=${_now().difference(latestRxAt!).inMilliseconds}ms',
+              'native_age=${_elapsedNow().difference(latestRxAt!).inMilliseconds}ms',
         );
         await _recoverSilentDirect(
           current,
           origin: CallRelayRecoveryOrigin.establishedAudioStalled,
-          confirmedAudioSilence: _now().difference(latestRxAt),
+          confirmedAudioSilence: _elapsedNow().difference(latestRxAt),
         );
         return;
       }
@@ -3913,7 +3912,7 @@ class CallService {
     if (networkChangedAt != null && sameHandover()) {
       final network = _overlayAdmissionNetwork;
       final until = networkChangedAt.add(kCallLivenessTimeout);
-      if (_directLossReportedOnNetwork != network && _now().isBefore(until)) {
+      if (_directLossReportedOnNetwork != network && _elapsedNow().isBefore(until)) {
         _directLossReportedOnNetwork = network;
         _pendingHandoverHealth ??= (
           callId: current.callId,
@@ -3935,7 +3934,7 @@ class CallService {
       origin: early
           ? CallRelayRecoveryOrigin.networkHandover
           : CallRelayRecoveryOrigin.directSessionClosed,
-      retryBy: early && _now().isBefore(handoverDeadline!)
+      retryBy: early && _elapsedNow().isBefore(handoverDeadline!)
           ? handoverDeadline
           : null,
     );
@@ -4594,7 +4593,7 @@ class CallService {
   /// dropped off the network without sending a graceful `end`.
   void _startHeartbeat({bool peerAlreadyConfirmed = false}) {
     _cancelHeartbeat();
-    _lastPeerSignalAt = _now();
+    _lastPeerSignalAt = _elapsedNow();
     _peerConfirmedAfterConnect = peerAlreadyConfirmed;
     _mediaWatchdogTimer = Timer.periodic(_mediaWatchdogInterval, (_) {
       final call = _current;
@@ -4625,7 +4624,7 @@ class CallService {
           : kCallStartupLivenessTimeout;
       // The lost route can still recover while awaiting admission or opening
       // its replacement. Each phase has a deadline. Keep sending health.
-      final now = _now();
+      final now = _elapsedNow();
       if (!_holdLivenessForRecovery(c, now) &&
           alive != null &&
           now.difference(alive) > timeout) {
@@ -4728,9 +4727,9 @@ class CallService {
             cur.peerDevice != call.peerDevice) {
           return;
         }
-        final now = _now();
+        final now = _elapsedNow();
         if (fresh != null &&
-            (fresh.isAfter(now) || fresh.isBefore(cur.startedAt))) {
+            (fresh.isAfter(now) || fresh.isBefore(_callStartedElapsed ?? now))) {
           fresh = null;
         }
         // Activity may have arrived while the snapshot was pending.
@@ -4779,7 +4778,7 @@ class CallService {
         fallback.peer == call.peer) {
       return (until: fallback.livenessUntil, future: fallback.future);
     }
-    final probe = _currentRelayHandoverProbe(call, _now());
+    final probe = _currentRelayHandoverProbe(call, _elapsedNow());
     if (probe != null) return probe;
     final retry = _relayCandidateRetry;
     final wait = retry?.handoverLiveness;
@@ -4812,7 +4811,7 @@ class CallService {
     // The old path can fail before the new network admits a session. A started
     // candidate and a retry deferred by that change share the original budget.
     while (identical(_livenessProbeToken, token)) {
-      final remaining = until.difference(_now());
+      final remaining = until.difference(_elapsedNow());
       if (remaining <= Duration.zero) return;
       final pending = _pendingRelayRecovery(call);
       if (pending == null) return;
@@ -4898,7 +4897,7 @@ class CallService {
     // Lack of media alone then cannot request a rebuild or a route change.
     // The direct-session query still runs and can confirm actual closure.
     if (!ignoreCapturePosture && call.peerCapture?.isEmpty == true) return false;
-    var since = call.connectedAt ?? call.startedAt;
+    var since = _callReceiveFloor;
     final sessionStart = media?.receiveSessionStartedAt;
     if (sessionStart != null && sessionStart.isAfter(since)) {
       since = sessionStart;
@@ -4909,7 +4908,7 @@ class CallService {
     final aggregateSince = anyRx != null && anyRx.isAfter(since)
         ? anyRx
         : since;
-    if (_now().difference(aggregateSince) >= after) return true;
+    if (_elapsedNow().difference(aggregateSince) >= after) return true;
     final expectedSince = _peerAudioExpectedSince;
     if (media == null ||
         !media.hasAudioReceiveTelemetry ||
@@ -4920,7 +4919,7 @@ class CallService {
     if (expectedSince.isAfter(since)) since = expectedSince;
     final audioRx = media.lastAudioRxAt;
     if (audioRx != null && audioRx.isAfter(since)) since = audioRx;
-    return _now().difference(since) >= after;
+    return _elapsedNow().difference(since) >= after;
   }
 
   void _set(Call call) {
@@ -4928,6 +4927,13 @@ class CallService {
     // an offer arriving through the relayed lane, a media start finishing —
     // would put `_current` back and undo the boundary above.
     if (_disposed) return;
+    if (_current?.callId != call.callId) {
+      _callStartedElapsed = _elapsedNow();
+      _callConnectedElapsed = null;
+    }
+    if (call.connectedAt != null && _callConnectedElapsed == null) {
+      _callConnectedElapsed = _elapsedNow();
+    }
     if (call.status == CallStatus.active && call.mediaStartedAt == null) {
       call = call.copyWith(mediaStartedAt: _now());
     }
@@ -4944,7 +4950,7 @@ class CallService {
               call.status == CallStatus.active &&
               call.transport == CallTransportKind.relay
           ? (
-              at: _now(),
+              at: _elapsedNow(),
               localNetworkChanged: false,
               failedProbeGeneration: null,
               probeRetrySpent: false,
@@ -4975,7 +4981,7 @@ class CallService {
       if (_peerVideoExpectedSince == null ||
           previous?.video != call.peerCapture?.video ||
           previous?.screen != call.peerCapture?.screen) {
-        _peerVideoExpectedSince = _now();
+        _peerVideoExpectedSince = _elapsedNow();
         _lastVideoRepairAt = null;
       }
     } else {
@@ -4986,7 +4992,7 @@ class CallService {
     // A real unmute gets a full startup grace before requesting route repair.
     if (call.peerCapture?.audio == true) {
       if (_peerAudioExpectedSince == null) {
-        var since = _now();
+        var since = _elapsedNow();
         final previous = _current;
         final media = _media;
         final audioRx = media?.lastAudioRxAt;
@@ -5006,7 +5012,7 @@ class CallService {
             call.media.audio &&
             media?.hasAudioReceiveTelemetry == true &&
             audioRx != null) {
-          var floor = call.connectedAt ?? call.startedAt;
+          var floor = _callReceiveFloor;
           final sessionStart = media?.receiveSessionStartedAt;
           if (sessionStart != null && sessionStart.isAfter(floor)) {
             floor = sessionStart;
@@ -5275,6 +5281,8 @@ class CallService {
       );
     }
     _current = null;
+    _callStartedElapsed = null;
+    _callConnectedElapsed = null;
     // Belt and braces with the media controller's own clear: this path also
     // runs for a call whose media never came up, where there is no controller
     // to do it and a stale prompt would outlive the call that raised it.
@@ -5398,9 +5406,11 @@ final callServiceProvider = Provider<CallService>((ref) {
   final audioProcessing = transport is VeilFlutterTransport
       ? ref.watch(callNoiseSuppressionProvider)
       : null;
+  final elapsedNow = startElapsedClock();
   final media = transport is VeilFlutterTransport
       ? VeilCallMediaController(
           transport,
+          elapsedNow: elapsedNow,
           audioProcessingReady: audioProcessing!.ready,
         )
       : null;
@@ -5410,6 +5420,7 @@ final callServiceProvider = Provider<CallService>((ref) {
   }
   final svc = CallService(
     messaging,
+    elapsedNow: elapsedNow,
     media: media ?? _UnavailableCallMediaController(),
     callSlot: ref.read(callSlotProvider),
     loadFinishedCalls: ref.read(storageProvider).callLogEntries,

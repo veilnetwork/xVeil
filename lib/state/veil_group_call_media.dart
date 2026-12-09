@@ -1428,16 +1428,26 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     );
     // Forward measured state before the transport floor override and without
     // waiting for SDK IPC. A cold reservation is not measured audio damage.
-    engine.setAudioSourcePressure(
-      _sourcePressure.measuredAudioPressure,
+    final pressureStamp = projectElapsedMediaSample(
       sampledAt: now,
       growthHoldStartedAt: _sourcePressure.growthHoldStartedAt,
+      elapsedNow: _elapsedNow(),
+      wallNow: _now(),
     );
+    if (pressureStamp == null) {
+      engine.setAudioSourcePressure(null);
+    } else {
+      engine.setAudioSourcePressure(
+        _sourcePressure.measuredAudioPressure,
+        sampledAt: pressureStamp.sampledAt,
+        growthHoldStartedAt: pressureStamp.growthHoldStartedAt,
+      );
+    }
     final pressure = sendExpected && _sourcePriority.floor
         ? true
         : measuredPressure;
     _sourcePressured = pressure;
-    if (pressure == null || _sourceFeedbackPending) return;
+    if (pressureStamp == null || pressure == null || _sourceFeedbackPending) return;
     final epoch = _mediaEpoch;
     bool currentEngine() => _engine == engine && _mediaEpoch == epoch;
     _sourceFeedbackPending = true;
@@ -1445,8 +1455,8 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
       Future<bool>.sync(
             () => _transport.reportLocalSourcePressure(
               pressured: pressure,
-              sampledAt: now,
-              growthHoldStartedAt: _sourcePressure.growthHoldStartedAt,
+              sampledAt: pressureStamp.sampledAt,
+              growthHoldStartedAt: pressureStamp.growthHoldStartedAt,
             ),
           )
           .then<void>(

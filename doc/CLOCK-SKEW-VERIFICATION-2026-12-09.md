@@ -308,3 +308,33 @@ is applied after a corrected clock without restarting. Static analysis is
 clean. This is recovery from clock errors, not elimination of the remaining
 calendar-based event eligibility and conflict ordering. No physical device
 or production network test, release, or seed update in this cycle.
+
+### Direct-call active-session and media clock boundary
+
+The direct-call FSM and production media controller now share one
+Stopwatch-backed elapsed clock. Call-start/connection receive floors,
+peer liveness, native snapshot checks, audio/video repair, P2P/relay
+handover and retry deadlines, and local finished-call retention use it.
+The displayed call-history timestamps and signed/serialized wire timestamps
+remain wall-clock values; existing offer admission is unchanged. Media
+receive counters, native audio age, quality sampling, feedback lifetimes
+and repair pacing consistently use the same elapsed domain.
+
+The local native engine and SDK source-pressure ABI still expect Unix-time
+samples. Direct and group controllers now project their elapsed sample and
+hold start into the current wall clock at this boundary, preserving their
+actual ages and original hold duration. The native freshness checks are
+unchanged. A clock correction while an old IPC sample is in flight may
+still make it fail closed; a later normal sample recovers. No dependency
+changes were required.
+
+Fourteen active-call correction cases verify that flowing media does not
+cause a false timeout/repair and that real silence still reaches the
+ordinary timeout, including a reverse correction. Tests also verify native
+snapshot timing, media timestamp projection at all signed offsets, and
+unchanged group growth-hold duration across a ten-year correction.
+Six related test files pass (1070 tests); analyzer is clean. This remains
+an application/media simulation rather than a physical call or native
+transport interoperability test. Remote signed state ordering, certificate
+validity and native delivery lifetime remain separate work. No release,
+seed deployment or host clock change.
