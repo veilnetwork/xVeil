@@ -629,3 +629,31 @@ processes and the Flutter tester exited after teardown. This validates
 the application-clock delivery regression with the new native binary,
 not actual physical suspend/resume or OS-clock drift on other devices.
 No production seeds or releases were modified.
+
+### Real application-clock file transfers
+
+Two independent application worker processes and three isolated native
+relays transferred files using the ordinary send and requested download
+paths. The receiving worker initially did not have the file, and a
+different deterministic 256 KiB binary payload was generated for each
+exchange. The test compared every received byte against the source.
+After the reference transfer, worker C applied each of the fourteen
+positive and negative offsets while worker A retained the reference
+clock. A file was sent and downloaded in each direction at each offset.
+
+All 29 transfers (7,602,176 bytes in total) succeeded, including both
+directions at ten years of application-calendar disagreement. The test
+completed in 54 seconds and static analysis passed. Both workers,
+their Flutter testers, the parent tester and all three relays were
+verified exited. The native Veil and hidden-volume artifact hashes and
+source revisions were checked before the run.
+
+```sh
+TMPDIR=/private/tmp/ flutter test --no-pub \
+  test/e2e/application_clock_file_process_e2e_test.dart
+```
+
+This proves real file-content availability and integrity at each
+application-clock offset. It is not a throughput benchmark, does not
+correct the clock in the middle of an individual download, and does not
+change the actual native or OS clock. No public seed or release changed.
