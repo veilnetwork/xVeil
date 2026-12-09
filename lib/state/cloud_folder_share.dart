@@ -247,12 +247,14 @@ class CloudFolderShareHost {
     })
     send,
     DateTime Function()? now,
+    Duration Function()? elapsed,
     int egressBudgetBytes = defaultEgressBudgetBytes,
     Duration egressWindow = defaultEgressWindow,
     int maxConcurrentServes = defaultMaxConcurrentServes,
     // ignore: prefer_initializing_formals
   }) : _send = send,
        _now = now ?? DateTime.now,
+       _elapsed = elapsed ?? _startElapsed(),
        // ignore: prefer_initializing_formals
        _egressBudgetBytes = egressBudgetBytes,
        // ignore: prefer_initializing_formals
@@ -332,6 +334,12 @@ class CloudFolderShareHost {
   final CloudFolderCapability capability;
   final CloudFolderShareStorage storage;
   final DateTime Function() _now;
+  final Duration Function() _elapsed;
+
+  static Duration Function() _startElapsed() {
+    final stopwatch = Stopwatch()..start();
+    return () => stopwatch.elapsed;
+  }
   final Future<void> Function({
     required Uint8List servicePublicKey,
     required Uint8List targetAppId,
@@ -352,7 +360,7 @@ class CloudFolderShareHost {
   final Duration _egressWindow;
   final ServeAdmission _admission;
   final Set<String> _seenNonces = <String>{};
-  DateTime? _windowStart;
+  Duration? _windowStart;
   int _spentBytes = 0;
 
   int get revision => _listing.revision;
@@ -381,9 +389,11 @@ class CloudFolderShareHost {
   /// A tumbling window rather than anything cleverer: the point is a ceiling
   /// that legitimate use cannot reach, not fair queueing.
   bool _charge(int bytes) {
-    final now = _now();
+    // This is a process-local budget interval, not capability validity.
+    // The capability's signed expiry still uses the calendar clock.
+    final now = _elapsed();
     final start = _windowStart;
-    if (start == null || now.difference(start) >= _egressWindow) {
+    if (start == null || now - start >= _egressWindow) {
       _windowStart = now;
       _spentBytes = 0;
     }

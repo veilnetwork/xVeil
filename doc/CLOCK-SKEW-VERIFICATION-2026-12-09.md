@@ -749,3 +749,34 @@ document/bridge regression and static analysis also passed.
 The result verifies deferred recovery with actual storage and native
 transport, not independent OS clock skew or removal of the signed
 state-calendar eligibility rule.
+
+### Linked-device chat history and edits on native transport
+
+Three independent application processes used the real embedded nodes
+and three isolated local relays. A and B were linked to one identity
+through ordinary adoption; C was an accepted contact. B underwent all
+fourteen signed application-clock offsets, while A and C remained on
+the reference clock. At each offset an ordinary A→C message and C→A
+message appeared exactly once on all three devices, retaining their
+original IDs; an edit initiated on A also converged to the same body and
+ID on all three. After correcting B's clock and restarting its process,
+all 29 distinct messages (including the reference) and all 15 edits
+remained correctly stored with no duplicate IDs.
+
+The native process test passed in 67 seconds. All worker and relay
+processes exited and the artifact provenance was verified. This
+establishes the linked receiver's live and cold history convergence
+under the application-clock matrix. It does not exercise B originating
+messages while skewed, or the separate native/OS calendar.
+
+### Shared-folder egress accounting
+
+The local shared-folder rate window now advances using a process elapsed
+Stopwatch rather than calendar subtraction. Capability expiration,
+authorization, byte limits and concurrency limits are unchanged. The
+existing quota regression uses a stationary calendar and an independent
+elapsed counter to verify normal window turnover. The complete
+folder-share and capability regression selection passed 118 tests,
+including existing expiration tests. Static analysis passed for both
+this change and the linked history stand. No release or production seed
+changes.

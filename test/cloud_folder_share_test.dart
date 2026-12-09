@@ -815,13 +815,15 @@ void main() {
         // link means. The budget is the ceiling on THAT — set here far below the
         // production one so the test does not have to move 32 MiB.
         final fixture = await buildFolder(fileCount: 1);
-        var clock = DateTime(2030);
+        final clock = DateTime(2030);
+        var elapsed = Duration.zero;
         var answers = 0;
         final host = CloudFolderShareHost(
           capability: fixture.capability,
           storage: fixture.storage,
           listing: fixture.listing,
           now: () => clock,
+          elapsed: () => elapsed,
           egressBudgetBytes: 2000,
           egressWindow: const Duration(minutes: 1),
           send:
@@ -854,7 +856,7 @@ void main() {
         // The window turns over and the share serves again — this is a
         // ceiling on a rate, not a share that breaks the first time it is
         // leaned on.
-        clock = clock.add(const Duration(minutes: 2));
+        elapsed += const Duration(minutes: 2);
         await host.serve(await askedListing(fixture.capability, nonces));
         expect(answers, spent + 1);
       },
