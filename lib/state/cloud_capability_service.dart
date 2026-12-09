@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart' as crypto;
 
 import '../core/ids.dart';
 import '../core/local_expiry_bound.dart';
+import '../core/continuous_elapsed_clock.dart';
 import '../core/error_journal.dart';
 import '../core/async_tasks.dart';
 import '../core/async_read_scope.dart';
@@ -467,7 +468,7 @@ class CloudCapabilityService implements ArchiveCloud {
     Duration folderClientTimeout = const Duration(seconds: 30),
     Duration fileClientTimeout = const Duration(seconds: 30),
   }) : _now = now ?? DateTime.now,
-       _elapsed = elapsed ?? _startElapsed(),
+       _elapsed = elapsed ?? startContinuousElapsedClock(),
        _random = random ?? Random.secure(),
        // ignore: prefer_initializing_formals
        _folderClientTimeout = folderClientTimeout,
@@ -496,11 +497,6 @@ class CloudCapabilityService implements ArchiveCloud {
   final CloudCapabilityNetworkPort _network;
   final DateTime Function() _now;
   final Duration Function() _elapsed;
-  static Duration Function() _startElapsed() {
-    final stopwatch = Stopwatch()..start();
-    return () => stopwatch.elapsed;
-  }
-
   // A host endpoint can be replaced while the service lives. Share lifetimes
   // must survive that replacement and must not be reset by a listing refresh.
   final _hostLifetimes = <String, LocalExpiryBound>{};

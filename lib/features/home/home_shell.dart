@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/log.dart';
+import '../../core/continuous_elapsed_clock.dart';
 
 import '../../state/local_ipc_recovery.dart';
 import '../../state/app_update_controller.dart';
@@ -53,7 +54,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   int _tab = 0;
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   final _delegationSchedule = DelegationRenewalSchedule<IdentityLease>();
-  final _delegationClock = Stopwatch()..start();
+  final _delegationClock = startContinuousElapsedClock();
   Timer? _delegationRetryTimer;
   bool _delegationPromptRunning = false;
   bool _startupDialogsRunning = false;
@@ -99,7 +100,6 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   @override
   void dispose() {
     _delegationRetryTimer?.cancel();
-    _delegationClock.stop();
     super.dispose();
   }
 
@@ -142,7 +142,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       lease: ref.read(appControllerProvider.notifier).leaseIdentity(),
       health: health,
       canPrompt: allowInteractive && ModalRoute.of(context)?.isCurrent == true,
-      now: _delegationClock.elapsed,
+      now: _delegationClock(),
     );
     if (offer == DelegationRenewalOffer.none) return;
 

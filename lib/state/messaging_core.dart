@@ -10,6 +10,7 @@ import 'package:uuid/uuid.dart';
 import '../core/async_read_scope.dart';
 import '../core/ids.dart';
 import '../core/local_showing_clock.dart';
+import '../core/elapsed_clock.dart';
 import '../core/filesystem_errors.dart';
 import '../core/async_tasks.dart';
 import '../core/diagnostic_journal.dart';
@@ -254,11 +255,7 @@ class MessagingService {
   // drives both clocks in tests unless the retry clock is also supplied.
   final DateTime Function() _retryNow;
 
-  static DateTime Function() _startRetryClock() {
-    final start = DateTime.now();
-    final elapsed = Stopwatch()..start();
-    return () => start.add(elapsed.elapsed);
-  }
+  static DateTime Function() _startRetryClock() => startElapsedClock();
 
   final VeilTransport _transport;
   final Storage _storage;

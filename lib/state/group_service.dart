@@ -33,6 +33,7 @@ import '../core/diagnostic_space_discovery.dart';
 import '../core/delegation_calendar_guard.dart';
 import '../core/ids.dart';
 import '../core/local_showing_clock.dart';
+import '../core/continuous_elapsed_clock.dart';
 import '../core/log.dart';
 import '../domain/clear_policy.dart';
 import '../domain/sovereign_recovery.dart';
@@ -11065,7 +11066,7 @@ class GroupService implements ArchiveGroups {
 
   final _spaceShowingTails = <String, Future<void>>{};
   final _spaceShowingClock = LocalShowingClock<(String, String)>();
-  final _spaceShowingElapsed = Stopwatch()..start();
+  final _spaceShowingElapsed = startContinuousElapsedClock();
 
   /// Independent elapsed seam for the local presentation policy. Older tests
   /// that supplied only a wall clock keep their original deterministic clock.
@@ -11073,7 +11074,7 @@ class GroupService implements ArchiveGroups {
   int Function()? debugShowingElapsedMs;
 
   int _showingElapsedMs() => debugShowingElapsedMs?.call() ??
-      debugWallClockMs?.call() ?? _spaceShowingElapsed.elapsedMilliseconds;
+      debugWallClockMs?.call() ?? _spaceShowingElapsed().inMilliseconds;
 
   Future<int?> localSpaceHideAfterReadMs(NodeId spaceId) async {
     final raw = await _storage.getSetting(_localHideAfterReadKey(spaceId));
@@ -24458,7 +24459,6 @@ class GroupService implements ArchiveGroups {
       failureStack = stack;
     }
     _spaceShowingClock.clear();
-    _spaceShowingElapsed.stop();
     changes.dispose();
     feedAccessChanges.dispose();
     // Consumer pauses must not retain this identity's storage during shutdown.

@@ -1216,3 +1216,41 @@ cloud capability/folder regression passed, then eight focused boundary,
 restore and withdrawal tests passed after the safe duration-projection
 arithmetic refinement. Static analysis was clean. No system clock
 change, deployment or release.
+
+### Sleep-inclusive monotonic intervals
+
+The shared process-relative elapsed clock now uses the continuous
+system clock when its platform API and ABI are available: Darwin
+`clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)`, Linux/Android
+`clock_gettime(CLOCK_BOOTTIME)`, and Windows 10/11
+`QueryInterruptTimePrecise`. These are not UTC readings. The elapsed
+origin still belongs to the process and is never serialized as a
+calendar timestamp. Other platforms or a failed/discontinuous native
+reader use a stopwatch anchored at the last observed elapsed reading,
+with no wall-clock substitution and no backward movement.
+
+The helper covers the existing messaging retry, mailbox, cloud, P2P,
+ratchet and call elapsed consumers, as well as credential calendar
+continuity and renewal retry, hosted share lifetime and group
+presentation-only showing duration. Existing wire/calendar timestamps
+and signed validity checks remain unchanged. A simulated ten-hour
+suspend (native clock advances while the process stopwatch remains
+paused) does not by itself demand date confirmation; a later two-minute
+calendar discrepancy still does.
+
+Sources for the system API semantics:
+- https://developer.apple.com/documentation/kernel/1646199-mach_continuous_time
+- https://www.man7.org/linux/man-pages/man2/clock_gettime.2.html
+- https://learn.microsoft.com/en-us/windows/win32/sysinfo/interrupt-time
+- https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryinterrupttimeprecise
+- https://developer.android.com/reference/android/os/SystemClock
+
+The real macOS native clock was exercised within Flutter. Android NDK
+compile-time assertions verified timespec size, member offset and
+CLOCK_BOOTTIME on armv7, arm64, x64 and ia32. Actual Android and Windows
+native execution has not yet been tested. The 44 focused clock/renewal
+tests, 539 adjacent service/media/presentation tests, 117 clock-matrix
+tests, and 28 final focused lifetime/renewal tests passed. Static
+analysis clean. No device was suspended, no OS clock or release changed.
+Cold process restart still requires boot-continuity evidence before
+persisted relative age can be trusted.

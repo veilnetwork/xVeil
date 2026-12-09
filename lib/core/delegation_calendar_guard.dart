@@ -1,3 +1,5 @@
+import 'continuous_elapsed_clock.dart';
+
 typedef DelegationClockReading = ({DateTime wall, Duration elapsed});
 
 /// Local continuity evidence only. It cannot prove the initial OS clock
@@ -10,12 +12,7 @@ class DelegationCalendarGuard {
     Duration Function()? elapsed,
     this.tolerance = const Duration(minutes: 1),
   }) : _wall = wall ?? DateTime.now,
-       _elapsed = elapsed ?? _startElapsed();
-
-  static Duration Function() _startElapsed() {
-    final stopwatch = Stopwatch()..start();
-    return () => stopwatch.elapsed;
-  }
+       _elapsed = elapsed ?? startContinuousElapsedClock();
 
   final DateTime Function() _wall;
   final Duration Function() _elapsed;

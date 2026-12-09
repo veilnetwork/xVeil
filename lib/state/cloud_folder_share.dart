@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import '../core/serve_admission.dart';
 import '../core/local_expiry_bound.dart';
+import '../core/continuous_elapsed_clock.dart';
 import '../domain/cloud_capability.dart';
 import '../domain/content_manifest.dart';
 
@@ -256,7 +257,7 @@ class CloudFolderShareHost {
     // ignore: prefer_initializing_formals
   }) : _send = send,
        _now = now ?? DateTime.now,
-       _elapsed = elapsed ?? _startElapsed(),
+       _elapsed = elapsed ?? startContinuousElapsedClock(),
        // ignore: prefer_initializing_formals
        _egressBudgetBytes = egressBudgetBytes,
        // ignore: prefer_initializing_formals
@@ -342,10 +343,6 @@ class CloudFolderShareHost {
   final Duration Function() _elapsed;
   late final LocalExpiryBound _lifetime;
 
-  static Duration Function() _startElapsed() {
-    final stopwatch = Stopwatch()..start();
-    return () => stopwatch.elapsed;
-  }
   final Future<void> Function({
     required Uint8List servicePublicKey,
     required Uint8List targetAppId,
