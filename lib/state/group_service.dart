@@ -9023,9 +9023,13 @@ class GroupService implements ArchiveGroups {
             await _storage.deleteStoredFile(k);
           }
           await _serializedOn(_groupReadTails, spaceId.hex, () async {
-            final readFile = _groupReadFile(spaceId.hex);
-            if (await _storage.hasFile(readFile)) {
-              await _storage.deleteStoredFile(readFile);
+            for (final readFile in [
+              _groupReadFile(spaceId.hex),
+              _spaceFeedReadFile(spaceId),
+            ]) {
+              if (await _storage.hasFile(readFile)) {
+                await _storage.deleteStoredFile(readFile);
+              }
             }
           });
           _segmentIndex.remove(_key(spaceId));
@@ -15512,6 +15516,10 @@ class GroupService implements ArchiveGroups {
   String _spaceSubscriptionKey(NodeId spaceId) =>
       'space.subscription.v1:${spaceId.hex}';
   String _spaceFeedSeenKey(NodeId spaceId) => 'space.feed.seen:${spaceId.hex}';
+  String _spaceFeedReadFile(NodeId spaceId) => 'space.feed.read.positions.v1:${spaceId.hex}';
+  String _spaceFeedReadScope(SpacePostView post) => crypto.sha256.convert(
+    utf8.encode('${_postGeneration(post.root)}|${post.author.hex}'),
+  ).toString();
   static const String _spaceFeedTypesKey = 'space.feed.types.v1';
   static const String _spaceFeedHiddenStoreKey = 'space.feed.hidden.v1';
   static const int _maxHiddenSpaceFeedPosts = 4096;
@@ -20802,25 +20810,27 @@ class GroupService implements ArchiveGroups {
         '${_messageChainScope(manifest, message)}|${message.author.hex}',
       )).toString();
 
-  Future<Map<String, int>?> _loadGroupReadPositions(String gidHex) async {
-    final id = _groupReadFile(gidHex);
+  Future<Map<String, int>?> _loadGroupReadPositions(String gidHex) =>
+      _loadLogicalReadPositionsFile(_groupReadFile(gidHex));
+
+  Future<Map<String, int>?> _loadLogicalReadPositionsFile(String id) async {
     final bytes = await _storage.loadFile(id);
     if (bytes == null) {
       if (await _storage.hasFile(id)) {
-        throw StateError('Unreadable group read positions');
+        throw StateError('Unreadable logical read positions');
       }
       return null;
     }
     final raw = jsonDecode(utf8.decode(bytes));
     if (raw is! Map<String, dynamic>) {
-      throw const FormatException('Invalid group read positions');
+      throw const FormatException('Invalid logical read positions');
     }
     final positions = <String, int>{};
     final validScope = RegExp(r'^[0-9a-f]{64}$');
     for (final entry in raw.entries) {
       final seq = entry.value;
       if (!validScope.hasMatch(entry.key) || seq is! int || seq < 0) {
-        throw const FormatException('Invalid group read position');
+        throw const FormatException('Invalid logical read position');
       }
       positions[entry.key] = seq;
     }
@@ -20828,10 +20838,14 @@ class GroupService implements ArchiveGroups {
   }
 
   Future<void> _saveGroupReadPositions(String gidHex, Map<String, int> positions) =>
-      _storage.storeFile(
-        _groupReadFile(gidHex),
-        Uint8List.fromList(utf8.encode(jsonEncode(positions))),
-      );
+      _saveLogicalReadPositionsFile(_groupReadFile(gidHex), positions);
+
+  Future<void> _saveLogicalReadPositionsFile(
+    String id, Map<String, int> positions,
+  ) => _storage.storeFile(
+    id,
+    Uint8List.fromList(utf8.encode(jsonEncode(positions))),
+  );
 
   Future<List<GroupMessage>> _unreadGroupMessages(
     GroupBundle bundle, List<GroupMessage> messages,

@@ -389,6 +389,14 @@ class _PublicSubscriptions {
             _owner._spaceFeedSeenKey(spaceId),
             '',
           );
+          await _owner._serializedOn(
+            _owner._groupReadTails, spaceId.hex, () async {
+              final readFile = _owner._spaceFeedReadFile(spaceId);
+              if (await _owner._storage.hasFile(readFile)) {
+                await _owner._storage.deleteStoredFile(readFile);
+              }
+            },
+          );
           await _owner._storage.deleteStoredFile(
             _owner._publicSubscriptionSnapshotFileId(spaceId),
           );

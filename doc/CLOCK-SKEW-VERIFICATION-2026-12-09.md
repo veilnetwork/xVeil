@@ -1085,3 +1085,27 @@ Six focused group/transfer tests, 16 group-list/unread/preview tests,
 140 adjacent device-sync/notification/transfer tests, and four final
 group/purge tests passed. Static analysis was clean. No system clock,
 production seeds or release changed.
+
+### Space publication unread state
+
+Space feed paging and chronological display continue to use the existing
+bounded publication-date cursor. Reading the feed now records the highest
+visible publication-root sequence for each existing authenticated author
+chain/lifecycle generation, stored in a local logical read-position file.
+It does not use the chronological cursor to decide whether a new chain
+position was already read. Legacy local cursor records remain readable
+until the next explicit feed read. No new public-feed wire data or
+authorization policy is introduced.
+
+Both member and public-only subscription projections use this predicate.
+Local group/feed read state shares the same per-Space serialization lane.
+Unsubscribing from a public Space or purging a deleted Space removes the
+new local read file. The user's old publication dates remain unchanged.
+
+A real two-service test publishes and reads a post with a ten-year-forward
+calendar, then starts the publisher with its corrected clock and publishes
+a higher sequence with an earlier calendar date. The new publication
+remains unread on the receiver and after reopening its store, while
+chronological feed order is unchanged. The existing public-subscription,
+private encrypted post, paging and Space deletion tests pass (six final
+tests; clean analysis). No release or production change.

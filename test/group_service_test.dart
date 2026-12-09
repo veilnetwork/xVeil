@@ -20893,6 +20893,7 @@ void main() {
       expect(await readerService.spaceFeed(), isEmpty);
 
       expect(await readerService.unsubscribeFromPublicSpace(spaceId), isTrue);
+      expect(await readerStorage.hasFile('space.feed.read.positions.v1:${spaceId.hex}'), isFalse);
       expect(await readerService.publicSpaceSubscriptions(), isEmpty);
       expect(
         (await readerService.sweepSharedContentGarbage(
@@ -29713,6 +29714,68 @@ void main() {
     },
   );
 
+  test('clock stand: a new Space publication remains unread after calendar rollback', () async {
+    Future<void> drain() async {
+      for (var i = 0; i < 6; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+    final t0 = DateTime.utc(2026, 8, 3, 12).millisecondsSinceEpoch;
+    final forward = t0 + const Duration(days: 3650).inMilliseconds;
+    var wall = t0 - const Duration(hours: 1).inMilliseconds;
+    final sent = <String>[];
+    final local = FakeHvContainer().storage();
+    await local.open(password: 'pw', createIfMissing: true);
+    final reader = GroupService(local, _FakeSigner(owner),
+      send: (p, g, j) async => sent.add(j),
+    )..debugWallClockMs = () => wall;
+    addTearDown(reader.dispose);
+    final space = await reader.createSpace('feed read positions', visibility: SpaceVisibility.public);
+    expect(await reader.addControlOp(space, ControlOp.addMember,
+      target: bob, role: GroupRole.member,
+    ), isTrue);
+    await drain();
+    final publisherStorage = FakeHvContainer().storage();
+    await publisherStorage.open(password: 'pw', createIfMissing: true);
+    final publisher = GroupService(publisherStorage, _FakeSigner(bob),
+      send: (p, g, j) async => sent.add(j),
+    )..debugWallClockMs = () => forward;
+    addTearDown(publisher.dispose);
+    expect(await publisher.ingestSnapshot(sent.last), isTrue);
+    sent.clear();
+    expect(await publisher.publishSpacePost(space, body: 'old post'), isNotNull);
+    await drain();
+    wall = forward;
+    for (final delta in sent.toList()) { await reader.ingestSnapshot(delta); }
+    expect(await reader.unreadSpacePosts(space), 1);
+    await reader.markSpaceFeedSeen(space);
+    expect(await reader.unreadSpacePosts(space), 0);
+    final old = (await reader.postsOf(space)).single;
+    sent.clear();
+    // A fresh publisher process after a correction can sign a later chain
+    // position with a calendar date earlier than its previous publication.
+    final corrected = GroupService(publisherStorage, _FakeSigner(bob),
+      send: (p, g, j) async => sent.add(j),
+    )..debugWallClockMs = () => t0 + 60000;
+    addTearDown(corrected.dispose);
+    expect(await corrected.publishSpacePost(space, body: 'new post'), isNotNull);
+    await drain();
+    wall = t0 + 60000;
+    for (final delta in sent.toList()) { await reader.ingestSnapshot(delta); }
+    final unread = (await reader.unreadSpacePostViews(space)).single;
+    expect(unread.body, 'new post');
+    expect(unread.publishedAtMs, lessThan(old.publishedAtMs));
+    expect(unread.seq, greaterThan(old.seq));
+    // The sorting/paging cursor still reports the publication's calendar.
+    expect((await reader.postsOf(space)).last.body, 'old post');
+    final reopened = GroupService(local, _FakeSigner(owner))
+      ..debugWallClockMs = () => wall;
+    addTearDown(reopened.dispose);
+    expect((await reopened.unreadSpacePostViews(space)).single.body, 'new post');
+    await reopened.markSpaceFeedSeen(space);
+    expect(await reopened.unreadSpacePosts(space), 0);
+  });
+
   test('private Space posts stay epoch-encrypted on disk and wire', () async {
     final ownerStorage = FakeHvContainer().storage();
     await ownerStorage.open(password: 'pw', createIfMissing: true);
@@ -32867,6 +32930,9 @@ void main() {
         ),
         isNotNull,
       );
+      await service.markSpaceFeedSeen(spaceId);
+      final feedReadFile = 'space.feed.read.positions.v1:${spaceId.hex}';
+      expect(await storage.hasFile(feedReadFile), isTrue);
       expect(
         await recoveryService.ingestSnapshot(
           service.snapshotJson(
@@ -32961,6 +33027,7 @@ void main() {
       expect(await service.listSpaces(), isEmpty);
       expect(await storage.loadFile('group:${spaceId.hex}'), isNull);
       expect(await storage.hasFile(readFile), isFalse);
+      expect(await storage.hasFile(feedReadFile), isFalse);
       await service.applyMirroredGroupReadPosition(spaceId.hex, 'ab' * 32, 1);
       expect(await storage.hasFile(readFile), isFalse);
       final tombstone = await service.deletedSpaceTombstone(spaceId);

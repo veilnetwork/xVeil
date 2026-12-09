@@ -263,9 +263,14 @@ class _SpaceFeed {
 
   Future<List<SpacePostView>> unreadSpacePostViews(NodeId spaceId) async {
     final hidden = await _owner._hiddenSpaceFeedPosts();
-    final seen = SpaceFeedCursor.decode(
-      await _owner._storage.getSetting(_owner._spaceFeedSeenKey(spaceId)),
+    final positions = await _owner._loadLogicalReadPositionsFile(
+      _owner._spaceFeedReadFile(spaceId),
     );
+    final seen = positions == null
+        ? SpaceFeedCursor.decode(
+            await _owner._storage.getSetting(_owner._spaceFeedSeenKey(spaceId)),
+          )
+        : null;
     final posts = await _spaceFeedPostsForReadState(spaceId);
     final visible = <SpacePostView>[];
     for (final post in posts) {
@@ -275,8 +280,9 @@ class _SpaceFeed {
           post.author == _owner._signer.selfId ||
           (await _owner._storage.getContact(post.author))?.status ==
               ContactStatus.blocked ||
-          (seen != null &&
-              SpaceFeedCursor.fromView(post).compareTo(seen) <= 0)) {
+          (positions != null
+              ? post.seq <= (positions[_owner._spaceFeedReadScope(post)] ?? -1)
+              : seen != null && SpaceFeedCursor.fromView(post).compareTo(seen) <= 0)) {
         continue;
       }
       visible.add(post);
@@ -285,19 +291,44 @@ class _SpaceFeed {
   }
 
   Future<void> markSpaceFeedSeen(NodeId spaceId) async {
-    final posts = await _spaceFeedPostsForReadState(spaceId);
-    if (posts.isEmpty) return;
-    final latest = posts
-        .map(SpaceFeedCursor.fromView)
-        .reduce((left, right) => left.compareTo(right) >= 0 ? left : right);
-    final prior = SpaceFeedCursor.decode(
-      await _owner._storage.getSetting(_owner._spaceFeedSeenKey(spaceId)),
+    if (_owner._disposed) return;
+    await _owner._serializedOn(
+      _owner._groupReadTails, spaceId.hex, () async {
+        if (_owner._disposed) return;
+        final posts = await _spaceFeedPostsForReadState(spaceId);
+        if (posts.isEmpty || _owner._disposed) return;
+        final id = _owner._spaceFeedReadFile(spaceId);
+        final old = await _owner._loadLogicalReadPositionsFile(id);
+        final positions = <String, int>{...?old};
+        var changed = old == null;
+        for (final post in posts) {
+          if (post.author == _owner.selfId) continue;
+          final scope = _owner._spaceFeedReadScope(post);
+          if (post.seq > (positions[scope] ?? -1)) {
+            positions[scope] = post.seq;
+            changed = true;
+          }
+        }
+        if (_owner._disposed ||
+            await _owner.deletedSpaceTombstone(spaceId) != null) {
+          return;
+        }
+        if (changed) await _owner._saveLogicalReadPositionsFile(id, positions);
+        if (_owner._disposed) return;
+        // The old chronological cursor remains for older local builds. The
+        // feed's ordering/paging still uses this cursor, independently of read.
+        final latest = posts.map(SpaceFeedCursor.fromView)
+            .reduce((left, right) => left.compareTo(right) >= 0 ? left : right);
+        final prior = SpaceFeedCursor.decode(
+          await _owner._storage.getSetting(_owner._spaceFeedSeenKey(spaceId)),
+        );
+        if (prior == null || prior.compareTo(latest) < 0) {
+          await _owner._storage.putSetting(
+            _owner._spaceFeedSeenKey(spaceId), latest.encode(),
+          );
+        }
+        if (!_owner._disposed && changed) _owner.changes.value++;
+      },
     );
-    if (prior != null && prior.compareTo(latest) >= 0) return;
-    await _owner._storage.putSetting(
-      _owner._spaceFeedSeenKey(spaceId),
-      latest.encode(),
-    );
-    _owner.changes.value++;
   }
 }
