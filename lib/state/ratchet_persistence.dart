@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import '../core/elapsed_clock.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
 import '../data/node/ratchet_ffi.dart';
@@ -85,7 +86,15 @@ class RatchetPersistence {
     int dirtyBatch = 32,
     Duration coalesce = Duration.zero,
     PeerAuthorizationPersistence? peerAuthorization,
-  }) : this._(native, storage, dirtyBatch, coalesce, peerAuthorization);
+    DateTime Function()? elapsedNow,
+  }) : this._(
+         native,
+         storage,
+         dirtyBatch,
+         coalesce,
+         peerAuthorization,
+         elapsedNow ?? startElapsedClock(),
+       );
 
   RatchetPersistence._(
     this._native,
@@ -93,6 +102,7 @@ class RatchetPersistence {
     this._dirtyBatch,
     this._coalesce,
     this._peerAuthorization,
+    this._elapsedNow,
   ) {
     if (_dirtyBatch <= 0) {
       throw ArgumentError.value(_dirtyBatch, 'dirtyBatch', 'must be positive');
@@ -119,6 +129,7 @@ class RatchetPersistence {
 
   /// See [kRatchetFlushCoalesce]. Zero: every flush writes before it returns.
   final Duration _coalesce;
+  final DateTime Function() _elapsedNow;
 
   /// When a flush last entered the coalescing schedule. The per-container
   /// transaction gate may delay the actual snapshot beyond that window.
@@ -548,10 +559,10 @@ class RatchetPersistence {
     if (now || _coalesce == Duration.zero) {
       _trailingTimer?.cancel();
       _trailingTimer = null;
-      _lastFlushAt = DateTime.now();
+      _lastFlushAt = _elapsedNow();
       return _flushNow(why);
     }
-    final at = DateTime.now();
+    final at = _elapsedNow();
     final last = _lastFlushAt;
     // Nothing written for a window: write now and wait, as always. Inside the
     // window: one flush at its end writes everything that changed meanwhile,
@@ -565,7 +576,7 @@ class RatchetPersistence {
     }
     _trailingTimer ??= Timer(_coalesce - at.difference(last), () {
       _trailingTimer = null;
-      _lastFlushAt = DateTime.now();
+      _lastFlushAt = _elapsedNow();
       unawaited(
         _flushNow(
           '$why (batched)',

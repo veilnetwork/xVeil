@@ -82,7 +82,8 @@ class _CallVideoFrameViewState extends State<CallVideoFrameView> {
   bool _busy = false;
   bool _waitingForFreshFrame = false;
   Timer? _decodeTimer;
-  DateTime? _lastDecodeAt;
+  final _decodeClock = Stopwatch()..start();
+  Duration? _lastDecodeAt;
   Duration _minDecodeInterval = const Duration(microseconds: 16667);
   int _generation = 0;
   // Whole seconds of the 1 s stale timer since the last accepted frame.
@@ -227,7 +228,7 @@ class _CallVideoFrameViewState extends State<CallVideoFrameView> {
       _drain();
       return;
     }
-    final elapsed = DateTime.now().difference(last);
+    final elapsed = _decodeClock.elapsed - last;
     if (elapsed >= _minDecodeInterval) {
       _drain();
       return;
@@ -246,7 +247,7 @@ class _CallVideoFrameViewState extends State<CallVideoFrameView> {
     }
     _pending = null;
     _busy = true;
-    _lastDecodeAt = DateTime.now();
+    _lastDecodeAt = _decodeClock.elapsed;
     final generation = _generation;
     ui.decodeImageFromPixels(
       frame.rgba,

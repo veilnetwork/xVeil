@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 
 import '../core/log.dart';
 
+final _videoElapsed = Stopwatch()..start();
+
 @immutable
 class AndroidNativeCallVideoTexture {
   const AndroidNativeCallVideoTexture({
@@ -12,14 +14,19 @@ class AndroidNativeCallVideoTexture {
     required this.width,
     required this.height,
     required this.frames,
-    required this.lastFrameAt,
+    required this.lastFrameElapsedAt,
   });
 
   final int textureId;
   final int width;
   final int height;
   final int frames;
-  final DateTime? lastFrameAt;
+  final Duration? lastFrameElapsedAt;
+
+  bool staleAfter(Duration interval) {
+    final last = lastFrameElapsedAt;
+    return last != null && _videoElapsed.elapsed - last >= interval;
+  }
 
   bool get hasFrame => frames > 0 && width > 0 && height > 0;
 }
@@ -61,7 +68,7 @@ class AndroidNativeCallVideoRenderer {
   Timer? _statsTimer;
   int? _textureId;
   int _lastFrames = 0;
-  DateTime? _lastFrameAt;
+  Duration? _lastFrameAt;
   bool _hasFrame = false;
   Map<String, Object?> _diagnostics = const {};
 
@@ -77,10 +84,9 @@ class AndroidNativeCallVideoRenderer {
     _activeRequest = request;
     final stopped = _stopPlatform(retiringOwner: previous?.owner);
     androidNativeCallVideoTexture.value = null;
-    if (!await stopped.then((_) => true).timeout(
-      _platformReplyTimeout,
-      onTimeout: () => false,
-    )) {
+    if (!await stopped
+        .then((_) => true)
+        .timeout(_platformReplyTimeout, onTimeout: () => false)) {
       if (_owns(request)) {
         _retireLocal(request);
         _activeRequest = null;
@@ -112,7 +118,7 @@ class AndroidNativeCallVideoRenderer {
         width: 0,
         height: 0,
         frames: 0,
-        lastFrameAt: null,
+        lastFrameElapsedAt: null,
       );
       // Notifier listeners run synchronously and may replace this renderer.
       if (!_owns(request)) return _finishSupersededStart();
@@ -170,14 +176,14 @@ class AndroidNativeCallVideoRenderer {
       final width = (diagnostics['video_texture_width'] as num?)?.toInt() ?? 0;
       final height =
           (diagnostics['video_texture_height'] as num?)?.toInt() ?? 0;
-      if (frames > _lastFrames) _lastFrameAt = DateTime.now();
+      if (frames > _lastFrames) _lastFrameAt = _videoElapsed.elapsed;
       _lastFrames = frames;
       final next = AndroidNativeCallVideoTexture(
         textureId: textureId,
         width: width,
         height: height,
         frames: frames,
-        lastFrameAt: _lastFrameAt,
+        lastFrameElapsedAt: _lastFrameAt,
       );
       final availabilityChanged = _hasFrame != next.hasFrame;
       _hasFrame = next.hasFrame;

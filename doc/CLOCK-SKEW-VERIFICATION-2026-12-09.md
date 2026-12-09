@@ -913,3 +913,29 @@ regression suite passed using the provenance-checked native library at
 `c034aaa46060ef496be14b8db5764fa75496ad9d`. The 24-test interactive
 renewal suite was rerun after adding dialog lifecycle handling. No release
 or production seeds changed.
+
+### Remaining local pacing — mailbox, ratchet, video and operation waits
+
+The follow-up design retains each device's original calendar dates for
+user-visible creation, receipt and history metadata. It does not synchronize
+a device's clocks from arbitrary peers or use peer calendar claims for
+authorization. Only the following process-local durations were changed:
+
+- Ratchet write coalescing uses an independent elapsed clock, preserving the
+  immediate durable path and the existing write-before-acknowledgement order.
+- The mailbox burst window, drain notification debounce and publisher retry
+  cadence use elapsed time. The initial refresh lead is projected onto the
+  elapsed clock; a subsequently nearer signed key expiry can trigger earlier
+  re-resolution after the existing minimum retry gap. The native signed key
+  expiration and confirmation checks are not modified.
+- Frame decode pacing, Android texture frame age, network-connection age
+  displayed in the banner, managed node job polling and Windows VPN helper
+  wait budgets use process-local elapsed time.
+
+The mailbox burst window passed the fourteen offset directions, with both
+ten-year jumps additionally checked against the local publisher retry gap.
+A controlled progression test checks ratchet flush batching and durable
+completion. The broader ten-file Flutter regression suite passed 188 tests
+before adding the final two focused tests; all 16 focused tests passed after
+their addition. No system calendar, production seeds, release artifacts,
+signed authorization policy or user-visible event dates were changed.

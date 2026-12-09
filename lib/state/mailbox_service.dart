@@ -12,6 +12,7 @@ import 'package:veil_flutter/veil_ffi.dart'
     show VeilClient, VeilEvent, VeilEventKind, VeilException;
 
 import '../core/diagnostic_journal.dart';
+import '../core/elapsed_clock.dart';
 import '../core/ids.dart';
 import '../data/transport/native_stream.dart';
 import '../data/transport/relay_key_cache.dart';
@@ -120,6 +121,7 @@ class MailboxService implements MailboxSink {
     int ourCertVersion = 0,
     Duration drainInterval = kIdleDrainInterval,
     DateTime Function()? now,
+    DateTime Function()? elapsedNow,
   }) : _client = client,
        _me = me,
        _orchestrator = orchestrator,
@@ -128,7 +130,8 @@ class MailboxService implements MailboxSink {
        _confirmRelay = confirmRelay,
        _ourCertVersion = ourCertVersion,
        _drainInterval = drainInterval,
-       _now = now ?? DateTime.now;
+       _now = now ?? DateTime.now,
+       _elapsedNow = elapsedNow ?? startElapsedClock();
 
   final VeilClient _client;
   final NodeId _me;
@@ -142,6 +145,7 @@ class MailboxService implements MailboxSink {
   final int _ourCertVersion;
   final Duration _drainInterval;
   final DateTime Function() _now;
+  final DateTime Function() _elapsedNow;
 
   /// 16-byte rendezvous auth-cookie for our published mailbox ad. The NETWORK
   /// FETCH path authorizes by our cryptographic identity (NOT this cookie — see
@@ -187,10 +191,10 @@ class MailboxService implements MailboxSink {
 
   bool get _isHot {
     final until = _hotUntil;
-    return until != null && DateTime.now().isBefore(until);
+    return until != null && _elapsedNow().isBefore(until);
   }
 
-  void _heat() => _hotUntil = DateTime.now().add(hotWindow);
+  void _heat() => _hotUntil = _elapsedNow().add(hotWindow);
   // Back off draining a relay that keeps returning nothing (e.g. one that never
   // answers FETCH): its per-drain timeout periodically stalled the shared IPC
   // and froze the UI. After an empty/failed drain we skip the next 2^streak
@@ -416,7 +420,8 @@ class MailboxService implements MailboxSink {
               _markHandleDead();
               return;
             }
-            if (event.kind == VeilEventKind.eventsLagged && event.payload.isEmpty) {
+            if (event.kind == VeilEventKind.eventsLagged &&
+                event.payload.isEmpty) {
               if (!_handleDead) nudgeDrain();
               return;
             }
@@ -618,7 +623,12 @@ class MailboxService implements MailboxSink {
   static const _publisherRefreshGap = Duration(minutes: 1);
   static const _unstampedPublisherRefreshGap = Duration(minutes: 15);
   final _publisherRegistrations =
-      <NodeId, ({Uint8List key, int validUntilUnix, DateTime refreshAfter})>{};
+      <NodeId, ({
+        Uint8List key,
+        int validUntilUnix,
+        DateTime refreshAfter,
+        DateTime retryAfter,
+      })>{};
   final _registeringRelays = <NodeId>{};
 
   /// Try unregistered candidates. Lease renewal has its own schedule and
@@ -631,13 +641,23 @@ class MailboxService implements MailboxSink {
   }
 
   Future<void> _renewDuePublisher() async {
-    final now = _now();
+    final now = _elapsedNow();
+    final wall = _now();
     NodeId? due;
     DateTime? earliest;
     for (final relay in _relays) {
-      final refreshAfter = _publisherRegistrations[relay]?.refreshAfter;
-      if (refreshAfter != null &&
-          !now.isBefore(refreshAfter) &&
+      final registration = _publisherRegistrations[relay];
+      if (registration == null || now.isBefore(registration.retryAfter)) {
+        continue;
+      }
+      final refreshAfter = registration.refreshAfter;
+      // A correction forward may bring the signed expiry closer than the
+      // original projection. Re-resolve early, but keep the elapsed retry gap.
+      final expiryNear = registration.validUntilUnix > 0 &&
+          DateTime.fromMillisecondsSinceEpoch(
+            registration.validUntilUnix * 1000,
+          ).difference(wall) <= _publisherRefreshLead;
+      if ((!now.isBefore(refreshAfter) || expiryNear) &&
           (earliest == null || refreshAfter.isBefore(earliest))) {
         due = relay;
         earliest = refreshAfter;
@@ -649,7 +669,7 @@ class MailboxService implements MailboxSink {
   Future<void> _register(NodeId relay) async {
     if (_disposed || _handleDead || _registeringRelays.contains(relay)) return;
     final previous = _publisherRegistrations[relay];
-    final now = _now();
+    final now = _elapsedNow();
     if (previous != null) {
       final gap = previous.validUntilUnix == 0
           ? _unstampedPublisherRefreshGap
@@ -660,6 +680,7 @@ class MailboxService implements MailboxSink {
         key: previous.key,
         validUntilUnix: previous.validUntilUnix,
         refreshAfter: now.add(gap),
+        retryAfter: now.add(gap),
       );
     } else {
       final retryAfter = _relayProbeRetryAfter[relay.hex];
@@ -747,22 +768,25 @@ class MailboxService implements MailboxSink {
         ),
       );
       if (_disposed || _handleDead || !_relays.contains(relay)) return;
-      final earliestRefresh = _now().add(
-        kemValidUntil == 0
-            ? _unstampedPublisherRefreshGap
-            : _publisherRefreshGap,
-      );
-      var refreshAfter = earliestRefresh;
+      final elapsed = _elapsedNow();
+      final retryGap = kemValidUntil == 0
+          ? _unstampedPublisherRefreshGap
+          : _publisherRefreshGap;
+      var refreshDelay = retryGap;
       if (kemValidUntil > 0) {
-        final beforeExpiry = DateTime.fromMillisecondsSinceEpoch(
-          kemValidUntil * 1000,
-        ).subtract(_publisherRefreshLead);
-        if (beforeExpiry.isAfter(refreshAfter)) refreshAfter = beforeExpiry;
+        final beforeExpiry =
+            DateTime.fromMillisecondsSinceEpoch(
+              kemValidUntil * 1000,
+            ).difference(_now()) -
+            _publisherRefreshLead;
+        if (beforeExpiry > refreshDelay) refreshDelay = beforeExpiry;
       }
+      final refreshAfter = elapsed.add(refreshDelay);
       _publisherRegistrations[relay] = (
         key: Uint8List.fromList(kem),
         validUntilUnix: kemValidUntil,
         refreshAfter: refreshAfter,
+        retryAfter: elapsed.add(retryGap),
       );
       if (_registeredRelay == null) {
         _registeredRelay = relay; // drain anchor (no DHT re-resolve per poll)
@@ -799,7 +823,8 @@ class MailboxService implements MailboxSink {
       // A closed handle never recovers on this transport — stop the retry loop
       // so we don't spam every drain tick. The provider rebuilds a fresh mailbox
       // when the stack comes back up.
-      if (e is LocalIpcClosed || (e is VeilException && e.isClosed) ||
+      if (e is LocalIpcClosed ||
+          (e is VeilException && e.isClosed) ||
           e.toString().contains('handle already closed')) {
         _markHandleDead();
       }
@@ -814,7 +839,9 @@ class MailboxService implements MailboxSink {
     _cancelDrain();
     _drainTimer?.cancel();
     _drainTimer = null;
-    for (final timer in _wakeFollowups.values) { timer.cancel(); }
+    for (final timer in _wakeFollowups.values) {
+      timer.cancel();
+    }
     _wakeFollowups.clear();
     _pendingWakeRelays.clear();
     _interruptedWakeRelays.clear();
@@ -824,8 +851,12 @@ class MailboxService implements MailboxSink {
     if (start != null && !start.isCompleted) start.complete();
     final wake = _wakeMaintenance;
     if (wake != null && !wake.isCompleted) wake.complete();
-    for (final retire in _controlWaiters.toList()) { retire(); }
-    devLog(() => 'xVeil[mailbox]: local channel closed; wait for a fresh owner');
+    for (final retire in _controlWaiters.toList()) {
+      retire();
+    }
+    devLog(
+      () => 'xVeil[mailbox]: local channel closed; wait for a fresh owner',
+    );
   }
 
   /// Seal [payload] (the same `WireEnvelope` bytes we'd send live) for offline
@@ -1009,7 +1040,7 @@ class MailboxService implements MailboxSink {
     // there really was mail behind this frame, the drain below finds it and
     // the gotMail branch opens the window on evidence instead of on a guess.
     _armDrainLoop();
-    final now = DateTime.now();
+    final now = _elapsedNow();
     final last = _lastNudge;
     if (last != null && now.difference(last) < _nudgeDebounce) return;
     _lastNudge = now;

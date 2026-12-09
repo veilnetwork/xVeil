@@ -1079,11 +1079,9 @@ class _AndroidNativeRemoteVideoViewState
   }
 
   Widget _buildTexture(AndroidNativeCallVideoTexture value) {
-    final lastFrameAt = value.lastFrameAt;
     final stale =
         widget.staleLabel != null &&
-        lastFrameAt != null &&
-        DateTime.now().difference(lastFrameAt) >= const Duration(seconds: 4);
+        value.staleAfter(const Duration(seconds: 4));
     final texture = ColoredBox(
       color: Colors.black,
       child: ClipRect(

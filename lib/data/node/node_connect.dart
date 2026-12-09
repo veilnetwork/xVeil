@@ -341,7 +341,8 @@ class NodeConnectClient {
       'script': script,
       'timeout_ms': timeout.inMilliseconds,
     };
-    final deadline = DateTime.now().add(timeout + const Duration(seconds: 35));
+    final elapsed = Stopwatch()..start();
+    final budget = timeout + const Duration(seconds: 35);
     var data = await _retry(() => _request('/v1/jobs', session.token, body));
     while (true) {
       _guard();
@@ -349,7 +350,7 @@ class NodeConnectClient {
         throw const NodeConnectException(NodeConnectFailure.protocol);
       }
       if (data['done'] == true) break;
-      if (DateTime.now().isAfter(deadline)) {
+      if (elapsed.elapsed > budget) {
         throw const NodeConnectException(NodeConnectFailure.unavailable);
       }
       await Future<void>.delayed(const Duration(milliseconds: 500));

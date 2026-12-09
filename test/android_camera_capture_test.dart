@@ -148,7 +148,7 @@ void main() {
       expect(texture?.width, 640);
       expect(texture?.height, 360);
       expect(texture?.hasFrame, isTrue);
-      expect(texture?.lastFrameAt, isNotNull);
+      expect(texture?.lastFrameElapsedAt, isNotNull);
 
       await renderer.stop();
       expect(androidNativeCallVideoTexture.value, isNull);

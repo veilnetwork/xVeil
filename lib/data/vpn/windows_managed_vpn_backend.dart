@@ -521,7 +521,7 @@ class WindowsManagedVpnBackend implements VpnBackend {
     Duration timeout, {
     bool stopping = false,
   }) async {
-    final deadline = DateTime.now().add(timeout);
+    final elapsed = Stopwatch()..start();
     while (true) {
       final observed = await _readStatus();
       if (observed != null) {
@@ -536,7 +536,7 @@ class WindowsManagedVpnBackend implements VpnBackend {
                 detail: 'Windows VPN helper exited before reporting readiness',
               );
       }
-      if (!DateTime.now().isBefore(deadline)) {
+      if (elapsed.elapsed >= timeout) {
         throw TimeoutException(
           'timed out waiting for Windows VPN helper',
           timeout,

@@ -174,7 +174,7 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
 
   /// When the node last became connected, so the verdict can tell "up and
   /// still looking" from "up and found nobody". Null while it is not.
-  DateTime? _connectedAt;
+  Stopwatch? _connectedAt;
 
   @override
   void dispose() {
@@ -256,7 +256,7 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
         ref.watch(nodeStatusProvider).asData?.value.phase ?? NodePhase.starting;
     final peers = ref.watch(sessionCountProvider).asData?.value ?? 0;
     if (phase == NodePhase.connected) {
-      _connectedAt ??= DateTime.now();
+      _connectedAt ??= Stopwatch()..start();
     } else {
       _connectedAt = null;
     }
@@ -271,9 +271,7 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
       // above ticks often enough to carry this along with it.
       canBeReachedFirst:
           ref.read(messagingServiceProvider).canBeReachedFirst,
-      connectedFor: _connectedAt == null
-          ? null
-          : DateTime.now().difference(_connectedAt!),
+      connectedFor: _connectedAt?.elapsed,
       delegation: ref.watch(deviceDelegationHealthProvider).state,
       localIpcClosed: ref.watch(localIpcFailuresProvider).asData?.value.values.any((reason) => reason != 9) == true,
     );

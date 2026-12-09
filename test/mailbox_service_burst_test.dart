@@ -14,6 +14,8 @@ import 'package:xveil/data/transport/veil_mailbox_network.dart'
 import 'package:xveil/state/mailbox_orchestrator.dart';
 import 'package:xveil/state/mailbox_service.dart';
 
+import 'support/clock_stand_cases.dart';
+
 NodeId _id(int s) => NodeId(Uint8List.fromList(List.filled(32, s)));
 
 /// Only the two members MailboxService actually calls are answered; anything
@@ -512,6 +514,73 @@ void main() {
     );
   });
 
+  for (final offset in clockStandOffsets) {
+    test('clock stand: mailbox hot window is elapsed under $offset seconds', () {
+      fakeAsync((time) {
+        final origin = DateTime.utc(2026, 1, 1);
+        var correction = Duration.zero;
+        final client = _FakeClient();
+        final service = MailboxService(
+          client: client,
+          me: _id(1),
+          orchestrator: orch,
+          deliver: (_) async {},
+          now: () => origin.add(time.elapsed + correction),
+          elapsedNow: () => origin.add(time.elapsed),
+          drainInterval: const Duration(seconds: 60),
+        )..hotWindow = const Duration(seconds: 12);
+        try {
+          unawaited(service.start(relays: [_id(7)]));
+          time.flushMicrotasks();
+          final initial = orch.drains;
+          service.noteActivity();
+          correction = Duration(seconds: offset);
+          time.elapse(const Duration(seconds: 9));
+          expect(orch.drains, initial + 3);
+          time.elapse(const Duration(seconds: 3));
+          final expired = orch.drains;
+          time.elapse(const Duration(seconds: 30));
+          expect(orch.drains, expired);
+        } finally {
+          unawaited(service.dispose());
+          unawaited(client.events_.close());
+          time.flushMicrotasks();
+        }
+      });
+    });
+  }
+
+  test('clock stand: local publisher retry gap survives correction', () {
+    fakeAsync((time) {
+      final origin = DateTime.utc(2026, 1, 1);
+      var correction = Duration.zero;
+      final client = _FakeClient();
+      final service = MailboxService(
+        client: client,
+        me: _id(1),
+        orchestrator: orch,
+        deliver: (_) async {},
+        now: () => origin.add(time.elapsed + correction),
+        elapsedNow: () => origin.add(time.elapsed),
+      );
+      try {
+        unawaited(service.start(relays: [_id(7)]));
+        time.flushMicrotasks();
+        final initial = client.lookups;
+        correction = const Duration(days: 3650);
+        time.elapse(const Duration(minutes: 14));
+        expect(client.lookups, initial);
+        correction = const Duration(days: -3650);
+        time.elapse(const Duration(minutes: 1));
+        expect(client.lookups, initial + 1);
+      } finally {
+        unawaited(service.dispose());
+        unawaited(client.events_.close());
+        time.flushMicrotasks();
+      }
+    });
+  });
+
   test('a reconnect nudge survives an in-flight empty drain', () {
     fakeAsync((time) {
       final client = _FakeClient();
@@ -755,6 +824,7 @@ void main() {
           orchestrator: orch,
           deliver: (_) async {},
           now: () => origin.add(time.elapsed),
+          elapsedNow: () => origin.add(time.elapsed),
           confirmRelay: (_, _) async {
             proofs++;
             return true;
@@ -901,6 +971,7 @@ void main() {
           deliver: (_) async {},
           relayKeyCache: cache,
           now: () => origin.add(time.elapsed),
+          elapsedNow: () => origin.add(time.elapsed),
         );
         try {
           unawaited(service.start(relays: [_id(7)]));
@@ -1130,6 +1201,8 @@ void main() {
   test('a wake during publisher renewal precedes the scheduled sweep', () {
     fakeAsync((time) {
       var now = DateTime.utc(2026, 1, 1);
+      final origin = now;
+      var elapsed = Duration.zero;
       final client = _FakeClient();
       final service = MailboxService(
         client: client,
@@ -1138,6 +1211,7 @@ void main() {
         deliver: (_) async {},
         relayKeyCache: InMemoryRelayKeyCache(now: () => now),
         now: () => now,
+        elapsedNow: () => origin.add(elapsed),
       );
       final first = _id(7);
       final second = _id(8);
@@ -1149,6 +1223,7 @@ void main() {
         expect(client.lookups, 2);
 
         now = now.add(const Duration(minutes: 16));
+        elapsed += const Duration(minutes: 16);
         final renewal = Completer<({Uint8List key, int validUntilUnix})?>();
         client.lookupBlock = renewal;
         service.nudgeDrain();

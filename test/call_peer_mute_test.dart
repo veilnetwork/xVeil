@@ -417,7 +417,7 @@ void main() {
               width: 2,
               height: 2,
               frames: count,
-              lastFrameAt: DateTime.now(),
+              lastFrameElapsedAt: Duration.zero,
             );
           } else {
             remoteVideoFrame.value = VeilVideoFrame(

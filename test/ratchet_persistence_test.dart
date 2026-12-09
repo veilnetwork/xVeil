@@ -1015,6 +1015,32 @@ void main() {
           reason: 'a batched write left a conversation out');
     });
 
+    test('coalescing uses elapsed progression, not calendar timestamps', () async {
+      final node = _FakeRatchetNode();
+      final origin = DateTime.utc(2026, 1, 1);
+      var elapsed = Duration.zero;
+      final run = RatchetPersistence(
+        native: node,
+        storage: storage,
+        coalesce: const Duration(seconds: 5),
+        elapsedNow: () => origin.add(elapsed),
+      );
+      try {
+        node.seal(_convKey(local: 3, peerNode: 60));
+        await run.flush();
+        elapsed = const Duration(seconds: 1);
+        node.seal(_convKey(local: 3, peerNode: 61));
+        await run.flush();
+        expect(await storage.ratchetConversationKeys(), hasLength(1));
+        elapsed = const Duration(seconds: 5);
+        node.seal(_convKey(local: 3, peerNode: 62));
+        await run.flush();
+        expect(await storage.ratchetConversationKeys(), hasLength(3));
+      } finally {
+        await run.saveAll();
+      }
+    });
+
     test('a caller that must know it is on disk is not batched', () async {
       final node = _FakeRatchetNode();
       final run = RatchetPersistence(
