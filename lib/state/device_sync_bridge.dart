@@ -34,6 +34,7 @@ import '../domain/device_sync.dart';
 import '../domain/clear_policy.dart';
 import '../domain/disappearing_messages.dart' show DisappearingSetting;
 import 'call_log.dart';
+import 'application_clock_provider.dart';
 import 'call_log_sync.dart';
 import 'contact_decision_sync.dart';
 import 'device_history_backfill.dart'
@@ -120,6 +121,8 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
   final svc = ref.watch(groupServiceProvider);
   if (svc == null) return;
   final messaging = ref.read(messagingServiceProvider);
+  final wallClock = ref.watch(applicationWallClockProvider) ?? DateTime.now;
+  int nowMs() => wallClock().millisecondsSinceEpoch;
   final tasks = AsyncTasks();
   final hub = ref.read(deviceSettingsSyncHubProvider);
   final callLog = ref.read(callLogStoreProvider);
@@ -195,7 +198,7 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
   // which came last. Caught live in the brick-4 device verify.
   var lastEmitMs = 0;
   int nextTs() {
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = nowMs();
     lastEmitMs = now > lastEmitMs ? now : lastEmitMs + 1;
     return lastEmitMs;
   }
@@ -817,11 +820,15 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
   late final Future<void> Function() reloadDeferred;
   final deferred = DeviceSyncDeferredReplay(
     reload: () => reloadDeferred(),
+    nowMs: nowMs,
     onError: (error) => devLog(
       () => 'xVeil[devices]: deferred state reload failed (${error.runtimeType})',
     ),
   );
-  final gate = DeviceSyncApplyGate(onClockDeferred: deferred.noteDeferred);
+  final gate = DeviceSyncApplyGate(
+    nowMs: nowMs,
+    onClockDeferred: deferred.noteDeferred,
+  );
   final closeBridge = messaging.registerShutdownTask(() async {
     bridgeGone = true;
     deferred.close();

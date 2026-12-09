@@ -715,3 +715,37 @@ establish group calling with independently incorrect clocks while the
 signed validity policy applies, or actual group media over separate
 devices. The earlier native transport/media tests cover direct calls.
 No release or production seed changes.
+
+### Identity document refresh and real linked preference recovery
+
+The group's local cached identity-document retry and refresh cadence
+previously depended on wall-clock subtraction. A backward calendar
+correction could postpone a needed read; a forward correction could
+trigger it prematurely. Both the unresolved-document (three seconds)
+and held-document (one minute) paths now use a per-provider elapsed
+Stopwatch. Explicit post-link/revoke refreshes and certificate
+authorization are unchanged.
+
+The normal device-state bridge's emission timestamp, validity gate and
+deferred replay scheduler now observe the same injected application
+calendar as the GroupService validated fold. Message status/edit/delete
+mirror timestamp producers also use that same application clock; the
+default is unchanged (system calendar). No signed-state validity
+predicate or LWW ordering rule changes.
+
+The native linked-device preference process stand starts two independent
+workers, links their identities normally, and changes the real
+reaction-visibility preference. It verifies successful application with
+the recipient two minutes behind. With the recipient ten years behind,
+the new ordinary preference is visible in its validated durable group
+journal but not yet applied, as required by the existing calendar
+eligibility policy. Returning its application clock to the reference
+causes the existing deferred replay timer to apply the exact journal
+winner within 30 seconds, without restarting, sending another change,
+or requesting a resync. The test passed in 58 seconds, and both
+workers and the three isolated relays exited. The 47-test focused
+document/bridge regression and static analysis also passed.
+
+The result verifies deferred recovery with actual storage and native
+transport, not independent OS clock skew or removal of the signed
+state-calendar eligibility rule.

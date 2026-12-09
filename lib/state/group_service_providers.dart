@@ -26,6 +26,7 @@ import 'cloud_capability_service.dart' show cloudProviderSlotFor;
 import 'cloud_document_providers.dart';
 import 'device_history_backfill.dart' show prepareDeviceMirror;
 import 'device_sync_appliers.dart';
+import 'group_document_refresh_cadence.dart';
 import 'group_epoch_service.dart';
 import 'group_crypto.dart';
 import 'group_service.dart';
@@ -205,6 +206,7 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
   final signer = signerState.value;
   if (signer == null || signer.selfId != selfId) return null;
   final messaging = ref.read(messagingServiceProvider);
+  final wallClock = ref.watch(applicationWallClockProvider) ?? DateTime.now;
   final tasks = AsyncTasks();
   final transport = ref.watch(veilTransportProvider);
   final epochCrypto = transport is VeilFlutterTransport
@@ -213,7 +215,7 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
   final service = GroupService(
     storage,
     signer,
-    now: ref.watch(applicationWallClockProvider),
+    now: wallClock,
     epochService: GroupEpochService(epochCrypto),
     ourCertVersion: 1,
     // sendGroupSnapshot fragments this bounded merge into ordinary durable
@@ -428,7 +430,7 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
           key: msgId,
           // A REAL event time, unlike the mirror's, which is the message's own
           // time and decides where the chat puts it.
-          tsMs: DateTime.now().millisecondsSinceEpoch,
+          tsMs: wallClock().millisecondsSinceEpoch,
           payload: {'peer': peer.hex, 'st': status.name},
         ),
       );
@@ -446,7 +448,7 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
         kind: DeviceSyncKind.msgGone,
         key: msgId,
         // The DELETION's time, not the message's: the erase is the event.
-        tsMs: DateTime.now().millisecondsSinceEpoch,
+        tsMs: wallClock().millisecondsSinceEpoch,
         payload: {'peer': peer.hex},
       ),
     )) {
@@ -475,7 +477,7 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
           DeviceSyncEvent(
             kind: DeviceSyncKind.msgEdit,
             key: msgId,
-            tsMs: DateTime.now().millisecondsSinceEpoch,
+            tsMs: wallClock().millisecondsSinceEpoch,
             payload: {
               'peer': peer.hex,
               'body': current.body,
@@ -839,10 +841,10 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
   // row "signature verify failed" on a device that carried the very
   // document proving them.
   NodeId? documentIdentity;
-  var lastDocumentRead = DateTime.fromMillisecondsSinceEpoch(0);
+  final documentRefresh = GroupDocumentRefreshCadence();
   Future<void> documentReadTail = Future<void>.value();
   Future<void> readOwnDocument() {
-    lastDocumentRead = DateTime.now();
+    documentRefresh.readStarted();
     // An explicit post-link refresh must wait for older reads, and an older
     // read must never finish later and restore the pre-link authorization.
     final read = documentReadTail.then((_) async {
@@ -902,9 +904,7 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
       // authorize said true, and every sibling row still failed — for one
       // whole boot. Schedule the same throttled read and let the NEXT ask
       // find the resolved identity.
-      if (documentIdentity == null &&
-          DateTime.now().difference(lastDocumentRead) >
-              const Duration(seconds: 3)) {
+      if (documentIdentity == null && documentRefresh.due(unresolved: true)) {
         tasks.start(() => readOwnDocument());
       }
       return null;
@@ -918,9 +918,7 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
     // stuck at 15/22, missing exactly the sibling-signed rows. A miss now
     // schedules a fresh read (throttled), so the NEXT row of the same
     // delivery — and every re-drive — validates against the merged truth.
-    final sinceRead = DateTime.now().difference(lastDocumentRead);
-    if ((ownDocument == null && sinceRead > const Duration(seconds: 3)) ||
-        sinceRead > const Duration(minutes: 1)) {
+    if (documentRefresh.due(unresolved: ownDocument == null)) {
       // The second arm covers a HELD document going stale the same way: a
       // device linked later must become verifiable without a restart.
       tasks.start(() => readOwnDocument());
