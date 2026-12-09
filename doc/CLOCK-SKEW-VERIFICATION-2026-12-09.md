@@ -598,3 +598,34 @@ announcement or modified a live seed. This closes a manual tooling
 path; it does not establish fresh native connections on hosts with
 incorrect OS clocks or make Nostr event timestamps and TLS independent
 of calendar time.
+
+### Native suspension detection
+
+The native runtime previously compared wall-clock progress with elapsed
+progress to detect system suspension. A large forward calendar correction
+could therefore trigger unnecessary network recovery; a backward
+correction could mask real suspension.
+
+Veil now compares independent elapsed OS counters, one excluding sleep
+and one including it, on macOS/iOS, Linux/Android and Windows. Sampling
+rejects an excessively delayed observation and preserves the previous
+baseline on a transient read failure. The old heuristic remains an
+explicitly identified fallback only on unsupported platforms. The
+existing network recovery action and security validity checks are unchanged.
+
+The native suspension watcher (7), utility library (80), and related DHT
+republication (8) tests passed: 95 distinct tests. The suspension tests
+cover the fourteen calendar offsets, actual elapsed sleep in the model,
+counter reset and missing observations. Native utility checks compiled for
+Windows x86_64 GNU, Android arm64, iOS arm64, Linux x86_64 GNU and Linux
+x86_64 musl; the macOS utility tests also sampled the actual OS clocks.
+The Linux arm64 musl target was unavailable in the pinned toolchain.
+
+CLI and FFI were rebuilt together from Veil
+`bab294d0870e26d2d388b32f7e879d0db368496f`; artifact hashes were checked
+before rerunning the real embedded-node application-clock E2E test.
+All fourteen offsets passed again in 64 seconds. All three relay
+processes and the Flutter tester exited after teardown. This validates
+the application-clock delivery regression with the new native binary,
+not actual physical suspend/resume or OS-clock drift on other devices.
+No production seeds or releases were modified.
