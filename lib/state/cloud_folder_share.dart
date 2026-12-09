@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'dart:typed_data';
 
 import '../core/serve_admission.dart';
+import '../core/local_expiry_bound.dart';
 import '../domain/cloud_capability.dart';
 import '../domain/content_manifest.dart';
 
@@ -248,6 +249,7 @@ class CloudFolderShareHost {
     send,
     DateTime Function()? now,
     Duration Function()? elapsed,
+    LocalExpiryBound? lifetime,
     int egressBudgetBytes = defaultEgressBudgetBytes,
     Duration egressWindow = defaultEgressWindow,
     int maxConcurrentServes = defaultMaxConcurrentServes,
@@ -263,6 +265,9 @@ class CloudFolderShareHost {
          maxConcurrent: maxConcurrentServes,
          maxWaiting: 0,
        ) {
+    _lifetime = lifetime ?? LocalExpiryBound(
+      expiresAtMs: capability.expiresAtMs, wall: _now, elapsed: _elapsed,
+    );
     _ready = setListing(listing);
   }
 
@@ -335,6 +340,7 @@ class CloudFolderShareHost {
   final CloudFolderShareStorage storage;
   final DateTime Function() _now;
   final Duration Function() _elapsed;
+  late final LocalExpiryBound _lifetime;
 
   static Duration Function() _startElapsed() {
     final stopwatch = Stopwatch()..start();
@@ -495,7 +501,8 @@ class CloudFolderShareHost {
 
   bool get _canServe =>
       !_admission.isClosed &&
-      _now().millisecondsSinceEpoch < capability.expiresAtMs;
+      _now().millisecondsSinceEpoch < capability.expiresAtMs &&
+      _lifetime.valid;
 
   Future<void> stopServing() => _admission.close();
 

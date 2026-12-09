@@ -1187,3 +1187,32 @@ and separately signed post-time expiry/retention rules are not
 redefined by this countdown change. Exact elapsed age across
 power-off with an already incorrect calendar remains unidentified.
 No release or system clock change.
+
+### Hosted public-file and folder-share lifetime cap
+
+A locally observed bearer-share lifetime now has an additional elapsed
+upper bound. Newly minted file and folder links anchor that bound before
+the asynchronous codec/registry handoff. Restored local rows project
+their remaining calendar interval once. The original authenticated
+absolute expiry is still mandatory on both the host and recipient;
+the new bound is conjunctive and cannot authorize a link the existing
+expiry gate would refuse. The same bound survives endpoint replacement
+and listing refresh within the cloud service lifetime. Confirmed
+revocation and uncertain registry commit handling remain authoritative.
+
+The owner-facing state and missing-host retry selection use the bound,
+as do actual file and folder serving admission checks. Existing
+authorization, MAC/AEAD, withdrawal, endpoint identity and registry
+validation rules are unchanged. The local clock still cannot be
+established as correct at process start, and the elapsed upper bound
+does not measure power-off or guarantee arbitrary receiver clock
+independence. No on-wire or durable link format change.
+
+Independent calendar/elapsed fixtures exercise the 24-hour grant
+boundary across ordinary file and folder endpoint recovery. The existing
+calendar refusal remains present; correction within an unexpired
+elapsed interval restores the prior availability. The complete 133-test
+cloud capability/folder regression passed, then eight focused boundary,
+restore and withdrawal tests passed after the safe duration-projection
+arithmetic refinement. Static analysis was clean. No system clock
+change, deployment or release.

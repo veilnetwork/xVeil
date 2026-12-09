@@ -416,6 +416,9 @@ _publicDownloadFixture(
   bool folder, {
   _Network? recipientNetwork,
   Duration? requestTimeout,
+  DateTime Function()? ownerNow,
+  Duration Function()? ownerElapsed,
+  Duration lifetime = CloudCapabilityService.defaultLifetime,
 }) async {
   final network = _Network();
   final ownerStorage = _DownloadWriteFails(FakeHvContainer().passwordOpener);
@@ -424,7 +427,8 @@ _publicDownloadFixture(
   final owner = CloudCapabilityService(
     ownerStorage,
     network,
-    now: () => DateTime(2030),
+    now: ownerNow ?? () => DateTime(2030),
+    elapsed: ownerElapsed,
     random: _Random(),
   );
   addTearDown(owner.close);
@@ -451,6 +455,7 @@ _publicDownloadFixture(
       folderId: 'folder-1',
       folderName: 'Shared',
       entries: [entry],
+      lifetime: lifetime,
     );
     link = share.link;
     shareId = share.shareId;
@@ -467,6 +472,7 @@ _publicDownloadFixture(
         revision: 1,
         deleted: false,
       ),
+      lifetime: lifetime,
     );
     link = share.link;
     shareId = share.shareId;
@@ -2911,11 +2917,22 @@ void main() {
         () async {
           errorJournal.clear();
           addTearDown(errorJournal.clear);
-          final f = await _publicDownloadFixture(folder);
+          var wall = DateTime(2030);
+          var elapsed = Duration.zero;
+          final f = await _publicDownloadFixture(
+            folder,
+            ownerNow: () => wall,
+            ownerElapsed: () => elapsed,
+            lifetime: const Duration(hours: 24),
+          );
           Future<CloudShareHostingState> state() async => folder
               ? (await f.owner.listFolderSharesSettled()).single.hostingState
               : (await f.owner.listShares()).single.hostingState;
           expect(await state(), CloudShareHostingState.ready);
+          // Recover the ordinary host endpoint halfway through a grant even
+          // when the local calendar has been corrected backwards.
+          elapsed = const Duration(hours: 12);
+          wall = wall.subtract(const Duration(days: 3650));
           final old = f.network.endpoints.single;
           final entered = Completer<void>(), release = Completer<void>();
           f.network.hostGate = release;
@@ -2967,6 +2984,9 @@ void main() {
               ? (await f.owner.listFolderSharesSettled()).single.link
               : (await f.owner.listShares()).single.link;
           expect(link, f.link);
+          elapsed = const Duration(hours: 24);
+          expect(await state(), CloudShareHostingState.expired,
+              reason: 'endpoint replacement cannot restart the grant lifetime');
         },
       );
     }
@@ -3079,11 +3099,14 @@ void main() {
         final storage = FakeHvContainer().storage();
         await storage.open(password: 'fixture', createIfMissing: true);
         addTearDown(storage.close);
-        var now = DateTime(2030);
+        final originalWall = DateTime(2030);
+        var now = originalWall;
+        var elapsed = Duration.zero;
         final service = CloudCapabilityService(
           storage,
           _Network(),
           now: () => now,
+          elapsed: () => elapsed,
           random: _Random(),
         );
         addTearDown(service.close);
@@ -3116,7 +3139,11 @@ void main() {
         );
         expect(file.hostingState, CloudShareHostingState.ready);
         expect(folder.hostingState, CloudShareHostingState.ready);
-        now = now.add(const Duration(seconds: 2));
+        // The existing calendar-expiry gate still applies, even before the
+        // additional elapsed bound. Correcting the calendar within the same
+        // genuine elapsed lifetime restores normal availability.
+        elapsed = const Duration(milliseconds: 500);
+        now = originalWall.add(const Duration(days: 3650));
         expect(
           (await service.listShares()).single.hostingState,
           CloudShareHostingState.expired,
@@ -3125,6 +3152,19 @@ void main() {
           (await service.listFolderSharesSettled()).single.hostingState,
           CloudShareHostingState.expired,
         );
+        now = originalWall;
+        expect((await service.listShares()).single.hostingState,
+            CloudShareHostingState.ready);
+        expect((await service.listFolderSharesSettled()).single.hostingState,
+            CloudShareHostingState.ready);
+        now = originalWall.subtract(const Duration(days: 3650));
+        elapsed = const Duration(seconds: 1);
+        final heldFile = (await service.listShares()).single;
+        final heldFolder = (await service.listFolderSharesSettled()).single;
+        expect(heldFile.hostingState, CloudShareHostingState.expired);
+        expect(heldFolder.hostingState, CloudShareHostingState.expired);
+        expect(heldFile.expiresAtMs, file.expiresAtMs);
+        expect(heldFolder.expiresAtMs, folder.expiresAtMs);
       },
     );
   });

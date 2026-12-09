@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:crypto/crypto.dart' as crypto;
 
 import '../core/ids.dart';
+import '../core/local_expiry_bound.dart';
 import '../core/error_journal.dart';
 import '../core/async_tasks.dart';
 import '../core/async_read_scope.dart';
@@ -458,6 +459,7 @@ class CloudCapabilityService implements ArchiveCloud {
     this._network, {
     CloudCapabilitySyncPort? sync,
     DateTime Function()? now,
+    Duration Function()? elapsed,
     Random? random,
     // Per-chunk wait over the anonymous onion path: must cover our own
     // request-send circuit build (~5 s) plus the host's reply. See the
@@ -465,6 +467,7 @@ class CloudCapabilityService implements ArchiveCloud {
     Duration folderClientTimeout = const Duration(seconds: 30),
     Duration fileClientTimeout = const Duration(seconds: 30),
   }) : _now = now ?? DateTime.now,
+       _elapsed = elapsed ?? _startElapsed(),
        _random = random ?? Random.secure(),
        // ignore: prefer_initializing_formals
        _folderClientTimeout = folderClientTimeout,
@@ -492,6 +495,48 @@ class CloudCapabilityService implements ArchiveCloud {
   final Storage _storage;
   final CloudCapabilityNetworkPort _network;
   final DateTime Function() _now;
+  final Duration Function() _elapsed;
+  static Duration Function() _startElapsed() {
+    final stopwatch = Stopwatch()..start();
+    return () => stopwatch.elapsed;
+  }
+
+  // A host endpoint can be replaced while the service lives. Share lifetimes
+  // must survive that replacement and must not be reset by a listing refresh.
+  final _hostLifetimes = <String, LocalExpiryBound>{};
+
+  LocalExpiryBound _hostLifetime(
+    String key,
+    int expiresAtMs, {
+    Duration? observedDeadline,
+  }) {
+    final prior = _hostLifetimes[key];
+    if (prior != null && prior.expiresAtMs <= expiresAtMs) return prior;
+    final next = LocalExpiryBound(
+      expiresAtMs: expiresAtMs,
+      wall: _now,
+      elapsed: _elapsed,
+      deadline: observedDeadline,
+    );
+    final bound = prior != null && prior.deadline < next.deadline
+        ? LocalExpiryBound(
+            expiresAtMs: expiresAtMs,
+            wall: _now,
+            elapsed: _elapsed,
+            deadline: prior.deadline,
+          )
+        : next;
+    return _hostLifetimes[key] = bound;
+  }
+
+  bool _hostLifetimeValid(String key, int expiresAtMs) {
+    // A cold expired calendar reading remains a refusal, not proof that we
+    // have observed the real elapsed lifetime. Keep the existing possibility
+    // of re-evaluating an unhosted history row after a clock correction.
+    if (_now().millisecondsSinceEpoch >= expiresAtMs) return false;
+    return _hostLifetime(key, expiresAtMs).valid;
+  }
+
   final Random _random;
   final CloudCapabilitySyncPort? _sync;
   final Map<String, _HostedShare> _shares = {};
@@ -604,6 +649,7 @@ class CloudCapabilityService implements ArchiveCloud {
     } catch (_) {
       // Nothing has been published or mutated yet, so an explicit retry is
       // safe. Do not reset this future for failures later during hosting.
+      _hostLifetimes.clear();
       if (!_closed) _started = null;
       rethrow;
     }
@@ -690,12 +736,26 @@ class CloudCapabilityService implements ArchiveCloud {
     );
   }
 
-  Future<List<(_RegistryRow, CloudCapability)>> _readFileRows() async =>
-      _decodeFileRows(
-        await _loadMetadata(_registryFile, _registrySetting),
-        nowMs: _now().millisecondsSinceEpoch,
-        closed: () => _closed,
+  Future<List<(_RegistryRow, CloudCapability)>> _readFileRows() async {
+    final raw = await _loadMetadata(_registryFile, _registrySetting);
+    final wall = _now().millisecondsSinceEpoch;
+    final elapsed = _elapsed();
+    final rows = await _decodeFileRows(
+      raw,
+      nowMs: wall,
+      closed: () => _closed,
+    );
+    for (final (_, capability) in rows) {
+      _hostLifetime(
+        _shareKey(capability.shareId),
+        capability.expiresAtMs,
+        observedDeadline: LocalExpiryBound.projectedDeadline(
+          capability.expiresAtMs, wall, elapsed,
+        ),
       );
+    }
+    return rows;
+  }
 
   static Future<List<(_RegistryRow, CloudCapability)>> _decodeFileRows(
     String? raw, {
@@ -770,10 +830,18 @@ class CloudCapabilityService implements ArchiveCloud {
       if (!seen.add(_shareKey(capability.shareId))) {
         throw const FormatException('cloud folder share registry duplicate');
       }
-      if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) continue;
+      final wall = _now().millisecondsSinceEpoch;
+      if (capability.expiresAtMs <= wall) continue;
       if (!_validProviderEndpoint(capability.endpointId)) {
         throw const FormatException('cloud folder share registry endpoint');
       }
+      _hostLifetime(
+        _shareKey(capability.shareId),
+        capability.expiresAtMs,
+        observedDeadline: LocalExpiryBound.projectedDeadline(
+          capability.expiresAtMs, wall, _elapsed(),
+        ),
+      );
       rows.add((row, capability, listing));
     }
     return rows;
@@ -864,6 +932,7 @@ class CloudCapabilityService implements ArchiveCloud {
         listing: listing,
         send: endpoint.sendAnonymous,
         now: _now,
+        lifetime: _hostLifetime(key, capability.expiresAtMs),
       );
       final hosted = _HostedFolderShare(
         row,
@@ -936,7 +1005,7 @@ class CloudCapabilityService implements ArchiveCloud {
     String key,
     CloudCapability capability,
   ) {
-    if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) {
+    if (!_hostLifetimeValid(key, capability.expiresAtMs)) {
       return CloudShareHostingState.expired;
     }
     final hosted = _shares[key];
@@ -949,7 +1018,7 @@ class CloudCapabilityService implements ArchiveCloud {
     String key,
     CloudFolderCapability capability,
   ) {
-    if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) {
+    if (!_hostLifetimeValid(key, capability.expiresAtMs)) {
       return CloudShareHostingState.expired;
     }
     final hosted = _folderShares[key];
@@ -1014,7 +1083,7 @@ class CloudCapabilityService implements ArchiveCloud {
         final capability = _capabilities[key];
         if (row == null ||
             capability == null ||
-            capability.expiresAtMs <= _now().millisecondsSinceEpoch) {
+            !_hostLifetimeValid(key, capability.expiresAtMs)) {
           _recoveredFileCreations.remove(key);
           continue;
         }
@@ -1064,6 +1133,7 @@ class CloudCapabilityService implements ArchiveCloud {
     final alias = _base64(_randomBytes(32));
     _creatingEndpoints.add(endpointId);
     CloudCapabilityEndpointPort? endpoint;
+    String? mintedKey;
     try {
       final providerSlot = await _providerSlot().timeout(
         const Duration(seconds: 30),
@@ -1077,6 +1147,7 @@ class CloudCapabilityService implements ArchiveCloud {
       );
       _provisionalEndpoints[endpointId] = endpoint;
       _requireOpen();
+      final elapsedDeadline = _elapsed() + lifetime;
       final expiresAtMs = _now().add(lifetime).millisecondsSinceEpoch;
       final link = await CloudCapabilityCodec.create(
         manifest: manifest,
@@ -1089,6 +1160,10 @@ class CloudCapabilityService implements ArchiveCloud {
         random: _random,
       );
       final capability = await CloudCapabilityCodec.parse(link);
+      final shareKey = mintedKey = _shareKey(capability.shareId);
+      final bound = _hostLifetime(
+        shareKey, expiresAtMs, observedDeadline: elapsedDeadline,
+      );
       final row = _RegistryRow(
         itemId: item.id,
         contentId: item.contentId!,
@@ -1096,7 +1171,7 @@ class CloudCapabilityService implements ArchiveCloud {
         alias: alias,
         link: link,
       );
-      final hosted = _HostedShare(row, capability, endpoint, providerSlot);
+      final hosted = _HostedShare(row, capability, endpoint, providerSlot, bound);
       return await _serialized(() async {
         await _recoverPendingRegistryCreations();
         if (_closed || _rows.length + _folderRows.length >= maxActiveShares) {
@@ -1105,7 +1180,6 @@ class CloudCapabilityService implements ArchiveCloud {
         if (_events.length >= maxShareHistory) {
           throw StateError('public share history limit reached');
         }
-        final shareKey = _shareKey(capability.shareId);
         await _stageFileCreation(row, capability);
         // Only now may the new row become visible or start serving.
         _rows[shareKey] = row;
@@ -1134,6 +1208,13 @@ class CloudCapabilityService implements ArchiveCloud {
       seed.fillRange(0, seed.length, 0);
       storedSeed.fillRange(0, storedSeed.length, 0);
       _creatingEndpoints.remove(endpointId);
+      final key = mintedKey;
+      if (key != null &&
+          !_rows.containsKey(key) &&
+          (_pendingFileCreate == null ||
+              _shareKey(_pendingFileCreate!.capability.shareId) != key)) {
+        _hostLifetimes.remove(key);
+      }
     }
   }
 
@@ -1209,7 +1290,7 @@ class CloudCapabilityService implements ArchiveCloud {
         final capability = _folderCaps[key];
         if (row == null ||
             capability == null ||
-            capability.expiresAtMs <= _now().millisecondsSinceEpoch) {
+            !_hostLifetimeValid(key, capability.expiresAtMs)) {
           _recoveredFolderCreations.remove(key);
           continue;
         }
@@ -1240,6 +1321,7 @@ class CloudCapabilityService implements ArchiveCloud {
     final alias = _base64(_randomBytes(32));
     _creatingEndpoints.add(endpointId);
     CloudCapabilityEndpointPort? endpoint;
+    String? mintedKey;
     try {
       final providerSlot = await _providerSlot().timeout(
         const Duration(seconds: 30),
@@ -1253,6 +1335,7 @@ class CloudCapabilityService implements ArchiveCloud {
       );
       _provisionalEndpoints[endpointId] = endpoint;
       _requireOpen();
+      final elapsedDeadline = _elapsed() + lifetime;
       final expiresAtMs = _now().add(lifetime).millisecondsSinceEpoch;
       final link = await CloudCapabilityCodec.createFolder(
         folderName: folderName,
@@ -1265,6 +1348,10 @@ class CloudCapabilityService implements ArchiveCloud {
       );
       final capability =
           (await CloudCapabilityCodec.parseLink(link)) as ParsedCloudFolderLink;
+      final shareKey = mintedKey = _shareKey(capability.capability.shareId);
+      final bound = _hostLifetime(
+        shareKey, expiresAtMs, observedDeadline: elapsedDeadline,
+      );
       final row = _FolderRegistryRow(
         folderId: folderId,
         folderName: folderName,
@@ -1280,6 +1367,7 @@ class CloudCapabilityService implements ArchiveCloud {
         listing: listing,
         send: endpoint.sendAnonymous,
         now: _now,
+        lifetime: bound,
       );
       await host.ready;
       final hosted = _HostedFolderShare(
@@ -1294,7 +1382,6 @@ class CloudCapabilityService implements ArchiveCloud {
         if (_closed || _rows.length + _folderRows.length >= maxActiveShares) {
           throw StateError('cloud capability service is closed or full');
         }
-        final shareKey = _shareKey(capability.capability.shareId);
         await _stageFolderCreation(row, capability.capability);
         _folderRows[shareKey] = row;
         _folderCaps[shareKey] = capability.capability;
@@ -1315,6 +1402,13 @@ class CloudCapabilityService implements ArchiveCloud {
       seed.fillRange(0, seed.length, 0);
       storedSeed.fillRange(0, storedSeed.length, 0);
       _creatingEndpoints.remove(endpointId);
+      final key = mintedKey;
+      if (key != null &&
+          !_folderRows.containsKey(key) &&
+          (_pendingFolderCreate == null ||
+              _shareKey(_pendingFolderCreate!.capability.shareId) != key)) {
+        _hostLifetimes.remove(key);
+      }
     }
   }
 
@@ -1711,12 +1805,16 @@ class CloudCapabilityService implements ArchiveCloud {
         throw StateError('file share registry changed during creation');
       }
       _pendingFileCreate = null;
+      if (actual == pending.before) {
+        _hostLifetimes.remove(_shareKey(pending.capability.shareId));
+      }
       if (actual == pending.after) {
         final key = _shareKey(pending.capability.shareId);
         _fileRegistryDirty = false;
         if (_events[key]?.payload['deleted'] == true ||
-            pending.capability.expiresAtMs <= _now().millisecondsSinceEpoch) {
+            !_hostLifetimeValid(key, pending.capability.expiresAtMs)) {
           _fileRegistryDirty = true;
+          if (!_events.containsKey(key)) _hostLifetimes.remove(key);
         } else if (!_closed) {
           _rows[key] = pending.row;
           _capabilities[key] = pending.capability;
@@ -1731,12 +1829,16 @@ class CloudCapabilityService implements ArchiveCloud {
         throw StateError('folder share registry changed during creation');
       }
       _pendingFolderCreate = null;
+      if (actual == pending.before) {
+        _hostLifetimes.remove(_shareKey(pending.capability.shareId));
+      }
       if (actual == pending.after) {
         final key = _shareKey(pending.capability.shareId);
         _folderRegistryDirty = false;
         if (_events[key]?.payload['deleted'] == true ||
-            pending.capability.expiresAtMs <= _now().millisecondsSinceEpoch) {
+            !_hostLifetimeValid(key, pending.capability.expiresAtMs)) {
           _folderRegistryDirty = true;
+          if (!_events.containsKey(key)) _hostLifetimes.remove(key);
         } else if (!_closed) {
           _folderRows[key] = pending.row;
           _folderCaps[key] = pending.capability;
@@ -2005,7 +2107,10 @@ class CloudCapabilityService implements ArchiveCloud {
           _events[key]?.payload['deleted'] == true) {
         throw StateError('share changed during restore');
       }
-      final hosted = _HostedShare(row, capability, endpoint, slot);
+      final hosted = _HostedShare(
+        row, capability, endpoint, slot,
+        _hostLifetime(key, capability.expiresAtMs),
+      );
       _listen(hosted);
       await _install(_shareKey(capability.shareId), hosted);
     } catch (_) {
@@ -2112,7 +2217,8 @@ class CloudCapabilityService implements ArchiveCloud {
       !_closed &&
       share.streamReady &&
       !share.admission.isClosed &&
-      _now().millisecondsSinceEpoch < share.capability.expiresAtMs;
+      _now().millisecondsSinceEpoch < share.capability.expiresAtMs &&
+      share.lifetime.valid;
 
   /// Read the asked-for chunk, seal it, and send it back down a return circuit.
   ///
@@ -2484,6 +2590,7 @@ class CloudCapabilityService implements ArchiveCloud {
   }
 
   void _withdrawCommittedShare(String key) {
+    _hostLifetimes.remove(key);
     _restoringFolderKeys.remove(key);
     _recoveredFileCreations.remove(key);
     _recoveredFolderCreations.remove(key);
@@ -2530,8 +2637,8 @@ class CloudCapabilityService implements ArchiveCloud {
       if (_closed) return;
       if (resolved == null) continue;
       final (row, capability) = resolved;
-      if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) continue;
       final key = event.key;
+      if (!_hostLifetimeValid(key, capability.expiresAtMs)) continue;
       final current = _rows[key];
       if (current == null &&
           _rows.length + _folderRows.length + _restoringFolderKeys.length >=
@@ -2577,7 +2684,7 @@ class CloudCapabilityService implements ArchiveCloud {
       if (!identical(_rows[key], entry.value)) continue;
       final capability = _capabilities[key];
       if (capability == null) continue;
-      if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) continue;
+      if (!_hostLifetimeValid(key, capability.expiresAtMs)) continue;
       final hosted = _shares[key];
       if (hosted != null && hosted.providerSlot == providerSlot) continue;
       if (hosted != null) {
@@ -2619,7 +2726,7 @@ class CloudCapabilityService implements ArchiveCloud {
       }
       final capability = _capabilities[entry.key];
       if (capability == null) continue;
-      if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) continue;
+      if (!_hostLifetimeValid(entry.key, capability.expiresAtMs)) continue;
       try {
         await _host(entry.value, capability);
       } catch (_) {}
@@ -2635,7 +2742,7 @@ class CloudCapabilityService implements ArchiveCloud {
       }
       final capability = _folderCaps[entry.key];
       if (capability == null) continue;
-      if (capability.expiresAtMs <= _now().millisecondsSinceEpoch) continue;
+      if (!_hostLifetimeValid(entry.key, capability.expiresAtMs)) continue;
       final listing = CloudFolderListing.fromJson(entry.value.listingJson);
       if (listing == null) continue;
       try {
@@ -2645,17 +2752,16 @@ class CloudCapabilityService implements ArchiveCloud {
   }
 
   bool get _hasRetryableUnhostedShares {
-    final now = _now().millisecondsSinceEpoch;
     return _capabilities.entries.any(
           (entry) =>
               !_shares.containsKey(entry.key) &&
-              entry.value.expiresAtMs > now &&
+              _hostLifetimeValid(entry.key, entry.value.expiresAtMs) &&
               !_failedRetiringEndpoints.contains(entry.value.endpointId),
         ) ||
         _folderCaps.entries.any(
           (entry) =>
               !_folderShares.containsKey(entry.key) &&
-              entry.value.expiresAtMs > now &&
+              _hostLifetimeValid(entry.key, entry.value.expiresAtMs) &&
               !_failedRetiringEndpoints.contains(entry.value.endpointId),
         );
   }
@@ -2938,6 +3044,7 @@ class CloudCapabilityService implements ArchiveCloud {
     _provisionalEndpoints.clear();
     _shares.clear();
     _folderShares.clear();
+    _hostLifetimes.clear();
     try {
       // Stop every host in this turn, even if a different endpoint is still
       // finishing a send. Owned endpoints and storage operations must settle.
@@ -3261,7 +3368,10 @@ class _HostedFolderShare {
 }
 
 class _HostedShare {
-  _HostedShare(this.row, this.capability, this.endpoint, this.providerSlot);
+  _HostedShare(
+    this.row, this.capability, this.endpoint, this.providerSlot, this.lifetime,
+  );
+  final LocalExpiryBound lifetime;
   final _RegistryRow row;
   final CloudCapability capability;
   final CloudCapabilityEndpointPort endpoint;
