@@ -726,6 +726,13 @@ class _MessagingConversationAdmin {
         _owner._signal();
         final ts = await _owner._storage.readMarker(conversationId);
         if (!_readStateLive) return;
+        if (_owner.onConversationReadPositions != null) {
+          final positions = await _owner._storage.readPositions(conversationId);
+          if (_readStateLive && positions != null && positions.isNotEmpty) {
+            _owner.onConversationReadPositions?.call(conversationId, positions);
+          }
+        }
+        if (!_readStateLive) return;
         if (ts > 0) {
           await _recordShown(conversationId, ts);
           if (_readStateLive) {
@@ -889,6 +896,15 @@ class _MessagingConversationAdmin {
       }),
     );
   }
+
+  Future<void> applyMirroredReadPosition(
+    String conversationId, String author, int seq,
+  ) => _ownReadState(() async {
+    if (!_readStateLive) throw const DeviceSyncApplyDeferred();
+    await _owner._storage.setReadPosition(conversationId, author, seq);
+    if (!_readStateLive) throw const DeviceSyncApplyDeferred();
+    _owner._signal();
+  });
 
   Future<bool> applyMirroredReadMark(String conversationId, int tsMs) async {
     try {

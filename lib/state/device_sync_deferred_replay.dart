@@ -9,6 +9,7 @@ bool replaysClockDeferredDeviceState(DeviceSyncKind kind) => switch (kind) {
   DeviceSyncKind.settingSet ||
   DeviceSyncKind.callLog ||
   DeviceSyncKind.readMark ||
+  DeviceSyncKind.readPosition ||
   DeviceSyncKind.groupPref ||
   DeviceSyncKind.groupNotify ||
   DeviceSyncKind.msgPin ||

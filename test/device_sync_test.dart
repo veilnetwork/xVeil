@@ -42,6 +42,27 @@ void main() {
         isNull);
   });
 
+  test('logical read positions merge by sequence, not calendar date', () async {
+    final peer = 'ab' * 32;
+    final key = '$peer|$peer';
+    final early = ev(DeviceSyncKind.readPosition, key, 2000, {'sq': 1});
+    final later = ev(DeviceSyncKind.readPosition, key, 1000, {'sq': 2});
+    for (final events in [[early, later], [later, early]]) {
+      final winner = foldDeviceSync(events)[(DeviceSyncKind.readPosition, key)]!;
+      expect(deviceReadPosition(winner)?.seq, 2);
+    }
+    final gate = DeviceSyncApplyGate(nowMs: () => 2000);
+    final applied = <int>[];
+    bool offer(DeviceSyncEvent event) => gate.offer(event, () =>
+        () async { applied.add(deviceReadPosition(event)!.seq); });
+    expect(offer(early), isTrue);
+    expect(offer(later), isTrue);
+    expect(offer(early), isFalse);
+    await gate.settle();
+    expect(applied, [1, 2]);
+    await gate.close();
+  });
+
   test('fold keeps the newest event per (kind, key), order-independent', () {
     final a1 = ev(DeviceSyncKind.readMark, 'peer-a', 10, {'wm': 10});
     final a2 = ev(DeviceSyncKind.readMark, 'peer-a', 20, {'wm': 20});

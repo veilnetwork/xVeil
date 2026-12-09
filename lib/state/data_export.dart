@@ -546,6 +546,14 @@ class DataExporter {
       }
       step();
 
+      final logicalRead = await fence.read(
+        () => _storage.readPositions(conversation.id),
+      );
+      for (final event in deviceReadPositionEvents(
+        conversation.id, logicalRead, nextArchiveStamp,
+      )) {
+        await emit(event);
+      }
       final readAt = await fence.read(
         () => _storage.readMarker(conversation.id),
       );

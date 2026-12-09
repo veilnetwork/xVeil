@@ -118,6 +118,7 @@ DeviceMessageMirror deviceMirrorOf(
           if (message.orderAuthor != null) 'au': message.orderAuthor,
           if (message.orderSeq != null) 'sq': message.orderSeq,
           'pv': ?positionVerified,
+          if (message.readSequencePortable) 'rs': true,
           if (message.customEmoji.isNotEmpty)
             'ce': encodeInlineCustomEmoji(message.customEmoji),
         },
@@ -144,6 +145,7 @@ DeviceMessageMirror deviceMirrorOf(
         if (message.orderAuthor != null) 'au': message.orderAuthor,
         if (message.orderSeq != null) 'sq': message.orderSeq,
         'pv': ?positionVerified,
+        if (message.readSequencePortable) 'rs': true,
         // The bytes stay where they are: the mirror carries the CONTENT ID and
         // the reference below is what lets the other device pull them.
         'cid': contentId,
@@ -435,6 +437,13 @@ Future<DeviceHistoryReplay> replayHistoryForAsk({
     }
 
     if (ask.readMarks) {
+      final logical = await storage.readPositions(conversation.id);
+      for (final event in deviceReadPositionEvents(
+        conversation.id, logical, nextFillStamp,
+      )) {
+        if (!await emit(event, onAccepted: () => readMarks++)) break;
+      }
+      if (stopped) break;
       final readAt = await storage.readMarker(conversation.id);
       if (readAt > 0) {
         // The watermark IS the timestamp, as in the live emit: two devices

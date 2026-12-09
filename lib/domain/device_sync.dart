@@ -186,7 +186,11 @@ enum DeviceSyncKind {
   /// pack container, as group content the other devices pull (see the
   /// attachment on the event) — or `{del: true}`. The owner's decision
   /// (2026-09-27): stickers go to my other devices together with their images.
-  stickerPack;
+  stickerPack,
+
+  /// One direct-chat author's gap-free read position. Independent of calendar
+  /// order; the signed device-journal admission still applies as usual.
+  readPosition;
 
   static DeviceSyncKind? fromName(String? n) {
     for (final k in values) {
@@ -242,6 +246,40 @@ class DeviceSyncEvent {
   }
 }
 
+/// Logical watermark carried by an admitted device-journal event.
+({String conversationId, String author, int seq})? deviceReadPosition(
+  DeviceSyncEvent event,
+) {
+  if (event.kind != DeviceSyncKind.readPosition) return null;
+  final keys = event.key.split('|');
+  final seq = event.payload['sq'];
+  final hex = RegExp(r'^[0-9a-f]{64}$');
+  if (keys.length != 2 ||
+      !hex.hasMatch(keys[0]) ||
+      keys[1] != keys[0] ||
+      seq is! int || seq <= 0 || !isAcceptableWireSeq(seq)) {
+    return null;
+  }
+  return (conversationId: keys[0], author: keys[1], seq: seq);
+}
+
+Iterable<DeviceSyncEvent> deviceReadPositionEvents(
+  String conversationId,
+  Map<String, int>? positions,
+  int Function() nextStamp,
+) sync* {
+  if (positions == null) return;
+  for (final entry in positions.entries) {
+    final event = DeviceSyncEvent(
+      kind: DeviceSyncKind.readPosition,
+      key: '$conversationId|${entry.key}',
+      tsMs: nextStamp(),
+      payload: {'sq': entry.value},
+    );
+    if (deviceReadPosition(event) != null) yield event;
+  }
+}
+
 /// Whether this device's identity document needs a new group event. An
 /// unchanged announcement stays in the device log for siblings that were
 /// offline; their boot sync retrieves it without minting another signed row.
@@ -279,6 +317,13 @@ Map<(DeviceSyncKind, String), DeviceSyncEvent> foldDeviceSync(
 }
 
 bool _newer(DeviceSyncEvent a, DeviceSyncEvent b) {
+  if (a.kind == DeviceSyncKind.readPosition && b.kind == a.kind) {
+    final first = deviceReadPosition(a), second = deviceReadPosition(b);
+    if ((first == null) != (second == null)) return first != null;
+    if (first != null && second != null && first.seq != second.seq) {
+      return first.seq > second.seq;
+    }
+  }
   if (a.kind == DeviceSyncKind.contactUp &&
       b.kind == a.kind &&
       a.key == b.key &&

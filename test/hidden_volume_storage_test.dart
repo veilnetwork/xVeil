@@ -1240,6 +1240,77 @@ void main() {
     expect(carol.lastMessage, isNull);
   });
 
+  test('clock stand: unread follows author positions after calendar rollback', () async {
+    final conv = _id(20).hex;
+    final future = DateTime.utc(2036, 1, 1);
+    final corrected = DateTime.utc(2026, 1, 1);
+    Future<void> append(String id, int seq, DateTime ts) async {
+      await storage.appendMessage(Message(
+        id: id,
+        conversationId: conv,
+        direction: MessageDirection.incoming,
+        body: id,
+        timestamp: ts,
+        author: conv,
+        seq: seq,
+      ));
+    }
+    Future<List<String>> unread() async =>
+        (await storage.loadUnreadMessages(conv)).map((m) => m.id).toList();
+    await append('before-correction', 1, future);
+    await storage.markRead(conv);
+    expect(await unread(), isEmpty);
+    await append('after-correction', 2, corrected);
+    expect(await unread(), ['after-correction']);
+    expect((await storage.loadConversations()).firstWhere(
+      (c) => c.id == conv,
+    ).unread, 1);
+    // Read it without moving the legacy calendar watermark backward.
+    await storage.markRead(conv);
+    expect(await unread(), isEmpty);
+    expect(await storage.readMarker(conv), future.millisecondsSinceEpoch);
+    await append('next-after-correction', 3, corrected);
+    expect(await unread(), ['next-after-correction']);
+  });
+
+  test('portable read marks do not classify locally allocated sequences', () async {
+    final conv = _id(20).hex;
+    final future = DateTime.utc(2036, 1, 1);
+    final corrected = DateTime.utc(2026, 1, 1);
+    Future<void> append(String id, int seq, DateTime ts, bool portable) async {
+      await storage.appendMessage(Message(
+        id: id, conversationId: conv, direction: MessageDirection.incoming,
+        body: id, timestamp: ts, author: conv, seq: seq,
+        readSequencePortable: portable,
+      ));
+    }
+    Future<Set<String>> unread() async =>
+        (await storage.loadUnreadMessages(conv)).map((m) => m.id).toSet();
+    await append('first', 1, future, true);
+    await storage.markRead(conv);
+    expect(await storage.readPositions(conv), {conv: 1});
+    await append('second', 2, corrected, true);
+    await append('legacy-local', 3, corrected, false);
+    expect(await unread(), {'second', 'legacy-local'});
+    // A legacy calendar mark must not cover new positions after rollback.
+    await storage.setReadMarker(conv, future.add(const Duration(days: 1)).millisecondsSinceEpoch);
+    expect(await unread(), {'second', 'legacy-local'});
+    await storage.setReadPosition(conv, conv, 2);
+    expect(await unread(), {'legacy-local'});
+    await storage.setReadPosition(conv, conv, 1);
+    expect(await storage.readPositions(conv), {conv: 2});
+    expect(await unread(), {'legacy-local'});
+    await storage.markRead(conv);
+    expect(await unread(), isEmpty);
+    expect(await storage.readPositions(conv), {conv: 2});
+    await storage.close();
+    await storage.open(password: 'pw', createIfMissing: false);
+    expect(await storage.readPositions(conv), {conv: 2});
+    expect(await unread(), isEmpty);
+    await append('new-wire', 4, corrected, true);
+    expect(await unread(), {'new-wire'});
+  });
+
   test('unread counts incoming messages; markRead resets it', () async {
     final conv = _id(20).hex;
     await storage.appendMessage(

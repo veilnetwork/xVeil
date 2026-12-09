@@ -1012,3 +1012,39 @@ device-history selection passed. The focused persisted-date and message-info
 widget tests passed, as did static analysis. Group-message local receipt
 metadata, read-watermark ordering and other dated user policies are separate
 work. No native build, release or system calendar change.
+
+### Direct-chat read state independent of calendar ordering
+
+A local mark-read formerly advanced only a calendar watermark. Reading a
+message before correcting a clock backward could therefore cause the next
+ordinary messages to be classified as already read. The durable local
+read state now records per-author sequence positions and the unread
+counter and direct-mention notification selection use the same predicate.
+Legacy rows without usable positions still have a calendar fallback.
+User-visible dates, read-after retention and the legacy calendar watermark
+are retained; calendar metadata alone cannot advance a logical position.
+
+Portable positions are kept separate from locally allocated legacy
+sequences. A newly received original wire sequence is marked as portable
+in local message metadata; admitted own-device mirrors can carry that
+metadata. Only the direct peer's portable position is published as the
+additive readPosition device-journal event. The fold and apply gate rank
+that one value by sequence rather than calendar order; ordinary signed
+journal admission and clock eligibility remain unchanged. The same
+portable state is exported and included in history backfill. Legacy
+clients still understand readMark; they do not understand the additive
+event. New logical state takes precedence over legacy calendar marks, so
+a calendar-only client cannot advance that state based on an unseen
+sequence. Old locally allocated positions are deliberately not shared.
+
+The real messaging-service path was checked after a ten-year clock
+correction, with the existing date information retained. The storage
+test checks a local read, calendar rollback, a newer incoming message,
+portable-vs-local separation, non-regressing remote marks and reopening
+the store. A two-service test checks the new read tap and mirrored apply
+without echo. The 21-test focused lifecycle/sequence selection and 288-test
+device-sync/history/archive/notification selection passed. Three final
+focused history/export/reopen tests and the actual incoming-message test
+also passed. Static analysis is clean. Group read state and signed calendar
+admission are not changed by this direct-chat work. No release or
+production deployment.

@@ -588,6 +588,37 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
       );
     });
   };
+  final lastPositionEmitted = <String, int>{};
+  final inFlightPositions = <String, int>{};
+  messaging.onConversationReadPositions = (convId, positions) {
+    tasks.start(() async {
+      try {
+        if (await svc.isMyDevice(NodeId.fromHex(convId))) return;
+      } catch (_) {
+        return;
+      }
+      for (final event in deviceReadPositionEvents(convId, positions, nextTs)) {
+        final seq = deviceReadPosition(event)!.seq;
+        if ((lastPositionEmitted[event.key] ?? 0) >= seq ||
+            (inFlightPositions[event.key] ?? 0) >= seq) {
+          continue;
+        }
+        inFlightPositions[event.key] = seq;
+        try {
+          // Only mark emitted after durable journal acceptance; failures
+          // remain retryable when the conversation is next shown.
+          if (await svc.postDeviceEvent(event) &&
+              seq > (lastPositionEmitted[event.key] ?? 0)) {
+            lastPositionEmitted[event.key] = seq;
+          }
+        } finally {
+          if (inFlightPositions[event.key] == seq) {
+            inFlightPositions.remove(event.key);
+          }
+        }
+      }
+    });
+  };
   svc.onGroupPrefChanged = (pref, gidHex, value) {
     tasks.start(
       () => svc.postDeviceEvent(
@@ -993,6 +1024,21 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
           return () => group
               ? svc.applyMirroredGroupSeen(e.key.substring(2), e.tsMs)
               : messaging.applyMirroredReadMark(e.key, e.tsMs);
+        });
+      case DeviceSyncKind.readPosition:
+        gate.offer(e, () {
+          final position = deviceReadPosition(e);
+          if (position == null || position.conversationId == svc.selfId.hex) {
+            return null;
+          }
+          return () async {
+            await messaging.applyMirroredReadPosition(
+              position.conversationId, position.author, position.seq,
+            );
+            if (position.seq > (lastPositionEmitted[e.key] ?? 0)) {
+              lastPositionEmitted[e.key] = position.seq;
+            }
+          };
         });
       // Not through the gate either: one row per message would park in its
       // map forever. The applier orders by the stamp itself (a reaction older

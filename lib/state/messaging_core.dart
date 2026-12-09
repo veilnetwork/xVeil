@@ -724,6 +724,7 @@ class MessagingService {
     String? author,
     int? seq,
     bool? positionVerified,
+    bool readSequencePortable = false,
     bool reflectedEdit = false,
     String? replyToId,
     String? forwardedFrom,
@@ -744,6 +745,7 @@ class MessagingService {
     author: author,
     seq: seq,
     positionVerified: positionVerified,
+    readSequencePortable: readSequencePortable,
     reflectedEdit: reflectedEdit,
     replyToId: replyToId,
     forwardedFrom: forwardedFrom,
@@ -2373,6 +2375,7 @@ class MessagingService {
     int? claimedSentAtMs,
     DateTime? receivedAt,
     int? seq,
+    bool? readSequencePortable,
     String? replyToId,
     String? forwardedFrom,
     // LOCAL system annotations (the chatDeleted marker): author under OUR OWN
@@ -2430,6 +2433,9 @@ class MessagingService {
         positionVerified: selfAuthored || dir == MessageDirection.outgoing
             ? true
             : null,
+        readSequencePortable: !outgoing && !selfAuthored &&
+            seq != null && seq > 0 && isAcceptableWireSeq(seq) &&
+            readSequencePortable != false,
       );
       Message? stored;
       try {
@@ -3262,12 +3268,18 @@ class MessagingService {
 
   /// Fires only after a local read marker advances, for device mirroring.
   void Function(String conversationId, int tsMs)? onConversationRead;
+  void Function(String conversationId, Map<String, int> positions)?
+      onConversationReadPositions;
 
   Future<void> markRead(String conversationId) =>
       _conversationAdmin.markRead(conversationId);
 
   Future<bool> applyMirroredReadMark(String conversationId, int tsMs) =>
       _conversationAdmin.applyMirroredReadMark(conversationId, tsMs);
+
+  Future<void> applyMirroredReadPosition(
+    String conversationId, String author, int seq,
+  ) => _conversationAdmin.applyMirroredReadPosition(conversationId, author, seq);
 
   /// Returns whether the entire stored message reached transport or already
   /// has a delivery receipt. If consent changes, the row remains for retries

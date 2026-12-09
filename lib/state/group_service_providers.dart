@@ -581,6 +581,7 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
       positionVerified: event.payload['pv'] is bool
           ? event.payload['pv'] as bool
           : null,
+      readSequencePortable: event.payload['rs'] == true,
       reflectedEdit: event.payload['er'] == true,
       replyToId: replyTo is String ? replyTo : null,
       forwardedFrom: forwardedFrom is String ? forwardedFrom : null,

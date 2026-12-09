@@ -23186,6 +23186,7 @@ class GroupService implements ArchiveGroups {
             DeviceSyncKind.msgEdit ||
             DeviceSyncKind.convClear ||
             DeviceSyncKind.readMark ||
+            DeviceSyncKind.readPosition ||
             DeviceSyncKind.contactUp ||
             DeviceSyncKind.settingSet ||
             DeviceSyncKind.callLog => true,

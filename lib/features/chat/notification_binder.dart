@@ -920,15 +920,9 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
     NodeId self,
   ) async {
     final storage = ref.read(storageProvider);
-    final readAt = await storage.readMarker(conversation.id);
-    final messages = await storage.loadMessages(conversation.id);
+    final messages = await storage.loadUnreadMessages(conversation.id);
     return newestByTimestamp(
-      messages.where(
-        (message) =>
-            message.direction == MessageDirection.incoming &&
-            message.timestamp.millisecondsSinceEpoch > readAt &&
-            messageMentionsNode(message.body, self),
-      ),
+      messages.where((message) => messageMentionsNode(message.body, self)),
       (message) => message.timestamp.millisecondsSinceEpoch,
     );
   }

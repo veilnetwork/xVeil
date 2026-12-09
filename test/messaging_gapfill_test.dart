@@ -898,6 +898,7 @@ void main() {
     );
     expect(ordinary.receivedAt?.millisecondsSinceEpoch, arrivedAt);
     expect(ordinary.claimedSentAt?.millisecondsSinceEpoch, honest);
+    expect(ordinary.readSequencePortable, isTrue);
 
     // A stamp no clock produces is replaced by the receive time. Left alone it
     // would own the bottom of this chat, the conversation-list preview and the
@@ -956,6 +957,21 @@ void main() {
     );
     expect(retained.receivedAt?.millisecondsSinceEpoch, arrivedAt);
     expect(retained.claimedSentAt?.millisecondsSinceEpoch, year2100);
+    expect(retained.readSequencePortable, isTrue);
+    // The author has sent one more message after correcting its clock.
+    wall = wall.subtract(const Duration(days: 3650));
+    tC.inject(
+      a,
+      WireEnvelope.message(
+        'after correction', id: 'skew-3',
+        sentAtMs: wall.millisecondsSinceEpoch, seq: 3,
+      ).encode(),
+    );
+    await _settle();
+    expect(
+      (await sC.loadUnreadMessages(a.hex)).map((m) => m.id),
+      ['skew-3'],
+    );
     await mC.dispose();
     await sC.close();
     await sC.open(password: 'c', createIfMissing: false);

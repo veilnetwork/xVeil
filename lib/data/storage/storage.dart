@@ -368,6 +368,15 @@ abstract interface class Storage {
   /// an older mark never regresses it (multi-device readMark apply path).
   Future<void> setReadMarker(String conversationId, int tsMs);
 
+  /// Portable read positions, excluding locally allocated legacy sequences.
+  Future<Map<String, int>?> readPositions(String conversationId);
+
+  /// Merge one admitted own-device read position, never regressing it.
+  Future<void> setReadPosition(String conversationId, String author, int seq);
+
+  /// Incoming messages not covered by the current local read position.
+  Future<List<Message>> loadUnreadMessages(String conversationId);
+
   /// All messages of [conversationId], oldest-first. When [limit] is set,
   /// return only the most-recent [limit] (the tail) — the read side of chat
   /// pagination ("load the latest N, fetch earlier on demand"). Omitting

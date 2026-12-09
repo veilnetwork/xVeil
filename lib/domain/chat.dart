@@ -363,6 +363,7 @@ class Message {
     this.seq,
     this.ordering,
     this.positionVerified,
+    this.readSequencePortable = false,
     this.replyToId,
     this.forwardedFrom,
     this.signature = MessageSignature.none,
@@ -446,6 +447,11 @@ class Message {
   /// not a signature over the current body, which may have been edited.
   final bool? positionVerified;
 
+  /// An incoming sequence supplied by the original wire sender, rather than
+  /// assigned by this device. Only such positions are portable read markers.
+  /// This is read-state metadata, not an authorization verdict.
+  final bool readSequencePortable;
+
   /// The id of the message this one replies to, or null for a plain message.
   /// Message ids travel on the wire (dedup/ack already rely on that), so both
   /// sides hold the SAME id for the quoted message — the reference resolves
@@ -505,6 +511,7 @@ class Message {
     seq: seq,
     ordering: ordering ?? this.ordering,
     positionVerified: positionVerified ?? this.positionVerified,
+    readSequencePortable: readSequencePortable,
     replyToId: replyToId,
     forwardedFrom: forwardedFrom,
     signature: signature ?? this.signature,

@@ -565,6 +565,46 @@ void main() {
     },
   );
 
+  test('logical read marks synchronize without changing calendar metadata', () async {
+    final me = _id(1), peer = _id(2);
+    final first = await _openStorage();
+    final second = await _openStorage();
+    final a = MessagingService(_Noop(me), first)..start();
+    final b = MessagingService(_Noop(me), second)..start();
+    addTearDown(a.dispose);
+    addTearDown(b.dispose);
+    for (final storage in [first, second]) {
+      await storage.upsertContact(Contact(nodeId: peer, status: ContactStatus.accepted));
+      for (final i in [1, 2]) {
+        await storage.appendMessage(Message(
+          id: 'position-$i', conversationId: peer.hex,
+          direction: MessageDirection.incoming,
+          body: 'message $i', author: peer.hex, seq: i,
+          timestamp: DateTime.utc(i == 1 ? 2036 : 2026),
+          readSequencePortable: true,
+        ));
+      }
+    }
+    final tapped = <Map<String, int>>[];
+    a.onConversationReadPositions = (_, value) => tapped.add(value);
+    await a.markRead(peer.hex);
+    expect(tapped.single, {peer.hex: 2});
+    var echoes = 0;
+    b.onConversationReadPositions = (_, _) => echoes++;
+    await b.applyMirroredReadPosition(peer.hex, peer.hex, 2);
+    expect(await second.loadUnreadMessages(peer.hex), isEmpty);
+    expect(echoes, 0);
+    expect(await second.readMarker(peer.hex), 0);
+    await second.appendMessage(Message(
+      id: 'position-3', conversationId: peer.hex,
+      direction: MessageDirection.incoming,
+      body: 'message 3', author: peer.hex, seq: 3,
+      timestamp: DateTime.utc(2016), readSequencePortable: true,
+    ));
+    expect((await second.loadUnreadMessages(peer.hex)).map((m) => m.id),
+        ['position-3']);
+  });
+
   test('an inline file mirror uses a content address rather than its local UUID',
       () async {
     final storage = await _openStorage();

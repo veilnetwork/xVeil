@@ -1952,25 +1952,132 @@ class HiddenVolumeStorage
 
   // --- Conversations & messages -----------------------------------------
 
+  static String _readPositionsKey(String conversationId) =>
+      'read-pos.v1:$conversationId';
+
+  static String _portableReadPositionsKey(String conversationId) =>
+      'read-portable.v1:$conversationId';
+
+  // Null is a legacy timestamp-only marker, not an empty logical watermark.
+  // Once a local read has established positions, a later message is compared
+  // against its author sequence, irrespective of the sender's calendar.
+  Future<Map<String, int>?> _readPositions(
+    String conversationId, {
+    AsyncKvLogStore? store,
+    bool portable = false,
+  }) async {
+    final raw = await (store ?? _as).get(
+      Ns.settings,
+      _sk(portable
+          ? _portableReadPositionsKey(conversationId)
+          : _readPositionsKey(conversationId)),
+    );
+    if (raw == null) return null;
+    final decoded = jsonDecode(utf8.decode(raw));
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Invalid logical read watermark');
+    }
+    final out = <String, int>{};
+    for (final entry in decoded.entries) {
+      final value = entry.value;
+      if (entry.key.isEmpty || value is! int || value <= 0 ||
+          !isAcceptableWireSeq(value)) {
+        throw const FormatException('Invalid logical read position');
+      }
+      out[entry.key] = value;
+    }
+    return out;
+  }
+
+  bool _advanceReadPosition(Map<String, int> positions, Message message) {
+    if (message.direction != MessageDirection.incoming) return false;
+    final author = message.author;
+    final seq = message.seq;
+    if (author == null ||
+        author.isEmpty ||
+        seq == null ||
+        seq <= 0 ||
+        !isAcceptableWireSeq(seq)) {
+      return false;
+    }
+    if (seq <= (positions[author] ?? 0)) return false;
+    positions[author] = seq;
+    return true;
+  }
+
+  bool _isUnreadMessage(
+    Message message,
+    int legacyMarker,
+    Map<String, int>? positions,
+    Map<String, int>? portablePositions,
+  ) {
+    if (message.direction != MessageDirection.incoming ||
+        isServiceEchoBody(message.body)) {
+      return false;
+    }
+    final author = message.author;
+    final seq = message.seq;
+    if (author != null && seq != null && seq > 0 &&
+        isAcceptableWireSeq(seq)) {
+      if (message.readSequencePortable && author == message.conversationId) {
+        if (positions != null || portablePositions != null) {
+          return seq > (portablePositions?[author] ?? 0);
+        }
+      } else if (positions != null) {
+        return seq > (positions[author] ?? 0);
+      }
+    }
+    // Rows predating author/sequence metadata keep the legacy interpretation.
+    return message.timestamp.millisecondsSinceEpoch > legacyMarker;
+  }
+
   @override
   Future<void> markRead(String conversationId) =>
       _metadataSerialized('read:$conversationId', (store) async {
-        var latest = 0;
-        for (final m in await _scanLog()) {
-          if (m.conversationId == conversationId) {
-            final ms = m.timestamp.millisecondsSinceEpoch;
-            if (ms > latest) latest = ms;
+        final rows = await _scanLog();
+        final existing = await _readMarker(conversationId, store: store);
+        final previous = await _readPositions(conversationId, store: store);
+        final positions = <String, int>{...?previous};
+        final portable = <String, int>{...?await _readPositions(
+          conversationId, store: store, portable: true,
+        )};
+        var latest = existing;
+        var changed = false;
+        var portableChanged = false;
+        var hasRows = false;
+        for (final m in rows) {
+          if (m.conversationId != conversationId) continue;
+          hasRows = true;
+          final ms = m.timestamp.millisecondsSinceEpoch;
+          if (ms > latest) latest = ms;
+          if (m.readSequencePortable && m.author == conversationId) {
+            if (_advanceReadPosition(portable, m)) portableChanged = true;
+          } else if (_advanceReadPosition(positions, m)) {
+            changed = true;
           }
         }
-        final existing = await _readMarker(conversationId, store: store);
-        if (existing >= latest) return;
-        await store.commit([
-          PutOp(Ns.settings, _sk('read:$conversationId'), _sk('$latest')),
-        ]);
+        if (!hasRows) return;
+        final ops = <KvLogOp>[
+          if (latest > existing)
+            PutOp(Ns.settings, _sk('read:$conversationId'), _sk('$latest')),
+          if (previous == null || changed)
+            PutOp(
+              Ns.settings,
+              _sk(_readPositionsKey(conversationId)),
+              _sk(jsonEncode(positions)),
+            ),
+          if (portableChanged)
+            PutOp(
+              Ns.settings,
+              _sk(_portableReadPositionsKey(conversationId)),
+              _sk(jsonEncode(portable)),
+            ),
+        ];
+        if (ops.isNotEmpty) await store.commit(ops);
       });
 
-  /// Millis of the latest message marked read in [conversationId] (0 = never
-  /// read → all incoming count as unread).
+  /// Legacy calendar watermark retained for existing linked-device clients
+  /// and dated retention policies. It is not the local logical unread marker.
   Future<int> _readMarker(
     String conversationId, {
     AsyncKvLogStore? store,
@@ -1988,14 +2095,47 @@ class HiddenVolumeStorage
   @override
   Future<void> setReadMarker(String conversationId, int tsMs) =>
       _metadataSerialized('read:$conversationId', (store) async {
-        // Both writers share the same read/compare/commit turn. A delayed lower
-        // mark cannot replace a newer one, enter another identity or outlive an
-        // erase; accepted writes drain before maintenance replaces their store.
+        // The legacy calendar mark remains for backward-compatible state.
+        // Once logical positions exist, a legacy timestamp must not silently
+        // classify a newer sequence as read, even if its calendar is earlier.
         if (await _readMarker(conversationId, store: store) >= tsMs) return;
         await store.commit([
           PutOp(Ns.settings, _sk('read:$conversationId'), _sk('$tsMs')),
         ]);
       });
+
+  @override
+  Future<Map<String, int>?> readPositions(String conversationId) =>
+      _readPositions(conversationId, portable: true);
+
+  @override
+  Future<void> setReadPosition(String conversationId, String author, int seq) =>
+      _metadataSerialized('read:$conversationId', (store) async {
+        if (author != conversationId || seq <= 0 || !isAcceptableWireSeq(seq)) {
+          throw ArgumentError('Invalid read position');
+        }
+        final previous = await _readPositions(conversationId, store: store, portable: true);
+        final positions = <String, int>{...?previous};
+        if (seq <= (positions[author] ?? 0)) return;
+        positions[author] = seq;
+        await store.commit([
+          PutOp(
+            Ns.settings,
+            _sk(_portableReadPositionsKey(conversationId)),
+            _sk(jsonEncode(positions)),
+          ),
+        ]);
+      });
+
+  @override
+  Future<List<Message>> loadUnreadMessages(String conversationId) async {
+    final marker = await _readMarker(conversationId);
+    final positions = await _readPositions(conversationId);
+    final portable = await _readPositions(conversationId, portable: true);
+    return (await loadMessages(conversationId))
+        .where((message) => _isUnreadMessage(message, marker, positions, portable))
+        .toList(growable: false);
+  }
 
   @override
   Future<List<NodeId>> incomingContentSourcePeers(String contentId) async {
@@ -2042,6 +2182,8 @@ class HiddenVolumeStorage
     final byConv = <String, Message>{};
     final unread = <String, int>{};
     final readMarkers = <String, int>{}; // cache: one KV read per conversation
+    final readPositions = <String, Map<String, int>?>{};
+    final portableReadPositions = <String, Map<String, int>?>{};
     for (final entry in await _scanLog()) {
       // Loopback echoes of control frames (accept/sync/ack/…) are service
       // noise — they must not become a conversation's preview or unread count
@@ -2056,7 +2198,16 @@ class HiddenVolumeStorage
         final marker = readMarkers[entry.conversationId] ??= await _readMarker(
           entry.conversationId,
         );
-        if (entry.timestamp.millisecondsSinceEpoch > marker) {
+        if (!readPositions.containsKey(entry.conversationId)) {
+          readPositions[entry.conversationId] = await _readPositions(
+            entry.conversationId,
+          );
+          portableReadPositions[entry.conversationId] = await _readPositions(
+            entry.conversationId, portable: true,
+          );
+        }
+        if (_isUnreadMessage(entry, marker, readPositions[entry.conversationId],
+            portableReadPositions[entry.conversationId])) {
           unread[entry.conversationId] =
               (unread[entry.conversationId] ?? 0) + 1;
         }
@@ -4011,6 +4162,7 @@ class HiddenVolumeStorage
             author: author,
             seq: seq,
             positionVerified: message.positionVerified,
+            readSequencePortable: message.readSequencePortable,
           );
     await _commitAtNextMessageLogId(
       (namespace, logId) => [
@@ -4520,6 +4672,7 @@ class HiddenVolumeStorage
     if (m.author != null) 'au': m.author,
     if (m.seq != null) 'sq': m.seq,
     if (m.positionVerified != null) 'pv': m.positionVerified,
+    if (m.readSequencePortable) 'rs': true,
     // A file message is a filePost event (its body is the descriptor, the blob
     // travels out-of-band); a text message is a post. The fold treats both as a
     // post-class row, but loadEventsSince surfaces the right kind so the gap-fill
@@ -9363,6 +9516,9 @@ class HiddenVolumeStorage
         author: m['au'] as String?,
         seq: m['sq'] as int?,
         positionVerified: m['pv'] is bool ? m['pv'] as bool : null,
+        readSequencePortable: m['rs'] == true ||
+            (prior?.readSequencePortable == true &&
+                prior?.author == m['au'] && prior?.seq == m['sq']),
         replyToId: m['rt'] as String?,
         forwardedFrom: m['fw'] as String?,
         signature: _sigFromIndex(m['sig']),

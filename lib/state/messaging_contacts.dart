@@ -333,6 +333,7 @@ class _MessagingContacts {
             intro?.claimedSentAt?.millisecondsSinceEpoch ?? env.sentAtMs,
         receivedAt: intro?.receivedAt,
         seq: env.seq ?? intro?.seq,
+        readSequencePortable: env.seq != null || intro?.readSequencePortable == true,
         pendingIntroduction: isCurrent,
       );
       if (stored == null) {

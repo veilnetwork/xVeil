@@ -578,6 +578,7 @@ class _MessagingDeviceMirror {
     String? author,
     int? seq,
     bool? positionVerified,
+    bool readSequencePortable = false,
     bool reflectedEdit = false,
     String? replyToId,
     String? forwardedFrom,
@@ -611,6 +612,7 @@ class _MessagingDeviceMirror {
         author: author,
         seq: seq,
         positionVerified: positionVerified,
+        readSequencePortable: readSequencePortable,
         reflectedEdit: reflectedEdit,
         replyToId: replyToId,
         forwardedFrom: forwardedFrom,
@@ -644,6 +646,7 @@ class _MessagingDeviceMirror {
     String? author,
     int? seq,
     bool? positionVerified,
+    bool readSequencePortable = false,
     bool reflectedEdit = false,
     String? replyToId,
     String? forwardedFrom,
@@ -862,6 +865,10 @@ class _MessagingDeviceMirror {
       author: author,
       seq: seq,
       positionVerified: positionVerified,
+      readSequencePortable: readSequencePortable &&
+          direction == MessageDirection.incoming &&
+          author == peer.hex && seq != null && seq > 0 &&
+          isAcceptableWireSeq(seq),
       edited: reflectedEdit,
       reflectedEdit: reflectedEdit,
     );

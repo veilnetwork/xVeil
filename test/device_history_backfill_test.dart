@@ -840,6 +840,18 @@ void main() {
     },
   );
 
+  test('backfill carries portable logical read marks independently of dates', () async {
+    await addMessage(alice, 'read-row', 'received', atMs: 2000);
+    await storage.setReadPosition(alice.hex, alice.hex, 5);
+    await storage.setReadMarker(alice.hex, 9000);
+    final report = await replay(everything);
+    final logical = of(DeviceSyncKind.readPosition).single;
+    expect(deviceReadPosition(logical)?.conversationId, alice.hex);
+    expect(deviceReadPosition(logical)?.seq, 5);
+    expect(of(DeviceSyncKind.readMark).single.tsMs, 9000);
+    expect(report.readMarks, 2);
+  });
+
   /// THE RULE THAT KEEPS A BACKFILL FROM BEING A ROLLBACK.
   ///
   /// The container records what a contact's status IS and never when it was

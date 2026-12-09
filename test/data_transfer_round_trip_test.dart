@@ -49,6 +49,7 @@ class _Space implements Storage {
   final List<Conversation> conversations = [];
   final Map<String, List<Message>> messages = {};
   final Map<String, int> readMarks = {};
+  final Map<String, Map<String, int>> logicalReadMarks = {};
   final List<CallLogEntry> calls = [];
   final Map<String, Uint8List> files = {};
 
@@ -86,6 +87,10 @@ class _Space implements Storage {
   @override
   Future<int> readMarker(String conversationId) async =>
       readMarks[conversationId] ?? 0;
+
+  @override
+  Future<Map<String, int>?> readPositions(String conversationId) async =>
+      logicalReadMarks[conversationId];
 
   @override
   Future<List<CallLogEntry>> callLogEntries() async => calls;
@@ -1470,6 +1475,23 @@ void main() {
     // And the order WITHIN the archive still holds, or two events about one
     // key fold in the wrong order.
     expect(stamps, equals([...stamps]..sort()));
+  });
+
+  test('archive carries portable logical read state', () async {
+    final source = _deviceWithHistory();
+    final peer = hexOf(3);
+    source.logicalReadMarks[peer] = {peer: 9};
+    final archive = await _exportOf(source);
+    final collector = _Collector();
+    await DataImporter(
+      storage: _Space(),
+      appliers: collector.appliers,
+      selfNodeIdHex: hexOf(1),
+    ).run(bytes: Stream.value(archive));
+    final event = collector.events.singleWhere(
+      (e) => e.kind == DeviceSyncKind.readPosition,
+    );
+    expect(deviceReadPosition(event)?.seq, 9);
   });
 
   test('everything the device holds leaves as events the other side knows', () async {
