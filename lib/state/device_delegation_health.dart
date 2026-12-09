@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/boot_session_clock.dart';
 import '../core/delegation_calendar_guard.dart';
 import '../data/node/device_delegation_health.dart';
 import 'app_controller.dart' show sessionWorkIdentityProvider;
@@ -9,8 +11,32 @@ import 'providers.dart';
 
 export '../core/delegation_calendar_guard.dart';
 
+/// A single profile-local observation, not an identity setting. It contains
+/// no identity ID, key, renewal state, or network data and is not synced.
+const delegationCalendarWitnessPreference = 'local.delegation-calendar.v1';
+
 final delegationCalendarGuardProvider = Provider<DelegationCalendarGuard>(
   (_) => DelegationCalendarGuard(),
+);
+
+/// Production startup calls this before any identity is selected or unlocked.
+/// The bound preference view cannot migrate a late write into another profile.
+DelegationCalendarGuard persistentDelegationCalendarGuard(
+  Future<SharedPreferences> prefs, {
+  Future<BootSessionClock?> Function()? bootClock,
+  DateTime Function()? wall,
+  Duration Function()? elapsed,
+}) => DelegationCalendarGuard(
+  wall: wall,
+  elapsed: elapsed,
+  store: prefs.then(
+    (value) => DelegationCalendarWitnessStore(
+      read: () => value.getString(delegationCalendarWitnessPreference),
+      write: (witness) =>
+          value.setString(delegationCalendarWitnessPreference, witness),
+    ),
+  ),
+  bootClock: bootClock ?? discoverBootSessionClock,
 );
 
 /// Read only the admitted identity's live stack. Time itself can expire a

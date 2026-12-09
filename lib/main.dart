@@ -63,6 +63,7 @@ import 'features/bootstrap/storage_unavailable_app.dart';
 import 'features/bootstrap/profile_erasure_pending_app.dart';
 import 'features/bootstrap/startup_failed_app.dart';
 import 'state/providers.dart';
+import 'state/device_delegation_health.dart';
 import 'state/translate_ffi.dart' show kRequiredSymbols, openTranslateLibrary;
 import 'state/storage_preferences.dart';
 import 'package:xveil/core/error_journal.dart';
@@ -568,6 +569,12 @@ Future<void> _runBootstrappedApplication({
         managedStorage: managedStorageEnabled,
       )) {
     await _discardStartupRuntime(runtimeDirectory);
+  } else {
+    // Record profile-wide calendar continuity before any identity is opened.
+    // This is additional local evidence only, not an authority for validity.
+    final calendar = persistentDelegationCalendarGuard(profilePreferences());
+    await calendar.ready;
+    boot.overrides.add(delegationCalendarGuardProvider.overrideWithValue(calendar));
   }
 
   final priorFlutterOnError = FlutterError.onError;

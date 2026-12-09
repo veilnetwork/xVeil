@@ -21243,9 +21243,9 @@ class GroupService implements ArchiveGroups {
   /// material. Nothing here is worth interrupting the operation the person
   /// actually asked for.
   Future<bool> renewOwnDelegationQuietly(String secret) async {
-    if (_disposed || secret.isEmpty || !_delegationCalendar.continuous) {
-      return false;
-    }
+    if (_disposed || secret.isEmpty) return false;
+    await _delegationCalendar.ready;
+    if (_disposed || !_delegationCalendar.continuous) return false;
     try {
       final credential = await localSovereignBundle();
       return await RealVeilStack.renewOwnDelegation(

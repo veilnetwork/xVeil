@@ -176,6 +176,8 @@ Future<void> _offerRenewal(
   final store = ref.read(trustedDeviceRenewalStoreProvider);
   final calendar = ref.read(delegationCalendarGuardProvider);
   final binding = stack.trustedRenewalBinding;
+  await calendar.ready;
+  if (!context.mounted || !visible()) return;
   void notice(String message) {
     if (visible()) {
       ScaffoldMessenger.of(

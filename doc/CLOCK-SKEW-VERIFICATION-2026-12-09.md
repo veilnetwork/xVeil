@@ -1288,3 +1288,39 @@ Android and Windows runtime boot marker support remains unverified. This
 is not continuity across OS reboot/power-off, nor a solution to global
 certificate validity in an untrusted calendar environment. No OS clock,
 production node or release was changed.
+
+### Credential calendar continuity across same-boot application restarts
+
+The existing local delegation-renewal calendar guard now has an optional
+profile-local witness consisting only of the hashed OS boot marker, a
+calendar observation and continuous uptime. Production bootstrap restores
+this witness before an identity can be opened; it is not written in response
+to unlocking a specific identity and has no identity data or keys. The
+bound preference owner prevents a late write from landing in another profile,
+and the witness is not in the device-settings synchronization allowlist.
+
+When the same OS boot continues, compare elapsed uptime since the prior
+observation with calendar progress. A discrepancy exceeding one minute
+prevents silent renewal (including opportunistic group-service renewal).
+A matching correction can restore continuity, or the existing explicit
+confirmation dialog can re-anchor after showing the current date. A second
+calendar correction while the dialog is displayed invalidates confirmation.
+The initial observation is not replaced on a same-boot discrepancy.
+The UI and quiet renewal paths wait for bounded witness initialization.
+Ordinary process-local observation remains when the platform or preference
+storage cannot supply optional evidence. A different OS boot is not
+comparable and must not be interpreted as elapsed continuity across power-off.
+This changes no signed document, certificate validity rule, authenticated
+peer check, recovery credential or publication protocol.
+
+Unit fixtures cover both directions of two minutes, one hour, one day, one
+year and ten years across process restart, sleep-inclusive elapsed progress,
+stale confirmation, malformed and regressed observations, missing boot
+evidence, and an outstanding startup read. The production preference adapter
+was exercised against the profile lifetime wrapper, including retirement and
+exclusion from synced settings. The final 95-test clock, renewal, preferences,
+widget and startup suite and one targeted group quiet-renewal test passed;
+the broader preceding group regression had no group-service failures (the
+initial widget-only initialization failures were corrected by loading the
+witness at production bootstrap rather than in widget construction). Static
+analysis is clean. No system clock, production node or release was changed.
