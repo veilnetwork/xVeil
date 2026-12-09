@@ -42,6 +42,20 @@ Widget _host(
     );
 
 void main() {
+  testWidgets('future credential says to correct the clock, not renew',
+      (tester) async {
+    await tester.pumpWidget(_host(
+      const NodeStatus(phase: NodePhase.connected, peerCount: 0),
+      sessions: 0,
+      delegation: DeviceDelegationState.notYetValid,
+    ));
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(NetworkScreen)));
+    expect(find.text(l.deviceDelegationNotYetValidHeadline), findsOneWidget);
+    expect(find.text(l.deviceDelegationNotYetValidDetail), findsOneWidget);
+    expect(find.text(l.devicesRenewNow), findsNothing);
+    expect(find.text(l.reachOffline), findsNothing);
+  });
   testWidgets('expired device explains identity rejection instead of generic offline',
       (tester) async {
     await tester.pumpWidget(_host(

@@ -186,6 +186,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       if (!mounted || !current()) return;
       final health = ref.read(deviceDelegationHealthProvider).state;
       if (health != DeviceDelegationState.expired &&
+          health != DeviceDelegationState.notYetValid &&
           health != DeviceDelegationState.unavailable) {
         await maybeOfferBundledSeeds(context, ref);
       }

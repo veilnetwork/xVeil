@@ -49,6 +49,9 @@ enum NetworkReach {
   /// The local device credential is expired; a reachable node will reject it.
   identityExpired,
 
+  /// The verified credential's validity has not begun on this clock.
+  identityNotYetValid,
+
   /// The local credential cannot be read or does not name this device.
   identityUnavailable,
   localIpcClosed,
@@ -74,6 +77,9 @@ NetworkReach networkReach({
   if (localIpcClosed) return NetworkReach.localIpcClosed;
   if (delegation == DeviceDelegationState.expired) {
     return NetworkReach.identityExpired;
+  }
+  if (delegation == DeviceDelegationState.notYetValid) {
+    return NetworkReach.identityNotYetValid;
   }
   if (delegation == DeviceDelegationState.unavailable && peers == 0) {
     return NetworkReach.identityUnavailable;
@@ -182,7 +188,9 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
   /// it describes is its own defect, and there is nothing to debounce about
   /// good news.
   void _observe(NetworkReach next) {
-    if (next == NetworkReach.identityExpired || next == NetworkReach.localIpcClosed) {
+    if (next == NetworkReach.identityExpired ||
+        next == NetworkReach.identityNotYetValid ||
+        next == NetworkReach.localIpcClosed) {
       _settle?.cancel();
       _pending = null;
       _shown = next;
@@ -190,7 +198,9 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
     }
     // A repaired credential must not be displayed as expired while waiting
     // for the unrelated network-search grace period.
-    if (_shown == NetworkReach.identityExpired || _shown == NetworkReach.localIpcClosed ||
+    if (_shown == NetworkReach.identityExpired ||
+        _shown == NetworkReach.identityNotYetValid ||
+        _shown == NetworkReach.localIpcClosed ||
         (_shown == NetworkReach.identityUnavailable &&
             next != NetworkReach.identityUnavailable)) {
       _settle?.cancel();
@@ -281,6 +291,12 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
       ),
       NetworkReach.identityExpired => (
         l.deviceDelegationExpiredHeadline,
+        scheme.errorContainer,
+        scheme.onErrorContainer,
+        Icons.warning_amber_rounded,
+      ),
+      NetworkReach.identityNotYetValid => (
+        l.deviceDelegationNotYetValidHeadline,
         scheme.errorContainer,
         scheme.onErrorContainer,
         Icons.warning_amber_rounded,

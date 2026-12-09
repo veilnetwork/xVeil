@@ -797,8 +797,9 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
               }
               final expired = health == DeviceDelegationState.expired;
               final unavailable = health == DeviceDelegationState.unavailable;
+              final notYetValid = health == DeviceDelegationState.notYetValid;
               final scheme = Theme.of(context).colorScheme;
-              final problem = expired || unavailable;
+              final problem = expired || unavailable || notYetValid;
               final bg = problem
                   ? scheme.errorContainer
                   : scheme.secondaryContainer;
@@ -816,6 +817,8 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                   title: Text(
                     expired
                         ? l.deviceDelegationExpiredHeadline
+                        : notYetValid
+                        ? l.deviceDelegationNotYetValidHeadline
                         : unavailable
                         ? l.deviceDelegationUnavailableHeadline
                         : l.devicesDelegationExpiringTitle,
@@ -824,18 +827,20 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                   subtitle: Text(
                     expired
                         ? l.deviceDelegationExpiredDetail
+                        : notYetValid
+                        ? l.deviceDelegationNotYetValidDetail
                         : unavailable
                         ? l.deviceDelegationUnavailableDetail
                         : l.devicesDelegationExpiringBody,
                     style: TextStyle(color: fg),
                   ),
-                  trailing: unavailable
+                  trailing: unavailable || notYetValid
                       ? null
                       : TextButton(
                           onPressed: _renewDelegation,
                           child: Text(l.devicesRenewNow),
                         ),
-                  onTap: unavailable ? null : _renewDelegation,
+                  onTap: unavailable || notYetValid ? null : _renewDelegation,
                 ),
               );
             },

@@ -187,6 +187,12 @@ Future<void> _offerRenewal(
     notice(l.trustedDeviceSetupFailed);
     return;
   }
+  if (!configureTrust &&
+      stack.ownDeviceDelegationHealth().state ==
+          DeviceDelegationState.notYetValid) {
+    if (!automaticOnly) notice(l.deviceDelegationNotYetValidDetail);
+    return;
+  }
   final trusted = !configureTrust && binding != null
       ? await store.read(storage, binding, current: visible)
       : null;
@@ -232,22 +238,31 @@ Future<void> _offerRenewal(
   Future<DeviceRenewalOutcome> perform(
     String secret, {
     bool Function()? authorized,
-  }) => renewAndApplyDeviceDelegation(
-    stillCurrent: current,
-    renew: () => RealVeilStack.renewOwnDelegation(
-      storage,
-      secret: secret,
-      stagingBase: Directory.systemTemp.path,
-      credential: credential,
-      stillCurrent: () => visible() && (authorized?.call() ?? true),
-    ),
-    apply: () async {
-      if (!await stack.refreshSovereignIdentity(storage)) return false;
-      if (!current()) return false;
-      await ref.read(groupServiceProvider)?.refreshOwnIdentityDocument?.call();
-      return true;
-    },
-  );
+  }) async {
+    // The recovery dialog may have been open while the device clock was
+    // corrected. Re-read the live local window before signing a new one.
+    if (stack.ownDeviceDelegationHealth().state ==
+        DeviceDelegationState.notYetValid) {
+      if (!automaticOnly) notice(l.deviceDelegationNotYetValidDetail);
+      return DeviceRenewalOutcome.sessionEnded;
+    }
+    return renewAndApplyDeviceDelegation(
+      stillCurrent: current,
+      renew: () => RealVeilStack.renewOwnDelegation(
+        storage,
+        secret: secret,
+        stagingBase: Directory.systemTemp.path,
+        credential: credential,
+        stillCurrent: () => visible() && (authorized?.call() ?? true),
+      ),
+      apply: () async {
+        if (!await stack.refreshSovereignIdentity(storage)) return false;
+        if (!current()) return false;
+        await ref.read(groupServiceProvider)?.refreshOwnIdentityDocument?.call();
+        return true;
+      },
+    );
+  }
 
   void report(DeviceRenewalOutcome result, {bool automatic = false}) {
     if (!current() || result == DeviceRenewalOutcome.sessionEnded) return;

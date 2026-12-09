@@ -209,6 +209,7 @@ class NetworkScreen extends ConsumerWidget {
               child: _LocalIpcFailureCard(failures: ipcFailures),
             ),
           if (delegation == DeviceDelegationState.expired ||
+              delegation == DeviceDelegationState.notYetValid ||
               delegation == DeviceDelegationState.unavailable)
             Padding(
               padding: const EdgeInsets.all(16),
@@ -218,9 +219,13 @@ class NetworkScreen extends ConsumerWidget {
                   leading: const Icon(Icons.warning_amber_rounded),
                   title: Text(delegation == DeviceDelegationState.expired
                       ? l.deviceDelegationExpiredHeadline
+                      : delegation == DeviceDelegationState.notYetValid
+                      ? l.deviceDelegationNotYetValidHeadline
                       : l.deviceDelegationUnavailableHeadline),
                   subtitle: Text(delegation == DeviceDelegationState.expired
                       ? l.deviceDelegationExpiredDetail
+                      : delegation == DeviceDelegationState.notYetValid
+                      ? l.deviceDelegationNotYetValidDetail
                       : materialUnavailable
                       ? l.identityMaterialUnavailableDetail
                       : l.deviceDelegationUnavailableDetail),
@@ -230,10 +235,16 @@ class NetworkScreen extends ConsumerWidget {
                               context, ref, expired: true),
                           child: Text(l.devicesRenewNow),
                         )
-                      : materialUnavailable ? null : const Icon(Icons.chevron_right),
+                      : materialUnavailable ||
+                              delegation == DeviceDelegationState.notYetValid
+                          ? null
+                          : const Icon(Icons.chevron_right),
                   onTap: delegation == DeviceDelegationState.expired
                       ? () => offerDeviceDelegationRenewal(context, ref, expired: true)
-                      : materialUnavailable ? null : () => context.push('/settings/devices'),
+                      : materialUnavailable ||
+                              delegation == DeviceDelegationState.notYetValid
+                          ? null
+                          : () => context.push('/settings/devices'),
                 ),
               ),
             )

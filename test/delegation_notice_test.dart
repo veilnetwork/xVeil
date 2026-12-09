@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/device_delegation_health.dart';
+import 'support/clock_stand_cases.dart';
 
 void main() {
   const now = 1800000000;
@@ -23,6 +24,40 @@ void main() {
       state: DeviceDelegationState.expired,
       validUntilUnix: now - 1,
     ));
+  });
+
+  test('verified local calendar bounds distinguish past and future clocks', () {
+    for (final seconds in clockStandOffsets) {
+      final reading = now + seconds;
+      final health = checkDeviceDelegation(
+        hasSovereignMaterial: true,
+        readValidUntil: () => throw StateError('verified window owns the date'),
+        readVerifiedWindow: () => (
+          notBeforeUnix: now - 60,
+          validUntilUnix: now + window,
+        ),
+        nowUnix: reading,
+        verifyCurrentDocument: () => true,
+      );
+      final expected = reading < now - 60
+          ? DeviceDelegationState.notYetValid
+          : reading >= now + window
+          ? DeviceDelegationState.expired
+          : now + window - reading <= deviceDelegationWarningSeconds
+          ? DeviceDelegationState.expiring
+          : DeviceDelegationState.current;
+      expect(health.state, expected, reason: 'offset $seconds');
+    }
+  });
+
+  test('unverified local window is unavailable, not a calendar diagnosis', () {
+    final health = checkDeviceDelegation(
+      hasSovereignMaterial: true,
+      readValidUntil: () => now + window,
+      readVerifiedWindow: () => throw StateError('bad document'),
+      nowUnix: now - window,
+    );
+    expect(health.state, DeviceDelegationState.unavailable);
   });
 
   test('standalone identity never reads a delegation it does not have', () {

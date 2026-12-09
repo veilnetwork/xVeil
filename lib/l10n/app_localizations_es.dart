@@ -7046,7 +7046,15 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get deviceDelegationExpiredDetail =>
-      'La credencial de pertenencia del dispositivo a la identidad ha caducado. Incluso los nodos accesibles la rechazarán al verificar la identidad. Introduce el secreto de recuperación de la identidad para renovarla. No es la contraseña de desbloqueo de la aplicación.';
+      'Según el reloj de este dispositivo, la credencial de pertenencia a la identidad ha caducado. Compruebe primero la fecha y la hora. Si son correctas, incluso los nodos accesibles rechazarán una credencial caducada. Para renovarla, introduzca el secreto de recuperación de la identidad, no la contraseña de desbloqueo.';
+
+  @override
+  String get deviceDelegationNotYetValidHeadline =>
+      'La credencial del dispositivo aún no es válida';
+
+  @override
+  String get deviceDelegationNotYetValidDetail =>
+      'Según el reloj de este dispositivo, la credencial firmada aún no ha entrado en vigor. Compruebe la fecha y la hora; active la sincronización automática del reloj si está disponible. Corrija el reloj antes de renovar la credencial.';
 
   @override
   String get deviceDelegationUnavailableHeadline =>

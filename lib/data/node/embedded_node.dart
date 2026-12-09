@@ -493,6 +493,24 @@ typedef _DocAuthorizesNative =
     Int32 Function(Pointer<Uint8>, IntPtr, Pointer<Uint8>, Pointer<Uint8>);
 typedef _DocAuthorizesDart =
     int Function(Pointer<Uint8>, int, Pointer<Uint8>, Pointer<Uint8>);
+typedef _LocalDelegationWindowNative =
+    Int32 Function(
+      Pointer<Uint8>,
+      IntPtr,
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      Pointer<Uint64>,
+      Pointer<Uint64>,
+    );
+typedef _LocalDelegationWindowDart =
+    int Function(
+      Pointer<Uint8>,
+      int,
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      Pointer<Uint64>,
+      Pointer<Uint64>,
+    );
 // int veil_identity_document_authorized_at(const uint8_t *doc, size_t doc_len,
 //                                          const uint8_t node_id[32],
 //                                          const uint8_t pubkey[32],
@@ -2690,6 +2708,44 @@ class EmbeddedNode {
       calloc.free(docPtr);
       calloc.free(nidPtr);
       calloc.free(pkPtr);
+    }
+  }
+
+  /// Diagnostic calendar metadata from the verified local document. This
+  /// never replaces the native authorization check used for live operations.
+  static DeviceDelegationCalendarWindow localDelegationCalendarWindow({
+    required Uint8List document,
+    required Uint8List nodeId,
+    required Uint8List publicKey,
+    DynamicLibrary? lib,
+  }) {
+    if (document.isEmpty || document.length > 16 * 1024 ||
+        nodeId.length != 32 || publicKey.length != 32) {
+      throw OwnDeviceRevocationDocumentUnavailable();
+    }
+    final fn = (lib ?? _veilLib())
+        .lookupFunction<_LocalDelegationWindowNative, _LocalDelegationWindowDart>(
+          'veil_local_delegation_calendar_window',
+        );
+    final docPtr = calloc<Uint8>(document.length);
+    final nidPtr = calloc<Uint8>(32);
+    final keyPtr = calloc<Uint8>(32);
+    final from = calloc<Uint64>();
+    final until = calloc<Uint64>();
+    try {
+      docPtr.asTypedList(document.length).setAll(0, document);
+      nidPtr.asTypedList(32).setAll(0, nodeId);
+      keyPtr.asTypedList(32).setAll(0, publicKey);
+      if (fn(docPtr, document.length, nidPtr, keyPtr, from, until) != 0) {
+        throw OwnDeviceRevocationDocumentUnavailable();
+      }
+      return (notBeforeUnix: from.value, validUntilUnix: until.value);
+    } finally {
+      calloc.free(docPtr);
+      calloc.free(nidPtr);
+      calloc.free(keyPtr);
+      calloc.free(from);
+      calloc.free(until);
     }
   }
 

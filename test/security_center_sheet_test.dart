@@ -87,6 +87,14 @@ void main() {
     expect(find.text(l.reachOffline), findsNothing);
   });
 
+  testWidgets('credential not yet valid is a calendar notice', (tester) async {
+    final l = await openSheet(tester, _FakeApp(anonymous: false),
+        sessions: 0, delegation: DeviceDelegationState.notYetValid);
+    expect(find.text(l.deviceDelegationNotYetValidHeadline), findsOneWidget);
+    expect(find.text(l.deviceDelegationNotYetValidDetail), findsOneWidget);
+    expect(find.text(l.reachOffline), findsNothing);
+  });
+
   testWidgets('a toggle nobody touched does not claim a pending restart', (
     tester,
   ) async {

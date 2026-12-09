@@ -844,3 +844,39 @@ message/ringing test (78 seconds). The tester and all three relays
 exited. This proves ordinary delivery regression and local elapsed
 recovery pacing; it does not constitute an OS-calendar test of signed
 native protocol validity. No release or production seed changes.
+
+### Local credential calendar diagnosis
+
+The native FFI now exposes diagnostic-only effective calendar bounds for
+the locally held, signature-verified identity document, matching the
+live identity and physical device key. The bounds account for the
+document, its active signer and the local delegation and use the
+existing native lower-bound tolerance. They are not an authorization
+decision: ordinary live verifier and all certificate/replay checks
+remain unchanged. A missing, unreadable or invalid document remains
+unavailable.
+
+The app now distinguishes a signed credential that has not yet entered
+its validity window from an unavailable or expired credential. Its
+network banner, network settings, security center and devices screen
+show the corresponding clock-correction notice, suppress an unrelated
+seed offer and do not offer renewal for the not-yet-valid case. The
+renewal action rechecks this condition at execution time, and the
+offline export path remains available. The expiry notice also explains
+that the verdict is based on the local clock and that the date should
+be checked before renewal. A device whose clock was already far ahead
+at boot is not distinguishable from a truly expired certificate solely
+by this local evidence.
+
+The header and ABI contract were regenerated together (Veil
+`c034aaa46060ef496be14b8db5764fa75496ad9d`). Twelve native identity/
+signature tests and two contract tests passed. The 57 Flutter
+diagnostic/UI/renewal tests passed, with a final seven-test renewal
+rerun. A fresh full embedded library was built, its exported symbol
+and artifact hashes verified. The native disposable real-stack
+credential test checks all fourteen simulated diagnostic clock readings
+against the actual signed bounds, as well as unreadable local material.
+The real trusted renewal test also passed (both live tests, 22 seconds).
+The test process exited. Static analysis is clean. No system clock,
+production seed or release changed. This is diagnosis of the local
+credential interval, not verification of arbitrary remote clock drift.

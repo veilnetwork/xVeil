@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/identity/veil_identity.dart';
 import 'package:xveil/data/node/device_delegation_health.dart';
+import 'package:xveil/data/node/embedded_node.dart';
+import 'package:xveil/data/node/identity_config_fields.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
@@ -11,6 +13,7 @@ import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 
 import '../e2e/e2e_env.dart' show freePort;
+import '../support/clock_stand_cases.dart';
 
 void main() {
   final veil = Platform.environment['VEIL_FFI_DYLIB'];
@@ -53,13 +56,37 @@ void main() {
       final health = stack.ownDeviceDelegationHealth(lib: lib);
       expect(health.state, DeviceDelegationState.current);
       final expiry = health.validUntilUnix!;
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final document = File('${stack.identityDir}/$kIdentityDocumentFile');
+      final original = await document.readAsBytes();
+      final fields = identityConfigFields((await storage.loadNodeConfig())!)!;
+      final verified = EmbeddedNode.localDelegationCalendarWindow(
+        document: original,
+        nodeId: stack.myInvite.nodeId.bytes,
+        publicKey: fields.publicKey,
+        lib: lib,
+      );
+      expect(verified.validUntilUnix, expiry);
+      for (final seconds in clockStandOffsets) {
+        final reading = now + seconds;
+        final observed = stack.ownDeviceDelegationHealth(
+          lib: lib,
+          nowUnix: reading,
+        );
+        final expected = reading < verified.notBeforeUnix
+            ? DeviceDelegationState.notYetValid
+            : reading >= expiry
+            ? DeviceDelegationState.expired
+            : expiry - reading <= deviceDelegationWarningSeconds
+            ? DeviceDelegationState.expiring
+            : DeviceDelegationState.current;
+        expect(observed.state, expected, reason: 'offset $seconds');
+      }
       expect(
         stack.ownDeviceDelegationHealth(lib: lib, nowUnix: expiry).state,
         DeviceDelegationState.expired,
       );
       // Only the test's ephemeral copy, not a user store or running identity.
-      final document = File('${stack.identityDir}/$kIdentityDocumentFile');
-      final original = await document.readAsBytes();
       try {
         await document.writeAsBytes([0]);
         expect(

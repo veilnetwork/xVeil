@@ -12185,8 +12185,20 @@ abstract class AppL10n {
   /// No description provided for @deviceDelegationExpiredDetail.
   ///
   /// In en, this message translates to:
-  /// **'This device’s membership credential for the identity has expired. Even reachable network nodes will reject it during identity verification. Enter the identity recovery secret to renew it. The app unlock password is not this secret.'**
+  /// **'According to this device’s clock, the identity membership credential has expired. Check the date and time first. If they are correct, reachable network nodes will reject an expired credential. Enter the identity recovery secret to renew it. The app unlock password is not this secret.'**
   String get deviceDelegationExpiredDetail;
+
+  /// No description provided for @deviceDelegationNotYetValidHeadline.
+  ///
+  /// In en, this message translates to:
+  /// **'Device credential is not yet valid'**
+  String get deviceDelegationNotYetValidHeadline;
+
+  /// No description provided for @deviceDelegationNotYetValidDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'The signed device credential has not yet become valid according to this device’s clock. Check the date and time; enable automatic clock synchronization if available. Correct the clock before renewing the credential.'**
+  String get deviceDelegationNotYetValidDetail;
 
   /// No description provided for @deviceDelegationUnavailableHeadline.
   ///

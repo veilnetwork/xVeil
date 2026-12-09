@@ -153,11 +153,16 @@ class _SecurityCenterSheetState extends ConsumerState<_SecurityCenterSheet> {
     final connected = node?.phase == NodePhase.connected && (peers ?? 0) > 0;
     final delegation = ref.watch(deviceDelegationHealthProvider).state;
     final credentialExpired = delegation == DeviceDelegationState.expired;
+    final credentialNotYetValid =
+        delegation == DeviceDelegationState.notYetValid;
     final credentialUnavailable =
         delegation == DeviceDelegationState.unavailable && !connected;
-    final credentialProblem = credentialExpired || credentialUnavailable;
+    final credentialProblem =
+        credentialExpired || credentialNotYetValid || credentialUnavailable;
     final nodeLabel = credentialExpired
         ? l.deviceDelegationExpiredHeadline
+        : credentialNotYetValid
+        ? l.deviceDelegationNotYetValidHeadline
         : credentialUnavailable
         ? l.deviceDelegationUnavailableHeadline
         : switch (node?.phase) {
@@ -193,6 +198,8 @@ class _SecurityCenterSheetState extends ConsumerState<_SecurityCenterSheet> {
             title: Text(nodeLabel),
             subtitle: Text(credentialExpired
                 ? l.deviceDelegationExpiredDetail
+                : credentialNotYetValid
+                ? l.deviceDelegationNotYetValidDetail
                 : credentialUnavailable
                 ? (node?.identityMaterialUnavailable == true
                     ? l.identityMaterialUnavailableDetail

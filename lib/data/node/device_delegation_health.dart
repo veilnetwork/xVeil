@@ -4,12 +4,20 @@ enum DeviceDelegationState {
   current,
   expiring,
   expired,
+  notYetValid,
   unavailable,
 }
 
 typedef DeviceDelegationHealth = ({
   DeviceDelegationState state,
   int? validUntilUnix,
+});
+
+/// Effective calendar bounds of the verified locally held identity document.
+/// This is diagnostic metadata, not a live authorization decision.
+typedef DeviceDelegationCalendarWindow = ({
+  int notBeforeUnix,
+  int validUntilUnix,
 });
 
 const noDeviceDelegation = (
@@ -47,16 +55,27 @@ DeviceDelegationHealth checkDeviceDelegation({
   required int Function() readValidUntil,
   required int nowUnix,
   bool Function()? verifyCurrentDocument,
+  DeviceDelegationCalendarWindow Function()? readVerifiedWindow,
 }) {
   if (!hasSovereignMaterial) return noDeviceDelegation;
   final int until;
+  final DeviceDelegationCalendarWindow? window;
   try {
-    until = readValidUntil();
+    window = readVerifiedWindow?.call();
+    until = window?.validUntilUnix ?? readValidUntil();
   } catch (_) {
     return (state: DeviceDelegationState.unavailable, validUntilUnix: null);
   }
-  if (until <= 0) {
+  if (until <= 0 ||
+      (window != null &&
+          (window.notBeforeUnix < 0 || window.notBeforeUnix > until))) {
     return (state: DeviceDelegationState.unavailable, validUntilUnix: null);
+  }
+  if (window != null && nowUnix < window.notBeforeUnix) {
+    return (
+      state: DeviceDelegationState.notYetValid,
+      validUntilUnix: until,
+    );
   }
   if (until > nowUnix && verifyCurrentDocument != null) {
     try {

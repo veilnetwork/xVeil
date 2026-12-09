@@ -2437,41 +2437,54 @@ class RealVeilStack {
   DeviceDelegationHealth ownDeviceDelegationHealth({
     DynamicLibrary? lib,
     int? nowUnix,
-  }) => checkDeviceDelegation(
-    hasSovereignMaterial: !_disposing && identityDir != null,
-    readValidUntil: () {
+  }) {
+    Uint8List? snapshot;
+    Uint8List readLocalDocument() {
+      if (snapshot case final bytes?) return bytes;
       final path = p.join(identityDir!, kIdentityDocumentFile);
       if (FileSystemEntity.typeSync(path, followLinks: false) !=
               FileSystemEntityType.file ||
           File(path).lengthSync() > 16 * 1024) {
         throw OwnDeviceRevocationDocumentUnavailable();
       }
-      return EmbeddedNode.delegationValidUntil(identityDir!, lib: lib);
-    },
-    nowUnix: nowUnix ?? DateTime.now().millisecondsSinceEpoch ~/ 1000,
-    verifyCurrentDocument: _deviceSigningPublicKey == null
-        ? null
-        : () {
-            // Verify the actual document against the physical signing key,
-            // not the shared master key in myInvite. Dates alone cannot
-            // detect a mismatched or invalidly signed document.
-            final file = File(p.join(identityDir!, kIdentityDocumentFile))
-                .openSync();
-            try {
-              const ceiling = 16 * 1024;
-              final document = file.readSync(ceiling + 1);
-              if (document.length > ceiling) return false;
-              return EmbeddedNode.identityDocumentAuthorizes(
-                document: document,
+      final file = File(path).openSync();
+      try {
+        const ceiling = 16 * 1024;
+        final document = file.readSync(ceiling + 1);
+        if (document.length > ceiling) {
+          throw OwnDeviceRevocationDocumentUnavailable();
+        }
+        return snapshot = document;
+      } finally {
+        file.closeSync();
+      }
+    }
+
+    return checkDeviceDelegation(
+      hasSovereignMaterial: !_disposing && identityDir != null,
+      readValidUntil: () {
+        readLocalDocument();
+        return EmbeddedNode.delegationValidUntil(identityDir!, lib: lib);
+      },
+      readVerifiedWindow: _deviceSigningPublicKey == null
+          ? null
+          : () => EmbeddedNode.localDelegationCalendarWindow(
+                document: readLocalDocument(),
                 nodeId: myInvite.nodeId.bytes,
                 publicKey: _deviceSigningPublicKey,
                 lib: lib,
-              );
-            } finally {
-              file.closeSync();
-            }
-          },
-  );
+              ),
+      nowUnix: nowUnix ?? DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      verifyCurrentDocument: _deviceSigningPublicKey == null
+          ? null
+          : () => EmbeddedNode.identityDocumentAuthorizes(
+                document: readLocalDocument(),
+                nodeId: myInvite.nodeId.bytes,
+                publicKey: _deviceSigningPublicKey,
+                lib: lib,
+              ),
+    );
+  }
 
   /// Hand a document merged AFTER the boot to the running node.
   ///

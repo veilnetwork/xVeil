@@ -80,6 +80,13 @@ void main() {
         now: Duration(minutes: minutes),
       );
       expect(choose(expiring, 0), DelegationRenewalOffer.automaticOnly);
+      expect(
+        choose(
+          (state: DeviceDelegationState.notYetValid, validUntilUnix: 100),
+          1,
+        ),
+        DelegationRenewalOffer.none,
+      );
       expect(choose(expiring, 29), DelegationRenewalOffer.none);
       expect(choose(expiring, 30), DelegationRenewalOffer.automaticOnly);
       // An active chat can use trust without opening a recovery dialog.

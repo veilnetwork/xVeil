@@ -6962,7 +6962,15 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get deviceDelegationExpiredDetail =>
-      'This device’s membership credential for the identity has expired. Even reachable network nodes will reject it during identity verification. Enter the identity recovery secret to renew it. The app unlock password is not this secret.';
+      'According to this device’s clock, the identity membership credential has expired. Check the date and time first. If they are correct, reachable network nodes will reject an expired credential. Enter the identity recovery secret to renew it. The app unlock password is not this secret.';
+
+  @override
+  String get deviceDelegationNotYetValidHeadline =>
+      'Device credential is not yet valid';
+
+  @override
+  String get deviceDelegationNotYetValidDetail =>
+      'The signed device credential has not yet become valid according to this device’s clock. Check the date and time; enable automatic clock synchronization if available. Correct the clock before renewing the credential.';
 
   @override
   String get deviceDelegationUnavailableHeadline =>

@@ -48,6 +48,8 @@ void main() {
       NetworkReach.identityExpired);
     expect(reach(delegation: DeviceDelegationState.unavailable),
       NetworkReach.identityUnavailable);
+    expect(reach(delegation: DeviceDelegationState.notYetValid,
+      phase: NodePhase.starting), NetworkReach.identityNotYetValid);
     expect(reach(delegation: DeviceDelegationState.current), NetworkReach.searching);
   });
 
