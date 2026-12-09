@@ -568,3 +568,33 @@ correction: the C++/Rust timestamps and the local native ABI boundary
 use the real host calendar. Physical Windows/Android devices and
 signed native discovery/authorization under OS-clock drift still require
 separate verification. No release, seed deployment or system clock changes.
+
+### Manual native rendezvous publication and lookup
+
+A native operator-side defect remained after the permanent rendezvous
+change: the standalone `node rendezvous --announce` probe looked up the
+permanent point but only announced on a calendar epoch. It also ignored
+the configured named/keyed scope and defaulted to production even for a
+testnet build. This could give the operator a misleading successful
+announcement while a clock-skewed client had no permanent entry to find.
+
+Veil now selects the same configured rendezvous scope, using the build's
+network when no configuration is present. An explicit standalone public
+name without a config remains available; a conflicting name with a
+configuration or an unreadable configured scope is refused rather than
+silently falling back. An explicit manual announcement includes the
+permanent point and, if legacy compatibility applies, the current legacy
+point. The previous legacy point remains lookup-only. Named/keyed
+permanent-only probes need no wall-clock reading, and never print the
+configured key. No authentication or signed-record expiry check changes.
+
+Four focused CLI regressions include the full fourteen signed offsets,
+publication planning, namespace/key separation and a config mismatch
+refusal before any network I/O. The complete CLI node-command module
+passed 33 tests; 17 related DHT/Nostr/config rendezvous tests also
+passed (50 distinct tests). CLI and FFI build together succeeded,
+and its new offline help was verified. No test made a public DHT
+announcement or modified a live seed. This closes a manual tooling
+path; it does not establish fresh native connections on hosts with
+incorrect OS clocks or make Nostr event timestamps and TLS independent
+of calendar time.
