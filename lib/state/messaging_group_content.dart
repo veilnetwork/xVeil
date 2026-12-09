@@ -8,6 +8,10 @@ class _MessagingGroupContent {
 
   final MessagingService _owner;
 
+  // All three maps are process-local leases in the same elapsed retry clock.
+  // The group layer separately checks the signed request's calendar validity.
+  int get _leaseNowMs => _owner._retryNow().millisecondsSinceEpoch;
+
   /// Membership-authorized serve grants: `<peerHex>|<cid>` → expiry (ms).
   /// Granted by the group layer after [onGroupContentRequest] authorizes; lets
   /// [_serveStream] serve a NON-contact group member. RAM-only — after a
@@ -84,7 +88,7 @@ class _MessagingGroupContent {
     String cid, {
     Duration ttl = const Duration(minutes: 10),
   }) {
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = _leaseNowMs;
     _groupServeGrants.removeWhere((_, exp) => exp <= now);
     _groupServeGrants['${peer.hex}|$cid'] = now + ttl.inMilliseconds;
     devLog(
@@ -132,15 +136,14 @@ class _MessagingGroupContent {
   }
 
   bool groupServeGranted(NodeId peer, String cid) =>
-      (_groupServeGrants['${peer.hex}|$cid'] ?? 0) >
-      DateTime.now().millisecondsSinceEpoch;
+      (_groupServeGrants['${peer.hex}|$cid'] ?? 0) > _leaseNowMs;
 
   void allowGroupPullSources(
     String cid,
     Iterable<NodeId> peers, {
     Duration ttl = const Duration(minutes: 10),
   }) {
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = _leaseNowMs;
     _groupPullSources.removeWhere((_, exp) => exp <= now);
     final expires = now + ttl.inMilliseconds;
     for (final peer in peers) {
@@ -148,18 +151,19 @@ class _MessagingGroupContent {
     }
   }
 
-  bool groupPullSourceAllowed(NodeId peer, String cid) =>
-      ((_groupPullSources['${peer.hex}|$cid'] ?? 0) >
-          DateTime.now().millisecondsSinceEpoch) ||
-      ((_publicPullSources['${peer.hex}|$cid'] ?? 0) >
-          DateTime.now().millisecondsSinceEpoch);
+  bool groupPullSourceAllowed(NodeId peer, String cid) {
+    final now = _leaseNowMs;
+    final key = '${peer.hex}|$cid';
+    return (_groupPullSources[key] ?? 0) > now ||
+        (_publicPullSources[key] ?? 0) > now;
+  }
 
   void allowPublicPullSources(
     String cid,
     Iterable<NodeId> peers, {
     required Duration ttl,
   }) {
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = _leaseNowMs;
     _publicPullSources.removeWhere((_, exp) => exp <= now);
     final expires = now + ttl.inMilliseconds;
     for (final peer in peers) {
@@ -179,9 +183,9 @@ class _MessagingGroupContent {
     Iterable<NodeId> sources,
   ) async {
     final verified = <String, NodeId>{};
+    final now = _leaseNowMs;
     for (final source in sources) {
-      if ((_groupPullSources['${source.hex}|$cid'] ?? 0) >
-          DateTime.now().millisecondsSinceEpoch) {
+      if ((_groupPullSources['${source.hex}|$cid'] ?? 0) > now) {
         verified[source.hex] = source;
       }
     }
@@ -400,7 +404,7 @@ class _MessagingGroupContent {
 
   /// The active (unexpired) grants, for the debug hook / tests.
   List<Map<String, Object>> debugGroupServeGrants() {
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = _leaseNowMs;
     return [
       for (final e in _groupServeGrants.entries)
         if (e.value > now)

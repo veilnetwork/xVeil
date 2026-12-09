@@ -388,3 +388,25 @@ delivery admission and peer-side signed freshness checks are unchanged.
 This does not establish native routed-packet lifetime under skew, nor
 elapsed age across process restart without independent time evidence.
 No release or seed changes.
+
+### Local group/public content transfer leases
+
+The process-local membership serving grant, group pull source and public
+media pull source now use the same elapsed retry clock for issuance,
+pruning, admission, verified-source receipts and diagnostics. Changing
+system time cannot prematurely expire these leases or preserve them beyond
+their original elapsed duration. The existing exact peer/content scope,
+ten-minute group lease, two-minute public lease and separate membership
+receipt scope are preserved. The separate signed-request verification,
+calendar freshness and replay policies in the group/public-feed layers
+are unchanged.
+
+The fourteen positive/negative offset cases run for both grant types
+(28 tests): an actual holder announcement delayed until the last millisecond
+of the authorized lease is still received after a wall correction, and the
+lease expires at its original deadline despite a reverse correction. The
+group/public stream regression suite (31 tests including the matrix) and
+signed admission suites (14 tests) pass; static analysis is clean.
+This is an in-process message/stream stand; it does not establish physical
+transfer or signed request acceptance across unsynchronized devices.
+No release, seed or system clock changes.

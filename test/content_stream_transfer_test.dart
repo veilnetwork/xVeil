@@ -26,6 +26,7 @@ import 'package:xveil/state/messaging.dart';
 import 'package:xveil/state/multi_identity_session.dart';
 import 'package:xveil/state/ratchet_persistence.dart';
 
+import 'support/clock_stand_cases.dart';
 import 'support/fake_multi_space.dart';
 
 NodeId _id(int s) => NodeId(Uint8List.fromList(List.filled(32, s)));
@@ -2134,7 +2135,9 @@ void main() {
             p2pStreamAllowed: (_) async => allowed,
             streamRangeEnabled: range,
             streamRangeParallelism: range ? 1 : null,
-            streamRangeTargetBytes: substantial ? 16 * 1024 * 1024 : 1024 * 1024,
+            streamRangeTargetBytes: substantial
+                ? 16 * 1024 * 1024
+                : 1024 * 1024,
             streamPullMaxAttempts: 1,
             streamPayloadIdleTimeout: const Duration(milliseconds: 200),
           )..start();
@@ -2158,7 +2161,9 @@ void main() {
           );
           received.ignore();
           expect(
-            await mB.downloadContent(a, cid).timeout(const Duration(seconds: 4)),
+            await mB
+                .downloadContent(a, cid)
+                .timeout(const Duration(seconds: 4)),
             ContentDownloadResult.started,
           );
           await received.timeout(const Duration(seconds: 15));
@@ -6149,6 +6154,112 @@ void main() {
       expect(await sC.loadFile(cid), data);
     },
   );
+
+  for (final offset in clockStandOffsets) {
+    for (final public in [false, true]) {
+      test(
+        'GROUP/PUBLIC content lease ($public) uses elapsed time at ${offset}s',
+        () async {
+          final base = DateTime.now();
+          var wall = base;
+          var elapsed = base;
+          await mA.dispose();
+          await mB.dispose();
+          mA = MessagingService(
+            tA,
+            sA,
+            now: () => wall,
+            retryNow: () => elapsed,
+            contentPacing: Duration.zero,
+            plainFileStream: true,
+          )..start();
+          mB = MessagingService(
+            tB,
+            sB,
+            now: () => wall,
+            retryNow: () => elapsed,
+            contentPacing: Duration.zero,
+            plainFileStream: true,
+          )..start();
+          final data = _rnd(18000, 37);
+          final cid = await mA.registerGroupContent(data, name: 'clock.bin');
+          final ttl = public
+              ? kSpacePublicMediaGrantRequestWindow
+              : const Duration(minutes: 10);
+          final hint = Completer<Uint8List>();
+          final release = Completer<void>();
+          addTearDown(() {
+            if (!release.isCompleted) release.complete();
+          });
+          tA.beforeSend = (payload) async {
+            if (WireEnvelope.decode(payload).kind ==
+                    WireKind.groupContentManifest &&
+                !hint.isCompleted) {
+              hint.complete(payload);
+              await release.future;
+            }
+          };
+          if (public) {
+            mA.onSpacePublicMediaGrantRequest = (peer, _) async {
+              mA.grantGroupContentServe(peer, cid, ttl: ttl);
+            };
+            final request = SpacePublicMediaGrantRequest(
+              spaceId: _id(9),
+              descriptorHash: '11' * 32,
+              manifestHash: '22' * 32,
+              contentId: cid,
+              requester: b,
+              requesterPublicKey: b.bytes,
+              nonce: '33' * 32,
+              createdAtMs: wall.millisecondsSinceEpoch,
+              signature: Uint8List(64),
+            );
+            await mB.sendSpacePublicMediaGrantRequest(
+              a,
+              jsonEncode(request.toJson()),
+            );
+          } else {
+            mA.onGroupContentRequest = (peer, _) {
+              mA.grantGroupContentServe(peer, cid, ttl: ttl);
+            };
+            final request = GroupContentRequest(
+              groupId: _id(9),
+              contentId: cid,
+              requester: b,
+              nonce: 'clock',
+              tsMs: wall.millisecondsSinceEpoch,
+              signature: Uint8List(0),
+            );
+            await mB.sendGroupContentRequest(a, jsonEncode(request.toJson()));
+          }
+          final payload = await hint.future.timeout(const Duration(seconds: 2));
+          expect(
+            mA.debugGroupServeGrants().single['expiresInMs'],
+            ttl.inMilliseconds,
+          );
+
+          elapsed = base.add(ttl - const Duration(milliseconds: 1));
+          wall = elapsed.add(Duration(seconds: offset));
+          expect(mA.debugGroupServeGrants().single['expiresInMs'], 1);
+          tB.warmedPeers.clear();
+          release.complete();
+          for (var i = 0; i < 100 && tB.warmedPeers.isEmpty; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+          expect(tB.warmedPeers, contains(a.hex));
+
+          // The inverse wall correction cannot renew an expired local lease.
+          elapsed = base.add(ttl);
+          wall = elapsed.subtract(Duration(seconds: offset));
+          expect(mA.debugGroupServeGrants(), isEmpty);
+          tB.warmedPeers.clear();
+          await tA.send(b, payload);
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+          expect(tB.warmedPeers, isEmpty);
+        },
+      );
+    }
+  }
 
   test(
     'GROUP holder hint stays out of an accepted contact chat and warms pull',
