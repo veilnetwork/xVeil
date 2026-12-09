@@ -482,8 +482,14 @@ class DeviceSyncApplyDeferred implements Exception {
 class DeviceSyncApplyGate {
   /// [nowMs] is the reading device's wall clock — injected so tests can hold
   /// it still rather than race it.
-  DeviceSyncApplyGate({int Function()? nowMs})
-    : _now = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
+  DeviceSyncApplyGate({
+    int Function()? nowMs,
+    this.onClockDeferred,
+  }) : _now = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
+
+  /// Notification only. Callers must reload the validated journal before
+  /// retrying; this hook does not grant admission to the deferred event.
+  final void Function(DeviceSyncEvent event)? onClockDeferred;
 
   final int Function() _now;
   bool _closed = false;
@@ -543,7 +549,10 @@ class DeviceSyncApplyGate {
   /// Returns whether the work was accepted.
   bool offer(DeviceSyncEvent event, Future<void> Function()? Function() plan) {
     if (_closed) return false;
-    if (!deviceSyncEffectiveAt(event, _now())) return false;
+    if (!deviceSyncEffectiveAt(event, _now())) {
+      onClockDeferred?.call(event);
+      return false;
+    }
     final slot = slotOf(event);
     final applied = _applied[slot];
     if (applied != null && !isNewerDeviceSync(event, applied)) return false;
@@ -553,6 +562,12 @@ class DeviceSyncApplyGate {
     final queued = (_chains[slot] ?? Future<void>.value())
         .then((_) {
           if (_closed) throw const DeviceSyncApplyDeferred();
+          // The write may have waited behind another slot operation while
+          // the wall clock was corrected. Recheck the same admission rule.
+          if (!deviceSyncEffectiveAt(event, _now())) {
+            onClockDeferred?.call(event);
+            throw const DeviceSyncApplyDeferred();
+          }
           return run();
         })
         // A failed apply must not poison the slot for everything behind it —

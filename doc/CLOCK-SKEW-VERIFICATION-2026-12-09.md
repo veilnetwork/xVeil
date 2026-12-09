@@ -278,3 +278,33 @@ Its signed event ordering and future-event deferral still depend on
 calendar time; they were deliberately not changed. Initial legacy revision
 seeding, independent/concurrent unsynchronized sibling edits, and real
 device/network convergence remain to be addressed. No release or seed update.
+
+### Deferred device-journal state and history backpressure
+
+The bridge previously replayed its effective journal fold only at startup.
+A valid state record deferred by the calendar-time admission window could
+therefore remain unapplied even after the device clock was corrected.
+The validated fold now optionally reports deferred scheduling metadata
+(kind and timestamp only). A single local elapsed-time timer, armed only
+while work is deferred, re-reads the current validated fold when a timestamp
+becomes eligible. Polling checks the wall clock every 30 seconds without
+reading the journal until eligibility; it coalesces overlap, retries a
+temporary read failure, and stops with the owning identity. The replay
+covers the gate-owned state projections (contacts, settings, call history,
+read marks, group preferences/notifications, pins, sticker packs). Commands,
+identity documents and the independent message/cloud bridges are excluded.
+
+The apply gate also rechecks the existing calendar admission predicate
+before a queued write starts. A clock correction while waiting does not
+commit an ineligible write or leave a false applied watermark. No admission
+window, signature, membership, or LWW ordering rule is relaxed. History
+backpressure's two-minute wait now uses elapsed time, including a deadline
+check after retrieving current recipients.
+
+45 focused scheduler/gate/lifecycle regression tests and 9 group-service
+tests passed. The scheduler test matrix exercises the actual fourteen signed
+clock corrections; the journal fixture confirms a normal deferred setting
+is applied after a corrected clock without restarting. Static analysis is
+clean. This is recovery from clock errors, not elimination of the remaining
+calendar-based event eligibility and conflict ordering. No physical device
+or production network test, release, or seed update in this cycle.

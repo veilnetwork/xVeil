@@ -44,6 +44,7 @@ import 'device_history_backfill.dart'
         replayHistoryForAsk;
 import 'device_settings_sync.dart';
 import 'device_sync_appliers.dart';
+import 'device_sync_deferred_replay.dart';
 import 'providers.dart' show prefsProvider, realStackProvider, storageProvider;
 import 'group_service_providers.dart';
 import 'locale_controller.dart';
@@ -61,20 +62,26 @@ Future<void> awaitDeviceHistoryRoom({
   required GroupService service,
   required int Function(NodeId peer) pendingFramesFor,
   required bool Function() cancelled,
+  Duration Function()? elapsed,
 }) async {
-  final deadline = DateTime.now().add(const Duration(minutes: 2));
-  while (!cancelled() && DateTime.now().isBefore(deadline)) {
+  final stopwatch = Stopwatch()..start();
+  final now = elapsed ?? (() => stopwatch.elapsed);
+  final deadline = now() + const Duration(minutes: 2);
+  while (!cancelled() && now() < deadline) {
     // Registry identity slots are not Outbox keys after a master announces
     // its device address. Use the same current targets as the delta sender.
     final devices = await service.addressableOwnDevices();
-    if (cancelled()) return;
+    if (cancelled() || now() >= deadline) return;
     var worst = 0;
     for (final device in devices) {
       final pending = pendingFramesFor(device);
       if (pending > worst) worst = pending;
     }
     if (worst < kHistoryReplayBacklogRoom) return;
-    await Future<void>.delayed(const Duration(milliseconds: 500));
+    final remaining = deadline - now();
+    if (remaining <= Duration.zero) return;
+    const interval = Duration(milliseconds: 500);
+    await Future<void>.delayed(remaining < interval ? remaining : interval);
   }
 }
 
@@ -807,9 +814,17 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
   // this bridge actually applied. Every `return null` below is an event we
   // refuse: it must leave no watermark, or the honest event ranked under it is
   // dropped without ever being looked at.
-  final gate = DeviceSyncApplyGate();
+  late final Future<void> Function() reloadDeferred;
+  final deferred = DeviceSyncDeferredReplay(
+    reload: () => reloadDeferred(),
+    onError: (error) => devLog(
+      () => 'xVeil[devices]: deferred state reload failed (${error.runtimeType})',
+    ),
+  );
+  final gate = DeviceSyncApplyGate(onClockDeferred: deferred.noteDeferred);
   final closeBridge = messaging.registerShutdownTask(() async {
     bridgeGone = true;
+    deferred.close();
     final queued = gate.close();
     await Future.wait([
       tasks.close(),
@@ -820,7 +835,10 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
       prefsPublisher.close(),
     ]);
   });
-  ref.onDispose(() => unawaited(closeBridge()));
+  ref.onDispose(() {
+    deferred.close();
+    unawaited(closeBridge());
+  });
 
   final stickerRetryTimers = <String, Timer>{};
   final stickerRetryCounts = <String, int>{};
@@ -1269,8 +1287,18 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
   // contactUp for a freshly accepted contact while its contact list stayed
   // empty for good. The gate's watermarks make this idempotent — an event
   // the live stream already applied moves nothing.
+  // Re-read the validated fold, rather than retrying a previously captured
+  // event: the current membership, signatures and winner are rechecked.
+  reloadDeferred = () => tasks.run(() async {
+    if (bridgeGone) return;
+    final folded = await svc.deviceSyncState(onDeferred: deferred.noteTimestamp);
+    if (bridgeGone) return;
+    for (final e in folded.values) {
+      if (replaysClockDeferredDeviceState(e.kind)) handleEvent(e);
+    }
+  });
   tasks.start(() async {
-    final folded = await svc.deviceSyncState();
+    final folded = await svc.deviceSyncState(onDeferred: deferred.noteTimestamp);
     for (final e in folded.values) {
       handleEvent(e);
     }

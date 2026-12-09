@@ -23286,13 +23286,16 @@ class GroupService implements ArchiveGroups {
   /// Rows stamped past [kDeviceSyncClockSkew] ahead of this device's clock are
   /// left out — a linked device must not be able to win a key by claiming to
   /// live in the future. They stay in the log and fold in on a later read.
+  /// The optional callback reports only scheduling metadata from deferred rows.
   Future<Map<(DeviceSyncKind, String), DeviceSyncEvent>>
-  deviceSyncState() async {
+  deviceSyncState({
+    void Function(DeviceSyncKind kind, int timestamp)? onDeferred,
+  }) async {
     final hex = await deviceGroupIdHex();
     if (hex == null) return const {};
     final b = await load(NodeId.fromHex(hex));
     if (b == null) return const {};
-    return _deviceSyncStateOfBundle(b);
+    return _deviceSyncStateOfBundle(b, onDeferred: onDeferred);
   }
 
   Future<Map<(DeviceSyncKind, String), DeviceSyncEvent>>
@@ -23393,6 +23396,7 @@ class GroupService implements ArchiveGroups {
   _deviceSyncStateOfBundle(
     GroupBundle b, {
     GroupState? controlState,
+    void Function(DeviceSyncKind kind, int timestamp)? onDeferred,
   }) async {
     // Protocol state is not a screen projection: hiding a locally read row
     // must not forget device addresses, settings or pending mirror events.
@@ -23403,11 +23407,17 @@ class GroupService implements ArchiveGroups {
       controlState: controlState,
     );
     final nowMs = _clockNowMs();
-    return foldDeviceSync([
-      for (final m in msgs)
-        if (DeviceSyncEvent.fromBody(m.body) case final e?)
-          if (deviceSyncEffectiveAt(e, nowMs)) e,
-    ]);
+    final effective = <DeviceSyncEvent>[];
+    for (final message in msgs) {
+      final event = DeviceSyncEvent.fromBody(message.body);
+      if (event == null) continue;
+      if (deviceSyncEffectiveAt(event, nowMs)) {
+        effective.add(event);
+      } else {
+        onDeferred?.call(event.kind, event.tsMs);
+      }
+    }
+    return foldDeviceSync(effective);
   }
 
   /// Every validated device-sync row with its signed message author retained.

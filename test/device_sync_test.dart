@@ -185,6 +185,39 @@ void main() {
     expect(applied, ['dark', 'light']);
   });
 
+  test('a queued ordinary write is deferred after a wall-clock correction', () async {
+    const base = 1700000000000;
+    var now = base;
+    final deferred = <DeviceSyncEvent>[];
+    final gate = DeviceSyncApplyGate(
+      nowMs: () => now,
+      onClockDeferred: deferred.add,
+    );
+    final first = ev(DeviceSyncKind.settingSet, 'theme', base - 1000);
+    final next = ev(DeviceSyncKind.settingSet, 'theme', base);
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    final applied = <DeviceSyncEvent>[];
+    expect(gate.offer(first, () => () async {
+      entered.complete();
+      await release.future;
+      applied.add(first);
+    }), isTrue);
+    await entered.future;
+    expect(gate.offer(next, () => () async => applied.add(next)), isTrue);
+    now -= const Duration(hours: 1).inMilliseconds;
+    release.complete();
+    await gate.settle();
+    expect(applied, [first]);
+    expect(deferred, [next]);
+    expect(gate.failedApplies, 0);
+    now = base;
+    expect(gate.offer(next, () => () async => applied.add(next)), isTrue);
+    await gate.settle();
+    expect(applied, [first, next]);
+    await gate.close();
+  });
+
   test('a write that FAILED is not remembered as applied (report24 CH-M3)',
       () async {
     // The watermark is moved before the work runs — admission has to be one

@@ -63,6 +63,7 @@ import 'package:xveil/domain/inline_custom_emoji.dart';
 import 'package:xveil/state/group_crypto.dart';
 import 'package:xveil/state/device_history_backfill.dart' show deviceMirrorOf;
 import 'package:xveil/state/device_sync_bridge.dart' show awaitDeviceHistoryRoom;
+import 'package:xveil/state/device_sync_deferred_replay.dart';
 import 'package:xveil/state/group_epoch_service.dart';
 import 'package:xveil/state/group_service_providers.dart';
 import 'package:xveil/state/space_observability.dart';
@@ -14657,6 +14658,71 @@ void main() {
     expect(await folded(), 'skewed', reason: 'past the skew bound, deferred');
   });
 
+  test('validated journal reports a deferred ordinary setting after clock correction',
+      () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final base = DateTime.utc(2026, 12, 9).millisecondsSinceEpoch;
+    var wall = base + const Duration(hours: 1).inMilliseconds;
+    final service = GroupService(storage, _FakeSigner(owner))
+      ..debugWallClockMs = () => wall;
+    addTearDown(service.dispose);
+    await service.linkDevice(bob, sovereign: sovereign);
+    final event = DeviceSyncEvent(
+      kind: DeviceSyncKind.settingSet,
+      key: 'theme',
+      tsMs: wall,
+      payload: const {'v': 'dark'},
+    );
+    expect(await service.postDeviceEvent(event), isTrue);
+    // A regular setting was saved while the system clock was fast.
+    wall = base;
+    final deferred = <(DeviceSyncKind, int)>[];
+    void note(DeviceSyncKind kind, int ts) => deferred.add((kind, ts));
+    var folded = await service.deviceSyncState(onDeferred: note);
+    expect(folded[(DeviceSyncKind.settingSet, 'theme')], isNull);
+    expect(deferred, contains((DeviceSyncKind.settingSet, event.tsMs)));
+    final applied = Completer<String>();
+    late final DeviceSyncDeferredReplay replay;
+    final gate = DeviceSyncApplyGate(
+      nowMs: () => wall,
+      onClockDeferred: (event) => replay.noteDeferred(event),
+    );
+    replay = DeviceSyncDeferredReplay(
+      nowMs: () => wall,
+      pollInterval: const Duration(milliseconds: 20),
+      reload: () async {
+        final state = await service.deviceSyncState(
+          onDeferred: replay.noteTimestamp,
+        );
+        final value = state[(DeviceSyncKind.settingSet, 'theme')];
+        if (value != null) {
+          gate.offer(value, () => () async {
+            if (!applied.isCompleted) {
+              applied.complete(value.payload['v'] as String);
+            }
+          });
+        }
+      },
+    );
+    addTearDown(() async {
+      replay.close();
+      await gate.close();
+    });
+    for (final (kind, timestamp) in deferred) {
+      replay.noteTimestamp(kind, timestamp);
+    }
+    expect(applied.isCompleted, isFalse);
+    // The next validated read uses the corrected wall clock.
+    wall = event.tsMs;
+    deferred.clear();
+    folded = await service.deviceSyncState(onDeferred: note);
+    expect(folded[(DeviceSyncKind.settingSet, 'theme')]?.payload['v'], 'dark');
+    expect(deferred.where((e) => e.$1 == DeviceSyncKind.settingSet), isEmpty);
+    expect(await applied.future.timeout(const Duration(seconds: 2)), 'dark');
+  });
+
   test('nudgeDeviceSync explicitly ships the FULL device-group snapshot to '
       'every other device; no-op on a solo install', () async {
     final s = FakeHvContainer().storage();
@@ -16930,6 +16996,23 @@ void main() {
       expect(done, isTrue);
     },
   );
+
+  test('history room ends at its elapsed deadline', () async {
+    final (service, _, _) = await heldRouting();
+    var elapsed = Duration.zero;
+    var reads = 0;
+    await awaitDeviceHistoryRoom(
+      service: service,
+      pendingFramesFor: (_) {
+        reads++;
+        elapsed = const Duration(minutes: 2);
+        return 128;
+      },
+      cancelled: () => false,
+      elapsed: () => elapsed,
+    );
+    expect(reads, 1);
+  });
 
   test('history room follows a replacement master while waiting', () async {
     final (service, _, _) = await heldRouting();
