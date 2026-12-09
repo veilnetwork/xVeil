@@ -1254,3 +1254,37 @@ tests, and 28 final focused lifetime/renewal tests passed. Static
 analysis clean. No device was suspended, no OS clock or release changed.
 Cold process restart still requires boot-continuity evidence before
 persisted relative age can be trusted.
+
+### Hosted expiry across process restarts within the same OS boot
+
+New locally hosted file and folder links now retain a bounded local
+elapsed deadline in their identity's storage. This witness is separate
+from the link, synchronized registry and archive events, and binds the
+share ID and original authenticated calendar expiry to the local boot
+session and continuous uptime. The original calendar admission check
+remains mandatory. Local elapsed evidence can only shorten its effective
+lifetime; it does not grant access past the authenticated expiry. A
+calendar-refused row with an unexpired same-boot witness remains available
+for recovery after clock correction, without hosting while refused.
+
+The optional boot evidence uses the Darwin boot-session UUID, Linux
+kernel boot ID, Android kernel boot ID or an installation-local non-backed-
+up random nonce paired with Android BOOT_COUNT, and a read-only optional
+Windows boot-environment identifier. Unsupported or unavailable evidence
+is never replaced with a guessed wall-clock boot time. Windows' native
+query is an internal interface and must be treated as optional
+(https://learn.microsoft.com/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation).
+Android's no-backup storage semantics are documented at
+https://developer.android.com/reference/android/content/ContextWrapper.html.
+No boot identifier is transmitted to peers. No additional peer time
+trust or change to the link format is introduced.
+
+The 137-test cloud regression passed, including a 24-hour file and folder
+lifetime spanning service restarts, a ten-year calendar discrepancy and
+its correction, expiry at the original elapsed boundary, mismatched boot
+sessions and unavailable/regressing uptime. The native macOS boot marker
+was exercised; the Android fallback Kotlin source compiled against API 36.
+Android and Windows runtime boot marker support remains unverified. This
+is not continuity across OS reboot/power-off, nor a solution to global
+certificate validity in an untrusted calendar environment. No OS clock,
+production node or release was changed.

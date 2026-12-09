@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/boot_session_clock.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/core/error_journal.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
@@ -3168,6 +3169,127 @@ void main() {
       },
     );
   });
+
+  test(
+    'same boot preserves file and folder duration across service restart',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'fixture', createIfMissing: true);
+      addTearDown(storage.close);
+      final base = DateTime.utc(2030);
+      var wall = base;
+      var uptime = const Duration(hours: 100);
+      var elapsed = Duration.zero;
+      final marker = 'a' * 64;
+      CloudCapabilityService make(_Network net) => CloudCapabilityService(
+        storage,
+        net,
+        now: () => wall,
+        elapsed: () => elapsed,
+        bootClock: () async => BootSessionClock(marker, () => uptime),
+        random: _Random(),
+      );
+
+      final bytes = Uint8List.fromList([1, 2, 3]);
+      final manifest = ContentManifest.fromBytes('fixture.bin', bytes);
+      await storage.storeFile(manifest.contentId, bytes);
+      await storage.storeFile(
+        'mf:${manifest.contentId}',
+        Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+      );
+
+      final first = make(_Network());
+      addTearDown(first.close);
+      final file = await first.createShare(
+        CloudItem(
+          id: 'fixture',
+          kind: CloudItemKind.file,
+          name: manifest.name,
+          contentId: manifest.contentId,
+          size: bytes.length,
+          createdAtMs: 1,
+          modifiedAtMs: 1,
+          revision: 1,
+          deleted: false,
+        ),
+        lifetime: const Duration(hours: 24),
+      );
+      final folder = await first.createFolderShare(
+        folderId: 'fixture-folder',
+        folderName: 'Fixture',
+        entries: [],
+        lifetime: const Duration(hours: 24),
+      );
+      final witnessBytes = await storage.loadFile(
+        'local.cloud.host-deadlines.v1',
+      );
+      final witnesses = jsonDecode(utf8.decode(witnessBytes!)) as Map;
+      expect(witnesses.keys, unorderedEquals([file.shareId, folder.shareId]));
+      await first.close();
+
+      // A new service on the same boot sees the original elapsed duration.
+      uptime += const Duration(hours: 12);
+      elapsed = Duration.zero;
+      wall = base.add(const Duration(days: 3650));
+      final net = _Network();
+      final second = make(net);
+      addTearDown(second.close);
+      await second.start();
+      expect(
+        net.endpoints,
+        isEmpty,
+        reason: 'calendar admission remains mandatory',
+      );
+      expect((await second.listShares()).single.link, file.link);
+      expect((await second.listFolderSharesSettled()).single.link, folder.link);
+      expect(
+        (await second.listShares()).single.hostingState,
+        CloudShareHostingState.expired,
+      );
+
+      // Correcting the local calendar recovers the retained metadata without
+      // minting a new grant or changing its authenticated date.
+      wall = base.add(const Duration(hours: 12));
+      await second.listShares();
+      for (var i = 0; i < 200; i++) {
+        if ((await second.listShares()).single.hostingState ==
+                CloudShareHostingState.ready &&
+            (await second.listFolderSharesSettled()).single.hostingState ==
+                CloudShareHostingState.ready) {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(
+        (await second.listShares()).single.hostingState,
+        CloudShareHostingState.ready,
+      );
+      expect(
+        (await second.listFolderSharesSettled()).single.hostingState,
+        CloudShareHostingState.ready,
+      );
+      await second.close();
+
+      // The exact original elapsed deadline is still observed on a later
+      // service lifetime; it cannot be renewed by opening xVeil again.
+      uptime += const Duration(hours: 12);
+      elapsed = Duration.zero;
+      wall = base;
+      final lastNetwork = _Network();
+      final third = make(lastNetwork);
+      addTearDown(third.close);
+      await third.start();
+      expect(lastNetwork.endpoints, isEmpty);
+      expect(
+        (await third.listShares()).single.hostingState,
+        CloudShareHostingState.expired,
+      );
+      expect(
+        (await third.listFolderSharesSettled()).single.hostingState,
+        CloudShareHostingState.expired,
+      );
+    },
+  );
 
   group('staged cloud share creation', () {
     const fileRegistry = 'cloud.capabilities.registry.v2';

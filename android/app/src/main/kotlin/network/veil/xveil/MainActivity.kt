@@ -206,6 +206,16 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
+            "xveil/boot_clock",
+        ).setMethodCallHandler { call, result ->
+            if (call.method == "marker") {
+                result.success(LocalBootClock.marker(applicationContext))
+            } else {
+                result.notImplemented()
+            }
+        }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
             "xveil/background_permissions",
         ).setMethodCallHandler { call, result ->
             if (call.method != "status") {

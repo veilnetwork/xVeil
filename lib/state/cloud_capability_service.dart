@@ -9,6 +9,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import '../core/ids.dart';
 import '../core/local_expiry_bound.dart';
 import '../core/continuous_elapsed_clock.dart';
+import '../core/boot_session_clock.dart';
 import '../core/error_journal.dart';
 import '../core/async_tasks.dart';
 import '../core/async_read_scope.dart';
@@ -461,6 +462,7 @@ class CloudCapabilityService implements ArchiveCloud {
     CloudCapabilitySyncPort? sync,
     DateTime Function()? now,
     Duration Function()? elapsed,
+    Future<BootSessionClock?> Function()? bootClock,
     Random? random,
     // Per-chunk wait over the anonymous onion path: must cover our own
     // request-send circuit build (~5 s) plus the host's reply. See the
@@ -469,6 +471,7 @@ class CloudCapabilityService implements ArchiveCloud {
     Duration fileClientTimeout = const Duration(seconds: 30),
   }) : _now = now ?? DateTime.now,
        _elapsed = elapsed ?? startContinuousElapsedClock(),
+       _bootClockReader = bootClock,
        _random = random ?? Random.secure(),
        // ignore: prefer_initializing_formals
        _folderClientTimeout = folderClientTimeout,
@@ -497,6 +500,109 @@ class CloudCapabilityService implements ArchiveCloud {
   final CloudCapabilityNetworkPort _network;
   final DateTime Function() _now;
   final Duration Function() _elapsed;
+  final Future<BootSessionClock?> Function()? _bootClockReader;
+  BootSessionClock? _bootClock;
+  static const _bootDeadlineFile = 'local.cloud.host-deadlines.v1';
+  static const _maxBootDeadlines = 512;
+  final _bootDeadlines = <String, BootRelativeDeadline>{};
+  bool _bootDeadlineDirty = false;
+  int _bootDeadlineRevision = 0;
+  bool _bootDeadlineWritable = false;
+
+  void _forgetBootDeadline(String key) {
+    if (_bootDeadlines.remove(key) != null) {
+      _bootDeadlineDirty = true;
+      _bootDeadlineRevision++;
+    }
+  }
+
+  Future<void> _loadBootDeadlines() async {
+    final read = _bootClockReader;
+    if (read == null) return;
+    _bootDeadlineWritable = false;
+    _bootDeadlineDirty = false;
+    _bootDeadlines.clear();
+    try {
+      _bootClock = await read();
+      if (_bootClock == null || _closed) return;
+      final bytes = await _metadataTasks
+          .runRequired(
+            () => _storage.loadFile(_bootDeadlineFile, maxBytes: 128 * 1024),
+          )
+          .timeout(const Duration(seconds: 5));
+      if (_closed) return;
+      if (bytes == null) {
+        if (await _storage.hasFile(_bootDeadlineFile)) {
+          throw StateError('unreadable local share duration metadata');
+        }
+      } else {
+        final data = jsonDecode(utf8.decode(bytes));
+        if (data is! Map || data.length > _maxBootDeadlines) {
+          throw const FormatException('local share duration metadata');
+        }
+        final read = <String, BootRelativeDeadline>{};
+        for (final entry in data.entries) {
+          final value = BootRelativeDeadline.parse(entry.value);
+          if (entry.key is! String ||
+              _shareKey(_decode32(entry.key as String)) != entry.key ||
+              value == null) {
+            throw const FormatException('local share duration row');
+          }
+          if (value.marker == _bootClock!.marker) {
+            read[entry.key as String] = value;
+          }
+        }
+        _bootDeadlines
+          ..clear()
+          ..addAll(read);
+      }
+      _bootDeadlineWritable = true;
+    } catch (error, stack) {
+      // Optional local evidence cannot replace authenticated calendar expiry.
+      // Do not overwrite a witness file whose contents were not established.
+      _recordCloudFailure('cloud-local-duration-read', error, stack);
+    }
+  }
+
+  Duration? _bootRemaining(String key, int expiry) =>
+      _bootDeadlines[key]?.remaining(_bootClock, expiry);
+
+  bool _retainCalendarRefused(String key, int expiry) =>
+      (_bootRemaining(key, expiry) ?? Duration.zero) > Duration.zero;
+
+  Future<void> _saveBootDeadlines() async {
+    if (!_bootDeadlineWritable || !_bootDeadlineDirty || _closed) return;
+    try {
+      final revision = _bootDeadlineRevision;
+      await _saveConfirmedMetadata(
+        _bootDeadlineFile,
+        jsonEncode({
+          for (final entry in _bootDeadlines.entries)
+            entry.key: entry.value.toJson(),
+        }),
+      );
+      _bootDeadlineDirty = _bootDeadlineRevision != revision;
+    } catch (error, stack) {
+      _recordCloudFailure('cloud-local-duration-write', error, stack);
+    }
+  }
+
+  Future<void> _rememberBootDeadline(
+    String key,
+    BootRelativeDeadline? witness,
+  ) async {
+    if (witness == null ||
+        !_bootDeadlineWritable ||
+        _bootDeadlines.containsKey(key) ||
+        _bootDeadlines.length >= _maxBootDeadlines) {
+      return;
+    }
+    _bootDeadlines[key] = witness;
+    _bootDeadlineDirty = true;
+    _bootDeadlineRevision++;
+    await _saveBootDeadlines();
+  }
+
   // A host endpoint can be replaced while the service lives. Share lifetimes
   // must survive that replacement and must not be reset by a listing refresh.
   final _hostLifetimes = <String, LocalExpiryBound>{};
@@ -508,6 +614,21 @@ class CloudCapabilityService implements ArchiveCloud {
   }) {
     final prior = _hostLifetimes[key];
     if (prior != null && prior.expiresAtMs <= expiresAtMs) return prior;
+    final bootRemaining = _bootRemaining(key, expiresAtMs);
+    if (bootRemaining != null) {
+      final bootDeadline = _elapsed() + bootRemaining;
+      final wallRefused = _now().millisecondsSinceEpoch >= expiresAtMs;
+      final calendarDeadline =
+          observedDeadline ??
+          LocalExpiryBound.projectedDeadline(
+            expiresAtMs,
+            _now().millisecondsSinceEpoch,
+            _elapsed(),
+          );
+      observedDeadline = wallRefused || bootDeadline < calendarDeadline
+          ? bootDeadline
+          : calendarDeadline;
+    }
     final next = LocalExpiryBound(
       expiresAtMs: expiresAtMs,
       wall: _now,
@@ -583,6 +704,7 @@ class CloudCapabilityService implements ArchiveCloud {
   Timer? _syncTimer;
   Timer? _hostingRetryTimer;
   bool _hostingRetryActive = false;
+  bool _hostingClockDeferredTimer = false;
   Duration _hostingRetryDelay = _restoreWait;
   Future<void>? _started, _closing, _closeWait;
   final _metadataTasks = AsyncTasks();
@@ -631,6 +753,8 @@ class CloudCapabilityService implements ArchiveCloud {
     final List<(_FolderRegistryRow, CloudFolderCapability, CloudFolderListing)>?
     folders;
     try {
+      await _loadBootDeadlines();
+      if (_closed) return;
       events = await _readEvents();
       devLog(
         () =>
@@ -681,8 +805,10 @@ class CloudCapabilityService implements ArchiveCloud {
     if (_closed) return;
     for (final entry in _rows.entries) {
       if (_closed) return;
+      final capability = _capabilities[entry.key]!;
+      if (!_hostLifetimeValid(entry.key, capability.expiresAtMs)) continue;
       try {
-        await _host(entry.value, _capabilities[entry.key]!);
+        await _host(entry.value, capability);
       } catch (_) {
         // Retain the recorded row even if the network is not ready.
       }
@@ -740,13 +866,17 @@ class CloudCapabilityService implements ArchiveCloud {
       raw,
       nowMs: wall,
       closed: () => _closed,
+      retainCalendarRefused: (cap) =>
+          _retainCalendarRefused(_shareKey(cap.shareId), cap.expiresAtMs),
     );
     for (final (_, capability) in rows) {
       _hostLifetime(
         _shareKey(capability.shareId),
         capability.expiresAtMs,
         observedDeadline: LocalExpiryBound.projectedDeadline(
-          capability.expiresAtMs, wall, elapsed,
+          capability.expiresAtMs,
+          wall,
+          elapsed,
         ),
       );
     }
@@ -757,6 +887,7 @@ class CloudCapabilityService implements ArchiveCloud {
     String? raw, {
     required int nowMs,
     bool Function()? closed,
+    bool Function(CloudCapability)? retainCalendarRefused,
   }) async {
     final values = _metadataList(raw);
     if (values.length > maxActiveShares) {
@@ -780,7 +911,10 @@ class CloudCapabilityService implements ArchiveCloud {
           row.contentId != capability.manifest.contentId) {
         throw const FormatException('cloud file share registry mismatch');
       }
-      if (capability.expiresAtMs <= nowMs) continue;
+      if (capability.expiresAtMs <= nowMs &&
+          retainCalendarRefused?.call(capability) != true) {
+        continue;
+      }
       if (!_validProviderEndpoint(capability.endpointId)) {
         throw const FormatException('cloud file share registry endpoint');
       }
@@ -827,7 +961,13 @@ class CloudCapabilityService implements ArchiveCloud {
         throw const FormatException('cloud folder share registry duplicate');
       }
       final wall = _now().millisecondsSinceEpoch;
-      if (capability.expiresAtMs <= wall) continue;
+      if (capability.expiresAtMs <= wall &&
+          !_retainCalendarRefused(
+            _shareKey(capability.shareId),
+            capability.expiresAtMs,
+          )) {
+        continue;
+      }
       if (!_validProviderEndpoint(capability.endpointId)) {
         throw const FormatException('cloud folder share registry endpoint');
       }
@@ -835,7 +975,9 @@ class CloudCapabilityService implements ArchiveCloud {
         _shareKey(capability.shareId),
         capability.expiresAtMs,
         observedDeadline: LocalExpiryBound.projectedDeadline(
-          capability.expiresAtMs, wall, _elapsed(),
+          capability.expiresAtMs,
+          wall,
+          _elapsed(),
         ),
       );
       rows.add((row, capability, listing));
@@ -855,6 +997,7 @@ class CloudCapabilityService implements ArchiveCloud {
       if (_events[key]?.payload['deleted'] == true) continue;
       _folderRows[key] = row;
       _folderCaps[key] = capability;
+      if (!_hostLifetimeValid(key, capability.expiresAtMs)) continue;
       try {
         await _hostFolder(row, capability, listing);
       } catch (_) {}
@@ -1145,6 +1288,11 @@ class CloudCapabilityService implements ArchiveCloud {
       _requireOpen();
       final elapsedDeadline = _elapsed() + lifetime;
       final expiresAtMs = _now().add(lifetime).millisecondsSinceEpoch;
+      final bootWitness = BootRelativeDeadline.observe(
+        _bootClock,
+        expiresAtMs,
+        lifetime,
+      );
       final link = await CloudCapabilityCodec.create(
         manifest: manifest,
         revision: item.revision,
@@ -1158,7 +1306,9 @@ class CloudCapabilityService implements ArchiveCloud {
       final capability = await CloudCapabilityCodec.parse(link);
       final shareKey = mintedKey = _shareKey(capability.shareId);
       final bound = _hostLifetime(
-        shareKey, expiresAtMs, observedDeadline: elapsedDeadline,
+        shareKey,
+        expiresAtMs,
+        observedDeadline: elapsedDeadline,
       );
       final row = _RegistryRow(
         itemId: item.id,
@@ -1167,7 +1317,13 @@ class CloudCapabilityService implements ArchiveCloud {
         alias: alias,
         link: link,
       );
-      final hosted = _HostedShare(row, capability, endpoint, providerSlot, bound);
+      final hosted = _HostedShare(
+        row,
+        capability,
+        endpoint,
+        providerSlot,
+        bound,
+      );
       return await _serialized(() async {
         await _recoverPendingRegistryCreations();
         if (_closed || _rows.length + _folderRows.length >= maxActiveShares) {
@@ -1176,6 +1332,7 @@ class CloudCapabilityService implements ArchiveCloud {
         if (_events.length >= maxShareHistory) {
           throw StateError('public share history limit reached');
         }
+        await _rememberBootDeadline(shareKey, bootWitness);
         await _stageFileCreation(row, capability);
         // Only now may the new row become visible or start serving.
         _rows[shareKey] = row;
@@ -1210,6 +1367,7 @@ class CloudCapabilityService implements ArchiveCloud {
           (_pendingFileCreate == null ||
               _shareKey(_pendingFileCreate!.capability.shareId) != key)) {
         _hostLifetimes.remove(key);
+        _forgetBootDeadline(key);
       }
     }
   }
@@ -1333,6 +1491,11 @@ class CloudCapabilityService implements ArchiveCloud {
       _requireOpen();
       final elapsedDeadline = _elapsed() + lifetime;
       final expiresAtMs = _now().add(lifetime).millisecondsSinceEpoch;
+      final bootWitness = BootRelativeDeadline.observe(
+        _bootClock,
+        expiresAtMs,
+        lifetime,
+      );
       final link = await CloudCapabilityCodec.createFolder(
         folderName: folderName,
         listingRevision: 1,
@@ -1346,7 +1509,9 @@ class CloudCapabilityService implements ArchiveCloud {
           (await CloudCapabilityCodec.parseLink(link)) as ParsedCloudFolderLink;
       final shareKey = mintedKey = _shareKey(capability.capability.shareId);
       final bound = _hostLifetime(
-        shareKey, expiresAtMs, observedDeadline: elapsedDeadline,
+        shareKey,
+        expiresAtMs,
+        observedDeadline: elapsedDeadline,
       );
       final row = _FolderRegistryRow(
         folderId: folderId,
@@ -1378,6 +1543,7 @@ class CloudCapabilityService implements ArchiveCloud {
         if (_closed || _rows.length + _folderRows.length >= maxActiveShares) {
           throw StateError('cloud capability service is closed or full');
         }
+        await _rememberBootDeadline(shareKey, bootWitness);
         await _stageFolderCreation(row, capability.capability);
         _folderRows[shareKey] = row;
         _folderCaps[shareKey] = capability.capability;
@@ -1404,6 +1570,7 @@ class CloudCapabilityService implements ArchiveCloud {
           (_pendingFolderCreate == null ||
               _shareKey(_pendingFolderCreate!.capability.shareId) != key)) {
         _hostLifetimes.remove(key);
+        _forgetBootDeadline(key);
       }
     }
   }
@@ -1802,7 +1969,9 @@ class CloudCapabilityService implements ArchiveCloud {
       }
       _pendingFileCreate = null;
       if (actual == pending.before) {
-        _hostLifetimes.remove(_shareKey(pending.capability.shareId));
+        final key = _shareKey(pending.capability.shareId);
+        _hostLifetimes.remove(key);
+        _forgetBootDeadline(key);
       }
       if (actual == pending.after) {
         final key = _shareKey(pending.capability.shareId);
@@ -1826,7 +1995,9 @@ class CloudCapabilityService implements ArchiveCloud {
       }
       _pendingFolderCreate = null;
       if (actual == pending.before) {
-        _hostLifetimes.remove(_shareKey(pending.capability.shareId));
+        final key = _shareKey(pending.capability.shareId);
+        _hostLifetimes.remove(key);
+        _forgetBootDeadline(key);
       }
       if (actual == pending.after) {
         final key = _shareKey(pending.capability.shareId);
@@ -2104,7 +2275,10 @@ class CloudCapabilityService implements ArchiveCloud {
         throw StateError('share changed during restore');
       }
       final hosted = _HostedShare(
-        row, capability, endpoint, slot,
+        row,
+        capability,
+        endpoint,
+        slot,
         _hostLifetime(key, capability.expiresAtMs),
       );
       _listen(hosted);
@@ -2287,6 +2461,7 @@ class CloudCapabilityService implements ArchiveCloud {
   /// which history has not yet been recorded. Retry a failed cache write
   /// without pretending a committed history update was undone.
   Future<void> _repairRegistryCaches() async {
+    await _saveBootDeadlines();
     var failed = false;
     if (!_closed && _fileRegistryDirty) {
       try {
@@ -2587,6 +2762,7 @@ class CloudCapabilityService implements ArchiveCloud {
 
   void _withdrawCommittedShare(String key) {
     _hostLifetimes.remove(key);
+    _forgetBootDeadline(key);
     _restoringFolderKeys.remove(key);
     _recoveredFileCreations.remove(key);
     _recoveredFolderCreations.remove(key);
@@ -2762,12 +2938,42 @@ class CloudCapabilityService implements ArchiveCloud {
         );
   }
 
+  bool get _hasClockDeferredShares {
+    final wall = _now().millisecondsSinceEpoch;
+    return _capabilities.entries.any(
+          (entry) =>
+              !_shares.containsKey(entry.key) &&
+              entry.value.expiresAtMs <= wall &&
+              _retainCalendarRefused(entry.key, entry.value.expiresAtMs),
+        ) ||
+        _folderCaps.entries.any(
+          (entry) =>
+              !_folderShares.containsKey(entry.key) &&
+              entry.value.expiresAtMs <= wall &&
+              _retainCalendarRefused(entry.key, entry.value.expiresAtMs),
+        );
+  }
+
   /// An ordinary metadata lookup must not start a network wait merely to
   /// check a saved link. Retry missing hosts separately.
   void _scheduleHostRecovery() {
-    if (_closed || _hostingRetryActive || _hostingRetryTimer != null) return;
+    if (_closed || _hostingRetryActive) return;
+    if (_hostingRetryTimer != null) {
+      if (!_hostingClockDeferredTimer || !_hasRetryableUnhostedShares) return;
+      _hostingRetryTimer!.cancel();
+      _hostingRetryTimer = null;
+      _hostingClockDeferredTimer = false;
+    }
     if (!_hasRetryableUnhostedShares) {
       _hostingRetryDelay = _restoreWait;
+      if (_hasClockDeferredShares) {
+        _hostingClockDeferredTimer = true;
+        _hostingRetryTimer = Timer(const Duration(seconds: 30), () {
+          _hostingRetryTimer = null;
+          _hostingClockDeferredTimer = false;
+          _scheduleHostRecovery();
+        });
+      }
       return;
     }
     _hostingRetryTimer = Timer(_hostingRetryDelay, () {
@@ -2775,6 +2981,7 @@ class CloudCapabilityService implements ArchiveCloud {
       if (_closed) return;
       if (!_hasRetryableUnhostedShares) {
         _hostingRetryDelay = _restoreWait;
+        _scheduleHostRecovery();
         return;
       }
       _hostingRetryActive = true;
@@ -3041,6 +3248,7 @@ class CloudCapabilityService implements ArchiveCloud {
     _shares.clear();
     _folderShares.clear();
     _hostLifetimes.clear();
+    _bootDeadlines.clear();
     try {
       // Stop every host in this turn, even if a different endpoint is still
       // finishing a send. Owned endpoints and storage operations must settle.
@@ -3365,7 +3573,11 @@ class _HostedFolderShare {
 
 class _HostedShare {
   _HostedShare(
-    this.row, this.capability, this.endpoint, this.providerSlot, this.lifetime,
+    this.row,
+    this.capability,
+    this.endpoint,
+    this.providerSlot,
+    this.lifetime,
   );
   final LocalExpiryBound lifetime;
   final _RegistryRow row;
@@ -3560,6 +3772,7 @@ final cloudCapabilityServiceProvider = Provider<CloudCapabilityService?>((ref) {
     ref.read(storageProvider),
     VeilCloudCapabilityNetwork(transport),
     sync: GroupCloudCapabilitySyncPort(group),
+    bootClock: discoverBootSessionClock,
   );
   final close = ref
       .read(messagingServiceProvider)
