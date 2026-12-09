@@ -3699,5 +3699,17 @@
   "mediaPause": "Pausa",
   "mediaEmbeddedSubtitles": "Subtítulos integrados",
   "mediaBackgroundMusic": "Continuar la música en segundo plano",
-  "mediaBackgroundMusicBody": "Si el sistema lo permite, la música sigue al minimizar la aplicación o apagar la pantalla. Bloquear o cambiar la identidad de xVeil siempre la detiene."
+  "mediaBackgroundMusicBody": "Si el sistema lo permite, la música sigue al minimizar la aplicación o apagar la pantalla. Bloquear o cambiar la identidad de xVeil siempre la detiene.",
+  "rendezvousTitle": "Nombre de red y clave del punto de encuentro",
+  "rendezvousName": "Nombre de red",
+  "rendezvousNameHint": "Vacío: red de esta compilación.",
+  "rendezvousKey": "Clave del punto de encuentro",
+  "rendezvousKeyHint": "Vacía: punto común de este nombre.",
+  "rendezvousKeyEmpty": "Clave: vacía",
+  "rendezvousKeySet": "Clave: configurada",
+  "rendezvousExplain": "El nombre y la clave opcional seleccionan puntos de encuentro públicos de BitTorrent DHT y Nostr. No autorizan el acceso ni aíslan una red ya conectada. Los nodos conocidos y otros métodos habilitados siguen disponibles.",
+  "rendezvousInvalidName": "Usa 1–64 letras latinas minúsculas, dígitos o guiones; empieza con una letra, sin guion final. Los nombres reservados deben coincidir con la compilación.",
+  "rendezvousInvalidKey": "La clave debe ocupar como máximo 256 bytes UTF-8.",
+  "rendezvousSaveFailed": "No se pudo guardar la configuración del punto de encuentro.",
+  "rendezvousReadFailed": "No se pudo leer el punto de encuentro guardado. No se activa la búsqueda pública por suposición."
 }

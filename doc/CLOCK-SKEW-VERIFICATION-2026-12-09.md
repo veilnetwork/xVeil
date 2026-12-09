@@ -190,3 +190,22 @@ empty key, at the requested ±2 minutes, ±1 hour, ±1 day, ±1 year and ±10 ye
 Native discovery regression tests passed and the CLI compiled. No live seed
 deployment, no real public-index probes, and no xVeil settings UI in this
 cycle.
+
+### xVeil settings integration
+
+The overlay-network screen now edits the name and key as a single
+identity-local stored record (`network.rendezvous.v1`). Blank name uses the
+build's network; blank key is the common point. The key is obscured in the
+editor and not shown in the settings summary. The exact pair is read on each
+identity boot and encoded as a TOML section without logging it. An unreadable
+or malformed record restricts the existing public discovery selection instead
+of silently using the common point. No other identity's choice is saved when
+the editing session changes underneath the dialog.
+
+101 Flutter tests passed, including platform variants for Android, Windows and
+macOS, storage/boot wiring and existing discovery regressions. One live
+macOS native deferred-boot test passed against a freshly built Veil library
+from 7bfa3654, with a quoted Unicode key and public discovery disabled.
+The test's embedded node stopped and its temporary sockets were removed.
+Windows 10/11 SSH and Poco ADB were reachable; no new builds were installed
+on them in this cycle.

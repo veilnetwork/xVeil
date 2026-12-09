@@ -9804,4 +9804,45 @@ class AppL10nEs extends AppL10n {
   @override
   String get mediaBackgroundMusicBody =>
       'Si el sistema lo permite, la música sigue al minimizar la aplicación o apagar la pantalla. Bloquear o cambiar la identidad de xVeil siempre la detiene.';
+
+  @override
+  String get rendezvousTitle => 'Nombre de red y clave del punto de encuentro';
+
+  @override
+  String get rendezvousName => 'Nombre de red';
+
+  @override
+  String get rendezvousNameHint => 'Vacío: red de esta compilación.';
+
+  @override
+  String get rendezvousKey => 'Clave del punto de encuentro';
+
+  @override
+  String get rendezvousKeyHint => 'Vacía: punto común de este nombre.';
+
+  @override
+  String get rendezvousKeyEmpty => 'Clave: vacía';
+
+  @override
+  String get rendezvousKeySet => 'Clave: configurada';
+
+  @override
+  String get rendezvousExplain =>
+      'El nombre y la clave opcional seleccionan puntos de encuentro públicos de BitTorrent DHT y Nostr. No autorizan el acceso ni aíslan una red ya conectada. Los nodos conocidos y otros métodos habilitados siguen disponibles.';
+
+  @override
+  String get rendezvousInvalidName =>
+      'Usa 1–64 letras latinas minúsculas, dígitos o guiones; empieza con una letra, sin guion final. Los nombres reservados deben coincidir con la compilación.';
+
+  @override
+  String get rendezvousInvalidKey =>
+      'La clave debe ocupar como máximo 256 bytes UTF-8.';
+
+  @override
+  String get rendezvousSaveFailed =>
+      'No se pudo guardar la configuración del punto de encuentro.';
+
+  @override
+  String get rendezvousReadFailed =>
+      'No se pudo leer el punto de encuentro guardado. No se activa la búsqueda pública por suposición.';
 }

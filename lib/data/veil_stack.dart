@@ -17,6 +17,7 @@ import 'package:xveil/core/posix_file_facts.dart';
 import 'package:xveil/domain/sovereign_secret.dart';
 
 import 'native_libs.dart' show openEnvLib, processLibFor;
+import 'node/rendezvous_settings.dart';
 // The DECISION only, never `bundled_seeds_prefs.dart`: the preference store is
 // package:shared_preferences, which is package:flutter, and this file is on the
 // headless daemon's import path — one such import stopped `dart build cli`
@@ -3244,10 +3245,12 @@ class RealVeilStack {
     // (report21 X21-H1). A caller that already resolved them passes them in;
     // null asks the identity's own space, which is what makes the opt-out
     // impossible for a caller to forget.
-    final points =
+    final storedPoints =
         meetingPoints ??
         await _meetingPointsForBoot(storage, automaticDiscovery: seedsAllowed);
     final policy = meetingPolicy ?? await meetingPolicyInSpace(storage);
+    final rendezvous = await rendezvousSettingsInSpace(storage);
+    final points = rendezvousMeetingPoints(storedPoints, rendezvous);
     // Time each phase so the log pinpoints where a slow boot/switch goes (the
     // boot is mining-free when the identity already exists, so a slow switch is
     // the node bind/connect, not PoW). Zero-cost diagnostic; reads at a glance.
@@ -3326,6 +3329,7 @@ class RealVeilStack {
         useBundledSeeds: seedsAllowed,
         meetingPoints: points,
         meetingPolicy: policy,
+        rendezvous: rendezvous,
         serveDht: serveDht,
       );
     } catch (error, stack) {
@@ -3389,6 +3393,7 @@ class RealVeilStack {
     required bool useBundledSeeds,
     List<String>? meetingPoints,
     String? meetingPolicy,
+    RendezvousSettings? rendezvous,
     required bool serveDht,
   }) async {
     final runtimeDir = lease.path;
@@ -3470,6 +3475,9 @@ class RealVeilStack {
       // and needs no instruction beyond "next to the exe".
       logFile: nodeLogFile,
     );
+    if (rendezvous != null) {
+      fullConfig = rendezvous.applyToToml(fullConfig);
+    }
     // THE ADDRESSES THIS DEVICE REACHED BEFORE.
     //
     // Read from the container, which is the only place that survives a

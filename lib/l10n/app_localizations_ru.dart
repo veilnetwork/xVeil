@@ -9767,4 +9767,45 @@ class AppL10nRu extends AppL10n {
   @override
   String get mediaBackgroundMusicBody =>
       'Если ОС разрешает, музыка продолжит играть при сворачивании приложения или выключении экрана. Блокировка или смена личности xVeil всегда останавливает проигрыватель.';
+
+  @override
+  String get rendezvousTitle => 'Имя сети и ключ точки встречи';
+
+  @override
+  String get rendezvousName => 'Имя сети';
+
+  @override
+  String get rendezvousNameHint => 'Пустое — сеть этой сборки.';
+
+  @override
+  String get rendezvousKey => 'Ключ точки встречи';
+
+  @override
+  String get rendezvousKeyHint => 'Пустой — общая точка для этого имени.';
+
+  @override
+  String get rendezvousKeyEmpty => 'Ключ: пустой';
+
+  @override
+  String get rendezvousKeySet => 'Ключ: задан';
+
+  @override
+  String get rendezvousExplain =>
+      'Имя и необязательный ключ выбирают публичные точки встречи BitTorrent DHT и Nostr. Это не авторизация доступа и не изоляция уже подключённой сети. Известные узлы и другие включённые способы обнаружения остаются доступны.';
+
+  @override
+  String get rendezvousInvalidName =>
+      '1–64 строчных латинских символа, цифры или дефисы. Начните с буквы, без дефиса в конце. Зарезервированные имена должны соответствовать сборке.';
+
+  @override
+  String get rendezvousInvalidKey =>
+      'Ключ должен занимать не более 256 байт UTF-8.';
+
+  @override
+  String get rendezvousSaveFailed =>
+      'Не удалось сохранить настройки точки встречи.';
+
+  @override
+  String get rendezvousReadFailed =>
+      'Не удалось прочитать сохранённую точку встречи. Публичный поиск не включается наугад.';
 }

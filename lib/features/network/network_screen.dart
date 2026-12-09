@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 
 import '../common/help_label.dart';
 import 'background_node_settings.dart';
+import 'rendezvous_settings_tile.dart';
 import '../bootstrap/startup_failed_app.dart' show RuntimeRefusalDetails;
 import '../common/shown_cause.dart';
 import '../calls/call_screen_permission.dart';
@@ -266,6 +267,7 @@ class NetworkScreen extends ConsumerWidget {
           // is any way into. It is also the control the onboarding step promises
           // is here.
           const SharedSeedsSwitch(),
+          const RendezvousSettingsTile(),
           const ServeDhtSwitch(),
           if (defaultTargetPlatform == TargetPlatform.android)
             const _MobileDiscoveryEconomySwitch(),

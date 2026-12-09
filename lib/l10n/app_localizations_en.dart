@@ -9686,4 +9686,44 @@ class AppL10nEn extends AppL10n {
   @override
   String get mediaBackgroundMusicBody =>
       'If the OS permits, music keeps playing when you minimize the app or turn off the screen. Locking or changing the xVeil identity always stops it.';
+
+  @override
+  String get rendezvousTitle => 'Network name and meeting-point key';
+
+  @override
+  String get rendezvousName => 'Network name';
+
+  @override
+  String get rendezvousNameHint => 'Empty uses this build’s network.';
+
+  @override
+  String get rendezvousKey => 'Meeting-point key';
+
+  @override
+  String get rendezvousKeyHint => 'Empty uses the common point for this name.';
+
+  @override
+  String get rendezvousKeyEmpty => 'Key: empty';
+
+  @override
+  String get rendezvousKeySet => 'Key: set';
+
+  @override
+  String get rendezvousExplain =>
+      'The name and optional key select public BitTorrent DHT and Nostr meeting points. They do not authorize access or separate an already connected network. Known nodes and other enabled discovery methods remain available.';
+
+  @override
+  String get rendezvousInvalidName =>
+      'Use 1–64 lowercase Latin letters, digits or hyphens; start with a letter, no trailing hyphen. Reserved names must match this build.';
+
+  @override
+  String get rendezvousInvalidKey => 'The key must fit in 256 UTF-8 bytes.';
+
+  @override
+  String get rendezvousSaveFailed =>
+      'Could not save the meeting-point settings.';
+
+  @override
+  String get rendezvousReadFailed =>
+      'Could not read the saved meeting point. Public discovery is not enabled on a guess.';
 }

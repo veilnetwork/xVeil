@@ -4244,5 +4244,17 @@
   "mediaPause": "Pause",
   "mediaEmbeddedSubtitles": "Embedded subtitles",
   "mediaBackgroundMusic": "Continue music in background",
-  "mediaBackgroundMusicBody": "If the OS permits, music keeps playing when you minimize the app or turn off the screen. Locking or changing the xVeil identity always stops it."
+  "mediaBackgroundMusicBody": "If the OS permits, music keeps playing when you minimize the app or turn off the screen. Locking or changing the xVeil identity always stops it.",
+  "rendezvousTitle": "Network name and meeting-point key",
+  "rendezvousName": "Network name",
+  "rendezvousNameHint": "Empty uses this build’s network.",
+  "rendezvousKey": "Meeting-point key",
+  "rendezvousKeyHint": "Empty uses the common point for this name.",
+  "rendezvousKeyEmpty": "Key: empty",
+  "rendezvousKeySet": "Key: set",
+  "rendezvousExplain": "The name and optional key select public BitTorrent DHT and Nostr meeting points. They do not authorize access or separate an already connected network. Known nodes and other enabled discovery methods remain available.",
+  "rendezvousInvalidName": "Use 1–64 lowercase Latin letters, digits or hyphens; start with a letter, no trailing hyphen. Reserved names must match this build.",
+  "rendezvousInvalidKey": "The key must fit in 256 UTF-8 bytes.",
+  "rendezvousSaveFailed": "Could not save the meeting-point settings.",
+  "rendezvousReadFailed": "Could not read the saved meeting point. Public discovery is not enabled on a guess."
 }

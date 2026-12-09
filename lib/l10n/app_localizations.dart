@@ -16667,6 +16667,78 @@ abstract class AppL10n {
   /// In en, this message translates to:
   /// **'If the OS permits, music keeps playing when you minimize the app or turn off the screen. Locking or changing the xVeil identity always stops it.'**
   String get mediaBackgroundMusicBody;
+
+  /// No description provided for @rendezvousTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Network name and meeting-point key'**
+  String get rendezvousTitle;
+
+  /// No description provided for @rendezvousName.
+  ///
+  /// In en, this message translates to:
+  /// **'Network name'**
+  String get rendezvousName;
+
+  /// No description provided for @rendezvousNameHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Empty uses this build’s network.'**
+  String get rendezvousNameHint;
+
+  /// No description provided for @rendezvousKey.
+  ///
+  /// In en, this message translates to:
+  /// **'Meeting-point key'**
+  String get rendezvousKey;
+
+  /// No description provided for @rendezvousKeyHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Empty uses the common point for this name.'**
+  String get rendezvousKeyHint;
+
+  /// No description provided for @rendezvousKeyEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Key: empty'**
+  String get rendezvousKeyEmpty;
+
+  /// No description provided for @rendezvousKeySet.
+  ///
+  /// In en, this message translates to:
+  /// **'Key: set'**
+  String get rendezvousKeySet;
+
+  /// No description provided for @rendezvousExplain.
+  ///
+  /// In en, this message translates to:
+  /// **'The name and optional key select public BitTorrent DHT and Nostr meeting points. They do not authorize access or separate an already connected network. Known nodes and other enabled discovery methods remain available.'**
+  String get rendezvousExplain;
+
+  /// No description provided for @rendezvousInvalidName.
+  ///
+  /// In en, this message translates to:
+  /// **'Use 1–64 lowercase Latin letters, digits or hyphens; start with a letter, no trailing hyphen. Reserved names must match this build.'**
+  String get rendezvousInvalidName;
+
+  /// No description provided for @rendezvousInvalidKey.
+  ///
+  /// In en, this message translates to:
+  /// **'The key must fit in 256 UTF-8 bytes.'**
+  String get rendezvousInvalidKey;
+
+  /// No description provided for @rendezvousSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save the meeting-point settings.'**
+  String get rendezvousSaveFailed;
+
+  /// No description provided for @rendezvousReadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read the saved meeting point. Public discovery is not enabled on a guess.'**
+  String get rendezvousReadFailed;
 }
 
 class _AppL10nDelegate extends LocalizationsDelegate<AppL10n> {
