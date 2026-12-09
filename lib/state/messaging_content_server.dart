@@ -63,7 +63,7 @@ extension _MessagingContentServer on MessagingService {
           manifest: manifest!,
           source: null,
           sourceRecord: record,
-          servedAt: _now(),
+          servedAt: _retryNow(),
         ),
       );
       return true;
@@ -78,7 +78,7 @@ extension _MessagingContentServer on MessagingService {
     final cid = req.contentId;
     if (_pieceServeOwner[cid] == peer) {
       // Repeat requests refresh only that recipient's existing serve.
-      _pieceServeInterest[cid] = _now();
+      _pieceServeInterest[cid] = _retryNow();
       return;
     }
     final waiting = _pieceServeWaiters.putIfAbsent(cid, () => {});
@@ -100,7 +100,7 @@ extension _MessagingContentServer on MessagingService {
         final peer = waiting.keys.first;
         final req = waiting.remove(peer)!;
         _pieceServeOwner[cid] = peer;
-        _pieceServeInterest[cid] = _now();
+        _pieceServeInterest[cid] = _retryNow();
         try {
           final consent = _realtimeControl;
           final epoch = await consent
@@ -129,7 +129,7 @@ extension _MessagingContentServer on MessagingService {
             manifest: m,
             source: served.source,
             sourceRecord: served.sourceRecord,
-            servedAt: _now(),
+            servedAt: _retryNow(),
           );
           await _serveAuthorizedPieces(
             peer,
@@ -228,7 +228,7 @@ extension _MessagingContentServer on MessagingService {
           manifest: manifest,
           source: null,
           sourceRecord: null,
-          servedAt: _now(),
+          servedAt: _retryNow(),
         );
       }
       await _serveChunks(peer, manifest, selected.source, gaps, isCurrent);
@@ -298,7 +298,9 @@ extension _MessagingContentServer on MessagingService {
       final cur = _serving[m.contentId];
       if (!isCurrent() ||
           cur == null ||
-          _now().difference(_pieceServeInterest[m.contentId] ?? cur.servedAt) >
+          _retryNow().difference(
+                _pieceServeInterest[m.contentId] ?? cur.servedAt,
+              ) >
               MessagingService._serveAbandonTimeout) {
         devLog(
           () =>
@@ -673,7 +675,7 @@ extension _MessagingContentServer on MessagingService {
           manifest: m,
           source: null,
           sourceRecord: null,
-          servedAt: _now(),
+          servedAt: _retryNow(),
         );
         _evictServing();
       }

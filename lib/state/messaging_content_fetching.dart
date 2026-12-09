@@ -257,7 +257,7 @@ class _MessagingContentFetching {
       sink: sink,
       requestId: requestId,
     );
-    _activity[contentId] = _owner._now();
+    _activity[contentId] = _owner._retryNow();
     if (idleTimeout != null) {
       _armIdleDeadline(contentId, idleTimeout);
       _armQuiescent(contentId);
@@ -266,7 +266,7 @@ class _MessagingContentFetching {
   }
 
   void touch(String contentId) {
-    _activity[contentId] = _owner._now();
+    _activity[contentId] = _owner._retryNow();
     final idle = _idleDeadlines[contentId];
     if (idle != null) _armIdleDeadline(contentId, idle.duration);
     _armQuiescent(contentId);
@@ -359,7 +359,7 @@ class _MessagingContentFetching {
   }
 
   Future<void> evictStale({String? restarting}) async {
-    final cutoff = _owner._now();
+    final cutoff = _owner._retryNow();
     final closing = <Future<void>>[];
     for (final contentId in _entries.keys.toList(growable: false)) {
       final last = _activity[contentId];

@@ -1,5 +1,6 @@
 part of 'messaging_core.dart';
 
+// In-memory registry: servedAt is in the elapsed retry clock, never on wire.
 typedef _ServedContent = ({
   ContentManifest manifest,
   ServeSource? source,
@@ -168,7 +169,7 @@ class _MessagingContentServing {
   }
 
   void evict() {
-    final now = _owner._now();
+    final now = _owner._retryNow();
     entries.removeWhere((contentId, served) {
       if ((activeStreams[contentId] ?? 0) > 0) return false;
       if (now.difference(served.servedAt) <= _servingTtl) return false;

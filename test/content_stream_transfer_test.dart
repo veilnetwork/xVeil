@@ -943,6 +943,87 @@ void main() {
     return cid;
   }
 
+  for (final offset in clockStandOffsets) {
+    test('datagram serving retains live interest at ${offset}s', () async {
+      final base = DateTime.now();
+      var wall = base;
+      var elapsed = base;
+      await mA.dispose();
+      mA = MessagingService(
+        tA,
+        sA,
+        now: () => wall,
+        retryNow: () => elapsed,
+        contentPacing: Duration.zero,
+        contentServeBatch: 1,
+      )..start();
+      tA.peer = null;
+      // Use distinct files for the live and truly abandoned serve.
+      for (final abandoned in [false, true]) {
+        final data = _rnd(16000, abandoned ? 82 : 81);
+        final name = abandoned ? 'abandoned.bin' : 'live.bin';
+        final cid = await mA.sendContent(b, data, name);
+        final manifest = tA.sentPayloads
+            .map(WireEnvelope.decode)
+            .where((env) => env.kind == WireKind.contentManifest)
+            .map((env) => ContentManifest.fromJson(jsonDecode(env.body)))
+            .whereType<ContentManifest>()
+            .firstWhere((manifest) => manifest.contentId == cid);
+        expect(manifest.chunkCount(0), greaterThan(1));
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        var sent = 0;
+        tA.beforeSend = (payload) async {
+          if (WireEnvelope.decode(payload).kind != WireKind.pieceChunk) return;
+          sent++;
+          if (!entered.isCompleted) {
+            entered.complete();
+            await release.future;
+          }
+        };
+        Future<void> ask() => mA.deliverInbound(
+          InboundMessage(
+            src: b,
+            payload: pieceRequestEnvelope(
+              contentId: cid,
+              indices: [0],
+            ).encode(),
+            provenance: SenderProvenance.sessionPeer,
+          ),
+        );
+        try {
+          await ask();
+          await entered.future.timeout(const Duration(seconds: 2));
+          final start = elapsed;
+          if (abandoned) {
+            elapsed = start.add(const Duration(seconds: 51));
+            wall = elapsed.subtract(Duration(seconds: offset));
+          } else {
+            // Refresh interest shortly before the original 50-second timeout.
+            elapsed = start.add(const Duration(seconds: 45));
+            wall = elapsed.add(Duration(seconds: offset));
+            await ask();
+            elapsed = start.add(const Duration(seconds: 90));
+            wall = elapsed.subtract(Duration(seconds: offset));
+          }
+          release.complete();
+          if (!abandoned) {
+            for (var i = 0; i < 200 && sent < manifest.chunkCount(0); i++) {
+              await Future<void>.delayed(const Duration(milliseconds: 5));
+            }
+            expect(sent, manifest.chunkCount(0));
+          } else {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+            expect(sent, 1);
+          }
+        } finally {
+          if (!release.isCompleted) release.complete();
+          tA.beforeSend = null;
+        }
+      }
+    });
+  }
+
   test('concurrent datagram recipients retain the second request', () async {
     final c = _id(3);
     await sA.upsertContact(Contact(nodeId: c, status: ContactStatus.accepted));

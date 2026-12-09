@@ -584,7 +584,7 @@ class _MessagingContentAvailability {
         manifest: current.manifest,
         source: current.source,
         sourceRecord: record,
-        servedAt: _owner._now(),
+        servedAt: _owner._retryNow(),
       );
 
       // The stored manifest can carry another chat's event fields. The
@@ -637,7 +637,7 @@ class _MessagingContentAvailability {
             manifest: manifest,
             source: null,
             sourceRecord: null,
-            servedAt: _owner._now(),
+            servedAt: _owner._retryNow(),
           );
         }
       } catch (error, stack) {
@@ -696,7 +696,7 @@ class _MessagingContentAvailability {
       manifest: manifest,
       source: source,
       sourceRecord: record,
-      servedAt: _owner._now(),
+      servedAt: _owner._retryNow(),
     );
   }
 

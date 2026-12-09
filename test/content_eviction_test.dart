@@ -14,6 +14,8 @@ import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/state/messaging.dart';
 
+import 'support/clock_stand_cases.dart';
+
 NodeId _id(int s) => NodeId(Uint8List.fromList(List.filled(32, s)));
 
 /// Transport that drops every send and lets a test FEED inbound frames — so we
@@ -102,6 +104,77 @@ void main() {
       );
     },
   );
+
+  for (final offset in clockStandOffsets) {
+    test(
+      'live serve and fetch caches use elapsed time at ${offset}s',
+      () async {
+        final base = DateTime.utc(2026, 6, 28, 12);
+        var wall = base;
+        var elapsed = base;
+        final s = HiddenVolumeStorage(_mem());
+        await s.open(password: 'a', createIfMissing: true);
+        await s.upsertContact(
+          Contact(nodeId: peer, status: ContactStatus.accepted),
+        );
+        final m = MessagingService(
+          _Feed(me),
+          s,
+          now: () => wall,
+          retryNow: () => elapsed,
+          contentPacing: Duration.zero,
+        )..start();
+        addTearDown(m.dispose);
+        Future<void> offer(int seed) async {
+          await m.sendContent(peer, _rnd(2000, seed), 'out-$seed.bin');
+        }
+
+        Future<void> receive(int seed) async {
+          final manifest = ContentManifest.fromBytes(
+            'in-$seed.bin',
+            _rnd(3000, seed),
+          );
+          await m.deliverInbound(
+            InboundMessage(
+              src: peer,
+              payload: contentManifestEnvelope(
+                jsonEncode(manifest.toJson()),
+              ).encode(),
+              provenance: SenderProvenance.sessionPeer,
+            ),
+          );
+        }
+
+        await offer(1);
+        await receive(11);
+        expect(m.servingCount, 1);
+        expect(m.fetchingCount, 1);
+
+        elapsed = base.add(const Duration(minutes: 1));
+        wall = elapsed.add(Duration(seconds: offset));
+        await offer(2);
+        await receive(12);
+        expect(m.servingCount, 2);
+        expect(m.fetchingCount, 2);
+
+        // Reverse the correction; the older fetch alone is really stale.
+        elapsed = base.add(const Duration(minutes: 6));
+        wall = elapsed.subtract(Duration(seconds: offset));
+        await receive(13);
+        expect(m.fetchingCount, 2);
+
+        // Only the first serve is past 10 minutes. The second is at its TTL.
+        elapsed = base.add(const Duration(minutes: 11));
+        wall = elapsed.add(Duration(seconds: offset));
+        await offer(3);
+        expect(m.servingCount, 2);
+        elapsed = base.add(const Duration(minutes: 12));
+        wall = elapsed.subtract(Duration(seconds: offset));
+        await offer(4);
+        expect(m.servingCount, 2);
+      },
+    );
+  }
 
   test('the serving cache is bounded even when nothing has aged out', () async {
     // The TTL only reclaims IDLE entries. A sender that keeps offering stays

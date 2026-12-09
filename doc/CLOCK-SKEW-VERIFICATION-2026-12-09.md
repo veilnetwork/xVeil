@@ -410,3 +410,25 @@ signed admission suites (14 tests) pass; static analysis is clean.
 This is an in-process message/stream stand; it does not establish physical
 transfer or signed request acceptance across unsynchronized devices.
 No release, seed or system clock changes.
+
+### File serve/fetch activity and cache eviction
+
+All writes and reads of the RAM-only serving registry's activity stamp now
+use the elapsed retry clock: direct offers, recovery of stored manifests,
+group registration, re-seeding and stream/datagram serving. The ten-minute
+idle eviction test and oldest-entry count-cap ordering use the same clock.
+The active datagram recipient's renewal and fifty-second abandonment check
+also share that clock. The receiver's five-minute stale reassembler eviction
+uses elapsed activity at creation and on subsequent progress. File metadata,
+persistent message timestamps and authorization checks are unchanged.
+
+The 14 signed clock corrections verify both the serve/fetch cache expiry
+boundaries and, separately, a live multi-chunk datagram serve whose receiver
+renews interest before the original timeout. Its complete piece is sent
+despite a reverse wall correction, while a genuinely abandoned request
+stops after the first batch and the original elapsed timeout. The 28 matrix
+cases are included in the 54 full cache/content-service tests and 63
+selected stream/datagram/group/public regression tests (117 distinct tests
+passed); static analysis is clean. This covers the app's in-memory
+transport and caches, not authentic native relay forwarding with skewed
+clocks. No release or seed changes.

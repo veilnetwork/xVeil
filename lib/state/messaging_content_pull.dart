@@ -3406,7 +3406,7 @@ extension _MessagingContentPull on MessagingService {
       manifest: m,
       source: null,
       sourceRecord: null,
-      servedAt: _now(),
+      servedAt: _retryNow(),
     );
     _evictServing();
     _ensureContentTimer();

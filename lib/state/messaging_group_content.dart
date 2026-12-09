@@ -246,7 +246,7 @@ class _MessagingGroupContent {
       manifest: m,
       source: null,
       sourceRecord: null,
-      servedAt: _owner._now(),
+      servedAt: _owner._retryNow(),
     );
     _owner._evictServing();
     _owner._ensureContentTimer();
@@ -359,7 +359,7 @@ class _MessagingGroupContent {
         manifest: manifest,
         source: activePrevious,
         sourceRecord: previous?.sourceRecord,
-        servedAt: _owner._now(),
+        servedAt: _owner._retryNow(),
       );
     } else {
       if (previous?.source != null &&
@@ -370,7 +370,7 @@ class _MessagingGroupContent {
         manifest: manifest,
         source: source,
         sourceRecord: sourceRecord,
-        servedAt: _owner._now(),
+        servedAt: _owner._retryNow(),
       );
     }
     _owner._evictServing();

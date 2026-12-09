@@ -165,7 +165,7 @@ extension _MessagingContentPublish on MessagingService {
       manifest: serveManifest,
       source: source,
       sourceRecord: sourceRecord,
-      servedAt: _now(),
+      servedAt: _retryNow(),
     );
     if (!manifestAlreadyStored) await _persistServeManifest(serveManifest);
     _evictServing();
@@ -325,7 +325,7 @@ extension _MessagingContentPublish on MessagingService {
                 manifest.size,
                 manifest.pieceSize,
               ),
-              servedAt: _now(),
+              servedAt: _retryNow(),
             );
             _evictServing();
             _ensureContentTimer();
