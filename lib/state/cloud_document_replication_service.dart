@@ -9,6 +9,8 @@ import 'package:crypto/crypto.dart' as crypto;
 
 import '../core/async_tasks.dart';
 import '../core/async_read_scope.dart';
+import '../core/boot_session_clock.dart';
+import '../core/continuous_elapsed_clock.dart';
 import '../core/ids.dart';
 import '../core/error_journal.dart';
 import '../core/log.dart';
@@ -76,7 +78,7 @@ class _OwnerQuiescenceRound {
     required this.generation,
     required this.stateHash,
     required this.roundId,
-    required this.startedAtMs,
+    required this.startedAt,
     required this.requiredEditors,
   });
 
@@ -84,7 +86,7 @@ class _OwnerQuiescenceRound {
   final int generation;
   final String stateHash;
   final String roundId;
-  final int startedAtMs;
+  final Duration startedAt;
   final Set<String> requiredEditors;
   final Map<String, CloudDocumentQuiescenceAck> acknowledgements = {};
 }
@@ -94,13 +96,13 @@ class _MemberQuiescenceFreeze {
     required this.rootHash,
     required this.stateHash,
     required this.roundId,
-    required this.expiresAtMs,
+    required this.deadline,
   });
 
   final String rootHash;
   final String stateHash;
   final String roundId;
-  final int expiresAtMs;
+  final Duration deadline;
 }
 
 class _QuiescenceDispatch {
@@ -255,6 +257,8 @@ class CloudDocumentReplicationService {
     bool Function(CloudDocumentOperation operation)? verifyOperation,
     bool Function(CloudDocumentQuiescenceAck ack)? verifyQuiescenceAck,
     DateTime Function()? now,
+    Duration Function()? elapsed,
+    Future<BootSessionClock?> Function()? bootClock,
     Random? random,
     int automaticCompactionEntries = defaultCloudDocumentAutoCompactionEntries,
     Duration automaticQuiescenceDelay = const Duration(seconds: 2),
@@ -279,6 +283,8 @@ class CloudDocumentReplicationService {
     verifyQuiescenceAck:
         verifyQuiescenceAck ?? verifyCloudDocumentQuiescenceAck,
     now: now ?? DateTime.now,
+    elapsed: elapsed ?? startContinuousElapsedClock(),
+    bootClockReader: bootClock ?? discoverBootSessionClock,
     random: random ?? Random.secure(),
     automaticCompactionEntries: automaticCompactionEntries,
     automaticQuiescenceDelay: automaticQuiescenceDelay,
@@ -304,6 +310,8 @@ class CloudDocumentReplicationService {
     required this._verifyOperation,
     required this._verifyQuiescenceAck,
     required this._now,
+    required this._elapsed,
+    required this._bootClockReader,
     required this._random,
     required this._automaticCompactionEntries,
     required this._automaticQuiescenceDelay,
@@ -339,6 +347,9 @@ class CloudDocumentReplicationService {
   final bool Function(CloudDocumentOperation operation) _verifyOperation;
   final bool Function(CloudDocumentQuiescenceAck ack) _verifyQuiescenceAck;
   final DateTime Function() _now;
+  final Duration Function() _elapsed;
+  final Future<BootSessionClock?> Function() _bootClockReader;
+  Future<BootSessionClock?>? _bootClockFuture;
   final Random _random;
   final int _automaticCompactionEntries;
   final Duration _automaticQuiescenceDelay;
@@ -2492,6 +2503,16 @@ class CloudDocumentReplicationService {
         .toString();
   }
 
+  Future<BootSessionClock?> _bootClock() =>
+      _bootClockFuture ??= Future<BootSessionClock?>.sync(
+        _bootClockReader,
+      ).timeout(const Duration(seconds: 2)).catchError((Object _) => null);
+
+  bool _ownerRoundAlive(_OwnerQuiescenceRound round) {
+    final age = _elapsed() - round.startedAt;
+    return !age.isNegative && age <= _quiescenceAckMaxAge;
+  }
+
   Future<bool> _hasActiveMemberFreeze(
     String documentId,
     String rootHash,
@@ -2499,19 +2520,67 @@ class CloudDocumentReplicationService {
     var freeze = _memberFreezes[documentId];
     if (freeze == null) {
       final persisted = await _store.loadQuiescenceFreeze(documentId);
-      if (persisted != null) {
-        freeze = _MemberQuiescenceFreeze(
-          rootHash: persisted.rootHash,
-          stateHash: persisted.stateHash,
-          roundId: persisted.roundId,
-          expiresAtMs: persisted.expiresAtMs,
+      if (persisted == null) return false;
+      if (persisted.rootHash != rootHash) {
+        await _retireFreeze(documentId);
+        return false;
+      }
+      final boot = await _bootClock();
+      final observed = persisted.bootDeadline?.remaining(
+        boot,
+        persisted.expiresAtMs,
+      );
+      final remaining =
+          observed != null && observed <= _quiescenceFreezeDuration
+          ? observed
+          : null;
+      // Without same-boot continuity, retain a conservative bounded local
+      // freeze. Never infer that an acknowledged cut has elapsed from an
+      // untrusted calendar after a restart.
+      final duration = remaining ?? _quiescenceFreezeDuration;
+      freeze = _MemberQuiescenceFreeze(
+        rootHash: persisted.rootHash,
+        stateHash: persisted.stateHash,
+        roundId: persisted.roundId,
+        deadline: _elapsed() + duration,
+      );
+      _memberFreezes[documentId] = freeze;
+      if (remaining == null) {
+        // Once continuity is available, make the conservative recovery
+        // window survive subsequent application restarts on the same boot.
+        final witness = BootRelativeDeadline.observe(
+          boot,
+          persisted.expiresAtMs,
+          duration,
         );
-        _memberFreezes[documentId] = freeze;
+        if (witness != null && persisted.expiresAtMs > 0) {
+          try {
+            await _localWrites.runRequired(
+              () => _store.saveQuiescenceFreeze(
+                CloudDocumentQuiescenceFreezeRecord(
+                  documentId: documentId,
+                  rootHash: persisted.rootHash,
+                  stateHash: persisted.stateHash,
+                  roundId: persisted.roundId,
+                  expiresAtMs: persisted.expiresAtMs,
+                  bootDeadline: witness,
+                ),
+              ),
+            );
+          } catch (error, stack) {
+            if (!_memberHostsClosed) {
+              errorJournal.record(
+                kind: 'cloud-document-freeze-continuity',
+                error: error,
+                stack: stack,
+                atMs: _now().millisecondsSinceEpoch,
+              );
+            }
+          }
+        }
       }
     }
-    if (freeze == null) return false;
-    if (freeze.rootHash != rootHash ||
-        freeze.expiresAtMs <= _now().millisecondsSinceEpoch) {
+    if (freeze.rootHash != rootHash || _elapsed() >= freeze.deadline) {
       _memberFreezes.remove(documentId);
       await _retireFreeze(documentId);
       return false;
@@ -2548,8 +2617,7 @@ class CloudDocumentReplicationService {
           // not continually create new freezes when a member is unavailable.
           if (round == null ||
               round.roundId != retryRoundId ||
-              _now().millisecondsSinceEpoch - round.startedAtMs >
-                  _quiescenceAckMaxAge.inMilliseconds) {
+              !_ownerRoundAlive(round)) {
             return;
           }
         }
@@ -2595,7 +2663,7 @@ class CloudDocumentReplicationService {
 
   CloudDocumentQuiescenceStatus? quiescenceStatus(String documentId) {
     final round = _ownerRounds[documentId];
-    if (round == null) return null;
+    if (round == null || !_ownerRoundAlive(round)) return null;
     return CloudDocumentQuiescenceStatus(
       stateHash: round.stateHash,
       requiredEditors: Set.unmodifiable(round.requiredEditors),
@@ -2699,8 +2767,7 @@ class CloudDocumentReplicationService {
       final reusePrior =
           prior?.stateHash == stateHash &&
           prior?.rootHash == stored.root.recordHash &&
-          _now().millisecondsSinceEpoch - prior!.startedAtMs <=
-              _quiescenceAckMaxAge.inMilliseconds;
+          _ownerRoundAlive(prior!);
       // The serialized reread may have waited behind an edit or identity
       // change. A retry cannot start a new freeze for a different version.
       if (retryRoundId != null &&
@@ -2712,9 +2779,7 @@ class CloudDocumentReplicationService {
         generation: stored.root.generation,
         stateHash: stateHash,
         roundId: reusePrior ? prior.roundId : _randomHex32(),
-        startedAtMs: reusePrior
-            ? prior.startedAtMs
-            : _now().millisecondsSinceEpoch,
+        startedAt: reusePrior ? prior.startedAt : _elapsed(),
         requiredEditors: Set.unmodifiable(requiredEditors),
       );
       if (reusePrior) {
@@ -2821,13 +2886,20 @@ class CloudDocumentReplicationService {
       quiescenceAck: ack,
       quiescenceId: roundId,
     );
+    final boot = await _bootClock();
+    final expiresAtMs =
+        _now().millisecondsSinceEpoch +
+        _quiescenceFreezeDuration.inMilliseconds;
     final freeze = _MemberQuiescenceFreeze(
       rootHash: stored.root.recordHash,
       stateHash: stateHash,
       roundId: roundId,
-      expiresAtMs:
-          _now().millisecondsSinceEpoch +
-          _quiescenceFreezeDuration.inMilliseconds,
+      deadline: _elapsed() + _quiescenceFreezeDuration,
+    );
+    final witness = BootRelativeDeadline.observe(
+      boot,
+      expiresAtMs,
+      _quiescenceFreezeDuration,
     );
     await _localWrites.runRequired(
       () => _store.saveQuiescenceFreeze(
@@ -2836,11 +2908,17 @@ class CloudDocumentReplicationService {
           rootHash: freeze.rootHash,
           stateHash: freeze.stateHash,
           roundId: freeze.roundId,
-          expiresAtMs: freeze.expiresAtMs,
+          expiresAtMs: expiresAtMs,
+          bootDeadline: witness,
         ),
       ),
     );
     _memberFreezes[stored.root.documentId.hex] = freeze;
+    if (_elapsed() >= freeze.deadline) {
+      _memberFreezes.remove(stored.root.documentId.hex);
+      await _retireFreeze(stored.root.documentId.hex);
+      return false;
+    }
     try {
       await _sendWhileOpen(owner, stored.root.documentId.hex, frame.encode());
       return true;
@@ -2870,8 +2948,7 @@ class CloudDocumentReplicationService {
         round.generation != ack.generation ||
         round.stateHash != ack.stateHash ||
         round.roundId != ack.roundId ||
-        _now().millisecondsSinceEpoch - round.startedAtMs >
-            _quiescenceAckMaxAge.inMilliseconds ||
+        !_ownerRoundAlive(round) ||
         !round.requiredEditors.contains(sender.hex)) {
       return false;
     }
@@ -2896,6 +2973,7 @@ class CloudDocumentReplicationService {
       if (fold.epochs[epoch]!.members[sender.hex] != CloudDocumentRole.editor) {
         return false;
       }
+      if (!_ownerRoundAlive(round)) return false;
       round.acknowledgements[sender.hex] = ack;
       if (round.requiredEditors
           .difference(round.acknowledgements.keys.toSet())
@@ -3061,16 +3139,20 @@ class CloudDocumentReplicationService {
             .isNotEmpty) {
       return null;
     }
-    if (_now().millisecondsSinceEpoch - round.startedAtMs >
-        _quiescenceAckMaxAge.inMilliseconds) {
+    if (!_ownerRoundAlive(round)) {
       return null;
     }
-    return _compactDocument(documentId, expectedStateHash: expectedStateHash);
+    return _compactDocument(
+      documentId,
+      expectedStateHash: expectedStateHash,
+      expectedRoundId: round.roundId,
+    );
   });
 
   Future<CloudDocumentCompactionResult?> _compactDocument(
     String documentId, {
     String? expectedStateHash,
+    String? expectedRoundId,
   }) async {
     final signer = _signer;
     if (signer == null || signer.selfId != localNodeId) return null;
@@ -3246,6 +3328,14 @@ class CloudDocumentReplicationService {
           final after = await _materializeCollection(bundle, fold);
           if (after == null ||
               !_sameCollectionState(collectionBefore!, after)) {
+            return null;
+          }
+        }
+        if (expectedRoundId != null) {
+          final round = _ownerRounds[documentId];
+          if (round == null ||
+              round.roundId != expectedRoundId ||
+              !_ownerRoundAlive(round)) {
             return null;
           }
         }

@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart' show sha256;
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/core/boot_session_clock.dart';
 import 'package:xveil/core/error_journal.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/veil_mailbox.dart';
@@ -72,6 +73,17 @@ class _Signer implements CloudDocumentSigner {
   CloudDocumentQuiescenceAck signQuiescenceAck(
     CloudDocumentQuiescenceAck unsigned,
   ) => unsigned.withSignature(_bytes(byte, 64), _bytes(byte, 32));
+}
+
+class _DelayedCutSigner extends _Signer {
+  _DelayedCutSigner(super.selfId, super.byte, this.onCut);
+  final void Function() onCut;
+
+  @override
+  CloudDocumentRoot signRoot(CloudDocumentRoot unsigned) {
+    if (unsigned.generation > 0) onCut();
+    return super.signRoot(unsigned);
+  }
 }
 
 Future<_Fixture> _fixture() async {
@@ -152,14 +164,18 @@ CloudDocumentReplicationService _service({
   int automaticCompactionEntries = defaultCloudDocumentAutoCompactionEntries,
   Duration automaticQuiescenceDelay = const Duration(seconds: 2),
   DateTime Function()? now,
+  Duration Function()? elapsed,
+  Future<BootSessionClock?> Function()? bootClock,
 }) => CloudDocumentReplicationService(
   localNodeId: self,
   ourCertVersion: 0,
   store: store,
   envelopes: envelopes,
-  sendFrame: frameSender ?? (peer, documentId, json) async {
-    sent.add((peer: peer, documentId: documentId, json: json));
-  },
+  sendFrame:
+      frameSender ??
+      (peer, documentId, json) async {
+        sent.add((peer: peer, documentId: documentId, json: json));
+      },
   signer: signer,
   acceptedContact: acceptedContact,
   random: random,
@@ -168,6 +184,8 @@ CloudDocumentReplicationService _service({
   verifyOperation: (_) => true,
   verifyQuiescenceAck: verifyQuiescenceAck ?? (_) => true,
   now: now ?? () => DateTime.fromMillisecondsSinceEpoch(9000),
+  elapsed: elapsed,
+  bootClock: bootClock ?? () async => null,
   automaticCompactionEntries: automaticCompactionEntries,
   automaticQuiescenceDelay: automaticQuiescenceDelay,
 );
@@ -2685,6 +2703,7 @@ void main() {
         now: () => DateTime.fromMillisecondsSinceEpoch(
           9000 + clock.elapsed.inMilliseconds,
         ),
+        elapsed: () => clock.elapsed,
       );
       unawaited(storage.open(password: 'pw', createIfMissing: true));
       clock.flushMicrotasks();
@@ -2785,6 +2804,7 @@ void main() {
         now: () => DateTime.fromMillisecondsSinceEpoch(
           9000 + clock.elapsed.inMilliseconds,
         ),
+        elapsed: () => clock.elapsed,
         frameSender: (peer, id, json) async {
           final frame = CloudDocumentFrame.decode(json)!;
           if (frame.kind == CloudDocumentFrameKind.quiescence) {
@@ -2888,6 +2908,7 @@ void main() {
         automaticCompactionEntries: 2,
         automaticQuiescenceDelay: Duration.zero,
         now: now,
+        elapsed: () => clock.elapsed,
       );
       final editorService = _service(
         self: editor,
@@ -2897,6 +2918,7 @@ void main() {
         signer: _Signer(editor, 2),
         random: Random(177),
         now: now,
+        elapsed: () => clock.elapsed,
       );
       run(ownerStorage.open(password: 'pw', createIfMissing: true));
       run(editorStorage.open(password: 'pw', createIfMissing: true));
@@ -2961,6 +2983,13 @@ void main() {
     () async {
       final owner = _id(1);
       final editor = _id(2);
+      var ownerWall = DateTime.utc(2030);
+      var editorWall = DateTime.utc(2040);
+      var ownerElapsed = Duration.zero;
+      var editorElapsed = Duration.zero;
+      var editorUptime = const Duration(hours: 50);
+      Future<BootSessionClock?> editorBoot() async =>
+          BootSessionClock('a' * 64, () => editorUptime);
       final envelopes = CloudDocumentEnvelopeService(
         LoopbackMailboxCrypto(senderForOpen: owner),
       );
@@ -2974,6 +3003,8 @@ void main() {
         sent: sent,
         signer: _Signer(owner, 1),
         random: Random(181),
+        now: () => ownerWall,
+        elapsed: () => ownerElapsed,
         automaticCompactionEntries: 3,
         automaticQuiescenceDelay: Duration.zero,
       );
@@ -2984,6 +3015,9 @@ void main() {
         sent: sent,
         signer: _Signer(editor, 2),
         random: Random(182),
+        now: () => editorWall,
+        elapsed: () => editorElapsed,
+        bootClock: editorBoot,
       );
 
       final id = (await ownerService.createDocument())!.documentId;
@@ -3042,6 +3076,9 @@ void main() {
             CloudDocumentFrame.decode(entry.json)?.kind ==
             CloudDocumentFrameKind.quiescenceAck,
       );
+      editorWall = editorWall.add(const Duration(days: 3650));
+      editorElapsed += const Duration(seconds: 30);
+      editorUptime += const Duration(seconds: 30);
       final frozen = (await editorService.loadRichText(id))!;
       expect(
         await editorService.saveRichText(
@@ -3054,6 +3091,7 @@ void main() {
         reason: 'an ACK is a short write-freeze, not a racy observation',
       );
       await editorService.close();
+      editorElapsed = Duration.zero;
       editorService = _service(
         self: editor,
         store: editorStore,
@@ -3061,6 +3099,9 @@ void main() {
         sent: sent,
         signer: _Signer(editor, 2),
         random: Random(186),
+        now: () => editorWall,
+        elapsed: () => editorElapsed,
+        bootClock: editorBoot,
       );
       final afterRestart = (await editorService.loadRichText(id))!;
       expect(
@@ -3075,6 +3116,8 @@ void main() {
       );
 
       sent.clear();
+      ownerWall = ownerWall.subtract(const Duration(days: 3650));
+      ownerElapsed += const Duration(seconds: 30);
       expect(await ownerService.ingest(editor, ack.json), isTrue);
       CloudDocumentFrame? transition;
       for (var attempt = 0; attempt < 50; attempt++) {
@@ -3109,9 +3152,181 @@ void main() {
   );
 
   test(
+    'automatic compaction rechecks the elapsed round before durable commit',
+    () async {
+      final owner = _id(1), editor = _id(2);
+      final ownerStore = await _openStore(FakeHvContainer());
+      final editorStore = await _openStore(FakeHvContainer());
+      final envelopes = CloudDocumentEnvelopeService(
+        LoopbackMailboxCrypto(senderForOpen: owner),
+      );
+      final sent = <({NodeId peer, String documentId, String json})>[];
+      var elapsed = Duration.zero;
+      final started = Completer<void>();
+      final ownerService = _service(
+        self: owner,
+        store: ownerStore,
+        envelopes: envelopes,
+        sent: sent,
+        random: Random(927),
+        elapsed: () => elapsed,
+        signer: _DelayedCutSigner(owner, 1, () {
+          elapsed += const Duration(minutes: 3);
+          if (!started.isCompleted) started.complete();
+        }),
+      );
+      final editorService = _service(
+        self: editor,
+        store: editorStore,
+        envelopes: envelopes,
+        sent: sent,
+        random: Random(928),
+        signer: _Signer(editor, 2),
+      );
+      addTearDown(ownerService.close);
+      addTearDown(editorService.close);
+      final id = (await ownerService.createDocument())!.documentId;
+      await ownerService.grant(id, editor, CloudDocumentRole.editor);
+      expect(await editorService.ingest(owner, sent.single.json), isTrue);
+      expect(await editorService.adopt(id), isTrue);
+      sent.clear();
+      expect(
+        await ownerService.requestQuiescence(id, ignoreThreshold: true),
+        isTrue,
+      );
+      final proposal = sent.single;
+      sent.clear();
+      expect(await editorService.ingest(owner, proposal.json), isTrue);
+      final ack = sent.single;
+      sent.clear();
+      expect(await ownerService.ingest(editor, ack.json), isTrue);
+      await started.future.timeout(const Duration(seconds: 2));
+      // The next serialized request joins the previous automatic attempt.
+      expect(
+        await ownerService.requestQuiescence(id, ignoreThreshold: true),
+        isTrue,
+      );
+      expect((await ownerStore.load(id))!.root.generation, 0);
+      expect(
+        sent.every(
+          (row) => CloudDocumentFrame.decode(row.json)!.root.generation == 0,
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  for (final sameBoot in [true, false]) {
+    test(
+      'editor freeze has a bounded local duration after restart (same boot: $sameBoot)',
+      () async {
+        final owner = _id(1), editor = _id(2);
+        final ownerStore = await _openStore(FakeHvContainer());
+        final editorStore = await _openStore(FakeHvContainer());
+        final envelopes = CloudDocumentEnvelopeService(
+          LoopbackMailboxCrypto(senderForOpen: owner),
+        );
+        final sent = <({NodeId peer, String documentId, String json})>[];
+        final ownerService = _service(
+          self: owner,
+          store: ownerStore,
+          envelopes: envelopes,
+          sent: sent,
+          signer: _Signer(owner, 1),
+          random: Random(925),
+        );
+        addTearDown(ownerService.close);
+        var wall = DateTime.utc(2030);
+        var elapsed = Duration.zero;
+        var uptime = const Duration(hours: 10);
+        var marker = 'a' * 64;
+        CloudDocumentReplicationService openEditor() {
+          final service = _service(
+            self: editor,
+            store: editorStore,
+            envelopes: envelopes,
+            sent: sent,
+            signer: _Signer(editor, 2),
+            random: Random(926),
+            now: () => wall,
+            elapsed: () => elapsed,
+            bootClock: () async => BootSessionClock(marker, () => uptime),
+          );
+          addTearDown(service.close);
+          return service;
+        }
+
+        var editorService = openEditor();
+        final id = (await ownerService.createDocument())!.documentId;
+        await ownerService.grant(id, editor, CloudDocumentRole.editor);
+        final invite = sent.single;
+        expect(await editorService.ingest(owner, invite.json), isTrue);
+        expect(await editorService.adopt(id), isTrue);
+        sent.clear();
+        expect(
+          await ownerService.requestQuiescence(id, ignoreThreshold: true),
+          isTrue,
+        );
+        final proposal = sent.single;
+        sent.clear();
+        expect(await editorService.ingest(owner, proposal.json), isTrue);
+        expect(
+          (await editorStore.loadQuiescenceFreeze(id))?.bootDeadline?.marker,
+          marker,
+        );
+        Future<CloudDocumentMutationResult?> edit() =>
+            editorService.appendRichTextEdits(id, [
+              CloudRichTextEdit.insert(afterAtomId: null, text: 'normal edit'),
+            ]);
+        expect(await edit(), isNull);
+        await editorService.close();
+
+        wall = wall.add(const Duration(days: 3650));
+        elapsed = Duration.zero;
+        uptime += const Duration(minutes: 5);
+        if (!sameBoot) {
+          marker = 'b' * 64;
+          uptime = const Duration(minutes: 1);
+        }
+        editorService = openEditor();
+        expect(
+          await edit(),
+          isNull,
+          reason: 'calendar correction cannot end the local freeze',
+        );
+        final witness = (await editorStore.loadQuiescenceFreeze(
+          id,
+        ))?.bootDeadline;
+        expect(witness?.marker, marker);
+        expect(witness, isNotNull);
+        final remaining = sameBoot
+            ? const Duration(minutes: 5)
+            : const Duration(minutes: 10);
+        await editorService.close();
+
+        // Another same-boot app restart does not begin either window anew.
+        uptime += remaining - const Duration(seconds: 1);
+        elapsed = Duration.zero;
+        wall = wall.subtract(const Duration(days: 3650));
+        editorService = openEditor();
+        expect(await edit(), isNull);
+        uptime += const Duration(seconds: 1);
+        elapsed += const Duration(seconds: 1);
+        expect(await edit(), isNotNull);
+        expect(await editorStore.loadQuiescenceFreeze(id), isNull);
+        expect(
+          (await editorService.loadRichText(id))!.snapshot.text,
+          'normal edit',
+        );
+      },
+    );
+  }
+
+  test(
     'quiescence returns an offline branch and rejects a stale ACK',
     () async {
-      var ownerNowMs = 9000;
+      const ownerNowMs = 9000;
+      var ownerElapsed = Duration.zero;
       final owner = _id(1);
       final editor = _id(2);
       final envelopes = CloudDocumentEnvelopeService(
@@ -3128,6 +3343,7 @@ void main() {
         signer: _Signer(owner, 1),
         random: Random(183),
         now: () => DateTime.fromMillisecondsSinceEpoch(ownerNowMs),
+        elapsed: () => ownerElapsed,
       );
       final editorService = _service(
         self: editor,
@@ -3192,7 +3408,8 @@ void main() {
       expect(await editorService.ingest(owner, exactProposal.json), isTrue);
       final oldAck = sent.single;
 
-      ownerNowMs += const Duration(minutes: 3).inMilliseconds;
+      ownerElapsed += const Duration(minutes: 3);
+      expect(ownerService.quiescenceStatus(id), isNull);
       sent.clear();
       expect(
         await ownerService.requestQuiescence(id, ignoreThreshold: true),

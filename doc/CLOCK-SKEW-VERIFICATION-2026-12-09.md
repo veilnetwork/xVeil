@@ -1383,3 +1383,34 @@ without revocation, close/reopen, recovery with the same recorded link,
 explicit withdrawal, ordinary carrier refresh and timed-out owner read
 coalescing. The final 29-test directory suite passed; static analysis is
 clean. No host clock, production seed or release changed.
+
+### Collaborative-document compaction and local editor freezes
+
+The owner's quiescence round now has a purely local continuous elapsed
+lifetime (the existing two-minute default). Retry, round reuse, status,
+ACK admission and automatic compaction use that same bound. The round
+is rechecked after asynchronous state admission and immediately before
+the durable compaction commit. Calendar dates remain in the signed
+records for their existing purpose; the signed document, exact root,
+state, challenge, required editor and membership checks are unchanged.
+
+An editor's existing ten-minute local write-freeze is now measured by
+continuous elapsed time, with an optional encrypted local same-boot
+uptime witness in the existing freeze record. Its format remains v1
+with an optional field; it is not part of the replication wire frames.
+An ordinary app restart restores the remaining elapsed interval rather
+than letting a calendar change release it early or extend it. On a
+legacy record or different boot without trustworthy continuity, the
+editor conservatively holds a new bounded local freeze; if the OS can
+supply a new boot witness, it persists that recovery window before
+later same-boot restarts. This does not claim to know elapsed power-off
+time. A valid accepted root transition still releases the freeze.
+
+The 129-test document replication, store, editor lifetime, envelope,
+payload and CRDT regression passed. The final ten targeted tests cover
+ordinary successful compaction with independently corrected calendars,
+expiry during asynchronous compaction preparation, same-boot editor
+restart and the conservative different-boot recovery window, elapsed
+round expiry with a stationary calendar, and existing signed-state
+checks. Static analysis clean. No OS clock, production node or release
+changed.

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as crypto;
 
 import '../core/ids.dart';
+import '../core/boot_session_clock.dart';
 import '../core/error_journal.dart';
 import '../data/storage/storage.dart';
 import '../domain/cloud_document.dart';
@@ -356,6 +357,7 @@ class CloudDocumentQuiescenceFreezeRecord {
     required this.stateHash,
     required this.roundId,
     required this.expiresAtMs,
+    this.bootDeadline,
   });
 
   final String documentId;
@@ -364,6 +366,9 @@ class CloudDocumentQuiescenceFreezeRecord {
   final String roundId;
   final int expiresAtMs;
 
+  /// Optional local same-boot elapsed witness. Never part of a signed frame.
+  final BootRelativeDeadline? bootDeadline;
+
   Map<String, dynamic> toJson() => {
     'v': 1,
     'did': documentId,
@@ -371,6 +376,7 @@ class CloudDocumentQuiescenceFreezeRecord {
     'state': stateHash,
     'round': roundId,
     'expiresAt': expiresAtMs,
+    if (bootDeadline != null) 'bootDuration': bootDeadline!.toJson(),
   };
 
   static CloudDocumentQuiescenceFreezeRecord? fromJson(Object? value) {
@@ -380,6 +386,8 @@ class CloudDocumentQuiescenceFreezeRecord {
     final stateHash = value['state'];
     final roundId = value['round'];
     final expiresAt = value['expiresAt'];
+    final rawDeadline = value['bootDuration'];
+    final bootDeadline = BootRelativeDeadline.parse(rawDeadline);
     bool hash(String? candidate) =>
         candidate != null &&
         candidate.length == 64 &&
@@ -393,7 +401,10 @@ class CloudDocumentQuiescenceFreezeRecord {
         roundId is! String ||
         !hash(roundId) ||
         expiresAt is! int ||
-        expiresAt < 0) {
+        expiresAt < 0 ||
+        (rawDeadline != null &&
+            (bootDeadline == null ||
+                bootDeadline.calendarExpiryMs != expiresAt))) {
       return null;
     }
     return CloudDocumentQuiescenceFreezeRecord(
@@ -402,6 +413,7 @@ class CloudDocumentQuiescenceFreezeRecord {
       stateHash: stateHash,
       roundId: roundId,
       expiresAtMs: expiresAt,
+      bootDeadline: bootDeadline,
     );
   }
 }
