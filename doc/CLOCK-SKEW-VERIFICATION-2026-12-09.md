@@ -432,3 +432,25 @@ selected stream/datagram/group/public regression tests (117 distinct tests
 passed); static analysis is clean. This covers the app's in-memory
 transport and caches, not authentic native relay forwarding with skewed
 clocks. No release or seed changes.
+
+### Cloud integrity and preview retry schedules
+
+The daily cloud integrity scrub no longer schedules a multi-year delay
+when the stored last-verification checkpoint is ahead of the corrected
+clock. On restart an uncertain/future or overdue checkpoint schedules
+a check in one minute; an ordinary recent checkpoint retains the
+remaining daily delay. After a successful pass the next timer uses
+exactly 24 elapsed hours; after failure it retries in one minute.
+The durable verification timestamp is still the actual wall timestamp for
+display/restart estimation. Preview fetch failures retain the existing
+30-second cooldown, now based on process-local elapsed time.
+
+Two sets of fourteen offset tests exercise a stored checkpoint, the
+opposite wall correction while persisting a successful scrub, and
+preview fetch recovery just before and at the retry deadline. The full
+cloud-service, folder-sync engine and folder-sync scheduler regression
+suite passes (206 tests including the matrix); analysis is clean.
+This establishes local scheduling behavior, not cloud journal convergence
+between devices whose signed event clocks disagree. The existing
+device-sync admission and conflict policies are unchanged. No release,
+seed or system clock changes.

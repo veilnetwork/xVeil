@@ -22,6 +22,7 @@ import 'package:xveil/domain/device_sync.dart';
 import 'package:xveil/features/storage/cloud_item_actions.dart';
 import 'package:xveil/state/cloud_service.dart';
 
+import 'support/clock_stand_cases.dart';
 import 'support/fake_hv_container.dart';
 
 NodeId _id(int value) =>
@@ -187,6 +188,13 @@ class _CloudVerificationStorage extends HiddenVolumeStorage {
 
   String? unreadableContent;
   Future<void> Function(String fileId)? afterRead;
+  void Function()? afterCheckpoint;
+
+  @override
+  Future<void> putSetting(String key, String value) async {
+    await super.putSetting(key, value);
+    if (key == 'cloud.last_verify.v1') afterCheckpoint?.call();
+  }
 
   @override
   Future<Uint8List?> readFileRange(
@@ -4388,6 +4396,83 @@ void main() {
     },
   );
 
+  for (final offset in clockStandOffsets) {
+    test(
+      'integrity scheduling survives clock correction at ${offset}s',
+      () async {
+        const retryDelay = Duration(minutes: 1);
+        const dailyDelay = Duration(hours: 24);
+        const checkpoint = 'cloud.last_verify.v1';
+        final base = DateTime.utc(2026, 12, 9, 12);
+        var wall = base.add(Duration(seconds: offset));
+        var armed = Completer<({Duration delay, void Function() run})>();
+        Future<({Duration delay, void Function() run})> nextCheck() async {
+          final result = await armed.future.timeout(const Duration(seconds: 5));
+          armed = Completer();
+          return result;
+        }
+
+        await runZoned(
+          () async {
+            final storage = _CloudVerificationStorage();
+            await storage.open(password: 'pw', createIfMissing: true);
+            await storage.putSetting(
+              checkpoint,
+              base.millisecondsSinceEpoch.toString(),
+            );
+            final service = CloudService(
+              storage,
+              _FakeSync(_id(1)),
+              contentReceived: const Stream.empty(),
+              now: () => wall,
+            );
+            try {
+              await service.start();
+              final first = await nextCheck();
+              final elapsedEstimate = Duration(seconds: offset);
+              expect(
+                first.delay,
+                offset > 0 && elapsedEstimate < dailyDelay
+                    ? dailyDelay - elapsedEstimate
+                    : retryDelay,
+              );
+              final checkedAt = wall;
+              storage.afterCheckpoint = () {
+                // A correction occurs after the checkpoint has reached disk,
+                // before the scheduling of the next successful daily pass.
+                wall = wall.subtract(Duration(seconds: offset));
+              };
+              first.run();
+              expect((await nextCheck()).delay, dailyDelay);
+              expect(
+                await storage.getSetting(checkpoint),
+                checkedAt.millisecondsSinceEpoch.toString(),
+              );
+            } finally {
+              await service.close();
+              await storage.close();
+            }
+          },
+          zoneSpecification: ZoneSpecification(
+            createTimer: (_, parent, zone, delay, callback) {
+              final timer = parent.createTimer(zone, delay, callback);
+              if (delay >= retryDelay && !armed.isCompleted) {
+                armed.complete((
+                  delay: delay,
+                  run: () {
+                    timer.cancel();
+                    callback();
+                  },
+                ));
+              }
+              return timer;
+            },
+          ),
+        );
+      },
+    );
+  }
+
   test('scheduled repair retries I/O but preserves bad layouts', () async {
     const retryDelay = Duration(minutes: 1);
     const dailyDelay = Duration(hours: 24);
@@ -5959,6 +6044,64 @@ void main() {
       await storage.close();
     },
   );
+
+  for (final offset in clockStandOffsets) {
+    test('preview retry follows elapsed time at ${offset}s', () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final self = _id(1);
+      final sibling = _id(2);
+      final sync = _FakeSync(self)
+        ..memberList = [self, sibling]
+        ..onFetch = (_) async => false;
+      final base = DateTime.utc(2026, 12, 9, 12);
+      var wall = base;
+      var elapsed = base;
+      final remote = CloudItem(
+        id: 'preview',
+        kind: CloudItemKind.file,
+        name: 'photo.jpg',
+        contentId: 'b' * 64,
+        size: 4096,
+        mime: 'image/jpeg',
+        createdAtMs: base.millisecondsSinceEpoch,
+        modifiedAtMs: base.millisecondsSinceEpoch,
+        revision: 1,
+        deleted: false,
+        thumbContentId: 'a' * 64,
+      );
+      sync.rows.add((event: remote.toEvent(), author: sibling));
+      final service = CloudService(
+        storage,
+        sync,
+        contentReceived: const Stream.empty(),
+        now: () => wall,
+        retryNow: () => elapsed,
+        integrityChecks: false,
+      );
+      try {
+        expect(await service.ensureThumbnail(remote), isFalse);
+        expect(sync.fetches, hasLength(1));
+
+        elapsed = base.add(const Duration(seconds: 29));
+        wall = elapsed.add(Duration(seconds: offset));
+        expect(await service.ensureThumbnail(remote), isFalse);
+        expect(sync.fetches, hasLength(1));
+
+        elapsed = base.add(const Duration(seconds: 30));
+        wall = elapsed.subtract(Duration(seconds: offset));
+        sync.onFetch = (cid) async {
+          await storage.storeFile(cid, _bytes(12));
+          return true;
+        };
+        expect(await service.ensureThumbnail(remote), isTrue);
+        expect(sync.fetches, hasLength(2));
+      } finally {
+        await service.close();
+        await storage.close();
+      }
+    });
+  }
 
   test(
     'a preview is pulled even on a device that keeps only the index',

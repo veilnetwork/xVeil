@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/async_read_scope.dart';
+import '../core/elapsed_clock.dart';
 import '../core/error_journal.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
@@ -248,10 +249,12 @@ class CloudService implements ArchiveCloud {
     this._contentFailed,
     this._contentCancelled,
     DateTime Function()? now,
+    DateTime Function()? retryNow,
     String Function()? newId,
     this.integrityChecks = true,
     this.shareStoredContent,
   }) : _now = now ?? DateTime.now,
+       _retryNow = retryNow ?? now ?? startElapsedClock(),
        _newId = newId ?? const Uuid().v4;
 
   static const _indexSetting = 'cloud.index.v1';
@@ -278,6 +281,7 @@ class CloudService implements ArchiveCloud {
   final Stream<String>? _contentFailed;
   final Stream<String>? _contentCancelled;
   final DateTime Function() _now;
+  final DateTime Function() _retryNow;
   final String Function() _newId;
   final bool integrityChecks;
   final Future<bool> Function(NodeId peer, String contentId)?
@@ -2645,20 +2649,29 @@ class CloudService implements ArchiveCloud {
   /// A low-frequency scrub while the app is alive. It is deliberately kept
   /// off the unlock path: overdue/new stores wait one minute, then persist the
   /// completion timestamp and schedule the next daily pass.
+  static const _integrityInterval = Duration(hours: 24);
+  static const _integrityRetryDelay = Duration(minutes: 1);
+
   Future<void> _scheduleIntegrityCheck() async {
-    const interval = Duration(hours: 24);
-    var delay = const Duration(minutes: 1);
+    // Only startup needs a wall-clock estimate of the last completed pass.
+    // A checkpoint in the future provides no reliable age after a correction;
+    // recheck soon instead of postponing repair for years.
+    var delay = _integrityRetryDelay;
     try {
       final raw = await _storage.getSetting(_lastVerifySetting);
       final last = int.tryParse(raw ?? '') ?? 0;
       final now = _now().millisecondsSinceEpoch;
-      final dueAt = last + interval.inMilliseconds;
-      if (last != 0 && dueAt > now) {
+      final dueAt = last + _integrityInterval.inMilliseconds;
+      if (last > 0 && last <= now && dueAt > now) {
         delay = Duration(milliseconds: dueAt - now);
       }
     } catch (error, stack) {
       _recordVerificationFailure(error, stack);
     }
+    _armIntegrityCheck(delay);
+  }
+
+  void _armIntegrityCheck(Duration delay) {
     if (_closed) return;
     _integrityTimer?.cancel();
     _integrityTimer = Timer(delay, () => unawaited(_runIntegrityCheck()));
@@ -2666,6 +2679,7 @@ class CloudService implements ArchiveCloud {
 
   Future<void> _runIntegrityCheck() async {
     if (_closed) return;
+    var delay = _integrityRetryDelay;
     try {
       await _verifyAll(repair: true, scheduled: true);
       if (_closed) return;
@@ -2673,10 +2687,13 @@ class CloudService implements ArchiveCloud {
         _lastVerifySetting,
         _now().millisecondsSinceEpoch.toString(),
       );
+      delay = _integrityInterval;
     } catch (error, stack) {
       _recordVerificationFailure(error, stack);
     } finally {
-      if (!_closed) await _scheduleIntegrityCheck();
+      // The pass has just completed in this process. A wall-clock reread
+      // cannot tell us its age more accurately than the elapsed timer.
+      _armIntegrityCheck(delay);
     }
   }
 
@@ -2934,7 +2951,7 @@ class CloudService implements ArchiveCloud {
     await start();
     if (_closed) return false;
     final retryAfter = _thumbnailRetryAfter[thumbId];
-    if (retryAfter != null && _now().isBefore(retryAfter)) {
+    if (retryAfter != null && _retryNow().isBefore(retryAfter)) {
       // Automatic preview refreshes must not spray failed requests.
       // A suppressed retry is not a successful download.
       try {
@@ -2948,7 +2965,9 @@ class CloudService implements ArchiveCloud {
       if (_thumbnailRetryAfter.length >= 256) {
         _thumbnailRetryAfter.remove(_thumbnailRetryAfter.keys.first);
       }
-      _thumbnailRetryAfter[thumbId] = _now().add(const Duration(seconds: 30));
+      _thumbnailRetryAfter[thumbId] = _retryNow().add(
+        const Duration(seconds: 30),
+      );
     }
     return result;
   }
