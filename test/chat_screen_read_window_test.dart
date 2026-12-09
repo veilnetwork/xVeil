@@ -184,5 +184,26 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(storage.marks, settled, reason: 'no advance, no write');
+
+    // Date changes must not suppress a genuinely new visible row.
+    final earlier = _msg('earlier-date', base.subtract(const Duration(days: 3650)));
+    controller.add([earlier, _msg('first', base)]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    final afterCorrection = storage.marks;
+    expect(afterCorrection, settled + 1);
+
+    controller.add([earlier, _msg('same-date', base), _msg('first', base)]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(storage.marks, afterCorrection + 1,
+        reason: 'equal calendar stamps still identify different messages');
+
+    // An unchanged list, or the removal of a hidden row, does not start a
+    // new showing. The provider may tick because markRead itself signalled.
+    controller.add([_msg('same-date', base), _msg('first', base)]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(storage.marks, afterCorrection + 1);
   });
 }

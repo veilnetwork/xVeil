@@ -32,6 +32,7 @@ import '../core/diagnostic_journal.dart';
 import '../core/diagnostic_space_discovery.dart';
 import '../core/delegation_calendar_guard.dart';
 import '../core/ids.dart';
+import '../core/local_showing_clock.dart';
 import '../core/log.dart';
 import '../domain/clear_policy.dart';
 import '../domain/sovereign_recovery.dart';
@@ -11062,6 +11063,18 @@ class GroupService implements ArchiveGroups {
 
   static const int _kShownMaxEntriesPerChannel = 64;
 
+  final _spaceShowingTails = <String, Future<void>>{};
+  final _spaceShowingClock = LocalShowingClock<(String, String)>();
+  final _spaceShowingElapsed = Stopwatch()..start();
+
+  /// Independent elapsed seam for the local presentation policy. Older tests
+  /// that supplied only a wall clock keep their original deterministic clock.
+  @visibleForTesting
+  int Function()? debugShowingElapsedMs;
+
+  int _showingElapsedMs() => debugShowingElapsedMs?.call() ??
+      debugWallClockMs?.call() ?? _spaceShowingElapsed.elapsedMilliseconds;
+
   Future<int?> localSpaceHideAfterReadMs(NodeId spaceId) async {
     final raw = await _storage.getSetting(_localHideAfterReadKey(spaceId));
     if (raw == null || raw.isEmpty) return null;
@@ -11090,9 +11103,8 @@ class GroupService implements ArchiveGroups {
 
   /// Record that the open screen has just rendered [messages] of
   /// [channelId]. Called by the screen beside `markGroupSeen`, and separately
-  /// from it on purpose: the seen watermark is a wall-clock reading for the
-  /// unread badge, while this must speak in message coverage — the two agree
-  /// only while nobody's clock lies.
+  /// from it on purpose: the unread badge uses logical author-chain positions;
+  /// this local presentation policy keeps its separate coverage record.
   Future<void> recordSpaceShown(
     NodeId spaceId, {
     NodeId? channelId,
@@ -11105,31 +11117,38 @@ class GroupService implements ArchiveGroups {
     // wall-clamped coverage would stop one millisecond short of the very
     // messages it was recording. The hostile-stamp clamp is unaffected: a row
     // claiming next century is above ANY local reading.
-    final nowMs = _now();
+    if (_disposed) return;
+    final coverageClock = _now();
+    final wall = _clockNowMs();
+    final elapsed = _showingElapsedMs();
     var covered = 0;
     for (final m in messages) {
       if (m.orderedAtMs > covered) covered = m.orderedAtMs;
     }
-    if (covered > nowMs) covered = nowMs;
+    if (covered > coverageClock) covered = coverageClock;
     if (covered <= 0) return;
-    final record = await _loadShownRecord(spaceId);
-    final key = _shownChannelKey(channelId);
-    final channel = record[key] ?? (watermark: 0, entries: <(int, int)>[]);
-    if (covered <= channel.watermark) return;
-    final entries = [...channel.entries];
-    // First showing wins: re-rendering the same history must not restart its
-    // clock, or the window would only elapse for someone who never came back.
-    if (entries.isNotEmpty && entries.last.$1 >= covered) return;
-    entries.add((covered, nowMs));
-    while (entries.length > _kShownMaxEntriesPerChannel) {
-      final a = entries.removeAt(0);
-      final b = entries.removeAt(0);
-      // Larger coverage, earlier moment: the merge may only hide slightly
-      // SOONER than the truth, never later, and never resurrect.
-      entries.insert(0, (b.$1, a.$2 < b.$2 ? a.$2 : b.$2));
-    }
-    record[key] = (watermark: channel.watermark, entries: entries);
-    await _saveShownRecord(spaceId, record);
+    await _serializedOn(_spaceShowingTails, spaceId.hex, () async {
+      if (_disposed) return;
+      final record = await _loadShownRecord(spaceId);
+      if (_disposed) return;
+      final key = _shownChannelKey(channelId);
+      final scope = (spaceId.hex, key);
+      final channel = record[key] ?? (watermark: 0, entries: <(int, int)>[]);
+      final starts = _spaceShowingClock.observe(
+        scope, channel.entries, wallMs: wall, elapsedMs: elapsed,
+      );
+      if (covered <= channel.watermark) return;
+      final entries = [...channel.entries];
+      if (entries.isNotEmpty && entries.last.$1 >= covered) return;
+      final nextStarts = Map.of(starts);
+      LocalShowingClock.append(
+        entries, nextStarts, (covered, wall),
+        elapsedMs: elapsed, cap: _kShownMaxEntriesPerChannel,
+      );
+      record[key] = (watermark: channel.watermark, entries: entries);
+      await _saveShownRecord(spaceId, record);
+      if (!_disposed) _spaceShowingClock.replace(scope, nextStarts);
+    });
   }
 
   /// Per-channel-key hide boundaries for [spaceId]: everything with
@@ -11145,48 +11164,67 @@ class GroupService implements ArchiveGroups {
     if (bundle == null) return const {};
     final effectiveRevisions = revisions ?? _clearRetentionRevisions(bundle);
     final localCeiling = await localSpaceHideAfterReadMs(spaceId);
-    final record = await _loadShownRecord(spaceId);
-    if (record.isEmpty) return const {};
-    final now = _clockNowMs();
-    final out = <String, int>{};
-    var changed = false;
-    for (final entry in record.entries) {
-      final channelId = entry.key == 'm' ? null : _tryNodeId(entry.key);
-      final signed = _effectiveRetentionPolicy(
-        effectiveRevisions,
-        channelId,
-      ).hideAfterReadMs;
-      final window = switch ((signed, localCeiling)) {
-        (null, null) => null,
-        (final int s, null) => s,
-        (null, final int l) => l,
-        (final int s, final int l) => s < l ? s : l,
-      };
-      var watermark = entry.value.watermark;
-      final live = <(int, int)>[];
-      if (window != null) {
-        for (final showing in entry.value.entries) {
-          if (now >= showing.$2 + window) {
-            if (showing.$1 > watermark) watermark = showing.$1;
-          } else {
-            live.add(showing);
+    if (_disposed) return const {};
+    return _serializedOn(_spaceShowingTails, spaceId.hex, () async {
+      if (_disposed) return const <String, int>{};
+      final record = await _loadShownRecord(spaceId);
+      if (_disposed || record.isEmpty) return const <String, int>{};
+      final wall = _clockNowMs();
+      final elapsed = _showingElapsedMs();
+      final out = <String, int>{};
+      final nextStarts = <(String, String), Map<ShowingEntry, int>>{};
+      var changed = false;
+      for (final entry in record.entries) {
+        final scope = (spaceId.hex, entry.key);
+        final starts = _spaceShowingClock.observe(
+          scope, entry.value.entries, wallMs: wall, elapsedMs: elapsed,
+        );
+        final channelId = entry.key == 'm' ? null : _tryNodeId(entry.key);
+        final signed = _effectiveRetentionPolicy(
+          effectiveRevisions,
+          channelId,
+        ).hideAfterReadMs;
+        final window = switch ((signed, localCeiling)) {
+          (null, null) => null,
+          (final int s, null) => s,
+          (null, final int l) => l,
+          (final int s, final int l) => s < l ? s : l,
+        };
+        var watermark = entry.value.watermark;
+        final live = <(int, int)>[];
+        if (window != null) {
+          for (final showing in entry.value.entries) {
+            if (elapsed - starts[showing]! >= window) {
+              if (showing.$1 > watermark) watermark = showing.$1;
+            } else {
+              live.add(showing);
+            }
+          }
+        } else {
+          live.addAll(entry.value.entries);
+        }
+        if (watermark != entry.value.watermark ||
+            live.length != entry.value.entries.length) {
+          record[entry.key] = (watermark: watermark, entries: live);
+          nextStarts[scope] = {
+            for (final showing in live) showing: starts[showing]!,
+          };
+          changed = true;
+        }
+        // Once earned, the existing watermark is permanent even when the
+        // group later widens or turns off the presentation window.
+        if (watermark > 0) out[entry.key] = watermark;
+      }
+      if (changed) {
+        await _saveShownRecord(spaceId, record);
+        if (!_disposed) {
+          for (final entry in nextStarts.entries) {
+            _spaceShowingClock.replace(entry.key, entry.value);
           }
         }
-      } else {
-        live.addAll(entry.value.entries);
       }
-      if (watermark != entry.value.watermark ||
-          live.length != entry.value.entries.length) {
-        record[entry.key] = (watermark: watermark, entries: live);
-        changed = true;
-      }
-      // The watermark once earned is permanent even if the window is later
-      // widened or turned off — what one policy hid, the next may not undo,
-      // exactly like the deletion half.
-      if (watermark > 0) out[entry.key] = watermark;
-    }
-    if (changed) await _saveShownRecord(spaceId, record);
-    return out;
+      return _disposed ? const <String, int>{} : out;
+    });
   }
 
   static NodeId? _tryNodeId(String hex) {
@@ -24404,6 +24442,7 @@ class GroupService implements ArchiveGroups {
         ?_devicePublicationPending,
         ..._mutationTails.values,
         ..._groupReadTails.values,
+        ..._spaceShowingTails.values,
         ..._groupCallSendTails.values,
         ..._groupHeartbeatTails.values,
         ..._groupVideoRepairTails.values,
@@ -24418,6 +24457,8 @@ class GroupService implements ArchiveGroups {
       failure = error;
       failureStack = stack;
     }
+    _spaceShowingClock.clear();
+    _spaceShowingElapsed.stop();
     changes.dispose();
     feedAccessChanges.dispose();
     // Consumer pauses must not retain this identity's storage during shutdown.

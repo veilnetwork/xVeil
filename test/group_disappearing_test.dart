@@ -528,6 +528,28 @@ void groupHideAfterReadTests() {
       );
     });
 
+    test('a shown message uses elapsed time across calendar corrections',
+        () async {
+      var elapsed = 0;
+      service.debugShowingElapsedMs = () => elapsed;
+      expect(
+        await service.setLocalSpaceHideAfterReadMs(groupId, fiveMinMs),
+        isTrue,
+      );
+      await show();
+      final oldDate = (await service.load(groupId))!.messages.single.createdAtMs;
+      wall = baseMs + 3650 * 24 * 60 * 60 * 1000;
+      elapsed = fiveMinMs - 1;
+      expect(await service.messagesOf(groupId), hasLength(1),
+          reason: 'a calendar jump cannot complete the showing duration');
+      wall = baseMs - 3650 * 24 * 60 * 60 * 1000;
+      elapsed = fiveMinMs;
+      expect(await service.messagesOf(groupId), isEmpty);
+      expect((await service.load(groupId))!.messages.single.createdAtMs, oldDate);
+      expect(await service.messagesOf(groupId, applyLocalRetention: false),
+          hasLength(1));
+    });
+
     test('a message never shown stays visible forever', () async {
       expect(
         await service.setSpaceRetentionPolicy(

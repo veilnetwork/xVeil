@@ -363,6 +363,7 @@ void main() {
     late HiddenVolumeStorage sA, sB;
     late MessagingService mA, mB;
     late DateTime clockA, clockB;
+    late Duration wallOffset;
 
     setUp(() async {
       a = _id(1);
@@ -376,6 +377,7 @@ void main() {
       // exactly that and reported the bookkeeping as broken.
       clockA = DateTime.now();
       clockB = clockA;
+      wallOffset = Duration.zero;
       tA = _FakeTransport(a);
       tB = _FakeTransport(b);
       tA.peer = tB;
@@ -384,7 +386,9 @@ void main() {
       sB = HiddenVolumeStorage(_memOpener());
       await sA.open(password: 'a', createIfMissing: true);
       await sB.open(password: 'b', createIfMissing: true);
-      mA = MessagingService(tA, sA, now: () => clockA)..start();
+      mA = MessagingService(
+        tA, sA, now: () => clockA.add(wallOffset), retryNow: () => clockA,
+      )..start();
       mB = MessagingService(tB, sB, now: () => clockB)..start();
       await mA.sendRequest(b, 'hi');
       await _pump();
@@ -409,6 +413,31 @@ void main() {
       expect(await mA.hiddenThroughTs(b), 0);
       clockA = clockA.add(const Duration(seconds: 299));
       expect(await mA.hiddenThroughTs(b), 0);
+    });
+
+    test('live showing expires on elapsed time despite calendar corrections',
+        () async {
+      clockB = clockB.add(const Duration(seconds: 1));
+      await mB.sendText(a, 'hello');
+      await _pump();
+      clockA = clockA.add(const Duration(seconds: 2));
+      await mA.markRead(b.hex);
+      final key = 'disap.shown.v1:${b.hex}';
+      final record = await sA.getSetting(key);
+      expect(record, isNotNull);
+
+      wallOffset = const Duration(days: 3650);
+      clockA = clockA.add(const Duration(seconds: 299));
+      expect(await mA.hiddenThroughTs(b), 0,
+          reason: 'a clock correction is not elapsed read time');
+      expect(await sA.getSetting(key), record,
+          reason: 'keep the original showing date');
+      wallOffset = const Duration(days: -3650);
+      clockA = clockA.add(const Duration(seconds: 1));
+      expect(await mA.hiddenThroughTs(b), greaterThan(0),
+          reason: 'elapsed window must complete despite calendar rollback');
+      expect((await sA.loadMessages(b.hex)).map((m) => m.body),
+          contains('hello'), reason: 'hiding never deletes the original row');
     });
 
     test('what was shown is hidden once its window passes', () async {

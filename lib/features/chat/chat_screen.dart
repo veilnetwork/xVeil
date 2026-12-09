@@ -569,7 +569,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   @override
   void didUpdateWidget(covariant ChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.peerHex != widget.peerHex) _retireFileExports(all: true);
+    if (oldWidget.peerHex != widget.peerHex) {
+      _shownMessageIds = const {};
+      _retireFileExports(all: true);
+    }
   }
 
   @override
@@ -592,8 +595,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// tell "the mark moved" from "the mark is still where it was".
   int _hiddenThroughMs = 0;
 
-  /// The newest message this screen has already reported as shown.
-  int _shownThroughMs = 0;
+  /// IDs in the last visible page. A later arrival can have an earlier
+  /// calendar date. Keep just the current page, not a lifetime ID ledger.
+  Set<String> _shownMessageIds = const {};
 
   bool get _canReportRead {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
@@ -622,19 +626,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// it happens — so "hide 30 minutes after reading" silently did not apply to
   /// the messages actually being read.
   ///
-  /// Only on an advance. `markRead` moves a durable marker and notifies the
-  /// device mirror, and this listener fires on every provider tick — including
-  /// the one `markRead` itself causes, which is also what stops it looping.
+  /// Only when the visible page gains an ID. `markRead` itself triggers a
+  /// provider tick, so comparing IDs also prevents a notification loop when
+  /// an existing message is edited or its delivery status changes.
   void _noteShownWhileOpen(List<Message>? messages) {
-    if (!_canReportRead || messages == null || messages.isEmpty) return;
-    var newest = 0;
-    for (final m in messages) {
-      final ms = m.timestamp.millisecondsSinceEpoch;
-      if (ms > newest) newest = ms;
-    }
-    if (newest <= _shownThroughMs) return;
-    _shownThroughMs = newest;
-    unawaited(_messaging.markRead(widget.peerHex));
+    if (!_canReportRead || messages == null) return;
+    final ids = {for (final message in messages) message.id};
+    final newlyShown = ids.any((id) => !_shownMessageIds.contains(id));
+    _shownMessageIds = ids;
+    if (newlyShown) unawaited(_messaging.markRead(widget.peerHex));
   }
 
   Future<void> _sweepDisappearing() async {
@@ -2618,7 +2618,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
     // History may finish loading while the local-address guard is still
     // pending, before this listener is attached. Account for that first
-    // visible snapshot too; the watermark prevents duplicate read writes.
+    // visible snapshot too; the remembered IDs prevent duplicate read writes.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _noteShownWhileOpen(messages.value);
     });

@@ -1157,3 +1157,33 @@ the durable queue. Twenty focused tests and 116 adjacent tests passed
 (14 existing skipped tests); static analysis was clean. This does not
 establish reliable elapsed time across shutdown with a wrong calendar.
 No release, native verification or production state change.
+
+### Open-chat read notifications and presentation-only showing duration
+
+The direct-chat screen now detects newly rendered message IDs in its
+current bounded page, not increases in the greatest calendar date. A
+later arrival with an earlier or identical date still reaches the
+existing sequence-based mark-read path. An unchanged page, a status
+change, or a removal does not re-notify by itself. The foreground
+guard and original message dates remain unchanged.
+
+For direct and group/Space local hide-after-read windows, each active
+showing record now retains its elapsed start in memory, with the
+original calendar date still persisted. Restored records project their
+age once; a future date starts at zero elapsed age. Bounded entry
+merging uses the earlier elapsed observation and its original date
+rather than the lesser calendar value. Group showing mutations have
+a separate per-Space serialization lane (not the read watermark lane,
+which invokes presentation reads) and drain before shutdown.
+
+The tests check real direct/group presentation with ten-year forward
+and backward corrections, expiry at the elapsed boundary, retention
+of the original message and date, bounded observation compaction,
+equal/earlier-date arrivals on an open chat, and the foreground
+guard. All 72 focused tests passed; five device-group presentation
+isolation and four own-device history policy tests passed. Static
+analysis was clean. The inherited wall-based coverage watermarks
+and separately signed post-time expiry/retention rules are not
+redefined by this countdown change. Exact elapsed age across
+power-off with an already incorrect calendar remains unidentified.
+No release or system clock change.

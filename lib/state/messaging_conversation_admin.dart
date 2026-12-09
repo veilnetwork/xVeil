@@ -14,6 +14,10 @@ class _MessagingConversationAdmin {
   // messages would deadlock history publication's visibility check.
   final _readOperations = <Future<void>>{};
   final _shownTails = <String, Future<void>>{};
+  // Only live showing entries retain an elapsed start. The stored pair keeps
+  // the original wall date for a subsequent process; elapsed dates are never
+  // written to the store.
+  final _shownClock = LocalShowingClock<String>();
   bool _readStateClosed = false;
   Future<void>? _readStateClosing;
   bool get _readStateLive => !_readStateClosed && !_owner._disposed;
@@ -56,7 +60,7 @@ class _MessagingConversationAdmin {
     _readStateClosed = true;
     return _readStateClosing ??= Future.wait(
       _readOperations.toList(),
-    ).then((_) {});
+    ).then((_) => _shownClock.clear());
   }
 
   static const _kFoldersKey = 'chat_folders';
@@ -780,6 +784,7 @@ class _MessagingConversationAdmin {
 
   Future<void> _recordShownNow(String conversationId, int throughTs) async {
     final nowMs = _owner._now().millisecondsSinceEpoch;
+    final elapsed = _owner._retryNow().millisecondsSinceEpoch;
     // A message's timestamp is its SENDER's clock, and the read marker rises
     // to the newest one. Left uncapped, a peer dating a message to the year
     // 3000 would push one showing event over the whole conversation and hide
@@ -790,18 +795,21 @@ class _MessagingConversationAdmin {
     if (covered <= 0) return;
     final state = await _loadShown(conversationId);
     if (!_readStateLive) return;
+    final starts = _shownClock.observe(
+      conversationId, state.entries, wallMs: nowMs, elapsedMs: elapsed,
+    );
     if (covered <= state.watermark) return;
     final entries = [...state.entries];
     // First showing wins: an entry that already covers this much keeps its own
     // earlier moment rather than being refreshed by re-opening the chat.
     if (entries.isNotEmpty && entries.last.$1 >= covered) return;
-    entries.add((covered, nowMs));
-    while (entries.length > _kShownMaxEntries) {
-      final a = entries.removeAt(0);
-      final b = entries.removeAt(0);
-      entries.insert(0, (b.$1, a.$2 < b.$2 ? a.$2 : b.$2));
-    }
+    final nextStarts = Map.of(starts);
+    LocalShowingClock.append(
+      entries, nextStarts, (covered, nowMs),
+      elapsedMs: elapsed, cap: _kShownMaxEntries,
+    );
     await _saveShown(conversationId, state.watermark, entries);
+    if (_readStateLive) _shownClock.replace(conversationId, nextStarts);
   }
 
   /// Messages posted at or before this instant are hidden on this device by
@@ -837,12 +845,15 @@ class _MessagingConversationAdmin {
     return _withShownState(conversationId, () async {
       final state = await _loadShown(conversationId);
       if (!_readStateLive) return 0;
-      final now = _owner._now();
+      final elapsed = _owner._retryNow().millisecondsSinceEpoch;
+      final starts = _shownClock.observe(
+        conversationId, state.entries,
+        wallMs: _owner._now().millisecondsSinceEpoch, elapsedMs: elapsed,
+      );
       var watermark = state.watermark;
       final live = <(int, int)>[];
       for (final entry in state.entries) {
-        final shownAt = DateTime.fromMillisecondsSinceEpoch(entry.$2);
-        if (setting.isHiddenAfterRead(shownAt, now)) {
+        if (elapsed - starts[entry]! >= window.inMilliseconds) {
           if (entry.$1 > watermark) watermark = entry.$1;
         } else {
           live.add(entry);
@@ -850,6 +861,11 @@ class _MessagingConversationAdmin {
       }
       if (watermark != state.watermark || live.length != state.entries.length) {
         await _saveShown(conversationId, watermark, live);
+        if (_readStateLive) {
+          _shownClock.replace(conversationId, {
+            for (final entry in live) entry: starts[entry]!,
+          });
+        }
       }
       return _readStateLive ? watermark : 0;
     });
