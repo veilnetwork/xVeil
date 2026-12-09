@@ -657,3 +657,24 @@ This proves real file-content availability and integrity at each
 application-clock offset. It is not a throughput benchmark, does not
 correct the clock in the middle of an individual download, and does not
 change the actual native or OS clock. No public seed or release changed.
+
+### Clock correction during a large file download
+
+An additional native process stand exercised two distinct 64 MiB files
+with deterministic binary contents. On the first transfer A→C, C's
+application clock advanced ten years after the destination had reached
+262,144 bytes. On the reverse transfer C→A, C was the sender and its
+clock changed from ten years ahead to ten years behind after the
+destination again reached 262,144 bytes. The private fixture acknowledged
+each correction before the transfer completed; the respective observed
+destination extents then were 4,718,592 and 4,456,448 bytes, well short of
+the expected 67,108,864 bytes. Both downloads completed and their SHA-256
+digests and lengths matched their sources. No transfer was restarted.
+
+`application_clock_file_correction_process_e2e_test.dart` passed in
+38 seconds, as did static analysis. Verified native binary hashes and
+source revisions before the run. Both worker processes, their testers,
+the parent tester and the three local relays exited. This proves live
+sender/receiver application-clock correction, including a 20-year jump
+between two offsets, during actual file transfer. It does not change the
+OS calendar or validate native signed-token expiration under OS drift.
