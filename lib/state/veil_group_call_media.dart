@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:veil_media/veil_media.dart';
 
 import '../core/ids.dart';
+import '../core/elapsed_clock.dart';
 import '../core/log.dart';
 import '../core/capture_resource_lifetime.dart';
 import '../core/diagnostic_audio_output.dart';
@@ -345,6 +346,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     @visibleForTesting AndroidScreenCaptureFactory? screenCaptureFactory,
     this._statsInterval = const Duration(seconds: 1),
     DateTime Function()? now,
+    DateTime Function()? elapsedNow,
     CallNetworkActivity? networkActivity,
   }) : // Public `roomMediaSecret:` param → private field, as with `media:` on
        // GroupCallService.
@@ -364,6 +366,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
        _injectedCameraFactory = cameraCaptureFactory,
        _injectedScreenFactory = screenCaptureFactory,
        _now = now ?? DateTime.now,
+       _elapsedNow = elapsedNow ?? now ?? startElapsedClock(),
        _networkActivity = networkActivity ?? CallNetworkActivity.shared;
 
   // Keep this in sync with the platforms that bundle the group-engine ABI.
@@ -397,6 +400,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
   final AndroidScreenCaptureFactory? _injectedScreenFactory;
   final Duration _statsInterval;
   final DateTime Function() _now;
+  final DateTime Function() _elapsedNow;
   final CallNetworkActivity _networkActivity;
   final _networkActivityOwner = Object();
   AndroidScreenCaptureSource _screenCaptureFactory(
@@ -1171,7 +1175,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
 
   void _pollStats(GroupAudioEngine expected) {
     if (_engine != expected) return;
-    final now = _now();
+    final now = _elapsedNow();
     for (final entry in _peers.entries) {
       final packets = expected.peerRxPackets(entry.value.nodeId);
       final previous = _lastRxPackets[entry.key] ?? 0;
@@ -1198,7 +1202,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
         stillCurrent: () => _engine == expected,
       ),
     );
-    _latestNativeStatsAt = now;
+    _latestNativeStatsAt = _now();
     var audioRecovered = false;
     final recoveries = stats['audio_latency_recovery_count'];
     if (stats['worker_stalled'] == 0 && recoveries is int && recoveries >= 0) {
@@ -1364,7 +1368,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
           packetMs: target.packetMs,
           payloadBps: target.payloadBps,
         ),
-        _now(),
+        _elapsedNow(),
       );
     } catch (error) {
       devLog(() => 'xVeil[group-call-media]: audio retune unavailable: $error');
@@ -1493,10 +1497,10 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     );
     final acknowledged = adapter.acknowledgedTarget;
     if (acknowledged != null && acknowledged.maxFps <= 1) {
-      _sourcePriority.acknowledgeFloor(_now());
+      _sourcePriority.acknowledgeFloor(_elapsedNow());
     }
     if (_sourcePriority.paused && adapter.acknowledgedPause == true) {
-      _sourcePriority.acknowledgePause(true, _now());
+      _sourcePriority.acknowledgePause(true, _elapsedNow());
     }
   }
 
@@ -1508,14 +1512,14 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
       maxBitrateKbps: target.maxBitrateKbps,
       maxFps: target.maxFps,
     );
-    if (ok && target.maxFps <= 1) _sourcePriority.acknowledgeFloor(_now());
+    if (ok && target.maxFps <= 1) _sourcePriority.acknowledgeFloor(_elapsedNow());
     return ok;
   }
 
   bool _setVideoPaused(GroupAudioEngine engine, bool paused) {
     final ok = engine.setVideoSendPaused(paused);
     if (ok) {
-      _sourcePriority.acknowledgePause(paused, _now());
+      _sourcePriority.acknowledgePause(paused, _elapsedNow());
       _videoSendPaused = paused;
     }
     return ok;
@@ -1646,7 +1650,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
       try {
         final frame = expected.peerVideoFrame(entry.value.nodeId);
         if (frame != null) {
-          _lastVideoRxAt[entry.key] = _now();
+          _lastVideoRxAt[entry.key] = _elapsedNow();
           _peerVideoFrames
                   .putIfAbsent(entry.key, () => ValueNotifier(null))
                   .value =

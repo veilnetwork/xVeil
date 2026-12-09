@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/diagnostic_journal.dart';
+import '../core/elapsed_clock.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
 import '../data/transport/veil_flutter_transport.dart';
@@ -20,6 +21,7 @@ import 'providers.dart';
 import 'veil_group_call_media.dart';
 
 const _uuid = Uuid();
+
 const Duration _groupCallAdmissionTimeout = Duration(seconds: 5);
 const Duration _groupCallSetupTimeout = Duration(seconds: 15);
 const Duration _groupMediaStartTimeout = Duration(seconds: 30);
@@ -57,6 +59,9 @@ class ActiveGroupRoom {
     required this.membershipEpoch,
     required this.media,
     required this.lastAnnounceAt,
+    // This timestamp is used only for local room expiry.
+    required this.receivedElapsed,
+    required this.mediaUpdatedAtMs,
   });
 
   final NodeId groupId;
@@ -67,6 +72,8 @@ class ActiveGroupRoom {
   final int membershipEpoch;
   final CallMedia media;
   final DateTime lastAnnounceAt;
+  final DateTime receivedElapsed;
+  final int mediaUpdatedAtMs;
 }
 
 typedef _RoomMember = (NodeId, NodeId?, String, NodeId);
@@ -121,6 +128,7 @@ abstract class GroupCallMediaController {
   bool get screenCaptureConsentDeclined => false;
   bool requestScreenCaptureAccess() => true;
   Stream<void> get screenShareStopped => const Stream<void>.empty();
+  // Receive activity uses the same process-local elapsed clock as the FSM.
   DateTime? lastMediaRxAt(NodeId peer) => null;
   bool get supportsAudioReceiveStats => false;
   DateTime? lastAudioRxAt(NodeId peer) => null;
@@ -142,6 +150,7 @@ class GroupCallService {
     GroupCallMediaController? media,
     CallSlot? callSlot,
     DateTime Function()? now,
+    DateTime Function()? elapsedNow,
     bool Function()? otherCallBusy,
     Duration heartbeatInterval = kGroupCallHeartbeatInterval,
     Duration reannounceInterval = kGroupCallReannounceInterval,
@@ -156,6 +165,7 @@ class GroupCallService {
        // ignore: prefer_initializing_formals
        _callSlot = callSlot,
        _now = now ?? DateTime.now,
+       _elapsedNow = elapsedNow ?? now ?? startElapsedClock(),
        _otherCallBusy = otherCallBusy ?? (() => false),
        // ignore: prefer_initializing_formals
        _heartbeatInterval = heartbeatInterval,
@@ -169,6 +179,9 @@ class GroupCallService {
   final GroupCallMediaController? _media;
   final CallSlot? _callSlot;
   final DateTime Function() _now;
+  // Shared with the media controller; never used for signed timestamps.
+  final DateTime Function() _elapsedNow;
+  final _participantSeenElapsed = <String, DateTime>{};
   final bool Function() _otherCallBusy;
   final Duration _heartbeatInterval;
   final Duration _reannounceInterval;
@@ -556,7 +569,7 @@ class GroupCallService {
             media: room.media,
             joinedAt: at,
             lastSeenAt: _now(),
-            mediaUpdatedAtMs: at.millisecondsSinceEpoch,
+            mediaUpdatedAtMs: room.mediaUpdatedAtMs,
           ),
         },
       ),
@@ -791,7 +804,7 @@ class GroupCallService {
         await _syncMedia();
       case GroupCallSignalType.repairVideo:
         final capture = _localMedia(call);
-        final now = _now();
+        final now = _elapsedNow();
         final previous = _incomingVideoRepairAt[signal.author.hex];
         if (call.status == GroupCallStatus.active &&
             call.isJoined(_groups.selfId) &&
@@ -846,10 +859,11 @@ class GroupCallService {
   }
 
   bool _predatesMemberDeparture(GroupCallSignal signal) =>
-      signal.sentAtMs <= (_memberTimes(_memberOf(signal), _now())?.leaveMs ?? -1);
+      signal.sentAtMs <=
+      (_memberTimes(_memberOf(signal), _elapsedNow())?.leaveMs ?? -1);
 
   bool _acceptMemberSignal(GroupCallSignal signal) {
-    final now = _now();
+    final now = _elapsedNow();
     final member = _memberOf(signal);
     final previous = _memberTimes(member, now);
     final presenceMs = previous?.presenceMs ?? -1;
@@ -925,8 +939,9 @@ class GroupCallService {
               (order == 0 && signal.sentAtMs >= selected.sentAtMs) ||
               _isEndedCall(selected.groupId, selected.callId) ||
               _predatesMemberDeparture(selected) ||
-              _now().difference(pending.receivedAt) >= kGroupCallRingTimeout)) {
-        _pendingRoomSwitch = (signal: signal, receivedAt: _now());
+              _elapsedNow().difference(pending.receivedAt) >=
+                  kGroupCallRingTimeout)) {
+        _pendingRoomSwitch = (signal: signal, receivedAt: _elapsedNow());
         _recordRoom(signal);
       }
       return;
@@ -956,7 +971,7 @@ class GroupCallService {
   }
 
   Future<void> _switchRooms(GroupCall old, GroupCallSignal signal) async {
-    _pendingRoomSwitch = (signal: signal, receivedAt: _now());
+    _pendingRoomSwitch = (signal: signal, receivedAt: _elapsedNow());
     _leave(old, CallEndReason.cancelled);
     if (_disposed || _pendingRoomSwitch == null) return;
     final attempt = _callAttemptEpoch;
@@ -974,7 +989,7 @@ class GroupCallService {
     if (pending == null) return;
     final winner = pending.signal;
     final remaining =
-        kGroupCallRingTimeout - _now().difference(pending.receivedAt);
+        kGroupCallRingTimeout - _elapsedNow().difference(pending.receivedAt);
     if (remaining <= Duration.zero ||
         _isEndedCall(winner.groupId, winner.callId) ||
         _predatesMemberDeparture(winner) ||
@@ -1064,6 +1079,8 @@ class GroupCallService {
     final existing = participants[signal.author.hex];
     if (existing == null && !joinedIfMissing) return;
     final now = _now();
+    final elapsed = _elapsedNow();
+    _participantSeenElapsed[signal.author.hex] = elapsed;
     final incomingMedia = signal.media;
     final applyMedia =
         incomingMedia != null &&
@@ -1073,7 +1090,7 @@ class GroupCallService {
     if (existing == null ||
         signal.type == GroupCallSignalType.join ||
         (applyMedia && incomingMedia.audio && !existing.media.audio)) {
-      _audioExpectedSince[signal.author.hex] = now;
+      _audioExpectedSince[signal.author.hex] = elapsed;
     }
     if (applyMedia) {
       final was = existing?.media;
@@ -1084,7 +1101,7 @@ class GroupCallService {
       } else if (was?.video != incomingMedia.video ||
           was?.screen != incomingMedia.screen ||
           signal.type == GroupCallSignalType.join) {
-        _videoExpectedSince[signal.author.hex] = now;
+        _videoExpectedSince[signal.author.hex] = elapsed;
         _videoRepairAt.remove(signal.author.hex);
       }
     }
@@ -1181,14 +1198,14 @@ class GroupCallService {
   void _maybeRequestMediaRepair(GroupCall call) {
     final media = _media;
     if (media == null) return;
-    final now = _now();
+    final now = _elapsedNow();
     var starved = false;
     for (final participant in call.participants.values) {
       if (participant.nodeId == _groups.selfId) continue;
       // A muted peer legitimately sends nothing.
       if (!participant.media.audio) continue;
       final expectedSince =
-          _audioExpectedSince[participant.nodeId.hex] ?? participant.joinedAt;
+          _audioExpectedSince[participant.nodeId.hex] ?? now;
       if (now.difference(expectedSince) < kGroupCallMediaRepairSilence) {
         continue;
       }
@@ -1232,7 +1249,7 @@ class GroupCallService {
         call.status != GroupCallStatus.active) {
       return;
     }
-    final now = _now();
+    final now = _elapsedNow();
     NodeId? target;
     DateTime? oldestAttempt;
     for (final participant in call.participants.values) {
@@ -1241,7 +1258,7 @@ class GroupCallService {
           !(participant.media.video || participant.media.screen)) {
         continue;
       }
-      final expected = _videoExpectedSince[peer.hex] ?? participant.joinedAt;
+      final expected = _videoExpectedSince[peer.hex] ?? now;
       final video = media.lastVideoRxAt(peer);
       final since = video != null && video.isAfter(expected) ? video : expected;
       final previous = _videoRepairAt[peer.hex];
@@ -1292,7 +1309,7 @@ class GroupCallService {
     );
     _maybeRequestMediaRepair(call);
     unawaited(_maybeRequestVideoRepair(call));
-    final now = _now();
+    final now = _elapsedNow();
     final participants = Map<String, GroupCallParticipant>.from(
       call.participants,
     );
@@ -1300,9 +1317,10 @@ class GroupCallService {
     for (final participant in call.participants.values) {
       if (participant.nodeId == _groups.selfId) continue;
       final mediaAt = _media?.lastMediaRxAt(participant.nodeId);
-      final aliveAt = mediaAt != null && mediaAt.isAfter(participant.lastSeenAt)
+      final seenAt = _participantSeenElapsed[participant.nodeId.hex] ?? now;
+      final aliveAt = mediaAt != null && mediaAt.isAfter(seenAt)
           ? mediaAt
-          : participant.lastSeenAt;
+          : seenAt;
       if (now.difference(aliveAt) > kGroupCallLivenessTimeout) {
         participants.remove(participant.nodeId.hex);
         _audioExpectedSince.remove(participant.nodeId.hex);
@@ -1408,6 +1426,23 @@ class GroupCallService {
     // Nothing is published after teardown, or a late continuation puts the
     // call back and undoes the boundary in [dispose].
     if (_disposed) return;
+    if (call.isLive) {
+      final elapsed = _elapsedNow();
+      _participantSeenElapsed.removeWhere(
+        (peer, _) => !call.participants.containsKey(peer),
+      );
+      for (final participant in call.participants.values) {
+        final peer = participant.nodeId.hex;
+        if (participant.nodeId == _groups.selfId) continue;
+        _participantSeenElapsed.putIfAbsent(peer, () => elapsed);
+        if (participant.media.audio) {
+          _audioExpectedSince.putIfAbsent(peer, () => elapsed);
+        }
+        if (participant.media.video || participant.media.screen) {
+          _videoExpectedSince.putIfAbsent(peer, () => elapsed);
+        }
+      }
+    }
     _current = call;
     if (!_changes.isClosed) _changes.add(call);
   }
@@ -1444,6 +1479,7 @@ class GroupCallService {
     if (call == null || !call.isLive) return;
     ++_callAttemptEpoch;
     _settlePendingSetup();
+    _participantSeenElapsed.clear();
     _audioExpectedSince.clear();
     _videoExpectedSince.clear();
     _videoRepairAt.clear();
@@ -1493,6 +1529,8 @@ class GroupCallService {
       membershipEpoch: signal.membershipEpoch,
       media: media,
       lastAnnounceAt: _now(),
+      receivedElapsed: _elapsedNow(),
+      mediaUpdatedAtMs: signal.sentAtMs,
     );
     roomsRevision.value++;
   }
@@ -1508,10 +1546,10 @@ class GroupCallService {
   }
 
   void _pruneRooms() {
-    final now = _now();
+    final now = _elapsedNow();
     final before = _knownRooms.length;
     _knownRooms.removeWhere(
-      (_, room) => now.difference(room.lastAnnounceAt) > kGroupCallRoomTtl,
+      (_, room) => now.difference(room.receivedElapsed) > kGroupCallRoomTtl,
     );
     if (_knownRooms.length != before) roomsRevision.value++;
   }
@@ -1538,7 +1576,7 @@ class GroupCallService {
       '${groupId.hex}:$callId';
 
   void _pruneEndedCalls() {
-    final now = _now();
+    final now = _elapsedNow();
     _endedCallTombstones.removeWhere(
       (_, endedAt) => now.difference(endedAt) > kGroupCallTombstoneTtl,
     );
@@ -1549,7 +1587,7 @@ class GroupCallService {
 
   void _rememberEndedCall(NodeId groupId, String callId) {
     _pruneEndedCalls();
-    _endedCallTombstones[_endedCallKey(groupId, callId)] = _now();
+    _endedCallTombstones[_endedCallKey(groupId, callId)] = _elapsedNow();
   }
 
   bool _isEndedCall(NodeId groupId, String callId) {
@@ -1614,6 +1652,7 @@ class GroupCallService {
     _disposed = true;
     _pendingRoomSwitch = null;
     _roomMemberTimes.clear();
+    _participantSeenElapsed.clear();
     _settlePendingSetup();
     _current = null;
     _groups.changes.removeListener(_onGroupChanged);
@@ -1639,11 +1678,13 @@ final groupCallServiceProvider = Provider<GroupCallService?>((ref) {
           VeilGroupCallMediaController.isSupportedPlatform
       ? ref.watch(callNoiseSuppressionProvider)
       : null;
+  final elapsedNow = startElapsedClock();
   final media =
       transport is VeilFlutterTransport &&
           VeilGroupCallMediaController.isSupportedPlatform
       ? VeilGroupCallMediaController(
           VeilGroupMediaChannelTransport(transport),
+          elapsedNow: elapsedNow,
           audioProcessingReady: audioProcessing!.ready,
           roomMediaSecret: (call) => groups.groupCallMediaSecret(
             groupId: call.groupId,
@@ -1661,6 +1702,7 @@ final groupCallServiceProvider = Provider<GroupCallService?>((ref) {
   final service = GroupCallService(
     groups,
     media: media,
+    elapsedNow: elapsedNow,
     callSlot: ref.read(callSlotProvider),
     otherCallBusy: () => directCalls.current?.isLive ?? false,
   )..start();

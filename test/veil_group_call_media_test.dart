@@ -2894,13 +2894,15 @@ void main() {
         final self = _id(1), peer = _id(2);
         final base = DateTime(2026, 10, 7);
         final engine = _FakeEngine();
+        var wallOffset = Duration.zero;
         final controller = VeilGroupCallMediaController(
           networkActivity: CallNetworkActivity(setActive: (_) async => false),
           _FakeTransport(self),
           roomMediaSecret: _room(),
           engineFactory: (_) => engine,
           requestMicrophone: () async => true,
-          now: () => base.add(clock.elapsed),
+          now: () => base.add(clock.elapsed + wallOffset),
+          elapsedNow: () => base.add(clock.elapsed),
         );
         controller.start(_call(self, [peer]));
         clock.flushMicrotasks();
@@ -2939,8 +2941,29 @@ void main() {
             },
           },
         };
+        wallOffset = const Duration(days: 3650);
         clock.elapse(const Duration(seconds: 1));
         expect(controller.lastAudioRxAt(peer), acceptedAt);
+        expect(
+          controller.debugNativeStatsAt,
+          base.add(const Duration(seconds: 7) + wallOffset),
+        );
+        wallOffset = -wallOffset;
+        engine.stats = {
+          ...engine.stats,
+          'audio_receivers': {
+            peer.hex: {
+              'audio_rx_pkts': 5,
+              'audio_delay_ms': 100,
+              'audio_rx_native_age_ms': 500,
+            },
+          },
+        };
+        clock.elapse(const Duration(seconds: 1));
+        expect(
+          controller.lastAudioRxAt(peer),
+          base.add(const Duration(milliseconds: 7500)),
+        );
         controller.stop();
         clock.flushMicrotasks();
         expect(controller.debugNativeStats, isEmpty);

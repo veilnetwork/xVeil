@@ -10,6 +10,8 @@ import 'package:xveil/domain/group_policy.dart';
 import 'package:xveil/state/group_call_service.dart';
 import 'package:xveil/state/group_service.dart';
 
+import 'support/clock_stand_cases.dart';
+
 final _self = NodeId.fromHex('a' * 64);
 final _initiator = NodeId.fromHex('c' * 64);
 final _groupId = NodeId.fromHex('b' * 64);
@@ -110,7 +112,75 @@ GroupCallSignal _signal(
   reason: reason,
 );
 
+class _Media extends GroupCallMediaController {
+  @override
+  Future<bool> start(GroupCall call) async => true;
+
+  @override
+  Future<void> update(GroupCall call) async {}
+
+  @override
+  Future<void> stop() async {}
+}
+
 void main() {
+  for (final offset in clockStandOffsets) {
+    test('clock stand: passive room and roster after correction $offset', () async {
+      final groups = _FakeGroups();
+      var wall = DateTime.utc(2026, 12, 9);
+      var elapsed = wall;
+      final calls = GroupCallService(
+        groups,
+        media: _Media(),
+        now: () => wall,
+        elapsedNow: () => elapsed,
+        heartbeatInterval: const Duration(milliseconds: 5),
+      )..start();
+      addTearDown(groups.close);
+      addTearDown(calls.dispose);
+      final stamp = wall.millisecondsSinceEpoch;
+      groups.push(_signal(
+        GroupCallSignalType.announce,
+        callId: 'clock-room',
+        author: _initiator,
+        media: const CallMedia(audio: true, video: true),
+        sentAtMs: stamp,
+      ));
+      await pumpEventQueue();
+      await calls.decline();
+
+      wall = wall.add(Duration(seconds: offset));
+      expect(calls.activeRoomFor(_groupId)?.callId, 'clock-room');
+      expect(await calls.joinRoom(_groupId), isTrue);
+      await pumpEventQueue();
+      expect(calls.current?.status, GroupCallStatus.active);
+      // The remote media revision belongs to its clock, not our corrected
+      // wall clock. Its ordinary later mute must still be applied.
+      groups.push(_signal(
+        GroupCallSignalType.heartbeat,
+        callId: 'clock-room',
+        author: _initiator,
+        media: const CallMedia(audio: false, video: true),
+        sentAtMs: stamp + 1,
+      ));
+      await pumpEventQueue();
+      expect(calls.current?.participants[_initiator.hex]?.media.audio, isFalse);
+
+      wall = wall.subtract(Duration(seconds: offset * 2));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(calls.current?.participants, contains(_initiator.hex));
+
+      elapsed = elapsed.add(kGroupCallLivenessTimeout + const Duration(seconds: 1));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(calls.current?.participants, isNot(contains(_initiator.hex)));
+      await calls.leave();
+      expect(calls.activeRoomFor(_groupId), isNotNull);
+
+      elapsed = elapsed.add(kGroupCallRoomTtl);
+      expect(calls.activeRoomFor(_groupId), isNull);
+    });
+  }
+
   for (final leaveFirst in [false, true]) {
     test('a withdrawn group ring stays quiet (leaveFirst=$leaveFirst)', () async {
       final groups = _FakeGroups();

@@ -229,3 +229,27 @@ These tests use fake media and transport, not physical calls. The sibling
 relay freshness check, native packet lifetimes, certificate validity and
 real-device interoperability are still separate work items. No production
 deployment or release in this cycle.
+
+### Group-room local deadlines and media liveness
+
+GroupCallService and its production media controller now share an elapsed
+clock (Stopwatch-backed). Participant liveness, audio/video repair pacing,
+room banner expiry, pending room handoff, and local retention of departure
+and ended-room records use that clock. Display and diagnostic timestamps are
+still wall-clock readings; signed signal timestamps still use their original
+ordering and authorization rules. A join from the passive banner now retains
+the sender's media revision instead of using the recipient's receipt time.
+
+Fourteen clock-correction tests (the complete signed matrix) verify that an
+already admitted room remains joinable, a later remote mute is applied, and
+participants/room banners expire at their original elapsed-time deadlines.
+The media test additionally verifies native RTP age and diagnostic wall time
+separately across a ten-year forward/backward correction. The six related
+group-call and media test files pass (422 tests); analyzer is clean.
+
+This does NOT yet make a new group invitation independent of peer clock
+offset: the GroupService signed-frame admission still imposes its timestamp
+window, before the room service sees the frame. That gate and group
+membership/voice-channel authorization were not changed. The tests above
+are local FSM/media fixtures, not cross-device signaling, and no seeds,
+device clocks or releases were changed.
