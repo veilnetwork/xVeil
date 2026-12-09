@@ -192,6 +192,28 @@ void main() {
   Future<Message> aMsg(String body) async =>
       (await sA.loadMessages(b.hex)).firstWhere((m) => m.body == body);
 
+  for (final seconds in [-120, 120, -300, 300, -1800, 1800, -86400, 86400]) {
+    test(
+      'clock stand: ordinary text and delivery after offset ${seconds}s',
+      () async {
+        changeSenderWallClock(Duration(seconds: seconds));
+        const body = 'clock stand message';
+        await mA.sendText(b, body);
+        await _pump();
+        expect(
+          (await sB.loadMessages(a.hex)).where((m) => m.body == body),
+          hasLength(1),
+        );
+        final sent = await aMsg(body);
+        expect(sent.status, MessageStatus.delivered);
+        expect(
+          (await sA.pendingOutboxFrames()).where((f) => f.frameId == sent.id),
+          isEmpty,
+        );
+      },
+    );
+  }
+
   test('full conversation flow: send -> edit -> delete-for-everyone -> flush '
       'converges on both sides with no resurrection', () async {
     // 1. A sends; B receives.

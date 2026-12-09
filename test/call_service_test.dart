@@ -23,6 +23,49 @@ import 'package:xveil/state/providers.dart';
 import 'package:xveil/state/veil_call_media.dart';
 
 void main() {
+  group('clock stand: fresh calls between two normally operating peers', () {
+    // Characterize availability before the clock-dependency refactor. These
+    // are fresh offers produced by the caller's normal placeCall path, not
+    // historical or modified network frames.
+    for (final seconds in [0, -120, 120, -300, 300, -1800, 1800, -86400, 86400]) {
+      for (final video in [false, true]) {
+        test('caller offset ${seconds}s, video=$video', () async {
+          final a = NodeId.fromHex('1' * 64);
+          final b = NodeId.fromHex('2' * 64);
+          final base = DateTime.utc(2026, 12, 9, 5);
+          final fa = _FakeMessaging()..readLocalDevice = () async => a;
+          final fb = _FakeMessaging()..readLocalDevice = () async => b;
+          final caller = CallService(
+            fa,
+            media: _FakeMedia(),
+            now: () => base.add(Duration(seconds: seconds)),
+          )..start();
+          final callee = CallService(
+            fb,
+            media: _FakeMedia(),
+            now: () => base,
+          )..start();
+          addTearDown(caller.dispose);
+          addTearDown(callee.dispose);
+          expect(
+            await caller.placeCall(b, CallMedia(audio: true, video: video)),
+            CallSetupResult.submitted,
+          );
+          final offer = fa.sent.firstWhere(
+            (signal) => signal.type == CallSignalType.offer,
+          );
+          fb.onCallSignal!(a, CallSignal.tryDecode(offer.encode())!);
+          await pumpEventQueue();
+          expect(
+            callee.current?.status == CallStatus.ringing,
+            seconds == 0,
+            reason: 'current availability baseline, to be updated with the fix',
+          );
+        });
+      }
+    }
+  });
+
   for (final finishedCall in [false, true]) {
     test('disposing idle direct media leaves the group route alone '
         '(finishedCall=$finishedCall)', () async {

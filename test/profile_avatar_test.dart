@@ -108,6 +108,23 @@ void main() {
     ),
   );
 
+  for (final minutes in [2, 5, 30, 1440]) {
+    test('clock stand: owner updates an avatar after clock correction '
+        'of ${minutes}min', () async {
+      // A previous local revision was saved before the owner corrected the
+      // device clock. The next local operation must still supersede it.
+      final previous = ProfileAvatar(
+        DateTime.now().add(Duration(minutes: minutes)).millisecondsSinceEpoch,
+        bytes,
+      );
+      await messaging.applySelfAvatar(previous.encode());
+      final current = ProfileAvatar.decode(await messaging.setSelfAvatar(null));
+      expect(current, isNotNull);
+      expect(current!.updatedAt, greaterThan(previous.updatedAt));
+      expect(current.bytes, isNull);
+    });
+  }
+
   for (final mode in ['local update', 'mirrored update', 'clear']) {
     test(
       'new avatar bypasses only the previous value reply cooldown: $mode',
