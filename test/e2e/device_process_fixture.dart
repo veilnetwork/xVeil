@@ -11,10 +11,17 @@ import 'e2e_env.dart';
 import 'relay_cluster.dart';
 
 class ProcessDevice {
-  ProcessDevice({required this.label, required this.dir, required this.peers});
+  ProcessDevice({
+    required this.label,
+    required this.dir,
+    required this.peers,
+    this.adjustableApplicationClock = false,
+  });
   final String label;
   final Directory dir;
   final List<BootstrapPeerCfg> peers;
+  final bool adjustableApplicationClock;
+  var _clockSequence = 0;
   Process? _process;
   Future<int>? _exit;
   IOSink? _log;
@@ -55,11 +62,43 @@ class ProcessDevice {
     return result.stdout as String;
   }
 
+  /// Change the application clock of this owned test process only. The
+  /// native libraries, operating system and real application APIs are untouched.
+  Future<void> setApplicationClockOffset(Duration offset) async {
+    if (!adjustableApplicationClock || _process == null) {
+      throw StateError('application clock stand is not active');
+    }
+    final nonce = '${++_clockSequence}';
+    final request = File('${dir.path}/application-clock.new');
+    await request.writeAsString(jsonEncode({
+      'nonce': nonce,
+      'offsetSeconds': offset.inSeconds,
+    }));
+    await request.rename('${dir.path}/application-clock.json');
+    await waitUntil(() async {
+      final file = File('${dir.path}/application-clock-applied.json');
+      if (!await file.exists()) return false;
+      final response = jsonDecode(await file.readAsString()) as Map;
+      return response['nonce'] == nonce &&
+          response['offsetSeconds'] == offset.inSeconds;
+    }, what: '$label applied the application clock offset');
+  }
+
   Future<void> start() async {
     lastExitCode = null;
     await dir.create(recursive: true);
     final stopMarker = File('${dir.path}/stop-worker');
     if (await stopMarker.exists()) await stopMarker.delete();
+    if (adjustableApplicationClock) {
+      for (final name in [
+        'application-clock.new',
+        'application-clock.json',
+        'application-clock-applied.json',
+      ]) {
+        final file = File('${dir.path}/$name');
+        if (await file.exists()) await file.delete();
+      }
+    }
     final keyFile = File('${dir.path}/runtime/soak.key');
     if (await keyFile.exists()) await keyFile.delete();
     _key = null;
@@ -92,6 +131,8 @@ class ProcessDevice {
         'XVEIL_LOG_STDOUT': '1',
         'XVEIL_E2E_WORKER_HOOK_PORT': '$port',
         'XVEIL_E2E_WORKER_LABEL': label,
+        if (adjustableApplicationClock)
+          'XVEIL_E2E_WORKER_ADJUSTABLE_CLOCK': '1',
         'XVEIL_E2E_WORKER_DIR': dir.path,
         'XVEIL_E2E_WORKER_PEERS': jsonEncode([
           for (final p in peers)
@@ -231,6 +272,7 @@ class ProcessFleet {
   static Future<ProcessFleet> start(
     E2eGate gate, {
     List<String> labels = const ['A', 'B', 'C'],
+    bool adjustableApplicationClock = false,
   }) async {
     final root = await e2eTempRoot('xveil-process-');
     final cluster = await RelayCluster.start(
@@ -245,6 +287,7 @@ class ProcessFleet {
           label: label,
           dir: Directory('${root.path}/$label'),
           peers: cluster.bootstrapPeers,
+          adjustableApplicationClock: adjustableApplicationClock,
         );
         devices[label] = d;
         await d.start();

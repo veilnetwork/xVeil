@@ -527,3 +527,44 @@ within one test process. It does not establish native certificate/routing
 behavior under actual OS-clock drift, physical Android/Windows operation,
 or encoded audio/video reception after a call is answered. No production
 seed or release was modified.
+
+### Active media in independent application processes
+
+The same verified Veil/hidden-volume binaries were used with a fresh
+macOS media dylib built from the pinned Veil source, with only the
+synthetic test hooks enabled. The media source digest, media dylib and
+WebRTC archive hashes were verified. The separate worker fixture has
+an opt-in private clock control scoped to its owned temporary directory;
+it does not add an application HTTP endpoint or change the system/native
+clock. The worker's existing synthetic capture guard rejects an engine
+without test hooks, so no microphone or camera access is needed.
+
+Two full audio+video calls ran between independent Flutter/Veil
+processes. The first required direct P2P on both ends; the second
+disallowed P2P and required relay on both ends. Each call stayed active
+through all 14 positive/negative application wall-clock corrections.
+For each of 28 route/offset combinations, the test verified the original
+call ID and media-engine epoch, more than five additional received audio
+RTP packets and additional decoded remote video frames on each endpoint
+after correction, fresh native audio reception and a non-stalled worker.
+The relay call also started with the callee's application clock ten years
+ahead; both calls ended on both endpoints while clocks differed.
+
+`application_clock_media_process_e2e_test.dart` passed in 93 seconds.
+Both worker processes, their Flutter testers, the parent tester and all
+three relays were verified exited. Static analysis passed. Reproduce with
+the base native gates and the verified synthetic media gate from the
+E2E README:
+
+```sh
+TMPDIR=/private/tmp/ XVEIL_E2E_SYNTHETIC_MEDIA=1 VEIL_MEDIA_TEST_VIDEO=1 \
+  flutter test --no-pub test/e2e/application_clock_media_process_e2e_test.dart
+```
+
+The results demonstrate media packet/frame continuity and call state
+while the application's wall clock differs or changes. They do not
+measure subjective sound/image quality or simulate native OS-clock
+correction: the C++/Rust timestamps and the local native ABI boundary
+use the real host calendar. Physical Windows/Android devices and
+signed native discovery/authorization under OS-clock drift still require
+separate verification. No release, seed deployment or system clock changes.

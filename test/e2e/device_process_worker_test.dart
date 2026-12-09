@@ -166,6 +166,8 @@ void main() {
             ),
           )
           .toList();
+      final adjustableClock = env['XVEIL_E2E_WORKER_ADJUSTABLE_CLOCK'] == '1';
+      var applicationClockOffset = Duration.zero;
       E2eDevice? device;
       StandCpuProfile? cpuProfile;
       StandStorageTimeline? storageTimeline;
@@ -177,6 +179,9 @@ void main() {
             dir: dir,
             bootstrapPeers: peers,
             anonymous: env['XVEIL_E2E_ANONYMOUS'] == '1',
+            wallClock: adjustableClock
+                ? () => DateTime.now().add(applicationClockOffset)
+                : null,
           );
           expect(
             device!.messaging.isAnonymousIdentity,
@@ -196,6 +201,24 @@ void main() {
           );
           while (!await File('${dir.path}/stop-worker').exists() &&
               !device!.rebootRequested) {
+            if (adjustableClock) {
+              final clock = File('${dir.path}/application-clock.json');
+              if (await clock.exists()) {
+                final request = jsonDecode(await clock.readAsString()) as Map;
+                await clock.delete();
+                final seconds = request['offsetSeconds'];
+                if (seconds is! int || seconds.abs() > 3650 * 86400) {
+                  throw StateError('invalid application clock stand offset');
+                }
+                applicationClockOffset = Duration(seconds: seconds);
+                final response = File('${dir.path}/application-clock-applied.new');
+                await response.writeAsString(jsonEncode({
+                  'nonce': request['nonce'],
+                  'offsetSeconds': seconds,
+                }));
+                await response.rename('${dir.path}/application-clock-applied.json');
+              }
+            }
             // Private fixture control, never part of the application's API.
             // Read state through the live owner; parents must not open its
             // encrypted container while this worker holds the handle.

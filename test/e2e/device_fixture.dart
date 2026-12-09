@@ -253,6 +253,7 @@ class E2eDevice {
     required Directory dir,
     required List<BootstrapPeerCfg> bootstrapPeers,
     bool anonymous = false,
+    DateTime Function()? wallClock,
   }) async {
     if (!gate.enabled ||
         !ensureHiddenVolumeLoaded(dylibPath: gate.hiddenVolumeDylib) ||
@@ -270,6 +271,7 @@ class E2eDevice {
       bootstrapPeers: bootstrapPeers,
       dylibPath: gate.veilDylib!,
       anonymous: anonymous,
+      wallClock: wallClock,
     );
     await dir.create(recursive: true);
     try {
