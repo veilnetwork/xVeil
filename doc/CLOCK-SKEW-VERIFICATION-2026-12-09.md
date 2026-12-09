@@ -821,3 +821,26 @@ analysis passed. Actual native/system-clock validity, originating
 cloud updates on a far-skewed device, and shared-document/capability
 registry behavior are separate concerns. No release or public seed
 changes.
+
+### Native recovery pacing for unanswered sends
+
+Native Veil's process-local unanswered-send recovery tracker took
+Unix seconds from the sender. A calendar correction could therefore
+distort the local minimum age, recovery window and rest period.
+The tracker now owns a monotonic elapsed-clock origin and accepts no
+calendar value at its production call sites. Its limits and recovery
+actions are unchanged. Document/certificate validity is evaluated
+separately in the protocol calendar domain, not with the elapsed clock.
+
+Six focused elapsed-time tracker cases (including an elapsed origin of
+zero) passed, as did all 18 related local runtime-state tests, seven
+send/ad tests and seven suspension tests (32 distinct tests).
+The CLI and full embedded FFI were rebuilt together from the clean Veil
+revision `f6877c8eee3d2ac96c356f1c2c0a83e3f2d436a7` with the established
+embedded and packet-tunnel features. The exported embedded-node symbol
+and artifact hashes were verified before starting the stand. All
+fourteen application-clock offsets passed again in the real native
+message/ringing test (78 seconds). The tester and all three relays
+exited. This proves ordinary delivery regression and local elapsed
+recovery pacing; it does not constitute an OS-calendar test of signed
+native protocol validity. No release or production seed changes.
