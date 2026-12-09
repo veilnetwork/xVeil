@@ -454,6 +454,8 @@ class CallService {
   final DateTime Function() _elapsedNow;
   DateTime? _callStartedElapsed;
   DateTime? _callConnectedElapsed;
+  int _lastLocalStateOrderMs = 0;
+  bool _peerStateOrderSeen = false;
   DateTime get _callReceiveFloor =>
       _callConnectedElapsed ?? _callStartedElapsed ?? _elapsedNow();
   final CallMediaController? _media;
@@ -1287,7 +1289,7 @@ class CallService {
     }
   }
 
-  /// sentAtMs of the newest peer renegotiate applied to the current call —
+  /// Sender state order of the newest peer renegotiate applied to the current call —
   /// re-drives and out-of-order deliveries fold strictly-newer (an old
   /// re-driven media set must never regress a newer one). Reset per call.
   int _lastRenegotiateAtMs = 0;
@@ -2339,9 +2341,15 @@ class CallService {
         live.isLive &&
         live.callId == sig.callId &&
         live.peer == peer) {
+      if (sig.isOrderedStateControl && sig.onBehalfOf == null) {
+        // One sender's state stream cannot switch back to the wall-clock
+        // ordering domain after it has started using elapsed order.
+        if (_peerStateOrderSeen && sig.stateOrderMs == null) return;
+        if (sig.stateOrderMs != null) _peerStateOrderSeen = true;
+      }
       _recordPeerActivity(sig);
       _foldPeerCapture(sig);
-      final at = sig.sentAtMs;
+      final at = sig.stateStamp;
       if (sig.type == CallSignalType.health &&
           at != null &&
           (_lastPeerHealthAtMs == null || at > _lastPeerHealthAtMs!)) {
@@ -2389,7 +2397,7 @@ class CallService {
         // A local upgrade does not prove the peer received our readiness.
         // Its authenticated, dated heartbeat does. Reject old route reports
         // so a delayed direct beat cannot suppress retries after a relay beat.
-        final at = sig.sentAtMs;
+        final at = sig.stateStamp;
         if (live != null &&
             live.isLive &&
             live.callId == sig.callId &&
@@ -2447,7 +2455,7 @@ class CallService {
       case CallSignalType.transportInfo:
         final routeCall = _current;
         if (routeCall?.callId == sig.callId && routeCall?.peer == peer) {
-          final at = sig.sentAtMs;
+          final at = sig.stateStamp;
           if (at != null) {
             if (at <= _lastTransportInfoAtMs || at < _lastPeerRouteHealthAtMs) {
               break;
@@ -2462,7 +2470,7 @@ class CallService {
             upgrade.callId == sig.callId &&
             upgrade.peer == peer &&
             _canUpgradeP2P(upgrade) &&
-            (!_lateP2PNeedsDatedReadiness || sig.sentAtMs != null) &&
+            (!_lateP2PNeedsDatedReadiness || sig.stateStamp != null) &&
             sig.protocolVersion >= kCallLateP2PUpgradeMinVersion &&
             sig.transport?.kind == CallTransportKind.p2p) {
           // A relay announcement can be queued while the native direct
@@ -2474,8 +2482,8 @@ class CallService {
           if (_pendingRelayCallId == sig.callId &&
               _pendingRelayPeer == peer &&
               pendingAt != null &&
-              sig.sentAtMs != null &&
-              sig.sentAtMs! > pendingAt) {
+              sig.stateStamp != null &&
+              sig.stateStamp! > pendingAt) {
             _pendingRelayCallId = null;
             _pendingRelayPeer = null;
             _pendingRelayAtMs = null;
@@ -2508,7 +2516,7 @@ class CallService {
             requested == CallTransportKind.relay) {
           _pendingRelayCallId = sig.callId;
           _pendingRelayPeer = peer;
-          _pendingRelayAtMs = sig.sentAtMs;
+          _pendingRelayAtMs = sig.stateStamp;
         } else if (c != null &&
             c.callId == sig.callId &&
             c.peer == peer &&
@@ -2524,7 +2532,7 @@ class CallService {
             // following the peer's fallback. The native route may be pending.
             _pendingRelayCallId = sig.callId;
             _pendingRelayPeer = peer;
-            _pendingRelayAtMs = sig.sentAtMs;
+            _pendingRelayAtMs = sig.stateStamp;
           } else {
             // A committed direct route can still be repeating readiness.
             // Waiting for that send could strand recovery on the old path.
@@ -2544,7 +2552,7 @@ class CallService {
   }
 
   void _recordPeerActivity(CallSignal signal) {
-    final at = signal.sentAtMs;
+    final at = signal.stateStamp;
     if (signal.type == CallSignalType.health && at != null) {
       // Use recent duplicates rather than a timestamp floor. A genuine
       // heartbeat must still count after the sender's wall clock moves back.
@@ -2619,7 +2627,7 @@ class CallService {
     if (capture == null) return;
     final c = _current;
     if (c == null) return;
-    final at = sig.sentAtMs ?? 0;
+    final at = sig.stateStamp ?? 0;
     if (c.peerCapture != null && at < c.peerCaptureAtMs) return;
     if (c.peerCapture != null &&
         c.peerCapture!.audio == capture.audio &&
@@ -2641,8 +2649,8 @@ class CallService {
 
   /// Mid-call media change from the peer (their screen share started/ended).
   /// Advisory: folds the new media set into the call so the UI reflects it.
-  /// Durable re-drives / out-of-order deliveries apply strictly-newer-by-
-  /// sentAt only ([_lastRenegotiateAtMs]) — a re-driven stale set must never
+  /// Durable re-drives / out-of-order deliveries use the sender's
+  /// logical order (legacy timestamp otherwise; [_lastRenegotiateAtMs]) — a re-driven stale set must never
   /// overwrite a newer one.
   void _onRenegotiate(NodeId peer, CallSignal sig) {
     final c = _current;
@@ -2650,7 +2658,7 @@ class CallService {
       return;
     }
     final media = sig.media;
-    final at = sig.sentAtMs;
+    final at = sig.stateStamp;
     if (media == null || media.isEmpty || at == null) return;
     if (at <= _lastRenegotiateAtMs) return; // stale or duplicate re-drive
     _lastRenegotiateAtMs = at;
@@ -3071,7 +3079,7 @@ class CallService {
   }
 
   void _notePeerDirectLoss(Call call, CallSignal signal) {
-    final at = signal.sentAtMs;
+    final at = signal.stateStamp;
     if (signal.transport?.kind != CallTransportKind.p2p ||
         signal.onBehalfOf != null ||
         signal.mediaRepairRequested ||
@@ -3112,7 +3120,7 @@ class CallService {
 
   void _notePeerRelay(Call call, CallSignal signal) {
     if (_peerRelayWake != _PeerRelayWake.available ||
-        signal.sentAtMs == null ||
+        signal.stateStamp == null ||
         signal.transport?.kind != CallTransportKind.relay ||
         signal.p2pUpgradeAllowed == null ||
         call.status != CallStatus.active ||
@@ -3952,14 +3960,14 @@ class CallService {
     // Signal over the durable lanes, but let the media route queue run while
     // the outbox is busy. The native candidate still needs sealed peer proof.
     // Date the announcement before contact lookup or storage can delay it.
-    final signal = CallSignal(
+    final signal = _stampStateControl(CallSignal(
       callId: call.callId,
       type: CallSignalType.transportInfo,
       transport: CallTransportProposal(route),
       p2pUpgradeAllowed: direct ? null : _lateP2PConsent,
       sentAtMs: _now().millisecondsSinceEpoch,
       protocolVersion: _signalProtocolVersion,
-    );
+    ));
     if (mirrorOnMedia &&
         !_disposed &&
         _current?.callId == call.callId &&
@@ -4415,12 +4423,36 @@ class CallService {
   /// must not move these controls into that unrelated conversation. The
   /// receiver still matches the exact call id and saved answering peer.
   /// Sibling fan-out remains device-addressed through onBehalfOf.
+  CallSignal _stampStateControl(CallSignal signal) {
+    final call = _current;
+    if (!signal.isOrderedStateControl ||
+        signal.onBehalfOf != null ||
+        signal.stateOrderMs != null ||
+        call == null ||
+        call.callId != signal.callId) {
+      return signal;
+    }
+    final now = _elapsedNow();
+    final origin = _callStartedElapsed ?? now;
+    final candidate = call.startedAt.millisecondsSinceEpoch +
+        now.difference(origin).inMilliseconds;
+    final order = candidate > _lastLocalStateOrderMs
+        ? candidate
+        : _lastLocalStateOrderMs + 1;
+    _lastLocalStateOrderMs = order;
+    return signal.copyWith(
+      sentAtMs: signal.sentAtMs ?? _now().millisecondsSinceEpoch,
+      stateOrderMs: order,
+    );
+  }
+
   Future<void> _sendCallSignal(
     NodeId peer,
     CallSignal signal, {
     bool allowCompactHealth = true,
     bool Function()? admitHealth,
   }) {
+    signal = _stampStateControl(signal);
     final call = _current;
     if (call != null &&
         call.callId == signal.callId &&
@@ -4930,6 +4962,11 @@ class CallService {
     if (_current?.callId != call.callId) {
       _callStartedElapsed = _elapsedNow();
       _callConnectedElapsed = null;
+      _lastLocalStateOrderMs = 0;
+      _peerStateOrderSeen = false;
+    }
+    if (_current?.peer != call.peer || _current?.peerDevice != call.peerDevice) {
+      _peerStateOrderSeen = false;
     }
     if (call.connectedAt != null && _callConnectedElapsed == null) {
       _callConnectedElapsed = _elapsedNow();

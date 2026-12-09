@@ -1926,6 +1926,36 @@ void main() {
     },
   );
 
+  test('same-tick capture and route controls keep distinct durable ids', () async {
+    final messaging = MessagingService(transport, storage);
+    addTearDown(messaging.dispose);
+    const at = 1000;
+    for (final type in [CallSignalType.renegotiate, CallSignalType.transportInfo]) {
+      for (final order in [2000, 2001]) {
+        await messaging.sendCallSignal(
+          peer,
+          CallSignal(
+            callId: 'same-tick',
+            type: type,
+            sentAtMs: at,
+            stateOrderMs: order,
+            media: type == CallSignalType.renegotiate
+                ? const CallMedia(audio: true, video: true) : null,
+            transport: type == CallSignalType.transportInfo
+                ? const CallTransportProposal(CallTransportKind.relay) : null,
+          ),
+        );
+      }
+    }
+    final frames = await storage.pendingOutboxFrames();
+    expect(frames, hasLength(4));
+    expect(frames.map((f) => f.frameId).toSet(), hasLength(4));
+    final decoded = frames.map((f) =>
+        CallSignal.tryDecode(WireEnvelope.decode(f.wire).body)!).toList();
+    expect(decoded.map((s) => s.sentAtMs), everyElement(at));
+    expect(decoded.map((s) => s.stateOrderMs), unorderedEquals([2000, 2001, 2000, 2001]));
+  });
+
   test(
     'durable call dispatch and dedup progress while its device ACK is held',
     () async {

@@ -1078,10 +1078,10 @@ class _MessagingRealtimeControl {
     // method says so — and a shared id meant the first sibling took the only
     // durable row while the others got a live leg that is not awaited.
     final frameId = stamped.type == CallSignalType.transportInfo
-        ? 'call:${signal.callId}:${signal.type.name}:${stamped.sentAtMs}'
+        ? 'call:${signal.callId}:${signal.type.name}:${stamped.stateStamp}'
               ':${stamped.transport?.kind.index}:${peer.hex}'
         : stamped.type == CallSignalType.renegotiate
-        ? 'call:${signal.callId}:${signal.type.name}:${stamped.sentAtMs}'
+        ? 'call:${signal.callId}:${signal.type.name}:${stamped.stateStamp}'
               ':${peer.hex}'
         : 'call:${signal.callId}:${signal.type.name}:${peer.hex}';
     final canPublish = stamped.type == CallSignalType.offer

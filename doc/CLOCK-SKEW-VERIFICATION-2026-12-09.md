@@ -338,3 +338,28 @@ an application/media simulation rather than a physical call or native
 transport interoperability test. Remote signed state ordering, certificate
 validity and native delivery lifetime remain separate work. No release,
 seed deployment or host clock change.
+
+### Direct-call ordered state controls
+
+The active sender now assigns a strictly increasing elapsed order to
+health, renegotiation and transport-state controls, including consecutive
+same-tick operations. The legacy wall timestamp is still serialized
+separately for freshness/expiry. The new order is additive on the wire,
+bound to the existing call and its sender; there is no change to transport
+authentication, offer admission, route qualification or terminal control.
+Receivers use the order of the updated sender, and retain timestamp ordering
+for legacy senders. After observing ordered state, an unsequenced state
+copy from that same call/endpoint cannot replace it. Compact and durable
+copies of a single route announcement retain the same order.
+
+Durable route/renegotiation identifiers and route supersession follow
+logical order, while the expiry predicate still uses the original wall
+timestamp. The 14 two-service clock cases exercise normal mute/unmute and
+screen start/stop through the wire, including both directions of clock
+correction and delayed previous snapshots. Regression tests also cover
+same-tick durable IDs and route queue supersession after a correction.
+755 relevant tests pass and analyzer is clean. Both updated peers use the
+new state ordering; older receiving builds keep the old ordering behavior.
+The native delivery TTL, group admission and durable outgoing expiry after
+a local clock change are not established by this test. No release or seed
+changes.

@@ -480,6 +480,7 @@ class CallSignal {
     this.offerCheckToken,
     this.protocolVersion = kCallSignalProtocolVersion,
     this.sentAtMs,
+    this.stateOrderMs,
   });
 
   /// Stable id shared by every signal of one call (offer through end). Both
@@ -593,6 +594,19 @@ class CallSignal {
   /// Sender wall-clock (Unix ms) — for ring-timeout / stale-signal handling.
   final int? sentAtMs;
 
+  /// Sender-local order for active capture and route state. It advances on
+  /// the call's elapsed clock, not on calendar corrections. The original
+  /// wall timestamp remains available for freshness/expiry and older peers.
+  final int? stateOrderMs;
+
+  bool get isOrderedStateControl =>
+      type == CallSignalType.health ||
+      type == CallSignalType.renegotiate ||
+      type == CallSignalType.transportInfo;
+
+  int? get stateStamp =>
+      isOrderedStateControl ? stateOrderMs ?? sentAtMs : sentAtMs;
+
   /// Types accepted from the call-key-authenticated media control lane.
   /// A relay settlement carries only the committed route and upgrade consent.
   bool get isEphemeralCallControl {
@@ -643,6 +657,7 @@ class CallSignal {
     String? onBehalfOf,
     String? replyDevice,
     int? sentAtMs,
+    int? stateOrderMs,
   }) => CallSignal(
     callId: callId,
     type: type ?? this.type,
@@ -666,6 +681,7 @@ class CallSignal {
     offerCheckToken: offerCheckToken,
     protocolVersion: protocolVersion,
     sentAtMs: sentAtMs ?? this.sentAtMs,
+    stateOrderMs: stateOrderMs ?? this.stateOrderMs,
   );
 
   Map<String, dynamic> toJson() => {
@@ -693,6 +709,7 @@ class CallSignal {
     if (offerCheckToken != null) 'ot': offerCheckToken,
     'v': protocolVersion,
     if (sentAtMs != null) 'ts': sentAtMs,
+    if (stateOrderMs != null) 'so': stateOrderMs,
   };
 
   /// The string that goes in the `WireKind.callSignal` envelope body.
@@ -704,13 +721,22 @@ class CallSignal {
       if (j is! Map<String, dynamic>) return null;
       final callId = j['c'] as String?;
       if (callId == null || callId.isEmpty) return null;
+      final type = _enumFromIndex(
+        CallSignalType.values, j['k'], CallSignalType.unknown,
+      );
+      final order = j['so'];
+      if (order != null &&
+          (order is! int || order <= 0 || order > 9007199254740991 ||
+              j['ts'] is! int ||
+              (type != CallSignalType.health &&
+               type != CallSignalType.renegotiate &&
+               type != CallSignalType.transportInfo) ||
+              j['ob'] != null)) {
+        return null;
+      }
       return CallSignal(
         callId: callId,
-        type: _enumFromIndex(
-          CallSignalType.values,
-          j['k'],
-          CallSignalType.unknown,
-        ),
+        type: type,
         media: j['m'] == null
             ? null
             : CallMedia.fromJson((j['m'] as Map).cast<String, dynamic>()),
@@ -746,6 +772,7 @@ class CallSignal {
         offerCheckToken: j['ot'] as String?,
         protocolVersion: (j['v'] as num?)?.toInt() ?? 1,
         sentAtMs: (j['ts'] as num?)?.toInt(),
+        stateOrderMs: order as int?,
       );
     } catch (_) {
       return null;

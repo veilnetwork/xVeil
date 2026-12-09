@@ -87,6 +87,73 @@ void main() {
     }
   });
 
+  for (final seconds in clockStandOffsets) {
+    test('clock stand: capture and screen order survive clock correction $seconds',
+        () async {
+      final a = NodeId.fromHex('1' * 64);
+      final b = NodeId.fromHex('2' * 64);
+      final base = DateTime.utc(2026, 12, 9);
+      var wall = base;
+      var elapsed = base;
+      final fa = _FakeMessaging()..readLocalDevice = () async => a;
+      final fb = _FakeMessaging()..readLocalDevice = () async => b;
+      final caller = CallService(
+        fa, media: _FakeMedia(), now: () => wall, elapsedNow: () => elapsed,
+      )..start();
+      final callee = CallService(
+        fb, media: _FakeMedia(), now: () => base, elapsedNow: () => elapsed,
+      )..start();
+      addTearDown(caller.dispose);
+      addTearDown(callee.dispose);
+      await caller.placeCall(b, const CallMedia(audio: true, video: true));
+      fb.onCallSignal!(a, fa.sent.firstWhere((s) => s.type == CallSignalType.offer));
+      await pumpEventQueue();
+      await callee.accept();
+      fa.onCallSignal!(b, fb.sent.firstWhere((s) => s.type == CallSignalType.answer));
+      await pumpEventQueue();
+      expect(caller.current?.status, CallStatus.active);
+      expect(callee.current?.status, CallStatus.active);
+
+      Future<CallSignal> deliverLatest(CallSignalType type) async {
+        final signal = CallSignal.tryDecode(
+          fa.sent.lastWhere((s) => s.type == type).encode(),
+        )!;
+        fb.onCallSignal!(a, signal);
+        await pumpEventQueue();
+        return signal;
+      }
+
+      await caller.setMicEnabled(false);
+      final muted = await deliverLatest(CallSignalType.health);
+      expect(callee.current?.peerMicOff, isTrue);
+      wall = wall.add(Duration(seconds: seconds));
+      elapsed = elapsed.add(const Duration(milliseconds: 10));
+      await caller.setMicEnabled(true);
+      final unmuted = await deliverLatest(CallSignalType.health);
+      expect(callee.current?.peerMicOff, isFalse);
+      expect(unmuted.stateOrderMs!, greaterThan(muted.stateOrderMs!));
+      expect(unmuted.sentAtMs, wall.millisecondsSinceEpoch);
+
+      await caller.setScreenShareEnabled(true);
+      final sharing = await deliverLatest(CallSignalType.renegotiate);
+      expect(callee.current?.media.screen, isTrue);
+      // Two consecutive operations in the same elapsed tick still order,
+      // even if the displayed clock is corrected in the opposite direction.
+      wall = wall.subtract(Duration(seconds: seconds * 2));
+      await caller.setScreenShareEnabled(false);
+      final stopped = await deliverLatest(CallSignalType.renegotiate);
+      expect(callee.current?.media.screen, isFalse);
+      expect(stopped.stateOrderMs!, greaterThan(sharing.stateOrderMs!));
+      // Deliver the previously sent snapshots late, as an ordinary delayed
+      // overlay copy. They cannot roll back the latest state.
+      fb.onCallSignal!(a, sharing);
+      fb.onCallSignal!(a, muted);
+      await pumpEventQueue();
+      expect(callee.current?.media.screen, isFalse);
+      expect(callee.current?.peerMicOff, isFalse);
+    });
+  }
+
   test('clock stand: cancelling a call while freshness is checked', () async {
     final a = NodeId.fromHex('1' * 64);
     final b = NodeId.fromHex('2' * 64);
@@ -2655,6 +2722,7 @@ void main() {
                       CallTransportKind.p2p,
                     ),
                     sentAtMs: decoded.sentAtMs,
+                    stateOrderMs: decoded.stateOrderMs! - 1,
                   ),
                 );
               }
@@ -2662,7 +2730,7 @@ void main() {
               receiverWire.onCallSignal!(other, decoded);
               receiverWire.onCallSignal!(
                 peer,
-                decoded.copyWith(sentAtMs: decoded.sentAtMs! - 1),
+                decoded.copyWith(stateOrderMs: decoded.stateOrderMs! - 2),
               );
               expect(receiverMedia.switches, isEmpty);
               if (probeInFlight) {

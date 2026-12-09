@@ -120,17 +120,19 @@ void main() {
     CallTransportKind route = CallTransportKind.relay,
     bool? upgrade,
     CallMedia? capture,
+    int? order,
   }) async {
     final to = destination ?? peer;
     final signal = CallSignal(
       callId: call,
       type: CallSignalType.transportInfo,
       sentAtMs: stamp,
+      stateOrderMs: order,
       transport: CallTransportProposal(route),
       p2pUpgradeAllowed: upgrade,
       capture: capture,
     );
-    final id = 'call:$call:transportInfo:$stamp:${route.index}:${to.hex}';
+    final id = 'call:$call:transportInfo:${order ?? stamp}:${route.index}:${to.hex}';
     final wire = WireEnvelope.callSignal(
       signal.encode(),
     ).withFrameId(id).encode();
@@ -157,6 +159,17 @@ void main() {
       );
     },
   );
+
+  test('route cleanup uses logical order after a wall correction', () async {
+    final old = await queue(now - 1000, order: 10);
+    final latest = await queue(
+      now - 3000, order: 11, route: CallTransportKind.p2p,
+    );
+    await service.debugFlushOutboxFrames();
+    expect((await storage.pendingOutboxFrames()).map((f) => f.frameId),
+        [latest.frameId]);
+    expect(transport.sent.map((e) => e.frameId), isNot(contains(old.frameId)));
+  });
 
   test('a restored cancellation withdraws only its own call offer', () async {
     Future<String> enqueue(NodeId to, String call, CallSignalType type) async {

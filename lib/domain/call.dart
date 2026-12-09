@@ -166,7 +166,7 @@ class Call {
   /// than accusing the person of being muted.
   final CallMedia? peerCapture;
 
-  /// Sender timestamp of the newest posture folded into [peerCapture]. Signals
+  /// Sender state order (legacy timestamp otherwise) folded into [peerCapture]. Signals
   /// can overtake each other on the overlay, and an older one arriving late
   /// must not restore a microphone the peer has already turned off.
   final int peerCaptureAtMs;

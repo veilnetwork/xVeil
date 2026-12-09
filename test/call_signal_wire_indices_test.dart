@@ -46,6 +46,23 @@ void main() {
     );
   });
 
+  test('state order is separate from the wall timestamp on a wire round trip', () {
+    const signal = CallSignal(
+      callId: 'call',
+      type: CallSignalType.health,
+      sentAtMs: 1000,
+      stateOrderMs: 2000,
+    );
+    final back = CallSignal.tryDecode(signal.encode())!;
+    expect(back.sentAtMs, 1000);
+    expect(back.stateStamp, 2000);
+    expect(back.copyWith(sentAtMs: 500).stateStamp, 2000);
+    const legacy = CallSignal(
+      callId: 'call', type: CallSignalType.health, sentAtMs: 1000,
+    );
+    expect(CallSignal.tryDecode(legacy.encode())!.stateStamp, 1000);
+  });
+
   test('askVideoOff survives a round trip', () {
     final sig = CallSignal(
       callId: 'c1',

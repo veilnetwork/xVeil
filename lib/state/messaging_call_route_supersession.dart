@@ -1,6 +1,6 @@
 part of 'messaging_core.dart';
 
-({String call, int stamp, bool? upgrade})? _queuedCallRoute(OutboxFrame frame) {
+({String call, int stamp, int sentAtMs, bool? upgrade})? _queuedCallRoute(OutboxFrame frame) {
   if (frame.wire.length > 4096 ||
       !frame.frameId.startsWith('call:') ||
       !frame.frameId.contains(':transportInfo:')) {
@@ -18,7 +18,7 @@ part of 'messaging_core.dart';
     final body = jsonDecode(envelope.body);
     if (body is! Map<String, dynamic> ||
         body.keys.any(
-          (k) => !const {'c', 'k', 't', 'pu', 'v', 'ts'}.contains(k),
+          (k) => !const {'c', 'k', 't', 'pu', 'v', 'ts', 'so'}.contains(k),
         )) {
       return null;
     }
@@ -28,11 +28,13 @@ part of 'messaging_core.dart';
       return null;
     }
     final signal = CallSignal.tryDecode(envelope.body);
-    final stamp = signal?.sentAtMs;
+    final stamp = signal?.stateStamp;
+    final sentAt = signal?.sentAtMs;
     final route = signal?.transport;
     if (signal == null ||
         signal.type != CallSignalType.transportInfo ||
         stamp == null ||
+        sentAt == null ||
         stamp < 0 ||
         route == null ||
         !const {
@@ -47,6 +49,7 @@ part of 'messaging_core.dart';
     return (
       call: signal.callId,
       stamp: stamp,
+      sentAtMs: sentAt,
       upgrade: signal.p2pUpgradeAllowed,
     );
   } catch (_) {
@@ -66,7 +69,7 @@ Future<void> _retireSupersededCallRoutes(
   final groups =
       <
         (String, String),
-        List<({OutboxFrame frame, int stamp, bool? upgrade})>
+        List<({OutboxFrame frame, int stamp, int sentAtMs, bool? upgrade})>
       >{};
   for (final frame in pending) {
     if (!snapshot.contains(frame.peerHex, frame.frameId)) continue;
@@ -75,6 +78,7 @@ Future<void> _retireSupersededCallRoutes(
     groups.putIfAbsent((frame.peerHex, route.call), () => []).add((
       frame: frame,
       stamp: route.stamp,
+      sentAtMs: route.sentAtMs,
       upgrade: route.upgrade,
     ));
   }
@@ -82,7 +86,7 @@ Future<void> _retireSupersededCallRoutes(
   for (final rows in groups.values) {
     if (owner._disposed || attempts >= 4) break;
     final latest = rows.reduce((a, b) => a.stamp >= b.stamp ? a : b);
-    if (owner._now().millisecondsSinceEpoch - latest.stamp >
+    if (owner._now().millisecondsSinceEpoch - latest.sentAtMs >
             _MessagingOutbox._callSignalTtl.inMilliseconds ||
         !snapshot.contains(latest.frame.peerHex, latest.frame.frameId)) {
       continue;
