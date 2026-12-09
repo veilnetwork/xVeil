@@ -127,9 +127,10 @@ and contain letters, digits or hyphens (no trailing hyphen). Reject invalid
 names rather than silently mapping them to production. No clock input is
 used in the new named-point derivations.
 
-The first Veil implementation provides the shared type and permanent point
-derivation tests. These primitives are not yet selected by runtime discovery.
-The deployment migration must cover both clients and announcing seeds.
+The first Veil implementation provided the shared type and permanent point
+derivation tests. The next implementation cycle selects them in the native
+DHT and Nostr runtime. The deployment migration must still cover both clients
+and announcing seeds.
 
 Requirements for runtime/config integration:
 
@@ -154,3 +155,38 @@ Requirements for runtime/config integration:
   Check fresh installs, existing clients, disabled discovery methods, and
   a running process whose wall clock changes. No production rollout in this
   implementation cycle.
+
+### Native runtime configuration and optional meeting-point key
+
+The native config admits a separate public-discovery namespace:
+
+```toml
+[rendezvous]
+name = "lab-2026"
+key = ""
+legacy = false
+```
+
+If omitted the name is the build's existing production or testnet name,
+the key is empty and legacy compatibility is enabled for migration.
+A nonempty key chooses a separate permanent point within the name. No lookup
+or publication of the old or empty-key public point is performed for that
+scope. Custom names also do not fall back to the legacy default.
+The key is exact UTF-8 (up to 256 bytes), stored in local config, and omitted
+from Debug output. It is not a membership credential or encryption password;
+manual peers, remembered peers and other explicitly enabled discovery
+mechanisms still follow their existing policies. Separate actual networks
+must retain independent transport and identity authentication. No private
+network's configured-only discovery policy changes.
+
+The native runtime now uses the permanent point even in compatibility mode.
+The legacy flag exists only for the original empty-key production/testnet
+rollout. DHT lookup with legacy disabled does not require a calendar reading.
+Nostr's TLS and event timestamps, certificate checks and an intentionally
+configured announcement schedule remain time-dependent.
+
+Validated point selection and configuration persistence, including reset to
+empty key, at the requested ±2 minutes, ±1 hour, ±1 day, ±1 year and ±10 years.
+Native discovery regression tests passed and the CLI compiled. No live seed
+deployment, no real public-index probes, and no xVeil settings UI in this
+cycle.
