@@ -1026,6 +1026,12 @@ class _MessagingRealtimeControl {
   }) async {
     if (_owner._disposed || admitHealth?.call() == false) return;
     final outbox = _owner._outbox;
+    final stamped = signal.sentAtMs == null
+        ? signal.copyWith(sentAtMs: _owner._now().millisecondsSinceEpoch)
+        : signal;
+    final transientDeadline = outbox._projectTransientDeadline(
+      stamped.sentAtMs!, _MessagingOutbox._callSignalTtl,
+    );
     final withdrawn = OutboxFrame.callOfferWithdrawnBy(signal, peer.hex);
     if (withdrawn != null) outbox._withdrawCallOffer(peer.hex, withdrawn);
     // MY OWN DEVICE, same shape as [sendP2PEndpoints]: the call fan-out's
@@ -1054,9 +1060,6 @@ class _MessagingRealtimeControl {
       }
     }
     if (_owner._disposed || admitHealth?.call() == false) return;
-    final stamped = signal.sentAtMs == null
-        ? signal.copyWith(sentAtMs: _owner._now().millisecondsSinceEpoch)
-        : signal;
     devLog(
       () =>
           'xVeil[call-sig]: out type=${stamped.type.name} '
@@ -1103,6 +1106,7 @@ class _MessagingRealtimeControl {
       startLiveBeforeEnqueue: true,
       waitForFastRetry: !_racesCallPaths,
       canPublish: canPublish,
+      transientDeadline: transientDeadline,
     );
   }
 

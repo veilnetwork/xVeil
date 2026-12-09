@@ -345,6 +345,44 @@ void main() {
     );
   });
 
+  test('call retry expiry is anchored before a held consent read', () async {
+    final blocked = _BlockingContactStorage();
+    await blocked.open(password: 'pw', createIfMissing: true);
+    await blocked.upsertContact(Contact(nodeId: peer, status: ContactStatus.accepted));
+    final base = DateTime.utc(2026, 12, 9);
+    var wall = base;
+    var elapsed = base;
+    final messaging = MessagingService(
+      transport, blocked, now: () => wall, retryNow: () => elapsed,
+    );
+    addTearDown(() async {
+      if (!blocked.releaseRead.isCompleted) blocked.releaseRead.complete();
+      await messaging.dispose();
+      await blocked.close();
+    });
+    blocked.blockReads = true;
+    final sending = messaging.sendCallSignal(
+      peer, const CallSignal(callId: 'consent-clock', type: CallSignalType.offer),
+    );
+    await blocked.readEntered.future;
+    wall = wall.add(const Duration(days: 3650));
+    elapsed = elapsed.add(const Duration(seconds: 10));
+    blocked.releaseRead.complete();
+    await sending;
+    expect(await blocked.pendingOutboxFrames(), hasLength(1));
+
+    elapsed = elapsed.add(const Duration(seconds: 20));
+    await messaging.debugFlushOutboxFrames();
+    await pumpEventQueue();
+    expect(await blocked.pendingOutboxFrames(), hasLength(1));
+
+    wall = base.subtract(const Duration(days: 3650));
+    elapsed = base.add(const Duration(minutes: 2, seconds: 1));
+    await messaging.debugFlushOutboxFrames();
+    await pumpEventQueue();
+    expect(await blocked.pendingOutboxFrames(), isEmpty);
+  });
+
   for (final retireDuringRead in [false, true]) {
     test('handover health checks admission after reading consent '
         '(retired=$retireDuringRead)', () async {

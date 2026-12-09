@@ -38,6 +38,7 @@ class _ReplicationSliceAcks {
 class _OutboxFlushSnapshot {
   final _candidates = <String>{};
   Set<String>? _changedWhileReading = {};
+  Set<String> _readInvalidations = const {};
   var _changedBytes = 0;
   var _cancelled = false;
 
@@ -59,6 +60,7 @@ class _OutboxFlushSnapshot {
   bool capture(List<OutboxFrame> rows) {
     if (_cancelled) return false;
     final changed = _changedWhileReading!;
+    _readInvalidations = changed;
     _changedWhileReading = null;
     for (final row in rows) {
       final key = _MessagingOutbox._key(row.peerHex, row.frameId);
@@ -70,9 +72,12 @@ class _OutboxFlushSnapshot {
   bool contains(String peer, String id) =>
       !_cancelled && _candidates.contains(_MessagingOutbox._key(peer, id));
 
+  bool changedDuringRead(String key) => _readInvalidations.contains(key);
+
   void cancel() {
     _cancelled = true;
     _candidates.clear();
+    _readInvalidations = const {};
     _changedWhileReading = null;
   }
 }
@@ -377,6 +382,122 @@ class _MessagingOutbox {
 
   static const _callSignalTtl = Duration(minutes: 2);
 
+  // Transient frames keep their original expiry within this process.
+  // Wall time is only read when first projecting a durable timestamp.
+  final _transientDeadlines = <String, ({int stamp, DateTime deadline})>{};
+  final _transientPublishing = <String, int>{};
+
+  ({int stamp, Duration ttl})? _transientStamp(
+    String frameId,
+    WireEnvelope envelope,
+  ) {
+    if (frameId.startsWith('call:') && envelope.kind == WireKind.callSignal) {
+      final stamp = CallSignal.tryDecode(envelope.body)?.sentAtMs ??
+          envelope.sentAtMs;
+      if (stamp != null) return (stamp: stamp, ttl: _callSignalTtl);
+    } else if (frameId.startsWith('gcall:') &&
+        envelope.kind == WireKind.groupCallSignal) {
+      final stamp = envelope.sentAtMs;
+      if (stamp != null) return (stamp: stamp, ttl: _callSignalTtl);
+    } else if (frameId.startsWith('gcr:') &&
+        envelope.kind == WireKind.groupContentRequest) {
+      try {
+        final request = GroupContentRequest.fromJson(jsonDecode(envelope.body));
+        if (request != null) {
+          return (stamp: request.tsMs, ttl: kGroupContentRequestWindow);
+        }
+      } catch (_) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  DateTime _projectTransientDeadline(int stamp, Duration ttl) {
+    final age = _owner._now().millisecondsSinceEpoch - stamp;
+    // A restored future stamp has at most the original full TTL, not an
+    // effectively unbounded lifetime while the receiver's clock catches up.
+    final remaining = ttl.inMilliseconds - (age < 0 ? 0 : age);
+    return _owner._retryNow().add(Duration(
+      milliseconds: remaining < -1 ? -1 : remaining,
+    ));
+  }
+
+  DateTime? _rememberTransientDeadline(
+    String peerHex,
+    String frameId,
+    WireEnvelope envelope, {
+    DateTime? projected,
+  }) {
+    final stamp = _transientStamp(frameId, envelope);
+    if (stamp == null) return null;
+    final key = _key(peerHex, frameId);
+    final prior = _transientDeadlines[key];
+    if (prior != null && prior.stamp == stamp.stamp && projected == null) {
+      return prior.deadline;
+    }
+    final candidate = projected ??
+        _projectTransientDeadline(stamp.stamp, stamp.ttl);
+    // A retry or an idempotent enqueue can never renew an existing row.
+    final deadline = prior != null && prior.deadline.isBefore(candidate)
+        ? prior.deadline
+        : candidate;
+    _transientDeadlines[key] = (stamp: stamp.stamp, deadline: deadline);
+    return deadline;
+  }
+
+  bool _isTransientFrame(String id) =>
+      id.startsWith('call:') || id.startsWith('gcall:') || id.startsWith('gcr:');
+
+  DateTime? _transientDeadlineForFrame(OutboxFrame frame) {
+    if (!_isTransientFrame(frame.frameId)) return null;
+    try {
+      return _rememberTransientDeadline(
+        frame.peerHex, frame.frameId, WireEnvelope.decode(frame.wire),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool _transientExpired(OutboxFrame frame) {
+    final deadline = _transientDeadlineForFrame(frame);
+    return deadline != null && _owner._retryNow().isAfter(deadline);
+  }
+
+  /// Retain an anchor until an authoritative snapshot no longer contains the
+  /// row, including while an enqueue or uncertain retirement is in flight.
+  void _observeTransientSnapshot(
+    List<OutboxFrame> pending,
+    _OutboxFlushSnapshot snapshot,
+  ) {
+    final keys = <String>{};
+    for (final frame in pending) {
+      if (!_isTransientFrame(frame.frameId)) continue;
+      keys.add(_key(frame.peerHex, frame.frameId));
+      if (snapshot.contains(frame.peerHex, frame.frameId)) {
+        _transientDeadlineForFrame(frame);
+      }
+    }
+    _transientDeadlines.removeWhere((key, _) =>
+        !keys.contains(key) &&
+        !snapshot.changedDuringRead(key) &&
+        !_transientPublishing.containsKey(key));
+  }
+
+  void _beginTransientPublish(String key) {
+    _transientPublishing[key] = (_transientPublishing[key] ?? 0) + 1;
+  }
+
+  void _endTransientPublish(String key) {
+    final count = (_transientPublishing[key] ?? 1) - 1;
+    if (count == 0) {
+      _transientPublishing.remove(key);
+    } else {
+      _transientPublishing[key] = count;
+    }
+  }
+
   // An offer can be awaiting consent or its first durable write when a
   // cancellation arrives. Keep the withdrawal after the cancel itself is ACKed.
   static const _withdrawnCallOfferCap = 4096;
@@ -510,9 +631,30 @@ class _MessagingOutbox {
   }
 
   /// Persist before a first contact attempt; no network work starts here.
-  Future<void> enqueue(NodeId peer, String frameId, Uint8List wire) async {
-    await _owner._storage.enqueueOutboxFrame(frameId, peer.hex, wire);
-    _recordEnqueued(peer, frameId, wire);
+  Future<void> enqueue(
+    NodeId peer,
+    String frameId,
+    Uint8List wire, {
+    DateTime? transientDeadline,
+  }) async {
+    final key = _key(peer.hex, frameId);
+    if (_isTransientFrame(frameId)) {
+      _beginTransientPublish(key);
+      try {
+        _rememberTransientDeadline(
+          peer.hex, frameId, WireEnvelope.decode(wire),
+          projected: transientDeadline,
+        );
+      } catch (_) {
+        // Unknown/malformed transient metadata keeps its existing path.
+      }
+    }
+    try {
+      await _owner._storage.enqueueOutboxFrame(frameId, peer.hex, wire);
+      _recordEnqueued(peer, frameId, wire);
+    } finally {
+      if (_isTransientFrame(frameId)) _endTransientPublish(key);
+    }
   }
 
   Future<OutboxFrame?> enqueueAcceptance(
@@ -686,7 +828,14 @@ class _MessagingOutbox {
     bool Function()? canPublish,
     void Function()? onEnqueued,
     Future<void> Function(Future<void> Function())? ownEnqueue,
+    DateTime? transientDeadline,
   }) async {
+    // Capture before the live or encrypted-store await. The envelope's
+    // original freshness semantics are unchanged.
+    final stamp = _transientStamp(frameId, envelope);
+    transientDeadline ??= stamp == null
+        ? null
+        : _projectTransientDeadline(stamp.stamp, stamp.ttl);
     bool current() =>
         canPublish?.call() != false && _pieceRequestCurrent(peer.hex, frameId);
     if (!current()) return;
@@ -765,7 +914,9 @@ class _MessagingOutbox {
     try {
       if (!current()) return;
       Future<void> persist() async {
-        await enqueue(peer, frameId, wire);
+        await enqueue(
+          peer, frameId, wire, transientDeadline: transientDeadline,
+        );
         onEnqueued?.call();
       }
 
@@ -893,6 +1044,9 @@ class _MessagingOutbox {
         final previous = _liveBackoff[_key(peer.hex, frameId)];
         if (_owner._disposed ||
             previous == null ||
+            _transientExpired(OutboxFrame(
+              frameId: frameId, peerHex: peer.hex, wire: wire,
+            )) ||
             (consentEpoch != null &&
                 !_owner._realtimeControl._consentCurrent(peer, consentEpoch))) {
           return;
@@ -1187,6 +1341,7 @@ class _MessagingOutbox {
     if (_owner._disposed || !snapshot.capture(pending)) return;
     // Both rows can survive shutdown before asynchronous retirement settles.
     _restoreCallOfferWithdrawals(pending);
+    _observeTransientSnapshot(pending, snapshot);
     bool current(OutboxFrame frame) =>
         !_owner._disposed &&
         snapshot.contains(frame.peerHex, frame.frameId) &&
@@ -1575,6 +1730,7 @@ class _MessagingOutbox {
       return true;
     }
     if (!inSnapshot()) return true;
+    if (_retireExpiredTransient(entry.frame)) return true;
     // The initial response can have started while this candidate was waiting
     // for a worker or storage. Leave its retry budget intact until it settles.
     if (_sendingInitialAcceptance(entry.frame)) return true;
@@ -1600,7 +1756,9 @@ class _MessagingOutbox {
           entry.peer,
           entry.frame,
           contactIdentity: entry.contactIdentity,
-          admitTransport: () => !attempt.invalidated && consentCurrent(),
+          admitTransport: () =>
+              !attempt.invalidated && consentCurrent() &&
+              !_transientExpired(entry.frame),
         );
       } finally {
         completed = true;
@@ -2023,48 +2181,12 @@ class _MessagingOutbox {
   }
 
   bool _retireExpiredTransient(OutboxFrame frame) {
-    final direct = frame.frameId.startsWith('call:');
-    final group = frame.frameId.startsWith('gcall:');
-    final groupContent = frame.frameId.startsWith('gcr:');
-    if (!direct && !group && !groupContent) return false;
-    try {
-      final envelope = WireEnvelope.decode(frame.wire);
-      if (groupContent) {
-        if (envelope.kind != WireKind.groupContentRequest) return false;
-        final request = GroupContentRequest.fromJson(jsonDecode(envelope.body));
-        if (request == null) return false;
-        final age = _owner._now().difference(
-          DateTime.fromMillisecondsSinceEpoch(request.tsMs),
-        );
-        if (age <= kGroupContentRequestWindow) return false;
-        devLog(
-          () =>
-              'xVeil[durable]: retire stale group content request '
-              'fid=${frame.frameId} age=${age.inSeconds}s',
-        );
-        retire(frame.peerHex, frame.frameId);
-        return true;
-      }
-      if (direct && envelope.kind != WireKind.callSignal) return false;
-      if (group && envelope.kind != WireKind.groupCallSignal) return false;
-      final sentAtMs = direct
-          ? (CallSignal.tryDecode(envelope.body)?.sentAtMs ?? envelope.sentAtMs)
-          : envelope.sentAtMs;
-      if (sentAtMs == null) return false;
-      final age = _owner._now().difference(
-        DateTime.fromMillisecondsSinceEpoch(sentAtMs),
-      );
-      if (age <= _callSignalTtl) return false;
-      devLog(
-        () =>
-            'xVeil[durable]: retire stale call frame '
-            'fid=${frame.frameId} age=${age.inSeconds}s',
-      );
-      retire(frame.peerHex, frame.frameId);
-      return true;
-    } catch (_) {
-      return false;
-    }
+    if (!_transientExpired(frame)) return false;
+    devLog(
+      () => 'xVeil[durable]: retire expired transient frame fid=${frame.frameId}',
+    );
+    retire(frame.peerHex, frame.frameId);
+    return true;
   }
 
   Future<bool> authorizedGroupCallAck(NodeId peer, String frameId) async {
@@ -2428,6 +2550,8 @@ class _MessagingOutbox {
   void dispose() {
     _flushReads.close();
     _callReceiptKeys.clear();
+    _transientDeadlines.clear();
+    _transientPublishing.clear();
     _withdrawnCallOffers.clear();
     _groupSetupPublications.clear();
     _acceptanceRoutesToRetry.clear();

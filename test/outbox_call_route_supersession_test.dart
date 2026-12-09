@@ -13,6 +13,10 @@ import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/domain/call_signal.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/group_call.dart';
+import 'package:xveil/domain/group_content.dart';
+
+import 'support/clock_stand_cases.dart';
 import 'package:xveil/state/messaging.dart';
 
 NodeId _id(int value) => NodeId(Uint8List.fromList(List.filled(32, value)));
@@ -169,6 +173,119 @@ void main() {
     expect((await storage.pendingOutboxFrames()).map((f) => f.frameId),
         [latest.frameId]);
     expect(transport.sent.map((e) => e.frameId), isNot(contains(old.frameId)));
+  });
+
+  for (final seconds in clockStandOffsets) {
+    test('clock stand: transient re-drives retain elapsed TTL after correction $seconds',
+        () async {
+      final base = DateTime.utc(2026, 12, 9);
+      var wall = base;
+      var elapsed = base;
+      await service.dispose();
+      service = MessagingService(
+        transport, storage, now: () => wall, retryNow: () => elapsed,
+      );
+      await service.sendCallSignal(
+        peer,
+        CallSignal(
+          callId: 'local-clock',
+          type: CallSignalType.transportInfo,
+          transport: const CallTransportProposal(CallTransportKind.relay),
+          sentAtMs: base.millisecondsSinceEpoch,
+        ),
+      );
+      await service.sendGroupCallSignal(
+        peer,
+        GroupCallSignal(
+          groupId: _id(9), callId: 'room-clock', author: _id(1),
+          membershipEpoch: 1, type: GroupCallSignalType.announce,
+          media: const CallMedia(audio: true),
+          sentAtMs: base.millisecondsSinceEpoch,
+          nonce: '00112233445566778899aabb',
+          signature: Uint8List(64), authorPubKey: Uint8List(32),
+        ),
+        '{}',
+      );
+      final request = GroupContentRequest(
+        groupId: _id(9), contentId: 'c0ffee', requester: _id(1),
+        nonce: '00112233445566778899aabb',
+        tsMs: base.millisecondsSinceEpoch, signature: Uint8List(64),
+        authorPubKey: Uint8List(32),
+      );
+      await service.sendGroupContentRequest(peer, jsonEncode(request.toJson()));
+      await pumpEventQueue();
+      expect(await storage.pendingOutboxFrames(), hasLength(3));
+
+      wall = wall.add(Duration(seconds: seconds));
+      elapsed = elapsed.add(const Duration(seconds: 30));
+      transport.sent.clear();
+      await service.debugFlushOutboxFrames();
+      await pumpEventQueue();
+      expect(await storage.pendingOutboxFrames(), hasLength(3));
+      expect(transport.sent.map((e) => e.kind),
+          containsAll([WireKind.callSignal, WireKind.groupCallSignal]));
+
+      wall = wall.subtract(Duration(seconds: seconds * 2));
+      elapsed = base.add(const Duration(minutes: 2, seconds: 1));
+      transport.sent.clear();
+      await service.debugFlushOutboxFrames();
+      await pumpEventQueue();
+      final remaining = await storage.pendingOutboxFrames();
+      expect(remaining, hasLength(1));
+      expect(remaining.single.frameId, startsWith('gcr:'));
+      expect(transport.sent.map((e) => e.kind),
+          isNot(contains(WireKind.callSignal)));
+      expect(transport.sent.map((e) => e.kind),
+          isNot(contains(WireKind.groupCallSignal)));
+
+      elapsed = base.add(kGroupContentRequestWindow + const Duration(seconds: 1));
+      await service.debugFlushOutboxFrames();
+      await pumpEventQueue();
+      expect(await storage.pendingOutboxFrames(), isEmpty);
+    });
+  }
+
+  test('a restored future wall timestamp has a bounded local retry lifetime', () async {
+    final base = DateTime.utc(2026, 12, 9);
+    var elapsed = base;
+    await service.dispose();
+    service = MessagingService(
+      transport, storage, now: () => base, retryNow: () => elapsed,
+    );
+    await queue(base.add(const Duration(hours: 1)).millisecondsSinceEpoch);
+    await service.debugFlushOutboxFrames();
+    expect(await storage.pendingOutboxFrames(), hasLength(1));
+    elapsed = base.add(const Duration(minutes: 2, seconds: 1));
+    transport.sent.clear();
+    await service.debugFlushOutboxFrames();
+    await pumpEventQueue();
+    expect(await storage.pendingOutboxFrames(), isEmpty);
+    expect(transport.sent, isEmpty);
+  });
+
+  test('an uncertain expiry retirement cannot renew the row after correction',
+      () async {
+    final base = DateTime.utc(2026, 12, 9);
+    var wall = base;
+    var elapsed = base;
+    await service.dispose();
+    service = MessagingService(
+      transport, storage, now: () => wall, retryNow: () => elapsed,
+    );
+    await queue(base.millisecondsSinceEpoch);
+    await service.debugFlushOutboxFrames();
+    elapsed = base.add(const Duration(minutes: 2, seconds: 1));
+    backing.failure = 'before';
+    transport.sent.clear();
+    await service.debugFlushOutboxFrames();
+    await pumpEventQueue();
+    expect(await storage.pendingOutboxFrames(), hasLength(1));
+    expect(transport.sent, isEmpty);
+    wall = wall.subtract(const Duration(days: 3650));
+    await service.debugFlushOutboxFrames();
+    await pumpEventQueue();
+    expect(await storage.pendingOutboxFrames(), isEmpty);
+    expect(transport.sent, isEmpty);
   });
 
   test('a restored cancellation withdraws only its own call offer', () async {

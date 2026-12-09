@@ -363,3 +363,28 @@ new state ordering; older receiving builds keep the old ordering behavior.
 The native delivery TTL, group admission and durable outgoing expiry after
 a local clock change are not established by this test. No release or seed
 changes.
+
+### Local transient outbox lifetime
+
+The repeating-delivery queues for direct call controls, group call controls
+and signed group content requests now retain a process-local elapsed
+deadline. At first local enqueue (direct calls: before asynchronous consent
+lookup), the existing wall timestamp and original TTL are projected into
+the retry clock. Retries, route compaction and worker transport admission
+reuse that deadline. An idempotent enqueue cannot lengthen it. A failed
+retirement retains the deadline until an authoritative outbox snapshot
+establishes the row is absent; an enqueue or snapshot invalidated while
+reading cannot evict a live anchor. Restored rows retain the original
+wall-based age estimate at first observation, with a maximum remaining
+lifetime of the original TTL, including a future-stamped row.
+
+Fourteen correction cases cover ordinary direct/group call frames (2 min)
+and group content requests (10 min) through the real app queue. Both
+forward and reverse wall-clock changes leave the deadlines unchanged.
+Separate tests verify a restored future stamp, correction during a
+consent read, and uncertain retirement. 247 regression tests and two
+additional race tests passed; analyzer is clean. Ordinary first-live
+delivery admission and peer-side signed freshness checks are unchanged.
+This does not establish native routed-packet lifetime under skew, nor
+elapsed age across process restart without independent time evidence.
+No release or seed changes.

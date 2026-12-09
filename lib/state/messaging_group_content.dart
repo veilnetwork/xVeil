@@ -60,8 +60,7 @@ class _MessagingGroupContent {
     final wire = WireEnvelope.groupContentRequest(
       requestJson,
     ).withFrameId(frameId).encode();
-    await _owner._storage.enqueueOutboxFrame(frameId, dst.hex, wire);
-    _owner._outbox.recordQueued(frameId, dst.hex);
+    await _owner._outbox.enqueue(dst, frameId, wire);
     unawaited(() async {
       try {
         await _owner._send(dst, wire);
