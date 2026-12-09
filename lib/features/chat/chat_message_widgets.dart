@@ -245,7 +245,8 @@ class _StickerContent extends ConsumerStatefulWidget {
 class _StickerContentState extends ConsumerState<_StickerContent> {
   Uint8List? _bytes;
   bool _loadInFlight = false;
-  DateTime? _lastAttemptAt;
+  final _attemptClock = Stopwatch()..start();
+  Duration? _lastAttemptAt;
 
   @override
   void initState() {
@@ -257,7 +258,7 @@ class _StickerContentState extends ConsumerState<_StickerContent> {
     if (_loadInFlight || widget.fileKey.isEmpty) return;
     final fileKey = widget.fileKey;
     _loadInFlight = true;
-    _lastAttemptAt = DateTime.now();
+    _lastAttemptAt = _attemptClock.elapsed;
     Uint8List? bytes;
     try {
       bytes = await ref
@@ -296,7 +297,7 @@ class _StickerContentState extends ConsumerState<_StickerContent> {
     final last = _lastAttemptAt;
     final throttleElapsed =
         last == null ||
-        DateTime.now().difference(last) > const Duration(seconds: 2);
+        _attemptClock.elapsed - last > const Duration(seconds: 2);
     if (downloadEnded || throttleElapsed) unawaited(_load());
   }
 
@@ -1162,7 +1163,8 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
   Storage? _owner;
   Object? _loadInFlight;
   Object _switcherKey = Object();
-  DateTime? _lastAttemptAt;
+  final _attemptClock = Stopwatch()..start();
+  Duration? _lastAttemptAt;
 
   void _reset() {
     _resolved = null;
@@ -1177,7 +1179,7 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
       return;
     }
     final request = _loadInFlight = Object();
-    _lastAttemptAt = DateTime.now();
+    _lastAttemptAt = _attemptClock.elapsed;
     Uint8List? bytes;
     try {
       bytes = await owner.loadFile(widget.fileKey, maxBytes: kInlineImageMaxBytes);
@@ -1214,7 +1216,7 @@ class _ImagePreviewState extends ConsumerState<_ImagePreview> {
     final last = _lastAttemptAt;
     final throttleOk =
         last == null ||
-        DateTime.now().difference(last) > const Duration(seconds: 2);
+        _attemptClock.elapsed - last > const Duration(seconds: 2);
     final owner = _owner;
     if ((downloadEnded || throttleOk) && owner != null) {
       unawaited(_load(owner));

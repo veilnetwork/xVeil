@@ -104,6 +104,7 @@ class _Harness {
   Future<bool> Function()? admissionHandler;
   void Function()? onNudgeDrain;
   DateTime now = DateTime.utc(2026, 7, 18, 12);
+  Duration wallCorrection = Duration.zero;
 
   /// Contacts the boot-time announce should reach.
   List<NodeId> accepted = const [];
@@ -194,7 +195,8 @@ class _Harness {
             return punchHandler == null ? punchResult : await punchHandler!(peer);
           }
         : null,
-    now: () => now,
+    now: () => now.add(wallCorrection),
+    elapsedNow: () => now,
     nudgeDrain: () => onNudgeDrain?.call(),
   )..start();
 }
@@ -493,6 +495,33 @@ void main() {
     h.now = h.now.add(const Duration(minutes: 3));
     await h.svc.maybeShare(peer);
     expect(h.messaging.sentEndpoints, hasLength(3));
+  });
+
+  test('clock stand: endpoint sharing preserves throttle and wire dates', () async {
+    final h = _Harness();
+    addTearDown(h.svc.dispose);
+    final peer = _peer(1);
+    await h.svc.maybeShare(peer);
+    final first = jsonDecode(h.messaging.sentEndpoints.single.$2) as Map;
+    expect(first['ts'], h.now.millisecondsSinceEpoch);
+    h.wallCorrection = const Duration(days: 3650);
+    await h.svc.maybeShare(peer);
+    expect(h.messaging.sentEndpoints, hasLength(1));
+    h.now = h.now.add(const Duration(minutes: 3));
+    await h.svc.maybeShare(peer);
+    expect(h.messaging.sentEndpoints, hasLength(2));
+    final second = jsonDecode(h.messaging.sentEndpoints.last.$2) as Map;
+    expect(second['ts'], h.now.add(h.wallCorrection).millisecondsSinceEpoch);
+    h.wallCorrection = const Duration(days: -3650);
+    await h.svc.maybeShare(peer);
+    expect(h.messaging.sentEndpoints, hasLength(2));
+    h.now = h.now.add(const Duration(minutes: 3));
+    await h.svc.maybeShare(peer);
+    expect(h.messaging.sentEndpoints, hasLength(3));
+    final third = jsonDecode(h.messaging.sentEndpoints.last.$2) as Map;
+    // Existing monotonic sender revision stays intact; local pacing does not
+    // rewrite or reinterpret protocol timestamps.
+    expect(third['ts'], greaterThan(second['ts'] as int));
   });
 
   test('enabling direct messaging retries a previously denied warm', () async {

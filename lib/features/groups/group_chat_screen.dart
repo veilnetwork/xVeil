@@ -2492,7 +2492,8 @@ class _GroupRefImageState extends ConsumerState<_GroupRefImage> {
   Uint8List? _full;
   bool _loadInFlight = false;
   bool _wasDownloading = false;
-  DateTime? _lastAttemptAt;
+  final _attemptClock = Stopwatch()..start();
+  Duration? _lastAttemptAt;
 
   String get _cid => widget.attachment.cid!;
 
@@ -2506,7 +2507,7 @@ class _GroupRefImageState extends ConsumerState<_GroupRefImage> {
     if (_loadInFlight) return;
     final cid = _cid;
     _loadInFlight = true;
-    _lastAttemptAt = DateTime.now();
+    _lastAttemptAt = _attemptClock.elapsed;
     Uint8List? bytes;
     try {
       // Bounded: this renders the FULL bytes inline, and it had no ceiling at
@@ -2550,7 +2551,7 @@ class _GroupRefImageState extends ConsumerState<_GroupRefImage> {
     final last = _lastAttemptAt;
     final throttleElapsed =
         last == null ||
-        DateTime.now().difference(last) > const Duration(seconds: 2);
+        _attemptClock.elapsed - last > const Duration(seconds: 2);
     if (_full == null && !_loadInFlight && (downloadEnded || throttleElapsed)) {
       unawaited(_load());
     }

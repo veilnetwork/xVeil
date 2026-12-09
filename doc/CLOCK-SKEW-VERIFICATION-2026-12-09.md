@@ -939,3 +939,20 @@ completion. The broader ten-file Flutter regression suite passed 188 tests
 before adding the final two focused tests; all 16 focused tests passed after
 their addition. No system calendar, production seeds, release artifacts,
 signed authorization policy or user-visible event dates were changed.
+
+### Local endpoint recovery and attachment preview pacing
+
+The P2P endpoint announcement, automatic-share coalescing, warm throttle,
+route-check cadence, denied-warm retry and own-device catch-up throttle now
+use elapsed time. The automatic-share cache survives provider reconstruction
+within a node boot, so its default elapsed source is shared by instances.
+The existing wire timestamp/revision and policy/admission checks remain
+unchanged. Local attachment and sticker preview reads in direct and group
+chats use elapsed time for their short retry interval.
+
+The endpoint regression explicitly corrects the wall clock by ten years in
+both directions while holding elapsed progression independent. It verifies
+that ordinary endpoint announcements stay paced and that existing wire
+revision semantics are preserved. All 99 endpoint tests and 25 adjacent
+attachment/chat/sticker tests passed. Static analysis was clean. No release,
+system clock, or production seed updates.

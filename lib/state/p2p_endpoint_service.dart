@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:veil_flutter/veil_ffi.dart' show VeilHolePunchStatus;
 
+import '../core/elapsed_clock.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
 import '../data/transport/bootstrap_invite.dart';
@@ -96,6 +97,7 @@ class P2PEndpointService {
     this._listenTransports,
     this._attemptHolePunch,
     DateTime Function()? now,
+    DateTime Function()? elapsedNow,
     Object? nodeBoot,
     // ignore: prefer_initializing_formals -- public parameter, private field.
   }) : _myTransportIdentity = myTransportIdentity,
@@ -108,11 +110,16 @@ class P2PEndpointService {
        // ignore: prefer_initializing_formals — public `nudgeDrain:` → private field.
        _nudgeDrain = nudgeDrain,
        _automaticShares = nodeBoot == null ? {} : _sharesFor(nodeBoot),
-       _now = now ?? DateTime.now;
+       _now = now ?? DateTime.now,
+       _elapsedNow = elapsedNow ?? _processElapsedNow;
 
   static Future<bool> _notOwnDevice(NodeId peer) async => false;
 
   static Future<List<NodeId>> _noPeers() async => const [];
+
+  // Automatic shares survive provider reconstruction within the same node boot.
+  // Use one elapsed origin for all such instances.
+  static final _processElapsedNow = startElapsedClock();
 
   static final _sharesByBoot = Expando<Map<String, _AutomaticEndpointShare>>();
 
@@ -178,6 +185,7 @@ class P2PEndpointService {
   /// IP, which is where the srflx endpoint candidate comes from (Stage B).
   final Future<List<String>> Function()? _listenTransports;
   final DateTime Function() _now;
+  final DateTime Function() _elapsedNow;
 
   /// Newest endpoint URIs a peer shared with us (in-memory; endpoints are
   /// ephemeral runtime facts, not durable contact state).
@@ -480,11 +488,11 @@ class P2PEndpointService {
       return;
     }
     final at = _lastSharedAt[peer.hex];
-    final now = _now();
+    final now = _elapsedNow();
     if (!force && at != null && now.difference(at) < _shareThrottle) return;
     // Order overlapping mints by when they started, including two starts
     // in the same millisecond.
-    final ts = mintedAt ?? _nextEndpointTimestamp(now);
+    final ts = mintedAt ?? _nextEndpointTimestamp(_now());
     final uris = await (mint ?? _mintLocalUris)();
     if (uris.isEmpty) return;
     // AGAIN, after the mint. The policy answer above may already belong to
@@ -536,7 +544,7 @@ class P2PEndpointService {
       return;
     }
     while (!_disposed) {
-      final startedAt = _now();
+      final startedAt = _elapsedNow();
       _automaticShares.removeWhere(
         (_, share) =>
             share.settledAt != null &&
@@ -549,7 +557,7 @@ class P2PEndpointService {
           !listEquals(previous.uris, uris)) {
         final share = _AutomaticEndpointShare(uris, myDevice);
         share.sent = Future.sync(send).whenComplete(() {
-          share.settledAt = _now();
+          share.settledAt = _elapsedNow();
         });
         _automaticShares[peer.hex] = share;
         if (await share.sent) markShared();
@@ -675,7 +683,7 @@ class P2PEndpointService {
   Future<void> warmForMessaging(NodeId peer) async {
     if (_disposed) return;
     if (!_lanListenEnabled()) return; // loopback bind — nothing dialable
-    final now = _now();
+    final now = _elapsedNow();
     // IS THE DEVICE WE ARE ADDRESSING STILL THERE? Asked BEFORE the warm
     // throttle, because the throttle is precisely what hides the answer.
     //
@@ -711,7 +719,7 @@ class P2PEndpointService {
       if (!await _messagingAllowsP2P(
         peer,
       ).timeout(_endpointReadDeadline, onTimeout: () => false)) {
-        _lastDeniedWarmAt[peer.hex] = _now();
+        _lastDeniedWarmAt[peer.hex] = _elapsedNow();
         return;
       }
       if (_disposed) return;
@@ -1687,13 +1695,14 @@ final p2pEndpointServiceProvider = Provider<P2PEndpointService?>((ref) {
   // …and when that route is to one of MY OWN devices, ask it what I missed:
   // a session coming up is exactly when "nothing was lost meanwhile" cannot
   // be assumed. Once a minute at most, whatever the ladder does.
+  final pullClock = startElapsedClock();
   DateTime? lastOwnDevicePull;
   svc.onDirectSessionUp = (peer) {
     messaging.onDirectSessionUp(peer);
     unawaited(() async {
       final group = ref.read(groupServiceProvider);
       if (group == null || !await group.isMyDeviceOrMaster(peer)) return;
-      final now = DateTime.now();
+      final now = pullClock();
       final last = lastOwnDevicePull;
       if (last != null && now.difference(last) < const Duration(minutes: 1)) {
         return;
