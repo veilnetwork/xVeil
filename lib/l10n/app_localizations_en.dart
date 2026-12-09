@@ -6965,6 +6965,16 @@ class AppL10nEn extends AppL10n {
       'According to this device’s clock, the identity membership credential has expired. Check the date and time first. If they are correct, reachable network nodes will reject an expired credential. Enter the identity recovery secret to renew it. The app unlock password is not this secret.';
 
   @override
+  String get deviceDelegationClockChangedTitle => 'Device clock changed';
+
+  @override
+  String get deviceDelegationClockChangedBody =>
+      'The calendar clock changed substantially during this session. Check the displayed date and time before renewing the credential. Automatic renewal is paused until the clock is corrected or you confirm this reading.';
+
+  @override
+  String get deviceDelegationClockConfirm => 'Confirm date and time';
+
+  @override
   String get deviceDelegationNotYetValidHeadline =>
       'Device credential is not yet valid';
 

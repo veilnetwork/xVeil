@@ -56,6 +56,73 @@ class _NoSpeech extends WhisperModelController {
 }
 
 void main() {
+  group('calendar continuity before certificate renewal', () {
+    final baseline = DateTime.utc(2026, 12, 9, 10);
+    for (final offset in [
+      const Duration(minutes: 2),
+      const Duration(minutes: 5),
+      const Duration(minutes: 30),
+      const Duration(hours: 1),
+      const Duration(days: 1),
+      const Duration(days: 365),
+      const Duration(days: 3650),
+    ]) {
+      for (final direction in [-1, 1]) {
+        test('detects and confirms calendar jump ${offset * direction}', () {
+          var wall = baseline;
+          var elapsed = Duration.zero;
+          final guard = DelegationCalendarGuard(
+            wall: () => wall,
+            elapsed: () => elapsed,
+          );
+          expect(guard.continuous, isTrue);
+          elapsed += const Duration(minutes: 10);
+          wall = wall.add(elapsed);
+          expect(guard.continuous, isTrue);
+          wall = wall.add(offset * direction);
+          expect(guard.continuous, isFalse);
+          final shown = guard.read();
+          elapsed += const Duration(seconds: 30);
+          wall = wall.add(const Duration(seconds: 30));
+          expect(guard.continuous, isFalse);
+          expect(guard.confirm(shown), isTrue);
+          expect(guard.continuous, isTrue);
+        });
+      }
+    }
+
+    test('a clock correction restores continuity without confirmation', () {
+      var wall = baseline;
+      var elapsed = Duration.zero;
+      final guard = DelegationCalendarGuard(
+        wall: () => wall,
+        elapsed: () => elapsed,
+      );
+      expect(guard.continuous, isTrue);
+      wall = wall.add(const Duration(days: 3650));
+      expect(guard.continuous, isFalse);
+      final shown = guard.read();
+      elapsed += const Duration(seconds: 10);
+      wall = baseline.add(elapsed);
+      expect(guard.confirm(shown), isFalse);
+      expect(guard.continuous, isTrue);
+    });
+
+    test('rejects stale confirmation after another jump', () {
+      var wall = baseline;
+      final guard = DelegationCalendarGuard(
+        wall: () => wall,
+        elapsed: () => Duration.zero,
+      );
+      expect(guard.continuous, isTrue);
+      wall = wall.add(const Duration(days: 1));
+      final shown = guard.read();
+      wall = wall.add(const Duration(hours: 1));
+      expect(guard.confirm(shown), isFalse);
+      expect(guard.continuous, isFalse);
+    });
+  });
+
   test(
     'silent renewal is retried but manual prompts remain once per certificate',
     () {
@@ -81,10 +148,10 @@ void main() {
       );
       expect(choose(expiring, 0), DelegationRenewalOffer.automaticOnly);
       expect(
-        choose(
-          (state: DeviceDelegationState.notYetValid, validUntilUnix: 100),
-          1,
-        ),
+        choose((
+          state: DeviceDelegationState.notYetValid,
+          validUntilUnix: 100,
+        ), 1),
         DelegationRenewalOffer.none,
       );
       expect(choose(expiring, 29), DelegationRenewalOffer.none);
@@ -211,6 +278,103 @@ void main() {
         isTrue,
       );
       expect(find.text(l.devicesRenewNow), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'a calendar jump suppresses silent renewal and requires explicit confirmation',
+    (tester) async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'fixture', createIfMissing: true);
+      final stack = RealVeilStack.overParts(
+        controller: StaticNodeController(
+          const NodeStatus(phase: NodePhase.connected),
+        ),
+        transport: LoopbackTransport(),
+        myInvite: BootstrapInvite(
+          publicKey: Uint8List(32),
+          nonce: Uint8List(0),
+        ),
+      );
+      var wall = DateTime(2026, 12, 9);
+      final guard = DelegationCalendarGuard(
+        wall: () => wall,
+        elapsed: () => Duration.zero,
+      );
+      expect(guard.continuous, isTrue);
+      wall = wall.add(const Duration(days: 3650));
+      try {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              appControllerProvider.overrideWith(_UnlockedApp.new),
+              storageProvider.overrideWithValue(storage),
+              realStackProvider.overrideWith((_) => stack),
+              groupServiceProvider.overrideWithValue(null),
+              delegationCalendarGuardProvider.overrideWithValue(guard),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppL10n.localizationsDelegates,
+              supportedLocales: AppL10n.supportedLocales,
+              home: Scaffold(
+                body: Consumer(
+                  builder: (context, ref, _) => Column(
+                    children: [
+                      FilledButton(
+                        onPressed: () => unawaited(
+                          offerDeviceDelegationRenewal(
+                            context,
+                            ref,
+                            expired: true,
+                            automaticOnly: true,
+                          ),
+                        ),
+                        child: const Text('auto'),
+                      ),
+                      FilledButton(
+                        onPressed: () => unawaited(
+                          offerDeviceDelegationRenewal(
+                            context,
+                            ref,
+                            expired: true,
+                          ),
+                        ),
+                        child: const Text('manual'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('auto'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.byType(SovereignSecretDialog), findsNothing);
+        await tester.tap(find.text('manual'));
+        await tester.pumpAndSettle();
+        final dialog = tester.element(find.byType(AlertDialog));
+        final l = AppL10n.of(dialog);
+        expect(find.text(l.deviceDelegationClockChangedTitle), findsOneWidget);
+        expect(find.byType(SovereignSecretDialog), findsNothing);
+        await tester.tap(
+          find.text(MaterialLocalizations.of(dialog).cancelButtonLabel),
+        );
+        await tester.pumpAndSettle();
+        expect(guard.continuous, isFalse);
+        expect(find.byType(SovereignSecretDialog), findsNothing);
+        await tester.tap(find.text('manual'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(l.deviceDelegationClockConfirm));
+        await tester.pumpAndSettle();
+        expect(guard.continuous, isTrue);
+        expect(find.byType(SovereignSecretDialog), findsOneWidget);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await stack.dispose();
+        await storage.close();
+      }
     },
   );
 
@@ -351,6 +515,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 400));
         await tester.pump();
       }
+
       try {
         await tester.pumpWidget(
           ProviderScope(

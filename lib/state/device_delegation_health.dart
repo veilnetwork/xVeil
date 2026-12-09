@@ -2,9 +2,16 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/delegation_calendar_guard.dart';
 import '../data/node/device_delegation_health.dart';
 import 'app_controller.dart' show sessionWorkIdentityProvider;
 import 'providers.dart';
+
+export '../core/delegation_calendar_guard.dart';
+
+final delegationCalendarGuardProvider = Provider<DelegationCalendarGuard>(
+  (_) => DelegationCalendarGuard(),
+);
 
 /// Read only the admitted identity's live stack. Time itself can expire a
 /// delegation, so refresh while there is an authenticated observer, even
@@ -27,6 +34,8 @@ final deviceDelegationHealthProvider =
         return noDeviceDelegation;
       }
       if (stack.identityDir == null) return noDeviceDelegation;
+      // Observe while the identity is in use, not just at renewal time.
+      ref.read(delegationCalendarGuardProvider).continuous;
       final timer = Timer(const Duration(seconds: 30), ref.invalidateSelf);
       ref.onDispose(timer.cancel);
       return stack.ownDeviceDelegationHealth();

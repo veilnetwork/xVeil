@@ -30,6 +30,7 @@ import '../core/async_tasks.dart';
 import '../core/async_read_scope.dart';
 import '../core/diagnostic_journal.dart';
 import '../core/diagnostic_space_discovery.dart';
+import '../core/delegation_calendar_guard.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
 import '../domain/clear_policy.dart';
@@ -731,12 +732,17 @@ class GroupService implements ArchiveGroups {
     this.deviceSyncBatchBytes = 3500,
     SpaceObservability? observability,
     DateTime Function()? now,
+    DelegationCalendarGuard? delegationCalendarGuard,
   }) : assert(deviceSyncBatchBytes > 0),
        assert(deviceSyncBatchBytes <= chunkedDeviceSyncBatchBytes),
        _wallClock = now ?? DateTime.now,
-       _observability = observability ?? SpaceObservability();
+       _delegationCalendar = delegationCalendarGuard ?? DelegationCalendarGuard(),
+       _observability = observability ?? SpaceObservability() {
+    _delegationCalendar.continuous;
+  }
   final Storage _storage;
   final DateTime Function() _wallClock;
+  final DelegationCalendarGuard _delegationCalendar;
 
   /// Row-byte budget for one device-history merge. The conservative default
   /// supports hosts without snapshot fragmentation. A host that sends through
@@ -21079,7 +21085,9 @@ class GroupService implements ArchiveGroups {
   /// material. Nothing here is worth interrupting the operation the person
   /// actually asked for.
   Future<bool> renewOwnDelegationQuietly(String secret) async {
-    if (_disposed || secret.isEmpty) return false;
+    if (_disposed || secret.isEmpty || !_delegationCalendar.continuous) {
+      return false;
+    }
     try {
       final credential = await localSovereignBundle();
       return await RealVeilStack.renewOwnDelegation(
@@ -21087,6 +21095,7 @@ class GroupService implements ArchiveGroups {
         secret: secret,
         stagingBase: Directory.systemTemp.path,
         credential: credential,
+        stillCurrent: () => !_disposed && _delegationCalendar.continuous,
       );
     } catch (_) {
       // Deliberately swallowed: this rides along with somebody else's

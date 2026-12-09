@@ -880,3 +880,36 @@ The real trusted renewal test also passed (both live tests, 22 seconds).
 The test process exited. Static analysis is clean. No system clock,
 production seed or release changed. This is diagnosis of the local
 credential interval, not verification of arbitrary remote clock drift.
+
+### Renewal after an observed calendar discontinuity
+
+A process-local calendar/elapsed comparison now guards both the deliberate
+credential renewal action and the opportunistic renewal that accompanies
+other recovery-secret operations. A discrepancy greater than one minute
+stops silent renewal; the original observation is retained until continuity
+returns or the user explicitly confirms the displayed date and time.
+Confirmation is rejected if the clock changes again while the dialog is open.
+The renewal's existing staged-write authorization callback also checks
+continuity before native signing and before committing the amended material.
+Closing, locking or changing identity retires the confirmation dialog. The
+ordinary trusted-device renewal and credential verification are unchanged
+when continuity holds, and the quiet renewal does not prevent local export
+or another operation the user explicitly requested.
+
+The guard does not establish absolute time, trust Nostr time, alter the
+system clock, or authorize an expired credential. If the clock is already
+wrong when the process first observes it, this comparison cannot detect
+that initial offset. A suspend on an OS where the monotonic clock excludes
+sleep can conservatively require confirmation as well. Eliminating the
+remaining dependence on externally meaningful signed validity windows is
+a separate protocol/security design question, not a timer substitution.
+
+All fourteen offset directions from two minutes to ten years, correction
+without confirmation, stale confirmation, cancellation and explicit UI
+confirmation are covered. The focused group-service test verifies that
+opportunistic renewal does not even read the credential after a jump and
+resumes the normal path after correction. The 44-test renewal/notice/trust
+regression suite passed using the provenance-checked native library at
+`c034aaa46060ef496be14b8db5764fa75496ad9d`. The 24-test interactive
+renewal suite was rerun after adding dialog lifecycle handling. No release
+or production seeds changed.

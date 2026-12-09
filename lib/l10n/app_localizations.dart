@@ -12188,6 +12188,24 @@ abstract class AppL10n {
   /// **'According to this device’s clock, the identity membership credential has expired. Check the date and time first. If they are correct, reachable network nodes will reject an expired credential. Enter the identity recovery secret to renew it. The app unlock password is not this secret.'**
   String get deviceDelegationExpiredDetail;
 
+  /// No description provided for @deviceDelegationClockChangedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Device clock changed'**
+  String get deviceDelegationClockChangedTitle;
+
+  /// No description provided for @deviceDelegationClockChangedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The calendar clock changed substantially during this session. Check the displayed date and time before renewing the credential. Automatic renewal is paused until the clock is corrected or you confirm this reading.'**
+  String get deviceDelegationClockChangedBody;
+
+  /// No description provided for @deviceDelegationClockConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm date and time'**
+  String get deviceDelegationClockConfirm;
+
   /// No description provided for @deviceDelegationNotYetValidHeadline.
   ///
   /// In en, this message translates to:

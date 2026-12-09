@@ -12,6 +12,7 @@ import 'package:xveil/data/node/device_delegation_health.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hv_kv_log_store.dart';
 import 'package:xveil/data/storage/hv_native.dart';
+import 'package:xveil/core/delegation_calendar_guard.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/crypto/blake3.dart';
 import 'package:xveil/data/node/space_discovery_transport.dart';
@@ -1360,6 +1361,19 @@ class _PeerDocsGateStorage extends HiddenVolumeStorage {
   }
 }
 
+class _RenewalReadProbe extends GroupService {
+  _RenewalReadProbe(super.storage, super.signer, DelegationCalendarGuard guard)
+    : super(delegationCalendarGuard: guard);
+
+  int credentialReads = 0;
+
+  @override
+  Future<Uint8List?> localSovereignBundle() async {
+    credentialReads++;
+    return null;
+  }
+}
+
 void main() {
   final hasVeilFfi = (Platform.environment['VEIL_FFI_DYLIB'] ?? '').isNotEmpty;
   final owner = _id(1);
@@ -1367,6 +1381,25 @@ void main() {
   final carol = _id(4);
   final stranger = _id(7);
   final sovereign = _FakeSovereign(_id(9));
+  test('quiet renewal does not open credential after a calendar jump', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final baseline = DateTime.utc(2026, 12, 9);
+    var wall = baseline;
+    final guard = DelegationCalendarGuard(
+      wall: () => wall,
+      elapsed: () => Duration.zero,
+    );
+    final service = _RenewalReadProbe(storage, _FakeSigner(owner), guard);
+    addTearDown(storage.close);
+    addTearDown(service.dispose);
+    wall = wall.add(const Duration(days: 3650));
+    expect(await service.renewOwnDelegationQuietly('fixture'), isFalse);
+    expect(service.credentialReads, 0);
+    wall = baseline;
+    expect(await service.renewOwnDelegationQuietly('fixture'), isFalse);
+    expect(service.credentialReads, 1);
+  });
   test('group history pull coalesces and does not block healthy siblings', () async {
     final storage = FakeHvContainer().storage();
     await storage.open(password: 'pw', createIfMissing: true);

@@ -7049,6 +7049,17 @@ class AppL10nEs extends AppL10n {
       'Según el reloj de este dispositivo, la credencial de pertenencia a la identidad ha caducado. Compruebe primero la fecha y la hora. Si son correctas, incluso los nodos accesibles rechazarán una credencial caducada. Para renovarla, introduzca el secreto de recuperación de la identidad, no la contraseña de desbloqueo.';
 
   @override
+  String get deviceDelegationClockChangedTitle =>
+      'El reloj del dispositivo cambió';
+
+  @override
+  String get deviceDelegationClockChangedBody =>
+      'El reloj del calendario cambió considerablemente durante esta sesión. Compruebe la fecha y hora mostradas antes de renovar la credencial. La renovación automática se ha pausado hasta que corrija el reloj o confirme esta lectura.';
+
+  @override
+  String get deviceDelegationClockConfirm => 'Confirmar fecha y hora';
+
+  @override
   String get deviceDelegationNotYetValidHeadline =>
       'La credencial del dispositivo aún no es válida';
 

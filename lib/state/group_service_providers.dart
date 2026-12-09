@@ -24,6 +24,7 @@ import 'app_controller.dart';
 import 'application_clock_provider.dart';
 import 'cloud_capability_service.dart' show cloudProviderSlotFor;
 import 'cloud_document_providers.dart';
+import 'device_delegation_health.dart';
 import 'device_history_backfill.dart' show prepareDeviceMirror;
 import 'device_sync_appliers.dart';
 import 'group_document_refresh_cadence.dart';
@@ -216,6 +217,7 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
     storage,
     signer,
     now: wallClock,
+    delegationCalendarGuard: ref.read(delegationCalendarGuardProvider),
     epochService: GroupEpochService(epochCrypto),
     ourCertVersion: 1,
     // sendGroupSnapshot fragments this bounded merge into ordinary durable

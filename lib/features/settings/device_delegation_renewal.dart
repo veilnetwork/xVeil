@@ -174,6 +174,7 @@ Future<void> _offerRenewal(
 
   final l = AppL10n.of(context);
   final store = ref.read(trustedDeviceRenewalStoreProvider);
+  final calendar = ref.read(delegationCalendarGuardProvider);
   final binding = stack.trustedRenewalBinding;
   void notice(String message) {
     if (visible()) {
@@ -192,6 +193,55 @@ Future<void> _offerRenewal(
           DeviceDelegationState.notYetValid) {
     if (!automaticOnly) notice(l.deviceDelegationNotYetValidDetail);
     return;
+  }
+  if (!configureTrust && !calendar.continuous) {
+    // A silent renewal must not commit a credential after a calendar jump.
+    // This is not proof the clock is wrong (e.g. suspend on some platforms).
+    if (automaticOnly) return;
+    final shown = calendar.read();
+    final localizations = MaterialLocalizations.of(context);
+    final date = localizations.formatFullDate(shown.wall);
+    final time = localizations.formatTimeOfDay(
+      TimeOfDay.fromDateTime(shown.wall),
+    );
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => Consumer(
+        builder: (context, dialogRef, _) {
+          final covered = dialogRef.watch(
+            screenLockProvider.select((s) => s.locked || s.backgroundReentry),
+          );
+          if (covered ||
+              dialogRef.watch(sessionWorkIdentityProvider) != identity ||
+              !controller.holdsIdentity(lease)) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (context.mounted &&
+                  ModalRoute.of(context)?.isCurrent == true) {
+                Navigator.of(context).pop();
+              }
+            });
+            return const SizedBox.shrink();
+          }
+          return AlertDialog(
+            title: Text(l.deviceDelegationClockChangedTitle),
+            content: Text(
+              '${l.deviceDelegationClockChangedBody}\n\n$date $time',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: Text(localizations.cancelButtonLabel),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                child: Text(l.deviceDelegationClockConfirm),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (accepted != true || !visible() || !calendar.confirm(shown)) return;
   }
   final trusted = !configureTrust && binding != null
       ? await store.read(storage, binding, current: visible)
@@ -241,27 +291,40 @@ Future<void> _offerRenewal(
   }) async {
     // The recovery dialog may have been open while the device clock was
     // corrected. Re-read the live local window before signing a new one.
+    if (!calendar.continuous) {
+      if (!automaticOnly) notice(l.deviceDelegationClockChangedBody);
+      return DeviceRenewalOutcome.sessionEnded;
+    }
     if (stack.ownDeviceDelegationHealth().state ==
         DeviceDelegationState.notYetValid) {
       if (!automaticOnly) notice(l.deviceDelegationNotYetValidDetail);
       return DeviceRenewalOutcome.sessionEnded;
     }
-    return renewAndApplyDeviceDelegation(
+    final result = await renewAndApplyDeviceDelegation(
       stillCurrent: current,
       renew: () => RealVeilStack.renewOwnDelegation(
         storage,
         secret: secret,
         stagingBase: Directory.systemTemp.path,
         credential: credential,
-        stillCurrent: () => visible() && (authorized?.call() ?? true),
+        stillCurrent: () =>
+            visible() && calendar.continuous && (authorized?.call() ?? true),
       ),
       apply: () async {
         if (!await stack.refreshSovereignIdentity(storage)) return false;
         if (!current()) return false;
-        await ref.read(groupServiceProvider)?.refreshOwnIdentityDocument?.call();
+        await ref
+            .read(groupServiceProvider)
+            ?.refreshOwnIdentityDocument
+            ?.call();
         return true;
       },
     );
+    if (result == DeviceRenewalOutcome.failed && !calendar.continuous) {
+      if (!automaticOnly) notice(l.deviceDelegationClockChangedBody);
+      return DeviceRenewalOutcome.sessionEnded;
+    }
+    return result;
   }
 
   void report(DeviceRenewalOutcome result, {bool automatic = false}) {
