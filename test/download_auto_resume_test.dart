@@ -2199,6 +2199,78 @@ void main() {
     },
   );
 
+  test('clock stand: a future local calendar cannot discard durable download intent', () async {
+    final bytes = _rnd(32000, 891);
+    final cid = await offerToB(bytes, 'clock-deferred.bin');
+    await mB.dispose();
+    final original = DateTime.utc(2026, 1, 1);
+    var wall = original.add(const Duration(days: 3650));
+    final raw = jsonEncode([
+      {
+        'cid': cid, 'mode': 'store', 'peers': [a.hex],
+        'at': original.toIso8601String(),
+      },
+    ]);
+    await sB.storeFile('download-resume.registry.v1', utf8.encode(raw));
+    await sB.putSetting('pending_downloads', 'file:v1');
+    mB = _makeService(tB, sB, now: () => wall, retryNow: DateTime.now)
+      ..downloadResumeStartDelay = Duration.zero;
+    final paused = mB.contentResumeState.firstWhere(
+      (states) => states[cid] == ContentResumeState.paused,
+    );
+    mB.start();
+    await paused.timeout(const Duration(seconds: 3));
+    expect(await mB.pendingAutoResumeContentIds(), contains(cid));
+    expect(mB.autoResumeTicks, 0);
+    mB.onDirectSessionUp(a);
+    await pumpEventQueue();
+    expect(mB.autoResumeTicks, 0);
+    expect(utf8.decode((await sB.loadFile('download-resume.registry.v1'))!), raw);
+    // The restored clock makes the original age eligible again, without
+    // clearing the user's destination or needing another request.
+    wall = original;
+    final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+    await mB.reconcileOnConnect();
+    await received.timeout(const Duration(seconds: 8));
+    expect(await sB.loadFile(cid), bytes);
+  });
+
+  test('clock stand: explicit resume retains the original request date', () async {
+    await mB.dispose();
+    final original = DateTime.utc(2026, 1, 1);
+    final wall = original.add(const Duration(days: 3650));
+    final cid = _id(98).hex;
+    await sB.putSetting('pending_downloads', jsonEncode([
+      {
+        'cid': cid, 'mode': 'store', 'peers': <String>[],
+        'at': original.toIso8601String(),
+      },
+    ]));
+    mB = _makeService(tB, sB, now: () => wall, retryNow: DateTime.now)
+      ..downloadResumeStartDelay = Duration.zero;
+    expect(await mB.pendingAutoResumeContentIds(), [cid]);
+    expect((await mB.contentResumeState.first)[cid], ContentResumeState.paused);
+    mB.resumePausedContentDownload(cid);
+    Map<String, dynamic>? saved;
+    for (var i = 0; i < 60; i++) {
+      final raw = await sB.loadFile('download-resume.registry.v1');
+      if (raw != null) {
+        final row = (jsonDecode(utf8.decode(raw)) as List).single as Map;
+        if (row['retryAt'] != null) {
+          saved = Map<String, dynamic>.from(row);
+          break;
+        }
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(saved?['at'], original.toIso8601String());
+    expect(saved?['retryAt'], wall.toIso8601String());
+    await mB.dispose();
+    mB = _makeService(tB, sB, now: () => wall, retryNow: DateTime.now);
+    expect(await mB.pendingAutoResumeContentIds(), [cid]);
+    expect((await mB.contentResumeState.first)[cid], ContentResumeState.retrying);
+  });
+
   for (final legacy in [true, false]) {
     test('malformed holders do not stop startup downloads in the '
         '${legacy ? 'legacy setting' : 'registry file'}', () async {

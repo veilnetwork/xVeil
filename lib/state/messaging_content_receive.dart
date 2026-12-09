@@ -90,7 +90,7 @@ extension _MessagingContentReceive on MessagingService {
       return;
     }
     unawaited(_downloadResume.onOffer(m.contentId, fresh: fresh, manifest: m));
-    if (_downloadResume.isPausedForLocalFailure(m.contentId) ||
+    if (_downloadResume.isPausedForLocalReason(m.contentId) ||
         (!fresh && _downloadResume.isPaused(m.contentId))) {
       return;
     }
@@ -329,7 +329,7 @@ extension _MessagingContentReceive on MessagingService {
         : null;
     unawaited(_contentAvailability.clearContentGone(cid, peer: peer));
     unawaited(_downloadResume.onOffer(cid, fresh: fresh));
-    if (_downloadResume.isPausedForLocalFailure(cid) ||
+    if (_downloadResume.isPausedForLocalReason(cid) ||
         (!fresh && _downloadResume.isPaused(cid))) {
       return;
     }

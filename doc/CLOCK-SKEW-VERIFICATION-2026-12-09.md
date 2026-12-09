@@ -956,3 +956,32 @@ that ordinary endpoint announcements stay paced and that existing wire
 revision semantics are preserved. All 99 endpoint tests and 25 adjacent
 attachment/chat/sticker tests passed. Static analysis was clean. No release,
 system clock, or production seed updates.
+
+### Durable download intent after calendar correction
+
+A startup read previously filtered any request whose stored date appeared
+more than 14 days old. A forward calendar jump could therefore make an
+unfinished user-selected download disappear and a later registry write
+could permanently remove that request. Now the existing age threshold
+parks automatic retries rather than discarding the durable intent. A
+re-offer or holder wake cannot override the local pause. Only while a
+calendar-deferred intent exists, an elapsed one-minute timer rechecks local
+calendar eligibility; reconnect also rechecks immediately. Correction
+releases the existing request without discarding the destination or pieces.
+An explicit retry records a separate local retry date, retaining the
+original request date. Both old registry layouts remain readable, and
+cancellation and completion still retire the exact durable record.
+
+The calendar date is a local retry-budget hint, not authorization to
+access remote content. This change neither changes signed expiry nor
+trusts another machine's clock. Without a trustworthy elapsed measurement
+across power-off, the existing age threshold remains a conservative
+background pause; an explicit request is never silently discarded for age.
+
+The 30-test clock selection passed, including all fourteen offset directions
+for file transfer and recovery, a preserved durable intent across a ten-year
+forward jump followed by successful checksum-verified recovery, and an
+explicit retry whose original date survives restart. The 34-test registry,
+restart and cancellation selection passed; seven final focused tests passed
+after fencing calendar-deferred automatic preparations and re-offers.
+Analysis is clean. No actual system clock or release changed.

@@ -15,7 +15,7 @@ class _IncompleteDownloadResumeRegistry extends StateError {
 
 enum _DownloadRegistryReadFailure { unavailable, invalid }
 
-enum _DownloadPauseCause { sourceUnavailable, localFailure }
+enum _DownloadPauseCause { sourceUnavailable, localFailure, calendarAge }
 
 class _DownloadCancellation {
   final outcome = Completer<AsyncError?>();
@@ -40,8 +40,11 @@ class _StoredDownloadFinalization {
 }
 
 class _DownloadPreparation {
-  _DownloadPreparation(this.token, this.isCurrent, this.finish);
+  _DownloadPreparation(
+    this.token, this.isCurrent, this.finish, this.userInitiated,
+  );
   final Object token;
+  final bool userInitiated;
   final bool Function() isCurrent;
   final void Function() finish;
 
@@ -88,11 +91,14 @@ class _MessagingDownloadResume {
   static const String _pendingDownloadsFile = 'download-resume.registry.v1';
   static const String _fileLayout = 'file:v1';
   static const int _resumeParkAfterAttempts = 8;
+  static const _automaticRetryAge = Duration(days: 14);
+  static const _calendarRecheckInterval = Duration(minutes: 1);
 
   Map<String, _PendingDownload>? _pendingCache;
   final _resumeReads = AsyncReadScope();
   _DownloadRegistryReadFailure? _pendingReadFailure;
   Timer? _pendingReadRetry;
+  Timer? _calendarRecheck;
   int _pendingReadAttempts = 0;
   bool _layoutMarked = false;
   Future<void> _writeChain = Future.value();
@@ -197,6 +203,7 @@ class _MessagingDownloadResume {
     if (userInitiated) {
       beginUserRequest(contentId);
     } else if (_owner._cancelledDownloads.contains(contentId) ||
+        _parked[contentId] == _DownloadPauseCause.calendarAge ||
         _preparations.containsKey(contentId)) {
       return null; // an explicit preparation already owns this content
     }
@@ -207,12 +214,15 @@ class _MessagingDownloadResume {
       () =>
           !_owner._disposed &&
           !_owner._cancelledDownloads.contains(contentId) &&
+          (userInitiated ||
+              _parked[contentId] != _DownloadPauseCause.calendarAge) &&
           identical(_preparations[contentId], token),
       () {
         if (identical(_preparations[contentId], token)) {
           _preparations.remove(contentId);
         }
       },
+      userInitiated,
     );
   }
 
@@ -411,6 +421,7 @@ class _MessagingDownloadResume {
     _progressAt.clear();
     _sourceWakeDuringPull.clear();
     _parked.clear();
+    _armCalendarRecheck();
     _reportedAccessDenied.clear();
     _rejectedStoredCopies.clear();
     _persistedManifests.clear();
@@ -527,15 +538,21 @@ class _MessagingDownloadResume {
           if (pending == null) {
             throw const FormatException('Invalid pending download');
           }
-          if (DateTime.now().difference(pending.requestedAt) >
-              const Duration(days: 14)) {
-            continue;
-          }
           map[pending.contentId] = pending;
         }
       }
       _pendingReadFailure = null;
       _pendingCache = map;
+      // The local calendar can be corrected by years. Do not discard an
+      // explicit user's durable request based on that reading. Preserve the
+      // age limit for automatic retries, with recovery after clock correction.
+      final now = _owner._now();
+      for (final entry in map.entries) {
+        if (now.difference(entry.value.retryRequestedAt) > _automaticRetryAge) {
+          _parked[entry.key] = _DownloadPauseCause.calendarAge;
+        }
+      }
+      _armCalendarRecheck();
       _emitResumeState();
       return map;
     } catch (error, stack) {
@@ -616,8 +633,41 @@ class _MessagingDownloadResume {
     _resumeChanges.add(_lastResumeState);
   }
 
+  void _armCalendarRecheck() {
+    if (!_canResume || !_parked.containsValue(_DownloadPauseCause.calendarAge)) {
+      _calendarRecheck?.cancel();
+      _calendarRecheck = null;
+      return;
+    }
+    _calendarRecheck ??= Timer(_calendarRecheckInterval, () {
+      _calendarRecheck = null;
+      _recheckCalendarDeferred();
+    });
+  }
+
+  void _recheckCalendarDeferred() {
+    if (!_canResume) {
+      _armCalendarRecheck();
+      return;
+    }
+    final now = _owner._now();
+    for (final id in _parked.keys.toList(growable: false)) {
+      if (_parked[id] != _DownloadPauseCause.calendarAge) continue;
+      final pending = _pendingCache?[id];
+      if (pending == null) {
+        _unpark(id);
+      } else if (now.difference(pending.retryRequestedAt) <= _automaticRetryAge) {
+        _unpark(id);
+        _schedule(id, earlierOnly: true);
+      }
+    }
+    _armCalendarRecheck();
+  }
+
   void _unpark(String contentId) {
-    if (_parked.remove(contentId) == null) return;
+    final cause = _parked.remove(contentId);
+    if (cause == null) return;
+    if (cause == _DownloadPauseCause.calendarAge) _armCalendarRecheck();
     _attempts.remove(contentId);
     _emitResumeState();
   }
@@ -629,6 +679,7 @@ class _MessagingDownloadResume {
     String? destinationIdentity,
     required Iterable<NodeId> peers,
     required bool Function() isCurrent,
+    required bool userInitiated,
   }) async {
     if (!isCurrent() ||
         _owner._disposed ||
@@ -651,10 +702,16 @@ class _MessagingDownloadResume {
             ? prior?.destinationIdentity
             : destinationIdentity,
         peers: Set.unmodifiable({...?prior?.peers, ...holders}),
-        requestedAt: prior?.requestedAt ?? DateTime.now(),
+        requestedAt: prior?.requestedAt ?? _owner._now(),
+        lastRetryRequestedAt: userInitiated && prior != null
+            ? _owner._now()
+            : prior?.lastRetryRequestedAt,
       );
     }, isCurrent: isCurrent);
     if (!isCurrent()) return;
+    if (userInitiated && _parked[contentId] == _DownloadPauseCause.calendarAge) {
+      _unpark(contentId);
+    }
     final manifest = _owner._offered[contentId]?.values.firstOrNull;
     if (manifest != null) {
       unawaited(persistManifestIfPending(manifest));
@@ -968,7 +1025,9 @@ class _MessagingDownloadResume {
     _datagramFailureOrder.remove(contentId);
     _progressAt.remove(contentId);
     _sourceWakeDuringPull.remove(contentId);
-    _parked.remove(contentId);
+    if (_parked.remove(contentId) == _DownloadPauseCause.calendarAge) {
+      _armCalendarRecheck();
+    }
     _rejectedStoredCopies.remove(contentId);
     _reportedAccessDenied.remove(contentId);
     _persistedManifests.remove(contentId);
@@ -999,9 +1058,40 @@ class _MessagingDownloadResume {
         _owner._cancelledDownloads.contains(contentId)) {
       return;
     }
+    if (_parked[contentId] == _DownloadPauseCause.calendarAge) {
+      unawaited(_resumeCalendarDeferred(contentId));
+      return;
+    }
     _reportedAccessDenied.remove(contentId);
     _unpark(contentId);
     _schedule(contentId, earlierOnly: true);
+  }
+
+  Future<void> _resumeCalendarDeferred(String contentId) async {
+    final previous = _pendingCache?[contentId];
+    if (previous == null) return;
+    final refreshed = previous.withRetryRequestedAt(_owner._now());
+    try {
+      await _mutatePending(
+        (map) => map[contentId] = refreshed,
+        shouldWrite: (map) => identical(map[contentId], previous) &&
+            _parked[contentId] == _DownloadPauseCause.calendarAge,
+        isCurrent: () => _canResume &&
+            !_owner._cancelledDownloads.contains(contentId) &&
+            !_isComplete(contentId),
+      );
+      if (!_canResume ||
+          _owner._cancelledDownloads.contains(contentId) ||
+          !identical(_pendingCache?[contentId], refreshed)) {
+        return;
+      }
+      _unpark(contentId);
+      _schedule(contentId, earlierOnly: true);
+    } catch (error, stack) {
+      if (_canResume) {
+        _report('download-resume-calendar', cause: error, stack: stack);
+      }
+    }
   }
 
   Future<void> _removePending(
@@ -1056,6 +1146,7 @@ class _MessagingDownloadResume {
       return;
     }
     _stopPendingReadRetry();
+    _recheckCalendarDeferred();
     final warmed = <String>{};
     for (final entry in pending.entries) {
       if (isPaused(entry.key) || _isComplete(entry.key)) continue;
@@ -1121,8 +1212,9 @@ class _MessagingDownloadResume {
 
   bool isPaused(String contentId) => _parked.containsKey(contentId);
 
-  bool isPausedForLocalFailure(String contentId) =>
-      _parked[contentId] == _DownloadPauseCause.localFailure;
+  bool isPausedForLocalReason(String contentId) =>
+      _parked[contentId] == _DownloadPauseCause.localFailure ||
+      _parked[contentId] == _DownloadPauseCause.calendarAge;
 
   bool _park(
     String contentId, {
@@ -1273,7 +1365,7 @@ class _MessagingDownloadResume {
   }) {
     if (!_canResume ||
         _owner._cancelledDownloads.contains(contentId) ||
-        isPausedForLocalFailure(contentId)) {
+        isPausedForLocalReason(contentId)) {
       return;
     }
     final sourceRetry = _timers[contentId]?.sourceFailure == true;
@@ -1319,7 +1411,8 @@ class _MessagingDownloadResume {
   }) {
     if (!_canResume ||
         _owner._cancelledDownloads.contains(contentId) ||
-        _isComplete(contentId)) {
+        _isComplete(contentId) ||
+        _parked[contentId] == _DownloadPauseCause.calendarAge) {
       return;
     }
     var delay = after ?? Duration.zero;
@@ -1961,6 +2054,8 @@ class _MessagingDownloadResume {
     _resumeReads.close();
     _automaticOffers.clear();
     _stopPendingReadRetry();
+    _calendarRecheck?.cancel();
+    _calendarRecheck = null;
     for (final cancellation in _cancellations.values) {
       cancellation.retry?.cancel();
     }

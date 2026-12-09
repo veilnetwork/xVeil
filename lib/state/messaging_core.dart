@@ -4639,8 +4639,7 @@ class MessagingService {
 
   /// Cancel every durable auto-resume: stop the timers, forget the parked
   /// set + attempt counters, and wipe the persisted registry. Used by the
-  /// bench purge hook to clear zombie pulls (a dead ephemeral holder never
-  /// answers content-GONE, so they otherwise linger the whole 14-day window).
+  /// bench purge hook to clear obsolete durable download requests.
   /// Returns how many pending downloads were dropped.
   Future<int> clearPendingDownloads() => _downloadResume.clearPending();
 
@@ -4679,6 +4678,7 @@ class MessagingService {
         destinationIdentity: destinationIdentity,
         peers: peers,
         isCurrent: preparation.isCurrent,
+        userInitiated: preparation.userInitiated,
       );
       if (!preparation.isCurrent()) {
         if (failedClose != null) {
@@ -5672,6 +5672,7 @@ class _PendingDownload {
     required this.mode,
     required this.peers,
     required this.requestedAt,
+    this.lastRetryRequestedAt,
     this.savedPath,
     this.destinationIdentity,
   });
@@ -5685,6 +5686,18 @@ class _PendingDownload {
   final String? destinationIdentity;
   final Set<NodeId> peers;
   final DateTime requestedAt;
+  final DateTime? lastRetryRequestedAt;
+  DateTime get retryRequestedAt => lastRetryRequestedAt ?? requestedAt;
+
+  _PendingDownload withRetryRequestedAt(DateTime value) => _PendingDownload(
+    contentId: contentId,
+    mode: mode,
+    savedPath: savedPath,
+    destinationIdentity: destinationIdentity,
+    peers: peers,
+    requestedAt: requestedAt,
+    lastRetryRequestedAt: value,
+  );
 
   String? get externalPath => mode == modeFile ? savedPath : null;
 
@@ -5695,6 +5708,8 @@ class _PendingDownload {
     if (destinationIdentity != null) 'destinationIdentity': destinationIdentity,
     'peers': [for (final peer in peers) peer.hex],
     'at': requestedAt.toIso8601String(),
+    if (lastRetryRequestedAt != null)
+      'retryAt': lastRetryRequestedAt!.toIso8601String(),
   };
 
   static _PendingDownload? fromJson(Map<String, dynamic> json) {
@@ -5722,6 +5737,9 @@ class _PendingDownload {
       peers: Set.unmodifiable(peers),
       requestedAt:
           DateTime.tryParse(json['at'] as String? ?? '') ?? DateTime.now(),
+      lastRetryRequestedAt: json['retryAt'] is String
+          ? DateTime.tryParse(json['retryAt'] as String)
+          : null,
     );
   }
 }
