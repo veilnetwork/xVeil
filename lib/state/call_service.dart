@@ -15,6 +15,7 @@ import '../domain/call.dart';
 import '../domain/call_log.dart';
 import '../domain/call_signal.dart';
 import 'mac_media_permissions.dart';
+import 'application_clock_provider.dart';
 import 'messaging.dart';
 import 'call_slot.dart';
 import 'call_noise_suppression.dart';
@@ -5457,6 +5458,7 @@ final callServiceProvider = Provider<CallService>((ref) {
   }
   final svc = CallService(
     messaging,
+    now: ref.watch(applicationWallClockProvider),
     elapsedNow: elapsedNow,
     media: media ?? _UnavailableCallMediaController(),
     callSlot: ref.read(callSlotProvider),

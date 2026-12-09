@@ -66,6 +66,7 @@ import 'package:xveil/domain/device_link.dart';
 import 'package:xveil/domain/device_sync.dart';
 import 'package:xveil/domain/identity.dart';
 import 'package:xveil/state/app_controller.dart';
+import 'package:xveil/state/application_clock_provider.dart';
 import 'package:xveil/state/call_service.dart';
 import 'package:xveil/state/call_log.dart';
 import 'package:xveil/state/device_sync_bridge.dart';
@@ -206,6 +207,7 @@ class E2eDevice {
     required this.bootstrapPeers,
     required this.dylibPath,
     this.anonymous = false,
+    this.wallClock,
   });
 
   /// 'A', 'B', 'C', 'D'.
@@ -228,6 +230,7 @@ class E2eDevice {
   final List<BootstrapPeerCfg> bootstrapPeers;
   final String dylibPath;
   final bool anonymous;
+  final DateTime Function()? wallClock;
 
   bool get rebootRequested =>
       (container.read(appControllerProvider.notifier) as _E2eAppController)
@@ -625,6 +628,8 @@ class E2eDevice {
         SharedPreferences.setMockInitialValues(<String, Object>{});
         final container = ProviderContainer(
           overrides: [
+            if (wallClock != null)
+              applicationWallClockProvider.overrideWithValue(wallClock),
             singleSpaceStorageProvider.overrideWithValue(storage),
             appControllerProvider.overrideWith(
               () => _E2eAppController(
@@ -1055,6 +1060,7 @@ class E2eFleet {
     required E2eGate gate,
     List<String> labels = const ['A', 'B', 'C', 'D'],
     bool anonymous = false,
+    Map<String, DateTime Function()> wallClocks = const {},
   }) async {
     // The app preloads both plugin libraries before opening its first storage
     // space. This fixture bypasses main(), so it must do that bootstrap itself.
@@ -1088,6 +1094,7 @@ class E2eFleet {
           bootstrapPeers: cluster!.bootstrapPeers,
           dylibPath: gate.veilDylib!,
           anonymous: anonymous,
+          wallClock: wallClocks[label],
         );
         await device.dir.create(recursive: true);
         devices[label] = device;

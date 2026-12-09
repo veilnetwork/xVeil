@@ -485,3 +485,45 @@ clean (319 distinct tests). The history test uses an ordinary archived
 message whose signed-event timestamp remains eligible; it does not
 prove that fresh signed journal events with arbitrary future timestamps
 can converge. No release, seeds or system-clock changes.
+
+### Real native transport/application-clock stand
+
+The pinned Veil `7bfa3654ad15af9e672e436d61ed04b2b4790276` and
+hidden-volume `580232baeac6d2c5cf6a7885f1ab8244bae87489` sources
+were built from clean submodule checkouts, locked/offline, using
+separate fresh target directories outside the repository. The Veil
+CLI and FFI were compiled together with the no-compiled-in-seeds
+feature and their SHA-256 hashes verified before use. Compilation
+under /private/tmp initially failed to load Rust procedural macros;
+the same sources built successfully in the host's dedicated home
+Cargo-target area, without altering the external volume or security
+configuration.
+
+The app's wall-clock injection is composed through its ordinary provider
+constructors; production defaults remain the system calendar and
+independent elapsed clocks. An end-to-end stand with two real embedded
+nodes, three isolated local relays, real storage, normal contact consent
+and anonymous transport then completed the full 14-offset matrix.
+Every offset passed exact-once text reception with sender delivery
+acknowledgement in both directions, an audio offer A→C, a video offer
+C→A, exact call-ID matching, ringing and cancellation on both ends.
+Including the reference, this was 29 delivered messages and 29 call
+signaling exchanges. The gated test completed in 69 seconds. All
+three relay processes and its Flutter test process were verified exited
+after teardown. Static analysis passed.
+
+Reproduce with the verified artifact paths exported as in
+`test/e2e/README.md`:
+
+```sh
+TMPDIR=/private/tmp/ flutter test --no-pub \
+  test/e2e/application_clock_skew_e2e_test.dart
+```
+
+This is real native delivery, not an in-memory transport, but both native
+nodes still use the host's actual calendar. The injected clock models
+the application layer only, in two independent provider containers
+within one test process. It does not establish native certificate/routing
+behavior under actual OS-clock drift, physical Android/Windows operation,
+or encoded audio/video reception after a call is answered. No production
+seed or release was modified.

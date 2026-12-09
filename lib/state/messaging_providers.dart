@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 
 import '../core/diagnostic_journal.dart';
+import '../core/elapsed_clock.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
 import '../data/node/node_controller.dart';
@@ -18,6 +19,7 @@ import '../domain/peer_authorization.dart';
 import '../domain/clear_request.dart';
 import '../domain/chat_folder.dart';
 import 'app_controller.dart';
+import 'application_clock_provider.dart';
 import 'chat_page_size_controller.dart';
 import 'mailbox_orchestrator.dart';
 import 'mailbox_service.dart';
@@ -73,6 +75,8 @@ final messagingServiceProvider = Provider<MessagingService>((ref) {
   final service = MessagingService(
     transport,
     storage,
+    now: ref.watch(applicationWallClockProvider),
+    retryNow: startElapsedClock(),
     deviceAuthorization: deviceAuthority is PeerDeviceAuthorizationHandle
         ? deviceAuthority
         : null,
