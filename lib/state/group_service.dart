@@ -730,10 +730,13 @@ class GroupService implements ArchiveGroups {
     this.myDevice,
     this.deviceSyncBatchBytes = 3500,
     SpaceObservability? observability,
+    DateTime Function()? now,
   }) : assert(deviceSyncBatchBytes > 0),
        assert(deviceSyncBatchBytes <= chunkedDeviceSyncBatchBytes),
+       _wallClock = now ?? DateTime.now,
        _observability = observability ?? SpaceObservability();
   final Storage _storage;
+  final DateTime Function() _wallClock;
 
   /// Row-byte budget for one device-history merge. The conservative default
   /// supports hosts without snapshot fragmentation. A host that sends through
@@ -3830,6 +3833,7 @@ class GroupService implements ArchiveGroups {
   /// nonce/frame id. Signals expire quickly, so restart persistence is neither
   /// useful nor desirable.
   final Map<String, int> _seenGroupCallSignals = <String, int>{};
+  final _groupCallReplayElapsed = Stopwatch()..start();
 
   /// Serialize every read-modify-write of one group. Wire ingest and local UI
   /// actions share this gate, so a concurrently arriving delta cannot restore
@@ -3867,8 +3871,7 @@ class GroupService implements ArchiveGroups {
   /// the OS clock steps backwards). Distributed fold still uses author/seq;
   /// this monotonic timestamp additionally makes `fromJoin` boundaries exact.
   int _now() {
-    final wall =
-        debugWallClockMs?.call() ?? DateTime.now().millisecondsSinceEpoch;
+    final wall = _clockNowMs();
     _lastTimestampMs = wall > _lastTimestampMs ? wall : _lastTimestampMs + 1;
     return _lastTimestampMs;
   }
@@ -3881,7 +3884,28 @@ class GroupService implements ArchiveGroups {
   /// the order of this device's own writes depend on how many questions were
   /// asked along the way.
   int _clockNowMs() =>
-      debugWallClockMs?.call() ?? DateTime.now().millisecondsSinceEpoch;
+      debugWallClockMs?.call() ?? _wallClock().millisecondsSinceEpoch;
+
+  int? _lastGroupCallStampMs;
+
+  /// Ephemeral signed call timestamps must describe the current calendar,
+  /// not the durable group mutation counter. Preserve order during a normal
+  /// clock run (including multiple sends in one millisecond and small
+  /// clock adjustments), but recover from a substantial correction rather
+  /// than retaining a future calendar value. Limit the local ordering bump
+  /// to one second, well inside the existing signed freshness window.
+  /// The receiver still validates the signed timestamp and all authorization.
+  int _nextGroupCallStamp() {
+    final wall = _clockNowMs();
+    final lastStamp = _lastGroupCallStampMs;
+    final stamp =
+        lastStamp == null ||
+            lastStamp >= wall + const Duration(seconds: 1).inMilliseconds
+        ? wall
+        : max(wall, lastStamp + 1);
+    _lastGroupCallStampMs = stamp;
+    return stamp;
+  }
 
   /// Test seam: retention expiry spans days, so deterministic tests drive the
   /// wall clock instead of waiting it out. Never set in production code.
@@ -4323,7 +4347,7 @@ class GroupService implements ArchiveGroups {
       type: type,
       media: media,
       reason: reason,
-      sentAtMs: _now(),
+      sentAtMs: _nextGroupCallStamp(),
       nonce: _freshGroupCallNonce(),
       signature: Uint8List(0),
       authorPubKey: Uint8List(0),
@@ -4528,17 +4552,24 @@ class GroupService implements ArchiveGroups {
             signal.protocolVersion != kGroupCallProtocolVersion) {
           return false;
         }
-        final nowMs = _now();
+        final nowMs = _clockNowMs();
         final ageMs = nowMs - signal.sentAtMs;
         if (ageMs < -const Duration(seconds: 30).inMilliseconds ||
             ageMs > const Duration(minutes: 2).inMilliseconds) {
+          // This is a verified member's signal that failed the existing
+          // freshness policy. No wall-clock value or room ID is exported.
+          diagnosticJournal.record(
+            DiagnosticEvent.groupCallCalendarMismatch,
+            values: {DiagnosticMetric.code: ageMs < 0 ? 0 : 1},
+          );
           return false;
         }
-        _pruneSeenGroupCallSignals(nowMs);
+        final seenAt = _groupCallReplayElapsed.elapsedMilliseconds;
+        _pruneSeenGroupCallSignals(seenAt);
         final replayId =
             '${signal.author.hex}:${signal.callId}:${signal.nonce}';
         if (_seenGroupCallSignals.containsKey(replayId)) return false;
-        _seenGroupCallSignals[replayId] = nowMs;
+        _seenGroupCallSignals[replayId] = seenAt;
         if (!_groupCallIncomingCtl.isClosed) {
           _groupCallIncomingCtl.add(signal);
         }

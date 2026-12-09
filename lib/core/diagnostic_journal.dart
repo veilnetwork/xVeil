@@ -87,6 +87,8 @@ enum DiagnosticEvent {
   callSetupBlocked,
   groupCallAdmissionTimeout,
   groupCallSetupTimeout,
+  // code: calendar mismatch direction, not an identity or absolute timestamp.
+  groupCallCalendarMismatch,
   callMediaControlFailed,
   inboundStreamFailed,
   transportEventRegistrationFailed,
@@ -1346,6 +1348,7 @@ class DiagnosticJournal {
     DiagnosticEvent.callSetupBlocked,
     DiagnosticEvent.groupCallAdmissionTimeout,
     DiagnosticEvent.groupCallSetupTimeout,
+    DiagnosticEvent.groupCallCalendarMismatch,
     DiagnosticEvent.callRelayRecovery,
     DiagnosticEvent.callMediaControlFailed,
     DiagnosticEvent.inboundStreamFailed,

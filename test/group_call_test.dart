@@ -23,6 +23,7 @@ import 'package:xveil/state/veil_group_call_media.dart';
 import 'package:xveil/state/call_service.dart';
 
 import 'support/fake_hv_container.dart';
+import 'support/clock_stand_cases.dart';
 
 NodeId _id(int byte) => NodeId(Uint8List.fromList(List.filled(32, byte)));
 
@@ -332,6 +333,139 @@ void main() {
   final bob = _id(2);
   final carol = _id(3);
   final stranger = _id(9);
+
+  test(
+    'new group calls recover after calendar correction without restart',
+    () async {
+      var wall = DateTime.now();
+      var bobOffset = Duration.zero;
+      var announceAccepted = true;
+      final ownerStorage = FakeHvContainer().storage();
+      final bobStorage = FakeHvContainer().storage();
+      await ownerStorage.open(password: 'fixture', createIfMissing: true);
+      await bobStorage.open(password: 'fixture', createIfMissing: true);
+      late GroupService a, b;
+      final received = <GroupCallSignal>[];
+      a = GroupService(
+        ownerStorage,
+        _Signer(owner),
+        now: () => wall,
+        epochService: GroupEpochService(
+          LoopbackMailboxCrypto(senderForOpen: owner),
+        ),
+        sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
+          expect(
+            await b.ingestGroupCallFrame(owner, json),
+            announceAccepted,
+          );
+        },
+      );
+      b = GroupService(
+        bobStorage,
+        _Signer(bob),
+        now: () => wall.add(bobOffset),
+        epochService: GroupEpochService(
+          LoopbackMailboxCrypto(senderForOpen: owner),
+        ),
+        sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
+          expect(await a.ingestGroupCallFrame(bob, json), isTrue);
+        },
+      );
+      final subscriptions = [
+        a.groupCallIncoming.listen(received.add),
+        b.groupCallIncoming.listen(received.add),
+      ];
+      addTearDown(() async {
+        for (final subscription in subscriptions) {
+          await subscription.cancel();
+        }
+        await a.dispose();
+        await b.dispose();
+        await ownerStorage.close();
+        await bobStorage.close();
+      });
+      final groupId = await a.createGroup('Clock recovery');
+      expect(
+        await a.addControlOp(
+          groupId,
+          ControlOp.addMember,
+          target: bob,
+          role: GroupRole.member,
+        ),
+        isTrue,
+      );
+      expect(
+        await b.ingestSnapshot(
+          a.snapshotJson((await a.load(groupId))!, recipient: bob),
+        ),
+        isTrue,
+      );
+      final reference = wall.add(const Duration(seconds: 5));
+      const media = CallMedia(audio: true);
+      Future<void> exchange(String callId) async {
+        final before = received.length;
+        final announce = await a.broadcastGroupCallSignal(
+          groupId,
+          callId: callId,
+          type: GroupCallSignalType.announce,
+          media: media,
+        );
+        expect(announce, isNotNull);
+        expect(
+          announce!.sentAtMs - wall.millisecondsSinceEpoch,
+          inInclusiveRange(0, 1000),
+        );
+        final join = await b.broadcastGroupCallSignal(
+          groupId,
+          callId: callId,
+          type: GroupCallSignalType.join,
+          media: media,
+        );
+        expect(join, isNotNull);
+        expect(
+          join!.sentAtMs - wall.millisecondsSinceEpoch,
+          inInclusiveRange(0, 1000),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(received.skip(before).map((signal) => signal.callId), [
+          callId,
+          callId,
+        ]);
+      }
+
+      // Advance the normal group mutation clock as well as the ephemeral call
+      // clock. Unrelated local changes must not pin all future call signals to
+      // the previous incorrect calendar reading.
+      for (final seconds in clockStandMagnitudes) {
+        wall = reference.add(Duration(seconds: seconds));
+        await a.createGroup('Local group at offset $seconds');
+        await b.createGroup('Local group at offset $seconds');
+        await exchange('before-correction-$seconds');
+        wall = reference;
+        await exchange('after-correction-$seconds');
+      }
+
+      // The signed validity policy remains unchanged when the devices still
+      // disagree. Correcting the clock permits the next ordinary call.
+      final before = received.length;
+      bobOffset = const Duration(hours: 1);
+      announceAccepted = false;
+      expect(
+        await a.broadcastGroupCallSignal(
+          groupId,
+          callId: 'clock-mismatch',
+          type: GroupCallSignalType.announce,
+          media: media,
+        ),
+        isNotNull,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(received.length, before);
+      bobOffset = Duration.zero;
+      announceAccepted = true;
+      await exchange('after-independent-correction');
+    },
+  );
 
   test(
     'a held group heartbeat leaves roster expiry and other recipients available',

@@ -678,3 +678,40 @@ the parent tester and the three local relays exited. This proves live
 sender/receiver application-clock correction, including a 20-year jump
 between two offsets, during actual file transfer. It does not change the
 OS calendar or validate native signed-token expiration under OS drift.
+
+### Group-call signaling recovery after calendar correction
+
+GroupService previously shared its durable mutation timestamp high-water
+mark with ephemeral call signal timestamps and the receiver's freshness
+reading. A temporary forward calendar correction could therefore leave
+new calls using the previous future calendar value even after the clock
+was corrected. Group call emission now has its own bounded ordering
+stamp, and freshness checks read the actual current calendar rather
+than advancing the durable counter. The short-lived received-signal cache
+uses process elapsed time, independent of calendar corrections.
+The existing timestamp validity window, signature checks, current
+membership, epoch, and channel authorization remain unchanged.
+
+The normal group and group-call provider constructors now accept the
+same application-clock dependency used by the earlier two-node fixture.
+The production default remains the system calendar. The diagnostic
+journal keeps a bounded `groupCallCalendarMismatch` direction code
+when a verified member's signal fails the existing freshness rule; it
+does not record the absolute timestamp, room ID, or identity.
+
+The regression uses ordinary calls and group changes, first at every
+positive offset in the seven-magnitude matrix and then after restoring
+the calendar to the reference. New announce/join exchanges deliver in
+both directions after correction without a restart. A separate
+independent one-hour disagreement still fails the existing freshness
+rule and the next ordinary call succeeds after correction. The
+diagnostic retention test confirms the mismatch code survives unrelated
+busy transport events. The group/call/media regression passed 888 tests
+(48 existing skips); the final group-call and diagnostic selection passed
+69 tests. Static analysis passed.
+
+This removes a persistent failure after time correction; it does not
+establish group calling with independently incorrect clocks while the
+signed validity policy applies, or actual group media over separate
+devices. The earlier native transport/media tests cover direct calls.
+No release or production seed changes.

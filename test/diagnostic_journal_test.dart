@@ -12,6 +12,19 @@ class _PrivateValue {
 }
 
 void main() {
+  test('group call calendar mismatch remains available after busy traffic', () {
+    final journal = DiagnosticJournal(enabled: true, capacity: 1);
+    journal.record(
+      DiagnosticEvent.groupCallCalendarMismatch,
+      values: {DiagnosticMetric.code: 1},
+    );
+    journal.record(DiagnosticEvent.transportSent);
+    final value =
+        (journal.toJson()['last_evidence'] as Map)['groupCallCalendarMismatch']
+            as Map;
+    expect(value['values'], {'code': 1});
+  });
+
   test('system clock is sampled only for an explicit diagnostic export', () {
     final journal = DiagnosticJournal(enabled: true)
       ..record(DiagnosticEvent.transportSent);

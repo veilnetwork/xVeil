@@ -13,6 +13,7 @@ import '../domain/call_signal.dart';
 import '../domain/group.dart';
 import '../domain/group_call.dart';
 import '../domain/group_policy.dart' show GroupState;
+import 'application_clock_provider.dart';
 import 'call_noise_suppression.dart';
 import 'call_service.dart';
 import 'call_slot.dart';
@@ -1702,6 +1703,7 @@ final groupCallServiceProvider = Provider<GroupCallService?>((ref) {
   final service = GroupCallService(
     groups,
     media: media,
+    now: ref.watch(applicationWallClockProvider),
     elapsedNow: elapsedNow,
     callSlot: ref.read(callSlotProvider),
     otherCallBusy: () => directCalls.current?.isLive ?? false,
