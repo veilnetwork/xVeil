@@ -119,7 +119,6 @@ void main() {
                 storage: FakeSettingStorage(),
                 translateRoot: () async => null,
                 speechRoot: () async => null,
-                now: DateTime.now,
               );
               ref.onDispose(service.dispose);
               return service;

@@ -20,7 +20,7 @@ void main() {
   late Directory speechRoot;
   late FakeMessagingForModels messaging;
   late FakeSettingStorage storage;
-  late DateTime clock;
+  late Duration clock;
   late ModelExchangeService service;
 
   final peer = NodeId.fromHex('a' * 64);
@@ -31,7 +31,7 @@ void main() {
     storage: storage,
     translateRoot: () async => translateRoot,
     speechRoot: () async => speechRoot,
-    now: () => clock,
+    elapsed: () => clock,
   );
 
   setUp(() {
@@ -44,7 +44,7 @@ void main() {
     }
     messaging = FakeMessagingForModels();
     storage = FakeSettingStorage();
-    clock = DateTime.utc(2026, 8, 11, 12);
+    clock = Duration.zero;
     service = build();
     addTearDown(service.dispose);
   });
@@ -119,7 +119,7 @@ void main() {
     final seen = <PeerModelOffers>[];
     service.answers.listen(seen.add);
     await service.ask([peer]);
-    clock = clock.add(kModelAnswerWindow + const Duration(seconds: 1));
+    clock += kModelAnswerWindow + const Duration(seconds: 1);
     messaging.onModelInventoryOffer!(
       peer,
       '[{"kind":"translate","from":"ru","to":"en","bytes":100}]',
@@ -134,7 +134,7 @@ void main() {
     final seen = <PeerModelOffers>[];
     service.answers.listen(seen.add);
     await service.ask([peer]);
-    clock = clock.add(kModelAnswerWindow - const Duration(seconds: 1));
+    clock += kModelAnswerWindow - const Duration(seconds: 1);
     messaging.onModelInventoryOffer!(
       peer,
       '[{"kind":"translate","from":"ru","to":"en","bytes":100}]',
@@ -142,6 +142,30 @@ void main() {
     await pumpEventQueue();
     expect(seen, hasLength(1));
   });
+
+  test(
+    'the model answer window uses exactly its local elapsed duration',
+    () async {
+      final seen = <PeerModelOffers>[];
+      service.answers.listen(seen.add);
+      await service.ask([peer]);
+      clock += kModelAnswerWindow;
+      messaging.onModelInventoryOffer!(
+        peer,
+        '[{"kind":"translate","from":"ru","to":"en","bytes":100}]',
+      );
+      await pumpEventQueue();
+      expect(seen, hasLength(1));
+      clock += const Duration(microseconds: 1);
+      messaging.onModelInventoryOffer!(
+        peer,
+        '[{"kind":"translate","from":"en","to":"ru","bytes":100}]',
+      );
+      await pumpEventQueue();
+      expect(seen, hasLength(1));
+      expect(service.debugPendingQuestions, 0);
+    },
+  );
 
   test('a huge list from a peer is cut to the cap', () async {
     final seen = <PeerModelOffers>[];
@@ -179,6 +203,9 @@ void main() {
     expect(messaging.asked.length, kMaxAnsweringPeers + 20);
     // Every question was sent; what is bounded is what this device REMEMBERS,
     // so a peer cannot grow it by never answering.
-    expect(service.debugPendingQuestions, lessThanOrEqualTo(kMaxAnsweringPeers));
+    expect(
+      service.debugPendingQuestions,
+      lessThanOrEqualTo(kMaxAnsweringPeers),
+    );
   });
 }

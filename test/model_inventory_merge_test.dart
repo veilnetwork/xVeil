@@ -32,17 +32,17 @@ void main() {
   final other = NodeId.fromHex('b' * 64);
   late _Messaging messaging;
   late ModelExchangeService service;
-  late DateTime clock;
+  late Duration clock;
   late List<PeerModelOffers> seen;
   setUp(() {
     messaging = _Messaging();
-    clock = DateTime.utc(2026, 10, 29);
+    clock = Duration.zero;
     service = ModelExchangeService(
       messaging: messaging,
       storage: FakeSettingStorage(),
       translateRoot: () async => null,
       speechRoot: () async => null,
-      now: () => clock,
+      elapsed: () => clock,
     );
     seen = [];
     service.answers.listen(seen.add);
@@ -157,7 +157,7 @@ void main() {
     await service.ask([peer]);
     answer(peer, [_translation('ru', 'en')]);
     await pumpEventQueue();
-    clock = clock.add(kModelAnswerWindow + const Duration(seconds: 1));
+    clock += kModelAnswerWindow + const Duration(seconds: 1);
     answer(peer, [_translation('de', 'en')]);
     await pumpEventQueue();
     expect(seen, hasLength(1));
@@ -197,7 +197,7 @@ void main() {
     () async {
       messaging.onAsk = (p) async {
         if (p == peer) {
-          clock = clock.add(kModelAnswerWindow + const Duration(seconds: 1));
+          clock += kModelAnswerWindow + const Duration(seconds: 1);
         } else {
           answer(p, [_translation('ru', 'en')]);
         }

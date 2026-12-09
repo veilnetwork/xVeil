@@ -41,7 +41,6 @@ void main() {
       storage: FakeSettingStorage(),
       translateRoot: () async => null,
       speechRoot: () async => null,
-      now: DateTime.now,
     );
     addTearDown(service.dispose);
     await tester.pumpWidget(

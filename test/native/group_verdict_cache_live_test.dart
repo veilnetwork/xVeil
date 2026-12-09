@@ -50,8 +50,15 @@ void main() {
 
     debugClearVerdicts();
     var clock = DateTime(2026, 9, 24, 12);
+    var elapsed = Duration.zero;
+    final originalElapsed = debugVerdictElapsedClock;
     debugVerdictClock = () => clock;
-    addTearDown(() => debugVerdictClock = DateTime.now);
+    debugVerdictElapsedClock = () => elapsed;
+    addTearDown(() {
+      debugVerdictClock = DateTime.now;
+      debugVerdictElapsedClock = originalElapsed;
+      debugClearVerdicts();
+    });
     final start = debugNativeVerifications;
 
     expect(verify(message, signed.signature), isTrue);
@@ -74,11 +81,50 @@ void main() {
     expect(debugNativeVerifications - start, 3, reason: 'both asked afresh');
 
     clock = clock.add(const Duration(minutes: 6));
+    elapsed += const Duration(minutes: 6);
     expect(verify(message, signed.signature), isTrue);
     expect(
       debugNativeVerifications - start,
       4,
       reason: 'past its window the verdict is asked for again',
+    );
+
+    // Ordinary valid row: elapsed/calendar progression keeps the cache hot.
+    clock = clock.add(const Duration(minutes: 4));
+    elapsed += const Duration(minutes: 4);
+    expect(verify(message, signed.signature), isTrue);
+    expect(debugNativeVerifications - start, 4);
+
+    // Independent calendar readings model corrections without setting the
+    // host clock, changing the signed message or affecting native time.
+    for (final offset in [
+      const Duration(minutes: 2),
+      const Duration(hours: 1),
+      const Duration(days: 1),
+      const Duration(days: 365),
+      const Duration(days: 3650),
+    ]) {
+      for (final sign in [-1, 1]) {
+        clock = clock.add(offset * sign);
+        final prior = debugNativeVerifications;
+        expect(verify(message, signed.signature), isTrue);
+        expect(
+          debugNativeVerifications,
+          prior + 1,
+          reason: 'clock correction refreshes the ordinary verifier',
+        );
+        expect(verify(message, signed.signature), isTrue);
+        expect(debugNativeVerifications, prior + 1);
+      }
+    }
+
+    final prior = debugNativeVerifications;
+    elapsed += const Duration(minutes: 5);
+    expect(verify(message, signed.signature), isTrue);
+    expect(
+      debugNativeVerifications,
+      prior + 1,
+      reason: 'the continuous TTL expires even with a stationary calendar',
     );
   }, skip: skip);
 

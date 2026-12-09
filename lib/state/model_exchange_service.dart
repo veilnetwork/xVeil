@@ -25,6 +25,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/model_inventory.dart';
 import '../data/storage/storage.dart';
+import '../core/continuous_elapsed_clock.dart';
 import '../core/ids.dart';
 import 'messaging.dart';
 import 'providers.dart';
@@ -80,12 +81,12 @@ class ModelExchangeService {
     required Storage storage,
     required Future<Directory?> Function() translateRoot,
     required Future<Directory?> Function() speechRoot,
-    required DateTime Function() now,
+    Duration Function()? elapsed,
   }) : _messaging = messaging,
        _storage = storage,
        _translateRoot = translateRoot,
        _speechRoot = speechRoot,
-       _now = now {
+       _elapsed = elapsed ?? startContinuousElapsedClock() {
     _messaging.onModelInventoryRequest = _answer;
     _messaging.onModelInventoryOffer = _collect;
   }
@@ -94,10 +95,11 @@ class ModelExchangeService {
   final Storage _storage;
   final Future<Directory?> Function() _translateRoot;
   final Future<Directory?> Function() _speechRoot;
-  final DateTime Function() _now;
+  final Duration Function() _elapsed;
 
-  /// When each peer was asked. An answer outside the window is dropped.
-  final Map<String, DateTime> _asked = {};
+  /// Local elapsed instant each peer was asked. No calendar or peer clock
+  /// participates in this bounded answer window.
+  final Map<String, Duration> _asked = {};
 
   /// One bounded union per live question, shared by the contact's devices.
   /// Remote paths and device identifiers never participate in this cache.
@@ -123,7 +125,7 @@ class ModelExchangeService {
     if (_disposed) return;
     for (final peer in peers) {
       if (_disposed) return;
-      final at = _now();
+      final at = _elapsed();
       // Register immediately before this send, not at the start of a possibly
       // slow scan. Refresh insertion order and discard this peer's old union.
       _catalogs.remove(peer.hex);
@@ -168,11 +170,11 @@ class ModelExchangeService {
 
   void _collect(NodeId peer, String bodyJson) {
     if (_disposed) return;
-    final at = _now();
+    final at = _elapsed();
     _forgetExpired(at);
     final askedAt = _asked[peer.hex];
     // Unsolicited, or too late to be an answer to anything.
-    if (askedAt == null || at.difference(askedAt) > kModelAnswerWindow) return;
+    if (askedAt == null || !_withinWindow(askedAt, at)) return;
 
     final Object? wire;
     try {
@@ -216,9 +218,14 @@ class ModelExchangeService {
     );
   }
 
-  void _forgetExpired(DateTime at) {
-    _asked.removeWhere((_, when) => at.difference(when) > kModelAnswerWindow);
-    // Oldest registered question first, including equal or skewed clocks.
+  bool _withinWindow(Duration when, Duration now) {
+    final age = now - when;
+    return !age.isNegative && age <= kModelAnswerWindow;
+  }
+
+  void _forgetExpired(Duration at) {
+    _asked.removeWhere((_, when) => !_withinWindow(when, at));
+    // Oldest registered question first, including equal elapsed readings.
     while (_asked.length > kMaxAnsweringPeers) {
       _asked.remove(_asked.keys.first);
     }
@@ -275,7 +282,6 @@ final modelExchangeServiceProvider = Provider<ModelExchangeService>((ref) {
     translateRoot: ref.watch(translationModelsRootProvider),
     speechRoot: () async =>
         ref.read(whisperModelStoreProvider).modelDirectory(),
-    now: DateTime.now,
   );
   ref.onDispose(service.dispose);
   return service;

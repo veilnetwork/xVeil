@@ -662,14 +662,12 @@ void main() {
         storage: storage,
         translateRoot: () async => null,
         speechRoot: () async => null,
-        now: DateTime.now,
       );
       final responder = ModelExchangeService(
         messaging: right,
         storage: otherStorage,
         translateRoot: () async => root,
         speechRoot: () async => null,
-        now: DateTime.now,
       );
       addTearDown(requester.dispose);
       addTearDown(responder.dispose);

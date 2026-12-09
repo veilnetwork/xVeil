@@ -1324,3 +1324,31 @@ the broader preceding group regression had no group-service failures (the
 initial widget-only initialization failures were corrected by loading the
 witness at production bootstrap rather than in widget construction). Static
 analysis is clean. No system clock, production node or release was changed.
+
+### Group signature cache and local model inventory window
+
+The group verification cache retains its original five-minute calendar
+upper bound and now also has a sleep-inclusive elapsed upper bound. A
+calendar discontinuity relative to elapsed time forces a fresh native
+verification, including for previously cached refusals; a stale cache
+entry is removed before calling the verifier again. This does not change
+any signature, document, delegation, author/key or expiry check. A normal
+elapsed/calendar progression still reuses the exact same verdict until its
+local cache lifetime is over.
+
+The model inventory answer window now stores only local elapsed durations.
+The 90-second interval starts when the specific peer is asked and cannot
+be lengthened or prematurely ended by a change of calendar date. Existing
+contact, request, row limits and disposal checks are unchanged. No wire
+format change.
+
+Native group cache verification used the existing SHA-256-verified Veil
+`c034aaa46060ef496be14b8db5764fa75496ad9d` artifact. Ordinary valid rows
+were reverified across independently injected +/-2-minute, hour, day,
+year and decade calendar corrections; stable readings reused the cache.
+Model response tests include the exact elapsed deadline and the first
+microsecond after it. The 142-test native/cache/inventory/transport/UI
+regression and 26-test final focused rerun passed; static analysis clean.
+No system clock, seed, release or test-stand configuration changed. At
+this check ADB listed no Android device and both known Windows stand SSH
+ports timed out, so actual Windows/Android execution remains pending.

@@ -11,6 +11,7 @@ import 'dart:typed_data';
 
 import 'package:meta/meta.dart' show visibleForTesting;
 
+import '../core/continuous_elapsed_clock.dart';
 import '../core/ids.dart';
 import '../crypto/blake3.dart';
 import '../crypto/verification_cache_digest.dart';
@@ -157,10 +158,14 @@ bool _verifyAuthoredCached({
     lib: lib,
   );
   final now = debugVerdictClock();
+  final elapsed = debugVerdictElapsedClock();
   final cached = _verdicts[key];
-  if (cached != null && now.difference(cached.at) < _verdictTtl) {
+  if (cached != null && _verdictFresh(cached, now, elapsed)) {
     return cached.ok;
   }
+  // Retire a stale result before asking again; even a failed native call
+  // must not leave that result available after another clock correction.
+  _verdicts.remove(key);
   final ok = _verifyAuthoredNatively(
     author: author,
     publicKey: publicKey,
@@ -174,8 +179,7 @@ bool _verifyAuthoredCached({
   // A throw is not a verdict: nothing is remembered, and the next read asks
   // the native side again.
   if (ok == null) return false;
-  _verdicts.remove(key);
-  _verdicts[key] = (ok: ok, at: now);
+  _verdicts[key] = (ok: ok, wall: now, elapsed: elapsed);
   if (_verdicts.length > _maxVerdicts) _verdicts.remove(_verdicts.keys.first);
   return ok;
 }
@@ -192,9 +196,27 @@ bool _verifyAuthoredCached({
 /// the message's hash and the document's hash. A different document —
 /// renewed, or revoking the key — is a different key and is asked afresh.
 ///
-/// Held for [_verdictTtl] because the document check also asks the CURRENT
-/// time (a document can lapse); five minutes against windows measured in days.
-final Map<String, ({bool ok, DateTime at})> _verdicts = {};
+/// The document check also asks the CURRENT time (a document can lapse).
+/// Cache age is elapsed time, but a calendar discontinuity is an independent
+/// reason to ask the original native verifier again. In particular, a refusal
+/// cached under an incorrect calendar must not survive a clock correction.
+typedef _CachedVerdict = ({bool ok, DateTime wall, Duration elapsed});
+final Map<String, _CachedVerdict> _verdicts = {};
+
+bool _verdictFresh(_CachedVerdict cached, DateTime wall, Duration elapsed) {
+  final age = elapsed - cached.elapsed;
+  final wallAge = wall.difference(cached.wall);
+  // Both clocks must still be within the original upper limit. No clock
+  // change can make a cache entry last longer than the elapsed TTL or waive
+  // the previous calendar TTL. A significant discrepancy revalidates even
+  // before either limit.
+  return !age.isNegative &&
+      age < _verdictTtl &&
+      !wallAge.isNegative &&
+      wallAge < _verdictTtl &&
+      (wallAge - age).abs() <= const Duration(seconds: 1);
+}
+
 const _verdictTtl = Duration(minutes: 5);
 const _maxVerdicts = 8192;
 
@@ -203,10 +225,14 @@ const _maxVerdicts = 8192;
 @visibleForTesting
 int debugNativeVerifications = 0;
 
-/// The clock verdicts are aged against. A test seam; production reads the
-/// wall clock.
+/// Calendar reading for detecting a change of context, not a TTL clock.
 @visibleForTesting
 DateTime Function() debugVerdictClock = DateTime.now;
+
+/// Continuous local age, including suspend. The test seam is independent
+/// of the calendar and never supplies a time to the native verifier.
+@visibleForTesting
+Duration Function() debugVerdictElapsedClock = startContinuousElapsedClock();
 
 @visibleForTesting
 void debugClearVerdicts() => _verdicts.clear();
