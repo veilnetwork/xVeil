@@ -1352,3 +1352,34 @@ regression and 26-test final focused rerun passed; static analysis clean.
 No system clock, seed, release or test-stand configuration changed. At
 this check ADB listed no Android device and both known Windows stand SSH
 ports timed out, so actual Windows/Android execution remains pending.
+
+### Public directory refresh and preservation of a temporarily refused link
+
+The public-directory publisher now reads the exact locally owned folder
+capability's elapsed lifetime from the host service. A calendar refusal
+with an unexpired local witness pauses publication rather than creating
+an irreversible withdrawal. It preserves the same saved directory and
+share reference, including across a same-boot app restart; when the
+calendar gate becomes satisfied again it can publish the original link.
+An ended elapsed lifetime or confirmed withdrawal cannot be extended by
+the directory. A temporary failure to read host lifetime pauses rather
+than deleting or sending, and repeated timed-out checks join the same
+underlying owner read. Explicit user withdrawal is unaffected. Without
+usable local evidence the pre-existing authenticated calendar lifetime
+remains the boundary; remote pointer validation is unchanged.
+
+Pending publication acknowledgement and old-share cleanup use the local
+continuous age for re-publication pacing. The carrier is calendar-signed,
+so a significant change in the calendar context independently invalidates
+an old publication's suitability for reuse. No deadline, signature,
+capability or wire field is relaxed, and no pointer can publish after
+its known local elapsed lifetime has ended.
+
+The 165-test public-directory, cloud capability/folder, local expiry and
+widget regression passed, including a retained same-boot folder witness
+under a ten-year calendar discrepancy, correction, and the original
+elapsed expiry. The public-directory tests additionally assert pause
+without revocation, close/reopen, recovery with the same recorded link,
+explicit withdrawal, ordinary carrier refresh and timed-out owner read
+coalescing. The final 29-test directory suite passed; static analysis is
+clean. No host clock, production seed or release changed.

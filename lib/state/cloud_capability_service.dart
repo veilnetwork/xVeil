@@ -1399,6 +1399,34 @@ class CloudCapabilityService implements ArchiveCloud {
     hostingState: _folderHostingState(key, capability),
   );
 
+  /// Read the duration of this exact locally owned folder link. A calendar
+  /// refusal alone must not cause the public-directory owner to irrevocably
+  /// withdraw a share whose locally observed lifetime has not ended.
+  Future<HostedFolderLifetime> directoryFolderLifetime(
+    String shareId,
+    String link,
+  ) async {
+    await start();
+    return _serialized(() async {
+      _requireOpen();
+      if (_events[shareId]?.payload['deleted'] == true) {
+        return HostedFolderLifetime.ended;
+      }
+      final row = _folderRows[shareId];
+      final cap = _folderCaps[shareId];
+      if (row == null || row.link != link || cap == null) {
+        return HostedFolderLifetime.unknown;
+      }
+      final bound = _hostLifetimes[shareId];
+      if (bound == null) return HostedFolderLifetime.unknown;
+      if (_elapsed() >= bound.deadline) return HostedFolderLifetime.ended;
+      if (_now().millisecondsSinceEpoch >= cap.expiresAtMs) {
+        return HostedFolderLifetime.calendarRefused;
+      }
+      return HostedFolderLifetime.live;
+    });
+  }
+
   /// User actions require a settled snapshot, not a provisional row or
   /// an unresolved storage acknowledgement.
   Future<List<CloudFolderShareInfo>> listFolderSharesSettled() async {

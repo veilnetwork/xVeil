@@ -3225,6 +3225,14 @@ void main() {
       );
       final witnesses = jsonDecode(utf8.decode(witnessBytes!)) as Map;
       expect(witnesses.keys, unorderedEquals([file.shareId, folder.shareId]));
+      expect(
+        await first.directoryFolderLifetime(folder.shareId, folder.link),
+        HostedFolderLifetime.live,
+      );
+      expect(
+        await first.directoryFolderLifetime(folder.shareId, file.link),
+        HostedFolderLifetime.unknown,
+      );
       await first.close();
 
       // A new service on the same boot sees the original elapsed duration.
@@ -3245,6 +3253,11 @@ void main() {
       expect(
         (await second.listShares()).single.hostingState,
         CloudShareHostingState.expired,
+      );
+
+      expect(
+        await second.directoryFolderLifetime(folder.shareId, folder.link),
+        HostedFolderLifetime.calendarRefused,
       );
 
       // Correcting the local calendar recovers the retained metadata without
@@ -3268,6 +3281,10 @@ void main() {
         (await second.listFolderSharesSettled()).single.hostingState,
         CloudShareHostingState.ready,
       );
+      expect(
+        await second.directoryFolderLifetime(folder.shareId, folder.link),
+        HostedFolderLifetime.live,
+      );
       await second.close();
 
       // The exact original elapsed deadline is still observed on a later
@@ -3280,6 +3297,10 @@ void main() {
       addTearDown(third.close);
       await third.start();
       expect(lastNetwork.endpoints, isEmpty);
+      expect(
+        await third.directoryFolderLifetime(folder.shareId, folder.link),
+        HostedFolderLifetime.ended,
+      );
       expect(
         (await third.listShares()).single.hostingState,
         CloudShareHostingState.expired,

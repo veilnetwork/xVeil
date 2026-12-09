@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../core/continuous_elapsed_clock.dart';
 import '../core/ids.dart';
 import '../core/error_journal.dart';
 import '../data/node/space_discovery_transport.dart';
@@ -175,7 +176,10 @@ class PublicDirectoryService {
     required Future<String?> Function(String key) getSetting,
     required Future<NodeId?> Function(String nickname) resolveNickname,
     Future<bool> Function(String shareId)? revokeShare,
+    Future<HostedFolderLifetime> Function(String shareId, String link)?
+    localFolderLifetime,
     DateTime Function()? now,
+    Duration Function()? elapsed,
     Duration? republishEvery = const Duration(minutes: 90),
     Duration resolveTimeout = const Duration(seconds: 8),
     // ignore: prefer_initializing_formals
@@ -195,7 +199,10 @@ class PublicDirectoryService {
        _resolveNickname = resolveNickname,
        // ignore: prefer_initializing_formals
        _revokeShare = revokeShare,
+       // ignore: prefer_initializing_formals
+       _localFolderLifetime = localFolderLifetime,
        _now = now ?? DateTime.now,
+       _elapsed = elapsed ?? startContinuousElapsedClock(),
        // ignore: prefer_initializing_formals
        _republishEvery = republishEvery,
        // ignore: prefer_initializing_formals
@@ -216,7 +223,10 @@ class PublicDirectoryService {
   /// revocation actually landed — a false here used to be discarded, and the
   /// directory then forgot the share it had failed to revoke (report24 G3-3).
   final Future<bool> Function(String shareId)? _revokeShare;
+  final Future<HostedFolderLifetime> Function(String, String)?
+  _localFolderLifetime;
   final DateTime Function() _now;
+  final Duration Function() _elapsed;
   final Duration? _republishEvery;
   final Duration _resolveTimeout;
 
@@ -236,6 +246,10 @@ class PublicDirectoryService {
   bool _withdrawalIntentCommitted = false;
   bool _publicationIntentCommitted = false;
   int? _publicationSentAtMs;
+  ({int issuedMs, Duration elapsed})? _lastPublished;
+  bool _lifetimeDeferred = false;
+  ({String shareId, String link, Future<HostedFolderLifetime> result})?
+  _lifetimeRead;
 
   /// ONE queue for start, publish, republish, withdraw and close.
   ///
@@ -314,12 +328,14 @@ class PublicDirectoryService {
     _publicationIntentCommitted = restored.publicationPending;
     _started = true;
     if (_status.isPublished) {
-      if (_status.withdrawalPending || await _linkExpired(_status.link)) {
+      if (_status.withdrawalPending) {
         try {
           await _withdrawLocked();
         } catch (error, stack) {
           _recordFailure('public-directory-withdraw', error, stack);
         }
+      } else if (!await _checkOwnedLifetime()) {
+        // Neither publish nor irreversibly withdraw on a temporary refusal.
       } else if (_status.publicationPending) {
         await _finishPublicationLocked();
       } else {
@@ -357,9 +373,18 @@ class PublicDirectoryService {
       published: false,
     );
     if (_closed) return rejected;
-    if (await _linkExpired(_status.link)) await _withdrawLocked();
-    if (_closed || await _linkExpired(link)) return rejected;
+    if (_status.isPublished && !_status.withdrawalPending) {
+      await _checkOwnedLifetime();
+    }
+    if (_closed) return rejected;
     final same = _status.shareId == shareId && _status.link == link;
+    if (same && _lifetimeDeferred && !_status.withdrawalPending) {
+      return const PublicDirectoryPublishResult(
+        accepted: true,
+        published: false,
+      );
+    }
+    if (await _linkExpired(link)) return rejected;
     if (_status.withdrawalPending) {
       return same
           ? const PublicDirectoryPublishResult(accepted: true, published: false)
@@ -414,6 +439,8 @@ class PublicDirectoryService {
     }
     _setStatus(next);
     _publicationSentAtMs = null;
+    _lastPublished = null;
+    _lifetimeDeferred = false;
     _armTimer();
     return _finishPublicationLocked();
   });
@@ -427,28 +454,20 @@ class PublicDirectoryService {
       return pending;
     }
     try {
-      if (await _linkExpired(_status.link)) {
-        await _withdrawLocked();
-        return pending;
-      }
+      if (!await _checkOwnedLifetime()) return pending;
       if (!_publicationIntentCommitted) {
         await _persistStatus(_status);
         _publicationIntentCommitted = true;
       }
-      final sentAt = _publicationSentAtMs;
-      if (sentAt == null ||
-          _now().millisecondsSinceEpoch - sentAt >=
-              kSpaceDiscoveryCarrierLifetime.inMilliseconds) {
+      if (_publicationSentAtMs == null ||
+          !_publishedRecently(kSpaceDiscoveryCarrierLifetime)) {
         if (!await _publishRecord(_status)) {
           _armTimer();
           return pending;
         }
         _publicationSentAtMs = _now().millisecondsSinceEpoch;
       }
-      if (await _linkExpired(_status.link)) {
-        await _withdrawLocked();
-        return pending;
-      }
+      if (!await _checkOwnedLifetime()) return pending;
       final confirmed = _status.confirmedPublication(_publicationSentAtMs!);
       await _persistStatus(confirmed);
       _setStatus(confirmed);
@@ -527,6 +546,8 @@ class PublicDirectoryService {
       _withdrawalIntentCommitted = false;
       _publicationIntentCommitted = false;
       _publicationSentAtMs = null;
+      _lastPublished = null;
+      _lifetimeDeferred = false;
       _timer?.cancel();
       _timer = null;
     }
@@ -575,17 +596,16 @@ class PublicDirectoryService {
       final wasStarted = _started;
       await _startLocked();
       if (!wasStarted || _closed || !_status.isPublished) return;
-      if (_status.withdrawalPending || await _linkExpired(_status.link)) {
+      if (_status.withdrawalPending) {
         await _withdrawLocked();
+      } else if (!await _checkOwnedLifetime()) {
+        return;
       } else if (_status.publicationPending) {
         await _finishPublicationLocked();
       } else if (_status.cleanupPending) {
         await _finishRetirementLocked();
         final interval = _republishEvery;
-        if (interval == null ||
-            _status.lastPublishedAtMs == null ||
-            _now().millisecondsSinceEpoch - _status.lastPublishedAtMs! >=
-                interval.inMilliseconds) {
+        if (interval == null || !_publishedRecently(interval)) {
           await _republish();
         }
         _armTimer();
@@ -649,10 +669,7 @@ class PublicDirectoryService {
     final current = _status;
     if (!current.isPublished || current.withdrawalPending) return;
     if (current.publicationPending) return;
-    if (await _linkExpired(current.link)) {
-      await _withdrawLocked();
-      return;
-    }
+    if (!await _checkOwnedLifetime()) return;
     final refreshed = current.confirmedPublication(
       _now().millisecondsSinceEpoch,
     );
@@ -701,12 +718,90 @@ class PublicDirectoryService {
     return expiry != null && expiry <= _now().millisecondsSinceEpoch;
   }
 
+  bool _publishedRecently(Duration lifetime) {
+    final previous = _lastPublished;
+    if (previous == null) return false;
+    final age = _elapsed() - previous.elapsed;
+    if (age.isNegative || age >= lifetime) return false;
+    // Local pacing uses elapsed time, but the signed carrier includes a
+    // calendar validity window. On a clock correction the old publication
+    // may no longer be usable, so do not treat it as a current publication.
+    final wallAgeMs = _now().millisecondsSinceEpoch - previous.issuedMs;
+    return wallAgeMs >= 0 &&
+        wallAgeMs < lifetime.inMilliseconds &&
+        (wallAgeMs - age.inMilliseconds).abs() <=
+            const Duration(minutes: 1).inMilliseconds;
+  }
+
+  Future<HostedFolderLifetime> _readOwnedLifetime(String shareId, String link) {
+    final active = _lifetimeRead;
+    if (active != null) {
+      if (active.shareId == shareId && active.link == link) {
+        return active.result;
+      }
+      // A timeout does not cancel the owner's underlying storage work. Do
+      // not queue more work behind a still-pending read, or reuse its result
+      // for a replacement directory.
+      return Future.error(StateError('directory lifetime read still pending'));
+    }
+    late final Future<HostedFolderLifetime> result;
+    result =
+        Future<HostedFolderLifetime>.sync(
+          () => _localFolderLifetime!(shareId, link),
+        ).whenComplete(() {
+          if (identical(_lifetimeRead?.result, result)) _lifetimeRead = null;
+        });
+    _lifetimeRead = (shareId: shareId, link: link, result: result);
+    return result;
+  }
+
+  /// The owned link still needs its original calendar gate. When the host
+  /// has an unexpired local duration witness, a calendar refusal is a pause,
+  /// not a command to create an irreversible tombstone. Explicit withdrawal
+  /// does not pass through this method.
+  Future<bool> _checkOwnedLifetime() async {
+    final current = _status;
+    final expiredByCalendar = await _linkExpired(current.link);
+    final inspect = _localFolderLifetime;
+    HostedFolderLifetime lifetime = HostedFolderLifetime.unknown;
+    var unavailable = false;
+    if (inspect != null && current.shareId != null && current.link != null) {
+      try {
+        lifetime = await _readOwnedLifetime(
+          current.shareId!,
+          current.link!,
+        ).timeout(const Duration(seconds: 5));
+      } catch (_) {
+        unavailable = true;
+      }
+    }
+    if (_closed) return false;
+    if (lifetime == HostedFolderLifetime.ended ||
+        (!unavailable &&
+            expiredByCalendar &&
+            lifetime == HostedFolderLifetime.unknown)) {
+      _lifetimeDeferred = false;
+      await _withdrawLocked();
+      return false;
+    }
+    final deferred =
+        unavailable ||
+        lifetime == HostedFolderLifetime.calendarRefused ||
+        (expiredByCalendar && lifetime == HostedFolderLifetime.live) ||
+        (inspect != null && lifetime == HostedFolderLifetime.unknown);
+    final changed = _lifetimeDeferred != deferred;
+    _lifetimeDeferred = deferred;
+    if (changed || deferred) _armTimer();
+    return !deferred && !expiredByCalendar;
+  }
+
   Future<bool> _publishRecord(PublicDirectoryStatus state) async {
     final link = state.link;
     if (link == null) return false;
     try {
       final linkExpiry = await _linkExpiry(link);
       final issued = _now().millisecondsSinceEpoch;
+      final sentAt = _elapsed();
       final carrierExpiry =
           issued + kSpaceDiscoveryCarrierLifetime.inMilliseconds;
       final expiry = linkExpiry != null && linkExpiry < carrierExpiry
@@ -731,6 +826,7 @@ class PublicDirectoryService {
       );
       _publishPending = actual;
       await actual.timeout(publishTimeout);
+      _lastPublished = (issuedMs: issued, elapsed: sentAt);
       return true;
     } catch (_) {
       return false;
@@ -755,7 +851,8 @@ class PublicDirectoryService {
     final interval =
         _status.withdrawalPending ||
             _status.publicationPending ||
-            _status.cleanupPending
+            _status.cleanupPending ||
+            _lifetimeDeferred
         ? const Duration(seconds: 30)
         : every;
     _timer = Timer.periodic(interval, (_) {

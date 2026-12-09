@@ -35,6 +35,10 @@ class CloudCapability {
   bool get isExpired => DateTime.now().millisecondsSinceEpoch >= expiresAtMs;
 }
 
+/// Local host evidence for an owned directory link. It never authorizes a
+/// remote link or replaces the original authenticated calendar admission.
+enum HostedFolderLifetime { live, calendarRefused, ended, unknown }
+
 /// A bearer link for one shared FOLDER. Same frame and authority model as
 /// [CloudCapability]; the sealed payload names the folder instead of carrying
 /// a content manifest. The holder fetches the CURRENT sealed listing through

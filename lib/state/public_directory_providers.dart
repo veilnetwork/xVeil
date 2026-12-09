@@ -38,6 +38,7 @@ final publicDirectoryServiceProvider = Provider<PublicDirectoryService?>((ref) {
     putSetting: storage.putSetting,
     getSetting: storage.getSetting,
     revokeShare: capabilities.revokePublishedFolderShare,
+    localFolderLifetime: capabilities.directoryFolderLifetime,
     resolveNickname: (nickname) async {
       final normalized = veil.normalizeNickname(nickname);
       if (normalized.isEmpty) return null;

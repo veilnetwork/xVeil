@@ -114,8 +114,9 @@ void main() {
     PublicDirectoryService open(
       _FakeDiscoveryTransport transport,
       Map<String, String> kv,
-      Future<bool> Function(String) revoke,
-    ) {
+      Future<bool> Function(String) revoke, {
+      Future<HostedFolderLifetime> Function(String, String)? lifetime,
+    }) {
       final service = PublicDirectoryService(
         transport: transport,
         selfId: owner.nodeId,
@@ -126,6 +127,7 @@ void main() {
         getSetting: (k) async => kv[k],
         resolveNickname: (_) async => owner.nodeId,
         revokeShare: revoke,
+        localFolderLifetime: lifetime,
         now: () => DateTime.fromMillisecondsSinceEpoch(clock),
         republishEvery: null,
       );
@@ -165,6 +167,186 @@ void main() {
       expect(service.status.isPublished, isFalse);
       expect(kv[key], '{}');
     });
+
+    test(
+      'a calendar refusal pauses the owned directory across restart',
+      () async {
+        final transport = _FakeDiscoveryTransport();
+        final kv = <String, String>{};
+        final revoked = <String>[];
+        final folder = await folderLink();
+        var lifetime = HostedFolderLifetime.live;
+        PublicDirectoryService make() => open(
+          transport,
+          kv,
+          (id) async {
+            revoked.add(id);
+            return true;
+          },
+          lifetime: (id, link) async {
+            expect(id, folder.shareId);
+            expect(link, folder.link);
+            return lifetime;
+          },
+        );
+        final service = make();
+        expect(
+          await service.publish(
+            folderId: 'folder',
+            shareId: folder.shareId,
+            link: folder.link,
+            title: 'Fixture',
+          ),
+          isTrue,
+        );
+        final saved = kv[key];
+        expect(transport.publishCount, 1);
+
+        clock = expiry + const Duration(days: 3650).inMilliseconds;
+        lifetime = HostedFolderLifetime.calendarRefused;
+        await service.republishNow();
+        expect(service.status.isPublished, isTrue);
+        expect(service.status.withdrawalPending, isFalse);
+        expect(kv[key], saved);
+        expect(revoked, isEmpty);
+        expect(transport.publishCount, 1);
+        final again = await service.publishWithStatus(
+          folderId: 'folder',
+          shareId: folder.shareId,
+          link: folder.link,
+          title: 'Fixture',
+        );
+        expect(again.accepted, isTrue);
+        expect(again.published, isFalse);
+        await service.close();
+
+        final reopened = make();
+        await reopened.start();
+        expect(reopened.status.isPublished, isTrue);
+        expect(revoked, isEmpty);
+        expect(transport.publishCount, 1);
+        clock = 150000;
+        lifetime = HostedFolderLifetime.live;
+        await reopened.republishNow();
+        expect(transport.publishCount, 2);
+        expect(
+          (await reopened.resolveByNodeId(owner.nodeId))!.link,
+          folder.link,
+        );
+        expect(revoked, isEmpty);
+
+        // The original local duration has ended. A calendar that still admits
+        // the signed link cannot keep this locally hosted directory published.
+        lifetime = HostedFolderLifetime.ended;
+        await reopened.republishNow();
+        expect(revoked, [folder.shareId]);
+        expect(transport.publishCount, 2);
+        expect(kv[key], '{}');
+      },
+    );
+
+    test('an unavailable owner lifetime defers instead of revoking', () async {
+      final transport = _FakeDiscoveryTransport();
+      final kv = <String, String>{};
+      final revoked = <String>[];
+      final folder = await folderLink();
+      var unavailable = false;
+      final service = open(
+        transport,
+        kv,
+        (id) async {
+          revoked.add(id);
+          return true;
+        },
+        lifetime: (_, _) async {
+          if (unavailable) {
+            throw StateError('temporary fixture storage refusal');
+          }
+          return HostedFolderLifetime.live;
+        },
+      );
+      expect(
+        await service.publish(
+          folderId: 'folder',
+          shareId: folder.shareId,
+          link: folder.link,
+          title: 'Fixture',
+        ),
+        isTrue,
+      );
+      unavailable = true;
+      clock = expiry;
+      await service.republishNow();
+      expect(revoked, isEmpty);
+      expect(transport.publishCount, 1);
+      expect(service.status.withdrawalPending, isFalse);
+      // Explicit withdrawal is independent of the optional lifetime lookup.
+      await service.withdraw();
+      expect(revoked, [folder.shareId]);
+      expect(kv[key], '{}');
+    });
+
+    test(
+      'a timed-out local lifetime check is coalesced until it settles',
+      () async {
+        final transport = _FakeDiscoveryTransport();
+        final folder = await folderLink();
+        final pending = Completer<HostedFolderLifetime>();
+        var blocked = false;
+        var reads = 0;
+        final revoked = <String>[];
+        final service = open(
+          transport,
+          {},
+          (id) async {
+            revoked.add(id);
+            return true;
+          },
+          lifetime: (_, _) async {
+            if (!blocked) return HostedFolderLifetime.live;
+            reads++;
+            return pending.future;
+          },
+        );
+        expect(
+          await service.publish(
+            folderId: 'folder',
+            shareId: folder.shareId,
+            link: folder.link,
+            title: 'Fixture',
+          ),
+          isTrue,
+        );
+        blocked = true;
+        try {
+          await runZoned(
+            () async {
+              await service.republishNow();
+              await service.republishNow();
+            },
+            zoneSpecification: ZoneSpecification(
+              createTimer: (_, parent, zone, duration, callback) =>
+                  parent.createTimer(
+                    zone,
+                    duration == const Duration(seconds: 5)
+                        ? const Duration(milliseconds: 20)
+                        : duration,
+                    callback,
+                  ),
+            ),
+          );
+          expect(reads, 1);
+          expect(transport.publishCount, 1);
+          expect(revoked, isEmpty);
+        } finally {
+          pending.complete(HostedFolderLifetime.live);
+          blocked = false;
+        }
+        await pumpEventQueue();
+        await service.republishNow();
+        expect(transport.publishCount, 2);
+      },
+    );
 
     test('expired pending publication never sends after restart', () async {
       final transport = _FakeDiscoveryTransport();
@@ -235,6 +417,8 @@ void main() {
       Map<String, String> kv, {
       Future<void> Function(String, String)? write,
       Future<bool> Function(String)? revoke,
+      DateTime Function()? now,
+      Duration Function()? elapsed,
     }) {
       final owner = _FakeIdentity(22);
       final service = PublicDirectoryService(
@@ -247,7 +431,8 @@ void main() {
         getSetting: (k) async => kv[k],
         resolveNickname: (_) async => null,
         revokeShare: revoke ?? ((_) async => true),
-        now: () => DateTime.fromMillisecondsSinceEpoch(100000),
+        now: now ?? (() => DateTime.fromMillisecondsSinceEpoch(100000)),
+        elapsed: elapsed,
         republishEvery: null,
       );
       addTearDown(service.close);
@@ -339,6 +524,48 @@ void main() {
         expect(reopened.status.cleanupPending, isFalse);
         expect(revokes, ['old-share']);
         expect(transport.publishCount, 2);
+      },
+    );
+
+    test(
+      'pending carrier refresh follows elapsed age and calendar context',
+      () async {
+        final transport = _FakeDiscoveryTransport();
+        final kv = <String, String>{key: old};
+        var wall = DateTime.utc(2030);
+        var age = Duration.zero;
+        var fail = true;
+        final service = build(
+          transport,
+          kv,
+          now: () => wall,
+          elapsed: () => age,
+          write: (k, v) async {
+            if (fail && (jsonDecode(v) as Map)['publicationPending'] != true) {
+              throw StateError('fixture confirmation deferred');
+            }
+            kv[k] = v;
+          },
+        );
+        expect((await replace(service)).published, isFalse);
+        expect(transport.publishCount, 1);
+        age += const Duration(minutes: 30);
+        wall = wall.add(const Duration(minutes: 30));
+        await service.republishNow();
+        expect(transport.publishCount, 1);
+        // A correction of the signed carrier's calendar calls for a fresh signed
+        // publication even though the local retry interval has not elapsed.
+        wall = wall.subtract(const Duration(days: 3650));
+        await service.republishNow();
+        expect(transport.publishCount, 2);
+        // A stopped calendar cannot keep the old carrier cached past its
+        // actual local lifetime while the durable acknowledgement is pending.
+        age += kSpaceDiscoveryCarrierLifetime;
+        fail = false;
+        await service.republishNow();
+        expect(transport.publishCount, 3);
+        expect(service.status.publicationPending, isFalse);
+        expect(service.status.cleanupPending, isFalse);
       },
     );
 
