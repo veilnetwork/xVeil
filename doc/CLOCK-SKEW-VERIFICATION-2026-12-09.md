@@ -780,3 +780,44 @@ folder-share and capability regression selection passed 118 tests,
 including existing expiration tests. Static analysis passed for both
 this change and the linked history stand. No release or production seed
 changes.
+
+### Cloud index reconciliation after calendar correction
+
+The personal cloud's validated record projection previously discarded
+clock-deferred entries from the materialized view, and reconciliation was
+only triggered by group changes. Correcting the clock without another
+group change could leave a received file, folder update or replica claim
+unapplied indefinitely. The validated record inventory now optionally
+reports the already deferred kind and timestamp; the cloud tracks only
+its three owned record kinds, uses the existing elapsed polling scheduler,
+and re-reads the authorized journal before reconciling when eligible.
+Concurrent inventory work causes a later retry, not a second concurrent
+scan. The scheduler closes with the owning identity, and no idle full
+journal scan is scheduled. Signed-event eligibility and the normal cloud
+fold/authorization checks are unchanged. The provider uses the shared
+application calendar for its metadata and an independent elapsed retry
+clock.
+
+A focused synthetic, quiet-journal test confirms that a normal deferred
+file row triggers no additional scans while the receiver's clock remains
+incorrect, appears after correction without any change event, and does
+not cause repeated idle inventory reads. The generalized scheduler's
+kind filter is tested separately.
+
+The native two-device cloud stand also passed (47 seconds): with the
+receiver two minutes behind, a new 32 KiB file appeared, was requested
+and verified against the immutable content manifest. At ten years
+behind, a second normal file's row was already present in the validated
+durable group journal but was not yet materialized by the cloud. After
+correcting its reading clock, it appeared and was fetched and verified,
+without a forced resync, restart or re-publication. At ten years ahead,
+ordinary folder creation, rename, file move and file deletion initiated
+on the reference device converged on the receiver. All three relays and
+both workers exited. The native binary hashes and pins were verified.
+
+225 cloud/scheduler/lifecycle/folder-adapter tests passed, including
+the qualification against the complete verified native SDK; static
+analysis passed. Actual native/system-clock validity, originating
+cloud updates on a far-skewed device, and shared-document/capability
+registry behavior are separate concerns. No release or public seed
+changes.

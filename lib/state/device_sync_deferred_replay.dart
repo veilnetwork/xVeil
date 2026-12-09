@@ -22,15 +22,18 @@ class DeviceSyncDeferredReplay {
   DeviceSyncDeferredReplay({
     required Future<void> Function() reload,
     int Function()? nowMs,
+    bool Function(DeviceSyncKind)? tracksKind,
     this.pollInterval = const Duration(seconds: 30),
     this.onError,
   }) : // Public named parameter with a private stored callback.
        // ignore: prefer_initializing_formals
        _reload = reload,
+       _tracksKind = tracksKind ?? replaysClockDeferredDeviceState,
        _now = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   final Future<void> Function() _reload;
   final int Function() _now;
+  final bool Function(DeviceSyncKind) _tracksKind;
   final Duration pollInterval;
   final void Function(Object error)? onError;
   Timer? _timer;
@@ -42,7 +45,7 @@ class DeviceSyncDeferredReplay {
       noteTimestamp(event.kind, event.tsMs);
 
   void noteTimestamp(DeviceSyncKind kind, int timestamp) {
-    if (_closed || !replaysClockDeferredDeviceState(kind)) return;
+    if (_closed || !_tracksKind(kind)) return;
     final previous = _earliest;
     if (previous == null || timestamp < previous) {
       _earliest = timestamp;

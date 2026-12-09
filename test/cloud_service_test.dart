@@ -137,6 +137,30 @@ class _FakeSync implements CloudSyncPort {
   Future<void> close() => controller.close();
 }
 
+class _ClockDeferredFakeSync extends _FakeSync
+    implements ClockDeferredCloudSyncPort {
+  _ClockDeferredFakeSync(super.selfId, this.nowMs, {super.seed});
+
+  final int Function() nowMs;
+  int reads = 0;
+
+  @override
+  Future<List<DeviceSyncRecord>> recordsWithDeferred(
+    void Function(DeviceSyncKind kind, int timestamp) onDeferred,
+  ) async {
+    reads++;
+    final effective = <DeviceSyncRecord>[];
+    for (final record in await super.records()) {
+      if (deviceSyncEffectiveAt(record.event, nowMs())) {
+        effective.add(record);
+      } else {
+        onDeferred(record.event.kind, record.event.tsMs);
+      }
+    }
+    return effective;
+  }
+}
+
 Uint8List _bytes(int length) =>
     Uint8List.fromList(List.generate(length, (index) => (index * 31) & 0xff));
 
@@ -300,6 +324,60 @@ void main() {
     revision: 1,
     deleted: false,
   );
+
+  test('cloud inventory reloads deferred metadata without a change event',
+      () async {
+    final correct = DateTime.utc(2026, 12, 9);
+    var wall = correct.subtract(const Duration(days: 3650));
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'fixture', createIfMissing: true);
+    final remote = CloudItem(
+      id: 'clock-deferred-normal-item',
+      kind: CloudItemKind.file,
+      name: 'clock-deferred.bin',
+      contentId: 'a' * 64,
+      size: 12,
+      createdAtMs: correct.millisecondsSinceEpoch,
+      modifiedAtMs: correct.millisecondsSinceEpoch,
+      revision: 1,
+      deleted: false,
+    );
+    final sync = _ClockDeferredFakeSync(
+      _id(1),
+      () => wall.millisecondsSinceEpoch,
+      seed: [(event: remote.toEvent(), author: _id(2))],
+    )..memberList = [_id(1), _id(2)];
+    final service = CloudService(
+      storage,
+      sync,
+      contentReceived: const Stream.empty(),
+      now: () => wall,
+      integrityChecks: false,
+      deferredReplayPollInterval: const Duration(milliseconds: 10),
+    );
+    try {
+      await service.start();
+      expect(sync.reads, 1);
+      expect(await service.listItems(), isEmpty);
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(sync.reads, 1, reason: 'no scans while the row remains deferred');
+
+      // No group-change event is emitted; only the reading clock changes.
+      wall = correct;
+      final deadline = Stopwatch()..start();
+      while ((await service.listItems()).isEmpty &&
+          deadline.elapsed < const Duration(seconds: 2)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect((await service.listItems()).map((item) => item.id), [remote.id]);
+      expect(sync.reads, 2);
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(sync.reads, 2, reason: 'no idle journal scans');
+    } finally {
+      await service.close();
+      await storage.close();
+    }
+  });
 
   test(
     'round13: repeated reconciliation preserves fair replication queue',

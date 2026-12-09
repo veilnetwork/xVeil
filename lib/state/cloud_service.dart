@@ -27,6 +27,8 @@ import '../domain/data_transfer.dart' show ArchiveCloud;
 import '../domain/content_manifest.dart';
 import '../domain/device_sync.dart';
 import '../domain/group_message.dart';
+import 'application_clock_provider.dart';
+import 'device_sync_deferred_replay.dart';
 import 'group_service_providers.dart';
 import 'messaging.dart';
 import 'providers.dart';
@@ -64,7 +66,15 @@ abstract class CloudSyncPort {
 
 /// Device-group adapter: signed LWW rows are the replicated index, and a
 /// cloud item's attachment ref is what authorizes member-only content pulls.
-class GroupCloudSyncPort implements CloudSyncPort {
+/// Optional clock-deferral metadata from the validated journal. No deferred
+/// row or prior authorization result is passed to the cloud index.
+abstract interface class ClockDeferredCloudSyncPort {
+  Future<List<DeviceSyncRecord>> recordsWithDeferred(
+    void Function(DeviceSyncKind kind, int timestamp) onDeferred,
+  );
+}
+
+class GroupCloudSyncPort implements CloudSyncPort, ClockDeferredCloudSyncPort {
   GroupCloudSyncPort(this._group) {
     _listener = () {
       if (!_changes.isClosed) _changes.add(null);
@@ -84,6 +94,11 @@ class GroupCloudSyncPort implements CloudSyncPort {
 
   @override
   Future<List<DeviceSyncRecord>> records() => _group.deviceSyncRecords();
+
+  @override
+  Future<List<DeviceSyncRecord>> recordsWithDeferred(
+    void Function(DeviceSyncKind kind, int timestamp) onDeferred,
+  ) => _group.deviceSyncRecords(onDeferred: onDeferred);
 
   @override
   Future<bool> postItem(CloudItem item) => _group.postDeviceEvent(
@@ -174,6 +189,11 @@ class CloudServiceClosed implements Exception {
       'this identity is no longer active: the change was not made';
 }
 
+/// A normal concurrent inventory read owns the lane; retry at the next poll.
+class _CloudDeferredInventoryBusy implements Exception {
+  const _CloudDeferredInventoryBusy();
+}
+
 /// Local bytes exist but the metadata needed to verify them is unavailable.
 class CloudManifestUnavailable implements Exception {
   const CloudManifestUnavailable();
@@ -251,10 +271,14 @@ class CloudService implements ArchiveCloud {
     DateTime Function()? now,
     DateTime Function()? retryNow,
     String Function()? newId,
+    Duration deferredReplayPollInterval = const Duration(seconds: 30),
     this.integrityChecks = true,
     this.shareStoredContent,
   }) : _now = now ?? DateTime.now,
        _retryNow = retryNow ?? now ?? startElapsedClock(),
+       // Keep the test seam's named argument public, the field private.
+       // ignore: prefer_initializing_formals
+       _deferredReplayPollInterval = deferredReplayPollInterval,
        _newId = newId ?? const Uuid().v4;
 
   static const _indexSetting = 'cloud.index.v1';
@@ -282,6 +306,18 @@ class CloudService implements ArchiveCloud {
   final Stream<String>? _contentCancelled;
   final DateTime Function() _now;
   final DateTime Function() _retryNow;
+  final Duration _deferredReplayPollInterval;
+  late final _clockDeferred = DeviceSyncDeferredReplay(
+    reload: _reloadClockDeferred,
+    nowMs: () => _now().millisecondsSinceEpoch,
+    tracksKind: claimsSyncKind,
+    pollInterval: _deferredReplayPollInterval,
+    onError: (error) {
+      if (error is! _CloudDeferredInventoryBusy) {
+        _recordSyncFailure(error, StackTrace.current);
+      }
+    },
+  );
   final String Function() _newId;
   final bool integrityChecks;
   final Future<bool> Function(NodeId peer, String contentId)?
@@ -903,7 +939,15 @@ class CloudService implements ArchiveCloud {
     final existing = _recordsRead;
     if (existing != null) return null;
     late final Future<List<DeviceSyncRecord>> read;
-    read = Future<List<DeviceSyncRecord>>.sync(_sync.records).whenComplete(() {
+    read = Future<List<DeviceSyncRecord>>.sync(() {
+      final sync = _sync;
+      if (sync is ClockDeferredCloudSyncPort) {
+        return (sync as ClockDeferredCloudSyncPort).recordsWithDeferred(
+          _clockDeferred.noteTimestamp,
+        );
+      }
+      return sync.records();
+    }).whenComplete(() {
       if (identical(_recordsRead, read)) _recordsRead = null;
       if (_reconcilePending) _startReconcile();
     });
@@ -918,6 +962,19 @@ class CloudService implements ArchiveCloud {
       _reconcilePending = true;
       rethrow;
     }
+  }
+
+  Future<void> _reloadClockDeferred() async {
+    if (_closed) return;
+    await start();
+    if (_closed) return;
+    if (_reconcileWork != null || _recordsRead != null) {
+      throw const _CloudDeferredInventoryBusy();
+    }
+    final remote = await _readReconcileRecords();
+    if (_closed) return;
+    if (remote == null) throw const _CloudDeferredInventoryBusy();
+    await _serialized(() => _reconcile(remote));
   }
 
   void _recordSyncFailure(Object error, StackTrace stack) {
@@ -3156,6 +3213,7 @@ class CloudService implements ArchiveCloud {
       unawaited(_closingEvents.close());
     }
     _readScope.close();
+    _clockDeferred.close();
     _autoReplicationQueue.clear();
     _nextPublication.clear();
     for (final pending in _importReads) {
@@ -3206,6 +3264,8 @@ final cloudServiceProvider = Provider<CloudService?>((ref) {
   final service = CloudService(
     ref.read(storageProvider),
     GroupCloudSyncPort(group),
+    now: ref.watch(applicationWallClockProvider),
+    retryNow: startElapsedClock(),
     contentReceived: messaging.contentReceived
         .where((event) => event.savedToPath == null)
         .map((event) => event.contentId),

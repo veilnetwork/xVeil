@@ -8,6 +8,26 @@ import 'package:xveil/state/device_sync_deferred_replay.dart';
 import 'support/clock_stand_cases.dart';
 
 void main() {
+  test('an inventory owner can track only its own deferred state kinds', () {
+    fakeAsync((clock) {
+      var reads = 0;
+      final replay = DeviceSyncDeferredReplay(
+        nowMs: () => 1000000,
+        tracksKind: (kind) => kind == DeviceSyncKind.cloudEntry,
+        reload: () async => reads++,
+      );
+      replay.noteTimestamp(DeviceSyncKind.settingSet, 1000000);
+      clock.elapse(const Duration(minutes: 1));
+      expect(reads, 0);
+      replay.noteTimestamp(DeviceSyncKind.cloudEntry, 1000000);
+      clock.elapse(const Duration(seconds: 30));
+      expect(reads, 1);
+      clock.elapse(const Duration(minutes: 1));
+      expect(reads, 1);
+      replay.close();
+    });
+  });
+
   final base = DateTime.utc(2026, 12, 9).millisecondsSinceEpoch;
   const interval = Duration(seconds: 30);
 

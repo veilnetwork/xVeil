@@ -23459,7 +23459,9 @@ class GroupService implements ArchiveGroups {
   /// Same clock bound as [deviceSyncState]: this is what the personal-cloud and
   /// capability-registry folds read, so a future-stamped tombstone must not be
   /// able to retire an item until its own timestamp actually arrives.
-  Future<List<DeviceSyncRecord>> deviceSyncRecords() async {
+  Future<List<DeviceSyncRecord>> deviceSyncRecords({
+    void Function(DeviceSyncKind kind, int timestamp)? onDeferred,
+  }) async {
     final hex = await deviceGroupIdHex();
     if (hex == null) return const [];
     final messages = await messagesOf(
@@ -23467,12 +23469,17 @@ class GroupService implements ArchiveGroups {
       applyLocalRetention: false,
     );
     final nowMs = _clockNowMs();
-    return [
-      for (final message in messages)
-        if (DeviceSyncEvent.fromBody(message.body) case final event?)
-          if (deviceSyncEffectiveAt(event, nowMs))
-            (event: event, author: message.author),
-    ];
+    final effective = <DeviceSyncRecord>[];
+    for (final message in messages) {
+      final event = DeviceSyncEvent.fromBody(message.body);
+      if (event == null) continue;
+      if (deviceSyncEffectiveAt(event, nowMs)) {
+        effective.add((event: event, author: message.author));
+      } else {
+        onDeferred?.call(event.kind, event.tsMs);
+      }
+    }
+    return effective;
   }
 
   /// The 32-byte writer keys of the device group's members, bound by
