@@ -128,7 +128,7 @@ class _MessagingFileTransfer {
       src: message.src,
       name: meta.name,
       reassembler: FileReassembler(),
-      lastActivity: _owner._now(),
+      lastActivity: _owner._retryNow(),
       seq: meta.seq,
       timestamp: timestamp,
       claimedSentAtMs: meta.sentAtMs,
@@ -160,7 +160,7 @@ class _MessagingFileTransfer {
     )) {
       return;
     }
-    incoming.lastActivity = _owner._now();
+    incoming.lastActivity = _owner._retryNow();
     incoming.reassembler.add(
       FileChunk(
         transferId: frame.transferId,
@@ -277,7 +277,7 @@ class _MessagingFileTransfer {
         src: message.src,
         name: meta.name,
         reassembler: FileReassembler(),
-        lastActivity: _owner._now(),
+        lastActivity: _owner._retryNow(),
         seq: meta.seq,
         timestamp: timestamp,
         claimedSentAtMs: meta.sentAtMs,
@@ -356,7 +356,7 @@ class _MessagingFileTransfer {
 
   bool _makeRoom() {
     if (_inFlight.length < kMaxConcurrentIncomingFiles) return true;
-    final cutoff = _owner._now();
+    final cutoff = _owner._retryNow();
     _inFlight.removeWhere(
       (_, incoming) =>
           cutoff.difference(incoming.lastActivity) > kStaleIncomingFileTimeout,

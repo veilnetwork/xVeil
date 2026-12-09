@@ -1048,3 +1048,40 @@ focused history/export/reopen tests and the actual incoming-message test
 also passed. Static analysis is clean. Group read state and signed calendar
 admission are not changed by this direct-chat work. No release or
 production deployment.
+
+### Group read state and legacy file receive lifetime
+
+Group chat unread counts and mention selection now use the validated
+author-chain position. The scope is the existing message-chain scope
+(channel, encryption epoch, lifecycle generation, authenticated writer
+and author), compacted into a deterministic hash for local read metadata.
+A read operation records the positions of the materialized messages.
+A pre-upgrade group with no logical read record retains its legacy
+calendar interpretation until it is marked seen. Legacy calendar marks
+remain for compatibility but cannot eclipse newer logical positions.
+The new read-record file avoids a small settings-value limit for larger
+groups; read writes and mirror applies share a per-group serialized lane
+and are drained before identity shutdown. A purged Space retires this
+file and late read marks cannot recreate it.
+
+The additive groupReadPosition own-device event merges per scope by
+sequence. Signed device-journal verification and calendar eligibility
+are unchanged. No message timestamps, signatures, membership checks,
+retention rules or access to group history are modified.
+
+The real group-service fixture checks local read, a ten-year clock
+correction, a new message from the other member, reopening the group
+and applying a logical read mark to an independent service holding the
+same verified snapshot. The legacy timestamp cannot suppress the new
+message. Group read cleanup is also covered in the Space purge test.
+
+The legacy multipart file receiver now uses elapsed activity timestamps
+for stale-slot reclamation. Forward correction alone does not evict an
+active receive, and an expired elapsed slot can be reclaimed despite a
+backward correction. File metadata dates and admission checks remain
+unchanged.
+
+Six focused group/transfer tests, 16 group-list/unread/preview tests,
+140 adjacent device-sync/notification/transfer tests, and four final
+group/purge tests passed. Static analysis was clean. No system clock,
+production seeds or release changed.

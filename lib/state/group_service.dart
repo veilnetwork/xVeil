@@ -3817,6 +3817,7 @@ class GroupService implements ArchiveGroups {
   ) => _abuseReports.receiveSpaceAbuseReportDecision(peer, decisionJson);
 
   final Map<String, Future<void>> _mutationTails = <String, Future<void>>{};
+  final _groupReadTails = <String, Future<void>>{};
   final Map<String, Future<void>> _groupCallSendTails =
       <String, Future<void>>{};
   final _groupHeartbeatTails = <String, Future<void>>{};
@@ -9021,6 +9022,12 @@ class GroupService implements ArchiveGroups {
           for (final k in files) {
             await _storage.deleteStoredFile(k);
           }
+          await _serializedOn(_groupReadTails, spaceId.hex, () async {
+            final readFile = _groupReadFile(spaceId.hex);
+            if (await _storage.hasFile(readFile)) {
+              await _storage.deleteStoredFile(readFile);
+            }
+          });
           _segmentIndex.remove(_key(spaceId));
           _bundleReads.remove(_key(spaceId));
           _joinedSegmentReads.remove(_key(spaceId));
@@ -9128,10 +9135,8 @@ class GroupService implements ArchiveGroups {
         if (b.manifest.name == kDeviceGroupName) continue;
         final gid = b.manifest.groupId;
         // One validated pass powers unread AND the last-message preview.
-        final wm =
-            int.tryParse(await _storage.getSetting('group.seen:$hex') ?? '') ??
-            0;
-        final msgs = await messagesOf(gid);
+        final msgs = await _messagesOfBundle(b);
+        final unread = await _unreadGroupMessages(b, msgs);
         final last = msgs.isEmpty ? null : msgs.last;
         final spacePosts = spaces
             ? await postsOf(gid)
@@ -9152,12 +9157,7 @@ class GroupService implements ArchiveGroups {
           visibility: b.manifest.visibility,
           lifecycleState: state.lifecycleState,
           discoverable: b.manifest.discoverable ?? false,
-          // Same derived stamp as [unreadOf] and for the same reason: `wm` is
-          // a local clock reading, so a future-stamped row would sit above
-          // every watermark this device can write and pin the badge on.
-          unread: msgs
-              .where((m) => m.orderedAtMs > wm && m.author != _signer.selfId)
-              .length,
+          unread: unread.length,
           postUnread: await unreadSpacePosts(gid),
           muted: notificationMode != NotificationMuteMode.all,
           notificationMode: notificationMode,
@@ -20793,47 +20793,152 @@ class GroupService implements ArchiveGroups {
   /// Attached by the multi-device bridge: a LOCAL group-seen advance (never
   /// fired from [applyMirroredGroupSeen]) — my other devices clear the badge.
   void Function(String gidHex, int tsMs)? onGroupSeen;
+  void Function(String gidHex, Map<String, int> positions)? onGroupReadPositions;
 
-  /// Mark [groupId] read "as of now" — the unread watermark the open group
-  /// screen advances. A local display preference, not group state.
+  static String _groupReadFile(String gidHex) => 'group.read.positions.v1:$gidHex';
+
+  String _groupReadScope(SpaceManifest manifest, GroupMessage message) =>
+      crypto.sha256.convert(utf8.encode(
+        '${_messageChainScope(manifest, message)}|${message.author.hex}',
+      )).toString();
+
+  Future<Map<String, int>?> _loadGroupReadPositions(String gidHex) async {
+    final id = _groupReadFile(gidHex);
+    final bytes = await _storage.loadFile(id);
+    if (bytes == null) {
+      if (await _storage.hasFile(id)) {
+        throw StateError('Unreadable group read positions');
+      }
+      return null;
+    }
+    final raw = jsonDecode(utf8.decode(bytes));
+    if (raw is! Map<String, dynamic>) {
+      throw const FormatException('Invalid group read positions');
+    }
+    final positions = <String, int>{};
+    final validScope = RegExp(r'^[0-9a-f]{64}$');
+    for (final entry in raw.entries) {
+      final seq = entry.value;
+      if (!validScope.hasMatch(entry.key) || seq is! int || seq < 0) {
+        throw const FormatException('Invalid group read position');
+      }
+      positions[entry.key] = seq;
+    }
+    return positions;
+  }
+
+  Future<void> _saveGroupReadPositions(String gidHex, Map<String, int> positions) =>
+      _storage.storeFile(
+        _groupReadFile(gidHex),
+        Uint8List.fromList(utf8.encode(jsonEncode(positions))),
+      );
+
+  Future<List<GroupMessage>> _unreadGroupMessages(
+    GroupBundle bundle, List<GroupMessage> messages,
+  ) async {
+    final gid = bundle.manifest.groupId.hex;
+    final positions = await _loadGroupReadPositions(gid);
+    final legacy = positions == null
+        ? int.tryParse(await _storage.getSetting('group.seen:$gid') ?? '') ?? 0
+        : 0;
+    return messages.where((m) {
+      if (m.author == selfId) return false;
+      if (positions == null) return m.orderedAtMs > legacy;
+      final scope = _groupReadScope(bundle.manifest, m);
+      return m.seq > (positions[scope] ?? -1);
+    }).toList(growable: false);
+  }
+
+  /// Mark the validated, currently materialized group history read. The local
+  /// calendar remains a compatibility mark for older devices, not the badge.
   Future<void> markGroupSeen(NodeId groupId) async {
-    final ts = _now();
-    await _storage.putSetting('group.seen:${groupId.hex}', '$ts');
-    onGroupSeen?.call(groupId.hex, ts);
+    if (_disposed) return;
+    await _serializedOn(_groupReadTails, groupId.hex, () async {
+      if (_disposed) return;
+      final bundle = await load(groupId);
+      if (bundle == null || _disposed) return;
+      final messages = await _messagesOfBundle(bundle);
+      if (_disposed) return;
+      final old = await _loadGroupReadPositions(groupId.hex);
+      final positions = <String, int>{...?old};
+      var changed = old == null;
+      for (final m in messages) {
+        if (m.author == selfId) continue;
+        final scope = _groupReadScope(bundle.manifest, m);
+        if (m.seq > (positions[scope] ?? -1)) {
+          positions[scope] = m.seq;
+          changed = true;
+        }
+      }
+      if (_disposed ||
+          (bundle.manifest.isSpace &&
+              await deletedSpaceTombstone(groupId) != null)) {
+        return;
+      }
+      if (changed) await _saveGroupReadPositions(groupId.hex, positions);
+      if (_disposed) return;
+      // Preserve the legacy local timestamp without allowing a backward
+      // correction to regress it.
+      final previous = int.tryParse(
+        await _storage.getSetting('group.seen:${groupId.hex}') ?? '',
+      ) ?? 0;
+      final ts = _now();
+      if (ts > previous) {
+        await _storage.putSetting('group.seen:${groupId.hex}', '$ts');
+      }
+      if (_disposed) return;
+      if (positions.isNotEmpty) {
+        onGroupReadPositions?.call(groupId.hex, Map.unmodifiable(positions));
+      }
+      if (ts > previous) onGroupSeen?.call(groupId.hex, ts);
+    });
   }
 
-  /// Apply a group-seen watermark mirrored from ANOTHER of my devices —
-  /// monotonic, straight to storage (no [onGroupSeen] echo). Returns whether
-  /// the watermark advanced.
+  /// Legacy own-device watermark, retained only for legacy local read state.
   Future<bool> applyMirroredGroupSeen(String gidHex, int tsMs) async {
-    final cur =
-        int.tryParse(await _storage.getSetting('group.seen:$gidHex') ?? '') ??
-        0;
-    if (cur >= tsMs) return false;
-    await _storage.putSetting('group.seen:$gidHex', '$tsMs');
-    changes.value++; // group list re-renders its badge
-    return true;
+    if (_disposed) return false;
+    return _serializedOn(_groupReadTails, gidHex, () async {
+      if (_disposed) return false;
+      final cur = int.tryParse(
+        await _storage.getSetting('group.seen:$gidHex') ?? '',
+      ) ?? 0;
+      if (_disposed || cur >= tsMs) return false;
+      await _storage.putSetting('group.seen:$gidHex', '$tsMs');
+      if (!_disposed) changes.value++;
+      return true;
+    });
   }
 
-  /// How many VALIDATED messages of [groupId] are newer than the seen
-  /// watermark and not self-authored.
-  ///
-  /// Against the DERIVED stamp, because this watermark is a local wall-clock
-  /// reading ([markGroupSeen]) while `createdAtMs` is whatever the author
-  /// claimed. One member stamping itself into the future is otherwise newer
-  /// than every watermark this device will ever write, and the badge on that
-  /// group can never be cleared again — the mirror image of what a future
-  /// stamp did to the 1:1 badge, where the watermark is taken FROM the
-  /// messages and the badge went permanently silent instead.
-  Future<int> unreadOf(NodeId groupId) async {
-    final wm =
-        int.tryParse(
-          await _storage.getSetting('group.seen:${groupId.hex}') ?? '',
-        ) ??
-        0;
-    final msgs = await messagesOf(groupId);
-    return msgs.where((m) => m.orderedAtMs > wm && m.author != selfId).length;
+  /// Merge an admitted own-device logical read position, without touching
+  /// message admission, permissions, signatures or the original dates.
+  Future<void> applyMirroredGroupReadPosition(
+    String gidHex, String scope, int seq,
+  ) async {
+    if (_disposed) throw const DeviceSyncApplyDeferred();
+    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(gidHex) ||
+        !RegExp(r'^[0-9a-f]{64}$').hasMatch(scope) || seq < 0) {
+      throw ArgumentError('Invalid group read position');
+    }
+    await _serializedOn(_groupReadTails, gidHex, () async {
+      if (_disposed) throw const DeviceSyncApplyDeferred();
+      if (await deletedSpaceTombstone(NodeId.fromHex(gidHex)) != null) return;
+      final positions = <String, int>{...?await _loadGroupReadPositions(gidHex)};
+      if (seq <= (positions[scope] ?? -1)) return;
+      positions[scope] = seq;
+      if (_disposed) throw const DeviceSyncApplyDeferred();
+      await _saveGroupReadPositions(gidHex, positions);
+      if (!_disposed) changes.value++;
+    });
   }
+
+  Future<List<GroupMessage>> unreadMessagesOf(NodeId groupId) async {
+    final bundle = await load(groupId);
+    if (bundle == null) return const [];
+    return _unreadGroupMessages(bundle, await _messagesOfBundle(bundle));
+  }
+
+  Future<int> unreadOf(NodeId groupId) async =>
+      (await unreadMessagesOf(groupId)).length;
 
   String _groupNotificationPolicyKey(NodeId groupId) =>
       'group.notification-policy.v1:${groupId.hex}';
@@ -23187,6 +23292,7 @@ class GroupService implements ArchiveGroups {
             DeviceSyncKind.convClear ||
             DeviceSyncKind.readMark ||
             DeviceSyncKind.readPosition ||
+            DeviceSyncKind.groupReadPosition ||
             DeviceSyncKind.contactUp ||
             DeviceSyncKind.settingSet ||
             DeviceSyncKind.callLog => true,
@@ -24283,6 +24389,7 @@ class GroupService implements ArchiveGroups {
         // not unfinished work and may belong to a caller's scheduling zone.
         ?_devicePublicationPending,
         ..._mutationTails.values,
+        ..._groupReadTails.values,
         ..._groupCallSendTails.values,
         ..._groupHeartbeatTails.values,
         ..._groupVideoRepairTails.values,

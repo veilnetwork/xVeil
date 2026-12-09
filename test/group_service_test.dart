@@ -6963,6 +6963,75 @@ void main() {
     },
   );
 
+  test('clock stand: group unread uses chain positions after calendar correction', () async {
+    Future<void> drain() async {
+      for (var i = 0; i < 6; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+    final sent = <String>[];
+    final store = FakeHvContainer().storage();
+    await store.open(password: 'pw', createIfMissing: true);
+    final first = GroupService(store, _FakeSigner(owner),
+      send: (p, g, j) async => sent.add(j),
+    );
+    addTearDown(first.dispose);
+    final gid = await first.createGroup('read positions');
+    await first.addControlOp(gid, ControlOp.addMember,
+      target: bob, role: GroupRole.member,
+    );
+    await drain();
+    final peerStorage = FakeHvContainer().storage();
+    await peerStorage.open(password: 'pw', createIfMissing: true);
+    final peer = GroupService(peerStorage, _FakeSigner(bob),
+      send: (p, g, j) async => sent.add(j),
+    );
+    addTearDown(peer.dispose);
+    await peer.ingestSnapshot(sent.last);
+    sent.clear();
+    await peer.postMessage(gid, 'before correction');
+    await drain();
+    for (final delta in sent.toList()) {
+      await first.ingestSnapshot(delta);
+    }
+    expect(await first.unreadOf(gid), 1);
+    final actual = DateTime.now().millisecondsSinceEpoch;
+    var wall = actual + const Duration(days: 3650).inMilliseconds;
+    first.debugWallClockMs = () => wall;
+    Map<String, int>? seen;
+    first.onGroupReadPositions = (_, value) => seen = value;
+    await first.markGroupSeen(gid);
+    expect(seen, isNotEmpty);
+    expect(await first.unreadOf(gid), 0);
+    wall = actual;
+    sent.clear();
+    await peer.postMessage(gid, 'after correction');
+    await drain();
+    for (final delta in sent.toList()) {
+      await first.ingestSnapshot(delta);
+    }
+    expect((await first.unreadMessagesOf(gid)).map((m) => m.body), ['after correction']);
+    expect((await first.listGroups()).single.unread, 1);
+    final reopened = GroupService(store, _FakeSigner(owner))
+      ..debugWallClockMs = () => wall;
+    addTearDown(reopened.dispose);
+    expect(await reopened.unreadOf(gid), 1);
+    // Own-device logical state is portable across the same validated snapshot.
+    final mirrorStorage = FakeHvContainer().storage();
+    await mirrorStorage.open(password: 'pw', createIfMissing: true);
+    final mirror = GroupService(mirrorStorage, _FakeSigner(owner));
+    addTearDown(mirror.dispose);
+    await mirror.ingestSnapshot(first.snapshotJson((await first.load(gid))!));
+    for (final entry in seen!.entries) {
+      await mirror.applyMirroredGroupReadPosition(gid.hex, entry.key, entry.value);
+    }
+    expect((await mirror.unreadMessagesOf(gid)).map((m) => m.body), ['after correction']);
+    await mirror.applyMirroredGroupSeen(gid.hex, actual + const Duration(days: 3650).inMilliseconds);
+    expect(await mirror.unreadOf(gid), 1);
+    await reopened.markGroupSeen(gid);
+    expect(await reopened.unreadOf(gid), 0);
+  });
+
   test('the local order bound on a group stamp is ONE-SIDED and tolerates '
       'honest drift', () {
     const now = 1700000000000;
@@ -32763,6 +32832,9 @@ void main() {
         'Recoverable deletion',
         visibility: SpaceVisibility.public,
       );
+      await service.markGroupSeen(spaceId);
+      final readFile = 'group.read.positions.v1:${spaceId.hex}';
+      expect(await storage.hasFile(readFile), isTrue);
       final channel = (await service.channelsOf(spaceId)).single;
       expect(
         await service.postMessage(
@@ -32888,6 +32960,9 @@ void main() {
       expect(await service.load(spaceId), isNull);
       expect(await service.listSpaces(), isEmpty);
       expect(await storage.loadFile('group:${spaceId.hex}'), isNull);
+      expect(await storage.hasFile(readFile), isFalse);
+      await service.applyMirroredGroupReadPosition(spaceId.hex, 'ab' * 32, 1);
+      expect(await storage.hasFile(readFile), isFalse);
       final tombstone = await service.deletedSpaceTombstone(spaceId);
       expect(
         tombstone?.deleteTransitionHash,

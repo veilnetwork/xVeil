@@ -643,6 +643,41 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
       ),
     );
   };
+  // A group's chain-scoped positions are independent of the calendar mark.
+  // Publish only advancement, and do not remember a failed journal post.
+  final lastGroupPositionEmitted = <String, int>{};
+  final inFlightGroupPositions = <String, int>{};
+  svc.onGroupReadPositions = (gidHex, positions) {
+    tasks.start(() async {
+      if (gidHex == await svc.deviceGroupIdHex()) return;
+      for (final entry in positions.entries) {
+        final key = '$gidHex|${entry.key}';
+        final seq = entry.value;
+        if ((lastGroupPositionEmitted[key] ?? -1) >= seq ||
+            (inFlightGroupPositions[key] ?? -1) >= seq) {
+          continue;
+        }
+        final event = DeviceSyncEvent(
+          kind: DeviceSyncKind.groupReadPosition,
+          key: key,
+          tsMs: nextTs(),
+          payload: {'sq': seq},
+        );
+        if (deviceGroupReadPosition(event) == null) continue;
+        inFlightGroupPositions[key] = seq;
+        try {
+          if (await svc.postDeviceEvent(event) &&
+              seq > (lastGroupPositionEmitted[key] ?? -1)) {
+            lastGroupPositionEmitted[key] = seq;
+          }
+        } finally {
+          if (inFlightGroupPositions[key] == seq) {
+            inFlightGroupPositions.remove(key);
+          }
+        }
+      }
+    });
+  };
   svc.onGroupSeen = (gidHex, ts) {
     final key = 'g:$gidHex';
     if ((lastReadEmitted[key] ?? 0) >= ts) return;
@@ -1037,6 +1072,20 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
             );
             if (position.seq > (lastPositionEmitted[e.key] ?? 0)) {
               lastPositionEmitted[e.key] = position.seq;
+            }
+          };
+        });
+      case DeviceSyncKind.groupReadPosition:
+        gate.offer(e, () {
+          final position = deviceGroupReadPosition(e);
+          if (position == null) return null;
+          return () async {
+            if (position.groupId == await svc.deviceGroupIdHex()) return;
+            await svc.applyMirroredGroupReadPosition(
+              position.groupId, position.scope, position.seq,
+            );
+            if (position.seq > (lastGroupPositionEmitted[e.key] ?? -1)) {
+              lastGroupPositionEmitted[e.key] = position.seq;
             }
           };
         });

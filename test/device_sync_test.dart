@@ -63,6 +63,19 @@ void main() {
     await gate.close();
   });
 
+  test('group read positions merge independently per chain scope', () {
+    final group = 'ab' * 32;
+    final left = 'cd' * 32, right = 'ef' * 32;
+    final events = [
+      ev(DeviceSyncKind.groupReadPosition, '$group|$left', 2000, {'sq': 3}),
+      ev(DeviceSyncKind.groupReadPosition, '$group|$left', 1000, {'sq': 4}),
+      ev(DeviceSyncKind.groupReadPosition, '$group|$right', 2000, {'sq': 1}),
+    ];
+    final folded = foldDeviceSync(events);
+    expect(deviceGroupReadPosition(folded[(DeviceSyncKind.groupReadPosition, '$group|$left')]!)?.seq, 4);
+    expect(deviceGroupReadPosition(folded[(DeviceSyncKind.groupReadPosition, '$group|$right')]!)?.seq, 1);
+  });
+
   test('fold keeps the newest event per (kind, key), order-independent', () {
     final a1 = ev(DeviceSyncKind.readMark, 'peer-a', 10, {'wm': 10});
     final a2 = ev(DeviceSyncKind.readMark, 'peer-a', 20, {'wm': 20});

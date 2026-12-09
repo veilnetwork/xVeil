@@ -190,7 +190,10 @@ enum DeviceSyncKind {
 
   /// One direct-chat author's gap-free read position. Independent of calendar
   /// order; the signed device-journal admission still applies as usual.
-  readPosition;
+  readPosition,
+
+  /// A group read position scoped to one validated author chain.
+  groupReadPosition;
 
   static DeviceSyncKind? fromName(String? n) {
     for (final k in values) {
@@ -280,6 +283,22 @@ Iterable<DeviceSyncEvent> deviceReadPositionEvents(
   }
 }
 
+/// Group read positions use a hash of the full existing chain scope. The
+/// position is only local read-state metadata, not permission to access a row.
+({String groupId, String scope, int seq})? deviceGroupReadPosition(
+  DeviceSyncEvent event,
+) {
+  if (event.kind != DeviceSyncKind.groupReadPosition) return null;
+  final keys = event.key.split('|');
+  final seq = event.payload['sq'];
+  final hex = RegExp(r'^[0-9a-f]{64}$');
+  if (keys.length != 2 || !hex.hasMatch(keys[0]) ||
+      !hex.hasMatch(keys[1]) || seq is! int || seq < 0) {
+    return null;
+  }
+  return (groupId: keys[0], scope: keys[1], seq: seq);
+}
+
 /// Whether this device's identity document needs a new group event. An
 /// unchanged announcement stays in the device log for siblings that were
 /// offline; their boot sync retrieves it without minting another signed row.
@@ -319,6 +338,13 @@ Map<(DeviceSyncKind, String), DeviceSyncEvent> foldDeviceSync(
 bool _newer(DeviceSyncEvent a, DeviceSyncEvent b) {
   if (a.kind == DeviceSyncKind.readPosition && b.kind == a.kind) {
     final first = deviceReadPosition(a), second = deviceReadPosition(b);
+    if ((first == null) != (second == null)) return first != null;
+    if (first != null && second != null && first.seq != second.seq) {
+      return first.seq > second.seq;
+    }
+  }
+  if (a.kind == DeviceSyncKind.groupReadPosition && b.kind == a.kind) {
+    final first = deviceGroupReadPosition(a), second = deviceGroupReadPosition(b);
     if ((first == null) != (second == null)) return first != null;
     if (first != null && second != null && first.seq != second.seq) {
       return first.seq > second.seq;

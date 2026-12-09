@@ -391,9 +391,8 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
     // opening the chat and messages arriving while it is open).
     unawaited(svc.markGroupSeen(_gid));
     // And separately record WHAT was rendered, in message coverage, for the
-    // hide-after-read window. Separate because the seen watermark is a
-    // wall-clock reading for the badge, and the two agree only while nobody's
-    // clock lies.
+    // hide-after-read window. The badge uses logical chain positions;
+    // the duration policy retains its separate local showing record.
     unawaited(
       svc.recordSpaceShown(_gid, channelId: _channelId, messages: msgs),
     );

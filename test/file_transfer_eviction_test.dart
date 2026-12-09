@@ -70,6 +70,7 @@ void main() {
   late HiddenVolumeStorage sA, sB;
   late MessagingService mA, mB;
   late DateTime clock; // B's controllable wall-clock
+  late DateTime elapsedClock;
 
   setUp(() async {
     a = _id(1);
@@ -83,8 +84,11 @@ void main() {
     await sA.open(password: 'a', createIfMissing: true);
     await sB.open(password: 'b', createIfMissing: true);
     clock = DateTime(2026, 1, 1, 12);
+    elapsedClock = clock;
     mA = MessagingService(tA, sA)..start();
-    mB = MessagingService(tB, sB, now: () => clock)..start();
+    mB = MessagingService(
+      tB, sB, now: () => clock, retryNow: () => elapsedClock,
+    )..start();
   });
 
   Future<void> accept() async {
@@ -118,7 +122,10 @@ void main() {
     await fillWithIncompleteTransfers();
 
     // All open transfers go idle past the stale timeout.
-    clock = clock.add(kStaleIncomingFileTimeout + const Duration(seconds: 1));
+    elapsedClock = elapsedClock.add(
+      kStaleIncomingFileTimeout + const Duration(seconds: 1),
+    );
+    clock = clock.subtract(const Duration(days: 3650));
 
     // A new, COMPLETE transfer must now find a slot (a stale one is evicted)
     // and deliver — without eviction it would be dropped at capacity forever.
@@ -142,7 +149,9 @@ void main() {
       await accept();
       await fillWithIncompleteTransfers();
 
-      // The slots are full of FRESH transfers (no time has passed). A hostile peer
+      // A calendar correction does not age these fresh transfers.
+      clock = clock.add(const Duration(days: 3650));
+      // The slots are full of FRESH transfers (no elapsed time has passed). A hostile peer
       // opening a new transfer must NOT be able to evict them — the cap holds and
       // the new transfer is dropped.
       final data = _bytes(9000);

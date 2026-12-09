@@ -931,25 +931,10 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
     GroupService service,
     NodeId groupId,
   ) async {
-    final seen =
-        int.tryParse(
-          await ref
-                  .read(storageProvider)
-                  .getSetting('group.seen:${groupId.hex}') ??
-              '',
-        ) ??
-        0;
-    final messages = await service.messagesOf(groupId);
-    // `seen` is a local clock reading (GroupService.markGroupSeen), so this
-    // compares against the derived stamp: a member that stamps itself into the
-    // future is otherwise newer than every watermark this device can write,
-    // and its mention re-alerts as "the newest one" forever.
+    final messages = await service.unreadMessagesOf(groupId);
     return newestByTimestamp(
       messages.where(
-        (message) =>
-            message.author != service.selfId &&
-            message.orderedAtMs > seen &&
-            messageMentionsNode(message.body, service.selfId),
+        (message) => messageMentionsNode(message.body, service.selfId),
       ),
       (message) => message.orderedAtMs,
     );
