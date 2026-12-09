@@ -117,3 +117,40 @@ updates on a live call and repeated P2P recovery cooldowns after a wall-clock
 correction. Mixed media/history clock domains and incoming-call freshness
 remain separate work items; the existing skewed incoming-call baseline still
 records the failure.
+
+## Named discovery networks — design and first implementation
+
+A discovery namespace has a canonical name (for example `production`,
+`testnet`, `lab-2026`). Distinct names have distinct permanent DHT and
+Nostr points. Names are lowercase ASCII, 1–64 bytes, start with a letter,
+and contain letters, digits or hyphens (no trailing hyphen). Reject invalid
+names rather than silently mapping them to production. No clock input is
+used in the new named-point derivations.
+
+The first Veil implementation provides the shared type and permanent point
+derivation tests. These primitives are not yet selected by runtime discovery.
+The deployment migration must cover both clients and announcing seeds.
+
+Requirements for runtime/config integration:
+
+- A network name is a public discovery namespace, not a password or credential.
+  Maintain the existing transport/identity authentication, network-specific
+  credentials, and independently scoped persisted peer lists. Custom names
+  need explicitly configured network membership, not reuse of a default
+  network's seed credentials or addresses.
+- Use the permanent point as the ordinary public discovery entry, retaining
+  the user's choice whether to query or announce. Existing public points
+  remain usable during a bounded compatibility rollout; do not silently
+  mix differently named networks.
+- Keep direct/manual and remembered-address discovery available. The permanent
+  lookup key does not require an external clock. Nostr relay event timestamps
+  and TLS still have their own constraints; a label change alone doesn't
+  remove them.
+- Keep the original proof/authentication policies. Time-based certificate
+  validity cannot be decided safely from an arbitrary peer's clock; use
+  trustworthy time evidence for the remaining calendar-time checks.
+- Verify named discovery and reconnect on the time-skew matrix with production
+  and testnet isolated, plus a separately configured named test network.
+  Check fresh installs, existing clients, disabled discovery methods, and
+  a running process whose wall clock changes. No production rollout in this
+  implementation cycle.
