@@ -283,6 +283,7 @@ void main() {
     late HiddenVolumeStorage sA, sB;
     late MessagingService mA, mB;
     late DateTime clock;
+    late Duration wallOffset;
 
     Future<void> flushA() async {
       await mA.flushOutbox();
@@ -291,6 +292,7 @@ void main() {
 
     setUp(() async {
       clock = DateTime(2026, 1, 1, 12);
+      wallOffset = Duration.zero;
       a = _id(1);
       b = _id(2);
       tA = _Link(a);
@@ -301,7 +303,9 @@ void main() {
       sB = HiddenVolumeStorage(_memOpener());
       await sA.open(password: 'a', createIfMissing: true);
       await sB.open(password: 'b', createIfMissing: true);
-      mA = MessagingService(tA, sA, now: () => clock)..start();
+      mA = MessagingService(
+        tA, sA, now: () => clock.add(wallOffset), retryNow: () => clock,
+      )..start();
       mB = MessagingService(tB, sB, now: () => clock)..start();
       addTearDown(mA.dispose);
       addTearDown(mB.dispose);
@@ -644,6 +648,67 @@ void main() {
         isEmpty,
         reason: 'the first thing heard from the peer ends its silence',
       );
+    });
+
+    test('calendar corrections do not change a peer silence or probe cadence',
+        () async {
+      tA.peer = null;
+      tB.online = false;
+      int sent(String id) => tA.sentFrameIds.where((f) => f == id).length;
+
+      wallOffset = const Duration(days: 3650);
+      expect(suggestUnlinkingAfter(await mA.silentFor(b)), isFalse);
+      await mA.sendDurable(b, 'test:clock:first', WireEnvelope.reconnect('a'));
+      await _settle();
+      expect(sent('test:clock:first'), 1,
+          reason: 'a clock jump is not a day of peer silence');
+      clock = clock.add(const Duration(hours: 30));
+      wallOffset = const Duration(days: -3650);
+      await mA.flushOutbox();
+      await _settle();
+      await mA.sendDurable(b, 'test:clock:waiting', WireEnvelope.reconnect('b'));
+      await _settle();
+      expect(sent('test:clock:waiting'), 0,
+          reason: 'elapsed silence still suppresses a fresh dial');
+      final probes = sent('test:clock:first');
+      clock = clock.add(const Duration(minutes: 1));
+      wallOffset = const Duration(days: 3650);
+      await flushA();
+      expect(sent('test:clock:first'), probes,
+          reason: 'wall correction cannot spend another probe slot');
+      wallOffset = const Duration(days: -3650);
+      tA.peer = tB;
+      tB.online = true;
+      tA.inject(
+        b,
+        WireEnvelope.callSignal(
+          const CallSignal(callId: 'back', type: CallSignalType.health).encode(),
+        ).encode(),
+      );
+      await _settle();
+      for (var i = 0; i < 4; i++) {
+        clock = clock.add(const Duration(seconds: 3));
+        await flushA();
+      }
+      expect(sent('test:clock:waiting'), greaterThan(0));
+      expect(await sA.pendingOutboxFrames(), isEmpty);
+      expect(await mA.silentFor(b), lessThan(const Duration(minutes: 1)));
+    });
+
+    test('last-seen persists after elapsed five minutes despite rollback',
+        () async {
+      final device = _id(99);
+      await mA.notePeerSeen(device);
+      final key = 'peer_seen:${device.hex}';
+      final original = await sA.getSetting(key);
+      wallOffset = const Duration(days: 3650);
+      await mA.notePeerSeen(device);
+      expect(await sA.getSetting(key), original);
+      clock = clock.add(const Duration(minutes: 5));
+      wallOffset = const Duration(days: -3650);
+      await mA.notePeerSeen(device);
+      expect(await sA.getSetting(key),
+          '${clock.add(wallOffset).millisecondsSinceEpoch}');
     });
 
     test('the probe interval grows with the silence', () {

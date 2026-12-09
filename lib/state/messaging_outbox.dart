@@ -10,6 +10,9 @@ typedef _OutboxRedrive = ({
 
 typedef _OutboxLiveLane = ({String peerHex, bool call});
 
+/// A persisted/display date and its process-local scheduling projection.
+typedef _SilenceMark = ({DateTime wall, DateTime elapsed});
+
 class _ReplicationSliceAcks {
   _ReplicationSliceAcks(this.count)
     : _known = Uint8List((count + 7) >> 3),
@@ -1609,7 +1612,7 @@ class _MessagingOutbox {
               _owner._realtimeControl._consentCurrent(peer, consentEpoch),
         );
       }
-      final now = _owner._now();
+      final now = _owner._retryNow();
       if (!snapshot.contains(frame.peerHex, frame.frameId)) continue;
       final lane = (peerHex: frame.peerHex, call: isCallSignal);
       if (_activeLiveLanes.containsKey(lane) ||
@@ -1641,7 +1644,9 @@ class _MessagingOutbox {
       if (!isCallSignal) {
         if (!_canTakeSilentProbe(frame.peerHex, now)) continue;
         final heard =
-            _lastHeard[frame.peerHex] ?? _quietSince[frame.peerHex] ?? now;
+            _lastHeard[frame.peerHex]?.elapsed ??
+            _quietSince[frame.peerHex]?.elapsed ??
+            now;
         if (now.difference(heard) >= _silentAfter &&
             !plannedSilentPeers.add(frame.peerHex)) {
           continue;
@@ -1740,8 +1745,7 @@ class _MessagingOutbox {
     final key = _key(entry.frame.peerHex, entry.frame.frameId);
     final backoff = _liveBackoff[key];
     if (backoff != null && now.isBefore(backoff.nextAt)) return true;
-    if (!entry.callSignal &&
-        !_takeSilentProbe(entry.frame.peerHex, _owner._now())) {
+    if (!entry.callSignal && !_takeSilentProbe(entry.frame.peerHex, now)) {
       return true;
     }
     _recordLiveRedrive(entry.frame, now, callSignal: entry.callSignal);
@@ -1856,17 +1860,17 @@ class _MessagingOutbox {
   /// identity and, for a direct session, the device. Seeded from the stored
   /// "last seen" the first time a pass has something for the peer, so a
   /// restart does not make a month of silence look like none.
-  final Map<String, DateTime> _lastHeard = {};
+  final Map<String, _SilenceMark> _lastHeard = {};
 
   /// When this process last probed each silent peer. Stored with
   /// [_quietSince], so the probe cadence survives a restart too.
-  final Map<String, DateTime> _lastContact = {};
+  final Map<String, _SilenceMark> _lastContact = {};
 
   /// For a peer with no stored "last seen" at all: when a pass first had
   /// something for it. Timing a silence from there, and remembering it, is
   /// what keeps a device never heard since it was linked from being treated
   /// as freshly quiet after every restart.
-  final Map<String, DateTime> _quietSince = {};
+  final Map<String, _SilenceMark> _quietSince = {};
 
   /// Peers whose stored silence has been read this process.
   final Set<String> _silenceLoaded = {};
@@ -1904,7 +1908,9 @@ class _MessagingOutbox {
     }
     final heard = _lastHeard[peerHex];
     if (heard == null) return false;
-    final silent = _owner._now().difference(heard) >= _liveOnlyWhenHeardWithin;
+    final silent =
+        _owner._retryNow().difference(heard.elapsed) >=
+        _liveOnlyWhenHeardWithin;
     if (!silent) _liveSkipNoted.remove(peerHex);
     return silent;
   }
@@ -1982,37 +1988,43 @@ class _MessagingOutbox {
       return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
     }
 
+    // A late storage read must never replace an observation made by a live
+    // frame/probe while that read was pending.
+    if (_lastHeard.containsKey(peerHex)) return;
+    final wallNow = _owner._now();
+    final elapsedNow = _owner._retryNow();
+    _SilenceMark project(DateTime wall) {
+      final age = wallNow.difference(wall);
+      // A future date is not evidence of elapsed time. Re-anchor it once,
+      // rather than postponing the next probe until that date comes around.
+      return (
+        wall: wall,
+        elapsed: age.isNegative ? elapsedNow : elapsedNow.subtract(age),
+      );
+    }
+
     var quiet = at(0);
     final contact = at(1);
-    // Stamped by the wall clock when queued; one from the future (a clock
-    // that moved back) says nothing about how long the peer has been away.
-    if (seen == null &&
-        quiet == null &&
-        queuedMs != null &&
-        queuedMs <= _owner._now().millisecondsSinceEpoch) {
+    final deriveQuiet = seen == null && quiet == null && queuedMs != null;
+    if (deriveQuiet) {
       quiet = DateTime.fromMillisecondsSinceEpoch(queuedMs);
-      if (!_quietSince.containsKey(peerHex) && !_lastHeard.containsKey(peerHex)) {
-        _quietSince[peerHex] = quiet;
-        _storeSilence(peerHex);
-      }
     }
-    final current = _lastHeard[peerHex];
-    final stored = quiet;
-    if (stored != null && (current == null || !stored.isBefore(current))) {
-      _quietSince.putIfAbsent(peerHex, () => stored);
-    }
-    if (contact != null && (current == null || contact.isAfter(current))) {
-      _lastContact.putIfAbsent(peerHex, () => contact);
+    if (quiet != null) {
+      _quietSince[peerHex] = project(quiet);
     }
     final heard = seen ?? quiet;
-    if (heard != null && (current == null || heard.isAfter(current))) {
-      _lastHeard[peerHex] = heard;
+    if (heard != null) {
+      _lastHeard[peerHex] = project(heard);
     }
+    if (contact != null && (heard == null || contact.isAfter(heard))) {
+      _lastContact[peerHex] = project(contact);
+    }
+    if (deriveQuiet) _storeSilence(peerHex);
   }
 
   void _storeSilence(String peerHex) {
-    final quiet = _quietSince[peerHex]?.millisecondsSinceEpoch;
-    final contact = _lastContact[peerHex]?.millisecondsSinceEpoch;
+    final quiet = _quietSince[peerHex]?.wall.millisecondsSinceEpoch;
+    final contact = _lastContact[peerHex]?.wall.millisecondsSinceEpoch;
     final value = quiet == null && contact == null
         ? ''
         : '${quiet ?? ''},${contact ?? ''}';
@@ -2029,7 +2041,13 @@ class _MessagingOutbox {
   /// has had something for it. Null when neither is known.
   Future<DateTime?> silentSince(NodeId peer) async {
     await _loadSilences([peer.hex]);
-    return _lastHeard[peer.hex];
+    return _lastHeard[peer.hex]?.wall;
+  }
+
+  Future<Duration?> silentFor(NodeId peer) async {
+    await _loadSilences([peer.hex]);
+    final elapsed = _lastHeard[peer.hex]?.elapsed;
+    return elapsed == null ? null : _owner._retryNow().difference(elapsed);
   }
 
   /// Traffic from [peerHex] arrived: it is not silent, and its queue goes
@@ -2040,10 +2058,10 @@ class _MessagingOutbox {
   /// sent moments ago so its ack can land, but a probe sent into a silence was
   /// lost: had it arrived, the answer would have ended the silence sooner.
   bool noteHeard(String peerHex) {
-    final now = _owner._now();
-    final heard = _lastHeard[peerHex];
+    final now = _owner._retryNow();
+    final heard = _lastHeard[peerHex]?.elapsed;
     final wasSilent = heard != null && now.difference(heard) >= _silentAfter;
-    _lastHeard[peerHex] = now;
+    _lastHeard[peerHex] = (wall: _owner._now(), elapsed: now);
     _silenceNoted.remove(peerHex);
     // The silence is over, so what was stored about it is too. Written only
     // when there was something, so an ordinary inbound frame costs no write.
@@ -2080,27 +2098,32 @@ class _MessagingOutbox {
   /// something for it, and that moment is stored, so neither a restart nor a
   /// fresh process makes a long-gone peer look freshly quiet.
   bool _canTakeSilentProbe(String peerHex, DateTime now) {
-    final heard = _lastHeard[peerHex] ?? _quietSince[peerHex] ?? now;
+    final heard =
+        _lastHeard[peerHex]?.elapsed ?? _quietSince[peerHex]?.elapsed ?? now;
     if (now.difference(heard) < _silentAfter) return true;
-    final last = _lastContact[peerHex];
+    final last = _lastContact[peerHex]?.elapsed;
     return last == null ||
         !last.isAfter(heard) ||
         !now.isBefore(last.add(silentProbeInterval(last.difference(heard))));
   }
 
   bool _takeSilentProbe(String peerHex, DateTime now) {
-    var heard = _lastHeard[peerHex];
-    if (heard == null) {
-      heard = _quietSince.putIfAbsent(peerHex, () => now);
-      _lastHeard[peerHex] = heard;
+    var mark = _lastHeard[peerHex];
+    if (mark == null) {
+      mark = _quietSince.putIfAbsent(
+        peerHex,
+        () => (wall: _owner._now(), elapsed: now),
+      );
+      _lastHeard[peerHex] = mark;
       _storeSilence(peerHex);
     }
+    final heard = mark.elapsed;
     if (now.difference(heard) < _silentAfter) return true;
     // THE INTERVAL IS CHOSEN BY THE SILENCE AT THE LAST PROBE — how long the
     // peer had said nothing when it was last asked. A probe from before the
     // peer was last heard belongs to an earlier silence and does not count.
     if (!_canTakeSilentProbe(peerHex, now)) return false;
-    _lastContact[peerHex] = now;
+    _lastContact[peerHex] = (wall: _owner._now(), elapsed: now);
     _storeSilence(peerHex);
     final every = silentProbeInterval(now.difference(heard));
     if (_silenceNoted[peerHex] != every) {
@@ -2108,7 +2131,7 @@ class _MessagingOutbox {
       devLog(
         () =>
             'xVeil[durable]: ${peerHex.substring(0, 8)} silent for '
-            '${now.difference(heard!).inMinutes}m — one frame re-driven per '
+            '${now.difference(heard).inMinutes}m — one frame re-driven per '
             '${every.inMinutes}m until it answers',
       );
     }

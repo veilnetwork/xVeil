@@ -2888,17 +2888,18 @@ class MessagingService {
   /// write a settings row per inbound frame, and the answer is only ever read
   /// at human resolution ("three weeks ago").
   static const _lastSeenWriteEvery = Duration(minutes: 5);
-  final Map<String, int> _lastSeenWrittenMs = {};
+  final Map<String, DateTime> _lastSeenWrittenAt = {};
 
   /// Record that [peer] was heard from, authenticated, just now.
   Future<void> notePeerSeen(NodeId peer) async {
     final now = _now().millisecondsSinceEpoch;
     _lastSeenMs[peer.hex] = now;
-    final written = _lastSeenWrittenMs[peer.hex];
-    if (written != null && now - written < _lastSeenWriteEvery.inMilliseconds) {
+    final elapsed = _retryNow();
+    final written = _lastSeenWrittenAt[peer.hex];
+    if (written != null && elapsed.difference(written) < _lastSeenWriteEvery) {
       return;
     }
-    _lastSeenWrittenMs[peer.hex] = now;
+    _lastSeenWrittenAt[peer.hex] = elapsed;
     try {
       await _storage.putSetting(_lastSeenKey(peer.hex), '$now');
     } catch (_) {
@@ -2983,6 +2984,10 @@ class MessagingService {
   /// something for it. Null when neither is known. What the devices screen
   /// asks before suggesting a device be unlinked.
   Future<DateTime?> silentSince(NodeId peer) => _outbox.silentSince(peer);
+
+  /// Elapsed silence for operational decisions; [silentSince] keeps the
+  /// actual local observation date for display and diagnostics.
+  Future<Duration?> silentFor(NodeId peer) => _outbox.silentFor(peer);
 
   /// The probe cadence for a peer silent for [silence]; see the queue.
   @visibleForTesting
@@ -5373,7 +5378,7 @@ class MessagingService {
     bool legacy = false,
   }) {
     final seen = _legacyContentStreams[peer];
-    final age = seen == null ? null : _now().difference(seen);
+    final age = seen == null ? null : _retryNow().difference(seen);
     final oldPeer =
         age != null && age >= Duration.zero && age < const Duration(minutes: 5);
     return Uint8List(_streamRequestBytes)
@@ -5400,7 +5405,7 @@ class MessagingService {
     final accepted = rawLength & ContentStreamCredit.manifestFlag != 0;
     if (offered && !accepted) {
       _legacyContentStreams.remove(peer);
-      _legacyContentStreams[peer] = _now();
+      _legacyContentStreams[peer] = _retryNow();
       if (_legacyContentStreams.length > 256) {
         _legacyContentStreams.remove(_legacyContentStreams.keys.first);
       }

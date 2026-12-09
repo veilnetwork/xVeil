@@ -2813,23 +2813,30 @@ void main() {
     test(
       'credit negotiation falls back to a legacy sender ranged=$ranged',
       () async {
-        if (ranged) {
-          await mB.dispose();
-          mB = MessagingService(
-            tB,
-            sB,
-            contentPacing: Duration.zero,
-            plainFileStream: true,
-            streamRangeParallelism: 1,
-          )..start();
-        }
+        var wall = DateTime.now();
+        var elapsed = wall;
+        await mB.dispose();
+        mB = MessagingService(
+          tB,
+          sB,
+          contentPacing: Duration.zero,
+          plainFileStream: true,
+          streamRangeParallelism: ranged ? 1 : null,
+          now: () => wall,
+          retryNow: () => elapsed,
+        )..start();
         var markedRequests = 0;
         for (var i = 0; i < 32; i++) {
           tA.acceptStreamWrappers.add(
             (stream) => _LegacyOffsetParser(stream, () => markedRequests++),
           );
         }
-        for (var pass = 0; pass < 2; pass++) {
+        for (var pass = 0; pass < 3; pass++) {
+          if (pass == 1) wall = wall.add(const Duration(days: 3650));
+          if (pass == 2) {
+            wall = wall.subtract(const Duration(days: 7300));
+            elapsed = elapsed.add(const Duration(minutes: 5));
+          }
           final data = _rnd(900000 + pass, 722 + pass);
           final cid = await advertiseFromA(data, name: 'legacy-$pass.bin');
           final received = mB.contentReceived.firstWhere(
@@ -2843,8 +2850,8 @@ void main() {
           expect(await sB.loadFile(cid), data);
           expect(
             markedRequests,
-            1,
-            reason: 'a known old peer must not be reprobed for each range/file',
+            pass == 2 ? 2 : 1,
+            reason: 'a known old peer cache expires only on elapsed time',
           );
         }
       },

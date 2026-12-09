@@ -15,7 +15,10 @@ const kDeviceAwayLong = Duration(days: 30);
 /// unlinking at [now]. Unknown silence is never a reason: a device this one
 /// has neither heard nor had anything queued for is not known to be gone.
 bool suggestUnlinking({required DateTime? silentSince, required DateTime now}) =>
-    silentSince != null && now.difference(silentSince) >= kDeviceAwayLong;
+    suggestUnlinkingAfter(silentSince == null ? null : now.difference(silentSince));
+
+bool suggestUnlinkingAfter(Duration? silence) =>
+    silence != null && silence >= kDeviceAwayLong;
 
 /// The linked devices THIS device may unlink and should be offered to: the
 /// device group's own members — only the owner signs a revocation, and it is
@@ -23,14 +26,13 @@ bool suggestUnlinking({required DateTime? silentSince, required DateTime now}) =
 /// [kDeviceAwayLong] or longer.
 ///
 /// Silence is what the durable queue measures (see
-/// [MessagingService.silentSince]). A device proves itself only over a direct
+/// [MessagingService.silentFor]). A device proves itself only over a direct
 /// session, so a sibling that has reached this one solely through the
 /// mailbox for a month reads as silent too — which is why this is an offer the
 /// person decides on, never an action taken for them.
 Future<List<NodeId>> devicesToSuggestUnlinking({
   required GroupService groups,
   required MessagingService messaging,
-  required DateTime now,
 }) async {
   final gidHex = await groups.deviceGroupIdHex();
   if (gidHex == null) return const [];
@@ -41,8 +43,7 @@ Future<List<NodeId>> devicesToSuggestUnlinking({
   for (final member in state.members.values) {
     final device = member.nodeId;
     if (device == self || device == groups.selfId) continue;
-    final since = await messaging.silentSince(device);
-    if (suggestUnlinking(silentSince: since, now: now)) out.add(device);
+    if (suggestUnlinkingAfter(await messaging.silentFor(device))) out.add(device);
   }
   out.sort((a, b) => a.hex.compareTo(b.hex));
   return out;
@@ -58,7 +59,6 @@ final devicesToSuggestUnlinkingProvider =
         return await devicesToSuggestUnlinking(
           groups: groups,
           messaging: ref.watch(messagingServiceProvider),
-          now: DateTime.now(),
         );
       } on StateError {
         // A locked store: nothing to offer, not a failure.

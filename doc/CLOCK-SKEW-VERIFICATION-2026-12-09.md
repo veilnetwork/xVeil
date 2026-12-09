@@ -1109,3 +1109,26 @@ remains unread on the receiver and after reopening its store, while
 chronological feed order is unchanged. The existing public-subscription,
 private encrypted post, paging and Space deletion tests pass (six final
 tests; clean analysis). No release or production change.
+
+### Silent-peer redrive and legacy stream negotiation
+
+Durable control-frame redrive now keeps the wall observation date alongside
+a process-local elapsed projection. Probe spacing, the long-silent peer
+threshold and waking the queue on authenticated traffic use the elapsed
+projection, rather than comparing calendar dates at every retry. Persisted
+calendar observations are projected once when loaded; future observations
+start at zero elapsed age, not at a future retry deadline. A late storage
+read cannot overwrite a newer live observation. Last-seen persistence
+coalescing and the five-minute fallback cache for legacy stream negotiation
+also use elapsed time. Device-unlink suggestions consume the elapsed
+silence; original observation dates remain available for display.
+
+Tests exercised a forward and backward ten-year correction during a
+silent-peer retry, wake on return, last-seen writes, and sequential and
+range-mode file downloads with the five-minute fallback-cache boundary.
+The 61-test durable redrive/flush/silence regression and 13-test final
+selection (including device settings) passed, with clean static analysis.
+A process restart still estimates prior silence from the saved calendar
+observation; it cannot measure elapsed power-off time without trustworthy
+continuity. No signed validity, authorization or replay check changed.
+No release or system clock change.

@@ -401,14 +401,10 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
     for (final m in members) {
       seen[m.hex] = await messaging.lastSeen(m);
     }
-    final now = DateTime.now();
     final offer = <NodeId>[];
     for (final m in members) {
       if (!revocable.contains(m.hex) || m == self) continue;
-      if (suggestUnlinking(
-        silentSince: await messaging.silentSince(m),
-        now: now,
-      )) {
+      if (suggestUnlinkingAfter(await messaging.silentFor(m))) {
         offer.add(m);
       }
     }

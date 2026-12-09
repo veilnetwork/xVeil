@@ -3289,6 +3289,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
       // What the devices screen judges an unlink offer by: the queue's own
       // silence, which a never-heard device has too.
       final silent = await messaging.silentSince(m.nodeId);
+      final silence = await messaging.silentFor(m.nodeId);
       members.add({
         'id': m.nodeId.hex,
         'short': m.nodeId.short,
@@ -3297,7 +3298,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
         'awayMs': seen == null ? null : now.difference(seen).inMilliseconds,
         'queued': messaging.debugPendingFor(m.nodeId.hex),
         'silentSinceMs': silent?.millisecondsSinceEpoch,
-        'unlinkOffered': suggestUnlinking(silentSince: silent, now: now),
+        'unlinkOffered': suggestUnlinkingAfter(silence),
       });
     }
     return _json(req, {
