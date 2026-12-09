@@ -15,6 +15,7 @@ import 'package:xveil/features/identity/profile_avatar.dart';
 import 'package:xveil/state/messaging.dart';
 
 import 'support/fake_hv_container.dart';
+import 'support/clock_stand_cases.dart';
 
 NodeId _id(int n) => NodeId(Uint8List(32)..fillRange(0, 32, n));
 typedef _Packet = ({NodeId from, NodeId to, Uint8List bytes});
@@ -35,6 +36,71 @@ class _Wire extends LoopbackTransport {
 }
 
 void main() {
+  for (final seconds in clockStandOffsets) {
+    test('clock stand: avatar edit from a synced sibling $seconds', () async {
+      final packets = <_Packet>[];
+      final owner = _id(1), contact = _id(2);
+      final origin = DateTime.utc(2026, 12, 9);
+      var siblingWall = origin.add(Duration(seconds: seconds));
+      Future<MessagingService> make(NodeId id, NodeId peer,
+          DateTime Function() now) async {
+        final backing = FakeHvContainer();
+        final store = HiddenVolumeStorage(backing.passwordOpener);
+        await store.open(password: 'fixture', createIfMissing: true);
+        final wire = _Wire(id, packets);
+        final service = MessagingService(wire, store, now: now);
+        addTearDown(() async {
+          await service.dispose();
+          await wire.dispose();
+          await store.close();
+        });
+        await store.upsertContact(Contact(nodeId: peer));
+        return service;
+      }
+
+      final first = await make(owner, contact, () => origin);
+      final sibling = await make(owner, contact, () => siblingWall);
+      final receiver = await make(
+        contact, owner, () => origin.subtract(Duration(seconds: seconds)),
+      );
+      final bytes = encodeAvatarPixels(
+        image.encodePng(image.Image(width: 32, height: 32)),
+      )!;
+
+      Future<void> announce(MessagingService sender) async {
+        await sender.announceSelfAvatar();
+        final packet = packets.singleWhere(
+          (p) => p.to == contact &&
+              WireEnvelope.decode(p.bytes).kind == WireKind.profileAvatar,
+        );
+        packets.remove(packet);
+        await receiver.deliverInbound(InboundMessage(
+          src: packet.from,
+          payload: packet.bytes,
+          provenance: SenderProvenance.sessionPeer,
+        ));
+      }
+
+      final initial = await first.setSelfAvatar(bytes);
+      await announce(first);
+      expect(await receiver.loadAvatar(peer: owner), initial);
+      // At this boundary the device journal has already admitted the profile.
+      await sibling.applySelfAvatar(initial);
+      final cleared = await sibling.setSelfAvatar(null);
+      await announce(sibling);
+      expect(await receiver.loadAvatar(peer: owner), cleared);
+      expect(ProfileAvatar.decode(cleared)!.updatedAt,
+          ProfileAvatar.decode(initial)!.updatedAt + 1);
+
+      siblingWall = siblingWall.subtract(Duration(seconds: seconds * 2));
+      final restored = await sibling.setSelfAvatar(bytes);
+      await announce(sibling);
+      expect(await receiver.loadAvatar(peer: owner), restored);
+      expect(ProfileAvatar.decode(restored)!.updatedAt,
+          ProfileAvatar.decode(cleared)!.updatedAt + 1);
+    });
+  }
+
   for (final requestFirst in [false, true]) {
     testWidgets(
       'both avatars arrive after acceptance requestFirst=$requestFirst',

@@ -7,10 +7,15 @@ import 'package:image/image.dart' as image;
 /// the HV value limit and the 6144-byte authenticated transport limit.
 const kAvatarMaxBytes = 1300;
 const kSelfAvatarSetting = 'profile.avatar:self';
+// A journal-selected sibling value can have an older legacy wire revision.
+// Preserve the highest previously published local revision across that change.
+const kSelfAvatarRevisionFloorSetting = 'profile.avatar.revisionFloor';
 String peerAvatarSetting(String peer) => 'profile.avatar:$peer';
 
 class ProfileAvatar {
   const ProfileAvatar(this.updatedAt, this.bytes);
+  /// Legacy wire name. An existing record's successor advances this revision
+  /// by one, irrespective of later wall-clock corrections.
   final int updatedAt;
   final Uint8List? bytes;
 

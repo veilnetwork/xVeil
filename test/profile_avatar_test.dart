@@ -155,10 +155,41 @@ void main() {
       await messaging.applySelfAvatar(previous.encode());
       final current = ProfileAvatar.decode(await messaging.setSelfAvatar(null));
       expect(current, isNotNull);
-      expect(current!.updatedAt, greaterThan(previous.updatedAt));
+      expect(current!.updatedAt, previous.updatedAt + 1);
       expect(current.bytes, isNull);
     });
   }
+
+  test('simultaneous local edits allocate distinct consecutive revisions', () async {
+    final original = ProfileAvatar.decode(await messaging.setSelfAvatar(bytes))!;
+    final edits = await Future.wait([
+      messaging.setSelfAvatar(bytes),
+      messaging.setSelfAvatar(null),
+    ]);
+    final first = ProfileAvatar.decode(edits[0])!;
+    final second = ProfileAvatar.decode(edits[1])!;
+    expect(first.updatedAt, original.updatedAt + 1);
+    expect(second.updatedAt, first.updatedAt + 1);
+    expect(second.bytes, isNull);
+    expect(await messaging.loadAvatar(), edits[1]);
+  });
+
+  test('mirrored legacy rollback preserves the next local revision after restart',
+      () async {
+    final futureRevision = DateTime.utc(2036).millisecondsSinceEpoch;
+    await messaging.applySelfAvatar(ProfileAvatar(futureRevision, bytes).encode());
+    final mirrored = const ProfileAvatar(100, null).encode();
+    await messaging.applySelfAvatar(mirrored);
+    // Preserve journal authority, without forgetting the revision already
+    // advertised by this device.
+    expect(await messaging.loadAvatar(), mirrored);
+    await messaging.dispose();
+    messaging = MessagingService(
+      transport, storage, now: () => DateTime.utc(2026),
+    );
+    final edited = ProfileAvatar.decode(await messaging.setSelfAvatar(bytes))!;
+    expect(edited.updatedAt, futureRevision + 1);
+  });
 
   for (final mode in ['local update', 'mirrored update', 'clear']) {
     test(

@@ -253,3 +253,28 @@ window, before the room service sees the frame. That gate and group
 membership/voice-channel authorization were not changed. The tests above
 are local FSM/media fixtures, not cross-device signaling, and no seeds,
 device clocks or releases were changed.
+
+### Avatar revisions after an admitted device update
+
+Avatar cooldowns already used the elapsed retry clock. The next iteration
+removes wall-clock jumps from successor avatar revisions: the first v1
+record retains its existing wall-time seed for compatibility, subsequent
+local edits advance the saved revision by one. Local and mirrored mutations
+serialize through one owner-scoped queue. If the device journal selects a
+legacy mirror with a lower wire revision, the previous local high-water
+revision is saved before replacement so the next local edit still advances
+past it after restart. The journal-selected payload itself is not rewritten.
+
+The 14 three-service clock cases deliver a normal owner avatar, transfer
+that already admitted state to a sibling, then clear and replace it from the
+sibling while the wall clocks differ and are corrected. The accepted contact
+cache receives each change with consecutive revisions. Separate tests cover
+concurrent local edits and a restart following a lower legacy mirror.
+Four avatar regression files pass (77 tests); the device-sync domain tests
+also pass (14 tests), and static analysis is clean.
+
+This is not yet a full test of delivery through the linked-device journal.
+Its signed event ordering and future-event deferral still depend on
+calendar time; they were deliberately not changed. Initial legacy revision
+seeding, independent/concurrent unsynchronized sibling edits, and real
+device/network convergence remain to be addressed. No release or seed update.

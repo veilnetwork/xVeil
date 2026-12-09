@@ -123,6 +123,7 @@ typedef ContactStatusChange = ({NodeId peer, ContactStatus status});
 class MessagingService {
   final _avatarRequestedAt = <String, DateTime>{};
   final _avatarRepliedAt = <String, DateTime>{};
+  Future<void> _avatarMutationTail = Future.value();
 
   /// The live-resend delay one frame actually waits, for the test that pins
   /// the SPREAD.

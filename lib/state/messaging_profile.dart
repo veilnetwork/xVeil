@@ -42,24 +42,61 @@ extension MessagingProfiles on MessagingService {
     return _disposed ? null : raw;
   }
 
-  Future<String> setSelfAvatar(Uint8List? bytes) async {
+  // Serialize the local revision read and write with mirrored profile changes.
+  // Two edits starting in the same tick must not allocate the same revision.
+  Future<T> _serializeAvatarMutation<T>(Future<T> Function() mutate) async {
+    _requireProfileOwner();
+    final previous = _avatarMutationTail;
+    final done = Completer<void>();
+    _avatarMutationTail = done.future;
+    try {
+      await previous;
+      _requireProfileOwner();
+      return await mutate();
+    } finally {
+      done.complete();
+    }
+  }
+
+  Future<String> setSelfAvatar(Uint8List? bytes) =>
+      _serializeAvatarMutation(() => _setSelfAvatar(bytes));
+
+  Future<String> _setSelfAvatar(Uint8List? bytes) async {
     _requireProfileOwner();
     final old = await loadAvatar();
     _requireProfileOwner();
     final previous = old == null ? null : ProfileAvatar.decode(old);
-    final now = _now().millisecondsSinceEpoch;
-    final stamp = previous != null && previous.updatedAt >= now
-        ? previous.updatedAt + 1
-        : now;
+    final floor = await _loadAvatarRevisionFloor();
+    _requireProfileOwner();
+    final stored = previous?.updatedAt ?? -1;
+    final latest = stored > floor ? stored : floor;
+    // Keep the v1 wire field compatible with old clients. Only a first
+    // avatar needs a legacy wall-time seed. After that, advance the stored
+    // revision, not the clock: a forward correction must not manufacture
+    // years of ordering distance between consecutive edits.
+    final stamp = latest < 0 ? _now().millisecondsSinceEpoch : latest + 1;
     final raw = ProfileAvatar(stamp, bytes).encode();
     if (ProfileAvatar.decode(raw) == null) {
       throw ArgumentError('Invalid avatar');
     }
-    await applySelfAvatar(raw);
+    await _applySelfAvatar(raw);
     return raw;
   }
 
-  Future<void> applySelfAvatar(String raw) async {
+  Future<int> _loadAvatarRevisionFloor() async {
+    _requireProfileOwner();
+    final raw = await _storage.getSetting(kSelfAvatarRevisionFloorSetting);
+    _requireProfileOwner();
+    final floor = int.tryParse(raw ?? '');
+    return floor != null && floor >= 0 && floor <= 9007199254740991
+        ? floor
+        : -1;
+  }
+
+  Future<void> applySelfAvatar(String raw) =>
+      _serializeAvatarMutation(() => _applySelfAvatar(raw));
+
+  Future<void> _applySelfAvatar(String raw) async {
     _requireProfileOwner();
     final value = ProfileAvatar.decode(raw);
     if (value == null) return;
@@ -70,6 +107,20 @@ extension MessagingProfiles on MessagingService {
     if (old == raw) return;
     // The device journal's LWW fold decides sibling conflicts, as it does for
     // nicknames; do not replace that ordering with an independent local clock.
+    // Remember a superseded higher legacy revision before replacing it. The
+    // next local edit must still advance beyond what contacts have cached.
+    final previous = old == null ? null : ProfileAvatar.decode(old);
+    if (previous != null && value.updatedAt < previous.updatedAt) {
+      final floor = await _loadAvatarRevisionFloor();
+      if (floor < previous.updatedAt) {
+        _requireProfileOwner();
+        await _storage.putSetting(
+          kSelfAvatarRevisionFloorSetting,
+          '${previous.updatedAt}',
+        );
+      }
+      _requireProfileOwner();
+    }
     await _storage.putSetting(kSelfAvatarSetting, raw);
     // A recent answer described the previous value. If its live update was
     // lost, a newly opened peer must still be able to ask for this revision.
