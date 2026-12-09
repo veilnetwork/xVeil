@@ -3462,6 +3462,56 @@ void main() {
       });
     }
 
+    for (final seconds in clockStandOffsets) {
+      test('compact health cadence survives clock correction ${seconds}s', () {
+        fakeAsync((async) {
+          final fake = _FakeMessaging();
+          final media = _CompactHealthMedia()
+            ..openedTransport = CallTransportKind.relay;
+          var wallOffset = Duration.zero;
+          DateTime wallNow() => clock.now().add(wallOffset);
+          final svc = CallService(
+            fake,
+            now: wallNow,
+            elapsedNow: clock.now,
+            media: media,
+          )..start();
+          try {
+            fake.onCallSignal!(peer, offer('compact-clock'));
+            unawaited(svc.accept());
+            async.flushMicrotasks();
+            expect(svc.current?.status, CallStatus.active);
+            fake.sent.clear();
+            fake.onCallSignal!(
+              peer,
+              CallSignal(
+                callId: 'compact-clock',
+                type: CallSignalType.health,
+                compactHealthReady: true,
+                sentAtMs: clock.now().millisecondsSinceEpoch,
+              ),
+            );
+            media.rxAt = wallNow();
+            async.elapse(kCallHeartbeatInterval);
+            async.flushMicrotasks();
+            expect(fake.sent, hasLength(1));
+            expect(media.compact, isEmpty);
+            // Only the wall clock changes; no local interval has elapsed.
+            wallOffset = Duration(seconds: seconds);
+            media.rxAt = wallNow();
+            unawaited(svc.setMicEnabled(false));
+            async.flushMicrotasks();
+            expect(fake.sent, hasLength(1));
+            expect(media.compact, hasLength(1));
+            expect(media.compact.single.capture?.audio, isFalse);
+          } finally {
+            svc.dispose();
+            async.flushMicrotasks();
+          }
+        });
+      });
+    }
+
     test('compact health retains bootstrap, backstop and repair signaling', () {
       fakeAsync((async) {
         final fake = _FakeMessaging();
@@ -10222,18 +10272,24 @@ void main() {
       });
     });
 
-    for (final wake in ['native admission', 'dated peer readiness']) {
-      test('verified direct route can return early after relay ($wake)', () {
+    for (final (wake, seconds) in [
+      for (final wake in ['native admission', 'dated peer readiness'])
+        for (final seconds in [0, ...clockStandOffsets]) (wake, seconds),
+    ]) {
+      test('verified direct route can return early after relay '
+          '($wake, clock correction ${seconds}s)', () {
         fakeAsync((async) {
           final fake = _FakeMessaging();
           final media = _FakeMedia()..openedTransport = CallTransportKind.p2p;
           final admissions = StreamController<void>(sync: true);
           final device = NodeId.fromHex('b' * 64);
           var discoveries = 0;
+          var wallOffset = Duration.zero;
           final svc = CallService(
             fake,
             media: media,
-            now: () => clock.now(),
+            now: () => clock.now().add(wallOffset),
+            elapsedNow: clock.now,
             localAllowsP2P: (_) async => true,
             peerReachableForP2P: (_) async {
               discoveries++;
@@ -10288,6 +10344,7 @@ void main() {
             unawaited(svc.requestRelayRecoveryForDiagnostics());
             async.flushMicrotasks();
             final reads = media.admissionChecks.length;
+            wallOffset = Duration(seconds: seconds);
             async.elapse(const Duration(milliseconds: 1));
             admissions.add(null);
             peerReady();

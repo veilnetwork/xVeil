@@ -110,6 +110,40 @@ void main() {
   );
 
   for (final seconds in clockStandOffsets) {
+    test('clock correction ${seconds}s does not change avatar cooldowns',
+        () async {
+      final origin = DateTime.utc(2026, 12, 9);
+      var wallOffset = Duration.zero;
+      var elapsed = Duration.zero;
+      await messaging.dispose();
+      messaging = MessagingService(
+        transport,
+        storage,
+        now: () => origin.add(elapsed + wallOffset),
+        retryNow: () => origin.add(elapsed),
+      );
+      await storage.upsertContact(Contact(nodeId: peer));
+      await messaging.setSelfAvatar(bytes);
+      List<WireEnvelope> avatarFrames() => transport.sent
+          .where((frame) => frame.kind == WireKind.profileAvatar)
+          .toList();
+      await messaging.requestPeerAvatar(peer);
+      await receive('?');
+      expect(avatarFrames(), hasLength(2));
+      wallOffset = Duration(seconds: seconds);
+      await messaging.requestPeerAvatar(peer);
+      await receive('?');
+      expect(avatarFrames(), hasLength(2));
+      elapsed += const Duration(seconds: 10);
+      await messaging.requestPeerAvatar(peer);
+      await receive('?');
+      expect(avatarFrames(), hasLength(3));
+      elapsed += const Duration(seconds: 50);
+      await messaging.requestPeerAvatar(peer);
+      expect(avatarFrames(), hasLength(4));
+      expect(avatarFrames().last.body, '?');
+    });
+
     test('clock stand: owner updates an avatar after clock correction '
         'with previous offset ${seconds}s', () async {
       // A previous local revision was saved before the owner corrected the

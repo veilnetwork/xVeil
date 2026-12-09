@@ -98,3 +98,22 @@ complete coverage. No native build or real stand was run: the external build
 volume was mounted but had only about 2.2 GiB available. Field diagnostics
 support the native delivery finding, but do not replace an independent
 native regression. No production changes or RC in this cycle.
+
+## First implementation cycle: local elapsed intervals
+
+The following process-local schedules now use elapsed-time sources rather than
+the mutable wall clock:
+
+- Avatar request and reply cooldowns. Avatar creation uses the injectable wall
+  clock and still advances beyond the saved revision; no wire format changes.
+- Audio feedback cadence, compact call-control readiness and regular health
+  backstop timing.
+- Late direct-route retry cooldown and direct-route activation age.
+
+Independent wall/elapsed clocks in the tests exercise every signed offset in
+the shared matrix. The caller/receiver wire timestamps and certificate checks
+are unchanged. The new tests verify ordinary request/reply cooldowns, mute
+updates on a live call and repeated P2P recovery cooldowns after a wall-clock
+correction. Mixed media/history clock domains and incoming-call freshness
+remain separate work items; the existing skewed incoming-call baseline still
+records the failure.

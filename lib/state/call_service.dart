@@ -378,6 +378,7 @@ class CallService {
   CallService(
     this._messaging, {
     DateTime Function()? now,
+    DateTime Function()? elapsedNow,
     CallMediaController? media,
     CallSlot? callSlot,
     bool startMuted = false,
@@ -390,6 +391,7 @@ class CallService {
     Stream<NetworkAttachment>? networkAttachments,
     int Function()? readNetworkChangeGeneration,
   }) : _now = now ?? DateTime.now,
+       _elapsedNow = elapsedNow ?? now ?? _startElapsedClock(),
        // ignore: prefer_initializing_formals — public `media:` param → private field.
        _media = media,
        // ignore: prefer_initializing_formals — public `callSlot:` → private field.
@@ -446,6 +448,15 @@ class CallService {
 
   final MessagingService _messaging;
   final DateTime Function() _now;
+  // Used only for process-local intervals. Never put its values on the wire
+  // or compare them with wall-clock media/history timestamps.
+  final DateTime Function() _elapsedNow;
+
+  static DateTime Function() _startElapsedClock() {
+    final origin = DateTime.now();
+    final elapsed = Stopwatch()..start();
+    return () => origin.add(elapsed.elapsed);
+  }
   final CallMediaController? _media;
   ValueListenable<CallCapturePermissions?>? get capturePermissions =>
       _media?.capturePermissions;
@@ -779,7 +790,7 @@ class CallService {
   }
 
   void _scheduleLateP2PRetry({bool allowAdmissionWake = false}) {
-    final now = _now();
+    final now = _elapsedNow();
     final lastEarlyTrial = _lastEarlyDirectTrialAt;
     _lateP2PRetry = (
       at: now.add(kCallP2PCandidateRetry),
@@ -803,7 +814,7 @@ class CallService {
 
   void _resumeLateP2PAfterRelay(int connections, {bool allowDiscovery = false}) {
     final retry = _lateP2PRetry;
-    if (allowDiscovery && (retry == null || !_now().isBefore(retry.at))) {
+    if (allowDiscovery && (retry == null || !_elapsedNow().isBefore(retry.at))) {
       unawaited(_checkLateP2P());
     } else if (_lateP2PPeerReadyNetwork == _networkObservationVersion ||
         _hasCurrentRelayAdmissionSince(connections)) {
@@ -918,7 +929,7 @@ class CallService {
     final c = _current;
     final media = _media;
     final retry = _lateP2PRetry;
-    final early = retry != null && _now().isBefore(retry.at);
+    final early = retry != null && _elapsedNow().isBefore(retry.at);
     if (c == null || media == null || _lateP2PBusy) return;
     final deferred = switch (c) {
       _ when _networkOffline => CallP2PUpgradeStage.offline,
@@ -1103,8 +1114,8 @@ class CallService {
       }
       report(CallP2PUpgradeStage.qualifyingCandidate);
       _lateP2PAttempted = true;
-      if (early && _now().isBefore(retry.at)) {
-        _lastEarlyDirectTrialAt = _now();
+      if (early && _elapsedNow().isBefore(retry.at)) {
+        _lastEarlyDirectTrialAt = _elapsedNow();
         devLog(() => 'xVeil[call-media]: checking direct before retry deadline');
       }
       epoch = ++_mediaOperationEpoch;
@@ -1186,7 +1197,7 @@ class CallService {
         final admission = admissionAtCheck;
         if (early &&
             retry == _lateP2PRetry &&
-            !_now().isBefore(retry.at) &&
+            !_elapsedNow().isBefore(retry.at) &&
             stillCurrent() &&
             _current?.transport == CallTransportKind.relay) {
           // The deadline can ring while an early device read is outstanding.
@@ -2266,7 +2277,7 @@ class CallService {
               at > _lastPeerCompactHealthAtMs!)) {
         _lastPeerCompactHealthAtMs = at;
         _peerCompactReadyUntil = sig.compactHealthReady == true
-            ? _now().add(kCallHeartbeatInterval * 2)
+            ? _elapsedNow().add(kCallHeartbeatInterval * 2)
             : null;
       }
       if (sig.type == CallSignalType.health &&
@@ -2319,7 +2330,8 @@ class CallService {
               sig.p2pUpgradeAllowed == true &&
               live.transport == CallTransportKind.p2p &&
               _lateP2PActivatedAt != null &&
-              _now().difference(_lateP2PActivatedAt!) >= kCallP2PCandidateRetry;
+              _elapsedNow().difference(_lateP2PActivatedAt!) >=
+                  kCallP2PCandidateRetry;
           if (withdrawn || relayConfirmed) {
             if (live.transport == CallTransportKind.p2p) {
               unawaited(_followRelayFallback(peer, sig.callId));
@@ -2400,7 +2412,7 @@ class CallService {
             final retry = _lateP2PRetry;
             unawaited(
               _checkLateP2P(
-                retry != null && _now().isBefore(retry.at)
+                retry != null && _elapsedNow().isBefore(retry.at)
                     ? _LateP2PCheck.admissionOnly
                     : _LateP2PCheck.discover,
               ),
@@ -4343,7 +4355,7 @@ class CallService {
         sentAtMs: signal.sentAtMs ?? _now().millisecondsSinceEpoch,
         compactHealthReady: _canReceiveEphemeralHealth(),
       );
-      _audioFeedbackSchedule.recordAttempt(signal.audioPlayout, _now());
+      _audioFeedbackSchedule.recordAttempt(signal.audioPlayout, _elapsedNow());
     }
     // Withdraw local readiness on the regular lane when receive polling fails.
     if (admitHealth == null &&
@@ -4361,9 +4373,9 @@ class CallService {
         (call.peerProtocolVersion ?? 1) >= kCallCompactHealthMinVersion &&
         !_mediaReceiveNeedsRepair(call) &&
         _peerCompactReadyUntil != null &&
-        _now().isBefore(_peerCompactReadyUntil!) &&
+        _elapsedNow().isBefore(_peerCompactReadyUntil!) &&
         _lastRegularHealthAt != null &&
-        _now().difference(_lastRegularHealthAt!) <
+        _elapsedNow().difference(_lastRegularHealthAt!) <
             const Duration(seconds: 30) &&
         _trySendEphemeralCallControl(signal)) {
       return Future<void>.value();
@@ -4375,7 +4387,7 @@ class CallService {
         call.callId == signal.callId &&
         signal.type == CallSignalType.health &&
         signal.onBehalfOf == null) {
-      _lastRegularHealthAt = _now();
+      _lastRegularHealthAt = _elapsedNow();
     }
     final destination =
         call != null &&
@@ -4475,7 +4487,7 @@ class CallService {
     }
     final delay = _audioFeedbackSchedule.urgentDelay(
       _media?.audioPlayoutFeedback,
-      _now(),
+      _elapsedNow(),
     );
     _urgentAudioFeedbackTimer?.cancel();
     _urgentAudioFeedbackTimer = null;
@@ -4576,7 +4588,7 @@ class CallService {
       // state. Keep liveness checks and route repair, coalesce its duplicate.
       if (!receiveNeedsRepair &&
           !videoNeedsRepair &&
-          _audioFeedbackSchedule.attemptedRecently(_now())) {
+          _audioFeedbackSchedule.attemptedRecently(_elapsedNow())) {
         return;
       }
       unawaited(
@@ -4949,7 +4961,7 @@ class CallService {
     }
     if (call.status == CallStatus.active &&
         call.transport == CallTransportKind.p2p) {
-      _lateP2PActivatedAt ??= _now();
+      _lateP2PActivatedAt ??= _elapsedNow();
     } else {
       _lateP2PActivatedAt = null;
     }

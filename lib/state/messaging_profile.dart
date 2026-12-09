@@ -13,7 +13,8 @@ extension MessagingProfiles on MessagingService {
       if (consent == null || !_realtimeControl._consentCurrent(peer, consent)) {
         return;
       }
-      final now = DateTime.now();
+      // Request throttling measures elapsed process time, not the OS clock.
+      final now = _retryNow();
       final last = _avatarRequestedAt[peer.hex];
       if (last != null && now.difference(last) < const Duration(minutes: 1)) {
         return;
@@ -46,7 +47,7 @@ extension MessagingProfiles on MessagingService {
     final old = await loadAvatar();
     _requireProfileOwner();
     final previous = old == null ? null : ProfileAvatar.decode(old);
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = _now().millisecondsSinceEpoch;
     final stamp = previous != null && previous.updatedAt >= now
         ? previous.updatedAt + 1
         : now;
@@ -134,7 +135,7 @@ extension MessagingProfiles on MessagingService {
       return;
     }
     if (body == '?') {
-      final now = DateTime.now();
+      final now = _retryNow();
       final last = _avatarRepliedAt[message.src.hex];
       if (last != null && now.difference(last) < const Duration(seconds: 10)) {
         return;
