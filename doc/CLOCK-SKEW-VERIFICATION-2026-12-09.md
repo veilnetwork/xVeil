@@ -1132,3 +1132,28 @@ A process restart still estimates prior silence from the saved calendar
 observation; it cannot measure elapsed power-off time without trustworthy
 continuity. No signed validity, authorization or replay check changed.
 No release or system clock change.
+
+### Local group and document replication queue age
+
+The six-hour local housekeeping limit for durable group/document
+replication (both whole frames and slices) now uses an elapsed deadline.
+The deadline is established at new admission, before storage I/O, or
+projected once from the stored calendar stamp for an existing row. A
+duplicate admission with the same stored stamp cannot refresh this
+deadline. The first inventory after a concurrent write retains the
+candidate anchor until it can observe the committed row; invalidated
+snapshots cannot apply an old row's age to a replacement. Retained
+ordinary events, destination checks, complete-transfer admission/ACKs
+and all signed-state validation are unchanged. Address-announcement
+freshness is unchanged. Backlog log throttling uses the elapsed clock.
+
+The new regression covers small and chunked group snapshots, chunked
+document state, idempotent re-admission, previously stored rows, a
+ten-year forward correction before the first flush and a ten-year
+backward correction before elapsed expiry. A future-dated restored row
+is bounded by the normal elapsed age; a genuinely old restored row
+retains the existing housekeeping policy. Ordinary events remain in
+the durable queue. Twenty focused tests and 116 adjacent tests passed
+(14 existing skipped tests); static analysis was clean. This does not
+establish reliable elapsed time across shutdown with a wrong calendar.
+No release, native verification or production state change.

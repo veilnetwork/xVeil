@@ -136,7 +136,7 @@ class _MessagingReplication {
     // this guards happens inside that very window.
     if (!await _owner._outbox.ensurePendingCounted()) return true;
     if (!_owner._outbox.replicationBackedUpFor(dst.hex)) return false;
-    final now = _owner._now();
+    final now = _owner._retryNow();
     final last = _backlogLoggedAt[dst.hex];
     if (last == null || now.difference(last) >= const Duration(minutes: 1)) {
       _backlogLoggedAt[dst.hex] = now;

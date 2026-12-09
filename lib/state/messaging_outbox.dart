@@ -231,6 +231,7 @@ class _MessagingOutbox {
       _pendingByPeer.clear();
       _pendingKeys.clear();
       for (final frame in pending) {
+        _rememberReplicationDeadline(frame);
         _rememberCallReceipt(frame.peerHex, frame.frameId, frame.wire);
         _pendingKeys.add(_key(frame.peerHex, frame.frameId));
         _pendingByPeer[frame.peerHex] =
@@ -388,7 +389,7 @@ class _MessagingOutbox {
   // Transient frames keep their original expiry within this process.
   // Wall time is only read when first projecting a durable timestamp.
   final _transientDeadlines = <String, ({int stamp, DateTime deadline})>{};
-  final _transientPublishing = <String, int>{};
+  final _agePublishing = <String, int>{};
 
   ({int stamp, Duration ttl})? _transientStamp(
     String frameId,
@@ -485,19 +486,19 @@ class _MessagingOutbox {
     _transientDeadlines.removeWhere((key, _) =>
         !keys.contains(key) &&
         !snapshot.changedDuringRead(key) &&
-        !_transientPublishing.containsKey(key));
+        !_agePublishing.containsKey(key));
   }
 
-  void _beginTransientPublish(String key) {
-    _transientPublishing[key] = (_transientPublishing[key] ?? 0) + 1;
+  void _beginAgePublish(String key) {
+    _agePublishing[key] = (_agePublishing[key] ?? 0) + 1;
   }
 
-  void _endTransientPublish(String key) {
-    final count = (_transientPublishing[key] ?? 1) - 1;
+  void _endAgePublish(String key) {
+    final count = (_agePublishing[key] ?? 1) - 1;
     if (count == 0) {
-      _transientPublishing.remove(key);
+      _agePublishing.remove(key);
     } else {
-      _transientPublishing[key] = count;
+      _agePublishing[key] = count;
     }
   }
 
@@ -641,8 +642,10 @@ class _MessagingOutbox {
     DateTime? transientDeadline,
   }) async {
     final key = _key(peer.hex, frameId);
+    final replication = MessagingService._isReplicationFrame(frameId);
+    if (replication) _beginReplicationPublish(peer.hex, frameId);
     if (_isTransientFrame(frameId)) {
-      _beginTransientPublish(key);
+      _beginAgePublish(key);
       try {
         _rememberTransientDeadline(
           peer.hex, frameId, WireEnvelope.decode(wire),
@@ -656,7 +659,7 @@ class _MessagingOutbox {
       await _owner._storage.enqueueOutboxFrame(frameId, peer.hex, wire);
       _recordEnqueued(peer, frameId, wire);
     } finally {
-      if (_isTransientFrame(frameId)) _endTransientPublish(key);
+      if (_isTransientFrame(frameId) || replication) _endAgePublish(key);
     }
   }
 
@@ -717,10 +720,23 @@ class _MessagingOutbox {
   }
 
   Future<void> enqueueTransfer(NodeId peer, List<OutboxFrame> frames) async {
-    await _owner._storage.enqueueOutboxTransfer(frames);
-    if (_owner._disposed) return;
-    for (final frame in frames) {
-      _recordEnqueued(peer, frame.frameId, frame.wire);
+    final replication = [
+      for (final frame in frames)
+        if (MessagingService._isReplicationFrame(frame.frameId)) frame,
+    ];
+    for (final frame in replication) {
+      _beginReplicationPublish(peer.hex, frame.frameId);
+    }
+    try {
+      await _owner._storage.enqueueOutboxTransfer(frames);
+      if (_owner._disposed) return;
+      for (final frame in frames) {
+        _recordEnqueued(peer, frame.frameId, frame.wire);
+      }
+    } finally {
+      for (final frame in replication) {
+        _endAgePublish(_key(peer.hex, frame.frameId));
+      }
     }
   }
 
@@ -1345,6 +1361,7 @@ class _MessagingOutbox {
     // Both rows can survive shutdown before asynchronous retirement settles.
     _restoreCallOfferWithdrawals(pending);
     _observeTransientSnapshot(pending, snapshot);
+    _observeReplicationSnapshot(pending, snapshot);
     bool current(OutboxFrame frame) =>
         !_owner._disposed &&
         snapshot.contains(frame.peerHex, frame.frameId) &&
@@ -2155,6 +2172,72 @@ class _MessagingOutbox {
   /// of a durable queue.
   static const _replicationMaxAge = Duration(hours: 6);
 
+  // Replication age is an outbox housekeeping policy, not the validity of
+  // the signed state itself. Remember the original local elapsed deadline
+  // while this process owns the queue. The wall stamp stays in storage for
+  // the next process, which has no continuity with this elapsed clock.
+  final _replicationDeadlines =
+      <String, ({int stamp, DateTime deadline})>{};
+  final _replicationAdmissionDeadlines = <String, DateTime>{};
+
+  void _beginReplicationPublish(String peerHex, String frameId) {
+    final key = _key(peerHex, frameId);
+    _beginAgePublish(key);
+    // Normal replication admission seeds the pending inventory before this
+    // call. Only a known-absent row receives a fresh elapsed anchor. A
+    // duplicate and a failed retirement may still refer to an older row.
+    if (_pendingSeeded && !_pendingKeys.contains(key)) {
+      _replicationAdmissionDeadlines.putIfAbsent(
+        key,
+        () => _owner._retryNow().add(_replicationMaxAge),
+      );
+    }
+  }
+
+  DateTime? _rememberReplicationDeadline(OutboxFrame frame) {
+    if (!MessagingService._isReplicationFrame(frame.frameId)) return null;
+    final stamp = frame.enqueuedAtMs;
+    if (stamp == null || stamp <= 0) return null; // Preserve unknown legacy age.
+    final key = _key(frame.peerHex, frame.frameId);
+    final prior = _replicationDeadlines[key];
+    if (prior?.stamp == stamp) {
+      if (!_agePublishing.containsKey(key)) {
+        _replicationAdmissionDeadlines.remove(key);
+      }
+      return prior!.deadline;
+    }
+    // A newly admitted row takes its elapsed deadline from enqueue, not from
+    // the (possibly corrected) calendar at the time of the first flush.
+    final deadline = _replicationAdmissionDeadlines.remove(key) ??
+        _projectTransientDeadline(stamp, _replicationMaxAge);
+    _replicationDeadlines[key] = (stamp: stamp, deadline: deadline);
+    return deadline;
+  }
+
+  void _observeReplicationSnapshot(
+    List<OutboxFrame> pending,
+    _OutboxFlushSnapshot snapshot,
+  ) {
+    final keys = <String>{};
+    for (final frame in pending) {
+      if (!MessagingService._isReplicationFrame(frame.frameId)) continue;
+      final key = _key(frame.peerHex, frame.frameId);
+      keys.add(key);
+      if (snapshot.contains(frame.peerHex, frame.frameId)) {
+        _rememberReplicationDeadline(frame);
+      }
+    }
+    bool absent(String key) =>
+        !keys.contains(key) &&
+        !snapshot.changedDuringRead(key) &&
+        !_agePublishing.containsKey(key) &&
+        !_pendingKeys.contains(key);
+    // The inventory read may predate a concurrent completed enqueue. Retain
+    // its anchor until a subsequent inventory can observe that row.
+    _replicationDeadlines.removeWhere((key, _) => absent(key));
+    _replicationAdmissionDeadlines.removeWhere((key, _) => absent(key));
+  }
+
   /// How long a queued DIRECT-ENDPOINT share is worth keeping.
   ///
   /// The frame says "these are my dial addresses right now". Delivered an hour
@@ -2189,8 +2272,17 @@ class _MessagingOutbox {
       }
     }
     if (at == null || at <= 0) return false;
-    final ageMs = _owner._now().millisecondsSinceEpoch - at;
     final maxAge = isEndpoints ? _endpointMaxAge : _replicationMaxAge;
+    final int ageMs;
+    if (isReplication) {
+      final deadline = _rememberReplicationDeadline(frame);
+      if (deadline == null) return false;
+      ageMs = maxAge.inMilliseconds +
+          _owner._retryNow().difference(deadline).inMilliseconds;
+    } else {
+      // Address-announcement freshness is deliberately unchanged.
+      ageMs = _owner._now().millisecondsSinceEpoch - at;
+    }
     if (ageMs <= maxAge.inMilliseconds) return false;
     devLog(
       () =>
@@ -2574,7 +2666,9 @@ class _MessagingOutbox {
     _flushReads.close();
     _callReceiptKeys.clear();
     _transientDeadlines.clear();
-    _transientPublishing.clear();
+    _replicationDeadlines.clear();
+    _replicationAdmissionDeadlines.clear();
+    _agePublishing.clear();
     _withdrawnCallOffers.clear();
     _groupSetupPublications.clear();
     _acceptanceRoutesToRetry.clear();

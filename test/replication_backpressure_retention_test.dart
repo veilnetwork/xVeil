@@ -22,7 +22,7 @@ class _Sink extends LoopbackTransport {
 }
 
 class _Observed extends MessagingService {
-  _Observed(super.transport, super.storage, {super.now});
+  _Observed(super.transport, super.storage, {super.now, super.retryNow});
   Future<int>? automaticTrim;
   @override
   Future<int> dropReplicationBacklogFor(NodeId peer) =>
@@ -128,6 +128,78 @@ void main() {
     await messaging.sendGroupSnapshot(peer, 'ab' * 32, 'after-drain');
     expect(await ids(peer), hasLength(237));
   });
+  test('group and document state age follows elapsed time, including chunks',
+      () async {
+    await messaging.dispose();
+    var wall = DateTime.now();
+    var elapsed = wall;
+    messaging = _Observed(
+      link,
+      storage,
+      now: () => wall,
+      retryNow: () => elapsed,
+    );
+    final group = 'ab' * 32;
+    final doc = 'cd' * 32;
+    final large = 'x' * 12000;
+    Future<void> queue() async {
+      await messaging.sendGroupSnapshot(other, group, 'small',
+          awaitInitialSend: false);
+      await messaging.sendGroupSnapshot(other, group, large,
+          awaitInitialSend: false);
+      await messaging.sendCloudDocumentFrame(other, doc, large,
+          awaitInitialSend: false);
+    }
+
+    await queue();
+    final original = await ids(other);
+    expect(original.any((id) => id.startsWith('grp:')), isTrue);
+    expect(original.any((id) => id.startsWith('grpc:')), isTrue);
+    expect(original.any((id) => id.startsWith('docc:')), isTrue);
+    // First flush is after a ten-year jump; durable storage still has
+    // the dates from admission, but all the new and restored rows are live.
+    wall = wall.add(const Duration(days: 3650));
+    await messaging.debugFlushOutboxFrames();
+    await pumpEventQueue();
+    expect(await ids(other), unorderedEquals(original));
+    expect(await ids(peer), hasLength(256));
+
+    elapsed = elapsed.add(const Duration(hours: 5));
+    await queue(); // same transfer IDs cannot renew their lifetime
+    wall = wall.subtract(const Duration(days: 7300));
+    await messaging.debugFlushOutboxFrames();
+    await pumpEventQueue();
+    expect(await ids(other), unorderedEquals(original));
+
+    await storage.enqueueOutboxFrame(
+      'ordinary-event', other.hex, Uint8List.fromList([1, 2, 3]));
+    elapsed = elapsed.add(const Duration(hours: 1, minutes: 1));
+    await messaging.debugFlushOutboxFrames();
+    await pumpEventQueue();
+    expect(await ids(other), ['ordinary-event']);
+    expect(await ids(peer), isEmpty);
+  });
+
+  test('future restored state is retained for at most the normal elapsed age',
+      () async {
+    await messaging.dispose();
+    final wall = DateTime.now().subtract(const Duration(days: 3650));
+    var elapsed = DateTime.now();
+    messaging = _Observed(
+      link,
+      storage,
+      now: () => wall,
+      retryNow: () => elapsed,
+    );
+    await messaging.debugFlushOutboxFrames();
+    await pumpEventQueue();
+    expect(await ids(peer), hasLength(256));
+    elapsed = elapsed.add(const Duration(hours: 6, minutes: 1));
+    await messaging.debugFlushOutboxFrames();
+    await pumpEventQueue();
+    expect(await ids(peer), isEmpty);
+  });
+
   test(
     'existing six-hour state expiry still leaves ordinary events intact',
     () async {
