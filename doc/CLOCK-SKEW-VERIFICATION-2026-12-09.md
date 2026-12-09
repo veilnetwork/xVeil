@@ -209,3 +209,23 @@ from 7bfa3654, with a quoted Unicode key and public discovery disabled.
 The test's embedded node stopped and its temporary sockets were removed.
 Windows 10/11 SSH and Poco ADB were reachable; no new builds were installed
 on them in this cycle.
+
+### Direct call freshness under clock skew
+
+The historical direct-call failure in the baseline above is corrected at
+the application signaling layer. A fresh offer from a capable caller whose
+timestamp is outside the receiver's freshness window now requires a live,
+authenticated confirmation of that exact still-dialing call. The confirmation
+has a bounded local elapsed-time deadline and is not stored in the durable
+outbox. If no confirmation is received, the phone does not ring. Existing
+offer handling for older peers, contact authorization and native certificate
+validity checks remain unchanged.
+
+The same 30 audio/video clock-stand cases now reach active on both simulated
+call services (2 aligned and 28 skewed cases), with a separate ordinary
+cancellation test during confirmation. Messaging transport tests verify that
+the new controls use the authenticated live lane without durable work.
+These tests use fake media and transport, not physical calls. The sibling
+relay freshness check, native packet lifetimes, certificate validity and
+real-device interoperability are still separate work items. No production
+deployment or release in this cycle.

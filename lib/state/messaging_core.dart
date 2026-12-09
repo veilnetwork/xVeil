@@ -2754,22 +2754,25 @@ class MessagingService {
   /// Send a call control-plane [signal] to [peer]. Ring/accept/reject/cancel/
   /// busy/end/renegotiate go via the durable pipeline — keyed `call:<id>:<type>`
   /// so a dropped frame re-drives and a re-delivery is acked+processed once.
-  /// [CallSignalType.health] is the sole best-effort signal: the next heartbeat
-  /// supersedes it. A P2P→relay [CallSignalType.transportInfo] transition is
+  /// Health and live offer confirmation are best-effort signals, never
+  /// durable work. A P2P→relay [CallSignalType.transportInfo] transition is
   /// durable because losing it can leave the peers on different media routes;
   /// stale re-delivery after call end is harmlessly ignored by the call-id FSM.
   Future<void> sendCallSignal(NodeId peer, CallSignal signal) =>
       _realtimeControl.sendCallSignal(peer, signal);
 
-  /// Send a best-effort health signal if its call and network still own it
+  /// Send a best-effort health or offer-confirmation signal if its call
+  /// and network still own it
   /// when the live transport is called.
   Future<void> sendCallHealth(
     NodeId peer,
     CallSignal signal, {
     required bool Function() admitTransport,
   }) {
-    if (signal.type != CallSignalType.health) {
-      throw ArgumentError.value(signal.type, 'signal.type', 'Expected health');
+    if (signal.type != CallSignalType.health && !signal.isOfferCheckControl) {
+      throw ArgumentError.value(
+        signal.type, 'signal.type', 'Expected live call control',
+      );
     }
     return _realtimeControl.sendCallSignal(
       peer,

@@ -505,6 +505,8 @@ class CallService {
   /// Also recorded when a sibling's "answered/declined elsewhere" arrives
   /// before this device's own copy of the offer, so that copy does not ring.
   final _finishedCalls = <(NodeId, String), DateTime>{};
+  final _pendingOfferChecks = <(NodeId, String),
+      ({CallSignal offer, String token, Timer timer})>{};
   // Sized above the retained 200-row journal, with headroom for hot entries.
   static const int _maxFinishedCalls = 256;
 
@@ -549,7 +551,8 @@ class CallService {
   /// Clock skew between two real devices, tolerated. Measured live: a
   /// sibling's relayed offer arrived age=-102ms and a gate written as
   /// `age.isNegative` silenced a third device's ring entirely. A stamp
-  /// further in the future than this is still refused.
+  /// further in the future requires a live freshness confirmation when
+  /// the peer supports it.
   static const Duration _offerSkewAllowance = Duration(seconds: 30);
 
   /// True when this offer is too old to ring for — or stamped absurdly far
@@ -580,12 +583,78 @@ class CallService {
     if (age > _offerMaxAge || age < -_offerSkewAllowance) {
       devLog(
         () =>
-            'xVeil[call-sig]: offer ${sig.callId} ignored — stale '
+            'xVeil[call-sig]: offer ${sig.callId} outside freshness window '
             '(age=${age.inSeconds}s, relayed=$relayed)',
       );
       return true;
     }
     return false;
+  }
+
+  // A timestamp which appears stale is not evidence that the caller's clock
+  // is wrong. Ask the authenticated live caller before presenting the offer.
+  // No slot, ringing state or durable work is created by an unanswered check.
+  void _checkLiveOffer(NodeId peer, CallSignal offer) {
+    final key = (peer, offer.callId);
+    if (_disposed ||
+        !offer.supportsOfferCheck ||
+        _isFinished(peer, offer.callId) ||
+        _current?.callId == offer.callId ||
+        _pendingOfferChecks.containsKey(key) ||
+        _pendingOfferChecks.length >= 16) {
+      return;
+    }
+    final token = _uuid.v4();
+    final timer = Timer(const Duration(seconds: 10), () {
+      _pendingOfferChecks.remove(key);
+    });
+    _pendingOfferChecks[key] = (offer: offer, token: token, timer: timer);
+    unawaited(_sendOfferCheck(peer, CallSignal(
+      callId: offer.callId,
+      type: CallSignalType.offerCheck,
+      offerCheckToken: token,
+    ), () => _pendingOfferChecks[key]?.token == token));
+  }
+
+  Future<void> _sendOfferCheck(NodeId peer, CallSignal signal,
+      bool Function() current) async {
+    try {
+      await _sendCallSignal(peer, signal,
+        admitHealth: () => !_disposed && current(),
+      );
+    } catch (_) {
+      // A failed live control cannot authorize ringing.
+    }
+  }
+
+  void _handleOfferCheck(NodeId peer, CallSignal signal) {
+    if (_disposed ||
+        !signal.validOfferCheckToken ||
+        signal.onBehalfOf != null) {
+      return;
+    }
+    final key = (peer, signal.callId);
+    if (signal.type == CallSignalType.offerCheck) {
+      bool dialing() {
+        final call = _current;
+        return call != null && call.isOutgoing &&
+            call.status == CallStatus.dialing &&
+            call.peer == peer && call.callId == signal.callId;
+      }
+      if (dialing()) {
+        unawaited(_sendOfferCheck(peer, CallSignal(
+          callId: signal.callId,
+          type: CallSignalType.offerConfirmed,
+          offerCheckToken: signal.offerCheckToken,
+        ), dialing));
+      }
+      return;
+    }
+    final pending = _pendingOfferChecks[key];
+    if (pending == null || pending.token != signal.offerCheckToken) return;
+    _pendingOfferChecks.remove(key);
+    pending.timer.cancel();
+    if (!_isFinished(peer, signal.callId)) _onSignal(peer, pending.offer);
   }
 
   /// Give endpoint exchange and direct dialing a bounded setup window. The
@@ -1585,6 +1654,7 @@ class CallService {
           protocolVersion: _signalProtocolVersion,
           // A delayed live retry must not ring after the call's window closes.
           sentAtMs: _now().millisecondsSinceEpoch,
+          supportsOfferCheck: true,
         ),
       );
       if (localAllowsP2P) {
@@ -2172,6 +2242,10 @@ class CallService {
   /// (`onBehalfOf` set) is admitted only after the sender is PROVEN to be my
   /// own device, and then handled as if the true caller had sent it.
   void _onWireSignal(NodeId peer, CallSignal sig) {
+    if (sig.isOfferCheckControl) {
+      _handleOfferCheck(peer, sig);
+      return;
+    }
     final claimed = sig.onBehalfOf;
     if (claimed == null) {
       // The lane the durable re-drive actually uses. A crashed or missed call
@@ -2179,7 +2253,11 @@ class CallService {
       // it over intact — hours later, to a device where nobody is calling.
       if (sig.type == CallSignalType.offer &&
           _offerIsStale(sig, relayed: false)) {
+        _checkLiveOffer(peer, sig);
         return;
+      }
+      if (_endedRemotely(sig.type)) {
+        _pendingOfferChecks.remove((peer, sig.callId))?.timer.cancel();
       }
       final before = _current;
       final selectionForThisCall =
@@ -2459,6 +2537,8 @@ class CallService {
         break;
       case CallSignalType.askVideoOff:
         _onAskVideoOff(peer, sig);
+      case CallSignalType.offerCheck:
+      case CallSignalType.offerConfirmed:
       case CallSignalType.unknown:
         break;
     }
@@ -5246,6 +5326,10 @@ class CallService {
   }
 
   void dispose() {
+    for (final pending in _pendingOfferChecks.values) {
+      pending.timer.cancel();
+    }
+    _pendingOfferChecks.clear();
     final disposedCallId = _current?.callId;
     _disposed = true;
     _settlePendingSetup();

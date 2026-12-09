@@ -339,7 +339,7 @@ class _MessagingRealtimeControl {
     }
     // Only an offer can create a call. Follow-ups avoid a storage read because
     // CallService independently checks the exact active `(peer, callId)`.
-    if (signal.type == CallSignalType.offer) {
+    if (signal.type == CallSignalType.offer || signal.isOfferCheckControl) {
       if (!_speaksForContact(message, 'offer')) {
         recordCallDecision(
           signal,
@@ -621,6 +621,13 @@ class _MessagingRealtimeControl {
   /// sender proof. Existing active calls still accept their unguessable call
   /// id as the bearer secret, including a verified sibling's relayed ending.
   bool admitCallEnding(InboundMessage message, CallSignal signal) {
+    // The confirmation can authorize a new ring, so require authenticated
+    // sender provenance even when its call id is known. No relayed claims.
+    if (signal.isOfferCheckControl) {
+      return message.provenance.isAuthenticated &&
+          signal.onBehalfOf == null &&
+          signal.validOfferCheckToken;
+    }
     if (signal.type != CallSignalType.cancel &&
         signal.type != CallSignalType.end &&
         signal.type != CallSignalType.answerSelected) {
@@ -1056,7 +1063,7 @@ class _MessagingRealtimeControl {
           'call=${stamped.callId} to=${peer.short}',
     );
     final envelope = WireEnvelope.callSignal(stamped.encode());
-    if (stamped.type == CallSignalType.health) {
+    if (stamped.type == CallSignalType.health || stamped.isOfferCheckControl) {
       await _sendRealtimePaths(
         _RealtimeControlKind.call,
         'call-sig',

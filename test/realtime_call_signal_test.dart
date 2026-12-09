@@ -1827,6 +1827,36 @@ void main() {
     });
   }
 
+  test('live offer confirmation controls use authenticated realtime delivery', () async {
+    final messaging = MessagingService(transport, storage)..start();
+    addTearDown(messaging.dispose);
+    final received = <CallSignalType>[];
+    messaging.onCallSignal = (_, signal) => received.add(signal.type);
+    for (final type in [
+      CallSignalType.offerCheck,
+      CallSignalType.offerConfirmed,
+    ]) {
+      await messaging.sendCallHealth(
+        peer,
+        CallSignal(
+          callId: 'fresh-call',
+          type: type,
+          offerCheckToken: 'deadbeef-1234-4321-9876-abcdef012345',
+        ),
+        admitTransport: () => true,
+      );
+      transport.realtimeInbound.add(InboundMessage(
+        src: peer,
+        payload: transport.lastRealtimePayload!,
+        provenance: SenderProvenance.sessionPeer,
+      ));
+      await pumpEventQueue();
+    }
+    expect(received, [CallSignalType.offerCheck, CallSignalType.offerConfirmed]);
+    expect(transport.normalSends, 0);
+    expect(await storage.pendingOutboxFrames(), isEmpty);
+  });
+
   test('relay route transition is realtime and durably re-driven', () async {
     final messaging = MessagingService(transport, storage);
     addTearDown(messaging.dispose);

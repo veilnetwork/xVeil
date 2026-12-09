@@ -448,7 +448,8 @@ extension _MessagingInboundDispatch on MessagingService {
     // Match the realtime lane before acknowledging or remembering this ID.
     // A contact row or an old device's readable ciphertext cannot prove a new
     // call offer. Follow-ups retain the active call's bearer capability.
-    if (callSignal?.type == CallSignalType.offer &&
+    if ((callSignal?.type == CallSignalType.offer ||
+            callSignal?.isOfferCheckControl == true) &&
         !_speaksForContact(m, env.kind)) {
       _realtimeControl.recordCallDecision(
         callSignal,
@@ -1222,7 +1223,7 @@ extension _MessagingInboundDispatch on MessagingService {
         }
         final callSig = callSignal;
         if (callSig != null) {
-          if (callSig.type == CallSignalType.offer &&
+          if ((callSig.type == CallSignalType.offer || callSig.isOfferCheckControl) &&
               !ownDeviceSender &&
               !_realtimeControl._consentCurrent(m.src, consent.epoch) &&
               !_realtimeControl._cacheAccepted(

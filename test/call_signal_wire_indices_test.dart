@@ -26,6 +26,8 @@ void main() {
       CallSignalType.health: 8,
       CallSignalType.askVideoOff: 9,
       CallSignalType.answerSelected: 10,
+      CallSignalType.offerCheck: 11,
+      CallSignalType.offerConfirmed: 12,
     };
     pinned.forEach((type, index) {
       expect(type.index, index, reason: '${type.name} moved on the wire');

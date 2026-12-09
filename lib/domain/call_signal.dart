@@ -78,6 +78,10 @@ enum CallSignalType {
   /// media secret or a physical address. Older peers ignore this new type.
   answerSelected,
 
+  /// A live caller confirmation request/response. Never an offer by itself.
+  offerCheck,
+  offerConfirmed,
+
   /// Decode-only sentinel for a type this build doesn't know. Never encoded.
   /// (Added enum values go ABOVE this one; an older peer decodes a newer type's
   /// index as its own `unknown` and ignores it — see _enumFromIndex.)
@@ -472,6 +476,8 @@ class CallSignal {
     this.compactHealthReady,
     this.onBehalfOf,
     this.replyDevice,
+    this.supportsOfferCheck = false,
+    this.offerCheckToken,
     this.protocolVersion = kCallSignalProtocolVersion,
     this.sentAtMs,
   });
@@ -567,6 +573,21 @@ class CallSignal {
   /// calls; anonymous offers do not disclose a device address.
   final String? replyDevice;
 
+  /// Optional capability on offers, independent of the media engine version.
+  final bool supportsOfferCheck;
+  final String? offerCheckToken;
+
+  bool get isOfferCheckControl =>
+      type == CallSignalType.offerCheck || type == CallSignalType.offerConfirmed;
+
+  /// A bounded opaque nonce; ordinary call controls carry no such value.
+  bool get validOfferCheckToken {
+    final token = offerCheckToken;
+    return token != null &&
+        token.length == 36 &&
+        RegExp(r'^[0-9a-f-]{36}$').hasMatch(token);
+  }
+
   final int protocolVersion;
 
   /// Sender wall-clock (Unix ms) — for ring-timeout / stale-signal handling.
@@ -641,6 +662,8 @@ class CallSignal {
     compactHealthReady: compactHealthReady ?? this.compactHealthReady,
     onBehalfOf: onBehalfOf ?? this.onBehalfOf,
     replyDevice: replyDevice ?? this.replyDevice,
+    supportsOfferCheck: supportsOfferCheck,
+    offerCheckToken: offerCheckToken,
     protocolVersion: protocolVersion,
     sentAtMs: sentAtMs ?? this.sentAtMs,
   );
@@ -666,6 +689,8 @@ class CallSignal {
     if (compactHealthReady != null) 'hc': compactHealthReady,
     if (onBehalfOf != null) 'ob': onBehalfOf,
     if (replyDevice != null) 'rd': replyDevice,
+    if (supportsOfferCheck) 'oc': true,
+    if (offerCheckToken != null) 'ot': offerCheckToken,
     'v': protocolVersion,
     if (sentAtMs != null) 'ts': sentAtMs,
   };
@@ -717,6 +742,8 @@ class CallSignal {
         compactHealthReady: j['hc'] is bool ? j['hc'] as bool : null,
         onBehalfOf: j['ob'] as String?,
         replyDevice: j['rd'] as String?,
+        supportsOfferCheck: j['oc'] == true,
+        offerCheckToken: j['ot'] as String?,
         protocolVersion: (j['v'] as num?)?.toInt() ?? 1,
         sentAtMs: (j['ts'] as num?)?.toInt(),
       );

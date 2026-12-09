@@ -26,9 +26,7 @@ import 'support/clock_stand_cases.dart';
 
 void main() {
   group('clock stand: fresh calls between two normally operating peers', () {
-    // Characterize availability before the clock-dependency refactor. These
-    // are fresh offers produced by the caller's normal placeCall path, not
-    // historical or modified network frames.
+    // Fresh offers from the normal placeCall path, with independent clocks.
     for (final seconds in [0, ...clockStandOffsets]) {
       for (final video in [false, true]) {
         test('caller offset ${seconds}s, video=$video', () async {
@@ -58,14 +56,74 @@ void main() {
           );
           fb.onCallSignal!(a, CallSignal.tryDecode(offer.encode())!);
           await pumpEventQueue();
+          if (seconds != 0) {
+            expect(callee.current, isNull);
+            final check = fb.sent.singleWhere(
+              (signal) => signal.type == CallSignalType.offerCheck,
+            );
+            fa.onCallSignal!(b, CallSignal.tryDecode(check.encode())!);
+            await pumpEventQueue();
+            final confirmation = fa.sent.singleWhere(
+              (signal) => signal.type == CallSignalType.offerConfirmed,
+            );
+            fb.onCallSignal!(a, CallSignal.tryDecode(confirmation.encode())!);
+            await pumpEventQueue();
+          }
           expect(
             callee.current?.status == CallStatus.ringing,
-            seconds == 0,
-            reason: 'current availability baseline, to be updated with the fix',
+            isTrue,
+            reason: 'live caller confirmation does not depend on clock skew',
           );
+          expect(await callee.accept(), CallSetupResult.submitted);
+          final answer = fb.sent.firstWhere(
+            (signal) => signal.type == CallSignalType.answer,
+          );
+          fa.onCallSignal!(b, CallSignal.tryDecode(answer.encode())!);
+          await pumpEventQueue();
+          expect(caller.current?.status, CallStatus.active);
+          expect(callee.current?.status, CallStatus.active);
         });
       }
     }
+  });
+
+  test('clock stand: cancelling a call while freshness is checked', () async {
+    final a = NodeId.fromHex('1' * 64);
+    final b = NodeId.fromHex('2' * 64);
+    final base = DateTime.utc(2026, 12, 9);
+    final fa = _FakeMessaging()..readLocalDevice = () async => a;
+    final fb = _FakeMessaging()..readLocalDevice = () async => b;
+    final caller = CallService(
+      fa,
+      media: _FakeMedia(),
+      now: () => base.add(const Duration(hours: 1)),
+    )..start();
+    final callee = CallService(
+      fb,
+      media: _FakeMedia(),
+      now: () => base,
+    )..start();
+    addTearDown(caller.dispose);
+    addTearDown(callee.dispose);
+    await caller.placeCall(b, const CallMedia(audio: true, video: false));
+    fb.onCallSignal!(a, fa.sent.firstWhere(
+      (signal) => signal.type == CallSignalType.offer,
+    ));
+    await pumpEventQueue();
+    final check = fb.sent.singleWhere(
+      (signal) => signal.type == CallSignalType.offerCheck,
+    );
+    await caller.cancel();
+    await pumpEventQueue();
+    fb.onCallSignal!(a, fa.sent.singleWhere(
+      (signal) => signal.type == CallSignalType.cancel,
+    ));
+    fa.onCallSignal!(b, check);
+    await pumpEventQueue();
+    expect(fa.sent.where(
+      (signal) => signal.type == CallSignalType.offerConfirmed,
+    ), isEmpty);
+    expect(callee.current, isNull);
   });
 
   for (final finishedCall in [false, true]) {
