@@ -71,6 +71,17 @@ SpaceOpener _memOpener() {
 
 Future<void> _pump() => Future<void>.delayed(const Duration(milliseconds: 20));
 
+class _RetentionCountingStorage extends HiddenVolumeStorage {
+  _RetentionCountingStorage(super.opener);
+  int passes = 0;
+
+  @override
+  Future<int> pruneConversation(NodeId peer, int retentionDays) {
+    passes++;
+    return super.pruneConversation(peer, retentionDays);
+  }
+}
+
 void main() {
   _readClockTests();
   group('the shared window itself', () {
@@ -1107,24 +1118,27 @@ void _readClockTests() {
     // six minutes later on all three devices.
     late NodeId a, b, c;
     late _FakeTransport tA, tB;
-    late HiddenVolumeStorage sA, sB;
+    late _RetentionCountingStorage sA;
+    late HiddenVolumeStorage sB;
     late MessagingService mA, mB;
-    late DateTime clock;
+    late DateTime clock, elapsed;
 
     setUp(() async {
       a = _id(1);
       b = _id(2);
       c = _id(3);
       clock = DateTime.now();
+      elapsed = clock;
       tA = _FakeTransport(a);
       tB = _FakeTransport(b);
       tA.peer = tB;
       tB.peer = tA;
-      sA = HiddenVolumeStorage(_memOpener());
+      sA = _RetentionCountingStorage(_memOpener());
       sB = HiddenVolumeStorage(_memOpener());
       await sA.open(password: 'a', createIfMissing: true);
       await sB.open(password: 'b', createIfMissing: true);
-      mA = MessagingService(tA, sA, now: () => clock)..start();
+      mA = MessagingService(tA, sA, now: () => clock,
+          retryNow: () => elapsed)..start();
       mB = MessagingService(tB, sB, now: () => clock)..start();
       await mA.sendRequest(b, 'hi');
       await _pump();
@@ -1208,6 +1222,23 @@ void _readClockTests() {
       expect((await sA.loadMessages(b.hex)).map((m) => m.id),
           isNot(contains('old')),
           reason: 'retention waited for the chat to be opened');
+    });
+
+    test('retention maintenance cadence is independent of calendar correction', () async {
+      await sA.upsertContact(
+        (await sA.getContact(b))!.copyWith(retentionDays: 7),
+      );
+      final base = clock;
+      await mA.sweepAllDisappearing();
+      expect(sA.passes, 1);
+      clock = base.add(const Duration(days: 3650));
+      elapsed = elapsed.add(const Duration(minutes: 59));
+      await mA.sweepAllDisappearing();
+      expect(sA.passes, 1);
+      clock = base.subtract(const Duration(days: 3650));
+      elapsed = elapsed.add(const Duration(minutes: 1));
+      await mA.sweepAllDisappearing();
+      expect(sA.passes, 2);
     });
   });
 }

@@ -93,7 +93,7 @@ class _MessagingAttestation {
         await _signAndRespond(src, msgId, envelope.body);
       case SignaturePolicy.ask:
         final key = '${src.hex}|$msgId';
-        final now = _owner._now();
+        final now = _owner._retryNow();
         final last = _recentAsks[key];
         if (last != null && now.difference(last) < const Duration(minutes: 2)) {
           return;

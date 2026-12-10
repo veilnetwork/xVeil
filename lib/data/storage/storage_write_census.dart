@@ -1,3 +1,4 @@
+import '../../core/continuous_elapsed_clock.dart';
 import 'kv_log_store.dart';
 
 /// Debug build? Asked WITHOUT `package:flutter/foundation`: the headless daemon
@@ -58,7 +59,7 @@ class StorageWriteCensus {
 
   static void noteRatchetFlush(String why) {
     if (!_debugBuild) return;
-    since ??= DateTime.now();
+    _elapsedSince ??= startContinuousElapsedClock();
     ratchetFlushesByReason[why] = (ratchetFlushesByReason[why] ?? 0) + 1;
   }
 
@@ -71,13 +72,13 @@ class StorageWriteCensus {
     ratchetWrittenByReason[why] = (ratchetWrittenByReason[why] ?? 0) + written;
   }
 
-  /// Wall-clock of the first record since the last [reset] — turns the totals
-  /// into a rate, which is the only form in which idle churn means anything.
-  static DateTime? since;
+  /// Local elapsed duration since the first record after [reset] — rates
+  /// remain valid across corrections of the calendar or time zone.
+  static Duration Function()? _elapsedSince;
 
   static void record(List<KvLogOp> ops) {
     if (!_debugBuild) return;
-    since ??= DateTime.now();
+    _elapsedSince ??= startContinuousElapsedClock();
     commits++;
     for (final op in ops) {
       final (ns, bytes) = switch (op) {
@@ -104,7 +105,7 @@ class StorageWriteCensus {
     ratchetFlushesByReason.clear();
     ratchetWrittenByReason.clear();
     ratchetEmptyByReason.clear();
-    since = null;
+    _elapsedSince = null;
   }
 
   /// Human-readable namespace label. The message log is sharded across a whole
@@ -138,10 +139,7 @@ class StorageWriteCensus {
       final k = label(e.key);
       bytes[k] = (bytes[k] ?? 0) + e.value;
     }
-    final start = since;
-    final seconds = start == null
-        ? 0
-        : DateTime.now().difference(start).inSeconds;
+    final seconds = _elapsedSince?.call().inSeconds ?? 0;
     return {
       'commits': commits,
       'seconds': seconds,

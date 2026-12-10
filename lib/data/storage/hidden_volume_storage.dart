@@ -9247,7 +9247,7 @@ class HiddenVolumeStorage
     // Read one record of overlap to tolerate either range boundary convention.
     // Filter it below: replaying an old post over a warm edit is not idempotent.
     final start = _scanFoldedUpTo == 0 ? null : _scanFoldedUpTo - 1;
-    final scanT0 = DateTime.now();
+    final scanClock = Stopwatch()..start();
     var scanned = 0;
     final List<_MessageLogEntry> entries;
     _foldReadingUpTo = nextId;
@@ -9532,7 +9532,7 @@ class HiddenVolumeStorage
     }
     _scanFoldedUpTo = nextId;
     _messageScanNeedsRebuild = rebuildAfterRead;
-    final ms = DateTime.now().difference(scanT0).inMilliseconds;
+    final ms = scanClock.elapsedMilliseconds;
     if (ms > 50) {
       devLog(
         () =>

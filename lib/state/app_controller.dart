@@ -2027,11 +2027,11 @@ class AppController extends Notifier<AppState> {
     String password, {
     Future<bool> Function()? onOpened,
   }) async {
-    final t0 = DateTime.now();
+    final timing = Stopwatch()..start();
     // Taken before the first await: everything this unlock publishes is only
     // valid while the lifecycle it started in is still current.
     final gen = _lifecycle;
-    int ms() => DateTime.now().difference(t0).inMilliseconds;
+    int ms() => timing.elapsedMilliseconds;
     devLog(() => 'xVeil[unlock]: begin (phase=${state.phase.name})');
     // Show the loading screen BEFORE the heavy work: opening the real container
     // runs Argon2 (and, in keep-all-online, boots every node) on this isolate,
@@ -6950,8 +6950,8 @@ class AppController extends Notifier<AppState> {
     // Timestamped phases: a lock that takes seconds points at whichever step
     // stalled (a busy storage worker on close is the prime suspect for the
     // "won't unlock until restart" report — see WorkerKvLogStore.close).
-    final t0 = DateTime.now();
-    int ms() => DateTime.now().difference(t0).inMilliseconds;
+    final timing = Stopwatch()..start();
+    int ms() => timing.elapsedMilliseconds;
     devLog(() => 'xVeil[lock]: begin');
     // Answer deliberately NOT folded into `firstError` below. A surviving
     // tunnel is REPORTED — `_stopVpnTunnel` journals what it means for the

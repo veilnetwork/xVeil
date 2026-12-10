@@ -1619,7 +1619,7 @@ class MessagingService {
     var removed = 0;
     // Retention is the same "enforced only on open" gap, in days: applied
     // when the chat opened or the setting changed, never otherwise.
-    final now = _now();
+    final now = _retryNow();
     final last = _lastRetentionSweep;
     final retentionDue =
         last == null || now.difference(last) >= kRetentionSweepEvery;

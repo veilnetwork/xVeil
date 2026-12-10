@@ -1618,3 +1618,25 @@ forward calendar correction and explicit resume of a 15-day-old request
 under a ten-year backward correction. The separate 61-test existing
 update, nickname, delegation and continuous-clock regression also passed.
 Static analysis clean. No real machine clocks, seeds or releases changed.
+
+### Remaining chat maintenance cooldowns and elapsed diagnostics
+
+The two-minute duplicate prompt interval for a normal authorship attestation
+request and the hourly local history-retention maintenance cadence now use
+the existing continuous retry clock. The prompt still requires the actual
+outgoing message, and the original ask/auto/refuse policy and signing
+checks remain in place. The retention change concerns only when maintenance
+runs: it does not change the selected history retention policy or the
+storage deletion predicate.
+
+Unlock/lock phase timings and message-log scan timings now measure elapsed
+work, rather than subtracting calendar readings. The debug storage-write
+census measures its interval with the continuous elapsed clock, preserving
+the existing count and rate fields. Calendar dates in diagnostic records
+are unchanged.
+
+46 signature/disappearing-message tests passed, including ordinary duplicate
+prompt reception and hourly maintenance on both sides of a ten-year
+calendar correction. The debug census measurement/reset test and headless
+import-closure test also passed, as did static analysis. No real clock,
+remote permission, production node or release changed.

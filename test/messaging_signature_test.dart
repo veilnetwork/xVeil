@@ -75,6 +75,7 @@ void main() {
   late HiddenVolumeStorage bobStorage;
   late MessagingService aliceMessaging;
   late MessagingService bobMessaging;
+  late DateTime wall, elapsed;
 
   setUp(() async {
     alice = _id(1);
@@ -87,7 +88,14 @@ void main() {
     bobStorage = HiddenVolumeStorage(_memOpener());
     await aliceStorage.open(password: 'alice', createIfMissing: true);
     await bobStorage.open(password: 'bob', createIfMissing: true);
-    aliceMessaging = MessagingService(aliceTransport, aliceStorage)..start();
+    wall = DateTime.now();
+    elapsed = wall;
+    aliceMessaging = MessagingService(
+      aliceTransport,
+      aliceStorage,
+      now: () => wall,
+      retryNow: () => elapsed,
+    )..start();
     bobMessaging = MessagingService(bobTransport, bobStorage)..start();
 
     await aliceMessaging.sendRequest(bob, 'hello');
@@ -133,6 +141,44 @@ void main() {
         alice.hex,
       )).firstWhere((message) => message.id == received.id);
       expect(updated.signature, MessageSignature.refused);
+    },
+  );
+
+  test(
+    'duplicate approval prompts obey the elapsed interval across clock corrections',
+    () async {
+      final received = await aliceSends('ordinary signature request');
+      final asks = <SignatureAsk>[];
+      final subscription = aliceMessaging.signatureAsks.listen(asks.add);
+      addTearDown(subscription.cancel);
+      Future<void> retransmit() async {
+        await bobTransport.send(
+          alice,
+          WireEnvelope.signRequest(received.id, received.body).encode(),
+        );
+        await _pump();
+      }
+
+      await bobMessaging.requestSignature(alice, received.id, received.body);
+      await _pump();
+      expect(asks, hasLength(1));
+      wall = wall.add(const Duration(days: 3650));
+      elapsed = elapsed.add(const Duration(seconds: 119));
+      await retransmit();
+      expect(asks, hasLength(1));
+      wall = wall.subtract(const Duration(days: 7300));
+      elapsed = elapsed.add(const Duration(seconds: 1));
+      await retransmit();
+      expect(asks, hasLength(2));
+      expect(asks.last.msgId, received.id);
+      await aliceMessaging.resolveSignatureAsk(asks.last, approve: false);
+      await _pump();
+      expect(
+        (await bobStorage.loadMessages(
+          alice.hex,
+        )).firstWhere((message) => message.id == received.id).signature,
+        MessageSignature.refused,
+      );
     },
   );
 
