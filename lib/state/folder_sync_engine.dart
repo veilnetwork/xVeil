@@ -3,10 +3,12 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../core/filesystem_errors.dart';
+import '../core/continuous_elapsed_clock.dart';
 import '../data/folder_publication.dart';
 import '../data/folder_scan.dart';
 import '../data/storage/folder_sync_store.dart';
 import '../domain/folder_sync.dart';
+import '../domain/content_manifest.dart';
 import '../domain/range_source.dart';
 
 // Re-exported so the ports and their implementers speak one type without every
@@ -77,6 +79,27 @@ abstract interface class FolderSyncRepairCloud {
   });
 }
 
+/// Optional local-only access to the immutable bytes' retained manifest.
+/// This is a version comparison, never a cloud mutation or a grant.
+abstract interface class FolderSyncContentProofCloud {
+  Future<ContentManifest?> retainedManifest(SyncedFile base);
+}
+
+typedef _FolderClockSample = ({
+  int wallMs,
+  int elapsedMs,
+  String localPath,
+  String? rootIdentity,
+  String? cloudFolderId,
+});
+typedef _FolderAuditResult = ({
+  Map<String, bool> verified,
+  Set<String> deferred,
+  FolderSyncFileIssue? issue,
+  bool fullAudit,
+  bool moreChecks,
+});
+
 /// What one sync pass needs from the local folder.
 abstract class FolderSyncDisk {
   Future<FolderScan> scan(String root);
@@ -133,7 +156,12 @@ class FolderSyncReport {
     required this.conflicts,
     this.ambiguous = const {},
     this.refusedReason,
+    this.moreLocalVersionChecks = false,
   });
+
+  /// A bounded local verification slice made progress and has more work.
+  /// Automatic scheduling can continue it without a busy loop on failures.
+  final bool moreLocalVersionChecks;
 
   final List<SyncAction> applied;
 
@@ -165,7 +193,8 @@ class FolderSyncEngine {
     this._now, {
     this.fileIdleTimeout = const Duration(seconds: 15),
     this.scanTimeout = const Duration(minutes: 2),
-  });
+    Duration Function()? elapsedClock,
+  }) : _elapsed = elapsedClock ?? startContinuousElapsedClock();
 
   final FolderSyncCloud _cloud;
   final FolderSyncDisk _disk;
@@ -173,7 +202,203 @@ class FolderSyncEngine {
   final int Function() _now;
   final Duration fileIdleTimeout;
   final Duration scanTimeout;
+  final Duration Function() _elapsed;
   final _scanningRoots = <String>{};
+  // Process-local evidence only. A reopened engine has no assumed continuity:
+  // it rechecks retained content before trusting old calendar metadata.
+  final _auditAnchors = <String, _FolderClockSample>{};
+  final _auditDeferred = <String, Set<String>>{};
+  static const _clockDiscontinuityMs = 2000;
+  static const _auditIntervalMs = 24 * 60 * 60 * 1000;
+  static const _auditFilesPerPass = 512;
+  static const _auditBytesPerPass = 512 * 1024 * 1024;
+
+  _FolderClockSample _clockSample(FolderSyncPair pair) => (
+    wallMs: _now(),
+    elapsedMs: _elapsed().inMilliseconds,
+    localPath: pair.localPath,
+    rootIdentity: pair.rootIdentity,
+    cloudFolderId: pair.cloudFolderId,
+  );
+
+  bool _needsClockAudit(String pairId, _FolderClockSample now) {
+    final previous = _auditAnchors[pairId];
+    if (previous == null ||
+        previous.localPath != now.localPath ||
+        previous.rootIdentity != now.rootIdentity ||
+        previous.cloudFolderId != now.cloudFolderId) {
+      return true;
+    }
+    final elapsed = now.elapsedMs - previous.elapsedMs;
+    final wall = now.wallMs - previous.wallMs;
+    return elapsed < 0 ||
+        elapsed >= _auditIntervalMs ||
+        (wall - elapsed).abs() > _clockDiscontinuityMs;
+  }
+
+  Future<bool?> _matchesRetainedContent(
+    FolderSyncContentProofCloud cloud,
+    FolderSyncDisk disk,
+    FolderSyncPair pair,
+    LocalFile scan,
+    SyncedFile base,
+  ) async {
+    final manifest = await cloud.retainedManifest(base).timeout(fileIdleTimeout);
+    if (manifest == null ||
+        manifest.contentId != base.contentId ||
+        manifest.size != base.size ||
+        !manifest.isSelfConsistent) {
+      return null;
+    }
+    final before = await disk
+        .stat(pair.localPath, scan.path)
+        .timeout(fileIdleTimeout);
+    if (!sameFolderSyncVersion(scan, before)) return null;
+    final source = await _openSource(disk.openRead(pair.localPath, scan.path));
+    if (source == null) return null;
+    try {
+      if (source.size != scan.size) return null;
+      var matches = true;
+      for (var i = 0; i < manifest.pieceCount; i++) {
+        final length = manifest.pieceLength(i);
+        final bytes = await source
+            .read(i * manifest.pieceSize, length)
+            .timeout(fileIdleTimeout);
+        if (bytes == null || bytes.length != length) return null;
+        if (!manifest.verifyPiece(i, bytes)) {
+          matches = false;
+          break;
+        }
+      }
+      final after = await disk
+          .stat(pair.localPath, scan.path)
+          .timeout(fileIdleTimeout);
+      return sameFolderSyncVersion(scan, after) ? matches : null;
+    } finally {
+      _closeSource(source);
+    }
+  }
+
+  Future<_FolderAuditResult> _auditLocalVersions(
+    FolderSyncDisk disk,
+    FolderSyncPair pair,
+    FolderSyncState state,
+    List<LocalFile> local,
+    List<RemoteFile> remote,
+    _FolderClockSample sample,
+  ) async {
+    final cloud = _cloud;
+    if (cloud is! FolderSyncContentProofCloud) {
+      return (
+        verified: <String, bool>{},
+        deferred: <String>{},
+        issue: null,
+        fullAudit: false,
+        moreChecks: false,
+      );
+    }
+    final proofCloud = cloud as FolderSyncContentProofCloud;
+    final fullAudit = _needsClockAudit(pair.id, sample);
+    final retry = _auditDeferred[pair.id] ?? const <String>{};
+    final localByPath = {for (final f in local) f.path: f};
+    final remoteByPath = <String, RemoteFile>{};
+    final ambiguous = <String>{};
+    for (final file in remote) {
+      if (remoteByPath.containsKey(file.path)) ambiguous.add(file.path);
+      remoteByPath[file.path] = file;
+    }
+    final verified = <String, bool>{};
+    final failedProof = <String>{};
+    final budgetDeferred = <String>{};
+    FolderSyncFileIssue? issue;
+    var checkedFiles = 0;
+    var checkedBytes = 0;
+    // Remote changes are latency-sensitive. Within each priority keep the
+    // previous deferred order so a failed read cannot starve later entries.
+    final retryOrder = {for (final (index, path) in retry.indexed) path: index};
+    final candidates = state.base.toList()..sort((a, b) {
+      int priority(SyncedFile f) =>
+          remoteByPath[f.path]?.contentId == f.contentId ? 1 : 0;
+      final byPriority = priority(a).compareTo(priority(b));
+      if (byPriority != 0) return byPriority;
+      final byQueue = (retryOrder[a.path] ?? retry.length).compareTo(
+        retryOrder[b.path] ?? retry.length,
+      );
+      return byQueue != 0 ? byQueue : a.path.compareTo(b.path);
+    });
+    for (final base in candidates) {
+      final path = base.path;
+      final here = localByPath[path];
+      if (here == null ||
+          here.size != base.size ||
+          state.pendingConflicts.contains(path) ||
+          state.resolutions.containsKey(path) ||
+          ambiguous.contains(path) ||
+          folderMirrorSkipsPath(path)) {
+        continue;
+      }
+      final remoteChanged = remoteByPath[path]?.contentId != base.contentId;
+      if (!fullAudit && !retry.contains(path) && !remoteChanged) continue;
+      // Bound extra disk and manifest work per pass. One larger file can
+      // always progress, with bounded range reads and the existing idle limit.
+      if (checkedFiles > 0 &&
+          (checkedFiles >= _auditFilesPerPass ||
+              checkedBytes + base.size > _auditBytesPerPass)) {
+        budgetDeferred.add(path);
+        continue;
+      }
+      checkedFiles++;
+      checkedBytes += base.size;
+      try {
+        final matches = await _matchesRetainedContent(
+          proofCloud,
+          disk,
+          pair,
+          here,
+          base,
+        );
+        if (matches != null) {
+          verified[path] = matches;
+          continue;
+        }
+      } on FolderSyncReadFailure catch (error) {
+        issue ??= (path: path, reason: error.reason);
+      } catch (_) {
+        // A missing or failed proof is not evidence of unchanged content.
+      }
+      failedProof.add(path);
+      issue ??= (path: path, reason: FolderSyncAccessRefusal.cannotVerify);
+    }
+    return (
+      verified: verified,
+      deferred: {...budgetDeferred, ...failedProof},
+      issue: issue,
+      fullAudit: fullAudit,
+      moreChecks: budgetDeferred.isNotEmpty && verified.isNotEmpty,
+    );
+  }
+
+  void _recordAudit(
+    String pairId,
+    _FolderClockSample sample,
+    _FolderAuditResult audit,
+  ) {
+    if (_cloud is! FolderSyncContentProofCloud) return;
+    if (audit.fullAudit) {
+      _auditAnchors[pairId] = sample;
+    }
+    if (audit.deferred.isEmpty) {
+      _auditDeferred.remove(pairId);
+    } else {
+      _auditDeferred[pairId] = audit.deferred;
+    }
+    // Pair registries are local but old removed pairs must not accumulate.
+    while (_auditAnchors.length > 256) {
+      final old = _auditAnchors.keys.first;
+      _auditAnchors.remove(old);
+      _auditDeferred.remove(old);
+    }
+  }
 
   Future<FolderScan> _scan(FolderSyncDisk disk, String root) async {
     if (!_scanningRoots.add(root)) {
@@ -332,6 +557,7 @@ class FolderSyncEngine {
       _ => _disk,
     };
     final state = await _store.state(pair.id);
+    final clockSample = _clockSample(pair);
     final FolderScan scan;
     try {
       await Future<void>.sync(() async => await verifyRoot?.call()).timeout(
@@ -423,20 +649,29 @@ class FolderSyncEngine {
       );
     }
 
-    // Apply any answer the user gave since the last pass. An answer is applied
-    // by rewriting the BASE so that the losing side reads as unchanged: then
-    // the ordinary rules carry it out, and "keep mine" becomes an upload while
-    // "keep theirs" becomes a download. Merely un-marking the conflict would
-    // lose the answer — the two copies still differ, so the very next pass
-    // would ask again.
-    final resolvedBase = _applyAnswers(
+    final audit = await _auditLocalVersions(
+      disk,
+      pair,
       state,
-      {for (final file in scan.files) file.path: file},
-      {for (final file in remote) file.path: file},
+      scan.files,
+      remote,
+      clockSample,
     );
 
+    // An explicit answer must not depend on a synthetic old calendar date.
+    // Keep the original base until the chosen operation actually succeeds.
+    final hereForAnswer = {for (final file in scan.files) file.path};
+    final thereForAnswer = {for (final file in remote) file.path};
+    final baseForAnswer = {for (final file in state.base) file.path};
+    final answerPaths = {
+      for (final path in state.resolutions.keys)
+        if (hereForAnswer.contains(path) &&
+            thereForAnswer.contains(path) &&
+            baseForAnswer.contains(path))
+          path,
+    };
     final plan = planFolderSync(
-      base: resolvedBase,
+      base: state.base,
       local: scan.files,
       remote: remote,
       // Removing a local file currently uses a path. A shared writer could
@@ -445,7 +680,9 @@ class FolderSyncEngine {
           pair.deletePropagates &&
           pair.rootApproval?.writeAccess != true &&
           trustworthy,
-      pendingConflicts: state.pendingConflicts,
+      pendingConflicts: {...state.pendingConflicts, ...audit.deferred},
+      verifiedLocalMatchesBase: audit.verified,
+      answers: state.resolutions,
     );
 
     if (plan.isRefused) {
@@ -475,9 +712,27 @@ class FolderSyncEngine {
       );
     }
 
-    final base = {for (final file in resolvedBase) file.path: file};
+    final base = {for (final file in state.base) file.path: file};
     final localByPath = {for (final file in scan.files) file.path: file};
     final remoteByPath = {for (final file in remote) file.path: file};
+    // A verified unchanged file can carry a new local modification date. Do
+    // not make the next ordinary scan upload identical bytes merely because
+    // its old base date survived a correction.
+    for (final entry in audit.verified.entries) {
+      if (!entry.value) continue;
+      final previous = base[entry.key];
+      final here = localByPath[entry.key];
+      if (previous == null || here == null ||
+          remoteByPath[entry.key]?.contentId != previous.contentId) {
+        continue;
+      }
+      base[entry.key] = SyncedFile(
+        path: entry.key,
+        contentId: previous.contentId,
+        size: here.size,
+        localModifiedAtMs: here.modifiedAtMs,
+      );
+    }
     final applied = <SyncAction>[];
     final failed = <(SyncAction, Object)>[];
     final conflicts = {...state.pendingConflicts};
@@ -492,6 +747,7 @@ class FolderSyncEngine {
                 : FolderSyncAccessRefusal.accessDenied,
           );
 
+    readIssue ??= audit.issue;
     FolderSyncFileIssue? writeIssue;
     String? rootRefusal;
     final repairCloud = _cloud is FolderSyncRepairCloud
@@ -510,6 +766,8 @@ class FolderSyncEngine {
             plan.ambiguous.contains(path) ||
             state.pendingConflicts.contains(path) ||
             state.resolutions.containsKey(path) ||
+            audit.deferred.contains(path) ||
+            audit.verified[path] == false ||
             here == null ||
             there == null ||
             here.size != previous.size ||
@@ -716,6 +974,7 @@ class FolderSyncEngine {
       }
     }
 
+    final appliedPaths = {for (final action in applied) action.path};
     final finished = await _finishPass(
       pair.id,
       state,
@@ -730,10 +989,29 @@ class FolderSyncEngine {
         lastRefusal: rootRefusal,
       ),
       consumeAnswers: rootRefusal == null,
+      keepAnswers: answerPaths.difference(appliedPaths),
     );
+    if (trustworthy && rootRefusal == null) {
+      _recordAudit(pair.id, clockSample, (
+        verified: audit.verified,
+        deferred: {
+          ...audit.deferred,
+          for (final entry in audit.verified.entries)
+            if (!entry.value &&
+                !appliedPaths.contains(entry.key) &&
+                !conflicts.contains(entry.key))
+              entry.key,
+        },
+        issue: audit.issue,
+        fullAudit: audit.fullAudit,
+        moreChecks: audit.moreChecks,
+      ));
+    }
     return FolderSyncReport(
       applied: applied,
       refusedReason: rootRefusal,
+      moreLocalVersionChecks:
+          trustworthy && rootRefusal == null && audit.moreChecks,
       failed: failed,
       conflicts: finished.pendingConflicts,
       ambiguous: plan.ambiguous,
@@ -745,10 +1023,12 @@ class FolderSyncEngine {
     FolderSyncState initial,
     FolderSyncState result, {
     bool consumeAnswers = true,
+    Set<String> keepAnswers = const {},
   }) => _store.updateState(pairId, (current) {
     final kept = <String, bool>{
       for (final answer in current.resolutions.entries)
         if (!consumeAnswers ||
+            keepAnswers.contains(answer.key) ||
             initial.resolutions[answer.key] != answer.value ||
             (initial.resolutionRevisions[answer.key] ?? 0) !=
                 (current.resolutionRevisions[answer.key] ?? 0))
@@ -768,43 +1048,6 @@ class FolderSyncEngine {
       writeIssue: result.writeIssue,
     );
   });
-
-  /// Rewrite the base rows for answers the user has given, so the ordinary
-  /// rules act on them. Called at the start of a pass, where both sides are
-  /// known as they are now.
-  List<SyncedFile> _applyAnswers(
-    FolderSyncState state,
-    Map<String, LocalFile> local,
-    Map<String, RemoteFile> remote,
-  ) {
-    if (state.resolutions.isEmpty) return state.base;
-    final base = {for (final file in state.base) file.path: file};
-    for (final answer in state.resolutions.entries) {
-      final path = answer.key;
-      final was = base[path];
-      final here = local[path];
-      final there = remote[path];
-      if (was == null || here == null || there == null) continue;
-      base[path] = answer.value
-          // Keep mine: pretend the cloud never moved, so only my edit remains
-          // and the pass uploads it.
-          ? SyncedFile(
-              path: path,
-              contentId: there.contentId,
-              size: was.size,
-              localModifiedAtMs: was.localModifiedAtMs,
-            )
-          // Keep theirs: pretend my copy never moved, so only the cloud's edit
-          // remains and the pass downloads it.
-          : SyncedFile(
-              path: path,
-              contentId: was.contentId,
-              size: here.size,
-              localModifiedAtMs: here.modifiedAtMs,
-            );
-    }
-    return base.values.toList();
-  }
 
   /// Record which side the user chose. Acting on it waits for the next pass,
   /// which is the only place both sides are known as they are now.

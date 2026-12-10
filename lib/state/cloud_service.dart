@@ -2546,6 +2546,16 @@ class CloudService implements ArchiveCloud {
     );
   }
 
+  /// Local-only retained manifest for an already tracked mirror version.
+  /// This does not fetch remote bytes or authorize publication.
+  Future<ContentManifest?> retainedFolderSyncManifest(String cid, int size) async {
+    if (_closed || !RegExp(r'^[a-f0-9]{64}$').hasMatch(cid) || size < 0) {
+      return null;
+    }
+    final manifest = await _matchingManifest(cid, size);
+    return _closed ? null : manifest;
+  }
+
   Future<ContentManifest?> _matchingManifest(String cid, int size) async {
     try {
       final manifest = await _storage.loadStoredContentManifest(

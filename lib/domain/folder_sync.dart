@@ -259,6 +259,10 @@ FolderSyncPlan planFolderSync({
   bool deletePropagates = true,
   double massDeletionBrake = kMassDeletionBrake,
   Set<String> pendingConflicts = const {},
+  // Optional local proof of the original base bytes. It is supplied only by
+  // the engine and is never a remote timestamp or a permission decision.
+  Map<String, bool> verifiedLocalMatchesBase = const {},
+  Map<String, bool> answers = const {},
 }) {
   final baseByPath = {for (final f in base) f.path: f};
   final localByPath = {for (final f in local) f.path: f};
@@ -381,11 +385,29 @@ FolderSyncPlan planFolderSync({
       continue;
     }
 
+    // An explicit answer chooses the current side, not a fabricated old
+    // timestamp. This also works when the two distinct versions have the
+    // same size and date, or one side reverted while the dialog was open.
+    final answer = answers[path];
+    if (answer != null && was != null && here != null && there != null) {
+      actions.add(
+        SyncAction(
+          answer ? SyncActionKind.upload : SyncActionKind.download,
+          path,
+          itemId: there.itemId,
+        ),
+      );
+      continue;
+    }
+
+    final verified = verifiedLocalMatchesBase[path];
     final localChanged = was == null
         ? here != null
         : here != null &&
               (here.size != was.size ||
-                  here.modifiedAtMs != was.localModifiedAtMs);
+                  (verified != null
+                      ? !verified
+                      : here.modifiedAtMs != was.localModifiedAtMs));
     final remoteChanged = was == null
         ? there != null
         : there != null && there.contentId != was.contentId;

@@ -2359,3 +2359,41 @@ transfers with exact byte comparison. All eight stand-owned relay and
 worker PIDs and the Flutter test processes exited. These are injected
 application clock offsets over real native transport; native/OS clocks
 were not independently shifted. No production rollout or release.
+
+### Local folder version reconciliation after clock corrections
+
+The folder mirror now checks retained immutable content manifests instead
+of treating file size and modification time as proof of unchanged bytes
+after a clock discontinuity, a new engine instance, or the 24-hour
+continuous-elapsed audit interval. It also checks equal-size tracked
+local copies before reconciling changed or missing remote content.
+Unchanged verified bytes update the local metadata hint without uploading;
+different bytes take the normal edit/conflict path. A missing or failed
+proof defers that file alone and reports the issue. Additional verification
+is bounded per pass (512 files or 512 MiB, allowing one larger file),
+with follow-up slices and retries, without changing the persisted schema
+or the native path/publication checks. Conflict answers select the
+requested operation explicitly rather than synthesizing a timestamp;
+failed operations with both versions still present retain the answer
+and original base until the chosen operation succeeds.
+
+Validation: 85 planner/engine/store/scheduler tests passed, including
+14 signed clock offsets, restart, elapsed periodic check, same-size
+edits, conflicts, failed operations and deferred slices. Selected native
+folder/cloud/UI regression run: 232 passed, one pre-existing skip and
+one expectation tied to the former same-date repair behavior. Updated
+that expectation to require a new verified cloud revision for edited
+bytes, while unchanged repair/missing-content cases remain unchanged.
+All 31 adapter tests then passed against the SHA-256-verified native SDK
+at the exact clean dependency pins. Final combined rerun: 318 passed,
+one pre-existing skip, zero failures. Static analysis passed.
+No platform clock changes, protocol/schema changes, release or production
+rollout in this cycle.
+
+The periodic audit is a fallback, not instantaneous detection of a
+clock change entirely between scans. Legacy rows without retained
+manifests may need independent recovery before content can be confirmed.
+File identity/version validation remains subject to the filesystem's
+available evidence; this is not proof of atomic consistency across
+arbitrary concurrent writes. Signed certificate validity and
+freshness/expiry policy are unchanged.

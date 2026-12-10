@@ -299,6 +299,13 @@ void main() {
         listed.map((f) => f.path).toSet(),
         {'docs/2026/notes.txt', 'docs/2026/other.txt'},
       );
+      final notes = listed.singleWhere((f) => f.path.endsWith('notes.txt'));
+      final retained = await adapter.retainedManifest(SyncedFile(
+        path: notes.path, contentId: notes.contentId, size: notes.size,
+        localModifiedAtMs: 1,
+      ));
+      expect(retained?.contentId, notes.contentId);
+      expect(retained?.verifyWhole(_bytes('body')), isTrue);
       expect(
         cloud.listFolders().where((f) => f.name == '2026'),
         hasLength(1),
@@ -452,7 +459,9 @@ void main() {
     );
     for (final mode in ['partial', 'missing', 'same-stamp-edit']) {
       test(
-        'unchanged mirror handles $mode without changing cloud revision',
+        mode == 'same-stamp-edit'
+            ? 'mirror publishes edited bytes even when the local date is unchanged'
+            : 'unchanged mirror handles $mode without changing cloud revision',
         () async {
           final root = await Directory.systemTemp.createTemp(
             'xveil-mirror-repair-',
@@ -530,15 +539,27 @@ void main() {
             expect(await storage.hasFile(cid), isTrue);
             expect(await storage.readFileRange(cid, 0, bytes.length), bytes);
             expect((await engine.runOnce(pair)).applied, isEmpty);
+          } else if (mode == 'same-stamp-edit') {
+            // The clock audit recognizes a real edit, not a repair of the
+            // original immutable blob. Publish a new revision normally.
+            final edited = Uint8List.fromList(bytes)..[0] ^= 1;
+            final editedCid = ContentManifest.fromBytes(path, edited).contentId;
+            expect(report.failed, isEmpty);
+            expect(report.applied.map((a) => a.kind), [SyncActionKind.upload]);
+            expect(await storage.hasFile(cid), isFalse);
+            expect(await storage.readFileRange(editedCid, 0, edited.length), edited);
+            expect(await file.readAsBytes(), edited);
+            final current = (await cloud.listItems()).single;
+            expect(current.id, original.id);
+            expect(current.revision, isNot(original.revision));
+            expect(current.contentId, editedCid);
+            expect((await store.state(pair.id)).base.single.contentId, editedCid);
+            expect((await engine.runOnce(pair)).applied, isEmpty);
+            return;
           } else {
             expect(report.applied, isEmpty);
             expect(await storage.hasFile(cid), isFalse);
-            if (mode == 'same-stamp-edit') {
-              expect(report.failed.single.$2, isA<CloudFileIntegrityFailure>());
-              expect((await file.readAsBytes()).first, bytes.first ^ 1);
-            } else {
-              expect(report.failed, isEmpty);
-            }
+            expect(report.failed, isEmpty);
           }
           final current = (await cloud.listItems()).single;
           expect(current.id, original.id);

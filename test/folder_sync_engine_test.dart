@@ -9,9 +9,11 @@ import 'package:xveil/data/folder_scan.dart';
 import 'package:xveil/data/storage/folder_sync_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/domain/folder_sync.dart';
+import 'package:xveil/domain/content_manifest.dart';
 import 'package:xveil/state/folder_sync_engine.dart';
 
 import 'support/fake_hv_container.dart';
+import 'support/clock_stand_cases.dart';
 
 /// A [RangeSource] over bytes the fake already holds.
 RangeSource _sourceOf(Uint8List data) => RangeSource(
@@ -137,6 +139,52 @@ class _FakeCloud implements FolderSyncCloud {
       modifiedAtMs: 1,
     );
     content[id] = Uint8List.fromList(utf8.encode(body));
+  }
+}
+
+class _ProofCloud extends _FakeCloud implements FolderSyncContentProofCloud {
+  final manifests = <String, ContentManifest>{};
+  final proofPaths = <String>[];
+  final unavailable = <String>{};
+
+  RemoteFile _withManifest(RemoteFile row) {
+    final bytes = content[row.itemId]!;
+    final manifest = ContentManifest.fromBytes(row.path.split('/').last, bytes);
+    manifests[manifest.contentId] = manifest;
+    return files[row.path] = RemoteFile(
+      path: row.path,
+      itemId: row.itemId,
+      contentId: manifest.contentId,
+      size: row.size,
+      modifiedAtMs: row.modifiedAtMs,
+    );
+  }
+
+  @override
+  void seed(String path, String body) {
+    super.seed(path, body);
+    _withManifest(files[path]!);
+  }
+
+  @override
+  Future<RemoteFile> upload({
+    required String path,
+    required String? folderId,
+    required String? existingItemId,
+    required int size,
+    required Future<Uint8List> Function(int, int) readRange,
+    void Function()? checkCurrent,
+    void Function()? beforePublish,
+  }) async => _withManifest(await super.upload(
+    path: path, folderId: folderId, existingItemId: existingItemId,
+    size: size, readRange: readRange, checkCurrent: checkCurrent,
+    beforePublish: beforePublish,
+  ));
+
+  @override
+  Future<ContentManifest?> retainedManifest(SyncedFile base) async {
+    proofPaths.add(base.path);
+    return unavailable.contains(base.path) ? null : manifests[base.contentId];
   }
 }
 
@@ -277,6 +325,158 @@ void main() {
     engine = FolderSyncEngine(cloud, disk, store, () => 7);
   });
   tearDown(() => storage.close());
+
+  test('ordinary same-size edits reconcile after all signed calendar changes',
+      () async {
+    final proof = _ProofCloud();
+    final reference = DateTime.utc(2026, 12, 10).millisecondsSinceEpoch;
+    var wall = reference;
+    var elapsed = Duration.zero;
+    engine = FolderSyncEngine(proof, disk, store, () => wall,
+      elapsedClock: () => elapsed);
+    disk.files['notes.txt'] = 'draft 00';
+    await engine.runOnce(pair);
+    var index = 0;
+    for (final offset in clockStandOffsets) {
+      // The fixture models a filesystem whose coarse date is unchanged when
+      // an ordinary edit has the same byte length.
+      final next = 'draft ${(++index).toString().padLeft(2, '0')}';
+      disk.files['notes.txt'] = next;
+      elapsed += const Duration(seconds: 3);
+      wall = reference + offset * 1000;
+      final report = await engine.runOnce(pair);
+      expect(report.applied.map((a) => a.kind), [SyncActionKind.upload],
+        reason: '$offset');
+      expect(utf8.decode(proof.content['item-notes.txt']!), next);
+      final reads = proof.proofPaths.length;
+      elapsed += const Duration(seconds: 1);
+      wall += 1000;
+      expect((await engine.runOnce(pair)).applied, isEmpty);
+      expect(proof.proofPaths.length, reads,
+        reason: 'ordinary quiet pass does not rehash the whole folder');
+    }
+
+    // An upload failure after a positive change observation cannot lose the
+    // discovered edit merely because the next scan uses the same date.
+    disk.files['notes.txt'] = 'draft 99';
+    wall += const Duration(days: 1).inMilliseconds;
+    proof.failNextUpload = StateError('temporary offline');
+    expect((await engine.runOnce(pair)).failed, hasLength(1));
+    expect((await engine.runOnce(pair)).applied.map((a) => a.kind),
+      [SyncActionKind.upload]);
+    expect(utf8.decode(proof.content['item-notes.txt']!), 'draft 99');
+
+    // Reopening a mirror has no assumed clock continuity.
+    disk.files['notes.txt'] = 'draft 98';
+    engine = FolderSyncEngine(proof, disk, store, () => wall,
+      elapsedClock: () => elapsed);
+    expect((await engine.runOnce(pair)).applied.map((a) => a.kind),
+      [SyncActionKind.upload]);
+
+    // A periodic elapsed audit also catches a correction restored entirely
+    // between scans, without reading every stable file every pass.
+    disk.files['notes.txt'] = 'draft 97';
+    elapsed += const Duration(days: 1);
+    wall += const Duration(days: 1).inMilliseconds;
+    expect((await engine.runOnce(pair)).applied.map((a) => a.kind),
+      [SyncActionKind.upload]);
+    expect(utf8.decode(proof.content['item-notes.txt']!), 'draft 97');
+  });
+
+  test('remote update checks retained local version and respects both answers',
+      () async {
+    final proof = _ProofCloud();
+    engine = FolderSyncEngine(proof, disk, store, () => 7);
+    disk.files['a.txt'] = 'old1';
+    await engine.runOnce(pair);
+    proof.seed('a.txt', 'new1');
+    expect((await engine.runOnce(pair)).applied.map((a) => a.kind),
+      [SyncActionKind.download]);
+    expect(disk.files['a.txt'], 'new1');
+
+    for (final keepLocal in [true, false]) {
+      final localEdit = keepLocal ? 'edit' : 'mine';
+      disk.files['a.txt'] = localEdit;
+      proof.seed('a.txt', 'peer');
+      final report = await engine.runOnce(pair);
+      expect(report.applied, isEmpty);
+      expect(report.conflicts, {'a.txt'});
+      await engine.resolveConflict(pair.id, 'a.txt', keepLocal: keepLocal);
+      final previous = (await store.state(pair.id)).base.single.contentId;
+      if (keepLocal) {
+        proof.failNextUpload = StateError('temporary upload refusal');
+      } else {
+        disk.refuseWrites = {'a.txt'};
+      }
+      expect((await engine.runOnce(pair)).applied, isEmpty);
+      final waiting = await store.state(pair.id);
+      expect(waiting.resolutions, {'a.txt': keepLocal});
+      expect(waiting.base.single.contentId, previous);
+      disk.refuseWrites = {};
+      final resolved = await engine.runOnce(pair);
+      expect(resolved.applied.map((a) => a.kind),
+        [keepLocal ? SyncActionKind.upload : SyncActionKind.download]);
+      expect(disk.files['a.txt'], keepLocal ? localEdit : 'peer');
+      expect(utf8.decode(proof.content['item-a.txt']!), disk.files['a.txt']);
+      expect((await store.state(pair.id)).pendingConflicts, isEmpty);
+    }
+  });
+
+  test('temporarily unavailable retained manifest defers only its path', () async {
+    final proof = _ProofCloud();
+    var wall = 7;
+    engine = FolderSyncEngine(proof, disk, store, () => wall);
+    disk.files.addAll({'a.txt': 'base', 'b.txt': 'stay'});
+    await engine.runOnce(pair);
+    proof.unavailable.add('a.txt');
+    proof.seed('a.txt', 'peer');
+    wall += const Duration(hours: 1).inMilliseconds;
+    final report = await engine.runOnce(pair);
+    expect(report.applied, isEmpty);
+    expect(disk.files['a.txt'], 'base');
+    final saved = await store.state(pair.id);
+    expect(saved.readIssue?.path, 'a.txt');
+    proof.proofPaths.clear();
+
+    proof.unavailable.clear();
+    expect((await engine.runOnce(pair)).applied.map((a) => a.path), ['a.txt']);
+    expect(proof.proofPaths, ['a.txt']);
+    expect(disk.files['a.txt'], 'peer');
+    expect((await store.state(pair.id)).readIssue, isNull);
+  });
+
+  test('large audit is sliced and a failed proof cannot starve its neighbours',
+      () async {
+    final proof = _ProofCloud();
+    final base = <SyncedFile>[];
+    for (var i = 0; i < 513; i++) {
+      final path = 'note-${i.toString().padLeft(3, '0')}.txt';
+      disk.files[path] = 'body';
+      proof.seed(path, 'body');
+      final remote = proof.files[path]!;
+      base.add(SyncedFile(path: path, contentId: remote.contentId,
+        size: remote.size, localModifiedAtMs: 104));
+    }
+    proof.unavailable.add('note-000.txt');
+    await store.saveState(pair.id, FolderSyncState(base: base, pendingConflicts: {}));
+    engine = FolderSyncEngine(proof, disk, store, () => 7,
+      elapsedClock: () => Duration.zero);
+    final first = await engine.runOnce(pair);
+    expect(first.applied, isEmpty);
+    expect(first.moreLocalVersionChecks, isTrue);
+    expect(proof.proofPaths, hasLength(512));
+    expect(proof.proofPaths, isNot(contains('note-512.txt')));
+    proof.proofPaths.clear();
+    final second = await engine.runOnce(pair);
+    expect(second.applied, isEmpty);
+    expect(second.moreLocalVersionChecks, isFalse);
+    expect(proof.proofPaths, ['note-512.txt', 'note-000.txt']);
+    proof.unavailable.clear();
+    proof.proofPaths.clear();
+    await engine.runOnce(pair);
+    expect(proof.proofPaths, ['note-000.txt']);
+    expect((await store.state(pair.id)).readIssue, isNull);
+  });
 
   test('unreadable sync history does not perform file operations', () async {
     final raw = Uint8List.fromList(utf8.encode('{"base":[null]}'));

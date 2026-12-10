@@ -593,7 +593,7 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
         // B's cloud.
         return null;
       }
-      return await engine?.runOnce(
+      final report = await engine?.runOnce(
         FolderSyncPair(
           id: pair.id,
           localPath: pair.localPath,
@@ -616,6 +616,10 @@ class FolderSyncController extends Notifier<List<FolderSyncPairView>> {
           }
         },
       );
+      if (report?.moreLocalVersionChecks == true && _current(store, token)) {
+        _deferred.add(key);
+      }
+      return report;
     } on FolderSyncMetadataUnreadable catch (error, stack) {
       _recordBackgroundFailure(store, token, error, stack);
       return FolderSyncReport(

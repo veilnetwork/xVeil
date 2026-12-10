@@ -14,6 +14,7 @@ import '../data/veil_stack.dart'
         RuntimeDirectoryRefusal,
         RuntimeDirNotPrivate;
 import '../domain/cloud.dart';
+import '../domain/content_manifest.dart';
 import '../domain/folder_sync.dart';
 import 'cloud_service.dart';
 import '../domain/range_source.dart';
@@ -99,7 +100,8 @@ String? mirrorPathWithin(String root, String path) {
 /// represent — writing one out as a text file and reading it back would
 /// collapse its branches into whatever the disk happened to hold, which is the
 /// silent conflict resolution the whole design refuses.
-class CloudServiceFolderSync implements FolderSyncCloud, FolderSyncRepairCloud {
+class CloudServiceFolderSync
+    implements FolderSyncCloud, FolderSyncRepairCloud, FolderSyncContentProofCloud {
   CloudServiceFolderSync(this._cloud);
 
   final CloudService _cloud;
@@ -173,6 +175,10 @@ class CloudServiceFolderSync implements FolderSyncCloud, FolderSyncRepairCloud {
       modifiedAtMs: item.modifiedAtMs,
     );
   }
+
+  @override
+  Future<ContentManifest?> retainedManifest(SyncedFile base) =>
+      _cloud.retainedFolderSyncManifest(base.contentId, base.size);
 
   @override
   Future<bool> needsRepair(RemoteFile expected) =>
