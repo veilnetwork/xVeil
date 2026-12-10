@@ -2641,3 +2641,49 @@ native boot reader has only been cross-checked in this iteration, and no
 system clock was changed. The previously built CLI/FFI artifact manifest
 still names the earlier Veil pin; rebuild and verify both before the next
 binary-backed stand. No push, release or seed deployment.
+
+### Independent cold DHT capacity order
+
+The disk-tier entry/byte-cap victim selection used the wall-second insertion
+index. A backward calendar step could make a new entry older than existing
+ones; same-second inserts were ordered by key instead of actual insertion.
+The RocksDB backend now maintains a separate local, persistent insertion
+sequence, advancing only when the value and all index changes commit.
+The sequence selects the victim for both entry-cap admission and independent
+capacity eviction. This does not replace the original calendar age index,
+the earlier elapsed first-seen sweep, signed-value checks, or quota limits.
+An overwrite moves that entry to the newest sequence; removal, expiry and
+capacity eviction delete its order metadata in the same batch.
+
+The existing reverse-map column family is reused: an eight-byte optional
+reverse suffix and a 72-byte key (empty value) encode each local order slot.
+Its reserved full-key-length prefix makes the ordered range disjoint from
+ordinary 32-byte keys, even with a shared prefix; no additional column
+family, per-key RAM map, or cache/memtable budget is introduced. The raw
+metadata overhead is 80 bytes per record before block encoding and database
+overhead, plus write/read work within the existing RocksDB budgets. This
+is a structural memory assessment, not an RSS measurement. Migration is
+bounded to 512 write operations per order-repair batch; ordinary writes
+still use one durable batch. The legacy reverse prefix and wall index are
+unchanged, so older readers can still access values, though they may
+discard/leave stale auxiliary rows. A new open validates exact coverage
+and repairs incomplete or missing order metadata using the previous wall
+ordering (the only historical evidence available for legacy rows).
+An unreadable/incomplete order falls back to legacy eviction; a capacity
+admission without a confirmed victim returns its original value rather
+than expanding the disk count.
+
+Veil 75a8a6e9b0234e29360d3c730a5f318ae9676534 passed all 238 DHT library tests with rocksdb-cold,
+including actual persisted order under all requested signed offset
+magnitudes, same-second ties, overwrite, reopening, legacy cleanup and
+overwrite, a 1025-entry migration crossing the batch limit, unchanged
+age-index removal, failed admission and read-only atomic value/index
+writes. CLI and embedded FFI rebuilt from this exact clean source;
+unchanged hidden-volume/media hashes verified, and the four refreshed
+artifact hashes recorded in the stand manifest. The native isolated
+application-calendar text and ringing/cancel signaling test passed all
+14 signed offsets in 72 seconds; both embedded devices shut down and
+the three owned relay PIDs exited. No actual host clock change, production
+deployment or release. Uncertain calendar ages after a different OS boot,
+remaining signed lifetime policies and inactive causal presentation
+settings are not solved by the capacity-order change.
