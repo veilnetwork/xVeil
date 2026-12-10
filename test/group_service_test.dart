@@ -5058,6 +5058,201 @@ void main() {
   });
 
   test(
+    'clock stand: unchanged group can be re-seeded after restart at the same calendar instant',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final reference = DateTime.utc(2026, 12, 10);
+      final preparing = GroupService(
+        storage,
+        _FakeSigner(owner),
+        now: () => reference,
+      );
+      final gid = await preparing.createGroup('Stable group');
+      expect(
+        await preparing.addControlOp(
+          gid,
+          ControlOp.addMember,
+          target: bob,
+          role: GroupRole.member,
+        ),
+        isTrue,
+      );
+      await preparing.dispose();
+
+      final tags = <String>{};
+      String? ordinary;
+      for (final seconds in [0, ...clockStandOffsets]) {
+        final calendar = reference.add(Duration(seconds: seconds));
+        // Two independent service instances start with identical clocks and
+        // the same unchanged persisted bundle, as after a process restart.
+        for (var i = 0; i < 2; i++) {
+          final sent = <String>[];
+          final svc = GroupService(
+            storage,
+            _FakeSigner(owner),
+            now: () => calendar,
+            send: (peer, group, wire) async => sent.add(wire),
+          );
+          try {
+            await svc.broadcast(gid, reseed: true);
+            final body = jsonDecode(sent.single) as Map;
+            final tag = body['tx'];
+            expect(tag, isA<String>());
+            expect(
+              tags.add(tag as String),
+              isTrue,
+              reason: 'same bundle and calendar must still make a new transfer',
+            );
+            sent.clear();
+            await svc.broadcast(gid);
+            expect((jsonDecode(sent.single) as Map).containsKey('tx'), isFalse);
+            ordinary ??= sent.single;
+            expect(sent.single, ordinary);
+            final inquiry = await svc.buildGroupSyncRequest(gid);
+            expect(inquiry?.containsKey('n'), isFalse);
+          } finally {
+            await svc.dispose();
+          }
+        }
+      }
+      expect(tags, hasLength(2 * (1 + clockStandOffsets.length)));
+    },
+  );
+
+  test(
+    'clock stand: linked-device sync requests and batched replies have fresh opaque identities',
+    () async {
+      final masterStore = FakeHvContainer().storage();
+      final linkedStore = FakeHvContainer().storage();
+      await masterStore.open(password: 'pw', createIfMissing: true);
+      await linkedStore.open(password: 'pw', createIfMissing: true);
+      addTearDown(masterStore.close);
+      addTearDown(linkedStore.close);
+      final reference = DateTime.utc(2026, 12, 10);
+      var wallMaster = reference;
+      var wallLinked = reference;
+      final sent = <String>[];
+      final master = GroupService(
+        masterStore,
+        _FakeSigner(owner),
+        now: () => wallMaster,
+        send: (peer, group, wire) async => sent.add(wire),
+      );
+      final linked = GroupService(
+        linkedStore,
+        _FakeSigner(bob),
+        now: () => wallLinked,
+      )..myDevice = bob;
+      addTearDown(master.dispose);
+      addTearDown(linked.dispose);
+      expect(await master.linkDevice(bob, sovereign: sovereign), isTrue);
+      final gid = NodeId.fromHex((await master.deviceGroupIdHex())!);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(await linked.ingestSnapshot(sent.first), isTrue);
+      expect(await linked.adoptDeviceGroup(gid), isTrue);
+      for (final key in ['first', 'second']) {
+        expect(
+          await master.postDeviceEvent(
+            DeviceSyncEvent(
+              kind: DeviceSyncKind.settingSet,
+              key: key,
+              tsMs: reference.millisecondsSinceEpoch,
+              payload: {'v': key},
+            ),
+          ),
+          isTrue,
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      sent.clear();
+      final requestIds = <String>{};
+      final responseIds = <String>{};
+      for (final seconds in [0, ...clockStandOffsets]) {
+        wallMaster = reference.add(Duration(seconds: seconds));
+        wallLinked = reference.subtract(Duration(seconds: seconds));
+        final request = (await linked.buildGroupSyncRequest(gid))!;
+        expect(requestIds.add(request['n'] as String), isTrue);
+        expect(await master.handleGroupSyncRequest(bob, request), isTrue);
+        final replies = [
+          for (final wire in sent)
+            if ((jsonDecode(wire) as Map)['sn'] != null)
+              jsonDecode(wire) as Map,
+        ];
+        expect(replies, isNotEmpty);
+        for (final reply in replies) {
+          expect(responseIds.add(reply['sn'] as String), isTrue);
+        }
+        sent.clear();
+      }
+      // A legacy numeric nonce is opaque to the receiver as well.
+      wallMaster = reference;
+      wallLinked = reference;
+      final old = (await linked.buildGroupSyncRequest(gid))!..['n'] = 123;
+      expect(await master.handleGroupSyncRequest(bob, old), isTrue);
+      final replies = sent
+          .where((wire) => (jsonDecode(wire) as Map)['sn'] != null)
+          .toList();
+      expect(replies, isNotEmpty);
+      for (final (index, reply) in replies.indexed) {
+        final legacy = jsonDecode(reply) as Map..['sn'] = 100 + index;
+        expect(await linked.ingestSnapshot(jsonEncode(legacy)), isTrue);
+      }
+      final folded = await linked.deviceSyncState();
+      expect(
+        folded[(DeviceSyncKind.settingSet, 'first')]?.payload['v'],
+        'first',
+      );
+      expect(
+        folded[(DeviceSyncKind.settingSet, 'second')]?.payload['v'],
+        'second',
+      );
+    },
+  );
+
+  test(
+    'clock stand: repeated local group clear questions have distinct request identities',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final reference = DateTime.utc(2026, 12, 10);
+      final sent = <Map>[];
+      final svc = GroupService(
+        storage,
+        _FakeSigner(owner),
+        now: () => reference,
+        send: (peer, group, wire) async {
+          final body = jsonDecode(wire) as Map;
+          if (body['creq'] == 1) sent.add(body);
+        },
+      );
+      addTearDown(svc.dispose);
+      final gid = await svc.createGroup('Questions');
+      expect(
+        await svc.addControlOp(
+          gid,
+          ControlOp.addMember,
+          target: bob,
+          role: GroupRole.member,
+        ),
+        isTrue,
+      );
+      expect(await svc.postMessage(gid, 'ordinary message'), isTrue);
+      expect(await svc.requestGroupClear(gid, kGroupClearOwn), 1);
+      expect(await svc.requestGroupClear(gid, kGroupClearOwn), 1);
+      expect(sent, hasLength(2));
+      expect(sent.first['n'], isA<String>());
+      expect(sent.last['n'], isNot(sent.first['n']));
+      final first = Map.of(sent.first)..remove('n');
+      final second = Map.of(sent.last)..remove('n');
+      expect(first, second);
+      expect((await svc.load(gid))!.messages, hasLength(1));
+    },
+  );
+
+  test(
     'a member outside a restricted channel cannot enter its voice room',
     () async {
       // Found by break-checking: making canEnterVoiceChannel always true failed

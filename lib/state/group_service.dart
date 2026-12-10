@@ -8587,8 +8587,8 @@ class GroupService implements ArchiveGroups {
       'k': kind,
       'wm': wm,
       // A question, not state: asking again must not be deduplicated into
-      // silence against the first ask.
-      'n': DateTime.now().microsecondsSinceEpoch,
+      // silence against the first ask. The receiver treats this as opaque.
+      'n': _freshTransferTag(),
     });
     var told = 0;
     for (final member in state.members.values) {
@@ -16292,7 +16292,7 @@ class GroupService implements ArchiveGroups {
       // re-ask from consuming the pending slot (proven by the receipt test
       // failing the moment this nonce applied to it).
       if (b.manifest.name == kDeviceGroupName)
-        'n': DateTime.now().microsecondsSinceEpoch,
+        'n': _freshTransferTag(),
       // WHICH DEVICE IS ASKING, so the answer can come back to it.
       //
       // A linked device's frames carry its PEER-FACING name, which is the
@@ -16911,7 +16911,7 @@ class GroupService implements ArchiveGroups {
               // "already processed" — the requester could never be healed by
               // a serve it had once failed to apply. Ingest ignores unknown
               // keys, so old receivers are unaffected.
-              'sn': DateTime.now().microsecondsSinceEpoch,
+              'sn': _freshTransferTag(),
               'm': b.manifest.toJson(),
               if (i == 0)
                 'docs': ?_nonEmpty(
@@ -19316,15 +19316,8 @@ class GroupService implements ArchiveGroups {
     ).any((envelope) => envelope.epoch == epoch);
   }
 
-  /// Serialize a full snapshot tailored to one recipient. Epoch envelopes are
-  /// never broadcast as a member list: the peer receives only its own sealed
-  /// record and only ciphertext epochs it can open. [recipient] may be omitted
-  /// by legacy unit/debug callers; such snapshots contain no epoch material.
-  /// A counter behind [_freshTransferTag], so two pushes of an UNCHANGED
-  /// bundle within the same millisecond still differ.
-  int _transferSeq = 0;
-
-  /// A value that has never been used for this bundle before.
+  /// An opaque identifier for a new explicit transfer or request, independent
+  /// of the local calendar and process lifetime.
   ///
   /// WHY A FULL-HISTORY PUSH NEEDS ONE: the durable frame id of a snapshot is
   /// derived from the snapshot's own bytes (messaging_replication.dart, "key
@@ -19336,8 +19329,17 @@ class GroupService implements ArchiveGroups {
   /// Measured live on a device whose store was erased: 204 chunks arrived and
   /// reassembly never completed; one row appended to the source bundle changed
   /// the content, and adoption then succeeded on the first attempt.
-  String _freshTransferTag() => '${_now()}-${_transferSeq++}';
+  String _freshTransferTag() {
+    final random = Random.secure();
+    return List<int>.generate(16, (_) => random.nextInt(256))
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join();
+  }
 
+  /// Serialize a full snapshot tailored to one recipient. Epoch envelopes are
+  /// never broadcast as a member list: the peer receives only its own sealed
+  /// record and only ciphertext epochs it can open. [recipient] may be omitted
+  /// by legacy unit/debug callers; such snapshots contain no epoch material.
   String snapshotJson(
     GroupBundle b, {
     NodeId? recipient,

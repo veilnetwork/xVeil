@@ -2446,3 +2446,29 @@ Static analysis clean. No system clock changes, protocol changes, seed
 deployment or release. As with group notification settings, cross-device
 duration synchronization and continuity across unrelated boots without
 reliable time evidence are not established.
+
+### Opaque fresh group and device-history transfer identities
+
+Explicit full-history re-seeds, linked-device sync questions and their
+batched responses, and repeat group-clear questions used calendar-derived
+salts. A restart restoring the same calendar reading and the same unchanged
+bundle could recreate an old transfer identity. They now use independent
+128-bit random opaque values. These fields are not timestamps or grants.
+The normal unchanged snapshot/delta and ordinary group sync request remain
+content-keyed; no additional freshness is introduced into their replay
+deduplication. The receiving paths consume neither the former integer salts
+nor the new strings as authority; legacy numeric request and response salts
+were exercised with the ordinary linked-device sync fixtures.
+
+44 selected group-service regressions passed (three existing environment
+skips), including new tests of unchanged re-seed across two independently
+reopened service instances at each of the 14 offsets plus the reference,
+fresh linked-device request and batch-response identities, ordinary
+stable snapshots and repeated local clear questions. Static analysis clean.
+The verified existing native artifacts at the clean dependency pins ran
+the isolated three-worker linked-device history stand in 68 seconds:
+all 14 application-clock offsets, 29 unique messages across three
+participants, and the subsequent cold history check passed. All stand
+worker and relay processes exited. This is independent application clock
+injection over actual native transport, not independent OS clocks or new
+signed certificate validity policy. No dependency change or release.
