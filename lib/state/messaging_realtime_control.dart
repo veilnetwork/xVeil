@@ -164,7 +164,8 @@ class _MessagingRealtimeControl {
     return read?.contact?.status == ContactStatus.accepted ? read?.epoch : null;
   }
 
-  final Map<String, ({NodeId identity, NodeId device, int pinnedAtMs})>
+  // In-memory routing hint lifetime, not a signed calendar timestamp.
+  final Map<String, ({NodeId identity, NodeId device, DateTime pinnedAtElapsed})>
   _callReplyDevices = {};
   static const _callReplyRouteLifetime = Duration(hours: 6);
   static const _maxCallReplyRoutes = 32;
@@ -180,7 +181,7 @@ class _MessagingRealtimeControl {
     _callReplyDevices[callId] = (
       identity: identity,
       device: device,
-      pinnedAtMs: _owner._now().millisecondsSinceEpoch,
+      pinnedAtElapsed: _owner._retryNow(),
     );
   }
 
@@ -197,8 +198,8 @@ class _MessagingRealtimeControl {
       if (signal == null) return null;
       final route = _callReplyDevices[signal.callId];
       if (route == null || route.identity != peer) return null;
-      if (_owner._now().millisecondsSinceEpoch - route.pinnedAtMs >
-          _callReplyRouteLifetime.inMilliseconds) {
+      final age = _owner._retryNow().difference(route.pinnedAtElapsed);
+      if (age.isNegative || age > _callReplyRouteLifetime) {
         _callReplyDevices.remove(signal.callId);
         return null;
       }

@@ -21,6 +21,7 @@
 // a second ago becomes downloadable without a wait, while a caller asking for
 // ids that do not exist cannot drive a scan per request.
 
+import '../core/continuous_elapsed_clock.dart';
 import '../data/storage/storage.dart';
 import 'api_server.dart';
 import 'blob_sources.dart';
@@ -31,31 +32,35 @@ class AttachmentDownloads {
     this._storage, {
     Duration ttl = const Duration(seconds: 30),
     Duration refreshFloor = const Duration(seconds: 5),
-    int Function()? nowMs,
+    int Function()? elapsedMs,
   }) : _ttl = ttl.inMilliseconds,
        _floor = refreshFloor.inMilliseconds,
-       _now = nowMs ?? _wallClock;
+       _elapsedMs = elapsedMs ?? _startElapsedMs();
 
-  static int _wallClock() => DateTime.now().millisecondsSinceEpoch;
+  static int Function() _startElapsedMs() {
+    final elapsed = startContinuousElapsedClock();
+    return () => elapsed().inMilliseconds;
+  }
 
   final Storage _storage;
   final int _ttl;
   final int _floor;
-  final int Function() _now;
+  final int Function() _elapsedMs;
 
   Set<String> _referenced = const {};
-  int _refreshedAtMs = -1 << 40;
+  int? _refreshedAtTickMs;
 
   /// Whether [fileId] is an attachment this identity actually holds a
   /// reference to.
   Future<bool> mayServe(String fileId) async {
     if (fileId.isEmpty) return false;
-    final age = _now() - _refreshedAtMs;
-    if (age > _ttl) await _refresh();
+    final refreshedAt = _refreshedAtTickMs;
+    final age = refreshedAt == null ? null : _elapsedMs() - refreshedAt;
+    if (age == null || age < 0 || age > _ttl) await _refresh();
     if (_referenced.contains(fileId)) return true;
     // A miss on a stale-ish set may simply be an attachment that arrived after
     // the last walk. One refresh, no more often than the floor allows.
-    if (_now() - _refreshedAtMs > _floor) {
+    if (_elapsedMs() - _refreshedAtTickMs! > _floor) {
       await _refresh();
       return _referenced.contains(fileId);
     }
@@ -81,6 +86,6 @@ class AttachmentDownloads {
       // blobs this exists to withhold, and failing closed on a transient error
       // would break ordinary downloads.
     }
-    _refreshedAtMs = _now();
+    _refreshedAtTickMs = _elapsedMs();
   }
 }

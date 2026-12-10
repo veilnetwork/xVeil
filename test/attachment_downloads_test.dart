@@ -89,7 +89,7 @@ void main() {
       () async {
     var clock = 1000;
     final store = _Store({_attachment});
-    final downloads = AttachmentDownloads(store, nowMs: () => clock);
+    final downloads = AttachmentDownloads(store, elapsedMs: () => clock);
 
     expect(await downloads.open(_unreferenced), isNull);
     store.referenced = {_attachment, _unreferenced};
@@ -103,11 +103,26 @@ void main() {
     expect(await downloads.open(_unreferenced), isNotNull);
   });
 
+  test('normal attachment inventory refresh has an elapsed upper bound',
+      () async {
+    var tick = 0;
+    final store = _Store({_attachment});
+    final downloads = AttachmentDownloads(store, elapsedMs: () => tick);
+    expect(await downloads.open(_attachment), isNotNull);
+    expect(store.snapshots, 1);
+    // The normal local reference inventory changes after the first read.
+    store.referenced = {_unreferenced};
+    tick = 30001;
+    expect(await downloads.open(_unreferenced), isNotNull);
+    expect(store.snapshots, 2);
+    expect(await downloads.open(_attachment), isNull);
+  });
+
   test('a caller asking for ids that do not exist cannot drive a scan each time',
       () async {
     var clock = 1000;
     final store = _Store({_attachment});
-    final downloads = AttachmentDownloads(store, nowMs: () => clock);
+    final downloads = AttachmentDownloads(store, elapsedMs: () => clock);
 
     for (var i = 0; i < 20; i++) {
       expect(await downloads.open('c' * 64), isNull);

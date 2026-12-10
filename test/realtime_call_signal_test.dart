@@ -1703,6 +1703,52 @@ void main() {
     });
   }
 
+  test('pinned call reply keeps its elapsed lifetime across calendar corrections',
+      () async {
+    final device = _id(3);
+    final origin = DateTime.utc(2026, 12, 10);
+    var wall = origin;
+    var elapsed = origin;
+    final messaging = MessagingService(
+      transport,
+      storage,
+      now: () => wall,
+      retryNow: () => elapsed,
+    );
+    addTearDown(messaging.dispose);
+    messaging.routeFor = (_) => device;
+    messaging.pinCallReplyDevice('clock-pinned-health', peer, device);
+    const health = CallSignal(
+      callId: 'clock-pinned-health',
+      type: CallSignalType.health,
+    );
+
+    for (final interval in [
+      const Duration(minutes: 2),
+      const Duration(hours: 1),
+      const Duration(days: 1),
+      const Duration(days: 365),
+      const Duration(days: 3650),
+    ]) {
+      for (final direction in [-1, 1]) {
+        wall = origin.add(interval * direction);
+        transport.lastRealtimeDevice = null;
+        await messaging.sendCallSignal(peer, health);
+        expect(transport.lastRealtimeDevice, device);
+        expect(transport.lastRealtimeDestination, peer);
+      }
+    }
+    elapsed = origin.add(const Duration(hours: 6));
+    transport.lastRealtimeDevice = null;
+    await messaging.sendCallSignal(peer, health);
+    expect(transport.lastRealtimeDevice, device);
+    elapsed = elapsed.add(const Duration(milliseconds: 1));
+    transport.lastRealtimeDevice = null;
+    await messaging.sendCallSignal(peer, health);
+    expect(transport.lastRealtimeDevice, isNull);
+    expect(transport.lastRealtimeDestination, peer);
+  });
+
   test('cold offer does not seal to a cached physical route', () async {
     final messaging = MessagingService(transport, storage);
     addTearDown(messaging.dispose);

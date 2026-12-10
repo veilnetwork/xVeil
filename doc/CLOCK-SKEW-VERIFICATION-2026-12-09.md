@@ -2054,3 +2054,32 @@ calendar/mutation-counter regressions also pass.
 All 595 selected group-service and device-sync tests passed (48 existing
 skips); static analysis clean. No change to the actual OS clock,
 production node or release.
+
+### Call reply-device hint and local attachment inventory age
+
+The bounded in-memory call reply-device routing hint now uses the
+messaging service's elapsed retry clock for its existing six-hour
+lifetime. Calendar correction does not discard an otherwise applicable
+hint or keep it alive too long. The hint still requires a matching
+contact identity, call, and currently admitted physical route; identity
+fallback and all certificate/consent rules are unchanged. The local API
+attachment inventory's existing refresh and retry floor also use
+continuous elapsed time, with the existing reference lookup unchanged.
+
+Ordinary health-control sends through the real messaging service retain
+their chosen device route at every ±2-minute, ±1-hour, ±1-day,
+±365-day and ±3650-day correction, including the exact six-hour
+elapsed boundary; the next millisecond returns to the identity route.
+A normal local inventory update is read after the existing 30-second
+refresh interval. All 745 selected realtime control, call service and
+attachment tests passed; analyzer clean.
+
+Reverified the current native Veil/hidden-volume source pins and all four
+native artifact hashes before re-running the two-process synthetic
+media stand. It passed in 93 seconds, with all 28 route/clock-offset
+combinations retaining the call and engine epoch, fresh audio packet
+reception, decoded remote video and native playout evidence. All five
+owned relay/worker PIDs and test processes exited. This is application
+calendar injection, not native signed-credential verification against
+skewed system clocks. No actual OS calendar, production node or release
+changed.
