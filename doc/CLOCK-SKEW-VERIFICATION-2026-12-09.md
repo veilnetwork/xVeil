@@ -1709,3 +1709,28 @@ dependency APIs. Rust formatting check passed. All verification used a
 fresh isolated target outside the checkout, not a previously installed
 library. No production node, OS clock or release changed. The new Veil
 commit is pinned locally and requires a Veil release before xVeil.
+
+### Native circuit lifecycle
+
+Circuit install and owner activity, origin creation and successful local
+handoff, reply linger, rendezvous binding collection and periodic hosted
+circuit refresh now use the same process-local monotonic seconds coordinate.
+Calendar changes no longer immediately expire an established route or
+postpone its ordinary cleanup. The existing durations, per-link capacity,
+admission and retirement rules are unchanged. The signed registration
+epoch, acceptance checks and blinded descriptor calendar period remain
+separate; this is not a change to certificate or wire freshness validation.
+
+A native runtime fixture opens an ordinary local data circuit, runs the
+maintenance entry point with calendar values offset in both directions
+by two minutes, one hour, one day, one year and ten years, and verifies that
+the route remains present and confirmed. Local monotonic expiry still
+retires it. The existing admitted-handoff and scheduled reply teardown
+regressions also passed. Those three runtime cases used the project's
+test-only low-difficulty feature, after stopping the default production
+identity-mining test run. All 340 anonymity tests (one ignored) and 16
+selected dispatcher circuit tests passed; the default runtime library
+and session integration test sources passed cargo check. Rust formatting
+and diff checks passed. Builds used the existing isolated target for this
+same checkout on the Mac data filesystem; no installed native library,
+OS clock, actual remote test device or release was changed.
