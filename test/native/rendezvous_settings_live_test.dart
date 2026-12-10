@@ -27,6 +27,7 @@ void main() {
       final ipc = '${dir.path}/app.sock';
       final admin = '${dir.path}/admin.sock';
       EmbeddedNodeController? controller;
+      List<Directory> workDirs = [];
       try {
         final identity = await File(
           'test/native/fixtures/ratchet_state_identity_0.toml',
@@ -65,10 +66,25 @@ void main() {
         );
         await controller.start();
         expect(controller.current.phase, NodePhase.connected);
+        workDirs = (await dir.list(followLinks: false).toList())
+            .whereType<Directory>()
+            .where(
+              (entry) => entry.uri.pathSegments.any(
+                (segment) => segment.startsWith('veil-deferred-'),
+              ),
+            )
+            .toList();
+        expect(workDirs, hasLength(1));
       } finally {
         await controller?.stop();
-        expect(await File(ipc).exists(), isFalse);
-        await dir.delete(recursive: true);
+        try {
+          expect(await File(ipc).exists(), isFalse);
+          for (final workDir in workDirs) {
+            expect(await workDir.exists(), isFalse);
+          }
+        } finally {
+          await dir.delete(recursive: true);
+        }
       }
     },
     skip: skip,

@@ -2147,3 +2147,36 @@ Both Windows scratch directories were removed and explicit process
 enumeration verified the probe executables were no longer running.
 The macOS parent and child also exited. No real user directory, OS clock,
 installed app, production node or release was changed.
+
+### Native embedded scratch follows the host runtime owner
+
+Veil now derives the deferred-init scratch parent from the local admin
+endpoint anchor on desktop as well as mobile. The authenticated loopback
+TCP endpoint already supplies the runtime directory explicitly, so the
+same rule applies there without changing the FFI ABI. Native scratch is
+still created exclusively with the existing private temporary-directory
+mechanism; no process-wide environment mutation, wall-clock name or
+new authority is introduced. A standalone CLI or bare relative endpoint
+without an explicit parent retains its platform temporary directory.
+
+Consequently, new app boots keep the native scratch child under the
+existing host runtime lease. Graceful stop releases that child; crash
+cleanup can reclaim the app-owned parent using confirmed owner exit
+instead of calendar age. Old unowned native directories remain subject
+to the conservative behavior documented above.
+
+Pinned local Veil revision `7385fb14bf82a6cbfce0c6ca70cb055459aa5583`.
+The three selected native deferred lifecycle tests passed (one previously
+ignored test); the live authenticated TCP test checked the exact child
+during node lifetime and its removal on stop. Rebuilt the CLI and
+embedded FFI from that clean checkout, locked/offline, with
+`allow-empty-seeds` and the matching existing features. Verified SHA-256
+for both rebuilt binaries and unchanged hidden-volume/media artifacts.
+The macOS native Unix-endpoint test checks the same child ownership
+and stop cleanup; it and the 14-offset local-relay message/ringing stand
+passed in 74 seconds. The 38 Dart lease/teardown tests passed and static
+analysis is clean. All three test-owned relay PIDs and Flutter test
+processes exited. The TCP test runs on macOS, not the actual Windows
+native library; the earlier actual Windows process-liveness probe remains
+separate evidence. No OS clock, installed app or production seed
+changed; dependency and app commits remain local, not released.
