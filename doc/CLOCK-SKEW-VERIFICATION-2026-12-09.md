@@ -2115,3 +2115,35 @@ the named/keyed deferred boot and the 14-offset real local-relay
 message/ringing stand both passed in 69 seconds. The three owned relay
 PIDs and test processes exited. No public lookup/announcement, production
 deployment, new OS-clock modification, or release was performed.
+
+### Runtime and archive crash cleanup without calendar-age decisions
+
+The existing read-only Windows kernel process probe is now used alongside
+the POSIX liveness reader by both local cleanup paths. A confirmed exited
+owner, not a file's apparent calendar age, is the desktop reclaim
+criterion. Both paths repeat the owner observation before deletion;
+existing ownership/marker and archive inventory/object-identity checks
+remain in effect. Unknown liveness leaves the directory untouched.
+Native temporary directories without a known owner likewise no longer
+get recursively removed by xVeil solely because their calendar mtime looks
+old. The original owner/OS cleanup remains available; legacy unidentified
+orphans may require explicit maintenance. The marker heartbeat is
+retained for compatibility, not treated as evidence of process exit.
+
+All 92 selected runtime/lease/ownership, archive-spool, Windows process
+and VPN lifecycle, and stack teardown tests passed; analyzer clean.
+Temporary fixtures cover old/future mtime metadata at the five requested
+offset magnitudes, unknown process observations, and confirmed owner exit.
+
+Compiled the standalone `tool/process_liveness_probe.dart` with the
+actual production liveness sources on macOS and Windows 11 using the
+locked ffi/meta/win32 package sources. The Windows artifact was transferred
+to Windows 10 and SHA-256 checked before execution. All three actual
+platforms recognized their current process, an ordinary owned running
+child, that same child's confirmed exit and an invalid PID. On Windows
+11 the workspace, SDK, TEMP/TMP/PUB_CACHE and output were all on Y:,
+with more than 2 GiB free verified before creating the workspace.
+Both Windows scratch directories were removed and explicit process
+enumeration verified the probe executables were no longer running.
+The macOS parent and child also exited. No real user directory, OS clock,
+installed app, production node or release was changed.

@@ -5,7 +5,7 @@ import 'dart:isolate';
 import 'package:path/path.dart' as p;
 
 import '../core/log.dart';
-import '../core/posix_file_facts.dart' show posixProcessAlive;
+import 'local_process_liveness.dart';
 import 'storage/managed_fs_platform.dart';
 import 'veil_stack.dart' show isRuntimeLeaseMarker, kRuntimeDirMarker;
 
@@ -26,17 +26,14 @@ typedef _SpoolEntry = ({
 /// The directory must have the exact lease marker and expected layout,
 /// private ownership and stable ancestry. Reclaim individual named objects,
 /// not a recursive tree: an unexpected entry makes the directory ineligible.
-/// On platforms without a liveness answer, recent activity keeps a lease.
+/// Without a confirmed exited owner the spool is left untouched.
 Future<int> sweepStaleArchiveSpools(
   String base, {
   int? selfPid,
   bool? Function(int)? pidAlive,
-  DateTime Function()? now,
-  Duration staleAfter = const Duration(hours: 24),
 }) async {
   final self = selfPid ?? pid;
-  final alive = pidAlive ?? posixProcessAlive;
-  final clock = now ?? DateTime.now;
+  final alive = pidAlive ?? localProcessAlive;
   var removed = 0;
   try {
     final baseAccess = ManagedDirectoryAccess.capture(base);
@@ -51,17 +48,12 @@ Future<int> sweepStaleArchiveSpools(
       try {
         baseAccess.verify();
         final live = alive(owner);
-        if (live == true) continue;
+        if (live != false) continue;
         if (await _removeSpool(
           entry.path,
           baseAccess: baseAccess,
-          mayRemove: (newest) {
-            // Recheck after the scan. Unknown liveness needs age evidence
-            // even if an earlier check answered "dead".
-            final current = alive(owner);
-            return current == false ||
-                (current == null && clock().difference(newest) >= staleAfter);
-          },
+          // Require a confirmed exit again after the inventory.
+          mayRemove: () => alive(owner) == false,
         )) {
           removed++;
         }
@@ -90,7 +82,7 @@ Future<void> sweepArchiveSpoolsInBackground() async {
 Future<bool> _removeSpool(
   String path, {
   required ManagedDirectoryAccess baseAccess,
-  required bool Function(DateTime newest) mayRemove,
+  required bool Function() mayRemove,
 }) async {
   const fs = ManagedFsPlatform();
   final access = ManagedDirectoryAccess.capture(path);
@@ -132,11 +124,7 @@ Future<bool> _removeSpool(
 
   final files = <_SpoolEntry>[];
   final directories = <String, _SpoolEntry>{path: root};
-  var newest = root.modified.isAfter(marker.modified)
-      ? root.modified
-      : marker.modified;
   void remember(_SpoolEntry entry) {
-    if (entry.modified.isAfter(newest)) newest = entry.modified;
     if (entry.witness.directory) {
       directories[entry.path] = entry;
     } else {
@@ -172,7 +160,7 @@ Future<bool> _removeSpool(
       }
     }
   }
-  if (!mayRemove(newest)) return false;
+  if (!mayRemove()) return false;
 
   void verify(_SpoolEntry expected) {
     final current = fs.inspect(expected.path);

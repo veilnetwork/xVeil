@@ -35,13 +35,11 @@ void main() {
 
   Future<int> sweep({
     bool? Function(int)? alive,
-    DateTime Function()? now,
     int self = 1,
   }) => sweepStaleArchiveSpools(
     root.path,
     selfPid: self,
     pidAlive: alive ?? (_) => false,
-    now: now,
   );
 
   test('reclaims only abandoned encrypted staging made by the app', () async {
@@ -67,22 +65,17 @@ void main() {
     expect(await file.readAsString(), 'keep');
   });
 
-  test(
-    'unknown liveness preserves a fresh spool and reclaims stale ones',
-    () async {
-      final abandoned = await spool(dead);
-      expect(await sweep(alive: (_) => null), 0);
-      expect(await Directory(abandoned.path).exists(), true);
-      expect(
-        await sweep(
-          alive: (_) => null,
-          now: () => DateTime.now().add(const Duration(days: 2)),
-        ),
-        1,
-      );
-      expect(await Directory(abandoned.path).exists(), false);
-    },
-  );
+  test('unknown liveness retains stale-looking archive staging', () async {
+    final abandoned = await spool(dead);
+    final marker = File('${abandoned.path}/$kRuntimeDirMarker');
+    marker.setLastModifiedSync(
+      DateTime.now().subtract(const Duration(days: 3650)),
+    );
+    expect(await sweep(alive: (_) => null), 0);
+    expect(await Directory(abandoned.path).exists(), true);
+    expect(await sweep(alive: (_) => false), 1);
+    expect(await Directory(abandoned.path).exists(), false);
+  });
 
   test(
     'an owner that becomes live during inventory is not reclaimed',

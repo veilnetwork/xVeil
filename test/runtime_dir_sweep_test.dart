@@ -169,18 +169,8 @@ void main() {
     );
   });
 
-  test('a pid nobody can answer for is judged on silence, not on a guess',
+  test('unknown liveness retains the directories despite calendar metadata',
       () async {
-    // `pidAlive` is three-valued and null means "this host cannot tell" — the
-    // permanent state of affairs on Windows, which has no `kill` at all. The
-    // old code answered that with `true`: every leftover directory looked
-    // alive, on every launch, so nothing was EVER reaped there — the standing
-    // on-disk record of an identity that XV-14 is about. Answering `false`
-    // instead would aim a recursive delete at a live node's control socket on
-    // no evidence.
-    //
-    // So the unanswerable pid is asked a different question: has anything
-    // inside been touched in the last day?
     final silent = await ours('xveil-rt-5001');
     final busy = await ours('xveil-rt-5002-4');
     final asked = <int>[];
@@ -189,35 +179,45 @@ void main() {
       return null;
     }
 
-    // Two days on, with `busy` touched an hour ago. `silent` keeps the
-    // timestamps it was made with, so from two days out it has been quiet for
-    // two days.
-    final future = DateTime.now().add(const Duration(days: 2));
-    await File(
-      '${busy.path}/app.sock',
-    ).setLastModified(future.subtract(const Duration(hours: 1)));
-
-    final removed = await sweepStaleRuntimeDirs(
-      base.path,
-      selfPid: 1,
-      pidAlive: cannotTell,
-      now: () => future,
-    );
-
+    final reference = DateTime.now();
+    for (final interval in [
+      const Duration(minutes: 2),
+      const Duration(hours: 1),
+      const Duration(days: 1),
+      const Duration(days: 365),
+      const Duration(days: 3650),
+    ]) {
+      for (final direction in [-1, 1]) {
+        await File('${silent.path}/app.sock').setLastModified(
+          reference.add(interval * direction),
+        );
+        expect(
+          await sweepStaleRuntimeDirs(
+            base.path,
+            selfPid: 1,
+            pidAlive: cannotTell,
+          ),
+          0,
+        );
+        expect(silent.existsSync(), isTrue);
+        expect(busy.existsSync(), isTrue);
+      }
+    }
     expect(asked, containsAll([5001, 5002]));
+  });
+
+  test('a changed process observation preserves the runtime directory', () async {
+    final dir = await ours('xveil-rt-5001');
+    var checks = 0;
     expect(
-      busy.existsSync(),
-      isTrue,
-      reason: 'something wrote in there an hour ago — that is a live node, and '
-          'unknown-means-dead would have deleted its sockets',
+      await sweepStaleRuntimeDirs(
+        base.path,
+        selfPid: 1,
+        pidAlive: (_) async => checks++ == 0 ? false : null,
+      ),
+      0,
     );
-    expect(
-      silent.existsSync(),
-      isFalse,
-      reason: 'two days of complete silence, and unknown-means-alive would '
-          'have kept it forever',
-    );
-    expect(removed, 1);
+    expect(dir.existsSync(), isTrue);
   });
 
   test('an unanswerable pid still cannot get a directory that is not ours '
@@ -234,38 +234,17 @@ void main() {
       base.path,
       selfPid: 1,
       pidAlive: (_) async => null,
-      now: () => DateTime.now().add(const Duration(days: 30)),
     );
 
     expect(removed, 0);
     expect(impostor.existsSync(), isTrue);
   });
 
-  test('a live pid is recognised without running a subprocess', () async {
-    // `defaultPidAlive` is what the app actually uses, and it goes through
-    // `kill(2)` in libc — no `Process.run`, which iOS cannot do and Windows
-    // has no binary for. If the binding ever stops resolving this returns null
-    // everywhere and the sweep silently drops to the recency fallback, so the
-    // real answers are asserted rather than assumed.
-    expect(
-      await defaultPidAlive(pid),
-      isTrue,
-      reason: 'this very process is alive; a null here means the libc kill '
-          'binding did not resolve at all',
-    );
-    expect(
-      await defaultPidAlive(0x7FFFFFFF),
-      isFalse,
-      reason: 'above every pid_max there can be no such process (ESRCH), and '
-          'ESRCH is the only proof of death POSIX offers',
-    );
-    expect(
-      await defaultPidAlive(0),
-      isNull,
-      reason: 'pid 0 addresses a process GROUP in kill(2) — a different '
-          'question, so it gets no answer rather than a wrong one',
-    );
-  }, skip: Platform.isWindows ? 'no kill(2) on Windows' : null);
+  test('the running process is recognized through the OS', () async {
+    expect(await defaultPidAlive(pid), isTrue);
+    expect(await defaultPidAlive(0x7FFFFFFF), isFalse);
+    expect(await defaultPidAlive(0), isNull);
+  });
 
   test('a name that only looks like one of ours is not one of ours', () async {
     // Everything here carries the marker, so the marker cannot be what saves
@@ -282,48 +261,13 @@ void main() {
     expect(prefixed.existsSync(), isTrue);
   });
 
-  test('a node working dir goes on age, and only on age', () async {
-    // veil creates these, so there is no marker of ours to find inside one.
-    // The evidence is the exact name plus a full day of silence.
-    final stale = Directory('${base.path}/veil-deferred-abc');
-    await stale.create();
-    await File('${stale.path}/outbox.db').writeAsString('old');
-    final busy = Directory('${base.path}/veil-deferred-def');
-    await busy.create();
-    await File('${busy.path}/outbox.db').writeAsString('fresh');
-
-    // "Now" two hours on: neither is a day old yet.
-    expect(
-      await sweepStaleRuntimeDirs(
-        base.path,
-        selfPid: 1,
-        singleInstanceHost: true,
-        now: () => DateTime.now().add(const Duration(hours: 2)),
-      ),
-      0,
-    );
-    expect(stale.existsSync(), isTrue);
-    expect(busy.existsSync(), isTrue);
-
-    // …and two days on, with `busy` touched an hour ago, only the silent one
-    // goes. `stale` keeps the timestamps it was made with, so from two days
-    // out it has been quiet for two days.
-    final future = DateTime.now().add(const Duration(days: 2));
-    await File(
-      '${busy.path}/outbox.db',
-    ).setLastModified(future.subtract(const Duration(hours: 1)));
-
-    expect(
-      await sweepStaleRuntimeDirs(
-        base.path,
-        selfPid: 1,
-        singleInstanceHost: true,
-        now: () => future,
-      ),
-      1,
-    );
-    expect(stale.existsSync(), isFalse);
-    expect(busy.existsSync(), isTrue);
+  test('native working directories without owner evidence are retained', () async {
+    final dir = Directory('${base.path}/veil-deferred-abc');
+    await dir.create();
+    final file = await File('${dir.path}/outbox.db').writeAsString('fixture');
+    await file.setLastModified(DateTime.now().subtract(const Duration(days: 3650)));
+    expect(await sweep(), 0);
+    expect(dir.existsSync(), isTrue);
   });
 
   test('an unreadable base is not an error', () async {

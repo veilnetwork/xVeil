@@ -4,14 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/runtime_dir_sweep.dart';
 import 'package:xveil/data/veil_stack.dart';
 
-/// On a platform where process liveness cannot be asked for — Windows — the
-/// sweep falls back to recency. It measured that as the newest mtime anywhere
-/// under the tree, which is exactly what a live but IDLE sibling never moves:
-/// it does no I/O, so after a day of quiet its runtime directory was reclaimed
-/// out from under it (report12 X-M11).
-///
-/// The owner now says so itself, on a timer. What the sweep reads is that
-/// statement, and an owner that crashed stops making it.
+/// Keep the marker heartbeat compatible with existing leases, but require
+/// process-exit evidence in the current sweeper.
 void main() {
   late Directory base;
 
@@ -50,39 +44,27 @@ void main() {
     );
   });
 
-  test('a sweep leaves an idle owner alone and takes a crashed one', () async {
-    final lease = await RuntimeDirLease.acquire(base.path);
-    addTearDown(lease.release);
-
-    // A directory named for another pid whose liveness cannot be answered —
-    // the Windows case. The clock is moved forward rather than the files back,
-    // the way the rest of the sweep's tests do it.
+  test('unknown owner is preserved until an exit is confirmed', () async {
     final other = Directory('${base.path}/xveil-rt-999999')..createSync();
     await markRuntimeDirOwned(other.path);
     final marker = File('${other.path}/$kRuntimeDirMarker');
-    final future = DateTime.now().add(const Duration(hours: 30));
-
-    Future<int> sweep() => sweepStaleRuntimeDirs(
-      base.path,
-      pidAlive: (_) async => null, // the Windows answer: unknown
-      now: () => future,
+    marker.setLastModifiedSync(
+      DateTime.now().subtract(const Duration(days: 3650)),
     );
-
-    // Idle for thirty hours, but still beating.
-    marker.setLastModifiedSync(future.subtract(const Duration(minutes: 5)));
     expect(
-      await sweep(),
+      await sweepStaleRuntimeDirs(
+        base.path,
+        pidAlive: (_) async => null,
+      ),
       0,
-      reason: 'a fresh heartbeat means somebody is still in there',
     );
     expect(other.existsSync(), isTrue);
-
-    // Stopped beating, and nothing else touched the tree either.
-    marker.setLastModifiedSync(DateTime.now());
     expect(
-      await sweep(),
+      await sweepStaleRuntimeDirs(
+        base.path,
+        pidAlive: (_) async => false,
+      ),
       1,
-      reason: 'a marker that stopped moving is an owner that stopped running',
     );
     expect(other.existsSync(), isFalse);
   });

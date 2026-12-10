@@ -1195,16 +1195,8 @@ class RuntimeDirLease {
   bool _released = false;
   Timer? _heartbeat;
 
-  /// How often the marker's mtime is refreshed while this lease is held.
-  ///
-  /// The sweep reads that mtime as "somebody is still here" on a platform
-  /// where process liveness cannot be asked for — Windows (report12 X-M11).
-  /// Before this, recency meant the newest mtime anywhere under the tree,
-  /// which an IDLE but perfectly alive sibling never moves: it does no I/O,
-  /// so after a day of quiet its directory was reclaimed out from under it.
-  ///
-  /// Far below the sweep's staleness window, so a missed tick or two costs
-  /// nothing, and one file timestamp an hour is not a cost worth measuring.
+  /// Heartbeat retained for compatibility with existing lease tooling.
+  /// The current sweeper requires confirmed process exit, not calendar age.
   static const Duration heartbeatEvery = Duration(minutes: 15);
 
   /// Bases nothing may be leased directly on top of.
@@ -1355,9 +1347,8 @@ class RuntimeDirLease {
     _heartbeat = Timer.periodic(heartbeatEvery, (_) => touchLease());
   }
 
-  /// One heartbeat. Best-effort: a marker that cannot be touched is not a
-  /// reason to bring anything down, and the sweep's other guards — the pid,
-  /// the marker's presence, its secret — all still stand.
+  /// One best-effort heartbeat for existing tooling. File timestamps do not
+  /// constitute process-exit evidence in the current sweeper.
   @visibleForTesting
   void touchLease() {
     if (_released) return;
