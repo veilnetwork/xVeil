@@ -1485,3 +1485,21 @@ second-device adoption, and preservation of the legacy preference while an
 incomplete draft stays inert. The final two migration/projection tests and
 static analysis passed. No production settings emission, clock, seed or
 release changed.
+
+### Owner-authorized checkpoint proposals for logical presentation settings
+
+A read-only proposal now binds the exact signed registry manifest, accepted
+owner-control set, preference key, complete causal frontier and winning
+revision (including its display metadata). It is signed only by the
+explicitly provided matching sovereign signer. Verification re-reads the
+same active validated group under its mutation lock, recomputes the proposal
+and verifies the signature. A preference edit or change in registry
+membership invalidates the previous proposal. Clock correction alone does
+not change the result. Incomplete graphs cannot produce a proposal.
+
+This is evidence for the next checkpoint design step, not permission to
+delete history. No new wire event, persistence, pruning, authority change or
+production settings activation was introduced. The 587-test local regression
+passed (48 existing skipped tests, including native-only cases). The final
+21-test pure fold suite and targeted signed-journal fixture test, including
+reopen on a different injected calendar, passed. Static analysis clean.

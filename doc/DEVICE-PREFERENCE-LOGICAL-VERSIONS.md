@@ -47,6 +47,15 @@ of records is not treated as a usable state by silently truncating history.
    linked-device admission model, not time from an arbitrary peer, establish
    the authority for a checkpoint. Verify checkpoints and convergence on the
    ordinary signed journal path before releasing an implementation.
+   The read-only checkpoint proposal now binds the exact signed manifest and
+   accepted owner-control set, preference key, complete frontier, selected
+   revision and its display metadata. Preparing it requires an explicitly
+   supplied current sovereign signer. Verification recomputes the proposal
+   under the group mutation lock and verifies its existing sovereign
+   signature. A subsequent edit or membership change makes it stale; a
+   partial graph cannot produce a proposal. No proposal is emitted,
+   persisted, or treated as a replacement root. Durable checkpoint admission,
+   acknowledgement and safe retention remain necessary before activation.
 2. Establish a compatible version boundary for the device group. Older clients
    do not recognize the draft kind. The forward-compatible compactor keeps
    unknown rows, but an older registry-recreation path can re-sign rows without

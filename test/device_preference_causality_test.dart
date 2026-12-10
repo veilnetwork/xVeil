@@ -154,6 +154,28 @@ void main() {
     }
   });
 
+  test('checkpoint proposal preserves concurrent tips and requires ancestry', () {
+    final root = row();
+    final left = row(author: 'b', value: '0', parents: [root.id]);
+    final right = row(author: 'c', parents: [root.id]);
+    DevicePreferenceCheckpointProposal? propose(
+      List<AdmittedDevicePreferenceRevision> rows,
+    ) => DevicePreferenceCheckpointProposal.fromState(
+      fold(rows),
+      groupId: group,
+      controlContext: 'd' * 64,
+    );
+    final complete = propose([left, root, right])!;
+    expect(complete.winnerId, right.id);
+    expect(complete.frontier.toSet(), {left.id, right.id});
+    expect(
+      propose([right, left, root])!.canonicalBytes(),
+      complete.canonicalBytes(),
+    );
+    expect(propose([left, right]), isNull);
+    expect(propose([]), isNull);
+  });
+
   test(
     'the codec allows presentation preferences only and no free version number',
     () {

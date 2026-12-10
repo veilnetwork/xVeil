@@ -14917,6 +14917,69 @@ void main() {
     },
   );
 
+  test(
+    'owner checkpoint proposal tracks logical state and membership',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final base = DateTime.utc(2026, 12, 9).millisecondsSinceEpoch;
+      var wall = base;
+      final service = GroupService(storage, _FakeSigner(owner))
+        ..debugWallClockMs = () => wall;
+      addTearDown(service.dispose);
+      expect(await service.linkDevice(bob, sovereign: sovereign), isTrue);
+      final gid = NodeId.fromHex((await service.deviceGroupIdHex())!);
+      Future<void> edit(String value, List<String> parents) async {
+        final change = DevicePreferenceChange(
+          key: 'locale',
+          value: value,
+          parents: parents,
+          displayDateMs: wall,
+        );
+        expect(
+          await service.postMessage(gid, change.toBody(), broadcast: false),
+          isTrue,
+        );
+      }
+
+      expect(
+        await service.prepareDevicePreferenceCheckpoint('locale', sovereign),
+        isNull,
+      );
+      await edit('ru', []);
+      final initial = (await service.prepareDevicePreferenceCheckpoint(
+        'locale',
+        sovereign,
+      ))!;
+      expect(initial.value, 'ru');
+      expect(await service.verifyDevicePreferenceCheckpoint(initial), isTrue);
+      wall = base - const Duration(days: 3650).inMilliseconds;
+      expect(await service.verifyDevicePreferenceCheckpoint(initial), isTrue);
+      await edit('en', initial.frontier);
+      expect(await service.verifyDevicePreferenceCheckpoint(initial), isFalse);
+      final current = (await service.prepareDevicePreferenceCheckpoint(
+        'locale',
+        sovereign,
+      ))!;
+      expect(current.value, 'en');
+      expect(await service.verifyDevicePreferenceCheckpoint(current), isTrue);
+      expect(await service.linkDevice(carol, sovereign: sovereign), isTrue);
+      expect(await service.verifyDevicePreferenceCheckpoint(current), isFalse);
+      final updated = (await service.prepareDevicePreferenceCheckpoint(
+        'locale',
+        sovereign,
+      ))!;
+      expect(updated.value, 'en');
+      expect(updated.controlContext, isNot(current.controlContext));
+      expect(await service.verifyDevicePreferenceCheckpoint(updated), isTrue);
+      final reopened = GroupService(storage, _FakeSigner(owner))
+        ..debugWallClockMs = () => base + const Duration(days: 3650).inMilliseconds;
+      addTearDown(reopened.dispose);
+      expect(await reopened.verifyDevicePreferenceCheckpoint(updated), isTrue);
+    },
+  );
+
   test('validated journal reports a deferred ordinary setting after clock correction',
       () async {
     final storage = FakeHvContainer().storage();

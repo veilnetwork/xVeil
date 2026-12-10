@@ -23702,6 +23702,114 @@ class GroupService implements ArchiveGroups {
     return DevicePreferenceCausalFold.fold(key, revisions, groupId: groupId);
   }
 
+  /// Prepare a proof of one current complete logical presentation graph.
+  /// The caller supplies the existing sovereign authority explicitly. No
+  /// journal writes, key recovery, wire publication, or pruning happen here.
+  Future<DevicePreferenceCheckpointProposal?> prepareDevicePreferenceCheckpoint(
+    String key,
+    SovereignGroupSigner sovereign,
+  ) async {
+    return _withDevicePreferenceCheckpoint(key, (manifest, proposal) {
+      if (!_sovereignMatches(manifest, sovereign)) return null;
+      final signed = proposal.withSignature(
+        sovereign.sign(proposal.canonicalBytes()),
+      );
+      return _verifyDevicePreferenceProposal(manifest, signed) ? signed : null;
+    });
+  }
+
+  /// Check both the owner signature and the exact *current* admitted view.
+  /// Success does not establish permission to delete or synthesize log rows.
+  Future<bool> verifyDevicePreferenceCheckpoint(
+    DevicePreferenceCheckpointProposal proposal,
+  ) async =>
+      await _withDevicePreferenceCheckpoint(proposal.key, (manifest, fresh) {
+        return _listEquals(fresh.canonicalBytes(), proposal.canonicalBytes()) &&
+            _verifyDevicePreferenceProposal(manifest, proposal);
+      }) ??
+      false;
+
+  bool _verifyDevicePreferenceProposal(
+    SpaceManifest manifest,
+    DevicePreferenceCheckpointProposal proposal,
+  ) => _signer.verifySovereign(
+    algorithm: manifest.signatureAlgorithm!,
+    nodeId: manifest.owner,
+    publicKey: manifest.genesisPubKey,
+    message: proposal.canonicalBytes(),
+    signature: proposal.signature,
+  );
+
+  Future<T?> _withDevicePreferenceCheckpoint<T>(
+    String key,
+    T? Function(SpaceManifest, DevicePreferenceCheckpointProposal) inspect,
+  ) async {
+    if (!DevicePreferenceChange.presentationKeys.contains(key)) return null;
+    final hex = await deviceGroupIdHex();
+    if (hex == null) return null;
+    final epoch = _devicePublicationEpoch;
+    bool current() =>
+        !_disposed &&
+        _devicePublicationEpoch == epoch &&
+        _devicePublicationPending == null &&
+        _deviceGidCache == hex;
+    return _serialized(NodeId.fromHex(hex), () async {
+      if (!current()) return null;
+      final bundle = await load(NodeId.fromHex(hex));
+      if (bundle == null || !current()) return null;
+      final manifest = bundle.manifest;
+      if (!manifest.isSovereignDevice ||
+          manifest.groupId.hex != hex ||
+          !_validManifest(manifest)) {
+        return null;
+      }
+      final folded = foldControlLog(
+        owner: manifest.owner,
+        entries: bundle.control,
+        verify: (e) => _validControlFor(manifest, e),
+        initialName: manifest.name,
+      );
+      if (folded.rejected.isNotEmpty ||
+          folded.state.isDeleted ||
+          !folded.state.isMember(_signer.selfId)) {
+        return null;
+      }
+      final controlHashes = folded.accepted.map(controlEntryHash).toList()
+        ..sort();
+      final context = crypto.sha256
+          .convert(
+            utf8.encode(
+              jsonEncode([
+                base64Encode(manifest.canonicalBytes()),
+                base64Encode(manifest.signature),
+                controlHashes,
+              ]),
+            ),
+          )
+          .toString();
+      final messages = await _messagesOfBundle(
+        bundle,
+        applyLocalRetention: false,
+        controlState: folded.state,
+      );
+      if (!current()) return null;
+      final state = DevicePreferenceCausalFold.fold(
+        key,
+        messages
+            .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
+            .whereType<AdmittedDevicePreferenceRevision>(),
+        groupId: hex,
+      );
+      final proposal = DevicePreferenceCheckpointProposal.fromState(
+        state,
+        groupId: hex,
+        controlContext: context,
+      );
+      if (proposal == null) return null;
+      return inspect(manifest, proposal);
+    });
+  }
+
   /// Every validated device-sync row with its signed message author retained.
   /// Most LWW kinds need only [deviceSyncState]; cloud replica claims must also
   /// prove `claimed device == author`, so discarding the author would turn the

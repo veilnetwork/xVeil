@@ -1,5 +1,6 @@
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'group_message.dart';
 
@@ -176,6 +177,85 @@ final class DevicePreferenceCausalState {
       isComplete && frontier.length <= DevicePreferenceChange.maxParents
       ? [for (final row in frontier) row.id]
       : null;
+}
+
+/// Read-only proposal for an owner-authorized checkpoint of a complete
+/// admitted presentation graph. This is not a replacement root: it grants
+/// no authority to discard rows or to admit a revision with missing parents.
+/// A proposal must be revalidated against the current group before use.
+final class DevicePreferenceCheckpointProposal {
+  DevicePreferenceCheckpointProposal._({
+    required this.groupId,
+    required this.controlContext,
+    required this.key,
+    required this.winnerId,
+    required this.value,
+    required this.displayDateMs,
+    required this.frontier,
+    required Uint8List signature,
+  }) : _signature = Uint8List.fromList(signature);
+
+  final String groupId;
+  final String controlContext;
+  final String key;
+  final String winnerId;
+  final String value;
+  final int displayDateMs;
+  final List<String> frontier;
+  final Uint8List _signature;
+  Uint8List get signature => Uint8List.fromList(_signature);
+
+  static DevicePreferenceCheckpointProposal? fromState(
+    DevicePreferenceCausalState state, {
+    required String groupId,
+    required String controlContext,
+  }) {
+    final winner = state.winner;
+    final parents = state.nextParents;
+    if (winner == null ||
+        parents == null ||
+        winner.groupId != groupId ||
+        !DevicePreferenceChange._hash.hasMatch(controlContext)) {
+      return null;
+    }
+    return DevicePreferenceCheckpointProposal._(
+      groupId: groupId,
+      controlContext: controlContext,
+      key: winner.change.key,
+      winnerId: winner.id,
+      value: winner.change.value,
+      displayDateMs: winner.change.displayDateMs,
+      frontier: List.unmodifiable(parents),
+      signature: Uint8List(0),
+    );
+  }
+
+  Uint8List canonicalBytes() => Uint8List.fromList(
+    utf8.encode(
+      jsonEncode([
+        'xveil-device-presentation-checkpoint-proposal/1',
+        groupId,
+        controlContext,
+        key,
+        winnerId,
+        value,
+        displayDateMs,
+        frontier,
+      ]),
+    ),
+  );
+
+  DevicePreferenceCheckpointProposal withSignature(Uint8List signature) =>
+      DevicePreferenceCheckpointProposal._(
+        groupId: groupId,
+        controlContext: controlContext,
+        key: key,
+        winnerId: winnerId,
+        value: value,
+        displayDateMs: displayDateMs,
+        frontier: frontier,
+        signature: signature,
+      );
 }
 
 /// Bounded causal graph, evaluated only over validated local journal rows.
