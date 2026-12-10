@@ -1785,3 +1785,63 @@ This is not production preference synchronization: per-member
 acknowledgements, bounded replacement roots and a compatible activation
 boundary remain necessary. No system clock, production network or release
 changed.
+
+### Physical platform clock probes and Windows fallback
+
+On 2026-12-10 the actual BlackView BV6600Pro (Android 11), Windows 10
+(10.0.19045), Windows 11 (10.0.26300), and the macOS host were reachable.
+Fresh cross-compiled Veil `veil-util` test executables from the pinned
+`fa387ac0` checkout passed the two suspend-clock tests on each of the four
+platforms. The Windows executable was built and copied with SHA-256
+verification, and the Android native test was run from an isolated
+ADB scratch directory. These are OS elapsed-clock probes, not a test of
+the complete messenger.
+
+The exact Dart continuous/boot clock reader failed on Windows 11 before
+the fix: the lookup of `QueryInterruptTimePrecise` in Kernel32 returned
+Windows error 127. A separate read-only diagnostic later confirmed the
+same missing export on Windows 10, the presence of `GetTickCount64`, and
+successful local boot-environment evidence (32-byte result). The Windows
+reader now tries the precise source once, then selects the documented
+sleep-inclusive `GetTickCount64` source if the first source is unavailable.
+The latter is independent of calendar changes; it is also the source
+already used in Veil's native suspension detector. No calendar-derived
+fallback or mid-process mixing of boot clock origins is introduced.
+See [Microsoft's interrupt-time documentation](https://learn.microsoft.com/en-us/windows/win32/sysinfo/interrupt-time).
+
+A standalone Dart 3.12.0 AOT executable compiled on Windows 11 from the
+same production Dart sources and the new `tool/platform_clock_probe.dart`
+then passed on both Windows versions (the transferred executable's SHA-256
+was verified) and the macOS version passed locally. Record/restart/verify
+covered 11 local calendar stamps: reference time and ±2 minutes, ±1 hour,
+±1 day, ±1 year, ±10 years. Each recovered a bounded positive same-boot
+elapsed age, and a mismatching operation stamp was refused. The Android
+probe uses a separate Flutter APK with the actual Dart source and
+unmodified `LocalBootClock.kt` BOOT_COUNT bridge. Both phases passed on
+distinct process IDs; the reproduced APK from the new build script also
+passed both phases. The test APK was uninstalled and the process exit
+verified. On Windows 11 the temporary SDK, extracted sources, build
+artifacts, scratch stamp, TEMP/TMP/PUB_CACHE were on Y: and the whole
+test-owned workspace was verified removed. Windows 10 received only
+the test executables, and its test-owned scratch directory was removed.
+
+Reproduce the Dart probe on a supported desktop host with its own
+native Dart SDK (use an isolated scratch directory; on Windows 11 use
+Y: or Z:):
+```sh
+dart compile exe -o /path/to/scratch/platform-clock-probe tool/platform_clock_probe.dart
+/path/to/scratch/platform-clock-probe record /path/to/scratch/stamp.json
+/path/to/scratch/platform-clock-probe verify /path/to/scratch/stamp.json
+```
+The scratch stamp contains local boot evidence and should not be shared.
+The Android-only standalone APK can be built with
+`scripts/build-platform-clock-probe-android.sh`; it has the separate
+package ID `network.veil.qa.clockplatformprobe`. On an authorized stand,
+start it, fully stop that package, start it again and check the two
+`XVEIL_CLOCK_PLATFORM` status lines. Then remove only that test package.
+
+The 151-test elapsed-clock/boot-witness/renewal/download regression
+passed; the final 25 focused tests and static analysis also passed.
+These synthetic calendar stamps do **not** change actual OS wall clocks
+or test the complete network protocol at those offsets. No primary xVeil
+app/profile, real certificate time, production seed, or release changed.

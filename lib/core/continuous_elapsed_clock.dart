@@ -35,22 +35,41 @@ ContinuousUptimeReader? _resolveContinuousReader() {
     }
     if (Platform.isWindows) {
       if (Abi.current() == Abi.windowsIA32) return null;
-      // Interrupt time includes the sleep bias. Use the precise API on the
-      // supported Windows 10/11 builds rather than the coarse tick count.
-      final read = DynamicLibrary.open('kernel32.dll')
-          .lookupFunction<
-            Void Function(Pointer<Uint64>),
-            void Function(Pointer<Uint64>)
-          >('QueryInterruptTimePrecise', isLeaf: true);
-      return () {
-        final result = calloc<Uint64>();
-        try {
-          read(result);
-          final ticks = result.value;
-          return ticks <= 0 ? null : Duration(microseconds: ticks ~/ 10);
-        } finally {
-          calloc.free(result);
+      final kernel = DynamicLibrary.open('kernel32.dll');
+      // Prefer the precise sleep-inclusive interrupt clock. Some Windows
+      // installations cannot resolve or call it from Dart FFI even though
+      // GetTickCount64 is available. Probe once before choosing a source.
+      try {
+        final read = kernel
+            .lookupFunction<
+              Void Function(Pointer<Uint64>),
+              void Function(Pointer<Uint64>)
+            >('QueryInterruptTimePrecise', isLeaf: true);
+        Duration? precise() {
+          final result = calloc<Uint64>();
+          try {
+            read(result);
+            final ticks = result.value;
+            return ticks <= 0 ? null : Duration(microseconds: ticks ~/ 10);
+          } finally {
+            calloc.free(result);
+          }
         }
+
+        if (precise() != null) return precise;
+      } catch (_) {
+        // Continue to the other documented sleep-inclusive boot clock.
+      }
+      // The coarser API is also monotonic across calendar adjustments and
+      // is the same source the native Veil suspend detector uses. Select it
+      // for the process lifetime, never mix the two counters mid-interval.
+      final ticks = kernel.lookupFunction<Uint64 Function(), int Function()>(
+        'GetTickCount64',
+        isLeaf: true,
+      );
+      return () {
+        final milliseconds = ticks();
+        return milliseconds <= 0 ? null : Duration(milliseconds: milliseconds);
       };
     }
     if (Platform.isLinux || Platform.isAndroid) {

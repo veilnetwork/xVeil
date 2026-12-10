@@ -1,3 +1,4 @@
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -81,9 +82,13 @@ void main() {
     expect(guard.continuous, isFalse);
   });
 
-  test('native macOS clock is available and advances', () async {
+  test('supported native continuous clock is available and advances', () async {
     final before = readContinuousUptime();
-    if (Platform.isMacOS) expect(before, isNotNull);
+    if (Platform.isMacOS ||
+        Platform.isAndroid ||
+        (Platform.isWindows && Abi.current() != Abi.windowsIA32)) {
+      expect(before, isNotNull);
+    }
     final elapsed = startContinuousElapsedClock();
     await Future<void>.delayed(const Duration(milliseconds: 30));
     final after = readContinuousUptime();
