@@ -34,6 +34,7 @@ import '../core/delegation_calendar_guard.dart';
 import '../core/ids.dart';
 import '../core/local_showing_clock.dart';
 import '../core/continuous_elapsed_clock.dart';
+import '../core/boot_session_clock_native.dart';
 import '../core/log.dart';
 import '../domain/clear_policy.dart';
 import '../domain/sovereign_recovery.dart';
@@ -735,10 +736,16 @@ class GroupService implements ArchiveGroups {
     this.deviceSyncBatchBytes = 3500,
     SpaceObservability? observability,
     DateTime Function()? now,
+    Future<BootSessionClock?> Function()? notificationBootClock,
+    Duration Function()? notificationElapsed,
     DelegationCalendarGuard? delegationCalendarGuard,
   }) : assert(deviceSyncBatchBytes > 0),
        assert(deviceSyncBatchBytes <= chunkedDeviceSyncBatchBytes),
        _wallClock = now ?? DateTime.now,
+       _notificationBootClockReader =
+           notificationBootClock ?? discoverNativeBootSessionClock,
+       _notificationElapsed =
+           notificationElapsed ?? startContinuousElapsedClock(),
        _delegationCalendar = delegationCalendarGuard ?? DelegationCalendarGuard(),
        _observability = observability ?? SpaceObservability() {
     _delegationCalendar.continuous;
@@ -9186,7 +9193,10 @@ class GroupService implements ArchiveGroups {
             lastPost != null &&
             (last == null || lastPost.orderedAtMs >= last.orderedAtMs);
         final notificationPolicy = await groupNotificationPolicy(gid);
-        final notificationMode = notificationPolicy.effectiveAt(DateTime.now());
+        final notificationNow = DateTime.fromMillisecondsSinceEpoch(
+          _clockNowMs(),
+        );
+        final notificationMode = notificationPolicy.effectiveAt(notificationNow);
         out.add((
           groupId: gid,
           name: state.name,
@@ -9200,7 +9210,7 @@ class GroupService implements ArchiveGroups {
           notificationMode: notificationMode,
           notificationUntil: notificationMode == NotificationMuteMode.all
               ? null
-              : notificationPolicy.until,
+              : notificationPolicy.displayUntilAt(notificationNow),
           preview: postIsLatest
               ? (lastPost.title.trim().isNotEmpty
                     ? lastPost.title
@@ -21040,6 +21050,40 @@ class GroupService implements ArchiveGroups {
   String _groupNotificationPolicyKey(NodeId groupId) =>
       'group.notification-policy.v1:${groupId.hex}';
 
+  final Future<BootSessionClock?> Function() _notificationBootClockReader;
+  late final Future<BootSessionClock?> _notificationBootClock =
+      _readNotificationBootClock();
+
+  Future<BootSessionClock?> _readNotificationBootClock() async {
+    try {
+      return await _notificationBootClockReader();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  final Duration Function() _notificationElapsed;
+  final _notificationPolicyTails = <String, Future<void>>{};
+  final _notificationDeadlines =
+      <String, ({String stored, Duration deadline})>{};
+
+  Duration _notificationRemaining(Duration deadline) {
+    final remaining = deadline - _notificationElapsed();
+    return remaining.isNegative ? Duration.zero : remaining;
+  }
+
+  void _rememberNotificationDeadline(
+    String gidHex,
+    String stored,
+    Duration deadline,
+  ) {
+    _notificationDeadlines.remove(gidHex);
+    _notificationDeadlines[gidHex] = (stored: stored, deadline: deadline);
+    while (_notificationDeadlines.length > 1024) {
+      _notificationDeadlines.remove(_notificationDeadlines.keys.first);
+    }
+  }
+
   /// Local notification policy for [groupId]. It remains in the encrypted
   /// identity store and is distinct from the CONTROL-LOG member mute, which is
   /// about posting rights. The old boolean key decodes as "nothing, forever".
@@ -21051,9 +21095,44 @@ class GroupService implements ArchiveGroups {
     final clear = mode == NotificationMuteMode.all || until == null;
     final stored = clear
         ? ''
-        : jsonEncode({'mode': mode.name, 'until': until.millisecondsSinceEpoch});
-    await _storeGroupNotificationPolicy(groupId, stored);
-    onGroupNotificationPolicyChanged?.call(groupId.hex, stored);
+        : jsonEncode({
+            'mode': mode.name,
+            'until': until.millisecondsSinceEpoch,
+          });
+    // Capture the requested duration before any asynchronous storage work.
+    final remaining = clear || until.isAtSameMomentAs(kMuteForever)
+        ? null
+        : until.difference(DateTime.fromMillisecondsSinceEpoch(_clockNowMs()));
+    final deadline = remaining == null
+        ? null
+        : _notificationElapsed() +
+              (remaining.isNegative ? Duration.zero : remaining);
+    if (_disposed) throw const DeviceSyncApplyDeferred();
+    await _serializedOn(_notificationPolicyTails, groupId.hex, () async {
+      if (_disposed) throw const DeviceSyncApplyDeferred();
+      var local = stored;
+      if (deadline != null && until != null) {
+        final boot = await _notificationBootClock;
+        final left = _notificationRemaining(deadline);
+        final stamp = BootElapsedStamp.observe(
+          boot,
+          until.millisecondsSinceEpoch,
+        );
+        if (stamp != null) {
+          local = jsonEncode({
+            'mode': mode.name,
+            'until': until.millisecondsSinceEpoch,
+            'localClock': stamp.toJson(),
+            'localRemainingUs': left.inMicroseconds,
+          });
+        }
+      }
+      await _storeGroupNotificationPolicy(groupId, local, deadline: deadline);
+      // Never put a local boot marker or process timer on the wire.
+      if (!_disposed) {
+        onGroupNotificationPolicyChanged?.call(groupId.hex, stored);
+      }
+    });
   }
 
   /// Fires after a LOCAL change of a group's notification policy, for my
@@ -21071,20 +21150,70 @@ class GroupService implements ArchiveGroups {
     } catch (_) {
       return;
     }
-    await _storeGroupNotificationPolicy(groupId, stored);
+    // Local evidence cannot be imported from another device, even when it
+    // claims the same calendar deadline.
+    var wire = stored;
+    try {
+      final decoded = jsonDecode(stored);
+      if (decoded is Map) {
+        wire = jsonEncode({'mode': decoded['mode'], 'until': decoded['until']});
+      }
+    } catch (_) {}
+    if (_disposed) throw const DeviceSyncApplyDeferred();
+    await _serializedOn(_notificationPolicyTails, groupId.hex, () async {
+      if (_disposed) throw const DeviceSyncApplyDeferred();
+      final current = await _storage.getSetting(
+        _groupNotificationPolicyKey(groupId),
+      );
+      // Duplicate journal projection is not a fresh local user action.
+      if (wire.isNotEmpty && current != null) {
+        try {
+          final decoded = jsonDecode(current);
+          if (decoded is Map &&
+              jsonEncode({
+                    'mode': decoded['mode'],
+                    'until': decoded['until'],
+                  }) ==
+                  wire) {
+            return;
+          }
+        } catch (_) {}
+      }
+      await _storeGroupNotificationPolicy(groupId, wire);
+    });
   }
 
   Future<void> _storeGroupNotificationPolicy(
     NodeId groupId,
-    String stored,
-  ) async {
+    String stored, {
+    Duration? deadline,
+  }) async {
+    if (_disposed) throw const DeviceSyncApplyDeferred();
     await _storage.putSetting(_groupNotificationPolicyKey(groupId), stored);
-    // Clear the legacy flag so it cannot shadow an explicit new policy.
+    _notificationDeadlines.remove(groupId.hex);
+    if (deadline != null && !_disposed) {
+      _rememberNotificationDeadline(groupId.hex, stored, deadline);
+    }
+    // Once admitted, finish both writes even if shutdown has started. The
+    // notification lane is drained before the identity's storage closes.
+    // Otherwise a legacy true flag could shadow an explicit clear.
     await _storage.putSetting('group.muted:${groupId.hex}', '');
-    changes.value++;
+    if (!_disposed) changes.value++;
   }
 
-  Future<NotificationMutePolicy> groupNotificationPolicy(NodeId groupId) async {
+  Future<NotificationMutePolicy> groupNotificationPolicy(NodeId groupId) =>
+      _disposed
+      ? Future.value(const NotificationMutePolicy.all())
+      : _serializedOn(
+          _notificationPolicyTails,
+          groupId.hex,
+          () => _readGroupNotificationPolicy(groupId),
+        );
+
+  Future<NotificationMutePolicy> _readGroupNotificationPolicy(
+    NodeId groupId,
+  ) async {
+    if (_disposed) return const NotificationMutePolicy.all();
     final raw = await _storage.getSetting(_groupNotificationPolicyKey(groupId));
     if (raw != null && raw.isNotEmpty) {
       try {
@@ -21094,9 +21223,35 @@ class GroupService implements ArchiveGroups {
             (candidate) => candidate.name == value['mode'],
             orElse: () => NotificationMuteMode.none,
           );
+          final expiry = value['until'] as int;
+          final until = DateTime.fromMillisecondsSinceEpoch(expiry);
+          final previous = _notificationDeadlines[groupId.hex];
+          var deadline = previous?.stored == raw ? previous?.deadline : null;
+          if (deadline == null &&
+              mode != NotificationMuteMode.all &&
+              !until.isAtSameMomentAs(kMuteForever)) {
+            final stamp = BootElapsedStamp.parse(value['localClock']);
+            final durationUs = value['localRemainingUs'];
+            if (stamp != null && durationUs is int && durationUs >= 0) {
+              final age = stamp.age(await _notificationBootClock, expiry);
+              if (age != null) {
+                final left = Duration(microseconds: durationUs) - age;
+                deadline =
+                    _notificationElapsed() +
+                    (left.isNegative ? Duration.zero : left);
+                if (!_disposed) {
+                  _rememberNotificationDeadline(groupId.hex, raw, deadline);
+                }
+              }
+            }
+          }
+          final observed = deadline;
           return NotificationMutePolicy(
             mode: mode,
-            until: DateTime.fromMillisecondsSinceEpoch(value['until'] as int),
+            until: until,
+            localRemaining: observed == null
+                ? null
+                : () => _notificationRemaining(observed),
           );
         }
       } catch (_) {
@@ -21123,7 +21278,9 @@ class GroupService implements ArchiveGroups {
   }
 
   Future<bool> isGroupMuted(NodeId groupId) async =>
-      (await groupNotificationPolicy(groupId)).effectiveAt(DateTime.now()) !=
+      (await groupNotificationPolicy(
+        groupId,
+      )).effectiveAt(DateTime.fromMillisecondsSinceEpoch(_clockNowMs())) !=
       NotificationMuteMode.all;
 
   // ── Device group (multi-device epic, doc/MULTIDEVICE-DESIGN.md) ──────────
@@ -25014,6 +25171,7 @@ class GroupService implements ArchiveGroups {
     if (_disposed) return;
     _syncBundleReads.close();
     _syncBundleDeferred.clear();
+    _notificationDeadlines.clear();
     _disposed = true;
     _spaceJoins.stopMaintenance();
     _spaceDeletionMaintenanceTimer?.cancel();
@@ -25068,6 +25226,7 @@ class GroupService implements ArchiveGroups {
         ?_devicePublicationPending,
         ..._mutationTails.values,
         ..._groupReadTails.values,
+        ..._notificationPolicyTails.values,
         ..._spaceShowingTails.values,
         ..._groupCallSendTails.values,
         ..._groupHeartbeatTails.values,

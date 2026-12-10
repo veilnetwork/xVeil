@@ -14,6 +14,7 @@ import 'package:xveil/data/storage/hv_kv_log_store.dart';
 import 'package:xveil/data/storage/hv_native.dart';
 import 'package:xveil/core/delegation_calendar_guard.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/core/boot_session_clock_native.dart';
 import 'package:xveil/crypto/blake3.dart';
 import 'package:xveil/data/node/space_discovery_transport.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart' as material;
@@ -71,6 +72,7 @@ import 'package:xveil/state/group_epoch_service.dart';
 import 'package:xveil/state/group_service_providers.dart';
 import 'package:xveil/state/space_observability.dart';
 
+import 'support/clock_stand_cases.dart';
 import 'support/fake_hv_container.dart';
 import 'support/queued_snapshot_probe.dart';
 
@@ -13002,6 +13004,177 @@ void main() {
     expect(await there.groupClearPolicy(gid), chosen,
         reason: 'a value this build does not know replaced a real one');
   });
+
+  test(
+    'clock stand: local group mute follows elapsed duration across jumps and reopen',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final baseline = DateTime.utc(2026, 12, 9);
+      var wall = baseline;
+      var uptime = const Duration(hours: 2);
+      var elapsed = Duration.zero;
+      var marker = List.filled(64, 'a').join();
+      Future<BootSessionClock?> boot() async =>
+          BootSessionClock(marker, () => uptime);
+      GroupService service() => GroupService(
+        storage,
+        _FakeSigner(owner),
+        now: () => wall,
+        notificationElapsed: () => elapsed,
+        notificationBootClock: boot,
+      );
+      var here = service();
+      addTearDown(() => here.dispose());
+      final gid = _id(0x21);
+      final until = baseline.add(const Duration(hours: 8));
+      final sent = <String>[];
+      here.onGroupNotificationPolicyChanged = (_, value) => sent.add(value);
+      await here.setGroupNotificationPolicy(
+        gid,
+        NotificationMuteMode.mentionsOnly,
+        until,
+      );
+      expect(jsonDecode(sent.single), {
+        'mode': 'mentionsOnly',
+        'until': until.millisecondsSinceEpoch,
+      });
+      final policy = await here.groupNotificationPolicy(gid);
+      for (final seconds in clockStandOffsets) {
+        wall = baseline.add(Duration(seconds: seconds));
+        expect(policy.effectiveAt(wall), NotificationMuteMode.mentionsOnly);
+        expect(policy.displayUntilAt(wall), wall.add(const Duration(hours: 8)));
+        expect(await here.isGroupMuted(gid), isTrue);
+      }
+
+      // Replaying the same preference does not discard a measured duration.
+      await here.applyMirroredGroupNotificationPolicy(gid.hex, sent.single);
+      expect(await here.isGroupMuted(gid), isTrue);
+      uptime += const Duration(hours: 7);
+      elapsed += const Duration(hours: 7);
+      wall = baseline.subtract(const Duration(days: 3650));
+      expect(policy.displayUntilAt(wall), wall.add(const Duration(hours: 1)));
+      await here.dispose();
+
+      // Same OS boot, different process elapsed origin. The saved boot evidence
+      // preserves the original duration, not a new eight hours from reopen.
+      elapsed = Duration.zero;
+      here = service();
+      expect(await here.isGroupMuted(gid), isTrue);
+      final reopened = await here.groupNotificationPolicy(gid);
+      expect(reopened.displayUntilAt(wall), wall.add(const Duration(hours: 1)));
+      elapsed += const Duration(hours: 1);
+      uptime += const Duration(hours: 1);
+      expect(reopened.effectiveAt(wall), NotificationMuteMode.all);
+      expect(await here.isGroupMuted(gid), isFalse);
+      wall = baseline.subtract(const Duration(days: 3650));
+      expect(await here.isGroupMuted(gid), isFalse);
+      await here.dispose();
+      elapsed = Duration.zero;
+      here = service();
+      expect(await here.isGroupMuted(gid), isFalse);
+
+      // With a different boot we cannot claim elapsed continuity. Only the
+      // existing calendar fallback is available.
+      await here.dispose();
+      marker = List.filled(64, 'b').join();
+      uptime = Duration.zero;
+      elapsed = Duration.zero;
+      here = service();
+      wall = until.add(const Duration(minutes: 1));
+      expect(await here.isGroupMuted(gid), isFalse);
+    },
+  );
+
+  test(
+    'clock stand: no boot evidence uses process duration and mirror stays legacy',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final baseline = DateTime.utc(2026, 12, 9);
+      var wall = baseline;
+      var tick = Duration.zero;
+      final here = GroupService(
+        storage,
+        _FakeSigner(owner),
+        now: () => wall,
+        notificationElapsed: () => tick,
+        notificationBootClock: () async => throw StateError('not available'),
+      );
+      addTearDown(here.dispose);
+      final gid = _id(0x22);
+      final until = wall.add(const Duration(hours: 1));
+      await here.setGroupNotificationPolicy(
+        gid,
+        NotificationMuteMode.none,
+        until,
+      );
+      wall = baseline.add(const Duration(days: 3650));
+      expect(await here.isGroupMuted(gid), isTrue);
+      tick += const Duration(hours: 1);
+      expect(await here.isGroupMuted(gid), isFalse);
+      wall = baseline.subtract(const Duration(days: 3650));
+      expect(await here.isGroupMuted(gid), isFalse);
+
+      // A distinct mirrored selection has no local elapsed authority. Keep its
+      // existing interpretation, then allow an explicit local replacement.
+      await here.applyMirroredGroupNotificationPolicy(
+        gid.hex,
+        jsonEncode({
+          'mode': 'mentionsOnly',
+          'until': until.millisecondsSinceEpoch + 1,
+        }),
+      );
+      expect(await here.isGroupMuted(gid), isTrue);
+      wall = until.add(const Duration(seconds: 1));
+      expect(await here.isGroupMuted(gid), isFalse);
+      await here.setGroupMuted(gid, true);
+      expect(await here.isGroupMuted(gid), isTrue);
+      await here.setGroupMuted(gid, false);
+      expect(await here.isGroupMuted(gid), isFalse);
+    },
+  );
+
+  test(
+    'clock stand: closing the group service cancels an uncommitted local mute',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final entered = Completer<void>();
+      final boot = Completer<BootSessionClock?>();
+      final here = GroupService(
+        storage,
+        _FakeSigner(owner),
+        notificationBootClock: () {
+          entered.complete();
+          return boot.future;
+        },
+      );
+      addTearDown(here.dispose);
+      final gid = _id(0x23);
+      final pending = here.setGroupNotificationPolicy(
+        gid,
+        NotificationMuteMode.none,
+        DateTime.now().add(const Duration(hours: 1)),
+      );
+      final result = expectLater(
+        pending,
+        throwsA(isA<DeviceSyncApplyDeferred>()),
+      );
+      await entered.future;
+      final closing = here.dispose();
+      boot.complete(null);
+      await result;
+      await closing;
+      expect(
+        await storage.getSetting('group.notification-policy.v1:${gid.hex}'),
+        isNull,
+      );
+    },
+  );
 
   test("a group's mute reaches my other devices", () async {
     final storage = FakeHvContainer().storage();

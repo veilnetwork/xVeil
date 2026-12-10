@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/ids.dart';
+import '../core/boot_session_clock.dart';
 import '../core/async_tasks.dart';
 import '../core/log.dart';
 import '../data/storage/message_batch_store.dart';
@@ -217,6 +218,7 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
     storage,
     signer,
     now: wallClock,
+    notificationBootClock: discoverBootSessionClock,
     delegationCalendarGuard: ref.read(delegationCalendarGuardProvider),
     epochService: GroupEpochService(epochCrypto),
     ourCertVersion: 1,

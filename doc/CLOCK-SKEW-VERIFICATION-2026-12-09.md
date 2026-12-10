@@ -2397,3 +2397,28 @@ File identity/version validation remains subject to the filesystem's
 available evidence; this is not proof of atomic consistency across
 arbitrary concurrent writes. Signed certificate validity and
 freshness/expiry policy are unchanged.
+
+### Local timed notification policy for groups and Spaces
+
+A newly selected local notification mute now measures its requested interval
+using continuous elapsed time. The old calendar end date is retained in the
+encrypted preference and in the existing device-sync payload. When local
+boot evidence is available, its elapsed age also survives an application
+restart within that boot. The active policy cannot be prolonged or shortened
+by a calendar correction during that interval. A corrected local display
+date describes the remaining duration; the stored original date is not
+rewritten. The forever setting continues to last until explicitly cleared.
+Local boot evidence is never published in the group notification journal.
+Duplicate mirrors of the same legacy preference do not reset a measured
+interval; distinct mirrored values keep the existing v1 calendar semantics.
+This concerns notification presentation only, not group posting rights.
+
+Three new service regressions cover the 14 signed offsets, same-boot
+reopen (including after expiration), missing boot evidence, unchanged
+legacy mirroring and cancellation before persistence during identity
+shutdown. The existing two group service regressions and 175 notification,
+UI and API regressions passed (180 total); static analysis clean.
+No wire format, native dependency or OS clock changes. A different boot
+without trustworthy continuity still falls back to the stored date.
+The analogous private-chat timed mute and synchronization of duration
+across independently clocked devices are not covered by this cycle.

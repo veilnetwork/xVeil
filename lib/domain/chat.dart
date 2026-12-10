@@ -21,17 +21,46 @@ final DateTime kMuteForever = DateTime.utc(9999);
 enum NotificationMuteMode { all, mentionsOnly, none }
 
 class NotificationMutePolicy {
-  const NotificationMutePolicy({required this.mode, this.until});
+  const NotificationMutePolicy({
+    required this.mode,
+    this.until,
+    Duration Function()? localRemaining,
+  }) : // Public named argument with a private callback.
+       // ignore: prefer_initializing_formals
+       _localRemaining = localRemaining;
 
   const NotificationMutePolicy.all()
     : mode = NotificationMuteMode.all,
-      until = null;
+      until = null,
+      _localRemaining = null;
 
   final NotificationMuteMode mode;
   final DateTime? until;
 
-  bool activeAt(DateTime now) =>
-      mode != NotificationMuteMode.all && until != null && now.isBefore(until!);
+  /// Only local elapsed evidence, never copied into a synchronized policy.
+  final Duration Function()? _localRemaining;
+
+  bool activeAt(DateTime now) {
+    if (mode == NotificationMuteMode.all || until == null) return false;
+    if (until!.isAtSameMomentAs(kMuteForever)) return true;
+    final remaining = _localRemaining?.call();
+    return remaining == null ? now.isBefore(until!) : remaining > Duration.zero;
+  }
+
+  /// The stored date is unchanged. When a local elapsed interval survived a
+  /// calendar correction, show its equivalent end date on the current clock.
+  DateTime? displayUntilAt(DateTime now) {
+    final original = until;
+    final remaining = _localRemaining?.call();
+    if (original == null || remaining == null || remaining <= Duration.zero) {
+      return original;
+    }
+    final projected = now.add(remaining);
+    return now.isBefore(original) &&
+            projected.difference(original).abs() < const Duration(seconds: 1)
+        ? original
+        : projected;
+  }
 
   NotificationMuteMode effectiveAt(DateTime now) =>
       activeAt(now) ? mode : NotificationMuteMode.all;

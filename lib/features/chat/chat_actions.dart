@@ -502,12 +502,14 @@ String notificationMutePolicyLabel(
   NotificationMutePolicy policy,
 ) {
   final l = AppL10n.of(context);
-  final mode = policy.effectiveAt(DateTime.now());
+  final now = DateTime.now();
+  final mode = policy.effectiveAt(now);
   if (mode == NotificationMuteMode.all) return l.notificationsEnabled;
-  final until = policy.until!.isAtSameMomentAs(kMuteForever)
+  final end = policy.displayUntilAt(now)!;
+  final until = end.isAtSameMomentAs(kMuteForever)
       ? l.muteForever
-      : '${MaterialLocalizations.of(context).formatShortDate(policy.until!.toLocal())} '
-            '${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(policy.until!.toLocal()))}';
+      : '${MaterialLocalizations.of(context).formatShortDate(end.toLocal())} '
+            '${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(end.toLocal()))}';
   return mode == NotificationMuteMode.mentionsOnly
       ? l.notificationMuteCurrentMentionsOnly(until)
       : l.notificationMuteCurrentNone(until);
