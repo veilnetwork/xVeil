@@ -31,6 +31,7 @@ import '../data/storage/file_store.dart'
 import '../data/storage/storage.dart';
 import '../data/storage/local_history_retention_clock.dart';
 import '../data/storage/local_notification_clock.dart';
+import '../data/storage/local_history_media_window.dart';
 import '../data/storage/message_batch_store.dart';
 import '../data/storage/message_rows_reader.dart';
 import '../data/transport/veil_mailbox.dart' show MailboxPeerUnresolved;
@@ -191,6 +192,7 @@ class MessagingService {
     DateTime Function()? retryNow,
     Future<BootSessionClock?> Function()? downloadBootClock,
     LocalHistoryRetentionClock? notificationClock,
+    LocalHistoryRetentionClock? historyMediaClock,
     Duration? contentReRequestInterval,
     Duration? contentPacing,
     int? contentServeBatch,
@@ -220,6 +222,9 @@ class MessagingService {
            downloadBootClock ?? discoverNativeBootSessionClock,
        _notificationClock = LocalNotificationClock(
          notificationClock ?? LocalHistoryRetentionClock(wallClock: now),
+       ),
+       _heavyHistoryMediaWindow = LocalHistoryMediaWindow(
+         historyMediaClock ?? LocalHistoryRetentionClock(wallClock: now),
        ),
        _contentReRequestInterval =
            contentReRequestInterval ?? const Duration(seconds: 20),
@@ -266,6 +271,7 @@ class MessagingService {
   final DateTime Function() _retryNow;
   final Future<BootSessionClock?> Function() _downloadBootClockReader;
   final LocalNotificationClock _notificationClock;
+  final LocalHistoryMediaWindow _heavyHistoryMediaWindow;
 
   static DateTime Function() _startRetryClock() => startElapsedClock();
 

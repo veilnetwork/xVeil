@@ -15,11 +15,10 @@
 
 import 'device_sync.dart';
 
-/// Until when (ms since epoch) this device pulls every file of the history it
-/// is receiving, not only those under its auto-download size — the person's
-/// answer to "heavy media too?" when the device joined an identity. Absent or
-/// past: the ordinary policy decides. Bounded so a one-time choice about a
-/// history copy does not become a standing rule for every future file.
+/// Local choice to pull large files while receiving history during device
+/// linking. Legacy values are epoch-ms deadlines; new values are a versioned
+/// elapsed observation. Absent, expired or unconfirmed continuity: the
+/// ordinary auto-download policy decides. This is never a portable grant.
 const kHeavyHistoryMediaUntilKey = 'device.history.heavy_until.v1';
 
 /// How long that answer holds after the device joins.

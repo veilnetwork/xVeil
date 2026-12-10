@@ -11,10 +11,13 @@ import 'package:xveil/state/device_history_backfill.dart'
     show deviceMirrorOf, prepareDeviceMirror;
 import 'package:xveil/domain/device_history_ask.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/core/boot_session_clock_native.dart';
 import 'package:xveil/core/error_journal.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
+import 'package:xveil/data/storage/local_history_media_window.dart';
+import 'package:xveil/data/storage/local_history_retention_clock.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/domain/call_log.dart';
 import 'package:xveil/domain/call_signal.dart';
@@ -27,6 +30,8 @@ import 'package:xveil/state/device_sync_bridge.dart';
 import 'package:xveil/state/call_log.dart';
 import 'package:xveil/state/device_settings_sync.dart';
 import 'package:xveil/state/messaging.dart';
+
+import 'support/clock_stand_cases.dart';
 
 NodeId _id(int s) => NodeId(Uint8List.fromList(List.filled(32, s)));
 
@@ -815,6 +820,134 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(pulled, ['feed0001'], reason: 'asked for, then the answer lapsed');
   });
+
+  test(
+    'clock stand: large history media stays opted in for 24 actual hours only',
+    () async {
+      final me = _id(1), peer = _id(2);
+      final backing = FakeKvLogStore();
+      final storage = HiddenVolumeStorage.fromStore(backing);
+      addTearDown(storage.close);
+      await storage.upsertContact(Contact(nodeId: peer));
+      final reference = DateTime.utc(2026, 12, 10);
+      var wall = reference;
+      var uptime = const Duration(hours: 2);
+      var bootMarker = 'a';
+      LocalHistoryRetentionClock clock() => LocalHistoryRetentionClock(
+        wallClock: () => wall,
+        bootClock: BootSessionClock(bootMarker * 64, () => uptime),
+      );
+      final window = LocalHistoryMediaWindow(clock());
+      await storage.putSetting(
+        kHeavyHistoryMediaUntilKey,
+        window.encodeChoice(true),
+      );
+      final pulled = <String>[];
+      Future<MessagingService> openService() async {
+        final service = MessagingService(
+          _Noop(me),
+          storage,
+          now: () => wall,
+          historyMediaClock: clock(),
+        )..start();
+        await service.setFileDownloadPolicy(
+          service.fileDownloadPolicy.copyWith(autoMaxBytes: 50000),
+        );
+        service.deviceContentPull = (cid) async => pulled.add(cid);
+        return service;
+      }
+
+      var svc = await openService();
+      addTearDown(() => svc.dispose());
+      var sequence = 0;
+      Future<String> mirror({int bytes = 5000000}) async {
+        final id = 'file-${sequence++}';
+        final cid = sequence.toRadixString(16).padLeft(8, '0');
+        expect(
+          await svc.applyMirroredMessage(
+            peer: peer,
+            msgId: id,
+            direction: MessageDirection.incoming,
+            body: '$id.mp4',
+            tsMs: 7000 + sequence,
+            fileContentId: cid,
+            fileName: '$id.mp4',
+            fileSize: bytes,
+          ),
+          isTrue,
+        );
+        await pumpEventQueue();
+        return cid;
+      }
+
+      final expected = <String>[];
+      for (final seconds in clockStandOffsets) {
+        wall = reference.add(Duration(seconds: seconds));
+        expected.add(await mirror());
+      }
+      expect(pulled, expected);
+      uptime += const Duration(hours: 23);
+      wall = reference.add(const Duration(days: 3650));
+      await svc.dispose();
+      svc = await openService();
+      expected.add(await mirror());
+      expect(pulled, expected);
+      uptime += const Duration(hours: 1);
+      wall = reference.subtract(const Duration(days: 3650));
+      await mirror();
+      expected.add(await mirror(bytes: 1000));
+      expect(
+        pulled,
+        expected,
+        reason: 'large opt-in expired; normal downloads still work',
+      );
+
+      // A different boot supplies no reliable elapsed age for the old choice.
+      await svc.dispose();
+      uptime = Duration.zero;
+      bootMarker = 'b';
+      svc = await openService();
+      await mirror();
+      expect(pulled, expected);
+
+      // A new local selection is a fresh interval. An explicit opt-out clears
+      // the old preference immediately rather than inheriting a prior choice.
+      final current = LocalHistoryMediaWindow(clock());
+      await storage.putSetting(
+        kHeavyHistoryMediaUntilKey,
+        current.encodeChoice(true),
+      );
+      expected.add(await mirror());
+      await storage.putSetting(
+        kHeavyHistoryMediaUntilKey,
+        current.encodeChoice(false),
+      );
+      await mirror();
+      expect(pulled, expected);
+    },
+  );
+
+  test(
+    'legacy heavy history choice never claims more than its original window',
+    () {
+      final baseline = DateTime.utc(2026, 12, 10);
+      var wall = baseline;
+      final window = LocalHistoryMediaWindow(
+        LocalHistoryRetentionClock(wallClock: () => wall),
+      );
+      final legacy =
+          '${baseline.add(kHeavyHistoryMediaWindow).millisecondsSinceEpoch}';
+      expect(window.active(legacy), isTrue);
+      wall = baseline.subtract(const Duration(days: 3650));
+      expect(window.active(legacy), isFalse);
+      wall = baseline.add(kHeavyHistoryMediaWindow);
+      expect(window.active(legacy), isFalse);
+      expect(window.active('9223372036854775807'), isFalse);
+      expect(window.active('-9223372036854775808'), isFalse);
+      expect(window.active('{"v":2,"clock":{}}'), isFalse);
+      expect(window.active(''), isFalse);
+    },
+  );
 
   test('a mirrored message keeps its (author, seq), and our own sent rows '
       'never count toward the peer\'s high-water', () async {

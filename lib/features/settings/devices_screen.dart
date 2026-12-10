@@ -20,6 +20,8 @@ import '../../core/ids.dart';
 import '../../core/qr_payload.dart';
 import '../../state/messaging_providers.dart';
 import '../../data/transport/device_pairing_lan.dart';
+import '../../data/storage/local_history_media_window.dart';
+import '../../data/storage/local_history_retention_clock.dart';
 import '../../data/veil_stack.dart';
 import '../../data/transport/device_link_invite.dart';
 import '../../data/node/identity_config_fields.dart';
@@ -2372,12 +2374,12 @@ class _TargetLinkSheetState extends State<_TargetLinkSheet> {
         throw StateError('admission rejected');
       }
       _token.clear();
-      if (_heavyMedia) {
-        await widget.service.storage.putSetting(
-          kHeavyHistoryMediaUntilKey,
-          '${DateTime.now().add(kHeavyHistoryMediaWindow).millisecondsSinceEpoch}',
-        );
-      }
+      await widget.service.storage.putSetting(
+        kHeavyHistoryMediaUntilKey,
+        LocalHistoryMediaWindow(
+          LocalHistoryRetentionClock(),
+        ).encodeChoice(_heavyMedia),
+      );
       // The admission is on disk, so it survives the restart; the node comes
       // back as the identity the token names and takes the snapshot then.
       if (needsRestart) {

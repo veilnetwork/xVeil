@@ -559,12 +559,10 @@ class _MessagingDeviceMirror {
 
   /// Whether the person asked, when this device joined, for the heavy media of
   /// the history too — and that answer still holds.
-  Future<bool> _heavyHistoryWanted() async {
-    final until = int.tryParse(
-      await _owner._storage.getSetting(kHeavyHistoryMediaUntilKey) ?? '',
-    );
-    return until != null && until > _owner._now().millisecondsSinceEpoch;
-  }
+  Future<bool> _heavyHistoryWanted() async =>
+      _owner._heavyHistoryMediaWindow.active(
+        await _owner._storage.getSetting(kHeavyHistoryMediaUntilKey),
+      );
 
   // Active work only, not a cache of completed applies. A live mirror and a
   // folded/history copy can both see a missing row before append is visible.

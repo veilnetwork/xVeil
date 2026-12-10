@@ -2472,3 +2472,27 @@ participants, and the subsequent cold history check passed. All stand
 worker and relay processes exited. This is independent application clock
 injection over actual native transport, not independent OS clocks or new
 signed certificate validity policy. No dependency change or release.
+
+### Local large-history-media choice
+
+The one-time device-link option for large history attachments now stores a
+versioned local elapsed observation and measures its fixed 24-hour window
+against the same boot/process evidence used for local history age. Forward
+or backward wall-clock corrections cannot change the measured window.
+Same-boot application restart retains the remaining interval. If continuity
+is unavailable on another boot, the ordinary size/download policy applies
+instead of creating another 24 hours. Selecting the option again starts a
+new interval; explicitly leaving it off clears the old choice. Legacy
+numeric values remain readable with a conservative maximum 24-hour
+remaining calendar interval; they cannot establish elapsed continuity.
+An older reader encountering the new local record falls back to ordinary
+download policy. No wire format, membership, content authorization or
+signed history-expiry predicate changed.
+
+Two new tests exercise the actual mirrored-message/download decision over
+all 14 clock offsets, same-boot service reopen, exact 24-hour boundary,
+normal small downloads after expiry, different-boot fallback, a new local
+selection, opt-out, and malformed/legacy values. The selected device
+sync, own-history, backfill, linking, and settings-screen regression ran
+287 tests with zero failures in 60 seconds; analyzer clean. No OS clock
+changes, native dependency changes, production seed changes or release.
