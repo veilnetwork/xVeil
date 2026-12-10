@@ -15122,6 +15122,145 @@ void main() {
     },
   );
 
+  test(
+    'owner checkpoint persists in the admitted journal across calendars, compaction and restart',
+    () async {
+      final firstStore = _ControlledGroupWriteStorage();
+      final secondStore = FakeHvContainer().storage();
+      await firstStore.open(password: 'pw', createIfMissing: true);
+      await secondStore.open(password: 'pw', createIfMissing: true);
+      addTearDown(firstStore.close);
+      addTearDown(secondStore.close);
+      final base = DateTime.utc(2026, 12, 9).millisecondsSinceEpoch;
+      final decade = const Duration(days: 3650).inMilliseconds;
+      var wall = base + decade;
+      final primary = GroupService(firstStore, _FakeSigner(owner))
+        ..debugWallClockMs = () => wall;
+      final secondary = GroupService(secondStore, _FakeSigner(bob))
+        ..debugWallClockMs = () => base - decade;
+      addTearDown(primary.dispose);
+      addTearDown(secondary.dispose);
+      expect(await primary.linkDevice(bob, sovereign: sovereign), isTrue);
+      final gid = NodeId.fromHex((await primary.deviceGroupIdHex())!);
+      expect(
+        await primary.appendDraftDevicePreferenceRevision('locale', 'ru'),
+        isTrue,
+      );
+      expect(
+        await primary.readDraftDevicePreferenceCheckpoint('locale'),
+        isNull,
+      );
+      final otherSigner = _FakeSovereign(carol);
+      addTearDown(otherSigner.close);
+      expect(
+        await primary.appendDraftDevicePreferenceCheckpoint(
+          'locale',
+          otherSigner,
+        ),
+        isNull,
+      );
+      firstStore.failNextGroupWrite = true;
+      expect(
+        await primary.appendDraftDevicePreferenceCheckpoint(
+          'locale',
+          sovereign,
+        ),
+        isNull,
+      );
+      expect(
+        await primary.readDraftDevicePreferenceCheckpoint('locale'),
+        isNull,
+      );
+      final proof = (await primary.appendDraftDevicePreferenceCheckpoint(
+        'locale',
+        sovereign,
+      ))!;
+      expect(proof.value, 'ru');
+      final count = (await primary.messagesOf(
+        gid,
+        applyLocalRetention: false,
+      )).length;
+      expect(
+        (await primary.appendDraftDevicePreferenceCheckpoint(
+          'locale',
+          sovereign,
+        ))?.toBody(),
+        proof.toBody(),
+      );
+      expect(
+        (await primary.messagesOf(gid, applyLocalRetention: false)).length,
+        count,
+      );
+      wall = base - decade;
+      expect(await primary.compactStateLogs(gid), isNotNull);
+      final reopened = GroupService(firstStore, _FakeSigner(owner))
+        ..debugWallClockMs = () => base;
+      addTearDown(reopened.dispose);
+      expect(
+        (await reopened.readDraftDevicePreferenceCheckpoint(
+          'locale',
+        ))?.toBody(),
+        proof.toBody(),
+      );
+      expect(
+        await secondary.ingestSnapshot(
+          reopened.snapshotJson((await reopened.load(gid))!),
+        ),
+        isTrue,
+      );
+      expect(await secondary.adoptDeviceGroup(gid), isTrue);
+      expect(
+        (await secondary.readDraftDevicePreferenceCheckpoint(
+          'locale',
+        ))?.toBody(),
+        proof.toBody(),
+      );
+      expect(
+        await secondary.appendDraftDevicePreferenceRevision('locale', 'en'),
+        isTrue,
+      );
+      expect(
+        await secondary.readDraftDevicePreferenceCheckpoint('locale'),
+        isNull,
+      );
+      expect(
+        await reopened.ingestSnapshot(
+          secondary.snapshotJson((await secondary.load(gid))!),
+        ),
+        isTrue,
+      );
+      expect(
+        await reopened.readDraftDevicePreferenceCheckpoint('locale'),
+        isNull,
+      );
+      final replacement = (await reopened.appendDraftDevicePreferenceCheckpoint(
+        'locale',
+        sovereign,
+      ))!;
+      expect(replacement.value, 'en');
+      expect(await reopened.linkDevice(carol, sovereign: sovereign), isTrue);
+      expect(
+        await reopened.readDraftDevicePreferenceCheckpoint('locale'),
+        isNull,
+      );
+      final stored = await reopened.messagesOf(gid, applyLocalRetention: false);
+      expect(stored.any((row) => row.body == proof.toBody()), isTrue);
+      expect(stored.any((row) => row.body == replacement.toBody()), isTrue);
+      expect(
+        (await reopened.devicePreferenceCausalState('locale')).admittedCount,
+        2,
+      );
+      // Checkpoint evidence never changes the active v1 bridge state.
+      expect(
+        (await reopened.deviceSyncState()).containsKey((
+          DeviceSyncKind.settingSet,
+          'locale',
+        )),
+        isFalse,
+      );
+    },
+  );
+
   test('validated journal reports a deferred ordinary setting after clock correction',
       () async {
     final storage = FakeHvContainer().storage();

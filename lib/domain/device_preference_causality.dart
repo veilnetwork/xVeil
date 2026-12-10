@@ -246,6 +246,117 @@ final class DevicePreferenceCheckpointProposal {
     ),
   );
 
+  static const int maxSignatureBytes = 16384;
+  static const int maxBodyBytes = 32768;
+
+  /// Draft durable representation. The ordinary device journal admits the
+  /// enclosing row; this body still needs the separate owner proof and an
+  /// exact current frontier check before anyone can use it as evidence.
+  String toBody() {
+    if (_signature.isEmpty || _signature.length > maxSignatureBytes) {
+      throw const FormatException('invalid checkpoint signature length');
+    }
+    return jsonEncode({
+      'v': 2,
+      'k': 'preferenceCheckpoint',
+      'id': key,
+      'ts': displayDateMs,
+      'p': {
+        'group': groupId,
+        'context': controlContext,
+        'winner': winnerId,
+        'value': value,
+        'frontier': frontier,
+        'signature': base64Encode(_signature),
+      },
+    });
+  }
+
+  static DevicePreferenceCheckpointProposal? fromBody(String body) {
+    if (body.length > maxBodyBytes || utf8.encode(body).length > maxBodyBytes) {
+      return null;
+    }
+    try {
+      final data = jsonDecode(body);
+      if (data is! Map ||
+          data.length != 5 ||
+          data['v'] is! int ||
+          data['v'] != 2 ||
+          data['k'] != 'preferenceCheckpoint' ||
+          data['id'] is! String ||
+          data['ts'] is! int ||
+          data['p'] is! Map) {
+        return null;
+      }
+      final key = data['id'] as String;
+      final displayDateMs = data['ts'] as int;
+      final payload = data['p'] as Map;
+      final groupId = payload['group'];
+      final controlContext = payload['context'];
+      final winnerId = payload['winner'];
+      final value = payload['value'];
+      final frontier = payload['frontier'];
+      final signature = payload['signature'];
+      if (payload.length != 6 ||
+          groupId is! String ||
+          !DevicePreferenceChange._hash.hasMatch(groupId) ||
+          controlContext is! String ||
+          !DevicePreferenceChange._hash.hasMatch(controlContext) ||
+          winnerId is! String ||
+          !DevicePreferenceChange._hash.hasMatch(winnerId) ||
+          value is! String ||
+          !DevicePreferenceChange._validKeyValue(key, value) ||
+          !DevicePreferenceChange._validDate(displayDateMs) ||
+          frontier is! List ||
+          frontier.isEmpty ||
+          frontier.length > DevicePreferenceChange.maxParents ||
+          frontier.any(
+            (id) => id is! String || !DevicePreferenceChange._hash.hasMatch(id),
+          ) ||
+          frontier.toSet().length != frontier.length ||
+          !frontier.contains(winnerId) ||
+          signature is! String) {
+        return null;
+      }
+      final signatureBytes = base64Decode(signature);
+      if (signatureBytes.isEmpty || signatureBytes.length > maxSignatureBytes) {
+        return null;
+      }
+      final proposal = DevicePreferenceCheckpointProposal._(
+        groupId: groupId,
+        controlContext: controlContext,
+        key: key,
+        winnerId: winnerId,
+        value: value,
+        displayDateMs: displayDateMs,
+        frontier: List.unmodifiable(frontier.cast<String>().toList()..sort()),
+        signature: signatureBytes,
+      );
+      // The same evidence has one stored spelling, including field ordering,
+      // frontier ordering and base64. No aliasing via duplicate JSON keys.
+      return proposal.toBody() == body ? proposal : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static DevicePreferenceCheckpointProposal? fromAdmittedRow(GroupMessage row) {
+    final proposal = fromBody(row.body);
+    if (proposal == null ||
+        row.groupId.hex != proposal.groupId ||
+        row.seq < 0 ||
+        row.attachment != null ||
+        row.replyTo != null ||
+        row.editOf != null ||
+        row.deleteOf != null ||
+        row.customEmoji.isNotEmpty ||
+        row.channelId != null ||
+        row.spacePostId != null) {
+      return null;
+    }
+    return proposal;
+  }
+
   DevicePreferenceCheckpointProposal withSignature(Uint8List signature) =>
       DevicePreferenceCheckpointProposal._(
         groupId: groupId,

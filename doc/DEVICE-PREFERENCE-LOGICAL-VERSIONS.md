@@ -47,15 +47,23 @@ of records is not treated as a usable state by silently truncating history.
    linked-device admission model, not time from an arbitrary peer, establish
    the authority for a checkpoint. Verify checkpoints and convergence on the
    ordinary signed journal path before releasing an implementation.
-   The read-only checkpoint proposal now binds the exact signed manifest and
+   The checkpoint proposal now binds the exact signed manifest and
    accepted owner-control set, preference key, complete frontier, selected
    revision and its display metadata. Preparing it requires an explicitly
    supplied current sovereign signer. Verification recomputes the proposal
    under the group mutation lock and verifies its existing sovereign
    signature. A subsequent edit or membership change makes it stale; a
-   partial graph cannot produce a proposal. No proposal is emitted,
-   persisted, or treated as a replacement root. Durable checkpoint admission,
-   acknowledgement and safe retention remain necessary before activation.
+   partial graph cannot produce a proposal. A bounded canonical codec and
+   stand-only checkpoint writer now persist that owner proof as an ordinary
+   validated device-journal row, re-read the admitted graph and proof under the
+   same group lock, and reuse an already stored equivalent proof. Reading
+   current proof requires the owner signature and exact current graph/control
+   context; stale or other-group proofs are not active. Existing compaction
+   retains the unknown draft checkpoint kind along with its ancestors; old
+   group-specific proofs remain in the retired source during registry
+   recreation. The production bridge still does not emit or apply checkpoints.
+   Per-member acknowledgement, a safely bounded replacement root, retention
+   and compatibility gating remain necessary before activation.
 2. Establish a compatible version boundary for the device group. Older clients
    do not recognize the draft kind. The forward-compatible compactor keeps
    unknown rows, but an older registry-recreation path can re-sign rows without

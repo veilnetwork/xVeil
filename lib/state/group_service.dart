@@ -22342,9 +22342,13 @@ class GroupService implements ArchiveGroups {
       for (final old in compact) {
         if (DevicePreferenceChange.fromBody(old.body) != null) {
           hasCausal = true;
-        } else {
+        } else if (DevicePreferenceCheckpointProposal.fromBody(old.body) ==
+            null) {
           migratedMessages.add(resign(old, old.body));
         }
+        // A checkpoint names its original group, exact control context,
+        // and old frontier IDs. Re-signing the outer row cannot move that
+        // proof to a new registry. Keep it only in the retired source.
       }
       if (hasCausal) {
         final admitted = await _messagesOfBundle(
@@ -23739,7 +23743,7 @@ class GroupService implements ArchiveGroups {
     try {
       return await _withCurrentDevicePreferenceState(
             key,
-            (bundle, _, state, current) async {
+            (bundle, _, state, _, current) async {
               final parents = state.nextParents;
               if (parents == null ||
                   state.admittedCount >=
@@ -23794,12 +23798,12 @@ class GroupService implements ArchiveGroups {
     String key,
     SovereignGroupSigner sovereign,
   ) async {
-    return _withDevicePreferenceCheckpoint(key, (manifest, proposal) {
-      if (!_sovereignMatches(manifest, sovereign)) return null;
-      final signed = proposal.withSignature(
-        sovereign.sign(proposal.canonicalBytes()),
+    return _withDevicePreferenceCheckpoint(key, (bundle, proposal, _, _) {
+      return _signDevicePreferenceProposal(
+        bundle.manifest,
+        proposal,
+        sovereign,
       );
-      return _verifyDevicePreferenceProposal(manifest, signed) ? signed : null;
     });
   }
 
@@ -23808,11 +23812,139 @@ class GroupService implements ArchiveGroups {
   Future<bool> verifyDevicePreferenceCheckpoint(
     DevicePreferenceCheckpointProposal proposal,
   ) async =>
-      await _withDevicePreferenceCheckpoint(proposal.key, (manifest, fresh) {
+      await _withDevicePreferenceCheckpoint(proposal.key, (
+        bundle,
+        fresh,
+        _,
+        _,
+      ) {
         return _listEquals(fresh.canonicalBytes(), proposal.canonicalBytes()) &&
-            _verifyDevicePreferenceProposal(manifest, proposal);
+            _verifyDevicePreferenceProposal(bundle.manifest, proposal);
       }) ??
       false;
+
+  DevicePreferenceCheckpointProposal? _signDevicePreferenceProposal(
+    SpaceManifest manifest,
+    DevicePreferenceCheckpointProposal proposal,
+    SovereignGroupSigner sovereign,
+  ) {
+    if (!_sovereignMatches(manifest, sovereign)) return null;
+    final signed = proposal.withSignature(
+      sovereign.sign(proposal.canonicalBytes()),
+    );
+    return _verifyDevicePreferenceProposal(manifest, signed) ? signed : null;
+  }
+
+  DevicePreferenceCheckpointProposal? _currentStoredPreferenceCheckpoint(
+    SpaceManifest manifest,
+    DevicePreferenceCheckpointProposal fresh,
+    Iterable<GroupMessage> admitted,
+  ) {
+    final expected = fresh.canonicalBytes();
+    for (final row in admitted) {
+      final proof = DevicePreferenceCheckpointProposal.fromAdmittedRow(row);
+      if (proof != null &&
+          _listEquals(expected, proof.canonicalBytes()) &&
+          _verifyDevicePreferenceProposal(manifest, proof)) {
+        return proof;
+      }
+    }
+    return null;
+  }
+
+  /// Read durable proof of the exact current presentation graph. Older
+  /// checkpoints are retained as ordinary history but not returned as live
+  /// evidence. This is still not authority to discard any ancestor.
+  Future<DevicePreferenceCheckpointProposal?>
+  readDraftDevicePreferenceCheckpoint(String key) =>
+      _withDevicePreferenceCheckpoint(
+        key,
+        (bundle, fresh, admitted, _) => _currentStoredPreferenceCheckpoint(
+          bundle.manifest,
+          fresh,
+          admitted,
+        ),
+      );
+
+  /// Stand-only checkpoint writer. Admission stays on the normal signed
+  /// device journal. The owner proof is separate and the row is read back
+  /// under the same group lock before reporting successful persistence.
+  /// No live bridge emission, acknowledgement, pruning or root replacement.
+  @visibleForTesting
+  Future<DevicePreferenceCheckpointProposal?>
+  appendDraftDevicePreferenceCheckpoint(
+    String key,
+    SovereignGroupSigner sovereign,
+  ) async {
+    try {
+      return await _withDevicePreferenceCheckpoint(key, (
+        bundle,
+        fresh,
+        admitted,
+        current,
+      ) async {
+        if (!_sovereignMatches(bundle.manifest, sovereign)) return null;
+        final existing = _currentStoredPreferenceCheckpoint(
+          bundle.manifest,
+          fresh,
+          admitted,
+        );
+        if (existing != null) return existing;
+        final signed = _signDevicePreferenceProposal(
+          bundle.manifest,
+          fresh,
+          sovereign,
+        );
+        if (signed == null || !current()) return null;
+        final appended = await _postMessage(
+          bundle.manifest.groupId,
+          signed.toBody(),
+          broadcast: false,
+        );
+        if (!appended || !current()) return null;
+        final committed = await load(bundle.manifest.groupId);
+        if (committed == null || !current()) return null;
+        final rows = await _messagesOfBundle(
+          committed,
+          applyLocalRetention: false,
+        );
+        if (!current() || !_validManifest(committed.manifest)) return null;
+        final folded = foldControlLog(
+          owner: committed.manifest.owner,
+          entries: committed.control,
+          verify: (e) => _validControlFor(committed.manifest, e),
+          initialName: committed.manifest.name,
+        );
+        if (folded.rejected.isNotEmpty ||
+            folded.state.isDeleted ||
+            !folded.state.isMember(_signer.selfId)) {
+          return null;
+        }
+        final observed = _preferenceCheckpointForState(
+          committed.manifest,
+          folded,
+          DevicePreferenceCausalFold.fold(
+            key,
+            rows
+                .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
+                .whereType<AdmittedDevicePreferenceRevision>(),
+            groupId: committed.manifest.groupId.hex,
+          ),
+        );
+        if (observed == null ||
+            !_listEquals(fresh.canonicalBytes(), observed.canonicalBytes())) {
+          return null;
+        }
+        return _currentStoredPreferenceCheckpoint(
+          committed.manifest,
+          observed,
+          rows,
+        );
+      });
+    } catch (_) {
+      return null;
+    }
+  }
 
   bool _verifyDevicePreferenceProposal(
     SpaceManifest manifest,
@@ -23827,33 +23959,53 @@ class GroupService implements ArchiveGroups {
 
   Future<T?> _withDevicePreferenceCheckpoint<T>(
     String key,
-    T? Function(SpaceManifest, DevicePreferenceCheckpointProposal) inspect,
-  ) => _withCurrentDevicePreferenceState(
-    key,
-    (bundle, folded, state, current) {
-      final manifest = bundle.manifest;
-      final controlHashes = folded.accepted.map(controlEntryHash).toList()
-        ..sort();
-      final context = crypto.sha256
-          .convert(
-            utf8.encode(
-              jsonEncode([
-                base64Encode(manifest.canonicalBytes()),
-                base64Encode(manifest.signature),
-                controlHashes,
-              ]),
-            ),
-          )
-          .toString();
-      final proposal = DevicePreferenceCheckpointProposal.fromState(
-        state,
-        groupId: manifest.groupId.hex,
-        controlContext: context,
-      );
-      if (proposal == null || !current()) return null;
-      return inspect(manifest, proposal);
-    },
-  );
+    FutureOr<T?> Function(
+      GroupBundle,
+      DevicePreferenceCheckpointProposal,
+      List<GroupMessage>,
+      bool Function(),
+    )
+    inspect,
+  ) => _withCurrentDevicePreferenceState(key, (
+    bundle,
+    folded,
+    state,
+    admitted,
+    current,
+  ) {
+    final proposal = _preferenceCheckpointForState(
+      bundle.manifest,
+      folded,
+      state,
+    );
+    if (proposal == null || !current()) return null;
+    return inspect(bundle, proposal, admitted, current);
+  });
+
+  DevicePreferenceCheckpointProposal? _preferenceCheckpointForState(
+    SpaceManifest manifest,
+    GroupFoldResult folded,
+    DevicePreferenceCausalState state,
+  ) {
+    final controlHashes = folded.accepted.map(controlEntryHash).toList()
+      ..sort();
+    final context = crypto.sha256
+        .convert(
+          utf8.encode(
+            jsonEncode([
+              base64Encode(manifest.canonicalBytes()),
+              base64Encode(manifest.signature),
+              controlHashes,
+            ]),
+          ),
+        )
+        .toString();
+    return DevicePreferenceCheckpointProposal.fromState(
+      state,
+      groupId: manifest.groupId.hex,
+      controlContext: context,
+    );
+  }
 
   Future<T?> _withCurrentDevicePreferenceState<T>(
     String key,
@@ -23861,8 +24013,10 @@ class GroupService implements ArchiveGroups {
       GroupBundle,
       GroupFoldResult,
       DevicePreferenceCausalState,
+      List<GroupMessage>,
       bool Function(),
-    ) inspect,
+    )
+    inspect,
   ) async {
     if (!DevicePreferenceChange.presentationKeys.contains(key)) return null;
     final hex = await deviceGroupIdHex();
@@ -23907,7 +24061,7 @@ class GroupService implements ArchiveGroups {
             .whereType<AdmittedDevicePreferenceRevision>(),
         groupId: hex,
       );
-      return inspect(bundle, folded, state, current);
+      return inspect(bundle, folded, state, messages, current);
     });
   }
 

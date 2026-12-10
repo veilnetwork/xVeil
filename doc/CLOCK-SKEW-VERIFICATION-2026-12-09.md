@@ -1759,3 +1759,29 @@ passed (one existing ignored); two selected dispatcher registration tests
 passed. The default runtime library passed cargo check with both changes.
 Formatting and diff checks passed. No production node, installed library,
 OS time or release was changed; the local Veil commit is pinned below.
+
+### Durable draft presentation checkpoints
+
+The two presentation preference kinds now have a bounded canonical stored
+checkpoint representation with a separate owner proof. A stand-only
+serialized writer persists that proof through the ordinary device journal,
+then re-reads the admitted rows, verifies the current owner-control context
+and complete frontier, and checks the owner signature before reporting a
+stored checkpoint. A repeated request for the same complete state reuses
+the admitted proof. Failed persistence does not report success; a later edit
+or membership change leaves the old proof in history but makes it ineligible
+as the current checkpoint. Existing compaction retains the draft rows and
+their ancestors. A group-specific proof is not copied as a proof of a new
+registry during migration.
+
+Two independently clocked linked storage fixtures (ten years ahead/behind)
+exchanged an ordinary validated snapshot containing the stored checkpoint.
+The test verified readback, failed write, idempotent write, compaction,
+service reopen, adoption by the other member, a subsequent edit invalidating
+the evidence on both sides, and membership change invalidating the new
+proof. The underlying ancestors remain present. The full selected regression
+passed 615 tests with 48 existing skips, and final static analysis passed.
+This is not production preference synchronization: per-member
+acknowledgements, bounded replacement roots and a compatible activation
+boundary remain necessary. No system clock, production network or release
+changed.

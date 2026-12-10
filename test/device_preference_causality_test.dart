@@ -176,6 +176,48 @@ void main() {
     expect(propose([]), isNull);
   });
 
+  test('stored checkpoint codec preserves its canonical owner evidence', () {
+    final root = row();
+    final left = row(author: 'b', value: '0', parents: [root.id]);
+    final right = row(author: 'c', parents: [root.id]);
+    final proof = DevicePreferenceCheckpointProposal.fromState(
+      fold([root, left, right]),
+      groupId: group,
+      controlContext: 'd' * 64,
+    )!.withSignature(Uint8List.fromList(List.filled(64, 1)));
+    final encoded = proof.toBody();
+    final decoded = DevicePreferenceCheckpointProposal.fromBody(encoded)!;
+    expect(decoded.canonicalBytes(), proof.canonicalBytes());
+    expect(decoded.signature, proof.signature);
+    expect(decoded.toBody(), encoded);
+    expect(DeviceSyncEvent.fromBody(encoded), isNull);
+    expect(DevicePreferenceChange.fromBody(encoded), isNull);
+    final data = jsonDecode(encoded) as Map;
+    final payload = data['p'] as Map;
+    for (final changed in [
+      {
+        ...payload,
+        'frontier': [proof.winnerId, proof.winnerId],
+      },
+      {...payload, 'frontier': []},
+      {...payload, 'winner': 'e' * 64},
+      {...payload, 'signature': ''},
+    ]) {
+      expect(
+        DevicePreferenceCheckpointProposal.fromBody(
+          jsonEncode({...data, 'p': changed}),
+        ),
+        isNull,
+      );
+    }
+    expect(
+      DevicePreferenceCheckpointProposal.fromBody(
+        jsonEncode({...data, 'id': 'signature_policy'}),
+      ),
+      isNull,
+    );
+  });
+
   test(
     'the codec allows presentation preferences only and no free version number',
     () {
