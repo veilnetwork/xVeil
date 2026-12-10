@@ -3,7 +3,11 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xveil/core/boot_session_clock.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
+import 'package:xveil/data/storage/kv_log_store.dart';
+import 'package:xveil/data/storage/managed_fs_contract.dart';
+import 'package:xveil/domain/storage_usage.dart';
 import 'package:xveil/domain/storage_compaction_policy.dart';
 import 'package:xveil/domain/identity.dart';
 import 'package:xveil/state/app_controller.dart';
@@ -15,7 +19,11 @@ import 'support/fake_hv_container.dart';
 /// pestering. They live in the container rather than in device preferences,
 /// because they belong to the identity that owns the data — a decoy opening on
 /// the same machine must not inherit the real profile's answer.
-Future<ProviderContainer> _open({HiddenVolumeStorage? storage}) async {
+Future<ProviderContainer> _open({
+  HiddenVolumeStorage? storage,
+  BootSessionClock? Function()? bootClock,
+  bool measure = false,
+}) async {
   // The controller boots on construction and reads device preferences on the
   // way; without these two lines the test measures a missing binding rather
   // than the settings.
@@ -27,13 +35,37 @@ Future<ProviderContainer> _open({HiddenVolumeStorage? storage}) async {
     const UserProfile(displayName: 'Synthetic compaction profile'),
   );
   final container = ProviderContainer(
-    overrides: [singleSpaceStorageProvider.overrideWithValue(storage)],
+    overrides: [
+      singleSpaceStorageProvider.overrideWithValue(storage),
+      if (bootClock != null)
+        compactionOfferBootClockProvider.overrideWith((_) async => bootClock()),
+      if (measure) appControllerProvider.overrideWith(_MeasuredController.new),
+    ],
   );
   // Settings actions are reachable after startup, not while the bootstrap's
   // preference read can still replace the controller phase underneath them.
   container.read(appControllerProvider);
   await container.read(prefsProvider.future);
   return container;
+}
+
+class _MeasuredController extends AppController {
+  @override
+  Future<int?> containerSizeBytes({
+    void Function(ManagedFsFailure)? onAccessFailure,
+    StorageUsageCancellation? cancellation,
+  }) async => 40 << 30;
+
+  @override
+  bool get usesManagedStorage => false;
+}
+
+class _MeasuredStorage extends HiddenVolumeStorage {
+  _MeasuredStorage(super.opener);
+
+  @override
+  Future<SlotUtilization?> containerUtilization() async =>
+      const SlotUtilization(ownedChunks: 1, totalSlots: 100);
 }
 
 class _PauseAfterSettingWrite extends HiddenVolumeStorage {
@@ -197,6 +229,121 @@ void main() {
       CompactionOfferVerdict.tooSoon,
     );
   });
+
+  test(
+    'offer period survives restart and calendar corrections on one boot',
+    () async {
+      final storage = _MeasuredStorage(FakeHvContainer().passwordOpener);
+      var uptime = const Duration(days: 1);
+      BootSessionClock boot() => BootSessionClock('a' * 64, () => uptime);
+      final c = await _open(storage: storage, bootClock: boot, measure: true);
+      final ctrl = c.read(appControllerProvider.notifier);
+      final shown = DateTime.utc(2026, 12, 10);
+      await ctrl.noteCompactionOffered(at: shown);
+      expect(
+        (await ctrl.lastCompactionOfferAt())?.millisecondsSinceEpoch,
+        shown.millisecondsSinceEpoch,
+      );
+      c.dispose();
+      await storage.close();
+
+      final reopened = await _open(
+        storage: storage,
+        bootClock: boot,
+        measure: true,
+      );
+      addTearDown(reopened.dispose);
+      addTearDown(storage.close);
+      final current = reopened.read(appControllerProvider.notifier);
+      final intervals = [
+        const Duration(minutes: 2),
+        const Duration(hours: 1),
+        const Duration(days: 1),
+        const Duration(days: 365),
+        const Duration(days: 3650),
+      ];
+      uptime += const Duration(days: 3) - const Duration(microseconds: 1);
+      for (final interval in intervals) {
+        for (final direction in [-1, 1]) {
+          expect(
+            (await current.compactionOffer(
+              now: shown.add(interval * direction),
+            ))?.verdict,
+            CompactionOfferVerdict.tooSoon,
+          );
+        }
+      }
+      uptime += const Duration(microseconds: 1);
+      for (final interval in intervals) {
+        for (final direction in [-1, 1]) {
+          expect(
+            (await current.compactionOffer(
+              now: shown.add(interval * direction),
+            ))?.verdict,
+            CompactionOfferVerdict.offer,
+          );
+        }
+      }
+      expect(
+        (await current.lastCompactionOfferAt())?.millisecondsSinceEpoch,
+        shown.millisecondsSinceEpoch,
+      );
+    },
+  );
+
+  test(
+    'legacy stamp and new-boot fallback keep the original calendar date',
+    () async {
+      final storage = _MeasuredStorage(FakeHvContainer().passwordOpener);
+      var marker = 'a' * 64;
+      var uptime = const Duration(days: 1);
+      BootSessionClock boot() => BootSessionClock(marker, () => uptime);
+      final c = await _open(storage: storage, bootClock: boot, measure: true);
+      final ctrl = c.read(appControllerProvider.notifier);
+      final shown = DateTime.utc(2026, 12, 10);
+      await storage.putSetting(
+        'storage.compact.offer.shown.v1',
+        '${shown.millisecondsSinceEpoch}',
+      );
+      expect(
+        (await ctrl.compactionOffer(
+          now: shown.add(const Duration(days: 1)),
+        ))?.verdict,
+        CompactionOfferVerdict.tooSoon,
+      );
+      await ctrl.noteCompactionOffered(at: shown);
+      c.dispose();
+      await storage.close();
+
+      marker = 'b' * 64;
+      uptime = const Duration(days: 20);
+      final reopened = await _open(
+        storage: storage,
+        bootClock: boot,
+        measure: true,
+      );
+      addTearDown(reopened.dispose);
+      addTearDown(storage.close);
+      final current = reopened.read(appControllerProvider.notifier);
+      // A different boot cannot borrow the previous boot's uptime.
+      expect(
+        (await current.compactionOffer(
+          now: shown.add(const Duration(days: 1)),
+        ))?.verdict,
+        CompactionOfferVerdict.tooSoon,
+      );
+      expect(
+        (await current.compactionOffer(
+          now: shown.subtract(const Duration(days: 3650)),
+        ))?.verdict,
+        CompactionOfferVerdict.offer,
+      );
+      expect(
+        (await current.lastCompactionOfferAt())?.millisecondsSinceEpoch,
+        shown.millisecondsSinceEpoch,
+      );
+    },
+  );
 
   test('asking before there is a container answers null, not an exception', () async {
     // The settings screen and the unlock path can both reach this before a

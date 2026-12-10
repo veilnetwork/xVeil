@@ -110,16 +110,21 @@ enum CompactionOfferVerdict {
 ///
 /// [lastOfferedAt] is when an offer was last SHOWN, not when compaction last
 /// ran: declining is an answer, and re-asking the next morning would make the
-/// setting meaningless.
+/// setting meaningless. Same-boot [lastOfferedAge] takes precedence over
+/// the display date. Without elapsed evidence, a future date cannot suppress
+/// a non-destructive offer indefinitely; the next showing records a new mark.
 CompactionOfferVerdict compactionOfferVerdict({
   required CompactionEstimate estimate,
   required CompactionOfferSettings settings,
   required DateTime now,
   DateTime? lastOfferedAt,
+  Duration? lastOfferedAge,
 }) {
   if (!settings.enabled) return CompactionOfferVerdict.disabled;
-  if (lastOfferedAt != null &&
-      now.difference(lastOfferedAt) < settings.period) {
+  final age =
+      lastOfferedAge ??
+      (lastOfferedAt == null ? null : now.difference(lastOfferedAt));
+  if (age != null && !age.isNegative && age < settings.period) {
     return CompactionOfferVerdict.tooSoon;
   }
   if (estimate.reclaimableBytes < settings.thresholdBytes) {

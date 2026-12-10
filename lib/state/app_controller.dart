@@ -11,6 +11,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import '../core/error_journal.dart';
+import '../core/boot_session_clock.dart';
 import '../core/ids.dart';
 import '../core/diagnostic_journal.dart';
 import '../core/secret_wipe.dart';
@@ -405,6 +406,11 @@ class _SetupRecovery {
   final bool appendingMaster;
   void destroy() => wipeSecretBytes(keys);
 }
+
+/// Local OS-boot evidence for the non-destructive compaction offer cadence.
+final compactionOfferBootClockProvider = FutureProvider<BootSessionClock?>(
+  (ref) => discoverBootSessionClock(),
+);
 
 class AppController extends Notifier<AppState> {
   /// Roster of the master unlocked this session — cached for the whole master
@@ -3874,18 +3880,37 @@ class AppController extends Notifier<AppState> {
     );
   }
 
+  Future<BootSessionClock?> _compactionOfferBootClock() async {
+    try {
+      return await ref.read(compactionOfferBootClockProvider.future);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Remember that the offer was SHOWN — not that compaction ran.
   ///
   /// Declining is an answer. Timing the next offer from the moment of asking is
   /// what makes the period mean "don't pester me", which is what it is for.
   Future<void> noteCompactionOffered({DateTime? at}) async {
+    final lease = leaseIdentity();
+    final wall = (at ?? DateTime.now()).millisecondsSinceEpoch;
     try {
-      await ref
-          .read(storageProvider)
-          .putSetting(
-            _offerLastShownKey,
-            '${(at ?? DateTime.now()).millisecondsSinceEpoch}',
-          );
+      final storage = ref.read(storageProvider);
+      final boot = await _compactionOfferBootClock();
+      if (!holdsIdentity(lease) ||
+          !identical(storage, ref.read(storageProvider))) {
+        return;
+      }
+      final stamp = BootElapsedStamp.observe(boot, wall);
+      // One atomic setting write; a second write after the await could land
+      // in a different identity or leave mismatched clock evidence.
+      await storage.putSetting(
+        _offerLastShownKey,
+        stamp == null
+            ? '$wall'
+            : jsonEncode({'wall': wall, 'elapsed': stamp.toJson()}),
+      );
     } catch (_) {
       /* an unrecorded offer asks again sooner; it never asks less */
     }
@@ -3916,15 +3941,19 @@ class AppController extends Notifier<AppState> {
     // storage worker for its entire walk; never trigger it on unlock for an
     // estimate which cannot be used or displayed on this storage type.
     if (usesManagedStorage) return null;
+    final lease = leaseIdentity();
+    final storage = ref.read(storageProvider);
+    bool current() =>
+        holdsIdentity(lease) && identical(storage, ref.read(storageProvider));
     final size = await containerSizeBytes();
-    if (size == null) return null;
+    if (size == null || !current()) return null;
     final SlotUtilization? utilization;
     try {
-      utilization = await ref.read(storageProvider).containerUtilization();
+      utilization = await storage.containerUtilization();
     } catch (_) {
       return null;
     }
-    if (utilization == null) return null;
+    if (utilization == null || !current()) return null;
     final estimate = CompactionEstimate(
       fileBytes: size,
       liveBytes: (size * utilization.liveFraction).round(),
@@ -3934,24 +3963,56 @@ class AppController extends Notifier<AppState> {
       // unknown, which `isExact` reports as "not exact" rather than guessing.
       identitiesKnown: _masterKeys == null ? 1 : (_pendingRoster?.length ?? 0),
     );
+    final settings = await compactionOfferSettings();
+    if (!current()) return null;
+    final observation = await _lastCompactionOfferObservation(storage);
+    if (!current()) return null;
+    final boot = await _compactionOfferBootClock();
+    if (!current()) return null;
     return (
       verdict: compactionOfferVerdict(
         estimate: estimate,
-        settings: await compactionOfferSettings(),
+        settings: settings,
         now: now ?? DateTime.now(),
-        lastOfferedAt: await lastCompactionOfferAt(),
+        lastOfferedAt: observation?.wall,
+        lastOfferedAge: observation?.elapsed?.age(
+          boot,
+          observation.wall.millisecondsSinceEpoch,
+        ),
       ),
       estimate: estimate,
     );
   }
 
+  Future<({DateTime wall, BootElapsedStamp? elapsed})?>
+  _lastCompactionOfferObservation(Storage storage) async {
+    try {
+      final raw = await storage.getSetting(_offerLastShownKey);
+      if (raw == null) return null;
+      // Legacy versions stored only the display/calendar timestamp.
+      final legacyMs = int.tryParse(raw);
+      if (legacyMs != null) {
+        return (
+          wall: DateTime.fromMillisecondsSinceEpoch(legacyMs),
+          elapsed: null,
+        );
+      }
+      final json = jsonDecode(raw);
+      if (json is! Map || json['wall'] is! int) return null;
+      return (
+        wall: DateTime.fromMillisecondsSinceEpoch(json['wall'] as int),
+        elapsed: BootElapsedStamp.parse(json['elapsed']),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<DateTime?> lastCompactionOfferAt() async {
     try {
-      final raw = await ref
-          .read(storageProvider)
-          .getSetting(_offerLastShownKey);
-      final ms = int.tryParse(raw ?? '');
-      return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+      return (await _lastCompactionOfferObservation(
+        ref.read(storageProvider),
+      ))?.wall;
     } catch (_) {
       return null;
     }

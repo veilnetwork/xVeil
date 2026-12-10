@@ -1973,3 +1973,24 @@ persistent read keeps the order. All 65 selected remembered-peer,
 embedded-node, bootstrap and stack teardown tests passed. Static
 analysis clean. These are local persistence/configuration tests, not
 live seed discovery against different OS clocks.
+
+### Storage compaction offer cadence
+
+The advisory compaction reminder records its displayed calendar date and
+same-boot elapsed evidence as one encrypted local settings value. During
+the same OS boot, including an application restart, the configured
+interval is measured by that elapsed evidence. No extra write can land
+in a different active identity after the clock lookup; the existing
+identity lease is checked on the async paths. This value is not on the
+device-sync or archive allowlists. Legacy numeric stamps are readable.
+Without matching boot evidence the calendar remains a fallback; a future
+stamp no longer suppresses an advisory offer for years. That can give an
+earlier reminder after a reboot, but does not authorize a compaction.
+
+Controller/storage tests reopened the same profile with a new provider
+container, verified the exact three-day elapsed boundary with ±2 minutes,
+±1 hour, ±1 day, ±365 days and ±3650 days of calendar movement, kept the
+original display timestamp, and verified the legacy and different-boot
+fallback. All 76 selected compaction policy, settings, scope, dialog and
+route tests passed; analyzer clean. No compaction operation, actual OS
+clock, user profile or release was changed.
