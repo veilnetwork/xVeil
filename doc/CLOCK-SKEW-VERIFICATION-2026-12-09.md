@@ -1907,3 +1907,29 @@ wall clock, real microphone/camera, installed app, production seed or
 release was changed. This is real native media with an injected application
 wall clock, not signed native credential verification against skewed OS
 clocks.
+
+### Local Space receipt and peer-table lifetimes
+
+The six RAM-only Space and content receipt/proof tables now measure their
+existing retention intervals using a continuous local elapsed clock,
+including time spent suspended where the platform supports it. A calendar
+correction no longer prematurely drops confirmations or postpones cleanup.
+The 24-hour proof interval and 10-minute pending content interval, map
+bounds, current membership checks, signed calendar dates, and wire-level
+freshness checks are unchanged.
+
+The advisory peer-table cache also measures its unchanged three-second
+refresh interval using elapsed time. A backward calendar correction no
+longer keeps an old peer-table view pinned, and a forward correction no
+longer needlessly adds a native query to the message send path.
+
+Ordinary sync/receipt tests retained holder observations at fixed elapsed
+time across calendar offsets of ±2 minutes, ±1 hour, ±1 day, ±365 days and
+±3650 days. Exact local proof and content-request retention boundaries
+were checked independently of the calendar. The peer-table test retained
+a cached reading across ±3650-day corrections, refreshed at 3000 ms, and
+still avoided a query per send. All 559 selected group-service and Space
+observability tests passed (48 existing skips); static analysis clean.
+Only the injected application clocks were changed, not OS time or
+production data. The tests do not establish independence of signed
+remote request validity from absolute time.

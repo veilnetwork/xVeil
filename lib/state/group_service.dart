@@ -1091,7 +1091,13 @@ class GroupService implements ArchiveGroups {
   /// Our own node id — the composer uses it to align outgoing bubbles.
   NodeId get selfId => _signer.selfId;
 
-  int _spaceReceiptNowMs() => DateTime.now().millisecondsSinceEpoch;
+  // RAM-only receipt lifecycle. Signed request/receipt dates use _now().
+  final _spaceReceiptElapsed = startContinuousElapsedClock();
+  @visibleForTesting
+  int Function()? debugSpaceReceiptElapsedMs;
+  int _spaceReceiptElapsedMs() =>
+      debugSpaceReceiptElapsedMs?.call() ??
+      _spaceReceiptElapsed().inMilliseconds;
 
   String _spaceHolderProofKey(NodeId spaceId, NodeId peer) =>
       '${spaceId.hex}:${peer.hex}';
@@ -1112,37 +1118,39 @@ class GroupService implements ArchiveGroups {
   ) => '${spaceId.hex}:$contentId:${peer.hex}';
 
   void _purgeSpaceReceiptState() {
-    final nowMs = _spaceReceiptNowMs();
-    final cutoff = nowMs - _spaceReceiptTtl.inMilliseconds;
+    final nowTickMs = _spaceReceiptElapsedMs();
+    final cutoff = nowTickMs - _spaceReceiptTtl.inMilliseconds;
     final contentRequestCutoff =
-        nowMs - kGroupContentRequestWindow.inMilliseconds;
+        nowTickMs - kGroupContentRequestWindow.inMilliseconds;
     final expiredReceipts = [
       for (final entry in _pendingSpaceReceipts.entries)
-        if (entry.value.createdAtMs < cutoff) entry.key,
+        if (entry.value.createdAtTickMs < cutoff) entry.key,
     ];
     for (final token in expiredReceipts) {
       _pendingSpaceReceipts.remove(token)?.elapsed.stop();
     }
-    _stalledSpaceReceipts.removeWhere((_, value) => value.createdAtMs < cutoff);
+    _stalledSpaceReceipts.removeWhere(
+      (_, value) => value.createdAtTickMs < cutoff,
+    );
     final expiredProofs = [
       for (final entry in _spaceHolderProofs.entries)
-        if (entry.value.confirmedAtMs < cutoff) entry.key,
+        if (entry.value.confirmedAtTickMs < cutoff) entry.key,
     ];
     for (final key in expiredProofs) {
       _spaceHolderProofs.remove(key);
     }
     final expiredContentReceipts = [
       for (final entry in _pendingContentReceipts.entries)
-        if (entry.value.createdAtMs < contentRequestCutoff) entry.key,
+        if (entry.value.createdAtTickMs < contentRequestCutoff) entry.key,
     ];
     for (final key in expiredContentReceipts) {
       _pendingContentReceipts.remove(key)?.elapsed.stop();
     }
     _outboundContentRequests.removeWhere(
-      (_, value) => value.createdAtMs < contentRequestCutoff,
+      (_, value) => value.createdAtTickMs < contentRequestCutoff,
     );
     _contentHolderProofs.removeWhere(
-      (_, value) => value.confirmedAtMs < cutoff,
+      (_, value) => value.confirmedAtTickMs < cutoff,
     );
   }
 
@@ -1160,7 +1168,7 @@ class GroupService implements ArchiveGroups {
       spaceId: spaceId,
       contentId: contentId,
       peer: peer,
-      confirmedAtMs: _spaceReceiptNowMs(),
+      confirmedAtTickMs: _spaceReceiptElapsedMs(),
     );
   }
 
@@ -1188,7 +1196,7 @@ class GroupService implements ArchiveGroups {
     _pendingSpaceReceipts[token] = _PendingSpaceReceipt(
       spaceId: bundle.manifest.groupId,
       peer: peer,
-      createdAtMs: _spaceReceiptNowMs(),
+      createdAtTickMs: _spaceReceiptElapsedMs(),
       repairFingerprint: repairFingerprint,
     );
     return token;
@@ -1292,7 +1300,7 @@ class GroupService implements ArchiveGroups {
       spaceId: spaceId,
       peer: peer,
       frontier: frontier,
-      confirmedAtMs: _spaceReceiptNowMs(),
+      confirmedAtTickMs: _spaceReceiptElapsedMs(),
     );
     return _AcceptedSpaceReceipt(repairFingerprint: pending.repairFingerprint);
   }
@@ -1311,7 +1319,7 @@ class GroupService implements ArchiveGroups {
       spaceId: spaceId,
       peer: peer,
       repairFingerprint: repairFingerprint,
-      createdAtMs: _spaceReceiptNowMs(),
+      createdAtTickMs: _spaceReceiptElapsedMs(),
     );
   }
 
@@ -1362,7 +1370,10 @@ class GroupService implements ArchiveGroups {
 
   static const _reachableCacheForMs = 3000;
   Set<String>? _reachableCache;
-  int? _reachableCachedAtMs;
+  int? _reachableCachedAtTickMs;
+  final _reachableElapsed = startContinuousElapsedClock();
+  @visibleForTesting
+  int Function()? debugReachableElapsedMs;
 
   /// Members this device currently believes are up, as hex ids.
   ///
@@ -1379,18 +1390,17 @@ class GroupService implements ArchiveGroups {
   Future<Set<String>?> _reachableNow() async {
     final reader = _activePeers;
     if (reader == null) return null;
-    // [_clockNowMs], not [_now]: this only asks what time it is, and taking
-    // the monotonic counter would shift every stamp written afterwards by one
-    // per send.
-    final nowMs = _clockNowMs();
-    final cachedAt = _reachableCachedAtMs;
-    if (cachedAt != null && nowMs - cachedAt < _reachableCacheForMs) {
+    // Only local elapsed time measures how old the peer-table view is.
+    final nowTickMs =
+        debugReachableElapsedMs?.call() ?? _reachableElapsed().inMilliseconds;
+    final cachedAt = _reachableCachedAtTickMs;
+    if (cachedAt != null && nowTickMs - cachedAt < _reachableCacheForMs) {
       return _reachableCache;
     }
     try {
       final fresh = {for (final peer in await reader()) peer.hex};
       _reachableCache = fresh;
-      _reachableCachedAtMs = nowMs;
+      _reachableCachedAtTickMs = nowTickMs;
       return fresh;
     } catch (_) {
       return null;
@@ -18208,7 +18218,7 @@ class GroupService implements ArchiveGroups {
     _outboundContentRequests[key] = _OutboundContentRequest(
       request: signed,
       holder: holder,
-      createdAtMs: _spaceReceiptNowMs(),
+      createdAtTickMs: _spaceReceiptElapsedMs(),
     );
     try {
       await send(holder, jsonEncode(signed.toJson()));
@@ -18299,7 +18309,7 @@ class GroupService implements ArchiveGroups {
       _pendingContentReceipts[key]?.elapsed.stop();
       _pendingContentReceipts[key] = _PendingContentReceipt(
         request: req,
-        createdAtMs: _spaceReceiptNowMs(),
+        createdAtTickMs: _spaceReceiptElapsedMs(),
       );
     }
     grantContentServe?.call(req.requester, req.contentId);

@@ -1625,7 +1625,9 @@ void main() {
     var probes = 0;
     final storage = FakeHvContainer().storage();
     await storage.open(password: 'pw', createIfMissing: true);
-    var wall = 1000;
+    final initialWall = DateTime.now().millisecondsSinceEpoch;
+    var wall = initialWall;
+    var tickMs = 0;
     final service = GroupService(
       storage,
       _FakeSigner(owner),
@@ -1636,7 +1638,9 @@ void main() {
       // Without a sender `broadcastDelta` returns before it ever selects, so
       // the probe would look free for the wrong reason.
       send: (peer, groupId, json) async {},
-    )..debugWallClockMs = () => wall;
+    )
+      ..debugWallClockMs = (() => wall)
+      ..debugReachableElapsedMs = (() => tickMs);
     addTearDown(service.dispose);
 
     final gid = await service.createGroup('Chatty');
@@ -1667,12 +1671,21 @@ void main() {
 
     // And it does refresh once the window passes — a cache that never expires
     // would pin a peer table from boot.
-    wall += 10000;
+    final burstProbes = probes;
+    for (final direction in [-1, 1]) {
+      wall = initialWall + direction * const Duration(days: 3650).inMilliseconds;
+      await service.postMessage(gid, 'calendar correction');
+      expect(probes, burstProbes);
+    }
+    tickMs = 2999;
+    await service.postMessage(gid, 'inside the window');
+    expect(probes, burstProbes);
+    tickMs++;
     await service.postMessage(gid, 'after the window');
     expect(
       probes,
-      greaterThanOrEqualTo(2),
-      reason: 'the view must refresh after its window, or it is frozen',
+      burstProbes + 1,
+      reason: 'the view must refresh after elapsed time, or it is frozen',
     );
   });
 
@@ -2547,6 +2560,8 @@ void main() {
       );
       addTearDown(ownerSvc.dispose);
       addTearDown(bobSvc.dispose);
+      var receiptTickMs = 0;
+      ownerSvc.debugSpaceReceiptElapsedMs = () => receiptTickMs;
 
       final spaceId = await ownerSvc.createSpace(
         'Receipt scope',
@@ -2719,6 +2734,44 @@ void main() {
         isNot(contains(receipt)),
         reason: 'receipt challenges never enter the exported diagnostics',
       );
+
+      // Local holder observations are retained by elapsed time only.
+      final wall = DateTime.now().millisecondsSinceEpoch;
+      for (final offset in [
+        const Duration(minutes: 2),
+        const Duration(hours: 1),
+        const Duration(days: 1),
+        const Duration(days: 365),
+        const Duration(days: 3650),
+      ]) {
+        for (final direction in [-1, 1]) {
+          ownerSvc.debugWallClockMs = () =>
+              wall + direction * offset.inMilliseconds;
+          expect(
+            (await ownerSvc.spaceObservabilitySnapshot())
+                .replication
+                .confirmedRemoteHolderSlots,
+            1,
+            reason: 'calendar offset: ${direction * offset.inMinutes} min',
+          );
+        }
+      }
+      ownerSvc.debugWallClockMs = null;
+      receiptTickMs = const Duration(days: 1).inMilliseconds;
+      expect(
+        (await ownerSvc.spaceObservabilitySnapshot())
+            .replication
+            .confirmedRemoteHolderSlots,
+        1,
+      );
+      receiptTickMs++;
+      expect(
+        (await ownerSvc.spaceObservabilitySnapshot())
+            .replication
+            .confirmedRemoteHolderSlots,
+        0,
+        reason: 'the original retention interval still expires',
+      );
     },
   );
 
@@ -2750,6 +2803,8 @@ void main() {
     );
     addTearDown(ownerSvc.dispose);
     addTearDown(bobSvc.dispose);
+    var receiptTickMs = 0;
+    ownerSvc.debugSpaceReceiptElapsedMs = () => receiptTickMs;
 
     final spaceId = await ownerSvc.createSpace(
       'Blob receipt scope must stay private',
@@ -2820,6 +2875,7 @@ void main() {
     }
 
     final firstWire = await completeFromOwner(cids.first, 1);
+    receiptTickMs = kGroupContentRequestWindow.inMilliseconds;
     final firstJson = jsonDecode(firstWire) as Map<String, dynamic>;
     expect(
       await ownerSvc.handleContentReceipt(stranger, firstWire),
@@ -2865,6 +2921,14 @@ void main() {
     expect(encoded, isNot(contains('Blob receipt scope')));
     expect(encoded, isNot(contains('blob 1')));
 
+    final delayedWire = await completeFromOwner(cids.first, 1);
+    receiptTickMs += kGroupContentRequestWindow.inMilliseconds + 1;
+    expect(
+      await ownerSvc.handleContentReceipt(bob, delayedWire),
+      isFalse,
+      reason: 'a local receipt expires even without calendar movement',
+    );
+
     final revokedWire = await completeFromOwner(cids.first, 1);
     expect(
       await ownerSvc.addControlOp(spaceId, ControlOp.removeMember, target: bob),
@@ -2878,7 +2942,7 @@ void main() {
           'the current ACL changes',
     );
     final revokedObservations = await ownerSvc.spaceObservabilitySnapshot();
-    expect(revokedObservations.counters['p2pContentReceipt.rejected'], 4);
+    expect(revokedObservations.counters['p2pContentReceipt.rejected'], 5);
     expect(
       revokedObservations.replication.confirmedRemoteContentHolderSlots,
       0,

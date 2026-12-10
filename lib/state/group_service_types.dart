@@ -44,13 +44,13 @@ final class _PendingSpaceReceipt {
   _PendingSpaceReceipt({
     required this.spaceId,
     required this.peer,
-    required this.createdAtMs,
+    required this.createdAtTickMs,
     this.repairFingerprint,
   }) : elapsed = Stopwatch()..start();
 
   final NodeId spaceId;
   final NodeId peer;
-  final int createdAtMs;
+  final int createdAtTickMs;
   final String? repairFingerprint;
   final Stopwatch elapsed;
 }
@@ -75,13 +75,13 @@ final class _StalledSpaceReceipt {
     required this.spaceId,
     required this.peer,
     required this.repairFingerprint,
-    required this.createdAtMs,
+    required this.createdAtTickMs,
   });
 
   final NodeId spaceId;
   final NodeId peer;
   final String repairFingerprint;
-  final int createdAtMs;
+  final int createdAtTickMs;
 }
 
 /// A bounded protocol confirmation that [peer] reported a caught-up sync
@@ -92,24 +92,24 @@ final class _SpaceHolderProof {
     required this.spaceId,
     required this.peer,
     required this.frontier,
-    required this.confirmedAtMs,
+    required this.confirmedAtTickMs,
   });
 
   final NodeId spaceId;
   final NodeId peer;
   final String frontier;
-  final int confirmedAtMs;
+  final int confirmedAtTickMs;
 }
 
 /// Holder-side half of a content completion challenge. The original signed
 /// request is retained only in RAM so a later live receipt can be matched to
 /// the exact requester/group/CID/nonce without persisting a read trail.
 final class _PendingContentReceipt {
-  _PendingContentReceipt({required this.request, required this.createdAtMs})
+  _PendingContentReceipt({required this.request, required this.createdAtTickMs})
     : elapsed = Stopwatch()..start();
 
   final GroupContentRequest request;
-  final int createdAtMs;
+  final int createdAtTickMs;
   final Stopwatch elapsed;
 }
 
@@ -120,12 +120,12 @@ final class _OutboundContentRequest {
   const _OutboundContentRequest({
     required this.request,
     required this.holder,
-    required this.createdAtMs,
+    required this.createdAtTickMs,
   });
 
   final GroupContentRequest request;
   final NodeId holder;
-  final int createdAtMs;
+  final int createdAtTickMs;
 }
 
 /// A bounded runtime confirmation that [peer] held/received one complete,
@@ -137,13 +137,13 @@ final class _ContentHolderProof {
     required this.spaceId,
     required this.contentId,
     required this.peer,
-    required this.confirmedAtMs,
+    required this.confirmedAtTickMs,
   });
 
   final NodeId spaceId;
   final String contentId;
   final NodeId peer;
-  final int confirmedAtMs;
+  final int confirmedAtTickMs;
 }
 
 final class _PendingPublicFeedObject {
