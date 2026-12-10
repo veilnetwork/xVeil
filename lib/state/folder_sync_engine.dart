@@ -194,7 +194,10 @@ class FolderSyncEngine {
     this.fileIdleTimeout = const Duration(seconds: 15),
     this.scanTimeout = const Duration(minutes: 2),
     Duration Function()? elapsedClock,
-  }) : _elapsed = elapsedClock ?? startContinuousElapsedClock();
+    int auditCacheBytes = 8 * 1024 * 1024,
+  }) : assert(auditCacheBytes > 0),
+       _auditCacheBytes = auditCacheBytes,
+       _elapsed = elapsedClock ?? startContinuousElapsedClock();
 
   final FolderSyncCloud _cloud;
   final FolderSyncDisk _disk;
@@ -207,11 +210,42 @@ class FolderSyncEngine {
   // Process-local evidence only. A reopened engine has no assumed continuity:
   // it rechecks retained content before trusting old calendar metadata.
   final _auditAnchors = <String, _FolderClockSample>{};
-  final _auditDeferred = <String, Set<String>>{};
+  // Retain exact retry order compactly, not every path string and hash-set
+  // allocation for every configured folder. Only an active pass expands it.
+  final _auditDeferred = <String, Uint16List>{};
+  final int _auditCacheBytes;
+  int _auditDeferredBytes = 0;
   static const _clockDiscontinuityMs = 2000;
   static const _auditIntervalMs = 24 * 60 * 60 * 1000;
   static const _auditFilesPerPass = 512;
   static const _auditBytesPerPass = 512 * 1024 * 1024;
+
+  Set<String> _pendingAuditPaths(String pairId) {
+    final packed = _auditDeferred[pairId];
+    if (packed == null) return const {};
+    try {
+      final paths = <String>{};
+      var cursor = 0;
+      while (cursor < packed.length) {
+        if (packed.length - cursor < 2) throw const FormatException();
+        final length = packed[cursor++] * 65536 + packed[cursor++];
+        if (length > packed.length - cursor) throw const FormatException();
+        paths.add(String.fromCharCodes(packed, cursor, cursor + length));
+        cursor += length;
+      }
+      return paths;
+    } catch (_) {
+      // A lost process-local hint is never proof of unchanged content.
+      _forgetAudit(pairId);
+      return const {};
+    }
+  }
+
+  void _forgetAudit(String pairId) {
+    _auditAnchors.remove(pairId);
+    final old = _auditDeferred.remove(pairId);
+    if (old != null) _auditDeferredBytes -= old.lengthInBytes;
+  }
 
   _FolderClockSample _clockSample(FolderSyncPair pair) => (
     wallMs: _now(),
@@ -298,8 +332,8 @@ class FolderSyncEngine {
       );
     }
     final proofCloud = cloud as FolderSyncContentProofCloud;
+    final retry = _pendingAuditPaths(pair.id);
     final fullAudit = _needsClockAudit(pair.id, sample);
-    final retry = _auditDeferred[pair.id] ?? const <String>{};
     final localByPath = {for (final f in local) f.path: f};
     final remoteByPath = <String, RemoteFile>{};
     final ambiguous = <String>{};
@@ -316,17 +350,10 @@ class FolderSyncEngine {
     // Remote changes are latency-sensitive. Within each priority keep the
     // previous deferred order so a failed read cannot starve later entries.
     final retryOrder = {for (final (index, path) in retry.indexed) path: index};
-    final candidates = state.base.toList()..sort((a, b) {
-      int priority(SyncedFile f) =>
-          remoteByPath[f.path]?.contentId == f.contentId ? 1 : 0;
-      final byPriority = priority(a).compareTo(priority(b));
-      if (byPriority != 0) return byPriority;
-      final byQueue = (retryOrder[a.path] ?? retry.length).compareTo(
-        retryOrder[b.path] ?? retry.length,
-      );
-      return byQueue != 0 ? byQueue : a.path.compareTo(b.path);
-    });
-    for (final base in candidates) {
+    // A quiet scan usually has no candidates at all. Do not copy and sort
+    // the entire base just to discard it again.
+    final candidates = <SyncedFile>[];
+    for (final base in state.base) {
       final path = base.path;
       final here = localByPath[path];
       if (here == null ||
@@ -338,7 +365,23 @@ class FolderSyncEngine {
         continue;
       }
       final remoteChanged = remoteByPath[path]?.contentId != base.contentId;
-      if (!fullAudit && !retry.contains(path) && !remoteChanged) continue;
+      if (fullAudit || retry.contains(path) || remoteChanged) {
+        candidates.add(base);
+      }
+    }
+    candidates.sort((a, b) {
+      int priority(SyncedFile f) =>
+          remoteByPath[f.path]?.contentId == f.contentId ? 1 : 0;
+      final byPriority = priority(a).compareTo(priority(b));
+      if (byPriority != 0) return byPriority;
+      final byQueue = (retryOrder[a.path] ?? retry.length).compareTo(
+        retryOrder[b.path] ?? retry.length,
+      );
+      return byQueue != 0 ? byQueue : a.path.compareTo(b.path);
+    });
+    for (final base in candidates) {
+      final path = base.path;
+      final here = localByPath[path]!;
       // Bound extra disk and manifest work per pass. One larger file can
       // always progress, with bounded range reads and the existing idle limit.
       if (checkedFiles > 0 &&
@@ -384,19 +427,49 @@ class FolderSyncEngine {
     _FolderAuditResult audit,
   ) {
     if (_cloud is! FolderSyncContentProofCloud) return;
-    if (audit.fullAudit) {
-      _auditAnchors[pairId] = sample;
+    final previous = _auditAnchors.remove(pairId);
+    if (!audit.fullAudit && previous == null) {
+      // Another pair may have evicted this anchor while an incremental
+      // verification was awaiting I/O. That pass cannot recreate a complete
+      // audit anchor from a partial check.
+      _forgetAudit(pairId);
+      return;
     }
-    if (audit.deferred.isEmpty) {
-      _auditDeferred.remove(pairId);
-    } else {
-      _auditDeferred[pairId] = audit.deferred;
+    _auditAnchors[pairId] = audit.fullAudit ? sample : previous!;
+    final old = _auditDeferred.remove(pairId);
+    if (old != null) _auditDeferredBytes -= old.lengthInBytes;
+    if (audit.deferred.isNotEmpty) {
+      // Exact ordered UTF-16 paths in one allocation. No per-path retained
+      // strings or hash buckets, no large JSON/compression scratch buffers.
+      try {
+        var units = 0;
+        for (final path in audit.deferred) {
+          units += 2 + path.length;
+        }
+        final packed = Uint16List(units);
+        var cursor = 0;
+        for (final path in audit.deferred) {
+          packed[cursor++] = path.length ~/ 65536;
+          packed[cursor++] = path.length % 65536;
+          for (var i = 0; i < path.length; i++) {
+            packed[cursor++] = path.codeUnitAt(i);
+          }
+        }
+        _auditDeferred[pairId] = packed;
+        _auditDeferredBytes += packed.lengthInBytes;
+      } catch (_) {
+        // Failure to retain a retry hint must not fail a completed pass or
+        // turn missing evidence into an unchanged-file verdict.
+        _forgetAudit(pairId);
+        return;
+      }
     }
-    // Pair registries are local but old removed pairs must not accumulate.
-    while (_auditAnchors.length > 256) {
-      final old = _auditAnchors.keys.first;
-      _auditAnchors.remove(old);
-      _auditDeferred.remove(old);
+    // Forget the oldest inactive anchor together with its retry hint. Its
+    // next pass will start a cautious full audit. Keep the current pair even
+    // if its single packed queue exceeds the cache budget, to let it finish.
+    while (_auditAnchors.length > 256 ||
+        (_auditDeferredBytes > _auditCacheBytes && _auditAnchors.length > 1)) {
+      _forgetAudit(_auditAnchors.keys.first);
     }
   }
 

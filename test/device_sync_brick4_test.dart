@@ -66,6 +66,23 @@ SpaceOpener _mem() {
   return ({required password, required bool create}) => s;
 }
 
+class _LastSeenStorage extends HiddenVolumeStorage {
+  _LastSeenStorage() : super(_mem());
+  int seenReads = 0, seenWrites = 0;
+
+  @override
+  Future<String?> getSetting(String key) {
+    if (key.startsWith('peer_seen:')) seenReads++;
+    return super.getSetting(key);
+  }
+
+  @override
+  Future<void> putSetting(String key, String value) {
+    if (key.startsWith('peer_seen:')) seenWrites++;
+    return super.putSetting(key, value);
+  }
+}
+
 Future<HiddenVolumeStorage> _openStorage() async {
   final storage = HiddenVolumeStorage(_mem());
   await storage.open(password: 'p', createIfMissing: true);
@@ -73,6 +90,61 @@ Future<HiddenVolumeStorage> _openStorage() async {
 }
 
 void main() {
+  test(
+    'last seen uses one bounded advisory cache with elapsed write throttle',
+    () async {
+      final storage = _LastSeenStorage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final ref = DateTime.utc(2026, 12, 10);
+      var wall = ref, elapsed = ref;
+      final svc = MessagingService(
+        _Noop(_id(1)),
+        storage,
+        now: () => wall,
+        retryNow: () => elapsed,
+      );
+      addTearDown(svc.dispose);
+      NodeId peer(int i) {
+        final bytes = Uint8List(32);
+        ByteData.sublistView(bytes).setUint32(0, i);
+        return NodeId(bytes);
+      }
+
+      final first = peer(0);
+      await svc.notePeerSeen(first);
+      wall = ref.subtract(const Duration(days: 3650));
+      elapsed = elapsed.add(const Duration(minutes: 1));
+      await svc.notePeerSeen(first);
+      expect(storage.seenWrites, 1);
+      expect(
+        (await svc.lastSeen(first))?.millisecondsSinceEpoch,
+        wall.millisecondsSinceEpoch,
+      );
+      elapsed = elapsed.add(const Duration(minutes: 5));
+      await svc.notePeerSeen(first);
+      expect(storage.seenWrites, 2);
+      for (var i = 1; i <= 4096; i++) {
+        await svc.notePeerSeen(peer(i));
+      }
+      final before = storage.seenReads;
+      expect(
+        (await svc.lastSeen(peer(4096)))?.millisecondsSinceEpoch,
+        wall.millisecondsSinceEpoch,
+      );
+      expect(storage.seenReads, before);
+      expect(
+        (await svc.lastSeen(first))?.millisecondsSinceEpoch,
+        wall.millisecondsSinceEpoch,
+      );
+      expect(
+        storage.seenReads,
+        before + 1,
+        reason: 'oldest peer was evicted from RAM, but its saved date remains',
+      );
+    },
+  );
+
   test('a completed send joins its local device-journal projection', () async {
     final me = _id(1), peer = _id(2);
     final storage = await _openStorage();

@@ -19,6 +19,35 @@ void main() {
   );
 
   test(
+    'packed scopes retain independent starts and do not alias mutable views',
+    () {
+      final clock = LocalShowingClock<String>();
+      const entries = [(1, 10), (5, 20)];
+      final first = clock.observe(
+        'chat-a',
+        entries,
+        wallMs: 20,
+        elapsedMs: 1000,
+      );
+      clock.observe('chat-b', entries, wallMs: 20, elapsedMs: 2000);
+      first[(1, 10)] = 5000; // a caller may prepare an uncommitted replacement
+      expect(
+        clock.observe('chat-a', entries, wallMs: 999999, elapsedMs: 1100),
+        {(1, 10): 990, (5, 20): 1000},
+      );
+      expect(
+        clock.observe('chat-b', entries, wallMs: 999999, elapsedMs: 2100),
+        {(1, 10): 1990, (5, 20): 2000},
+      );
+      clock.replace('chat-a', {});
+      expect(
+        clock.observe('chat-a', [entries.last], wallMs: 1, elapsedMs: 3000),
+        {entries.last: 3000},
+      );
+    },
+  );
+
+  test(
     'compaction retains the earlier observation even if its date is later',
     () {
       final clock = LocalShowingClock<String>();

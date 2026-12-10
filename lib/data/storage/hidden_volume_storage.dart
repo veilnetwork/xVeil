@@ -6,7 +6,6 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import '../../core/ids.dart';
-import '../../core/boot_session_clock_native.dart' show BootElapsedStamp;
 import '../../domain/call_log.dart';
 import '../../domain/chat.dart';
 import '../../domain/contact_preferences.dart';
@@ -5298,7 +5297,7 @@ class HiddenVolumeStorage
     // isMessageDeleted answers true) without dropping the whole cache.
     await _patchCache(() {
       final k = _msgKey(conversationId, messageId);
-      _removeScannedPost(k);
+      _scanById.remove(k);
       _scanOrder.remove(k);
       _scanLogIds.remove(k);
       _scanDeletedKeys.add(k);
@@ -5676,7 +5675,7 @@ class HiddenVolumeStorage
             if (sample.expired(
               m.timestamp,
               retention,
-              _scanRetentionObservations[_msgKey(peer.hex, m.id)],
+              _scanLogIds[_msgKey(peer.hex, m.id)]?.retention,
             ))
               m,
         ];
@@ -8416,17 +8415,15 @@ class HiddenVolumeStorage
 
   final List<String> _scanOrder = []; // composite keys, in arrival order
   final Map<String, Message> _scanById = {}; // composite key -> message
-  // Local age evidence only; never a Message or LogEvent field.
-  final Map<String, BootElapsedStamp> _scanRetentionObservations = {};
-  void _removeScannedPost(String key) {
-    _scanRetentionObservations.remove(key);
-    _scanById.remove(key);
-  }
 
   // Composite key -> the namespace + log_id the live message was written
   // under, so delete can rewrite the SAME legacy/sharded record without an
   // independent full scan.
-  final Map<String, ({int namespace, int logId})> _scanLogIds = {};
+  // The optional compact local age witness shares the existing lookup row;
+  // there is no separate all-message age index or per-message boot string.
+  final Map<String, ({
+    int namespace, int logId, LocalRetentionObservation? retention,
+  })> _scanLogIds = {};
   // Composite keys (and legacy bare ids) that have been tombstoned — lets
   // isMessageDeleted answer in O(1) off the warm fold instead of re-scanning.
   final Set<String> _scanDeletedKeys = {};
@@ -9223,7 +9220,6 @@ class HiddenVolumeStorage
   void _clearScanState() {
     _scanOrder.clear();
     _scanById.clear();
-    _scanRetentionObservations.clear();
     _scanLogIds.clear();
     _scanDeletedKeys.clear();
     _scanPendingDeletions.clear();
@@ -9358,7 +9354,7 @@ class HiddenVolumeStorage
         final c = m['c'] as String?;
         if (c != null) {
           final k = _msgKey(c, id);
-          _removeScannedPost(k);
+          _scanById.remove(k);
           _scanOrder.remove(k);
           _scanLogIds.remove(k);
           _scanDeletedKeys.add(k);
@@ -9369,7 +9365,7 @@ class HiddenVolumeStorage
           _scanOrder.removeWhere((k) {
             final hit = _scanById[k]?.id == id;
             if (hit) {
-              _removeScannedPost(k);
+              _scanById.remove(k);
               _scanLogIds.remove(k);
             }
             return hit;
@@ -9438,7 +9434,7 @@ class HiddenVolumeStorage
             final a = msg.author, s = msg.seq;
             final tsMs = msg.timestamp.millisecondsSinceEpoch;
             if (ownAt != null && tsMs <= ownAt) {
-              _removeScannedPost(key);
+              _scanById.remove(key);
               _scanOrder.remove(key);
               _scanLogIds.remove(key);
               continue;
@@ -9448,7 +9444,7 @@ class HiddenVolumeStorage
                 s != null &&
                 s <= cleared.seq &&
                 tsMs <= cleared.at) {
-              _removeScannedPost(key);
+              _scanById.remove(key);
               _scanOrder.remove(key);
               _scanLogIds.remove(key);
             }
@@ -9520,7 +9516,7 @@ class HiddenVolumeStorage
           pTs is int &&
           pTs <= pCleared.at) {
         final dk = _msgKey(c, id);
-        _removeScannedPost(dk);
+        _scanById.remove(dk);
         _scanOrder.remove(dk);
         _scanLogIds.remove(dk);
         continue;
@@ -9534,7 +9530,7 @@ class HiddenVolumeStorage
       // just emptied.
       if (pTs is int && pTs <= (_clearedAt[c] ?? -1)) {
         final dk = _msgKey(c, id);
-        _removeScannedPost(dk);
+        _scanById.remove(dk);
         _scanOrder.remove(dk);
         _scanLogIds.remove(dk);
         continue;
@@ -9548,13 +9544,12 @@ class HiddenVolumeStorage
       final prior = _scanById[k];
       // An update/replayed original with the same post date must not restart
       // local retention. The age witness belongs to that original date.
-      if (prior == null || prior.timestamp.millisecondsSinceEpoch != pTs) {
-        _scanRetentionObservations.remove(k);
-      }
-      if (!_scanRetentionObservations.containsKey(k)) {
-        final observation = BootElapsedStamp.parse(m['localRetention']);
-        if (observation != null) _scanRetentionObservations[k] = observation;
-      }
+      final heldRetention =
+          prior != null && prior.timestamp.millisecondsSinceEpoch == pTs
+          ? _scanLogIds[k]?.retention
+          : null;
+      final retention = heldRetention ??
+          _retentionClock.compactObservation(m['localRetention']);
       final heldEdit = _scanEditWinSeq.containsKey(k) ? prior : null;
       _scanById[k] = Message(
         id: id,
@@ -9592,7 +9587,9 @@ class HiddenVolumeStorage
         forwardedFrom: m['fw'] as String?,
         signature: _sigFromIndex(m['sig']),
       );
-      _scanLogIds[k] = (namespace: e.namespace, logId: e.logId);
+      _scanLogIds[k] = (
+        namespace: e.namespace, logId: e.logId, retention: retention,
+      );
       _scanBlockedKeys.remove(k);
       _scanDeletedKeys.remove(
         k,

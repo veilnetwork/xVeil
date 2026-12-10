@@ -139,6 +139,38 @@ void main() {
     );
   }
 
+  test(
+    'a warm fold compacts old boot observations into one unavailable witness',
+    () {
+      final before = clock();
+      final original = before.observe()!;
+      final live = before.compactObservation(original.toJson())!;
+      final other = clock('b');
+      final retired = other.compactObservation(original.toJson())!;
+      uptime += const Duration(minutes: 1);
+      final another = before.observe()!;
+      expect(
+        identical(retired, other.compactObservation(another.toJson())),
+        isTrue,
+      );
+      wall = reference.add(const Duration(days: 3650));
+      expect(
+        before.sample().expired(reference, const Duration(days: 1), live),
+        isFalse,
+      );
+      expect(
+        other.sample().expired(reference, const Duration(days: 1), retired),
+        isTrue,
+      );
+      uptime += const Duration(days: 1);
+      wall = reference.subtract(const Duration(days: 3650));
+      expect(
+        before.sample().expired(reference, const Duration(days: 1), live),
+        isTrue,
+      );
+    },
+  );
+
   test('an unmatched boot keeps the existing calendar fallback and explicit '
       'calendar cutoff remains separate', () async {
     final backing = FakeKvLogStore();

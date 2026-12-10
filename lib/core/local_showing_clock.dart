@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 // A presentation-only showing record: (coverage, original local wall date).
 typedef ShowingEntry = (int, int);
 
@@ -6,7 +8,10 @@ typedef ShowingEntry = (int, int);
 /// exactly once; a future date supplies no evidence of elapsed time.
 /// Never persist the process-local elapsed values.
 class LocalShowingClock<K> {
-  final _starts = <K, Map<ShowingEntry, int>>{};
+  // Each scope has at most the existing durable entry limit. Keep its
+  // coverage/wall/start triples as 24 bytes per entry, rather than retaining
+  // a hash map and a record object for every showing of every open chat.
+  final _starts = <K, Int64List>{};
 
   Map<ShowingEntry, int> observe(
     K scope,
@@ -14,7 +19,12 @@ class LocalShowingClock<K> {
     required int wallMs,
     required int elapsedMs,
   }) {
-    final prior = _starts[scope] ?? const <ShowingEntry, int>{};
+    final packed = _starts[scope];
+    final prior = <ShowingEntry, int>{
+      if (packed != null)
+        for (var i = 0; i < packed.length; i += 3)
+          (packed[i], packed[i + 1]): packed[i + 2],
+    };
     final starts = {
       for (final entry in entries)
         entry:
@@ -29,7 +39,14 @@ class LocalShowingClock<K> {
     if (starts.isEmpty) {
       _starts.remove(scope);
     } else {
-      _starts[scope] = starts;
+      final packed = Int64List(starts.length * 3);
+      var i = 0;
+      for (final entry in starts.entries) {
+        packed[i++] = entry.key.$1;
+        packed[i++] = entry.key.$2;
+        packed[i++] = entry.value;
+      }
+      _starts[scope] = packed;
     }
   }
 

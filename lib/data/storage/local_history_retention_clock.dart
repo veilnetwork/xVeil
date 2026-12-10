@@ -55,6 +55,32 @@ class LocalHistoryRetentionClock {
         BootElapsedStamp.observe(_processClock, wall);
   }
 
+  /// A warm message fold needs only the clock selector and two integers.
+  /// Do not retain one copy of the boot marker string per message. Keep an
+  /// explicit unusable witness for an earlier boot, so a later replay of the
+  /// same post cannot turn it into a new observation.
+  LocalRetentionObservation? compactObservation(Object? raw) {
+    final stamp = BootElapsedStamp.parse(raw);
+    if (stamp == null) return null;
+    final kind = stamp.marker == _boot?.marker
+        ? _RetentionClockKind.boot
+        : stamp.marker == _processClock?.marker
+        ? _RetentionClockKind.process
+        : _RetentionClockKind.unavailable;
+    if (kind == _RetentionClockKind.unavailable) {
+      return const LocalRetentionObservation._(
+        _RetentionClockKind.unavailable,
+        0,
+        0,
+      );
+    }
+    return LocalRetentionObservation._(
+      kind,
+      stamp.observedUs,
+      stamp.calendarStampMs,
+    );
+  }
+
   LocalHistoryRetentionSample sample() {
     final boot = _boot;
     final elapsed = boot?.read()?.inMicroseconds;
@@ -68,6 +94,17 @@ class LocalHistoryRetentionClock {
       processElapsed,
     );
   }
+}
+
+enum _RetentionClockKind { boot, process, unavailable }
+
+/// Compact, process-local representation for the live message fold. It is
+/// never serialized or carried to another storage owner or boot.
+final class LocalRetentionObservation {
+  const LocalRetentionObservation._(this._kind, this._atUs, this._wallMs);
+  final _RetentionClockKind _kind;
+  final int _atUs;
+  final int _wallMs;
 }
 
 class LocalHistoryRetentionSample {
@@ -99,21 +136,21 @@ class LocalHistoryRetentionSample {
   bool expired(
     DateTime posted,
     Duration retention,
-    BootElapsedStamp? observation,
+    LocalRetentionObservation? observation,
   ) {
     if (observation != null) {
-      final nowUs = observation.marker == _bootMarker
-          ? _bootUs
-          : observation.marker == _processMarker
-          ? _processUs
-          : null;
-      if (nowUs != null && nowUs >= observation.observedUs) {
+      final nowUs = switch (observation._kind) {
+        _RetentionClockKind.boot => _bootUs,
+        _RetentionClockKind.process => _processUs,
+        _RetentionClockKind.unavailable => null,
+      };
+      if (nowUs != null && nowUs >= observation._atUs) {
         // Preserve age already held at admission, including an old imported
         // post and the allowed small future date. No edit or subsequent wall
         // correction refreshes this original post's local age.
         final initialAgeMs =
-            observation.calendarStampMs - posted.millisecondsSinceEpoch;
-        final elapsedUs = nowUs - observation.observedUs;
+            observation._wallMs - posted.millisecondsSinceEpoch;
+        final elapsedUs = nowUs - observation._atUs;
         final ageMs =
             initialAgeMs + elapsedUs ~/ Duration.microsecondsPerMillisecond;
         // Keep the original strict cutoff and avoid multiplying the full

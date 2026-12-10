@@ -146,6 +146,7 @@ class _ProofCloud extends _FakeCloud implements FolderSyncContentProofCloud {
   final manifests = <String, ContentManifest>{};
   final proofPaths = <String>[];
   final unavailable = <String>{};
+  Future<void> Function(String path)? proofGate;
 
   RemoteFile _withManifest(RemoteFile row) {
     final bytes = content[row.itemId]!;
@@ -184,6 +185,7 @@ class _ProofCloud extends _FakeCloud implements FolderSyncContentProofCloud {
   @override
   Future<ContentManifest?> retainedManifest(SyncedFile base) async {
     proofPaths.add(base.path);
+    await proofGate?.call(base.path);
     return unavailable.contains(base.path) ? null : manifests[base.contentId];
   }
 }
@@ -426,22 +428,22 @@ void main() {
     final proof = _ProofCloud();
     var wall = 7;
     engine = FolderSyncEngine(proof, disk, store, () => wall);
-    disk.files.addAll({'a.txt': 'base', 'b.txt': 'stay'});
+    disk.files.addAll({'a-😀-é.txt': 'base', 'b.txt': 'stay'});
     await engine.runOnce(pair);
-    proof.unavailable.add('a.txt');
-    proof.seed('a.txt', 'peer');
+    proof.unavailable.add('a-😀-é.txt');
+    proof.seed('a-😀-é.txt', 'peer');
     wall += const Duration(hours: 1).inMilliseconds;
     final report = await engine.runOnce(pair);
     expect(report.applied, isEmpty);
-    expect(disk.files['a.txt'], 'base');
+    expect(disk.files['a-😀-é.txt'], 'base');
     final saved = await store.state(pair.id);
-    expect(saved.readIssue?.path, 'a.txt');
+    expect(saved.readIssue?.path, 'a-😀-é.txt');
     proof.proofPaths.clear();
 
     proof.unavailable.clear();
-    expect((await engine.runOnce(pair)).applied.map((a) => a.path), ['a.txt']);
-    expect(proof.proofPaths, ['a.txt']);
-    expect(disk.files['a.txt'], 'peer');
+    expect((await engine.runOnce(pair)).applied.map((a) => a.path), ['a-😀-é.txt']);
+    expect(proof.proofPaths, ['a-😀-é.txt']);
+    expect(disk.files['a-😀-é.txt'], 'peer');
     expect((await store.state(pair.id)).readIssue, isNull);
   });
 
@@ -477,6 +479,108 @@ void main() {
     expect(proof.proofPaths, ['note-000.txt']);
     expect((await store.state(pair.id)).readIssue, isNull);
   });
+
+  test(
+    'evicted compact audit hints cause a full safe recheck, not skipped edits',
+    () async {
+      final proof = _ProofCloud();
+      const other = FolderSyncPair(id: 'p2', localPath: '/other');
+      disk.files.addAll({'a.txt': 'base', 'b.txt': 'stay'});
+      proof.seed('a.txt', 'base');
+      proof.seed('b.txt', 'stay');
+      final base = [
+        for (final file in proof.files.values)
+          SyncedFile(
+            path: file.path,
+            contentId: file.contentId,
+            size: file.size,
+            localModifiedAtMs: 104,
+          ),
+      ];
+      for (final id in [pair.id, other.id]) {
+        await store.saveState(
+          id,
+          FolderSyncState(base: base, pendingConflicts: {}),
+        );
+      }
+      // Each packed deferred queue exceeds the tiny fixture budget. The active
+      // pair can finish, but inactive evidence must not accumulate.
+      engine = FolderSyncEngine(
+        proof,
+        disk,
+        store,
+        () => 7,
+        elapsedClock: () => Duration.zero,
+        auditCacheBytes: 1,
+      );
+      proof.unavailable.add('a.txt');
+      await engine.runOnce(pair);
+      await engine.runOnce(other);
+      proof.unavailable.clear();
+      disk.files['b.txt'] = 'edit'; // same size and date, only proof can see it
+      proof.proofPaths.clear();
+      final report = await engine.runOnce(pair);
+      expect(proof.proofPaths, containsAll(['a.txt', 'b.txt']));
+      expect(report.applied.map((action) => action.path), ['b.txt']);
+      expect(utf8.decode(proof.content['item-b.txt']!), 'edit');
+    },
+  );
+
+  test(
+    'an in-flight partial audit cannot recreate an evicted full anchor',
+    () async {
+      final proof = _ProofCloud();
+      const other = FolderSyncPair(id: 'p2', localPath: '/other');
+      disk.files.addAll({'a.txt': 'base', 'b.txt': 'stay'});
+      proof.seed('a.txt', 'base');
+      proof.seed('b.txt', 'stay');
+      final base = [
+        for (final file in proof.files.values)
+          SyncedFile(
+            path: file.path,
+            contentId: file.contentId,
+            size: file.size,
+            localModifiedAtMs: 104,
+          ),
+      ];
+      for (final id in [pair.id, other.id]) {
+        await store.saveState(
+          id,
+          FolderSyncState(base: base, pendingConflicts: {}),
+        );
+      }
+      engine = FolderSyncEngine(
+        proof,
+        disk,
+        store,
+        () => 7,
+        elapsedClock: () => Duration.zero,
+        auditCacheBytes: 1,
+      );
+      proof.unavailable.add('a.txt');
+      await engine.runOnce(pair);
+      final entered = Completer<void>(), resume = Completer<void>();
+      proof.proofGate = (_) async {
+        proof.proofGate = null;
+        entered.complete();
+        await resume.future;
+      };
+      final partial = engine.runOnce(pair);
+      await entered.future;
+      try {
+        await engine.runOnce(other);
+      } finally {
+        resume.complete();
+      }
+      await partial;
+      proof.unavailable.clear();
+      disk.files['b.txt'] = 'edit';
+      proof.proofPaths.clear();
+      final report = await engine.runOnce(pair);
+      expect(proof.proofPaths, containsAll(['a.txt', 'b.txt']));
+      expect(report.applied.map((action) => action.path), ['b.txt']);
+    },
+  );
 
   test('unreadable sync history does not perform file operations', () async {
     final raw = Uint8List.fromList(utf8.encode('{"base":[null]}'));

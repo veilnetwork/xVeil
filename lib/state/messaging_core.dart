@@ -2897,27 +2897,39 @@ class MessagingService {
   /// Storage key holding when [peerHex] was last authenticated-heard-from.
   static String _lastSeenKey(String peerHex) => 'peer_seen:$peerHex';
 
-  /// In-memory copy of the above, so the common case costs no storage read.
-  final Map<String, int> _lastSeenMs = {};
+  /// One bounded advisory cache: display date plus the elapsed write
+  /// throttle. Keeping two maps duplicated the peer key and retained every
+  /// peer for the lifetime of the unlocked identity.
+  static const _lastSeenCacheCap = 4096;
+  final _lastSeen = <String, ({int wallMs, int? writtenAtMs})>{};
 
-  /// Persist at most this often per peer. A busy conversation would otherwise
-  /// write a settings row per inbound frame, and the answer is only ever read
-  /// at human resolution ("three weeks ago").
+  /// Persist at most this often per cached peer. A busy conversation would
+  /// otherwise write a settings row per inbound frame; the answer is only
+  /// ever read at human resolution ("three weeks ago").
   static const _lastSeenWriteEvery = Duration(minutes: 5);
-  final Map<String, DateTime> _lastSeenWrittenAt = {};
+
+  void _rememberLastSeen(String peerHex, int wallMs, int? writtenAtMs) {
+    _lastSeen.remove(peerHex);
+    _lastSeen[peerHex] = (wallMs: wallMs, writtenAtMs: writtenAtMs);
+    while (_lastSeen.length > _lastSeenCacheCap) {
+      _lastSeen.remove(_lastSeen.keys.first);
+    }
+  }
 
   /// Record that [peer] was heard from, authenticated, just now.
   Future<void> notePeerSeen(NodeId peer) async {
+    if (_disposed) return;
+    final key = peer.hex;
     final now = _now().millisecondsSinceEpoch;
-    _lastSeenMs[peer.hex] = now;
-    final elapsed = _retryNow();
-    final written = _lastSeenWrittenAt[peer.hex];
-    if (written != null && elapsed.difference(written) < _lastSeenWriteEvery) {
-      return;
-    }
-    _lastSeenWrittenAt[peer.hex] = elapsed;
+    final elapsed = _retryNow().millisecondsSinceEpoch;
+    final written = _lastSeen[key]?.writtenAtMs;
+    final throttled =
+        written != null &&
+        elapsed - written < _lastSeenWriteEvery.inMilliseconds;
+    _rememberLastSeen(key, now, throttled ? written : elapsed);
+    if (throttled) return;
     try {
-      await _storage.putSetting(_lastSeenKey(peer.hex), '$now');
+      await _storage.putSetting(_lastSeenKey(key), '$now');
     } catch (_) {
       // Best-effort: a lost timestamp costs a stale "last seen", nothing more.
     }
@@ -2926,16 +2938,19 @@ class MessagingService {
   /// When [peer] was last heard from, or null if never — which for a device
   /// group member means it has not been seen since this container was made.
   Future<DateTime?> lastSeen(NodeId peer) async {
-    final cached = _lastSeenMs[peer.hex];
-    if (cached != null) return DateTime.fromMillisecondsSinceEpoch(cached);
+    final key = peer.hex;
+    final cached = _lastSeen[key];
+    if (cached != null) {
+      return DateTime.fromMillisecondsSinceEpoch(cached.wallMs);
+    }
     try {
-      final raw = await _storage.getSetting(_lastSeenKey(peer.hex));
+      final raw = await _storage.getSetting(_lastSeenKey(key));
       final ms = int.tryParse(raw ?? '');
-      final live = _lastSeenMs[peer.hex];
-      if (live != null) return DateTime.fromMillisecondsSinceEpoch(live);
+      final live = _lastSeen[key];
+      if (live != null) return DateTime.fromMillisecondsSinceEpoch(live.wallMs);
       if (_disposed || ms == null) return null;
       final seen = DateTime.fromMillisecondsSinceEpoch(ms);
-      _lastSeenMs[peer.hex] = ms;
+      _rememberLastSeen(key, ms, null);
       return seen;
     } catch (_) {
       return null;
@@ -5591,6 +5606,7 @@ class MessagingService {
   Future<void> _dispose() async {
     _fileActivity.dispose();
     _disposed = true; // stops transfer retry/serve work
+    _lastSeen.clear();
     final erasureWritesClosed = _deviceMirror.closeErasureWrites();
     final readStateClosed = _conversationAdmin.closeReadState();
     final largeFramesClosed = _largeFrames.close();

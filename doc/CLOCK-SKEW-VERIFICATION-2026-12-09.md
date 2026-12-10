@@ -2496,3 +2496,64 @@ selection, opt-out, and malformed/legacy values. The selected device
 sync, own-history, backfill, linking, and settings-screen regression ran
 287 tests with zero failures in 60 seconds; analyzer clean. No OS clock
 changes, native dependency changes, production seed changes or release.
+
+### Retained-memory review of accumulated clock work
+
+Reviewed the clock-related changes since xVeil `61c0be2f8` (86 local
+commits through `43b0149ee`) and the Veil pin changes since
+`117554bc`, focusing on added persistent-in-RAM collections, their
+ownership and their existing limits. Four concrete xVeil costs were
+reduced:
+
+- Local history age no longer maintains a second all-message hash map.
+  The original log-location entry carries a compact local clock selector
+  and two integers where continuity is available. An old boot uses one
+  shared immutable unavailable-witness sentinel; neither mode retains
+  another per-message copy of the boot marker. The first observation's
+  precedence, disk metadata, and retention behavior are unchanged.
+- Read-after showing scopes retain signed 64-bit triples (24 bytes per
+  entry of the packed payload, plus container/key overhead), rather than
+  a map and record object per entry. The existing 64-entry per-scope
+  limit and exact local elapsed starts are preserved. Number of scopes
+  still follows the conversations/channels observed, not a global byte
+  quota; active visibility evidence is not evicted just to save memory.
+- Folder-sync deferred version checks use one packed exact UTF-16 path
+  buffer per pair, expanded only for an active pass. The inactive
+  retained buffer budget is 8 MiB (one current oversized pair may finish
+  within the existing base/scan limits); 256 anchors remains the
+  count ceiling. Evicting a hint also evicts its anchor and requires a
+  fresh full audit, never acceptance of an unverified file. An
+  incremental pass whose anchor was evicted during I/O cannot install a
+  replacement full anchor. Quiet passes sort only candidates requiring
+  proof, not the whole base. Under extreme interleaving of pairs with
+  queues larger than the cache budget an audit may be repeated; the
+  limits balance retained memory against this additional work.
+- Last-seen display and elapsed write throttling now share one bounded
+  4096-peer advisory cache. Eviction uses the existing persisted date
+  when the peer is next inspected; no delivery or authorization state is
+  evicted. The cache also releases its retained keys on teardown.
+
+Other inspected limits: pending direct-call confirmations (16),
+boot-local host-deadline evidence (512), group notification deadline
+cache (1024), remembered discovery scopes (4 x 12), frame deduplication
+(4096), and draft causal preference fold (4096 records per key, inactive
+production bridge). Transient outbox deadline entries follow actual
+pending rows/in-flight publication and are reconciled on authoritative
+queue snapshots; timer/participant and serialized operation collections
+release completed work. The native clock pin diff mostly replaces time
+coordinates in existing state, with only bounded rendezvous-vector
+additions observed in its new collection declarations. No new native
+dependency changes in this memory pass. Fresh transfer salts are
+32-character values replacing existing timestamp salts; the digest and
+dedup key widths and the ordinary stable snapshot path are unchanged.
+
+Validation: 296 combined storage, native folder adapter, notification,
+device-sync, direct-chat and folder tests passed. The 35-test folder
+engine suite also passed after adding the concurrent eviction regression,
+and six selected GroupService read/showing/mute regressions passed.
+Static analysis clean. Tests exercise retained observation continuity,
+same-size file edits, Unicode deferred paths, bounded peer cache
+eviction, and active showing scope isolation. These are structural
+memory reductions and functional regressions, not a measured RSS or
+long-duration heap profile on the physical Android/Windows stands.
+No production deployment, push or release.
