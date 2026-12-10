@@ -23727,6 +23727,66 @@ class GroupService implements ArchiveGroups {
     return DevicePreferenceCausalFold.fold(key, revisions, groupId: groupId);
   }
 
+  /// Stand-only writer for the draft presentation vocabulary. The production
+  /// preference bridge continues to use v1 until durable checkpoint and
+  /// mixed-version activation are established. The same serialized signed
+  /// message writer owns both the observed frontier and the durable append.
+  @visibleForTesting
+  Future<bool> appendDraftDevicePreferenceRevision(
+    String key,
+    String value,
+  ) async {
+    try {
+      return await _withCurrentDevicePreferenceState(
+            key,
+            (bundle, _, state, current) async {
+              final parents = state.nextParents;
+              if (parents == null ||
+                  state.admittedCount >=
+                      DevicePreferenceCausalFold.maxRecordsPerSetting) {
+                return false;
+              }
+              final change = DevicePreferenceChange(
+                key: key,
+                value: value,
+                parents: parents,
+                displayDateMs: _clockNowMs(),
+              );
+              if (!current()) return false;
+              final appended = await _postMessage(
+                bundle.manifest.groupId,
+                change.toBody(),
+                broadcast: false,
+              );
+              if (!appended || !current()) return false;
+              // Persistence alone is not admission. Read through the same
+              // validator before claiming that the new logical edit exists.
+              final committed = await load(bundle.manifest.groupId);
+              if (committed == null || !current()) return false;
+              final rows = await _messagesOfBundle(
+                committed,
+                applyLocalRetention: false,
+              );
+              final observed = DevicePreferenceCausalFold.fold(
+                key,
+                rows
+                    .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
+                    .whereType<AdmittedDevicePreferenceRevision>(),
+                groupId: bundle.manifest.groupId.hex,
+              );
+              return current() &&
+                  observed.isComplete &&
+                  observed.admittedCount == state.admittedCount + 1 &&
+                  observed.winner?.author == _signer.selfId.hex &&
+                  observed.winner?.change.toBody() == change.toBody();
+            },
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Prepare a proof of one current complete logical presentation graph.
   /// The caller supplies the existing sovereign authority explicitly. No
   /// journal writes, key recovery, wire publication, or pruning happen here.
@@ -23768,6 +23828,41 @@ class GroupService implements ArchiveGroups {
   Future<T?> _withDevicePreferenceCheckpoint<T>(
     String key,
     T? Function(SpaceManifest, DevicePreferenceCheckpointProposal) inspect,
+  ) => _withCurrentDevicePreferenceState(
+    key,
+    (bundle, folded, state, current) {
+      final manifest = bundle.manifest;
+      final controlHashes = folded.accepted.map(controlEntryHash).toList()
+        ..sort();
+      final context = crypto.sha256
+          .convert(
+            utf8.encode(
+              jsonEncode([
+                base64Encode(manifest.canonicalBytes()),
+                base64Encode(manifest.signature),
+                controlHashes,
+              ]),
+            ),
+          )
+          .toString();
+      final proposal = DevicePreferenceCheckpointProposal.fromState(
+        state,
+        groupId: manifest.groupId.hex,
+        controlContext: context,
+      );
+      if (proposal == null || !current()) return null;
+      return inspect(manifest, proposal);
+    },
+  );
+
+  Future<T?> _withCurrentDevicePreferenceState<T>(
+    String key,
+    FutureOr<T?> Function(
+      GroupBundle,
+      GroupFoldResult,
+      DevicePreferenceCausalState,
+      bool Function(),
+    ) inspect,
   ) async {
     if (!DevicePreferenceChange.presentationKeys.contains(key)) return null;
     final hex = await deviceGroupIdHex();
@@ -23799,19 +23894,6 @@ class GroupService implements ArchiveGroups {
           !folded.state.isMember(_signer.selfId)) {
         return null;
       }
-      final controlHashes = folded.accepted.map(controlEntryHash).toList()
-        ..sort();
-      final context = crypto.sha256
-          .convert(
-            utf8.encode(
-              jsonEncode([
-                base64Encode(manifest.canonicalBytes()),
-                base64Encode(manifest.signature),
-                controlHashes,
-              ]),
-            ),
-          )
-          .toString();
       final messages = await _messagesOfBundle(
         bundle,
         applyLocalRetention: false,
@@ -23825,13 +23907,7 @@ class GroupService implements ArchiveGroups {
             .whereType<AdmittedDevicePreferenceRevision>(),
         groupId: hex,
       );
-      final proposal = DevicePreferenceCheckpointProposal.fromState(
-        state,
-        groupId: hex,
-        controlContext: context,
-      );
-      if (proposal == null) return null;
-      return inspect(manifest, proposal);
+      return inspect(bundle, folded, state, current);
     });
   }
 

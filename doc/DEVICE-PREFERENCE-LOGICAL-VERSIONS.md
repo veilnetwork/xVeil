@@ -64,7 +64,14 @@ of records is not treated as a usable state by silently truncating history.
 3. Integrate durable publication of a new revision with the signed journal's
    serialized writer. Compute its observed frontier from the current admitted
    state, not cached UI or a process calendar; only report success after the
-   actual durable append. Reconcile incoming state through the existing
+   actual durable append. The stand-only writer now does this under the
+   current group's mutation lock, checks the complete bounded graph before
+   appending, and re-reads admitted state before reporting success. It never
+   broadcasts explicitly or changes the active setting. Tests cover two
+   concurrent local writes, failed durable write and recovery, incomplete
+   ancestry, and two independently clocked linked journals exchanging
+   concurrent edits and then an observed conflict resolution. Reconcile
+   incoming state through the existing
    allowlisted settings hub and retain local pending choices across interruption.
 4. Exercise ordinary concurrent edits, offline/reordered delivery, restart,
    migration, checkpoint, mixed client versions, and actual native transport

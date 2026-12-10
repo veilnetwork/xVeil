@@ -154,6 +154,7 @@ final class DevicePreferenceCausalState {
   final bool overLimit;
 
   bool get isComplete => !overLimit && pendingCount == 0;
+  int get admittedCount => _admittedOrder.length;
 
   /// A sovereign group recreation re-signs every carried row under its new
   /// group and writer. Migrate ancestors first, then concurrent tips in

@@ -14919,6 +14919,146 @@ void main() {
     },
   );
 
+  test('draft preference writes observe the durable frontier under the mutation lock', () async {
+    final storage = _ControlledGroupWriteStorage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final base = DateTime.utc(2026, 12, 9).millisecondsSinceEpoch;
+    var wall = base;
+    final service = GroupService(storage, _FakeSigner(owner))
+      ..debugWallClockMs = () => wall;
+    addTearDown(service.dispose);
+    expect(await service.linkDevice(bob, sovereign: sovereign), isTrue);
+    final gate = Completer<void>();
+    addTearDown(() {
+      if (!gate.isCompleted) gate.complete();
+    });
+    storage.callWriteEntered = Completer<void>();
+    storage.callWriteRelease = gate;
+    final first = service.appendDraftDevicePreferenceRevision('locale', 'ru');
+    await storage.callWriteEntered!.future;
+    // The second local edit must observe the committed first one, even if
+    // the machine's wall calendar is now ten years earlier.
+    wall = base - const Duration(days: 3650).inMilliseconds;
+    final second = service.appendDraftDevicePreferenceRevision('locale', 'en');
+    gate.complete();
+    expect(await first, isTrue);
+    expect(await second, isTrue);
+    final state = await service.devicePreferenceCausalState('locale');
+    expect(state.admittedCount, 2);
+    final order = state.migrationOrder!;
+    expect(order.first.change.value, 'ru');
+    expect(order.last.change.value, 'en');
+    expect(order.last.change.parents, [order.first.id]);
+    expect(order.last.change.displayDateMs, lessThan(order.first.change.displayDateMs));
+    expect(state.winner?.id, order.last.id);
+
+    storage.failNextGroupWrite = true;
+    expect(await service.appendDraftDevicePreferenceRevision('locale', 'de'), isFalse);
+    expect((await service.devicePreferenceCausalState('locale')).winner?.id,
+        order.last.id);
+    expect(await service.appendDraftDevicePreferenceRevision('locale', 'fr'), isTrue);
+    final reopened = GroupService(storage, _FakeSigner(owner))
+      ..debugWallClockMs = () => base;
+    addTearDown(reopened.dispose);
+    final persisted = await reopened.devicePreferenceCausalState('locale');
+    expect(persisted.admittedCount, 3);
+    expect(persisted.winner?.change.value, 'fr');
+    expect(persisted.winner?.change.parents, [order.last.id]);
+    expect(await reopened.appendDraftDevicePreferenceRevision('signature_policy', 'auto'),
+        isFalse, reason: 'this draft path must not change signature policy');
+  });
+
+  test(
+    'draft preference writers converge concurrent edits across independent calendars',
+    () async {
+      final firstStore = FakeHvContainer().storage();
+      final secondStore = FakeHvContainer().storage();
+      await firstStore.open(password: 'pw', createIfMissing: true);
+      await secondStore.open(password: 'pw', createIfMissing: true);
+      addTearDown(firstStore.close);
+      addTearDown(secondStore.close);
+      final base = DateTime.utc(2026, 12, 9).millisecondsSinceEpoch;
+      final decade = const Duration(days: 3650).inMilliseconds;
+      final primary = GroupService(firstStore, _FakeSigner(owner))
+        ..debugWallClockMs = () => base + decade;
+      final secondary = GroupService(secondStore, _FakeSigner(bob))
+        ..debugWallClockMs = () => base - decade;
+      addTearDown(primary.dispose);
+      addTearDown(secondary.dispose);
+      expect(await primary.linkDevice(bob, sovereign: sovereign), isTrue);
+      final gid = NodeId.fromHex((await primary.deviceGroupIdHex())!);
+      Future<void> exchange(GroupService from, GroupService to) async {
+        expect(await to.ingestSnapshot(from.snapshotJson((await from.load(gid))!)),
+            isTrue);
+      }
+
+      expect(await primary.appendDraftDevicePreferenceRevision('locale', 'ru'),
+          isTrue);
+      await exchange(primary, secondary);
+      expect(await secondary.adoptDeviceGroup(gid), isTrue);
+      final root = (await secondary.devicePreferenceCausalState('locale')).winner!;
+      expect(root.change.value, 'ru');
+      expect(await primary.appendDraftDevicePreferenceRevision('locale', 'de'),
+          isTrue);
+      expect(await secondary.appendDraftDevicePreferenceRevision('locale', 'en'),
+          isTrue);
+      await exchange(secondary, primary);
+      await exchange(primary, secondary);
+      final a = await primary.devicePreferenceCausalState('locale');
+      final b = await secondary.devicePreferenceCausalState('locale');
+      expect(a.isComplete && b.isComplete, isTrue);
+      expect(a.winner?.id, b.winner?.id);
+      expect(a.nextParents, b.nextParents);
+      expect(a.frontier, hasLength(2));
+      expect(a.frontier.every((r) => r.change.parents.single == root.id), isTrue);
+      expect(await secondary.appendDraftDevicePreferenceRevision('locale', 'fr'),
+          isTrue);
+      await exchange(secondary, primary);
+      final resolved = await primary.devicePreferenceCausalState('locale');
+      expect(resolved.winner?.change.value, 'fr');
+      expect(resolved.winner?.change.parents, a.nextParents);
+      expect(resolved.frontier, hasLength(1));
+      expect((await secondary.devicePreferenceCausalState('locale')).winner?.id,
+          resolved.winner?.id);
+    },
+  );
+
+  test(
+    'draft writer waits for missing causal evidence instead of replacing it',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final service = GroupService(storage, _FakeSigner(owner));
+      addTearDown(service.dispose);
+      expect(await service.linkDevice(bob, sovereign: sovereign), isTrue);
+      final gid = NodeId.fromHex((await service.deviceGroupIdHex())!);
+      expect(await service.appendDraftDevicePreferenceRevision('locale', 'ru'),
+          isTrue);
+      final initial = await service.devicePreferenceCausalState('locale');
+      final incomplete = DevicePreferenceChange(
+        key: 'locale',
+        value: 'en',
+        parents: ['a' * 64],
+        displayDateMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      // An out-of-order draft record has arrived without its observed
+      // predecessor. The valid journal row is retained, not promoted.
+      expect(await service.postMessage(gid, incomplete.toBody(), broadcast: false),
+          isTrue);
+      final before = await service.devicePreferenceCausalState('locale');
+      expect(before.pendingCount, 1);
+      expect(before.winner?.id, initial.winner?.id);
+      expect(await service.appendDraftDevicePreferenceRevision('locale', 'fr'),
+          isFalse);
+      final after = await service.devicePreferenceCausalState('locale');
+      expect(after.pendingCount, before.pendingCount);
+      expect(after.admittedCount, before.admittedCount);
+      expect(after.winner?.id, before.winner?.id);
+    },
+  );
+
   test(
     'owner checkpoint proposal tracks logical state and membership',
     () async {

@@ -1640,3 +1640,27 @@ prompt reception and hourly maintenance on both sides of a ten-year
 calendar correction. The debug census measurement/reset test and headless
 import-closure test also passed, as did static analysis. No real clock,
 remote permission, production node or release changed.
+
+### Serialized durable writes of draft logical presentation preferences
+
+The stand-only writer now observes the full admitted frontier under the
+existing group mutation lock, constructs the bounded logical revision,
+uses the ordinary signed message writer and checks the committed admitted
+result before returning success. Incomplete or over-limit graphs do not
+authorize a replacement root. The active device-registry publication
+generation is checked throughout. The existing checkpoint proposal
+reuses the same validated projection; no new membership, certificate,
+signature or retention rule changes.
+
+An actual storage fixture holds the first local write while the next one
+arrives under a calendar ten years earlier, then verifies the dependency
+and the durable winner. A refused commit cannot become the next edit's
+parent; the later ordinary write persists and survives reopening.
+Two linked test stores on calendars ten years apart in each direction
+exchange admitted journal snapshots, converge on both concurrent tips
+and subsequently converge on a write observing both tips. An incomplete
+graph remains pending. The final 27 targeted tests and static analysis
+passed. This is not active production settings synchronization; compatible
+feature activation, durable checkpoint and incoming bridge gates remain.
+The real Android and Windows stands were not reachable during this pass.
+No live network, system clock, seed or release changed.
