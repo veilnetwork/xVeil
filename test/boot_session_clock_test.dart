@@ -73,9 +73,13 @@ void main() {
   test('macOS provides a stable local boot marker', () async {
     final first = await discoverBootSessionClock();
     final second = await discoverBootSessionClock();
+    final direct = discoverNativeBootSessionClockSync();
     if (Platform.isMacOS) {
       expect(first, isNotNull);
       expect(second, isNotNull);
+      expect(direct, isNotNull);
+      expect(direct?.marker, first?.marker);
+      expect(direct?.read(), isNotNull);
     }
     if (first != null && second != null) {
       expect(first.marker, second.marker);

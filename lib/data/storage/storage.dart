@@ -809,6 +809,9 @@ abstract interface class Storage {
   /// superseded text survives; globally shared hash-CIDs follow the delayed
   /// reachability collector. No-op when [retentionDays] <= 0
   /// (unlimited). Returns how many messages were pruned. Local-only.
+  /// A recorded local elapsed observation keeps that original age through
+  /// calendar corrections within a boot. Legacy or unmatched observations
+  /// use the calendar cutoff.
   Future<int> pruneConversation(NodeId peer, int retentionDays);
 
   /// The same forensic prune as [pruneConversation], expressed as an INSTANT

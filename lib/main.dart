@@ -57,6 +57,7 @@ import 'state/storage_router_providers.dart';
 import 'data/runtime_dir_sweep.dart';
 import 'data/archive_spool_cleanup.dart';
 import 'data/picked_file_cache.dart';
+import 'data/storage/local_history_retention_clock.dart';
 import 'core/boot_session_clock.dart';
 import 'data/transport/veil_native.dart';
 import 'data/veil_stack.dart';
@@ -791,6 +792,10 @@ Future<BootstrapResult> _bootstrapOverrides({
   var secureStorageReady = false;
   String? storePath; // the deniable container path, shared with the boot config
   unawaited(_sweepPickedFileCache());
+  // Resolve optional local boot evidence before the message-write lanes are
+  // exposed. In particular, Android's platform channel must not be awaited
+  // in the first append and reorder it with a clear or edit.
+  await preloadHistoryRetentionBootClock(discoverBootSessionClock);
 
   try {
     if (ensureHiddenVolumeLoaded()) {

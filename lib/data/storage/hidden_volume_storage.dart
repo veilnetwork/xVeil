@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import '../../core/ids.dart';
+import '../../core/boot_session_clock_native.dart' show BootElapsedStamp;
 import '../../domain/call_log.dart';
 import '../../domain/chat.dart';
 import '../../domain/contact_preferences.dart';
@@ -33,6 +34,7 @@ import 'async_kv_log_store.dart';
 import 'file_store.dart';
 import 'materialized_view.dart';
 import 'message_batch_store.dart';
+import 'local_history_retention_clock.dart';
 import 'message_rows_reader.dart';
 import 'kv_log_store.dart';
 import 'rollback_anchor.dart';
@@ -179,8 +181,12 @@ class HiddenVolumeStorage
   /// given its own worker. The sync opener is lifted to async (run INLINE on
   /// the calling isolate) internally, so behaviour is unchanged; only the
   /// [HiddenVolumeStorage.async] path actually moves work off the UI isolate.
-  HiddenVolumeStorage(SpaceOpener opener, {KeysSpaceOpener? keysOpener})
-    : _ownedReclaimer = null,
+  HiddenVolumeStorage(
+    SpaceOpener opener, {
+    KeysSpaceOpener? keysOpener,
+    LocalHistoryRetentionClock? retentionClock,
+  }) : _retentionClock = retentionClock ?? LocalHistoryRetentionClock(),
+      _ownedReclaimer = null,
       _opener = syncWrappedSpaceOpener(opener),
       keysOpener = keysOpener == null
           ? null
@@ -193,7 +199,8 @@ class HiddenVolumeStorage
     this._opener, {
     this.keysOpener,
     this._ownedReclaimer,
-  });
+    LocalHistoryRetentionClock? retentionClock,
+  }) : _retentionClock = retentionClock ?? LocalHistoryRetentionClock();
 
   /// Wrap an ALREADY-OPEN [KvLogStore] (e.g. one multi-space view of a shared
   /// backing). Used in "all identities online" mode where every identity's
@@ -201,8 +208,11 @@ class HiddenVolumeStorage
   /// sync-wrapped (the shared multi-space backing isn't worker-backed yet —
   /// Phase 2). [close] tears down the view (a no-op for a shared backing — the
   /// owner closes the backing once).
-  HiddenVolumeStorage.fromStore(KvLogStore store)
-    : _ownedReclaimer = null,
+  HiddenVolumeStorage.fromStore(
+    KvLogStore store, {
+    LocalHistoryRetentionClock? retentionClock,
+  }) : _retentionClock = retentionClock ?? LocalHistoryRetentionClock(),
+      _ownedReclaimer = null,
       _opener = _noOpener,
       keysOpener = null,
       _store = SyncWrappedAsyncKvLogStore(store);
@@ -211,11 +221,16 @@ class HiddenVolumeStorage
   /// [AsyncMultiSpaceKvLogStore] over a worker-backed multi-space backing, so
   /// the all-online path is off-isolate too (Phase 2). [open]/[openWithKeys]
   /// are not used; [close] is a no-op for a shared backing.
-  HiddenVolumeStorage.fromAsyncStore(AsyncKvLogStore store)
-    : _ownedReclaimer = null,
+  HiddenVolumeStorage.fromAsyncStore(
+    AsyncKvLogStore store, {
+    LocalHistoryRetentionClock? retentionClock,
+  }) : _retentionClock = retentionClock ?? LocalHistoryRetentionClock(),
+      _ownedReclaimer = null,
       _opener = _noOpener,
       keysOpener = null,
       _store = store;
+
+  final LocalHistoryRetentionClock _retentionClock;
 
   final AsyncSpaceOpener _opener;
   final Future<ManagedReclaimReport> Function(bool force)? _ownedReclaimer;
@@ -4684,6 +4699,8 @@ class HiddenVolumeStorage
     'd': m.direction.index,
     'b': m.body,
     't': m.timestamp.millisecondsSinceEpoch,
+    if (_retentionClock.observe() case final observation?)
+      'localRetention': observation.toJson(),
     if (m.receivedAt != null) 'receivedAt': m.receivedAt!.millisecondsSinceEpoch,
     if (m.claimedSentAt != null)
       'claimedSentAt': m.claimedSentAt!.millisecondsSinceEpoch,
@@ -5266,7 +5283,7 @@ class HiddenVolumeStorage
     // isMessageDeleted answers true) without dropping the whole cache.
     await _patchCache(() {
       final k = _msgKey(conversationId, messageId);
-      _scanById.remove(k);
+      _removeScannedPost(k);
       _scanOrder.remove(k);
       _scanLogIds.remove(k);
       _scanDeletedKeys.add(k);
@@ -5634,10 +5651,23 @@ class HiddenVolumeStorage
   @override
   Future<int> pruneConversation(NodeId peer, int retentionDays) {
     if (retentionDays <= 0) return Future.value(0); // unlimited
-    return pruneConversationBefore(
-      peer,
-      DateTime.now().subtract(Duration(days: retentionDays)),
-    );
+    return _withMessageErasure(() async {
+      final retention = Duration(days: retentionDays);
+      final oldMessages = await _serialized(() async {
+        final rows = (await _conversationRowsCritical())[peer.hex] ?? const [];
+        final sample = _retentionClock.sample();
+        return [
+          for (final m in rows)
+            if (sample.expired(
+              m.timestamp,
+              retention,
+              _scanRetentionObservations[_msgKey(peer.hex, m.id)],
+            ))
+              m,
+        ];
+      });
+      return _pruneSelectedMessages(peer, oldMessages);
+    });
   }
 
   @override
@@ -5651,6 +5681,13 @@ class HiddenVolumeStorage
       for (final m in await loadMessages(peer.hex))
         if (m.timestamp.isBefore(cutoff)) m,
     ];
+    return _pruneSelectedMessages(peer, oldMessages);
+  }
+
+  Future<int> _pruneSelectedMessages(
+    NodeId peer,
+    List<Message> oldMessages,
+  ) async {
     final old = {for (final m in oldMessages) m.id};
     if (old.isEmpty) return 0;
     final deletingKeys = {for (final m in oldMessages) _msgKey(peer.hex, m.id)};
@@ -8364,6 +8401,13 @@ class HiddenVolumeStorage
 
   final List<String> _scanOrder = []; // composite keys, in arrival order
   final Map<String, Message> _scanById = {}; // composite key -> message
+  // Local age evidence only; never a Message or LogEvent field.
+  final Map<String, BootElapsedStamp> _scanRetentionObservations = {};
+  void _removeScannedPost(String key) {
+    _scanRetentionObservations.remove(key);
+    _scanById.remove(key);
+  }
+
   // Composite key -> the namespace + log_id the live message was written
   // under, so delete can rewrite the SAME legacy/sharded record without an
   // independent full scan.
@@ -9164,6 +9208,7 @@ class HiddenVolumeStorage
   void _clearScanState() {
     _scanOrder.clear();
     _scanById.clear();
+    _scanRetentionObservations.clear();
     _scanLogIds.clear();
     _scanDeletedKeys.clear();
     _scanPendingDeletions.clear();
@@ -9298,7 +9343,7 @@ class HiddenVolumeStorage
         final c = m['c'] as String?;
         if (c != null) {
           final k = _msgKey(c, id);
-          _scanById.remove(k);
+          _removeScannedPost(k);
           _scanOrder.remove(k);
           _scanLogIds.remove(k);
           _scanDeletedKeys.add(k);
@@ -9309,7 +9354,7 @@ class HiddenVolumeStorage
           _scanOrder.removeWhere((k) {
             final hit = _scanById[k]?.id == id;
             if (hit) {
-              _scanById.remove(k);
+              _removeScannedPost(k);
               _scanLogIds.remove(k);
             }
             return hit;
@@ -9378,7 +9423,7 @@ class HiddenVolumeStorage
             final a = msg.author, s = msg.seq;
             final tsMs = msg.timestamp.millisecondsSinceEpoch;
             if (ownAt != null && tsMs <= ownAt) {
-              _scanById.remove(key);
+              _removeScannedPost(key);
               _scanOrder.remove(key);
               _scanLogIds.remove(key);
               continue;
@@ -9388,7 +9433,7 @@ class HiddenVolumeStorage
                 s != null &&
                 s <= cleared.seq &&
                 tsMs <= cleared.at) {
-              _scanById.remove(key);
+              _removeScannedPost(key);
               _scanOrder.remove(key);
               _scanLogIds.remove(key);
             }
@@ -9460,7 +9505,7 @@ class HiddenVolumeStorage
           pTs is int &&
           pTs <= pCleared.at) {
         final dk = _msgKey(c, id);
-        _scanById.remove(dk);
+        _removeScannedPost(dk);
         _scanOrder.remove(dk);
         _scanLogIds.remove(dk);
         continue;
@@ -9474,7 +9519,7 @@ class HiddenVolumeStorage
       // just emptied.
       if (pTs is int && pTs <= (_clearedAt[c] ?? -1)) {
         final dk = _msgKey(c, id);
-        _scanById.remove(dk);
+        _removeScannedPost(dk);
         _scanOrder.remove(dk);
         _scanLogIds.remove(dk);
         continue;
@@ -9486,6 +9531,15 @@ class HiddenVolumeStorage
       // the index: that mismatches text and version and can poison subsequent
       // peer reconciliation. Actual edit rows above remain authoritative.
       final prior = _scanById[k];
+      // An update/replayed original with the same post date must not restart
+      // local retention. The age witness belongs to that original date.
+      if (prior == null || prior.timestamp.millisecondsSinceEpoch != pTs) {
+        _scanRetentionObservations.remove(k);
+      }
+      if (!_scanRetentionObservations.containsKey(k)) {
+        final observation = BootElapsedStamp.parse(m['localRetention']);
+        if (observation != null) _scanRetentionObservations[k] = observation;
+      }
       final heldEdit = _scanEditWinSeq.containsKey(k) ? prior : null;
       _scanById[k] = Message(
         id: id,

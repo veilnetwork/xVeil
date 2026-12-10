@@ -2252,3 +2252,46 @@ separate five-case cache suite also passed. ADB listed no connected
 device, so the mobile startup path was not exercised on Android in
 this cycle. The Flutter test process exited; no app instance was started
 or installed. No production deployment or release.
+
+### Local direct-chat history retention by observed original-post age
+
+The local retention-days setting now gives each newly stored post a
+local-only boot/elapsed observation of its existing original post date.
+The age already indicated by that date at local publication is preserved,
+and subsequent progression uses elapsed time when the observation and
+current boot match. Edits, status/file updates and the original date in
+the UI do not restart the age. The same strictly-before retention cutoff,
+tombstone, edit-history scrub and attachment cleanup are retained. The
+witness is additive in the private stored post, not a Message, LogEvent
+or peer event field; deleting the post removes the observation from the
+fold and the rewritten row.
+
+Direct OS boot evidence is read synchronously, and the GUI preloads
+Android's optional local boot marker before exposing storage. An initial
+asynchronous-probe variant failed two existing append/clear turn-order
+tests and was removed; both tests pass with the synchronous publication
+path. There is a process-only elapsed fallback if no boot witness exists.
+Old records, a different boot with no matching observation, and
+unavailable observations retain the old calendar retention policy. The
+initial historical age is not evidence of remote absolute time. Exact
+age across power-off and the separately agreed disappearing-message
+policy are not addressed by this change; explicit calendar cutoff and
+the shared expiry/admission rules remain unchanged.
+
+The same original-post fixture passed with the in-memory backend and a
+real worker-backed native hidden-volume belonging only to the test:
+14 signed corrections, ordinary local/positioned/prepared posts, old
+import and edit, close/reopen, exact elapsed boundary and forensic
+removal. The separate test also verifies the original calendar fallback
+and explicit-date prune. All ten selected tests including native
+256-row publication/failure recovery, positioned append/maintenance and
+large-post fragmentation passed using the provenance-checked
+`580232b` hidden-volume artifact. The adjacent 414 storage, batching,
+scrub, disappearing-policy, read-state and own-device history tests
+passed; the newly added test fixture's initial missing import was
+corrected and the native/focused selection rerun. The subsequent
+startup/boot-clock/retention selection passed 48 tests (one native-only
+skip); static analysis clean. All test processes exited. ADB listed
+no device, so Android GUI boot-marker preloading was not verified on
+physical hardware in this cycle. No host clock, production installation,
+network or release changed.

@@ -174,6 +174,42 @@ String? _windowsBootUuid() {
   }
 }
 
+String? _nativeBootMarker() {
+  if (Platform.isMacOS || Platform.isIOS) {
+    final uuid = _darwinBootUuid();
+    return uuid == null ? null : 'darwin:$uuid';
+  }
+  if (Platform.isLinux || Platform.isAndroid) {
+    final uuid = _procBootUuid();
+    return uuid == null ? null : 'linux:$uuid';
+  }
+  if (Platform.isWindows) {
+    final uuid = _windowsBootUuid();
+    return uuid == null ? null : 'windows:$uuid';
+  }
+  return null;
+}
+
+BootSessionClock? _clockForBootMarker(String? marker) {
+  if (marker == null) return null;
+  final hash = crypto.sha256
+      .convert(utf8.encode('xveil/local-boot/v1:$marker'))
+      .toString();
+  final clock = BootSessionClock(hash, readContinuousUptime);
+  return clock.read() == null ? null : clock;
+}
+
+/// Direct local OS evidence without a Flutter/platform-channel wait. Storage
+/// append admission must stay synchronous: an optional clock probe cannot
+/// insert a gap before the existing ordered write lane.
+BootSessionClock? discoverNativeBootSessionClockSync() {
+  try {
+    return _clockForBootMarker(_nativeBootMarker());
+  } catch (_) {
+    return null;
+  }
+}
+
 /// The platform marker is hashed in a domain separate from identities. There
 /// is no network request, no global installation identifier on the wire, and
 /// no inference from a calendar clock when the OS evidence is unavailable.
@@ -181,35 +217,18 @@ Future<BootSessionClock?> discoverNativeBootSessionClock({
   Future<String?> Function()? androidFallback,
 }) async {
   try {
-    String? marker;
-    if (Platform.isMacOS || Platform.isIOS) {
-      final uuid = _darwinBootUuid();
-      if (uuid != null) marker = 'darwin:$uuid';
-    } else if (Platform.isLinux || Platform.isAndroid) {
-      final uuid = _procBootUuid();
-      if (uuid != null) marker = 'linux:$uuid';
-      if (marker == null && Platform.isAndroid && androidFallback != null) {
-        // An optional GUI bridge supplies the local BOOT_COUNT evidence.
-        // A headless executable never depends on Flutter.
-        final value = await androidFallback().timeout(
-          const Duration(seconds: 1),
-        );
-        if (value != null &&
-            RegExp(r'^[0-9a-f-]{36}:[0-9]{1,10}$').hasMatch(value) &&
-            _bootUuid(value.split(':').first)) {
-          marker = 'android:$value';
-        }
+    var marker = _nativeBootMarker();
+    if (marker == null && Platform.isAndroid && androidFallback != null) {
+      // An optional GUI bridge supplies the local BOOT_COUNT evidence.
+      // A headless executable never depends on Flutter.
+      final value = await androidFallback().timeout(const Duration(seconds: 1));
+      if (value != null &&
+          RegExp(r'^[0-9a-f-]{36}:[0-9]{1,10}$').hasMatch(value) &&
+          _bootUuid(value.split(':').first)) {
+        marker = 'android:$value';
       }
-    } else if (Platform.isWindows) {
-      final uuid = _windowsBootUuid();
-      if (uuid != null) marker = 'windows:$uuid';
     }
-    if (marker == null) return null;
-    final hash = crypto.sha256
-        .convert(utf8.encode('xveil/local-boot/v1:$marker'))
-        .toString();
-    final clock = BootSessionClock(hash, readContinuousUptime);
-    return clock.read() == null ? null : clock;
+    return _clockForBootMarker(marker);
   } catch (_) {
     return null;
   }
