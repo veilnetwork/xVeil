@@ -2827,10 +2827,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                         contact?.muted ?? false
                             ? notificationMutePolicyLabel(
                                 context,
-                                NotificationMutePolicy(
-                                  mode: contact!.notificationMuteMode,
-                                  until: contact.mutedUntil,
-                                ),
+                                contact!.notificationPolicy,
                               )
                             : l.chatMenuMute,
                       ),

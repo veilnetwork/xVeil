@@ -2422,3 +2422,27 @@ No wire format, native dependency or OS clock changes. A different boot
 without trustworthy continuity still falls back to the stored date.
 The analogous private-chat timed mute and synchronization of duration
 across independently clocked devices are not covered by this cycle.
+
+### Local timed notification policy for private chats
+
+A local finite contact mute now carries its original calendar end/mode and
+device-local elapsed observation in the encrypted contact row. The
+notification decision and menu/list presentation use the elapsed duration
+when the same boot (or process-local fallback) supplies continuity.
+Explicit reselection captures a fresh duration; unrelated contact edits and
+identical mirrored snapshots retain the observation, while a distinct
+mirrored mute discards it and continues to use the legacy interpretation.
+The portable contact preferences payload and archive projection retain the
+existing calendar deadline and never include the local boot observation.
+Relationship and disappearing-message settings are unaffected.
+
+The new fixture exercised actual MessagingService preference writes,
+fake and verified native hidden-volume persistence, all 14 signed clock
+offsets, same-boot reopen, expiry/reopen, legacy/different-boot fallback,
+explicit reselection and mode/date binding. The broader storage,
+retention, consent, UI/notification regression run passed 274 tests, and
+94 preference/merge/archive tests (including the five new tests) passed.
+Static analysis clean. No system clock changes, protocol changes, seed
+deployment or release. As with group notification settings, cross-device
+duration synchronization and continuity across unrelated boots without
+reliable time evidence are not established.

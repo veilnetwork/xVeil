@@ -1,4 +1,5 @@
 import '../core/ids.dart';
+import '../core/boot_session_clock_native.dart' show BootElapsedStamp;
 import 'clear_policy.dart';
 import 'inline_custom_emoji.dart';
 import 'p2p_policy.dart';
@@ -24,7 +25,7 @@ class NotificationMutePolicy {
   const NotificationMutePolicy({
     required this.mode,
     this.until,
-    Duration Function()? localRemaining,
+    Duration? Function()? localRemaining,
   }) : // Public named argument with a private callback.
        // ignore: prefer_initializing_formals
        _localRemaining = localRemaining;
@@ -38,7 +39,7 @@ class NotificationMutePolicy {
   final DateTime? until;
 
   /// Only local elapsed evidence, never copied into a synchronized policy.
-  final Duration Function()? _localRemaining;
+  final Duration? Function()? _localRemaining;
 
   bool activeAt(DateTime now) {
     if (mode == NotificationMuteMode.all || until == null) return false;
@@ -66,6 +67,29 @@ class NotificationMutePolicy {
       activeAt(now) ? mode : NotificationMuteMode.all;
 }
 
+/// Local elapsed evidence of an explicitly chosen finite notification mute.
+/// The original calendar deadline and mode bind it to that preference. The
+/// local stamp and callback are not portable contact preferences.
+class LocalContactMuteDeadline {
+  const LocalContactMuteDeadline({
+    required this.untilMs,
+    required this.mode,
+    required this.observation,
+    required this.remaining,
+  });
+
+  final int untilMs;
+  final NotificationMuteMode mode;
+  final BootElapsedStamp observation;
+  final Duration? Function() remaining;
+
+  bool matches(DateTime? until, NotificationMuteMode selectedMode) =>
+      until?.millisecondsSinceEpoch == untilMs &&
+      mode == selectedMode &&
+      mode != NotificationMuteMode.all &&
+      !until!.isAtSameMomentAs(kMuteForever);
+}
+
 /// A remote party the user can message.
 class Contact {
   const Contact({
@@ -77,6 +101,7 @@ class Contact {
     String? incomingRequestId,
     this.mutedUntil,
     this.notificationMuteMode = NotificationMuteMode.none,
+    this.localMuteDeadline,
     this.pinned = false,
     this.archived = false,
     this.retentionDays,
@@ -128,14 +153,24 @@ class Contact {
   /// boolean/deadline and therefore decode as [NotificationMuteMode.none].
   final NotificationMuteMode notificationMuteMode;
 
-  /// Whether notifications are muted RIGHT NOW (mute deadline in the future).
-  bool get muted => mutedUntil != null && DateTime.now().isBefore(mutedUntil!);
+  /// Optional machine-local duration evidence. Old records and mirrored
+  /// policies have none; their existing calendar interpretation is retained.
+  final LocalContactMuteDeadline? localMuteDeadline;
+
+  NotificationMutePolicy get notificationPolicy => NotificationMutePolicy(
+    mode: notificationMuteMode,
+    until: mutedUntil,
+    localRemaining:
+        localMuteDeadline?.matches(mutedUntil, notificationMuteMode) == true
+        ? localMuteDeadline!.remaining
+        : null,
+  );
+
+  /// Whether notifications are muted RIGHT NOW.
+  bool get muted => notificationPolicy.activeAt(DateTime.now());
 
   NotificationMuteMode notificationModeAt(DateTime now) =>
-      NotificationMutePolicy(
-        mode: notificationMuteMode,
-        until: mutedUntil,
-      ).effectiveAt(now);
+      notificationPolicy.effectiveAt(now);
 
   /// Local archive flag — archived conversations collapse into a separate
   /// section at the bottom of the chat list. Encrypted + local-only, same
@@ -222,6 +257,7 @@ class Contact {
     // "clear the mute" (explicit null) via a sentinel default.
     Object? mutedUntil = _unset,
     NotificationMuteMode? notificationMuteMode,
+    Object? localMuteDeadline = _unset,
     bool? pinned,
     bool? archived,
     Object? retentionDays = _unset,
@@ -234,34 +270,44 @@ class Contact {
     bool? allowPeerDelete,
     ClearRequestPolicy? clearPolicy,
     ContactP2POverride? p2pOverride,
-  }) => Contact(
-    nodeId: nodeId,
-    name: identical(name, _unset) ? this.name : name as String?,
-    status: status ?? this.status,
-    hasOutgoingRequest: hasOutgoingRequest ?? this.hasOutgoingRequest,
-    outgoingRequestId: outgoingRequestId ?? this.outgoingRequestId,
-    incomingRequestId: incomingRequestId ?? this.incomingRequestId,
-    mutedUntil: identical(mutedUntil, _unset)
+  }) {
+    final nextMuteUntil = identical(mutedUntil, _unset)
         ? this.mutedUntil
-        : mutedUntil as DateTime?,
-    notificationMuteMode: notificationMuteMode ?? this.notificationMuteMode,
-    pinned: pinned ?? this.pinned,
-    archived: archived ?? this.archived,
-    retentionDays: identical(retentionDays, _unset)
-        ? this.retentionDays
-        : retentionDays as int?,
-    disappearingTtlSeconds: identical(disappearingTtlSeconds, _unset)
-        ? this.disappearingTtlSeconds
-        : disappearingTtlSeconds as int?,
-    disappearingSetAtMs: disappearingSetAtMs ?? this.disappearingSetAtMs,
-    disappearingSetBy: disappearingSetBy ?? this.disappearingSetBy,
-    hideAfterReadSeconds: identical(hideAfterReadSeconds, _unset)
-        ? this.hideAfterReadSeconds
-        : hideAfterReadSeconds as int?,
-    allowPeerDelete: allowPeerDelete ?? this.allowPeerDelete,
-    clearPolicy: clearPolicy ?? this.clearPolicy,
-    p2pOverride: p2pOverride ?? this.p2pOverride,
-  );
+        : mutedUntil as DateTime?;
+    final nextMuteMode = notificationMuteMode ?? this.notificationMuteMode;
+    final evidence = identical(localMuteDeadline, _unset)
+        ? this.localMuteDeadline
+        : localMuteDeadline as LocalContactMuteDeadline?;
+    return Contact(
+      nodeId: nodeId,
+      name: identical(name, _unset) ? this.name : name as String?,
+      status: status ?? this.status,
+      hasOutgoingRequest: hasOutgoingRequest ?? this.hasOutgoingRequest,
+      outgoingRequestId: outgoingRequestId ?? this.outgoingRequestId,
+      incomingRequestId: incomingRequestId ?? this.incomingRequestId,
+      mutedUntil: nextMuteUntil,
+      notificationMuteMode: nextMuteMode,
+      localMuteDeadline: evidence?.matches(nextMuteUntil, nextMuteMode) == true
+          ? evidence
+          : null,
+      pinned: pinned ?? this.pinned,
+      archived: archived ?? this.archived,
+      retentionDays: identical(retentionDays, _unset)
+          ? this.retentionDays
+          : retentionDays as int?,
+      disappearingTtlSeconds: identical(disappearingTtlSeconds, _unset)
+          ? this.disappearingTtlSeconds
+          : disappearingTtlSeconds as int?,
+      disappearingSetAtMs: disappearingSetAtMs ?? this.disappearingSetAtMs,
+      disappearingSetBy: disappearingSetBy ?? this.disappearingSetBy,
+      hideAfterReadSeconds: identical(hideAfterReadSeconds, _unset)
+          ? this.hideAfterReadSeconds
+          : hideAfterReadSeconds as int?,
+      allowPeerDelete: allowPeerDelete ?? this.allowPeerDelete,
+      clearPolicy: clearPolicy ?? this.clearPolicy,
+      p2pOverride: p2pOverride ?? this.p2pOverride,
+    );
+  }
 }
 
 /// Direction of a message relative to the local user.

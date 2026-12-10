@@ -33,10 +33,7 @@ Future<void> showConversationActions(
   final svc = ref.read(messagingServiceProvider);
   final peer = contact.nodeId;
   final notificationMode = contact.notificationModeAt(DateTime.now());
-  final notificationPolicy = NotificationMutePolicy(
-    mode: contact.notificationMuteMode,
-    until: contact.mutedUntil,
-  );
+  final notificationPolicy = contact.notificationPolicy;
   await showAppModalBottomSheet<void>(
     context: context,
     // Scrollable: rename/pin/mute/mark-read/archive/retention/peer-delete/

@@ -85,6 +85,17 @@ class LocalHistoryRetentionSample {
   final String? _processMarker;
   final int? _processUs;
 
+  /// Elapsed age of local evidence only, independent of the wall reading.
+  Duration? elapsedSince(BootElapsedStamp observation) {
+    final nowUs = observation.marker == _bootMarker
+        ? _bootUs
+        : observation.marker == _processMarker
+        ? _processUs
+        : null;
+    if (nowUs == null || nowUs < observation.observedUs) return null;
+    return Duration(microseconds: nowUs - observation.observedUs);
+  }
+
   bool expired(
     DateTime posted,
     Duration retention,

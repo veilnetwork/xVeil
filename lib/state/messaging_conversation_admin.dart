@@ -80,10 +80,16 @@ class _MessagingConversationAdmin {
     DateTime? until, {
     NotificationMuteMode mode = NotificationMuteMode.none,
   }) async {
+    // This is an explicit local selection (including a reselection of the
+    // same calendar date). Anchor it before any asynchronous storage wait.
+    final evidence = _owner._notificationClock.capture(until, mode);
     await _owner._updateContactPrefs(
       peer,
-      (current) =>
-          current.copyWith(mutedUntil: until, notificationMuteMode: mode),
+      (current) => current.copyWith(
+        mutedUntil: until,
+        notificationMuteMode: mode,
+        localMuteDeadline: evidence,
+      ),
     );
   }
 

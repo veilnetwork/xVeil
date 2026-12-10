@@ -35,6 +35,7 @@ import 'file_store.dart';
 import 'materialized_view.dart';
 import 'message_batch_store.dart';
 import 'local_history_retention_clock.dart';
+import 'local_notification_clock.dart';
 import 'message_rows_reader.dart';
 import 'kv_log_store.dart';
 import 'rollback_anchor.dart';
@@ -231,6 +232,7 @@ class HiddenVolumeStorage
       _store = store;
 
   final LocalHistoryRetentionClock _retentionClock;
+  late final _notificationClock = LocalNotificationClock(_retentionClock);
 
   final AsyncSpaceOpener _opener;
   final Future<ManagedReclaimReport> Function(bool force)? _ownedReclaimer;
@@ -1653,6 +1655,12 @@ class HiddenVolumeStorage
       if (contact.mutedUntil != null &&
           contact.notificationMuteMode != NotificationMuteMode.none)
         'mm': contact.notificationMuteMode.name,
+      if (contact.localMuteDeadline?.matches(
+            contact.mutedUntil,
+            contact.notificationMuteMode,
+          ) ==
+          true)
+        'ml': LocalNotificationClock.encode(contact.localMuteDeadline!),
       if (contact.pinned) 'p': true,
       if (contact.archived) 'a': true,
       if (contact.retentionDays != null) 'rd': contact.retentionDays,
@@ -1920,6 +1928,13 @@ class HiddenVolumeStorage
   Contact _decodeContact(NodeId id, Uint8List raw) {
     final m = jsonDecode(utf8.decode(raw)) as Map<String, dynamic>;
     final s = m['s'] as int?;
+    final mutedUntil = m['mu'] != null
+        ? DateTime.fromMillisecondsSinceEpoch(m['mu'] as int)
+        : (m['m'] == true ? kMuteForever : null);
+    final notificationMuteMode = NotificationMuteMode.values.firstWhere(
+      (mode) => mode.name == m['mm'],
+      orElse: () => NotificationMuteMode.none,
+    );
     return Contact(
       nodeId: id,
       name: m['name'] as String?,
@@ -1929,12 +1944,12 @@ class HiddenVolumeStorage
       hasOutgoingRequest: m['oq'] == true,
       outgoingRequestId: m['ori'] as String?,
       incomingRequestId: m['iri'] as String?,
-      mutedUntil: m['mu'] != null
-          ? DateTime.fromMillisecondsSinceEpoch(m['mu'] as int)
-          : (m['m'] == true ? kMuteForever : null),
-      notificationMuteMode: NotificationMuteMode.values.firstWhere(
-        (mode) => mode.name == m['mm'],
-        orElse: () => NotificationMuteMode.none,
+      mutedUntil: mutedUntil,
+      notificationMuteMode: notificationMuteMode,
+      localMuteDeadline: _notificationClock.restore(
+        m['ml'],
+        mutedUntil,
+        notificationMuteMode,
       ),
       pinned: m['p'] as bool? ?? false,
       archived: m['a'] as bool? ?? false,
