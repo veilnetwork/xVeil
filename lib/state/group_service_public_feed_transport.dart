@@ -23,7 +23,7 @@ class _PublicFeedTransport {
 
   void _purgePendingPublicFeedObjects() {
     final cutoff =
-        _owner._publicFeedRequestElapsedMs() -
+        _owner._publicFeedTransportElapsedMs() -
         kSpacePublicFeedRequestWindow.inMilliseconds;
     final expired = [
       for (final entry in _owner._pendingPublicFeedObjects.entries)
@@ -39,12 +39,14 @@ class _PublicFeedTransport {
 
   void _purgePublicFeedTransportState() {
     _purgePendingPublicFeedObjects();
-    final cutoff = _owner._now() - kSpacePublicFeedRequestWindow.inMilliseconds;
+    final quotaCutoff =
+        _owner._publicFeedTransportElapsedMs() -
+        kSpacePublicFeedRequestWindow.inMilliseconds;
     _owner._publicFeedServeQuotas.removeWhere(
-      (_, quota) => quota.windowStartedAtMs < cutoff,
+      (_, quota) => quota.windowStartedAtTickMs < quotaCutoff,
     );
     _owner._publicMediaServeQuotas.removeWhere(
-      (_, quota) => quota.windowStartedAtMs < cutoff,
+      (_, quota) => quota.windowStartedAtTickMs < quotaCutoff,
     );
     // The replay set has to outlive the ACCEPTANCE window, not the request
     // window. A requester signs its own `createdAtMs`, so it may future-date a
@@ -117,7 +119,7 @@ class _PublicFeedTransport {
       holder: holder,
       manifestHash: descriptor.publicFeedManifestHash,
       objectHash: objectHash,
-      createdAtTickMs: _owner._publicFeedRequestElapsedMs(),
+      createdAtTickMs: _owner._publicFeedTransportElapsedMs(),
     );
     _owner._pendingPublicFeedObjects[nonce] = pending;
     try {
@@ -160,12 +162,13 @@ class _PublicFeedTransport {
       return;
     }
     _purgePublicFeedTransportState();
+    final quotaNow = _owner._publicFeedTransportElapsedMs();
     final quota = _owner._publicFeedServeQuotas[peer.hex];
     final currentQuota =
         quota == null ||
-            nowMs - quota.windowStartedAtMs >
+            quotaNow - quota.windowStartedAtTickMs >
                 kSpacePublicFeedRequestWindow.inMilliseconds
-        ? (windowStartedAtMs: nowMs, requests: 0)
+        ? (windowStartedAtTickMs: quotaNow, requests: 0)
         : quota;
     if (currentQuota.requests >=
         GroupService._kPublicFeedServeRequestsPerWindow) {
@@ -179,7 +182,7 @@ class _PublicFeedTransport {
       );
     }
     _owner._publicFeedServeQuotas[peer.hex] = (
-      windowStartedAtMs: currentQuota.windowStartedAtMs,
+      windowStartedAtTickMs: currentQuota.windowStartedAtTickMs,
       requests: currentQuota.requests + 1,
     );
     if (!request.verifyAt(nowMs, peer, _owner._signer.verifyDetached)) return;
@@ -258,12 +261,13 @@ class _PublicFeedTransport {
     }
 
     _purgePublicFeedTransportState();
+    final quotaNow = _owner._publicFeedTransportElapsedMs();
     final quota = _owner._publicMediaServeQuotas[peer.hex];
     final currentQuota =
         quota == null ||
-            nowMs - quota.windowStartedAtMs >
+            quotaNow - quota.windowStartedAtTickMs >
                 kSpacePublicMediaGrantRequestWindow.inMilliseconds
-        ? (windowStartedAtMs: nowMs, requests: 0)
+        ? (windowStartedAtTickMs: quotaNow, requests: 0)
         : quota;
     if (currentQuota.requests >=
         GroupService._kPublicMediaServeRequestsPerWindow) {
@@ -277,7 +281,7 @@ class _PublicFeedTransport {
       );
     }
     _owner._publicMediaServeQuotas[peer.hex] = (
-      windowStartedAtMs: currentQuota.windowStartedAtMs,
+      windowStartedAtTickMs: currentQuota.windowStartedAtTickMs,
       requests: currentQuota.requests + 1,
     );
     if (!request.verifyAt(nowMs, peer, _owner._signer.verifyDetached)) return;

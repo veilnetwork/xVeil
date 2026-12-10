@@ -2201,3 +2201,20 @@ retention boundary still works, a later expired object is discarded,
 and an ordinary fresh fetch succeeds. Static analysis clean.
 All 584 selected group-service, public-feed, discovery and observability
 tests passed (48 existing skips). No system clock or release changed.
+
+### Holder-side public feed and media service intervals
+
+The two process-local request quota tables now replenish and prune their
+existing two-minute windows using the same continuous elapsed clock as
+pending feed reassembly. A calendar correction no longer prolongs or
+shortens the local service interval. Request counts, map bounds, signed
+calendar validity, media authorization and replay retention remain
+unchanged. This is not a change to publication or grant validity.
+
+The ordinary feed fixture keeps the holder calendar stationary while
+advancing elapsed time, verifies the existing budget at the exact interval
+boundary, and successfully fetches a fresh feed after the next interval.
+The earlier ten correction cases and normal public-media grant test also
+passed. All 584 selected group-service, public-feed, discovery and
+observability tests passed (48 existing skips); static analysis clean.
+No OS clock, installed app, production network or release changed.

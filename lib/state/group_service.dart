@@ -1033,16 +1033,18 @@ class GroupService implements ArchiveGroups {
       <String, _ContentHolderProof>{};
   final Map<String, _PendingPublicFeedObject> _pendingPublicFeedObjects =
       <String, _PendingPublicFeedObject>{};
-  final _publicFeedRequestElapsed = startContinuousElapsedClock();
+  final _publicFeedTransportElapsed = startContinuousElapsedClock();
   @visibleForTesting
-  int Function()? debugPublicFeedRequestElapsedMs;
-  int _publicFeedRequestElapsedMs() =>
-      debugPublicFeedRequestElapsedMs?.call() ??
-      _publicFeedRequestElapsed().inMilliseconds;
-  final Map<String, ({int windowStartedAtMs, int requests})>
-  _publicFeedServeQuotas = <String, ({int windowStartedAtMs, int requests})>{};
-  final Map<String, ({int windowStartedAtMs, int requests})>
-  _publicMediaServeQuotas = <String, ({int windowStartedAtMs, int requests})>{};
+  int Function()? debugPublicFeedTransportElapsedMs;
+  int _publicFeedTransportElapsedMs() =>
+      debugPublicFeedTransportElapsedMs?.call() ??
+      _publicFeedTransportElapsed().inMilliseconds;
+  final Map<String, ({int windowStartedAtTickMs, int requests})>
+  _publicFeedServeQuotas =
+      <String, ({int windowStartedAtTickMs, int requests})>{};
+  final Map<String, ({int windowStartedAtTickMs, int requests})>
+  _publicMediaServeQuotas =
+      <String, ({int windowStartedAtTickMs, int requests})>{};
   final Map<String, int> _seenPublicMediaRequests = <String, int>{};
   static const String _contentGcMarksKey = 'content.gc.marks.v1';
   Timer? _spaceDeletionMaintenanceTimer;

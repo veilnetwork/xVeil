@@ -20836,6 +20836,7 @@ void main() {
     var wall = reference;
     var tickMs = 0;
     var requestStartedAt = 0;
+    var holderTickMs = 0;
     var receiveOffset = Duration.zero;
     var receiveAgeMs = 0;
     late final GroupService reader;
@@ -20864,8 +20865,10 @@ void main() {
         await holder.handlePublicFeedObjectRequest(bob, requestJson);
       },
     );
+    holder.debugWallClockMs = () => reference;
+    holder.debugPublicFeedTransportElapsedMs = () => holderTickMs;
     reader.debugWallClockMs = () => wall;
-    reader.debugPublicFeedRequestElapsedMs = () => tickMs;
+    reader.debugPublicFeedTransportElapsedMs = () => tickMs;
     addTearDown(holder.dispose);
     addTearDown(reader.dispose);
 
@@ -20911,6 +20914,21 @@ void main() {
     expect(await fetch(), isNull, reason: 'the elapsed lifetime still expires');
     receiveAgeMs = 0;
     expect(await fetch(), isNotNull, reason: 'a later ordinary fetch recovers');
+
+    // A new local service window opens by elapsed time, even when the
+    // calendar is stationary. A normal feed here contains exactly two
+    // objects (one manifest and one page).
+    expect(publication.feed.manifest.pageHashes, hasLength(1));
+    expect(publication.feed.manifest.discussionPageHashes, isEmpty);
+    final window = kSpacePublicFeedRequestWindow.inMilliseconds;
+    holderTickMs = window + 1;
+    for (var i = 0; i < 32; i++) {
+      expect(await fetch(), isNotNull);
+    }
+    holderTickMs += window;
+    expect(await fetch(), isNull, reason: 'the local service budget is unchanged');
+    holderTickMs++;
+    expect(await fetch(), isNotNull, reason: 'the next elapsed window replenishes');
   });
 
   test(
