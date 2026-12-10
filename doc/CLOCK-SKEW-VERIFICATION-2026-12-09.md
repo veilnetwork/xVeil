@@ -1569,3 +1569,21 @@ correction, backward/forward correction while a future post is queued,
 and correction during the durable progress write followed by one normal
 publication when due. Static analysis clean. No production network,
 system clocks or releases changed.
+
+### Peer nickname revalidation cadence
+
+The six-hour local revalidation of a pinned contact's display nickname now
+uses encrypted local same-boot uptime evidence when available. The existing
+date is retained for display/legacy records, and the witness is bound to
+that exact date so an older build cannot accidentally reuse it for a later
+check. Without a usable boot witness the original calendar fallback is
+retained, except that a future local check date is now considered stale
+rather than suppressing checks for years. No nickname owner record, native
+resolver validity rule, contact pin, or authentication decision is changed.
+A missing result retains any prior owner-change warning.
+
+16 nickname/mention tests passed, including the ordinary provider
+revalidation after ten-year forward/backward corrections and a same-boot
+read/reopen, warning retention on unavailable results, and different-boot
+and legacy-stamp fallback. Static analysis clean. No real public nickname
+lookup, production clock, network seed or release changed.
