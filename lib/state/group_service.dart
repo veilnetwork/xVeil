@@ -1078,6 +1078,13 @@ class GroupService implements ArchiveGroups {
   bool _scheduledSpacePostMaintenanceRunning = false;
   bool _scheduledSpacePostWakeRequested = false;
   int _scheduledSpacePostWakeGeneration = 0;
+  final _scheduledSpacePostElapsed = startContinuousElapsedClock();
+  @visibleForTesting
+  int Function()? debugScheduledSpacePostElapsedMs;
+  int _scheduledSpacePostElapsedMs() =>
+      debugScheduledSpacePostElapsedMs?.call() ??
+      _scheduledSpacePostElapsed().inMilliseconds;
+  // In-memory retry deadlines, in the process's elapsed clock.
   final Map<String, int> _scheduledSpacePostRetryAfterMs = {};
   bool _disposed = false;
 
@@ -13091,7 +13098,6 @@ class GroupService implements ArchiveGroups {
         'must be 1..$_maxScheduledSpacePosts',
       );
     }
-    final effectiveNow = nowMs ?? _clockNowMs();
     final queue = await _readScheduledSpacePostQueue(allowUnreadable: true);
     final indexedIds = queue.ids.toSet();
     final removed = <String>{};
@@ -13102,13 +13108,14 @@ class GroupService implements ArchiveGroups {
     var reconciled = 0;
     for (final job in queue.jobs) {
       if (_disposed) break;
+      final effectiveNow = nowMs ?? _clockNowMs();
       if (job.status == ScheduledSpacePostStatus.retired) {
         if (!await _scheduledDraftRetainsJob(job)) removed.add(job.id);
         continue;
       }
       if (scanned >= limit ||
           job.status != ScheduledSpacePostStatus.pending ||
-          (retryAfterMs[job.id] ?? 0) > effectiveNow ||
+          (retryAfterMs[job.id] ?? 0) > _scheduledSpacePostElapsedMs() ||
           job.scheduledAtMs > effectiveNow) {
         continue;
       }
@@ -13118,6 +13125,7 @@ class GroupService implements ArchiveGroups {
           job,
           effectiveNow,
           indexedIds,
+          recheckCalendar: nowMs == null,
         );
         if (result.remove) removed.add(job.id);
         switch (result.outcome) {
@@ -13161,8 +13169,9 @@ class GroupService implements ArchiveGroups {
   _executeScheduledSpacePost(
     ScheduledSpacePost original,
     int effectiveNow,
-    Set<String> indexedIds,
-  ) async {
+    Set<String> indexedIds, {
+    bool recheckCalendar = false,
+  }) async {
     if (await _serialized(
       original.spaceId,
       () => _scheduledPostAlreadyPublished(original),
@@ -13172,10 +13181,11 @@ class GroupService implements ArchiveGroups {
         remove: await _retireScheduledSpacePost(original),
       );
     }
-    if (_disposed) {
+    final actualNow = recheckCalendar ? _clockNowMs() : effectiveNow;
+    if (_disposed || original.scheduledAtMs > actualNow) {
       return (outcome: _ScheduledSpacePostOutcome.deferred, remove: false);
     }
-    final publicationAt = max(effectiveNow, original.scheduledAtMs);
+    final publicationAt = max(actualNow, original.scheduledAtMs);
     final job = original.withProgress(
       status: ScheduledSpacePostStatus.pending,
       publicationAtMs: publicationAt,
@@ -13196,6 +13206,12 @@ class GroupService implements ArchiveGroups {
         if (authorization == null ||
             !_scheduledAuthorizationMatches(job, authorization)) {
           return null;
+        }
+        // A calendar correction while the storage/authority read was pending
+        // must not publish a post that is no longer due. Leave it pending
+        // rather than report a permanent authorization failure.
+        if (recheckCalendar && job.scheduledAtMs > _clockNowMs()) {
+          throw StateError('scheduled publication is no longer due');
         }
         return _publishSpacePost(
           job.spaceId,
@@ -13316,15 +13332,16 @@ class GroupService implements ArchiveGroups {
     _scheduledSpacePostMaintenanceRunning = true;
     var sweepFailed = false;
     try {
-      final now = _clockNowMs();
+      final now = _scheduledSpacePostElapsedMs();
       _scheduledSpacePostRetryAfterMs.removeWhere(
         (_, retryAt) => retryAt <= now,
       );
       final result = await _runDueScheduledSpacePosts(
-        nowMs: now,
         retryAfterMs: _scheduledSpacePostRetryAfterMs,
       );
-      final retryAt = _clockNowMs() + const Duration(minutes: 1).inMilliseconds;
+      final retryAt =
+          _scheduledSpacePostElapsedMs() +
+          const Duration(minutes: 1).inMilliseconds;
       for (final id in result.deferred) {
         _scheduledSpacePostRetryAfterMs.putIfAbsent(id, () => retryAt);
       }
@@ -13349,8 +13366,11 @@ class GroupService implements ArchiveGroups {
     bool sweepFailed,
   ) async {
     if (_disposed || !_scheduledSpacePostMaintenanceStarted) return;
-    final retryAt = _clockNowMs() + const Duration(minutes: 1).inMilliseconds;
-    int? nextAt;
+    const retryDelayMs = 60000;
+    int? nextDelay;
+    void consider(int delay) {
+      nextDelay = nextDelay == null ? delay : min(nextDelay!, delay);
+    }
     try {
       final queue = await _serializeScheduledSpacePosts(
         () => _readScheduledSpacePostQueue(allowUnreadable: true),
@@ -13360,35 +13380,35 @@ class GroupService implements ArchiveGroups {
       _scheduledSpacePostRetryAfterMs.removeWhere(
         (id, _) => !indexed.contains(id),
       );
+      final elapsed = _scheduledSpacePostElapsedMs();
+      final wall = _clockNowMs();
       for (final id in queue.unreadable) {
-        final wakeAt = _scheduledSpacePostRetryAfterMs[id] ?? retryAt;
-        if (nextAt == null || wakeAt < nextAt) nextAt = wakeAt;
+        consider(
+          (_scheduledSpacePostRetryAfterMs[id] ?? elapsed + retryDelayMs) -
+              elapsed,
+        );
       }
       for (final job in queue.jobs) {
         if (job.status != ScheduledSpacePostStatus.pending) continue;
-        final wakeAt = max(
-          job.scheduledAtMs,
-          sweepFailed
-              ? retryAt
-              : (_scheduledSpacePostRetryAfterMs[job.id] ?? 0),
-        );
-        if (nextAt == null || wakeAt < nextAt) nextAt = wakeAt;
+        final retryDelay = sweepFailed
+            ? retryDelayMs
+            : (_scheduledSpacePostRetryAfterMs[job.id] ?? elapsed) - elapsed;
+        consider(max(job.scheduledAtMs - wall, retryDelay));
       }
     } catch (error) {
       devLog(
         () => 'xVeil[spaces]: schedule read deferred (${error.runtimeType})',
       );
-      nextAt = retryAt;
+      nextDelay = retryDelayMs;
     }
-    if (nextAt == null ||
+    if (nextDelay == null ||
         _disposed ||
         wakeGeneration != _scheduledSpacePostWakeGeneration) {
       return;
     }
-    final remaining = nextAt - _clockNowMs();
-    final delayMs = remaining <= 0
-        ? 1
-        : min(remaining, const Duration(hours: 24).inMilliseconds);
+    // Pending work re-evaluates the local calendar at least once a minute.
+    // This does not publish early or send a periodic network request.
+    final delayMs = max(1, min(nextDelay!, retryDelayMs));
     _scheduledSpacePostTimer = Timer(
       Duration(milliseconds: delayMs),
       _requestScheduledSpacePostMaintenance,

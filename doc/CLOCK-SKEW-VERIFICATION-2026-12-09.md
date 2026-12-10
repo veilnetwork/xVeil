@@ -1547,3 +1547,25 @@ after ten-year forward and backward corrections, same-boot reopen, the
 different-boot fallback, the no-witness process interval, legacy downgrade,
 and the existing opt-out and concurrent response regressions. Static
 analysis clean. No actual release feed request or system clock changed.
+
+### Calendar-scheduled Space posts and relative retry deadlines
+
+An explicitly selected publication date remains a calendar date. The
+one-minute retry interval for storage or publication failures now measures
+continuous elapsed time instead of using that calendar. The scheduler
+computes the wait for each job from the two separate remaining intervals
+and re-evaluates pending calendars at most a minute later, rather than
+sleeping for up to a day on an obsolete wall-date calculation. There is no
+periodic network request or early publication of a future post. A live
+scheduled sweep rechecks the local calendar after preparing the durable
+progress witness and reading the current publication authority. A
+correction back to before the date leaves the job pending; existing
+publication receipts, membership checks and manual publication semantics
+are unchanged.
+
+19 scheduled publication tests passed (one existing native-only case
+skipped), including the one-minute backoff under a ten-year forward
+correction, backward/forward correction while a future post is queued,
+and correction during the durable progress write followed by one normal
+publication when due. Static analysis clean. No production network,
+system clocks or releases changed.

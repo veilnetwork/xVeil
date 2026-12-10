@@ -728,6 +728,7 @@ class _ScheduledPublicationStorage extends FaultedGroupPublicationStorage {
   static const indexFile = 'space.scheduled-posts.index.v2';
   static const indexMarker = '{"v":2}';
   bool loseJobReply = false;
+  void Function()? beforeScheduledJobWrite;
   bool loseIndexReply = false;
   bool refuseJobRead = false;
   String? refuseJobReadId;
@@ -771,6 +772,7 @@ class _ScheduledPublicationStorage extends FaultedGroupPublicationStorage {
     String? name,
     List<String> retireHints = const [],
   }) async {
+    if (name == 'scheduled-space-post') beforeScheduledJobWrite?.call();
     if (name == 'scheduled-space-post' &&
         refuseJobWriteIds.any(
           (id) => fileId == 'space.scheduled-post.v1:$id',
@@ -26761,7 +26763,9 @@ void main() {
       final service = GroupService(storage, _FakeSigner(owner));
       try {
         var now = DateTime.now().millisecondsSinceEpoch;
+        var elapsed = 0;
         service.debugWallClockMs = () => now;
+        service.debugScheduledSpacePostElapsedMs = () => elapsed;
         final dueAt = now + 60000;
         final spaceId = await service.createSpace(
           'Schedule write recovery',
@@ -26784,6 +26788,7 @@ void main() {
         expect(await service.postsOf(spaceId), isEmpty);
 
         now++;
+        elapsed++;
         await tester.pump(const Duration(milliseconds: 1));
         expect(storage.refusedJobWrites, 16);
         expect(
@@ -26792,11 +26797,13 @@ void main() {
         );
         expect(await service.scheduledSpacePosts(spaceId), hasLength(16));
         now += 100;
+        elapsed += 100;
         await tester.pump(const Duration(milliseconds: 100));
         expect(storage.refusedJobWrites, 16);
 
         storage.refuseJobWriteIds.clear();
         now += 60000;
+        elapsed += 60000;
         await tester.pump(const Duration(minutes: 1));
         expect(await service.postsOf(spaceId), hasLength(18));
         expect(await service.scheduledSpacePosts(spaceId), isEmpty);
@@ -26858,7 +26865,9 @@ void main() {
       final service = GroupService(storage, _FakeSigner(owner));
       try {
         var now = DateTime.now().millisecondsSinceEpoch;
+        var elapsed = 0;
         service.debugWallClockMs = () => now;
+        service.debugScheduledSpacePostElapsedMs = () => elapsed;
         final dueAt = now + 60000;
         final spaceId = await service.createSpace(
           'Schedule publication recovery',
@@ -26884,10 +26893,15 @@ void main() {
         expect(pending.status, ScheduledSpacePostStatus.pending);
         expect(pending.publicationAtMs, dueAt);
 
-        now += 59000;
+        // A large forward correction must not end the local retry delay.
+        now += const Duration(days: 3650).inMilliseconds;
+        elapsed += 59000;
         await tester.pump(const Duration(seconds: 59));
         expect(writes, 1);
-        now += 1000;
+        // Return to a calendar where the post is still due, after the
+        // independent 60-second elapsed retry window has finished.
+        now = dueAt;
+        elapsed += 1000;
         await tester.pump(const Duration(seconds: 1));
         expect(writes, 2);
         expect(
@@ -26897,6 +26911,7 @@ void main() {
         expect(await service.scheduledSpacePosts(spaceId), isEmpty);
 
         now += 60000;
+        elapsed += 60000;
         await tester.pump(const Duration(minutes: 1));
         expect(writes, 2);
       } finally {
@@ -26905,6 +26920,82 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'scheduled maintenance notices a forward calendar correction without a day-long wait',
+    (tester) async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final service = GroupService(storage, _FakeSigner(owner));
+      try {
+        final base = DateTime.now().millisecondsSinceEpoch;
+        var wall = base;
+        var elapsed = 0;
+        service.debugWallClockMs = () => wall;
+        service.debugScheduledSpacePostElapsedMs = () => elapsed;
+        final spaceId = await service.createSpace(
+          'Scheduled calendar correction',
+          visibility: SpaceVisibility.public,
+        );
+        final dueAt = base + const Duration(days: 3).inMilliseconds;
+        await service.scheduleSpacePost(
+          spaceId,
+          body: 'Publish on the selected date',
+          scheduledAtMs: dueAt,
+        );
+        service.startScheduledSpacePostMaintenance();
+        await tester.pump();
+        expect(await service.postsOf(spaceId), isEmpty);
+        wall = base - const Duration(days: 3650).inMilliseconds;
+        elapsed += 60000;
+        await tester.pump(const Duration(minutes: 1));
+        expect(await service.postsOf(spaceId), isEmpty);
+        wall = dueAt + 1000;
+        elapsed += 60000;
+        await tester.pump(const Duration(minutes: 1));
+        expect((await service.postsOf(spaceId)).single.body,
+            'Publish on the selected date');
+        expect(await service.scheduledSpacePosts(spaceId), isEmpty);
+      } finally {
+        await service.dispose();
+        await storage.close();
+      }
+    },
+  );
+
+  test('scheduled publication rechecks the calendar after its progress write', () async {
+    final storage = _ScheduledPublicationStorage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    final service = GroupService(storage, _FakeSigner(owner));
+    addTearDown(service.dispose);
+    var wall = DateTime.now().millisecondsSinceEpoch;
+    service.debugWallClockMs = () => wall;
+    final spaceId = await service.createSpace(
+      'Schedule after clock correction',
+      visibility: SpaceVisibility.public,
+    );
+    final due = wall + 60000;
+    final job = (await service.scheduleSpacePost(
+      spaceId,
+      body: 'Not before the selected date',
+      scheduledAtMs: due,
+    ))!;
+    wall = due;
+    storage.beforeScheduledJobWrite = () {
+      storage.beforeScheduledJobWrite = null;
+      wall = due - const Duration(days: 1).inMilliseconds;
+    };
+    final deferred = await service.runDueScheduledSpacePosts();
+    expect(deferred.deferred, 1);
+    expect(deferred.failed, 0);
+    expect(await service.postsOf(spaceId), isEmpty);
+    expect((await service.scheduledSpacePosts(spaceId)).single.id, job.id);
+    wall = due;
+    expect((await service.runDueScheduledSpacePosts()).published, 1);
+    expect((await service.postsOf(spaceId)).single.body, job.body);
+    expect(await service.scheduledSpacePosts(spaceId), isEmpty);
+  });
 
   test(
     'a recovered scheduled post cannot be confused with another due post',
