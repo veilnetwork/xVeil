@@ -2034,3 +2034,23 @@ and native credentials) still need trustworthy absolute-time evidence;
 this combined run does not satisfy independent OS-clock verification
 of those policies. Draft causal presentation settings remain inactive.
 No production deployment or release was performed.
+
+### Dual clock bound on device admission read caches
+
+The three existing local device-journal read caches (membership, owner,
+announced master address) retain the original 30-second wall-clock
+invalidation, including backward correction, and now also have a
+continuous elapsed-age upper bound. An unchanged or slow calendar does
+not prolong their lifetime. This evidence is process-local, not a signed
+timestamp. All existing journal verification, current generation checks,
+explicit invalidation and per-request revocation checks remain unchanged.
+
+Ordinary queries against the same valid fixture show that all three
+cached reads are reused at 30000 elapsed milliseconds and reread at
+30001 even when the calendar is fixed. Independently changing the
+calendar by ±2 minutes, ±1 hour, ±1 day, ±365 days and ±3650 days still
+refreshes each cached read. The existing high-query-volume and
+calendar/mutation-counter regressions also pass.
+All 595 selected group-service and device-sync tests passed (48 existing
+skips); static analysis clean. No change to the actual OS clock,
+production node or release.

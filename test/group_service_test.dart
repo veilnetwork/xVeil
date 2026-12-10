@@ -1115,6 +1115,25 @@ class _HashWorkMessage extends GroupMessage {
   }
 }
 
+class _AdmissionReadProbe extends GroupService {
+  _AdmissionReadProbe(super.storage, super.signer);
+
+  int bundleReads = 0;
+  int masterReads = 0;
+
+  @override
+  Future<GroupBundle?> load(NodeId groupId) {
+    bundleReads++;
+    return super.load(groupId);
+  }
+
+  @override
+  Future<NodeId?> masterDeviceId() {
+    masterReads++;
+    return super.masterDeviceId();
+  }
+}
+
 class _HashWorkReadService extends GroupService {
   _HashWorkReadService(super.storage, super.signer);
   GroupBundle? view;
@@ -12770,7 +12789,7 @@ void main() {
   }
 
   test(
-    'device admission cache expiry follows elapsed wall time, not query volume',
+    'device admission cache expiry follows calendar and elapsed time, not query volume',
     () async {
       var wall = DateTime.utc(2026, 11, 10, 12).millisecondsSinceEpoch;
       final storage = FakeHvContainer().storage();
@@ -12778,6 +12797,7 @@ void main() {
       final service = GroupService(storage, _FakeSigner(owner))
         ..myDevice = owner
         ..debugWallClockMs = () => wall;
+      service.debugDeviceAdmissionElapsedMs = () => 0;
       addTearDown(() async {
         await service.dispose();
         await storage.close();
@@ -12808,6 +12828,73 @@ void main() {
         2,
         reason: 'actual elapsed wall time still expires the cache',
       );
+    },
+  );
+
+  test(
+    'device admission cache has a 30-second elapsed cap with a fixed calendar',
+    () async {
+      final reference = DateTime.utc(2026, 11, 10, 12).millisecondsSinceEpoch;
+      var wall = reference;
+      var tick = 0;
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'fixture', createIfMissing: true);
+      final service = _AdmissionReadProbe(storage, _FakeSigner(owner))
+        ..myDevice = owner
+        ..debugWallClockMs = () => wall;
+      service.debugDeviceAdmissionElapsedMs = () => tick;
+      addTearDown(() async {
+        await service.dispose();
+        await storage.close();
+      });
+      expect(
+        await service.linkDevice(
+          bob,
+          sovereign: sovereign,
+          broadcastSnapshot: false,
+        ),
+        isTrue,
+      );
+      final contact = _id(77);
+      expect(await service.isMyDevice(bob), isTrue);
+      expect(await service.isMyDeviceOrMaster(contact), isFalse);
+      final loads = service.bundleReads;
+      final owners = service.deviceOwnerReads;
+      final masters = service.masterReads;
+      tick = 30000;
+      expect(await service.isMyDevice(bob), isTrue);
+      expect(await service.isMyDeviceOrMaster(contact), isFalse);
+      expect(service.bundleReads, loads);
+      expect(service.deviceOwnerReads, owners);
+      expect(service.masterReads, masters);
+      tick++;
+      // Only normal reads of the unchanged, admitted membership.
+      expect(await service.isMyDevice(bob), isTrue);
+      expect(service.bundleReads, loads + 1);
+      expect(await service.isMyDeviceOrMaster(contact), isFalse);
+      expect(service.deviceOwnerReads, owners + 1);
+      expect(service.masterReads, masters + 1);
+
+      // Calendar invalidation still works independently of elapsed age.
+      for (final interval in [
+        const Duration(minutes: 2),
+        const Duration(hours: 1),
+        const Duration(days: 1),
+        const Duration(days: 365),
+        const Duration(days: 3650),
+      ]) {
+        for (final direction in [-1, 1]) {
+          final beforeLoads = service.bundleReads;
+          final beforeOwners = service.deviceOwnerReads;
+          final beforeMasters = service.masterReads;
+          wall = reference + direction * interval.inMilliseconds;
+          expect(await service.isMyDevice(bob), isTrue);
+          expect(service.bundleReads, beforeLoads + 1);
+          expect(await service.isMyDeviceOrMaster(contact), isFalse);
+          expect(service.deviceOwnerReads, beforeOwners + 1);
+          expect(service.masterReads, beforeMasters + 1);
+        }
+      }
     },
   );
 

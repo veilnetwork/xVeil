@@ -4,6 +4,9 @@
 // classes below stay private exactly as before.
 part of 'group_service.dart';
 
+/// Process-local cache evidence; never persisted or used as a signed date.
+typedef _DeviceAdmissionStamp = ({int wallMs, int elapsedMs});
+
 /// A short-lived authorization read under the group mutation lane. [key]
 /// borrows the bundle's validated material; never retained in the send plan.
 typedef _GroupCallAuthorization = ({

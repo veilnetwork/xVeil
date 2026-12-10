@@ -7218,8 +7218,8 @@ class GroupService implements ArchiveGroups {
     if (b.manifest.isSovereignDevice &&
         (!preserveDeviceAdmission ||
             !identical(controlBeforeAdmission, b.control))) {
-      _masterDeviceCachedAtMs = null;
-      _deviceOwnerCachedAtMs = null;
+      _masterDeviceCachedAt = null;
+      _deviceOwnerCachedAt = null;
     }
     if (notify) changes.value++;
     // The device log is one stored blob with a hard cap; the hourly pass is
@@ -21933,9 +21933,8 @@ class GroupService implements ArchiveGroups {
   /// [_masterDeviceCached]. Local data-only appends keep its original expiry.
   Future<NodeId?> _deviceGroupOwnerIfLinked() async {
     while (!_disposed) {
-      final now = _clockNowMs();
-      final at = _deviceOwnerCachedAtMs;
-      if (at != null && now >= at && now - at <= 30000) {
+      final now = _deviceAdmissionStamp();
+      if (_deviceAdmissionCacheFresh(_deviceOwnerCachedAt, now)) {
         return _deviceOwnerCached;
       }
       final generation = _deviceMembersCacheGeneration;
@@ -21945,14 +21944,38 @@ class GroupService implements ArchiveGroups {
       if (_disposed) return null;
       if (generation != _deviceMembersCacheGeneration) continue;
       _deviceOwnerCached = owner;
-      _deviceOwnerCachedAtMs = now;
+      _deviceOwnerCachedAt = now;
       return owner;
     }
     return null;
   }
 
   NodeId? _deviceOwnerCached;
-  int? _deviceOwnerCachedAtMs;
+  _DeviceAdmissionStamp? _deviceOwnerCachedAt;
+
+  // Local cache lifetime is bounded independently of the calendar. Retain
+  // the wall-clock invalidation too: credential/calendar evaluation on a
+  // previous date is not a reason to reuse an admission read on a new date.
+  final _deviceAdmissionElapsed = startContinuousElapsedClock();
+  @visibleForTesting
+  int Function()? debugDeviceAdmissionElapsedMs;
+
+  _DeviceAdmissionStamp _deviceAdmissionStamp() => (
+    wallMs: _clockNowMs(),
+    elapsedMs:
+        debugDeviceAdmissionElapsedMs?.call() ??
+        _deviceAdmissionElapsed().inMilliseconds,
+  );
+
+  static bool _deviceAdmissionCacheFresh(
+    _DeviceAdmissionStamp? at,
+    _DeviceAdmissionStamp now,
+  ) =>
+      at != null &&
+      now.wallMs >= at.wallMs &&
+      now.wallMs - at.wallMs <= 30000 &&
+      now.elapsedMs >= at.elapsedMs &&
+      now.elapsedMs - at.elapsedMs <= 30000;
 
   /// How many times the device journal was actually read for the owner.
   @visibleForTesting
@@ -22631,7 +22654,7 @@ class GroupService implements ArchiveGroups {
   ) async {
     if (_disposed) throw StateError('device group service disposed');
     _invalidateDeviceMembersCache();
-    _masterDeviceCachedAtMs = null;
+    _masterDeviceCachedAt = null;
     try {
       final encrypted = bundle.sovereignBundle;
       final gid = bundle.manifest.groupId.hex;
@@ -23063,23 +23086,22 @@ class GroupService implements ArchiveGroups {
   Future<NodeId?> _masterDeviceForAdmission() async {
     while (!_disposed) {
       final epoch = _deviceAddressReadEpoch;
-      final now = _clockNowMs();
-      final at = _masterDeviceCachedAtMs;
-      if (at != null && now >= at && now - at <= 30000) {
+      final now = _deviceAdmissionStamp();
+      if (_deviceAdmissionCacheFresh(_masterDeviceCachedAt, now)) {
         return _masterDeviceCached;
       }
       final master = await masterDeviceId();
       if (_disposed) return null;
       if (epoch != _deviceAddressReadEpoch) continue;
       _masterDeviceCached = master;
-      _masterDeviceCachedAtMs = now;
+      _masterDeviceCachedAt = now;
       return master;
     }
     return null;
   }
 
   NodeId? _masterDeviceCached;
-  int? _masterDeviceCachedAtMs;
+  _DeviceAdmissionStamp? _masterDeviceCachedAt;
 
   Future<bool> isMyDevice(NodeId peer) async {
     while (!_disposed) {
@@ -23090,11 +23112,10 @@ class GroupService implements ArchiveGroups {
       if (_disposed) return false;
       if (generation != _deviceMembersCacheGeneration) continue;
       if (hex == null) return false;
-      final now = _clockNowMs();
+      final now = _deviceAdmissionStamp();
       var members = _deviceMembersCache;
       if (members == null ||
-          now < _deviceMembersCacheAtMs ||
-          now - _deviceMembersCacheAtMs > 30000) {
+          !_deviceAdmissionCacheFresh(_deviceMembersCachedAt, now)) {
         final bundle = await load(NodeId.fromHex(hex));
         final state = bundle == null
             ? null
@@ -23111,7 +23132,7 @@ class GroupService implements ArchiveGroups {
         if (_disposed) return false;
         if (generation != _deviceMembersCacheGeneration) continue;
         _deviceMembersCache = members = loaded;
-        _deviceMembersCacheAtMs = now;
+        _deviceMembersCachedAt = now;
         _deviceMembersSovereignOwner = bundle?.manifest.isSovereignDevice == true
             ? NodeId(bundle!.manifest.owner.bytes)
             : null;
@@ -23129,21 +23150,22 @@ class GroupService implements ArchiveGroups {
 
   Set<String>? _deviceMembersCache;
   NodeId? _deviceMembersSovereignOwner;
-  int _deviceMembersCacheAtMs = 0;
+  _DeviceAdmissionStamp? _deviceMembersCachedAt;
   int _deviceMembersCacheGeneration = 0;
 
   void _invalidateDeviceMembersCache() {
     _invalidateDeviceAddressRead();
     _deviceMembersCache = null;
+    _deviceMembersCachedAt = null;
     _deviceMembersSovereignOwner = null;
     _deviceMembersCacheGeneration++;
-    _deviceOwnerCachedAtMs = null;
+    _deviceOwnerCachedAt = null;
   }
 
   void _publishDeviceMembersCache(SpaceManifest manifest, GroupState state) {
     _invalidateDeviceAddressRead();
     _deviceMembersCacheGeneration++;
-    _deviceOwnerCachedAtMs = null;
+    _deviceOwnerCachedAt = null;
     _deviceMembersCache = {
       for (final member in state.members.values)
         if (member.nodeId != manifest.owner) member.nodeId.hex,
@@ -23151,7 +23173,7 @@ class GroupService implements ArchiveGroups {
     _deviceMembersSovereignOwner = manifest.isSovereignDevice
         ? NodeId(manifest.owner.bytes)
         : null;
-    _deviceMembersCacheAtMs = _clockNowMs();
+    _deviceMembersCachedAt = _deviceAdmissionStamp();
   }
 
   /// Ingest already holds the complete, durably admitted journal. Reuse it
@@ -23180,11 +23202,11 @@ class GroupService implements ArchiveGroups {
           myDevice != me) {
         return;
       }
-      final at = _clockNowMs();
+      final at = _deviceAdmissionStamp();
       _deviceOwnerCached = linked ? bundle.manifest.owner : null;
-      _deviceOwnerCachedAtMs = at;
+      _deviceOwnerCachedAt = at;
       _masterDeviceCached = master?.device;
-      _masterDeviceCachedAtMs = at;
+      _masterDeviceCachedAt = at;
     } catch (error) {
       // Persistence succeeded. Failed cache preparation leaves the ordinary
       // bounded lookup in charge; it must not turn a durable ingest into a NAK.
