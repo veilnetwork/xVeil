@@ -1441,3 +1441,22 @@ edit or endpoint registration, and verify download integrity and the existing
 revocation/teardown paths. The two focused tests and the 122-test member,
 folder and document regression passed. Static analysis clean. No host clock,
 production nodes, or release changed.
+
+### Draft causal versions for synchronized presentation preferences
+
+The first bounded causal register and its read-only validated journal
+projection are implemented. A logical edit references exact previously
+observed admitted signed rows within the same identity group and preference,
+not a writer-selected numeric version or calendar ordering. Concurrent edits
+converge deterministically; missing ancestors remain pending, and an
+incomplete or over-budget graph does not authorize replacement/compaction.
+The draft codec is restricted to the two presentation preferences and is
+not yet emitted or applied by the production bridge; v1 rules are unchanged.
+The remaining durable retention, checkpoint and compatibility gates are
+recorded in `doc/DEVICE-PREFERENCE-LOGICAL-VERSIONS.md`.
+
+The 37-test causal-fold/existing-device-sync suite and the actual local
+validated group-journal projection/reopen test passed. Static analysis
+clean. This is a tested foundation, not complete clock-independent settings
+synchronization; no new wire emission, OS clock, production seed or release
+changed.

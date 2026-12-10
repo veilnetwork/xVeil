@@ -1,0 +1,193 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/ids.dart';
+import 'package:xveil/domain/device_preference_causality.dart';
+import 'package:xveil/domain/device_sync.dart';
+import 'package:xveil/domain/group_message.dart';
+
+import 'support/clock_stand_cases.dart';
+
+void main() {
+  final group = 'ab' * 32;
+  final base = DateTime.utc(2026, 12, 9).millisecondsSinceEpoch;
+
+  // Pure fold fixture: the surrounding journal admission is assumed to have
+  // accepted these ordinary signed rows. This is not a signature verifier.
+  AdmittedDevicePreferenceRevision row({
+    String key = 'show_reactions',
+    String value = '1',
+    String author = 'a',
+    int seq = 1,
+    int? date,
+    String? groupId,
+    List<String> parents = const [],
+  }) {
+    final change = DevicePreferenceChange(
+      key: key,
+      value: value,
+      parents: parents,
+      displayDateMs: date ?? base,
+    );
+    final message = GroupMessage(
+      groupId: NodeId.fromHex(groupId ?? group),
+      author: NodeId.fromHex(author * 64),
+      seq: seq,
+      prevHash: '',
+      body: change.toBody(),
+      policyVersion: 1,
+      createdAtMs: date ?? base,
+      signature: Uint8List(64),
+    );
+    return AdmittedDevicePreferenceRevision.fromAdmittedRow(message)!;
+  }
+
+  DevicePreferenceCausalState fold(
+    Iterable<AdmittedDevicePreferenceRevision> rows,
+  ) => DevicePreferenceCausalFold.fold('show_reactions', rows, groupId: group);
+
+  for (final offset in clockStandOffsets) {
+    test(
+      'an observed preference change wins across $offset seconds of skew',
+      () {
+        final before = row(author: 'b');
+        final after = row(
+          author: 'a',
+          value: '0',
+          date: base + offset * 1000,
+          parents: [before.id],
+        );
+        for (final records in [
+          [before, after],
+          [after, before],
+        ]) {
+          final state = fold(records);
+          expect(state.isComplete, isTrue);
+          expect(state.winner?.id, after.id);
+          expect(state.winner?.change.displayDateMs, base + offset * 1000);
+          expect(state.nextParents, [after.id]);
+        }
+      },
+    );
+  }
+
+  test('concurrent edits converge; an observed conflict can be resolved', () {
+    final initial = row();
+    final first = row(author: 'b', seq: 2, value: '0', parents: [initial.id]);
+    final second = row(author: 'c', seq: 9, value: '1', parents: [initial.id]);
+    final left = fold([initial, second, first]);
+    final right = fold([first, second, initial, initial]);
+    expect(left.winner?.id, second.id);
+    expect(right.winner?.id, left.winner?.id);
+    expect(left.nextParents, unorderedEquals([first.id, second.id]));
+    expect(right.nextParents, left.nextParents);
+    final resolution = row(
+      author: 'a',
+      seq: 3,
+      value: '0',
+      parents: left.nextParents!,
+    );
+    expect(
+      fold([resolution, initial, second, first]).winner?.id,
+      resolution.id,
+    );
+  });
+
+  test(
+    'a missing parent is deferred rather than treated as an observed change',
+    () {
+      final initial = row();
+      final next = row(author: 'b', value: '0', parents: [initial.id]);
+      final incomplete = fold([next]);
+      expect(incomplete.winner, isNull);
+      expect(incomplete.pendingCount, 1);
+      expect(incomplete.nextParents, isNull);
+      final complete = fold([next, initial]);
+      expect(complete.winner?.id, next.id);
+      expect(complete.pendingCount, 0);
+    },
+  );
+
+  test(
+    'parents from a different identity or preference do not establish causality',
+    () {
+      final other = row(groupId: 'cd' * 32);
+      final locale = row(key: 'locale', value: 'en');
+      final next = row(author: 'b', value: '0', parents: [other.id, locale.id]);
+      final result = fold([other, locale, next]);
+      expect(result.winner, isNull);
+      expect(result.pendingCount, 1);
+      expect(result.isComplete, isFalse);
+    },
+  );
+
+  test(
+    'known state remains available while another branch awaits evidence',
+    () {
+      final initial = row();
+      final parent = row(author: 'b', value: '0', parents: [initial.id]);
+      final next = row(author: 'c', parents: [parent.id]);
+      final partial = fold([initial, next]);
+      expect(partial.winner?.id, initial.id);
+      expect(partial.nextParents, isNull);
+      expect(fold([initial, next, parent]).winner?.id, next.id);
+    },
+  );
+
+  test('oversized history is not truncated to an arrival-dependent winner', () {
+    final records = [
+      for (var i = 0; i <= DevicePreferenceCausalFold.maxRecordsPerSetting; i++)
+        row(seq: i),
+    ];
+    for (final order in [records, records.reversed]) {
+      final state = fold(order);
+      expect(state.overLimit, isTrue);
+      expect(state.winner, isNull);
+      expect(state.nextParents, isNull);
+    }
+  });
+
+  test(
+    'the codec allows presentation preferences only and no free version number',
+    () {
+      final change = DevicePreferenceChange(
+        key: 'locale',
+        value: 'ru',
+        displayDateMs: base,
+        parents: ['a' * 64],
+      );
+      final encoded = change.toBody();
+      expect(DevicePreferenceChange.fromBody(encoded)?.value, 'ru');
+      expect(
+        DeviceSyncEvent.fromBody(encoded),
+        isNull,
+        reason: 'existing legacy vocabulary does not apply a new kind',
+      );
+      final data = jsonDecode(encoded) as Map;
+      expect(
+        DevicePreferenceChange.fromBody(jsonEncode({...data, 'revision': 100})),
+        isNull,
+      );
+      for (final key in [
+        'signature_policy',
+        'nickname:claimed',
+        'permissions',
+      ]) {
+        expect(
+          DevicePreferenceChange.fromBody(jsonEncode({...data, 'id': key})),
+          isNull,
+        );
+      }
+      expect(
+        () => DevicePreferenceChange(
+          key: 'locale',
+          value: 'en',
+          displayDateMs: base,
+          parents: List.filled(2, 'a' * 64),
+        ),
+        throwsFormatException,
+      );
+    },
+  );
+}

@@ -34,6 +34,7 @@ import 'package:xveil/domain/clear_policy.dart';
 import 'package:xveil/domain/clear_request.dart';
 import 'package:xveil/domain/cloud.dart';
 import 'package:xveil/domain/device_sync.dart';
+import 'package:xveil/domain/device_preference_causality.dart';
 import 'package:xveil/domain/device_link.dart';
 import 'package:xveil/domain/group.dart';
 import 'package:xveil/domain/group_call.dart';
@@ -14759,6 +14760,65 @@ void main() {
     await theme('beyond', wall + kDeviceSyncClockSkew.inMilliseconds + 60000);
     expect(await folded(), 'skewed', reason: 'past the skew bound, deferred');
   });
+
+  test(
+    'draft logical preferences project only admitted device journal rows',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final base = DateTime.utc(2026, 12, 9).millisecondsSinceEpoch;
+      var wall = base;
+      final service = GroupService(storage, _FakeSigner(owner))
+        ..debugWallClockMs = () => wall;
+      addTearDown(service.dispose);
+      expect(await service.linkDevice(bob, sovereign: sovereign), isTrue);
+      final gid = NodeId.fromHex((await service.deviceGroupIdHex())!);
+      final initial = DevicePreferenceChange(
+        key: 'show_reactions',
+        value: '1',
+        parents: const [],
+        displayDateMs: wall,
+      );
+      expect(
+        await service.postMessage(gid, initial.toBody(), broadcast: false),
+        isTrue,
+      );
+      final prior = await service.devicePreferenceCausalState('show_reactions');
+      expect(prior.winner?.change.value, '1');
+      wall = base + const Duration(days: 3650).inMilliseconds;
+      final next = DevicePreferenceChange(
+        key: 'show_reactions',
+        value: '0',
+        parents: prior.nextParents!,
+        displayDateMs: wall,
+      );
+      expect(
+        await service.postMessage(gid, next.toBody(), broadcast: false),
+        isTrue,
+      );
+      wall = base;
+      final state = await service.devicePreferenceCausalState('show_reactions');
+      expect(state.isComplete, isTrue);
+      expect(state.winner?.change.value, '0');
+      expect(
+        (await service.deviceSyncState()).containsKey((
+          DeviceSyncKind.settingSet,
+          'show_reactions',
+        )),
+        isFalse,
+      );
+      final reopened = GroupService(storage, _FakeSigner(owner))
+        ..debugWallClockMs = () => wall;
+      addTearDown(reopened.dispose);
+      expect(
+        (await reopened.devicePreferenceCausalState(
+          'show_reactions',
+        )).winner?.id,
+        state.winner?.id,
+      );
+    },
+  );
 
   test('validated journal reports a deferred ordinary setting after clock correction',
       () async {

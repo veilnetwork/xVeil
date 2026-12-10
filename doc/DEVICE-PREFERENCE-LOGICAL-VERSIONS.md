@@ -1,0 +1,66 @@
+# Causal versions for synchronized presentation preferences
+
+## Motivation and boundary
+
+The current `DeviceSyncEvent` v1 fold uses a calendar timestamp chosen by the
+writer, and an independent receiving-calendar eligibility boundary. That is
+needed for the existing LWW semantics: it cannot be removed while timestamps
+still decide which value survives compaction. The existing signature,
+membership, admission, identity and replay policies remain unchanged.
+
+This first implementation introduces a separate draft causal vocabulary for
+`show_reactions` and `locale` only. It is not yet emitted or applied by the
+production settings bridge. Security-sensitive settings, contact decisions,
+identity documents, permissions and expiring grants are not included.
+
+## Logical order and evidence
+
+An edit names the actual, already observed parent versions. A version ID
+is derived from the validated signed journal message, not a large arbitrary
+version number supplied by the writer. Thus an edit can supersede an observed
+edit even when its local wall date is ten years earlier. Concurrent edits have
+no provable chronological order: choose a consistent presentation value using
+the validated writer, that writer's signed sequence, then the row digest.
+Retain the full set of concurrent frontier versions. A subsequent user edit
+observing that set supersedes all of them. Calendar dates remain metadata.
+
+The reader only consumes rows returned by the existing device-journal
+validation path. The causal fold proves dependencies within the same group
+and setting. A missing ancestor stays pending; an incomplete or over-budget
+history cannot establish a new complete frontier. The per-setting graph has
+an explicit size bound and the parent set is bounded, so an arbitrary number
+of records is not treated as a usable state by silently truncating history.
+
+## Integration gates before production activation
+
+1. Preserve every required causal ancestor across journal compaction,
+   restarts, offline snapshots, export/import and group migration. Long-lived
+   settings need a verified bounded checkpoint protocol: do not simply prune
+   older ancestors to fit the cap. The owner's authorization and the existing
+   linked-device admission model, not time from an arbitrary peer, establish
+   the authority for a checkpoint. Verify checkpoints and convergence on the
+   ordinary signed journal path before releasing an implementation.
+2. Establish a compatible version boundary for the device group. Older clients
+   do not recognize the draft kind and can compact it as unknown. Continue the
+   current v1 path until a verified migration/feature boundary is available;
+   do not silently place v2 above future legacy updates in a mixed group.
+3. Integrate durable publication of a new revision with the signed journal's
+   serialized writer. Compute its observed frontier from the current admitted
+   state, not cached UI or a process calendar; only report success after the
+   actual durable append. Reconcile incoming state through the existing
+   allowlisted settings hub and retain local pending choices across interruption.
+4. Exercise ordinary concurrent edits, offline/reordered delivery, restart,
+   migration, checkpoint, mixed client versions, and actual native transport
+   with the clock matrix. Keep the existing v1 calendar/security gates active
+   until their corresponding causal replacement is proven.
+
+## Current evidence
+
+`DevicePreferenceChange`, `AdmittedDevicePreferenceRevision` and
+`DevicePreferenceCausalFold` implement the bounded codec and pure causal fold.
+`GroupService.devicePreferenceCausalState` is a read-only projection of the
+existing validated device journal. Tests cover every signed application-clock
+matrix offset, concurrent edits and an observed conflict resolution, missing
+and cross-scope dependencies, duplicate delivery, bounded input, strict
+presentation allowlist and an actual local durable group journal read/reopen.
+No production settings bridge, compactor or wire behavior was changed.

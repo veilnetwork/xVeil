@@ -69,6 +69,7 @@ import '../domain/cloud.dart'
         foldCloudTombstones,
         unresolvedCloudNoteRevisions;
 import '../domain/device_sync.dart';
+import '../domain/device_preference_causality.dart';
 import '../domain/device_link.dart';
 import '../domain/group.dart';
 import '../domain/group_call.dart';
@@ -23618,6 +23619,27 @@ class GroupService implements ArchiveGroups {
       }
     }
     return foldDeviceSync(effective);
+  }
+
+  /// Read-only projection of draft logical preference revisions, using the
+  /// same admitted device-journal messages as the existing state fold.
+  /// Production emission/application is deliberately not enabled until a
+  /// version boundary and causal-ancestor retention are established.
+  Future<DevicePreferenceCausalState> devicePreferenceCausalState(
+    String key,
+  ) async {
+    final groupId = await deviceGroupIdHex();
+    if (groupId == null) {
+      return DevicePreferenceCausalFold.fold(key, const [], groupId: '');
+    }
+    final messages = await messagesOf(
+      NodeId.fromHex(groupId),
+      applyLocalRetention: false,
+    );
+    final revisions = messages
+        .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
+        .whereType<AdmittedDevicePreferenceRevision>();
+    return DevicePreferenceCausalFold.fold(key, revisions, groupId: groupId);
   }
 
   /// Every validated device-sync row with its signed message author retained.

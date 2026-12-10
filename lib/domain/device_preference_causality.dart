@@ -1,0 +1,222 @@
+import 'dart:collection';
+import 'dart:convert';
+
+import 'group_message.dart';
+
+/// A versioned, calendar-independent payload for presentation preferences.
+/// The signed device journal is the authority for the row and its author.
+/// This codec does not implement membership or signature admission.
+final class DevicePreferenceChange {
+  DevicePreferenceChange({
+    required this.key,
+    required this.value,
+    required Iterable<String> parents,
+    required this.displayDateMs,
+  }) : parents = List.unmodifiable(
+         (parents.take(maxParents + 1).toList()..sort()),
+       ) {
+    if (!_validKeyValue(key, value) ||
+        !_validDate(displayDateMs) ||
+        this.parents.length > maxParents ||
+        this.parents.toSet().length != this.parents.length ||
+        this.parents.any((id) => !_hash.hasMatch(id))) {
+      throw const FormatException('invalid preference revision');
+    }
+  }
+
+  static const int maxParents = 32;
+  static const int maxBodyBytes = 4096;
+  static final _hash = RegExp(r'^[0-9a-f]{64}$');
+  static final _locale = RegExp(r'^[a-z]{2,3}$');
+
+  // Deliberately not a general settings codec. Identity, authentication,
+  // contact decisions, signature policies and permissions use their own
+  // admission rules and are not eligible for this presentation register.
+  static bool _validKeyValue(String key, String value) => switch (key) {
+    'show_reactions' => value == '0' || value == '1',
+    'locale' => value.isEmpty || _locale.hasMatch(value),
+    _ => false,
+  };
+  static bool _validDate(int value) =>
+      value >= -8640000000000000 && value <= 8640000000000000;
+
+  final String key;
+  final String value;
+  final List<String> parents;
+  final int displayDateMs;
+
+  String toBody() => jsonEncode({
+    'v': 2,
+    'k': 'preferenceRevision',
+    'id': key,
+    'ts': displayDateMs,
+    'p': {'value': value, 'parents': parents},
+  });
+
+  static DevicePreferenceChange? fromBody(String body) {
+    if (body.length > maxBodyBytes || utf8.encode(body).length > maxBodyBytes) {
+      return null;
+    }
+    try {
+      final data = jsonDecode(body);
+      if (data is! Map ||
+          data.length != 5 ||
+          data['v'] is! int ||
+          data['v'] != 2 ||
+          data['k'] != 'preferenceRevision' ||
+          data['id'] is! String ||
+          data['ts'] is! int ||
+          data['p'] is! Map) {
+        return null;
+      }
+      final payload = data['p'] as Map;
+      final parents = payload['parents'];
+      final value = payload['value'];
+      if (payload.length != 2 ||
+          value is! String ||
+          parents is! List ||
+          parents.length > maxParents ||
+          parents.any((id) => id is! String)) {
+        return null;
+      }
+      return DevicePreferenceChange(
+        key: data['id'] as String,
+        value: value,
+        parents: parents.cast<String>(),
+        displayDateMs: data['ts'] as int,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// Only construct from a row already admitted by the device group's signed
+/// membership, author-chain and signature validator. The record identifier
+/// is computed from that exact signed row, not a sender-declared version.
+final class AdmittedDevicePreferenceRevision {
+  AdmittedDevicePreferenceRevision._(
+    this.id,
+    this.groupId,
+    this.author,
+    this.seq,
+    this.change,
+  );
+  final String id;
+  final String groupId;
+  final String author;
+  final int seq;
+  final DevicePreferenceChange change;
+
+  static AdmittedDevicePreferenceRevision? fromAdmittedRow(GroupMessage row) {
+    final change = DevicePreferenceChange.fromBody(row.body);
+    if (change == null || row.seq < 0) return null;
+    return AdmittedDevicePreferenceRevision._(
+      groupMessageHash(row),
+      row.groupId.hex,
+      row.author.hex,
+      row.seq,
+      change,
+    );
+  }
+}
+
+/// Result of folding one presentation preference. No calendar is consulted.
+/// A missing predecessor is not proof, and a concurrent edit never claims to
+/// have happened later in real time. A stable author/row tie-break only chooses
+/// which concurrent value to display, while retaining the full frontier.
+final class DevicePreferenceCausalState {
+  DevicePreferenceCausalState._({
+    required this.winner,
+    required Iterable<AdmittedDevicePreferenceRevision> frontier,
+    required this.pendingCount,
+    required this.overLimit,
+  }) : frontier = List.unmodifiable(frontier);
+
+  final AdmittedDevicePreferenceRevision? winner;
+  final List<AdmittedDevicePreferenceRevision> frontier;
+  final int pendingCount;
+  final bool overLimit;
+
+  bool get isComplete => !overLimit && pendingCount == 0;
+
+  /// A writer observes *all* current tips, not just the displayed winner.
+  /// An incomplete history cannot be silently replaced or checkpointed.
+  List<String>? get nextParents =>
+      isComplete && frontier.length <= DevicePreferenceChange.maxParents
+      ? [for (final row in frontier) row.id]
+      : null;
+}
+
+/// Bounded causal graph, evaluated only over validated local journal rows.
+/// Retention/checkpointing is owned by the journal: this fold deliberately
+/// refuses an over-budget input instead of dropping arbitrary ancestors.
+final class DevicePreferenceCausalFold {
+  static const int maxRecordsPerSetting = 4096;
+
+  static DevicePreferenceCausalState fold(
+    String key,
+    Iterable<AdmittedDevicePreferenceRevision> revisions, {
+    required String groupId,
+  }) {
+    final rows = <String, AdmittedDevicePreferenceRevision>{};
+    for (final row in revisions) {
+      if (row.groupId != groupId ||
+          row.change.key != key ||
+          rows.containsKey(row.id)) {
+        continue;
+      }
+      if (rows.length == maxRecordsPerSetting) {
+        return DevicePreferenceCausalState._(
+          winner: null,
+          frontier: const [],
+          pendingCount: 0,
+          overLimit: true,
+        );
+      }
+      rows[row.id] = row;
+    }
+    final waiting = <String, int>{};
+    final children = <String, List<String>>{};
+    final ready = Queue<String>();
+    for (final row in rows.values) {
+      waiting[row.id] = row.change.parents.length;
+      if (row.change.parents.isEmpty) ready.add(row.id);
+      for (final parent in row.change.parents) {
+        // An unknown parent never reduces the dependency count. A later
+        // validated journal reload can make the exact row available.
+        if (rows.containsKey(parent)) {
+          children.putIfAbsent(parent, () => []).add(row.id);
+        }
+      }
+    }
+    final frontier = <String>{};
+    var accepted = 0;
+    while (ready.isNotEmpty) {
+      final id = ready.removeFirst();
+      final row = rows[id]!;
+      accepted++;
+      frontier.removeAll(row.change.parents);
+      frontier.add(id);
+      for (final child in children[id] ?? const <String>[]) {
+        final left = waiting[child]! - 1;
+        waiting[child] = left;
+        if (left == 0) ready.add(child);
+      }
+    }
+    final tips = frontier.toList()..sort();
+    final candidates = tips.map((id) => rows[id]!).toList()
+      ..sort((a, b) {
+        final writer = a.author.compareTo(b.author);
+        if (writer != 0) return writer;
+        final seq = a.seq.compareTo(b.seq);
+        return seq == 0 ? a.id.compareTo(b.id) : seq;
+      });
+    return DevicePreferenceCausalState._(
+      winner: candidates.isEmpty ? null : candidates.last,
+      frontier: tips.map((id) => rows[id]!),
+      pendingCount: rows.length - accepted,
+      overLimit: false,
+    );
+  }
+}
