@@ -1734,3 +1734,28 @@ and session integration test sources passed cargo check. Rust formatting
 and diff checks passed. Builds used the existing isolated target for this
 same checkout on the Mac data filesystem; no installed native library,
 OS clock, actual remote test device or release was changed.
+
+### Native session activity ordering and legacy rendezvous cleanup
+
+The session memory-budget LRU used calendar milliseconds to choose which
+connections to retire. It now uses a registry-local saturating logical
+activity sequence. Successful existing handoffs and registrations advance
+the order; refused/full handoffs do not. Concurrent observations cannot
+overwrite a newer activity mark with an older one. The wall-clock diagnostic
+function and connection admission policy are unchanged. The existing shared
+send regression now verifies the ordering without advancing the test clock,
+including an older registration becoming the most recent session through an
+ordinary send. Another fixture verifies exact eviction order and the full
+queue behavior. All 26 registry tests passed.
+
+The legacy non-circuit rendezvous registration table now shares the local
+monotonic clock already used by the circuit lifecycle. Both registration and
+periodic cleanup use that same clock domain, so calendar correction cannot
+misorder or prematurely expire entries. The existing retention duration,
+boundary, authenticated binding, public-key checks and capacity policies
+are unchanged. The actual dispatcher fixture checks the local registration
+timestamp and the existing expiry boundary. All 340 anonymity library tests
+passed (one existing ignored); two selected dispatcher registration tests
+passed. The default runtime library passed cargo check with both changes.
+Formatting and diff checks passed. No production node, installed library,
+OS time or release was changed; the local Veil commit is pinned below.
