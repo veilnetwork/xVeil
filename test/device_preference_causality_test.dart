@@ -81,6 +81,11 @@ void main() {
     expect(left.winner?.id, second.id);
     expect(right.winner?.id, left.winner?.id);
     expect(left.nextParents, unorderedEquals([first.id, second.id]));
+    expect(left.migrationOrder?.map((r) => r.id), [
+      initial.id,
+      first.id,
+      second.id,
+    ]);
     expect(right.nextParents, left.nextParents);
     final resolution = row(
       author: 'a',
@@ -103,6 +108,7 @@ void main() {
       expect(incomplete.winner, isNull);
       expect(incomplete.pendingCount, 1);
       expect(incomplete.nextParents, isNull);
+      expect(incomplete.migrationOrder, isNull);
       final complete = fold([next, initial]);
       expect(complete.winner?.id, next.id);
       expect(complete.pendingCount, 0);

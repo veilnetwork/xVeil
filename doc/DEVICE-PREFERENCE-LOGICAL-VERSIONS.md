@@ -34,15 +34,23 @@ of records is not treated as a usable state by silently truncating history.
 ## Integration gates before production activation
 
 1. Preserve every required causal ancestor across journal compaction,
-   restarts, offline snapshots, export/import and group migration. Long-lived
-   settings need a verified bounded checkpoint protocol: do not simply prune
+   restarts, offline snapshots, export/import and group migration. The current
+   ordinary compactor already preserves this draft as an unknown kind; tests
+   now verify actual retention. The updated sovereign registry migration
+   re-signs complete graphs in dependency order, rewriting parent hashes and
+   preserving the original selected value and concurrent tips. Incomplete
+   experimental graphs stay in the retired registry, not in active migrated
+   state, and must not prevent ordinary legacy migration. Long-lived enabled
+   settings still need a verified bounded checkpoint protocol, including the
+   current-membership boundary when a writer is removed: do not simply prune
    older ancestors to fit the cap. The owner's authorization and the existing
    linked-device admission model, not time from an arbitrary peer, establish
    the authority for a checkpoint. Verify checkpoints and convergence on the
    ordinary signed journal path before releasing an implementation.
 2. Establish a compatible version boundary for the device group. Older clients
-   do not recognize the draft kind and can compact it as unknown. Continue the
-   current v1 path until a verified migration/feature boundary is available;
+   do not recognize the draft kind. The forward-compatible compactor keeps
+   unknown rows, but an older registry-recreation path can re-sign rows without
+   translating causal references. Continue the current v1 path until a verified migration/feature boundary is available;
    do not silently place v2 above future legacy updates in a mixed group.
 3. Integrate durable publication of a new revision with the signed journal's
    serialized writer. Compute its observed frontier from the current admitted
@@ -63,4 +71,9 @@ existing validated device journal. Tests cover every signed application-clock
 matrix offset, concurrent edits and an observed conflict resolution, missing
 and cross-scope dependencies, duplicate delivery, bounded input, strict
 presentation allowlist and an actual local durable group journal read/reopen.
-No production settings bridge, compactor or wire behavior was changed.
+No production settings bridge emission or application is enabled. The existing
+unknown-kind compaction rule is unchanged; complete draft graphs are carried
+through the existing sovereign-authorized registry migration, with parent IDs
+remapped and the previous effective value preserved. Actual legacy migration,
+adoption by a second device, retained ancestry and an incomplete draft that
+cannot impede the legacy migration are covered by group-service tests.

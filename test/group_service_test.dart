@@ -9790,6 +9790,60 @@ void main() {
         isTrue,
       );
 
+      Future<void> draft(String value, List<String> parents, int date) async {
+        final moved = DevicePreferenceChange(
+          key: 'show_reactions',
+          value: value,
+          parents: parents,
+          displayDateMs: date,
+        );
+        expect(
+          await legacy.postMessage(legacyGid, moved.toBody(), broadcast: false),
+          isTrue,
+        );
+      }
+
+      await draft('1', [], 50000);
+      final root = await legacy.devicePreferenceCausalState('show_reactions');
+      await draft('0', root.nextParents!, 1000);
+      // A concurrent root remains a separate tip. The original winner and
+      // both causal branches must survive the sovereign registry recreation.
+      await draft('1', [], 2000);
+      final original = await legacy.devicePreferenceCausalState(
+        'show_reactions',
+      );
+      expect(original.isComplete, isTrue);
+      expect(
+        original.frontier.map((r) => r.change.value),
+        unorderedEquals(['0', '1']),
+      );
+      expect(original.winner?.change.value, '1');
+      // An incomplete experimental record cannot replace the ordinary locale
+      // or prevent the legacy registry from being migrated.
+      final incomplete = DevicePreferenceChange(
+        key: 'locale',
+        value: 'en',
+        parents: ['ab' * 32],
+        displayDateMs: 3000,
+      );
+      expect(
+        await legacy.postMessage(
+          legacyGid,
+          incomplete.toBody(),
+          broadcast: false,
+        ),
+        isTrue,
+      );
+      expect(
+        (await legacy.devicePreferenceCausalState('locale')).isComplete,
+        isFalse,
+      );
+      expect(await legacy.compactStateLogs(legacyGid), isNotNull);
+      expect(
+        (await legacy.devicePreferenceCausalState('show_reactions')).winner?.id,
+        original.winner?.id,
+      );
+
       final migrating = GroupService(
         storage,
         _FakeSigner(owner),
@@ -9823,6 +9877,43 @@ void main() {
             .payload['v'],
         'ru',
       );
+      final causal = await migrating.devicePreferenceCausalState(
+        'show_reactions',
+      );
+      expect(causal.isComplete, isTrue);
+      expect(causal.winner?.change.value, original.winner?.change.value);
+      expect(causal.winner?.id, isNot(original.winner?.id));
+      expect(
+        causal.frontier.map((r) => r.change.value),
+        unorderedEquals(['0', '1']),
+      );
+      expect(
+        (await migrating.devicePreferenceCausalState('locale')).winner,
+        isNull,
+      );
+      expect(
+        oldBundle.messages.any((r) => r.body == incomplete.toBody()),
+        isTrue,
+      );
+      final migratedRows = newBundle.messages
+          .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
+          .whereType<AdmittedDevicePreferenceRevision>()
+          .toList();
+      expect(migratedRows, hasLength(3));
+      expect(
+        migratedRows
+            .where((row) => row.change.parents.isNotEmpty)
+            .single
+            .change
+            .parents
+            .single,
+        migratedRows.first.id,
+      );
+      expect(migratedRows.every((row) => row.groupId == newGid.hex), isTrue);
+      expect(
+        migratedRows.map((row) => row.change.displayDateMs),
+        unorderedEquals([50000, 1000, 2000]),
+      );
       final state = (await migrating.stateOf(newGid))!;
       expect(state.isMember(owner), isTrue);
       expect(state.isMember(bob), isTrue);
@@ -9851,6 +9942,9 @@ void main() {
             .any((e) => e.key == 'locale'),
         isTrue,
       );
+      final joined = await bobDevice.devicePreferenceCausalState('show_reactions');
+      expect(joined.isComplete, isTrue);
+      expect(joined.winner?.id, causal.winner?.id);
       await sub.cancel();
     },
   );
@@ -14798,6 +14892,9 @@ void main() {
         isTrue,
       );
       wall = base;
+      // The existing forward-compatible compactor preserves the unrecognized
+      // kind, including causal ancestors with far-apart display dates.
+      expect(await service.compactStateLogs(gid), isNotNull);
       final state = await service.devicePreferenceCausalState('show_reactions');
       expect(state.isComplete, isTrue);
       expect(state.winner?.change.value, '0');

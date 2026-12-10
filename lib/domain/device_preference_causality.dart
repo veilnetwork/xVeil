@@ -24,6 +24,7 @@ final class DevicePreferenceChange {
     }
   }
 
+  static const presentationKeys = {'show_reactions', 'locale'};
   static const int maxParents = 32;
   static const int maxBodyBytes = 4096;
   static final _hash = RegExp(r'^[0-9a-f]{64}$');
@@ -110,7 +111,17 @@ final class AdmittedDevicePreferenceRevision {
 
   static AdmittedDevicePreferenceRevision? fromAdmittedRow(GroupMessage row) {
     final change = DevicePreferenceChange.fromBody(row.body);
-    if (change == null || row.seq < 0) return null;
+    if (change == null ||
+        row.seq < 0 ||
+        row.attachment != null ||
+        row.replyTo != null ||
+        row.editOf != null ||
+        row.deleteOf != null ||
+        row.customEmoji.isNotEmpty ||
+        row.channelId != null ||
+        row.spacePostId != null) {
+      return null;
+    }
     return AdmittedDevicePreferenceRevision._(
       groupMessageHash(row),
       row.groupId.hex,
@@ -129,16 +140,35 @@ final class DevicePreferenceCausalState {
   DevicePreferenceCausalState._({
     required this.winner,
     required Iterable<AdmittedDevicePreferenceRevision> frontier,
+    required Iterable<AdmittedDevicePreferenceRevision> admittedOrder,
     required this.pendingCount,
     required this.overLimit,
-  }) : frontier = List.unmodifiable(frontier);
+  }) : frontier = List.unmodifiable(frontier),
+       _admittedOrder = List.unmodifiable(admittedOrder);
 
   final AdmittedDevicePreferenceRevision? winner;
   final List<AdmittedDevicePreferenceRevision> frontier;
+  final List<AdmittedDevicePreferenceRevision> _admittedOrder;
   final int pendingCount;
   final bool overLimit;
 
   bool get isComplete => !overLimit && pendingCount == 0;
+
+  /// A sovereign group recreation re-signs every carried row under its new
+  /// group and writer. Migrate ancestors first, then concurrent tips in
+  /// their original tie order: the new writer's sequence preserves the
+  /// currently selected value without inventing the order of old calendars.
+  /// An unresolved graph cannot be silently converted into new roots.
+  List<AdmittedDevicePreferenceRevision>? get migrationOrder {
+    if (!isComplete) return null;
+    final tips = {for (final row in frontier) row.id};
+    final orderedTips = frontier.toList()..sort(_compareConcurrentPreferences);
+    return [
+      for (final row in _admittedOrder)
+        if (!tips.contains(row.id)) row,
+      ...orderedTips,
+    ];
+  }
 
   /// A writer observes *all* current tips, not just the displayed winner.
   /// An incomplete history cannot be silently replaced or checkpointed.
@@ -170,6 +200,7 @@ final class DevicePreferenceCausalFold {
         return DevicePreferenceCausalState._(
           winner: null,
           frontier: const [],
+          admittedOrder: const [],
           pendingCount: 0,
           overLimit: true,
         );
@@ -191,11 +222,11 @@ final class DevicePreferenceCausalFold {
       }
     }
     final frontier = <String>{};
-    var accepted = 0;
+    final accepted = <AdmittedDevicePreferenceRevision>[];
     while (ready.isNotEmpty) {
       final id = ready.removeFirst();
       final row = rows[id]!;
-      accepted++;
+      accepted.add(row);
       frontier.removeAll(row.change.parents);
       frontier.add(id);
       for (final child in children[id] ?? const <String>[]) {
@@ -206,17 +237,23 @@ final class DevicePreferenceCausalFold {
     }
     final tips = frontier.toList()..sort();
     final candidates = tips.map((id) => rows[id]!).toList()
-      ..sort((a, b) {
-        final writer = a.author.compareTo(b.author);
-        if (writer != 0) return writer;
-        final seq = a.seq.compareTo(b.seq);
-        return seq == 0 ? a.id.compareTo(b.id) : seq;
-      });
+      ..sort(_compareConcurrentPreferences);
     return DevicePreferenceCausalState._(
       winner: candidates.isEmpty ? null : candidates.last,
       frontier: tips.map((id) => rows[id]!),
-      pendingCount: rows.length - accepted,
+      admittedOrder: accepted,
+      pendingCount: rows.length - accepted.length,
       overLimit: false,
     );
   }
+}
+
+int _compareConcurrentPreferences(
+  AdmittedDevicePreferenceRevision a,
+  AdmittedDevicePreferenceRevision b,
+) {
+  final writer = a.author.compareTo(b.author);
+  if (writer != 0) return writer;
+  final seq = a.seq.compareTo(b.seq);
+  return seq == 0 ? a.id.compareTo(b.id) : seq;
 }

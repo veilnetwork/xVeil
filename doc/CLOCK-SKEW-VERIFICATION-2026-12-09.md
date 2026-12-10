@@ -1460,3 +1460,28 @@ validated group-journal projection/reopen test passed. Static analysis
 clean. This is a tested foundation, not complete clock-independent settings
 synchronization; no new wire emission, OS clock, production seed or release
 changed.
+
+### Retention and registry recreation of draft causal preferences
+
+The existing forward-compatible device-journal compactor already retains
+unknown event kinds. An actual compact/reopen test now proves that this
+also preserves the causal ancestors of the draft preference rows across
+calendar differences. No new compaction exception or admission bypass was
+introduced.
+
+The sovereign-authorized registry recreation formerly re-signed all old
+bodies unchanged, which would orphan the parent hashes of a causal graph.
+For a complete admitted draft graph it now recreates the rows dependency
+first, maps each old parent to the exact new signed row, preserves both
+concurrent tips and the previously selected value, and retains the original
+display dates. Incomplete experimental graphs remain in the retired source
+registry and cannot promote themselves to a new root or prevent the ordinary
+legacy migration. The normal v1 state path is unchanged. This is not the
+long-lived checkpoint/feature activation required for production v2.
+
+The 586-test group-service, device-sync and causal-fold regression passed
+(48 existing skipped tests), including actual migration, compacted ancestry,
+second-device adoption, and preservation of the legacy preference while an
+incomplete draft stays inert. The final two migration/projection tests and
+static analysis passed. No production settings emission, clock, seed or
+release changed.

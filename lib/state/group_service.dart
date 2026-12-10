@@ -22296,21 +22296,81 @@ class GroupService implements ArchiveGroups {
             final ts = a.createdAtMs.compareTo(b.createdAtMs);
             return ts != 0 ? ts : _compaction.messageIdentityCompare(a, b);
           });
-      for (var seq = 0; seq < compact.length; seq++) {
-        final old = compact[seq];
-        final unsigned = GroupMessage(
+      GroupMessage resign(GroupMessage old, String body) => _signer.signMessage(
+        GroupMessage(
           groupId: gid,
           author: _signer.selfId,
-          seq: seq,
+          seq: migratedMessages.length,
           prevHash: '',
-          body: old.body,
+          body: body,
           policyVersion: 0,
           createdAtMs: old.createdAtMs,
           signature: Uint8List(0),
           attachment: old.attachment,
           customEmoji: old.customEmoji,
+        ),
+      );
+      // Legacy/unknown records retain the established migration. Exact draft
+      // causal records need a separate pass: re-signing their old bodies
+      // would leave every parent hash bound to the retired group/writer.
+      var hasCausal = false;
+      for (final old in compact) {
+        if (DevicePreferenceChange.fromBody(old.body) != null) {
+          hasCausal = true;
+        } else {
+          migratedMessages.add(resign(old, old.body));
+        }
+      }
+      if (hasCausal) {
+        final admitted = await _messagesOfBundle(
+          migrateFrom,
+          applyLocalRetention: false,
+          controlState: oldState,
         );
-        migratedMessages.add(_signer.signMessage(unsigned));
+        if (_disposed) return null;
+        final byId = <String, GroupMessage>{};
+        final revisions = <AdmittedDevicePreferenceRevision>[];
+        for (final row in admitted) {
+          final revision = AdmittedDevicePreferenceRevision.fromAdmittedRow(
+            row,
+          );
+          if (revision == null) continue;
+          byId[revision.id] = row;
+          revisions.add(revision);
+        }
+        // This is within the existing sovereign-authorized registry mint.
+        // Never re-sign an unadmitted row or flatten a missing predecessor
+        // into a root. Only a complete draft graph may be carried. An
+        // incomplete draft must not block ordinary legacy registry migration:
+        // its source rows remain in the retired registry and cannot become
+        // active state in the new group. Production v2 is not enabled yet.
+        for (final key in DevicePreferenceChange.presentationKeys) {
+          final state = DevicePreferenceCausalFold.fold(
+            key,
+            revisions,
+            groupId: migrateFrom.manifest.groupId.hex,
+          );
+          final order = state.migrationOrder;
+          if (order == null) continue;
+          final ids = <String, String>{};
+          for (final revision in order) {
+            final parents = <String>[];
+            for (final parent in revision.change.parents) {
+              final migratedParent = ids[parent];
+              if (migratedParent == null) return null;
+              parents.add(migratedParent);
+            }
+            final moved = DevicePreferenceChange(
+              key: key,
+              value: revision.change.value,
+              parents: parents,
+              displayDateMs: revision.change.displayDateMs,
+            );
+            final signed = resign(byId[revision.id]!, moved.toBody());
+            migratedMessages.add(signed);
+            ids[revision.id] = groupMessageHash(signed);
+          }
+        }
       }
     }
 
