@@ -56,6 +56,8 @@ import 'core/storage_acl_vault.dart';
 import 'state/storage_router_providers.dart';
 import 'data/runtime_dir_sweep.dart';
 import 'data/archive_spool_cleanup.dart';
+import 'data/picked_file_cache.dart';
+import 'core/boot_session_clock.dart';
 import 'data/transport/veil_native.dart';
 import 'data/veil_stack.dart';
 import 'debug/soak_hook.dart';
@@ -1242,77 +1244,22 @@ Future<List<BootstrapPeerCfg>> _loadBundledSeeds() async {
   return const [];
 }
 
-/// Reap old `file_picker` cache copies. The picker COPIES every attached file
-/// into `<cache>/file_picker/<ts>/` and never cleans up — heavy attach use
-/// costs gigabytes that the user can only reclaim by clearing app data. A copy
-/// is kept for [keep] so a recent attach can still re-serve (durable reoffer
-/// reads from this path); an older reoffer honestly answers content-GONE,
-/// exactly as when the OS itself evicts the cache dir under storage pressure.
-Future<void> _sweepPickedFileCache({
-  Duration keep = const Duration(hours: 24),
-  int maxBytes = 512 * 1024 * 1024,
-}) async {
-  if (!(Platform.isAndroid || Platform.isIOS)) return; // desktop picks in place
+/// Reclaim mobile picker copies without interpreting their calendar dates as
+/// elapsed age. Desktop picks in place, so never sweep those paths.
+Future<void> _sweepPickedFileCache() async {
+  if (!(Platform.isAndroid || Platform.isIOS)) return;
   try {
     final cache = await getTemporaryDirectory();
     final dir = Directory('${cache.path}/file_picker');
     if (!await dir.exists()) return;
-    final entries =
-        <({FileSystemEntity entity, DateTime modified, int bytes})>[];
-    var removed = 0;
-    await for (final e in dir.list(followLinks: false)) {
-      try {
-        final stat = await e.stat();
-        if (DateTime.now().difference(stat.modified) < keep) {
-          entries.add((
-            entity: e,
-            modified: stat.modified,
-            bytes: await _treeSizeBytes(e),
-          ));
-          continue;
-        }
-        await e.delete(recursive: true);
-        removed++;
-      } catch (_) {
-        // best-effort per entry
-      }
-    }
-    entries.sort((a, b) => b.modified.compareTo(a.modified)); // newest first
-    var total = entries.fold<int>(0, (sum, e) => sum + e.bytes);
-    for (final e in entries.reversed) {
-      if (total <= maxBytes) break;
-      try {
-        await e.entity.delete(recursive: true);
-        total -= e.bytes;
-        removed++;
-      } catch (_) {
-        // best-effort per entry
-      }
-    }
+    final removed = await sweepPickedFileCache(
+      dir,
+      bootClock: await discoverBootSessionClock(),
+    );
     if (removed > 0) {
       devLog(() => 'xVeil[sweep]: reaped $removed picked-file cache entries');
     }
   } catch (_) {
-    // cache dir unavailable — nothing to sweep
-  }
-}
-
-Future<int> _treeSizeBytes(FileSystemEntity entity) async {
-  try {
-    final stat = await entity.stat();
-    if (entity is File) return stat.size;
-    if (entity is! Directory) return 0;
-    var total = 0;
-    await for (final child in entity.list(
-      recursive: true,
-      followLinks: false,
-    )) {
-      try {
-        if (child is File) total += (await child.stat()).size;
-      } catch (_) {}
-    }
-    return total;
-  } catch (_) {
-    return 0;
+    // Cache dir unavailable — nothing to sweep.
   }
 }

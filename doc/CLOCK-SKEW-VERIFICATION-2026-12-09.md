@@ -2218,3 +2218,37 @@ The earlier ten correction cases and normal public-media grant test also
 passed. All 584 selected group-service, public-feed, discovery and
 observability tests passed (48 existing skips); static analysis clean.
 No OS clock, installed app, production network or release changed.
+
+### Mobile picker cache maintenance
+
+Mobile attachment re-offers can still need the local file_picker copy
+after an app restart. The startup sweep now uses a bounded local cache
+observation index and same-boot elapsed evidence, rather than
+subtracting the copy's filesystem date from the current calendar.
+Legacy/unobserved copies start a fresh observation; corrupt/missing boot
+evidence cannot prove old age, and a changed snapshot starts a new
+interval. Age eviction remains 24 hours after the first established
+observation. Filesystem metadata identifies a snapshot but is not an
+elapsed-age measurement. The index lives inside the disposable picker
+cache, contains bounded hashes and local boot stamps rather than raw
+file names or profile IDs, and keeps only surviving observed entries.
+
+The independent 512 MiB byte-pressure cap remains. Pressure eviction
+prefers longer-observed copies and, in the absence of an age difference,
+larger copies to evict fewer entries. This fallback does not use wall
+dates for chronological ordering. The desktop still picks in place and
+does not run this sweep. No change to authorization or transfer policy.
+
+The real-filesystem fixtures set the attachment and (on POSIX) top-level
+cache-directory dates to the requested signed offsets. A first sweep
+keeps every ordinary copy; the same boot retains those copies until the
+exact elapsed boundary despite those dates. Separate cases verify a
+changed copy, an unknown/replaced boot marker and pressure cleanup.
+The tests never modify host time or real user files.
+All 178 selected cache, boot-clock, resend/dedup, file download/recovery,
+runtime and archive maintenance tests passed (including the 14 signed
+offsets for ordinary file transfer and recovery); analyzer clean. The
+separate five-case cache suite also passed. ADB listed no connected
+device, so the mobile startup path was not exercised on Android in
+this cycle. The Flutter test process exited; no app instance was started
+or installed. No production deployment or release.
