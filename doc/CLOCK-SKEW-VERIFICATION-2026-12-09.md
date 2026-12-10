@@ -1527,3 +1527,23 @@ refresh exactly at it, and immediate publication when the descriptor changes.
 
 All seven focused tests and static analysis passed. No wall clock,
 production seed, authentication rule or release was changed.
+
+### Install-wide automatic update check cadence
+
+The daily automatic release check uses a process-local continuous elapsed
+interval. When a local boot marker and continuous uptime are available, the
+last check's witness is stored atomically in the existing install preference
+record and preserves that interval through a same-boot app restart. It is
+bound to the displayed date so an old build's new calendar-only stamp cannot
+accidentally inherit the old witness. A validated local elapsed record takes
+precedence over profile-legacy calendar migration. No history, identity or
+network time query is introduced. Opt-out, manual checking, failed automatic
+attempt pacing and the existing legacy/different-boot calendar fallback
+remain in place. Time powered off without a trustworthy continuity witness
+is not inferred.
+
+62 update/controller tests passed, including the ordinary daily-check flow
+after ten-year forward and backward corrections, same-boot reopen, the
+different-boot fallback, the no-witness process interval, legacy downgrade,
+and the existing opt-out and concurrent response regressions. Static
+analysis clean. No actual release feed request or system clock changed.

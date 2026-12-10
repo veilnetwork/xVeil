@@ -1,9 +1,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xveil/core/boot_session_clock.dart';
 import 'package:xveil/data/update/install_prefs.dart';
 
 import 'support/expect_before.dart';
@@ -140,6 +142,126 @@ void main() {
       expect(asked, hasLength(2), reason: 'a day later it checks again');
     },
   );
+
+  test(
+    'daily automatic check follows elapsed time across same-boot restart',
+    () async {
+      final base = DateTime.utc(2026, 12, 9);
+      var uptime = const Duration(hours: 3);
+      var elapsed = Duration.zero;
+      final path = installPrefs.path;
+      InstallUpdatePrefs open() => InstallUpdatePrefs(
+        path,
+        bootClock: BootSessionClock('same-boot', () => uptime),
+        elapsed: () => elapsed,
+      );
+      installPrefs = open();
+      final asked = <Uri>[];
+      final first = withInstallPrefs();
+      await first
+          .read(appUpdateProvider.notifier)
+          .checkIfDue(
+            now: base,
+            checker: answering(body, asked: asked),
+          );
+      uptime += const Duration(hours: 2);
+      elapsed += const Duration(hours: 2);
+      await first
+          .read(appUpdateProvider.notifier)
+          .checkIfDue(
+            now: base.add(const Duration(days: 3650)),
+            checker: answering(body, asked: asked),
+          );
+      expect(asked, hasLength(1));
+      first.dispose();
+
+      // New process, same OS boot, calendar ten years behind. A carried legacy
+      // preference with a later display date must not replace the witness.
+      elapsed = Duration.zero;
+      SharedPreferences.setMockInitialValues({
+        kUpdateLastCheckPrefKey: base
+            .add(const Duration(days: 1))
+            .millisecondsSinceEpoch,
+      });
+      installPrefs = open();
+      final second = withInstallPrefs();
+      addTearDown(second.dispose);
+      final behind = base.subtract(const Duration(days: 3650));
+      final controller = second.read(appUpdateProvider.notifier);
+      await controller.checkIfDue(
+        now: behind,
+        checker: answering(body, asked: asked),
+      );
+      expect(asked, hasLength(1));
+      expect(
+        installPrefs.lastCheck?.millisecondsSinceEpoch,
+        base.millisecondsSinceEpoch,
+      );
+      uptime += const Duration(hours: 21, minutes: 59);
+      elapsed += const Duration(hours: 21, minutes: 59);
+      await controller.checkIfDue(
+        now: behind,
+        checker: answering(body, asked: asked),
+      );
+      expect(asked, hasLength(1));
+      uptime += const Duration(minutes: 1);
+      elapsed += const Duration(minutes: 1);
+      await controller.checkIfDue(
+        now: behind,
+        checker: answering(body, asked: asked),
+      );
+      expect(asked, hasLength(2));
+      expect(installPrefs.lastCheck, behind);
+    },
+  );
+
+  test('a different boot does not interpret a previous uptime', () {
+    final base = DateTime.utc(2026, 12, 9);
+    final path = installPrefs.path;
+    InstallUpdatePrefs(
+      path,
+      bootClock: BootSessionClock('old', () => const Duration(hours: 1)),
+    ).recordCheck(base);
+    final reopened = InstallUpdatePrefs(
+      path,
+      bootClock: BootSessionClock('new', () => const Duration(hours: 100)),
+    );
+    expect(reopened.elapsedCheckAge, isNull);
+    expect(reopened.checkDue(base.add(const Duration(hours: 1))), isFalse);
+    expect(reopened.checkDue(base.add(const Duration(days: 1))), isTrue);
+  });
+
+  test('a later legacy build stamp cannot inherit a stale uptime witness', () {
+    final base = DateTime.utc(2026, 12, 9);
+    final path = installPrefs.path;
+    InstallUpdatePrefs(
+      path,
+      bootClock: BootSessionClock('same', () => const Duration(hours: 1)),
+    ).recordCheck(base);
+    // Older builds preserve unknown install keys when writing a new date.
+    final file = File(path);
+    final raw = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+    final later = base.add(const Duration(hours: 24));
+    raw['lastCheckMs'] = later.millisecondsSinceEpoch;
+    file.writeAsStringSync(jsonEncode(raw));
+    final reopened = InstallUpdatePrefs(
+      path,
+      bootClock: BootSessionClock('same', () => const Duration(hours: 25)),
+    );
+    expect(reopened.elapsedCheckAge, isNull);
+    expect(reopened.checkDue(later), isFalse);
+  });
+
+  test('session elapsed interval survives an unavailable boot witness', () {
+    final base = DateTime.utc(2026, 12, 9);
+    var elapsed = Duration.zero;
+    final prefs = InstallUpdatePrefs(installPrefs.path, elapsed: () => elapsed);
+    prefs.recordCheck(base);
+    elapsed = const Duration(hours: 23);
+    expect(prefs.checkDue(base.add(const Duration(days: 3650))), isFalse);
+    elapsed = const Duration(hours: 24);
+    expect(prefs.checkDue(base.subtract(const Duration(days: 3650))), isTrue);
+  });
 
   test('a check that FAILS still counts as asked today', () async {
     // Otherwise a device that cannot reach github.com asks on every launch —

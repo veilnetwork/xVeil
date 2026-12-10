@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../../core/boot_session_clock.dart';
+import 'app_update.dart';
+
 /// The two facts about update checks that belong to the INSTALL, not to a
 /// profile.
 ///
@@ -23,14 +26,16 @@ import 'dart:io';
 /// the profile anybody can see. The alternative — a stamp per profile — is
 /// what let each of them announce itself.
 ///
-/// Two keys, no history, nothing that names a profile.
+/// One choice and one last-attempt record, no history or profile identifiers.
 class InstallUpdatePrefs {
-  InstallUpdatePrefs(this.path);
+  InstallUpdatePrefs(this.path, {this._bootClock, this._elapsed});
 
   /// Beside the profile directories, never inside one.
   static String pathIn(String supportDir) => '$supportDir/xveil.install.json';
 
   final String path;
+  final BootSessionClock? _bootClock;
+  final Duration Function()? _elapsed;
 
   /// True when the file is THERE and could not be understood.
   ///
@@ -93,6 +98,61 @@ class InstallUpdatePrefs {
   /// so the interval still holds for as long as this process lives; the disk
   /// is what makes it hold across launches, and that part cannot be faked.
   DateTime? _sessionLastCheck;
+  Duration? _sessionAttemptAt;
+
+  /// Age of the most recent check, when witnessed without a calendar.
+  /// Only the same boot's marker can interpret persisted uptime. A failed
+  /// read or a different boot falls back to the existing calendar policy.
+  Duration? get elapsedCheckAge {
+    final attempted = _sessionAttemptAt;
+    final elapsed = _elapsed?.call();
+    if (attempted != null && elapsed != null && elapsed >= attempted) {
+      return elapsed - attempted;
+    }
+    final boot = _bootClock;
+    if (boot == null) return null;
+    final values = _read();
+    final witness = values['lastCheckElapsed'];
+    if (witness is! Map) return null;
+    final micros = witness['uptimeUs'];
+    if (values['lastCheckMs'] is! int ||
+        witness['wallMs'] != values['lastCheckMs'] ||
+        witness['boot'] != boot.marker ||
+        micros is! int ||
+        micros < 0) {
+      return null;
+    }
+    final uptime = boot.read();
+    if (uptime == null || uptime.inMicroseconds < micros) return null;
+    return uptime - Duration(microseconds: micros);
+  }
+
+  bool checkDue(DateTime now) {
+    final age = elapsedCheckAge;
+    if (age != null) return age >= kUpdateCheckInterval;
+    return shouldCheckForUpdate(lastCheck: lastCheck, now: now);
+  }
+
+  /// Record a check (automatic checks record before starting the request).
+  /// The wall date is for display and old builds; local timing evidence
+  /// never leaves this file.
+  void recordCheck(DateTime at) {
+    _sessionLastCheck = at;
+    _sessionAttemptAt = _elapsed?.call();
+    final values = _read();
+    values['lastCheckMs'] = at.millisecondsSinceEpoch;
+    final uptime = _bootClock?.read();
+    if (uptime != null) {
+      values['lastCheckElapsed'] = {
+        'wallMs': at.millisecondsSinceEpoch,
+        'boot': _bootClock!.marker,
+        'uptimeUs': uptime.inMicroseconds,
+      };
+    } else {
+      values.remove('lastCheckElapsed');
+    }
+    _write(values);
+  }
 
   /// Whether to look for a newer release at all. Null when nobody has said.
   bool? get enabled {
@@ -133,6 +193,7 @@ class InstallUpdatePrefs {
         ? DateTime.fromMillisecondsSinceEpoch(value)
         : null;
     final session = _sessionLastCheck;
+    if (_sessionAttemptAt != null && session != null) return session;
     if (stored == null) return session;
     if (session == null) return stored;
     // The later of the two: a stamp this session set but could not write is
@@ -142,7 +203,9 @@ class InstallUpdatePrefs {
 
   set lastCheck(DateTime? value) {
     _sessionLastCheck = value;
+    _sessionAttemptAt = null;
     final values = _read();
+    values.remove('lastCheckElapsed');
     if (value == null) {
       values.remove('lastCheckMs');
     } else {

@@ -2,6 +2,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:path_provider/path_provider.dart';
 
+import '../core/boot_session_clock.dart';
+import '../core/continuous_elapsed_clock.dart';
 import '../data/update/app_update.dart';
 import '../data/update/install_prefs.dart';
 import '../features/settings/error_report.dart' show kAppVersion;
@@ -25,7 +27,11 @@ final installUpdatePrefsProvider = FutureProvider<InstallUpdatePrefs>((
   ref,
 ) async {
   final dir = await getApplicationSupportDirectory();
-  return InstallUpdatePrefs(InstallUpdatePrefs.pathIn(dir.path));
+  return InstallUpdatePrefs(
+    InstallUpdatePrefs.pathIn(dir.path),
+    bootClock: await discoverBootSessionClock(),
+    elapsed: startContinuousElapsedClock(),
+  );
 });
 
 /// Carry a choice made before this store existed into it, once.
@@ -59,7 +65,10 @@ Future<void> migrateUpdatePrefs(Ref ref) async {
       install.enabled = false;
     }
     final legacyMs = legacy.getInt(kUpdateLastCheckPrefKey);
-    if (legacyMs != null) {
+    // A locally witnessed check is newer evidence than a legacy calendar
+    // stamp. A correction could otherwise resurrect the old stamp and erase
+    // the elapsed interval each time a profile becomes active.
+    if (legacyMs != null && install.elapsedCheckAge == null) {
       final was = install.lastCheck;
       final carried = DateTime.fromMillisecondsSinceEpoch(legacyMs);
       if (was == null || carried.isAfter(was)) install.lastCheck = carried;
@@ -201,13 +210,12 @@ class AppUpdateController extends Notifier<AppUpdate?> {
     final at = now ?? DateTime.now();
     try {
       final prefs = await ref.read(installUpdatePrefsProvider.future);
-      final last = prefs.lastCheck;
-      if (!shouldCheckForUpdate(lastCheck: last, now: at)) return;
+      if (!prefs.checkDue(at)) return;
       // Stamped BEFORE the request, not after. A check that hangs or dies must
       // still count as "asked today", or a device that cannot reach github.com
       // asks again on every single launch — the exact traffic pattern the
       // interval exists to prevent.
-      prefs.lastCheck = at;
+      prefs.recordCheck(at);
     } catch (_) {
       // No prefs: check once for this session rather than not at all.
     }
@@ -240,8 +248,9 @@ class AppUpdateController extends Notifier<AppUpdate?> {
     // taken the state.
     final found = result.update;
     try {
-      (await ref.read(installUpdatePrefsProvider.future)).lastCheck =
-          DateTime.now();
+      (await ref.read(
+        installUpdatePrefsProvider.future,
+      )).recordCheck(DateTime.now());
     } catch (_) {
       // Best effort.
     }
