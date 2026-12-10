@@ -4,6 +4,29 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/boot_session_clock.dart';
 
 void main() {
+  test('elapsed age is bound to the saved calendar field and boot', () {
+    final marker = 'a' * 64;
+    var uptime = const Duration(hours: 100);
+    final date = DateTime.utc(2026, 12, 9).millisecondsSinceEpoch;
+    final saved = BootElapsedStamp.observe(
+      BootSessionClock(marker, () => uptime),
+      date,
+    )!;
+    final restored = BootElapsedStamp.parse(saved.toJson())!;
+    uptime += const Duration(days: 15);
+    final same = BootSessionClock(marker, () => uptime);
+    expect(restored.age(same, date), const Duration(days: 15));
+    expect(restored.age(same, date + 1), isNull);
+    expect(
+      restored.age(BootSessionClock('b' * 64, () => uptime), date),
+      isNull,
+    );
+    expect(
+      restored.age(BootSessionClock(marker, () => Duration.zero), date),
+      isNull,
+    );
+  });
+
   test('an elapsed grant retains its original expiry in a new process', () {
     final marker = 'a' * 64;
     var uptime = const Duration(hours: 100);

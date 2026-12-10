@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'boot_session_clock.dart';
+import 'boot_session_clock_native.dart';
 import 'continuous_elapsed_clock.dart';
 
 typedef DelegationClockReading = ({DateTime wall, Duration elapsed});

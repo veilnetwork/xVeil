@@ -1587,3 +1587,34 @@ revalidation after ten-year forward/backward corrections and a same-boot
 read/reopen, warning retention on unavailable results, and different-boot
 and legacy-stamp fallback. Static analysis clean. No real public nickname
 lookup, production clock, network seed or release changed.
+
+### Durable download retry age on the same OS boot
+
+The existing 14-day automatic retry age for an explicitly requested file
+now has an optional encrypted local elapsed witness, bound to the exact
+request or most recent explicit retry date. Normal automatic continuation
+does not reset this witness. A recent request can resume after a large
+calendar correction and process restart, while an actually elapsed old
+request remains parked rather than being reactivated by a backward clock
+correction. Only calendar-derived pauses need the periodic calendar
+recheck; elapsed-age pauses can be explicitly resumed, preserving the
+original request and destination while recording a new retry intent.
+Legacy rows and rows without trustworthy same-boot evidence retain the
+recoverable calendar fallback, not destructive expiry. No remote
+authorization, content verification, cancellation or receipt rule changes.
+
+The OS boot reader is now usable without Flutter; GUI builds keep the
+existing Android method-channel fallback, and the headless runtime uses
+the native reader. The headless import-closure test exposed a pre-existing
+Flutter dependency through the delegation calendar guard; using the pure
+boot reader there fixes it. The final closure test passes. This is not an
+AOT binary build or physical Android/Windows test.
+
+All 129 download/boot tests in the broad run passed; the sole failure in
+that run was the pre-fix headless import-closure test. The final 14 focused
+pause, download-restart, uptime and headless-closure tests passed after
+the fix, including actual byte-checked download recovery with a ten-year
+forward calendar correction and explicit resume of a 15-day-old request
+under a ten-year backward correction. The separate 61-test existing
+update, nickname, delegation and continuous-clock regression also passed.
+Static analysis clean. No real machine clocks, seeds or releases changed.

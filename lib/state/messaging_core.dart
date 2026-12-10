@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:uuid/uuid.dart';
 
 import '../core/async_read_scope.dart';
+import '../core/boot_session_clock_native.dart';
 import '../core/ids.dart';
 import '../core/local_showing_clock.dart';
 import '../core/elapsed_clock.dart';
@@ -186,6 +187,7 @@ class MessagingService {
     PeerDeviceAuthorizationHandle? deviceAuthorization,
     DateTime Function()? now,
     DateTime Function()? retryNow,
+    Future<BootSessionClock?> Function()? downloadBootClock,
     Duration? contentReRequestInterval,
     Duration? contentPacing,
     int? contentServeBatch,
@@ -211,6 +213,8 @@ class MessagingService {
            },
        _now = now ?? DateTime.now,
        _retryNow = retryNow ?? now ?? _startRetryClock(),
+       _downloadBootClockReader =
+           downloadBootClock ?? discoverNativeBootSessionClock,
        _contentReRequestInterval =
            contentReRequestInterval ?? const Duration(seconds: 20),
        _contentPacing = contentPacing ?? _configuredContentPacing(),
@@ -254,6 +258,7 @@ class MessagingService {
   // In-memory retries use elapsed time in production. An injected wall clock
   // drives both clocks in tests unless the retry clock is also supplied.
   final DateTime Function() _retryNow;
+  final Future<BootSessionClock?> Function() _downloadBootClockReader;
 
   static DateTime Function() _startRetryClock() => startElapsedClock();
 
@@ -5695,6 +5700,7 @@ class _PendingDownload {
     required this.peers,
     required this.requestedAt,
     this.lastRetryRequestedAt,
+    this.retryElapsedStamp,
     this.savedPath,
     this.destinationIdentity,
   });
@@ -5709,9 +5715,13 @@ class _PendingDownload {
   final Set<NodeId> peers;
   final DateTime requestedAt;
   final DateTime? lastRetryRequestedAt;
+  final BootElapsedStamp? retryElapsedStamp;
   DateTime get retryRequestedAt => lastRetryRequestedAt ?? requestedAt;
 
-  _PendingDownload withRetryRequestedAt(DateTime value) => _PendingDownload(
+  _PendingDownload withRetryRequestedAt(
+    DateTime value,
+    BootSessionClock? boot,
+  ) => _PendingDownload(
     contentId: contentId,
     mode: mode,
     savedPath: savedPath,
@@ -5719,6 +5729,10 @@ class _PendingDownload {
     peers: peers,
     requestedAt: requestedAt,
     lastRetryRequestedAt: value,
+    retryElapsedStamp: BootElapsedStamp.observe(
+      boot,
+      value.millisecondsSinceEpoch,
+    ),
   );
 
   String? get externalPath => mode == modeFile ? savedPath : null;
@@ -5732,6 +5746,7 @@ class _PendingDownload {
     'at': requestedAt.toIso8601String(),
     if (lastRetryRequestedAt != null)
       'retryAt': lastRetryRequestedAt!.toIso8601String(),
+    if (retryElapsedStamp != null) 'retryElapsed': retryElapsedStamp!.toJson(),
   };
 
   static _PendingDownload? fromJson(Map<String, dynamic> json) {
@@ -5762,6 +5777,7 @@ class _PendingDownload {
       lastRetryRequestedAt: json['retryAt'] is String
           ? DateTime.tryParse(json['retryAt'] as String)
           : null,
+      retryElapsedStamp: BootElapsedStamp.parse(json['retryElapsed']),
     );
   }
 }

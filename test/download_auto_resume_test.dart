@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/boot_session_clock_native.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/core/error_journal.dart';
 import 'package:xveil/data/serve_source.dart'
@@ -227,11 +228,13 @@ MessagingService _makeService(
   int? streamRangeParallelism,
   DateTime Function()? now,
   DateTime Function()? retryNow,
+  Future<BootSessionClock?> Function()? downloadBootClock,
 }) => MessagingService(
   t,
   s,
   now: now,
   retryNow: retryNow,
+  downloadBootClock: downloadBootClock,
   contentPacing: Duration.zero,
   plainFileStream: true,
   streamPullMaxAttempts: 2,
@@ -2239,6 +2242,10 @@ void main() {
     await mB.dispose();
     final original = DateTime.utc(2026, 1, 1);
     final wall = original.add(const Duration(days: 3650));
+    final marker = 'a' * 64;
+    var uptime = const Duration(hours: 10);
+    Future<BootSessionClock?> boot() async =>
+        BootSessionClock(marker, () => uptime);
     final cid = _id(98).hex;
     await sB.putSetting('pending_downloads', jsonEncode([
       {
@@ -2246,7 +2253,8 @@ void main() {
         'at': original.toIso8601String(),
       },
     ]));
-    mB = _makeService(tB, sB, now: () => wall, retryNow: DateTime.now)
+    mB = _makeService(tB, sB, now: () => wall, retryNow: DateTime.now,
+        downloadBootClock: boot)
       ..downloadResumeStartDelay = Duration.zero;
     expect(await mB.pendingAutoResumeContentIds(), [cid]);
     expect((await mB.contentResumeState.first)[cid], ContentResumeState.paused);
@@ -2265,10 +2273,87 @@ void main() {
     }
     expect(saved?['at'], original.toIso8601String());
     expect(saved?['retryAt'], wall.toIso8601String());
+    expect(saved?['retryElapsed'], isNotNull);
     await mB.dispose();
-    mB = _makeService(tB, sB, now: () => wall, retryNow: DateTime.now);
+    uptime += const Duration(hours: 1);
+    mB = _makeService(tB, sB,
+        now: () => wall.add(const Duration(days: 3650)),
+        retryNow: DateTime.now, downloadBootClock: boot);
     expect(await mB.pendingAutoResumeContentIds(), [cid]);
     expect((await mB.contentResumeState.first)[cid], ContentResumeState.retrying);
+  });
+
+  test('clock stand: same-boot resume completes a recent file with a calendar ten years ahead', () async {
+    final bytes = _rnd(32000, 892);
+    final cid = await offerToB(bytes, 'recent-elapsed-download.bin');
+    await mB.dispose();
+    final original = DateTime.utc(2026, 1, 1);
+    final marker = 'b' * 64;
+    var uptime = const Duration(hours: 100);
+    final witness = BootElapsedStamp.observe(
+      BootSessionClock(marker, () => uptime),
+      original.millisecondsSinceEpoch,
+    )!;
+    await sB.storeFile('download-resume.registry.v1', utf8.encode(jsonEncode([
+      {
+        'cid': cid, 'mode': 'store', 'peers': [a.hex],
+        'at': original.toIso8601String(),
+        'retryElapsed': witness.toJson(),
+      },
+    ])));
+    await sB.putSetting('pending_downloads', 'file:v1');
+    uptime += const Duration(hours: 1);
+    mB = _makeService(tB, sB,
+        now: () => original.add(const Duration(days: 3650)),
+        retryNow: DateTime.now,
+        downloadBootClock: () async => BootSessionClock(marker, () => uptime))
+      ..downloadResumeStartDelay = Duration.zero;
+    final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+    mB.start();
+    await received.timeout(const Duration(seconds: 8));
+    expect(await sB.loadFile(cid), bytes);
+  });
+
+  test('clock stand: an old request remains paused after a backward calendar correction', () async {
+    await mB.dispose();
+    final cid = _id(99).hex;
+    final original = DateTime.utc(2026, 1, 1);
+    final marker = 'c' * 64;
+    var uptime = const Duration(hours: 100);
+    final witness = BootElapsedStamp.observe(
+      BootSessionClock(marker, () => uptime),
+      original.millisecondsSinceEpoch,
+    )!;
+    final raw = jsonEncode([
+      {
+        'cid': cid, 'mode': 'store', 'peers': <String>[],
+        'at': original.toIso8601String(),
+        'retryElapsed': witness.toJson(),
+      },
+    ]);
+    await sB.storeFile('download-resume.registry.v1', utf8.encode(raw));
+    await sB.putSetting('pending_downloads', 'file:v1');
+    uptime += const Duration(days: 15);
+    mB = _makeService(tB, sB,
+        now: () => original.subtract(const Duration(days: 3650)),
+        retryNow: DateTime.now,
+        downloadBootClock: () async => BootSessionClock(marker, () => uptime));
+    expect(await mB.pendingAutoResumeContentIds(), [cid]);
+    expect((await mB.contentResumeState.first)[cid], ContentResumeState.paused);
+    expect(utf8.decode((await sB.loadFile('download-resume.registry.v1'))!), raw);
+    mB.resumePausedContentDownload(cid);
+    final resumed = await mB.contentResumeState.firstWhere(
+      (state) => state[cid] == ContentResumeState.retrying,
+    ).timeout(const Duration(seconds: 3));
+    expect(resumed[cid], ContentResumeState.retrying);
+    final row = (jsonDecode(utf8.decode(
+      (await sB.loadFile('download-resume.registry.v1'))!,
+    )) as List).single as Map<String, dynamic>;
+    expect(row['at'], original.toIso8601String());
+    final fresh = BootElapsedStamp.parse(row['retryElapsed'])!;
+    expect(fresh.age(BootSessionClock(marker, () => uptime),
+        DateTime.parse(row['retryAt'] as String).millisecondsSinceEpoch),
+        Duration.zero);
   });
 
   for (final legacy in [true, false]) {

@@ -15,7 +15,12 @@ class _IncompleteDownloadResumeRegistry extends StateError {
 
 enum _DownloadRegistryReadFailure { unavailable, invalid }
 
-enum _DownloadPauseCause { sourceUnavailable, localFailure, calendarAge }
+enum _DownloadPauseCause {
+  sourceUnavailable,
+  localFailure,
+  calendarAge,
+  elapsedAge,
+}
 
 class _DownloadCancellation {
   final outcome = Completer<AsyncError?>();
@@ -93,6 +98,33 @@ class _MessagingDownloadResume {
   static const int _resumeParkAfterAttempts = 8;
   static const _automaticRetryAge = Duration(days: 14);
   static const _calendarRecheckInterval = Duration(minutes: 1);
+  Future<BootSessionClock?>? _bootClockRead;
+  BootSessionClock? _bootClock;
+
+  Future<BootSessionClock?> _readBootClock() =>
+      _bootClockRead ??= Future<BootSessionClock?>.sync(
+        _owner._downloadBootClockReader,
+      ).timeout(const Duration(seconds: 2)).then(
+        (clock) => _bootClock = clock,
+        onError: (Object _, StackTrace _) => null,
+      );
+
+  _DownloadPauseCause? _retryAgePause(_PendingDownload pending, DateTime wall) {
+    final age = pending.retryElapsedStamp?.age(
+      _bootClock,
+      pending.retryRequestedAt.millisecondsSinceEpoch,
+    );
+    if (age != null) {
+      return age > _automaticRetryAge ? _DownloadPauseCause.elapsedAge : null;
+    }
+    return wall.difference(pending.retryRequestedAt) > _automaticRetryAge
+        ? _DownloadPauseCause.calendarAge
+        : null;
+  }
+
+  bool _pausedForAge(String contentId) =>
+      _parked[contentId] == _DownloadPauseCause.calendarAge ||
+      _parked[contentId] == _DownloadPauseCause.elapsedAge;
 
   Map<String, _PendingDownload>? _pendingCache;
   final _resumeReads = AsyncReadScope();
@@ -203,7 +235,7 @@ class _MessagingDownloadResume {
     if (userInitiated) {
       beginUserRequest(contentId);
     } else if (_owner._cancelledDownloads.contains(contentId) ||
-        _parked[contentId] == _DownloadPauseCause.calendarAge ||
+        _pausedForAge(contentId) ||
         _preparations.containsKey(contentId)) {
       return null; // an explicit preparation already owns this content
     }
@@ -214,8 +246,7 @@ class _MessagingDownloadResume {
       () =>
           !_owner._disposed &&
           !_owner._cancelledDownloads.contains(contentId) &&
-          (userInitiated ||
-              _parked[contentId] != _DownloadPauseCause.calendarAge) &&
+          (userInitiated || !_pausedForAge(contentId)) &&
           identical(_preparations[contentId], token),
       () {
         if (identical(_preparations[contentId], token)) {
@@ -541,16 +572,23 @@ class _MessagingDownloadResume {
           map[pending.contentId] = pending;
         }
       }
+      if (map.values.any((pending) => pending.retryElapsedStamp != null)) {
+        await _readBootClock();
+      }
+      if (_owner._disposed) {
+        _pendingReadFailure = _DownloadRegistryReadFailure.unavailable;
+        return {};
+      }
       _pendingReadFailure = null;
       _pendingCache = map;
       // The local calendar can be corrected by years. Do not discard an
       // explicit user's durable request based on that reading. Preserve the
-      // age limit for automatic retries, with recovery after clock correction.
+      // age limit for automatic retries, using same-boot evidence when
+      // available and recoverable calendar fallback for older records.
       final now = _owner._now();
       for (final entry in map.entries) {
-        if (now.difference(entry.value.retryRequestedAt) > _automaticRetryAge) {
-          _parked[entry.key] = _DownloadPauseCause.calendarAge;
-        }
+        final cause = _retryAgePause(entry.value, now);
+        if (cause != null) _parked[entry.key] = cause;
       }
       _armCalendarRecheck();
       _emitResumeState();
@@ -656,7 +694,7 @@ class _MessagingDownloadResume {
       final pending = _pendingCache?[id];
       if (pending == null) {
         _unpark(id);
-      } else if (now.difference(pending.retryRequestedAt) <= _automaticRetryAge) {
+      } else if (_retryAgePause(pending, now) == null) {
         _unpark(id);
         _schedule(id, earlierOnly: true);
       }
@@ -687,6 +725,12 @@ class _MessagingDownloadResume {
       return;
     }
     final holders = [for (final peer in peers) NodeId(peer.bytes)];
+    final boot = await _readBootClock();
+    if (!isCurrent() ||
+        _owner._disposed ||
+        _owner._cancelledDownloads.contains(contentId)) {
+      return;
+    }
     await _mutatePending((map) {
       // Preparation can yield on storage/source discovery before recording.
       // Cancellation must win over that suspended attempt, including a write
@@ -694,6 +738,11 @@ class _MessagingDownloadResume {
       // cancellation latch before recording its new intent.
       if (_owner._cancelledDownloads.contains(contentId)) return;
       final prior = map[contentId];
+      final now = _owner._now();
+      final requested = prior?.requestedAt ?? now;
+      final retryAt = userInitiated && prior != null
+          ? now
+          : prior?.lastRetryRequestedAt;
       map[contentId] = _PendingDownload(
         contentId: contentId,
         mode: mode,
@@ -702,14 +751,18 @@ class _MessagingDownloadResume {
             ? prior?.destinationIdentity
             : destinationIdentity,
         peers: Set.unmodifiable({...?prior?.peers, ...holders}),
-        requestedAt: prior?.requestedAt ?? _owner._now(),
-        lastRetryRequestedAt: userInitiated && prior != null
-            ? _owner._now()
-            : prior?.lastRetryRequestedAt,
+        requestedAt: requested,
+        lastRetryRequestedAt: retryAt,
+        retryElapsedStamp: prior == null || userInitiated
+            ? BootElapsedStamp.observe(
+                boot,
+                (retryAt ?? requested).millisecondsSinceEpoch,
+              )
+            : prior.retryElapsedStamp,
       );
     }, isCurrent: isCurrent);
     if (!isCurrent()) return;
-    if (userInitiated && _parked[contentId] == _DownloadPauseCause.calendarAge) {
+    if (userInitiated && _pausedForAge(contentId)) {
       _unpark(contentId);
     }
     final manifest = _owner._offered[contentId]?.values.firstOrNull;
@@ -1058,8 +1111,8 @@ class _MessagingDownloadResume {
         _owner._cancelledDownloads.contains(contentId)) {
       return;
     }
-    if (_parked[contentId] == _DownloadPauseCause.calendarAge) {
-      unawaited(_resumeCalendarDeferred(contentId));
+    if (_pausedForAge(contentId)) {
+      unawaited(_resumeAgeDeferred(contentId));
       return;
     }
     _reportedAccessDenied.remove(contentId);
@@ -1067,15 +1120,17 @@ class _MessagingDownloadResume {
     _schedule(contentId, earlierOnly: true);
   }
 
-  Future<void> _resumeCalendarDeferred(String contentId) async {
+  Future<void> _resumeAgeDeferred(String contentId) async {
     final previous = _pendingCache?[contentId];
     if (previous == null) return;
-    final refreshed = previous.withRetryRequestedAt(_owner._now());
+    final boot = await _readBootClock();
+    if (!_canResume || !identical(_pendingCache?[contentId], previous)) return;
+    final refreshed = previous.withRetryRequestedAt(_owner._now(), boot);
     try {
       await _mutatePending(
         (map) => map[contentId] = refreshed,
         shouldWrite: (map) => identical(map[contentId], previous) &&
-            _parked[contentId] == _DownloadPauseCause.calendarAge,
+            _pausedForAge(contentId),
         isCurrent: () => _canResume &&
             !_owner._cancelledDownloads.contains(contentId) &&
             !_isComplete(contentId),
@@ -1214,7 +1269,7 @@ class _MessagingDownloadResume {
 
   bool isPausedForLocalReason(String contentId) =>
       _parked[contentId] == _DownloadPauseCause.localFailure ||
-      _parked[contentId] == _DownloadPauseCause.calendarAge;
+      _pausedForAge(contentId);
 
   bool _park(
     String contentId, {
@@ -1412,7 +1467,7 @@ class _MessagingDownloadResume {
     if (!_canResume ||
         _owner._cancelledDownloads.contains(contentId) ||
         _isComplete(contentId) ||
-        _parked[contentId] == _DownloadPauseCause.calendarAge) {
+        _pausedForAge(contentId)) {
       return;
     }
     var delay = after ?? Duration.zero;

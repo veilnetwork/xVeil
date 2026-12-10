@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 
 import '../core/diagnostic_journal.dart';
+import '../core/boot_session_clock.dart';
 import '../core/elapsed_clock.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
@@ -77,6 +78,7 @@ final messagingServiceProvider = Provider<MessagingService>((ref) {
     storage,
     now: ref.watch(applicationWallClockProvider),
     retryNow: startElapsedClock(),
+    downloadBootClock: discoverBootSessionClock,
     deviceAuthorization: deviceAuthority is PeerDeviceAuthorizationHandle
         ? deviceAuthority
         : null,

@@ -8,6 +8,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import '../core/error_journal.dart';
+import '../core/boot_session_clock.dart';
 import '../data/node/bundled_seeds.dart'
     show IdentityPeers, kBundledSeedsDefault;
 import '../data/node/bundled_seeds_prefs.dart' show planIdentitySeeds;
@@ -626,6 +627,7 @@ class MultiIdentitySession {
         messaging = MessagingService(
           node.transport,
           storage,
+          downloadBootClock: discoverBootSessionClock,
           deviceAuthorization: authority is PeerDeviceAuthorizationHandle
               ? authority
               : null,
