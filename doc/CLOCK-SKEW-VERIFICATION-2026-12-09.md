@@ -2557,3 +2557,32 @@ eviction, and active showing scope isolation. These are structural
 memory reductions and functional regressions, not a measured RSS or
 long-duration heap profile on the physical Android/Windows stands.
 No production deployment, push or release.
+
+### Native cold DHT cache age
+
+The cold-tier maintenance previously applied the storage backend's calendar
+insertion-date cutoff before consulting the existing monotonic first-seen
+index. For a record whose local elapsed age was already established, that
+could discard fresh cached data when the wall clock stepped forward.
+Veil now applies the backend insertion-date filter only to rows without
+a retained first-seen witness, and uses the existing elapsed first-seen
+sweep for tracked rows. No new per-key memory collection, on-disk format,
+signed-value predicate, authenticated lifetime or byte-cap policy was
+introduced. Backend fallback remains for legacy/untracked rows; a restored
+calendar age that cannot be represented as an Instant is not treated as
+a new authoritative fresh observation. Independent power-off/boot age
+and the backend's wall-based capacity ordering are separate issues.
+
+Veil `60989013dda38e56a46e5663a8f832337a076a0b` passed the complete
+233-test veil-dht library suite with the actual rocksdb-cold feature,
+including new tracked-versus-backend age and value-expiry tests and
+real RocksDB filtered age cleanup. CLI and embedded FFI rebuilt together
+from this clean pin with allow-empty-seeds and the stand's node-embedded
+and packet-tunnel features; the unchanged hidden-volume/media artifacts
+were checked against their prior hashes and all four current artifact
+hashes were recorded. The real isolated native application-clock
+signaling/text stand passed all fourteen offsets in 70 seconds.
+All stand processes exited. This is a native transport/application-clock
+test, not a change to the host OS clock or evidence of absolute
+independence for signed certificate dates after a cold boot.
+No push, release or seed deployment.
