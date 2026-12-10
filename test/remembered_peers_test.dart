@@ -38,20 +38,20 @@ void main() {
   group('folding what was seen into what was known', () {
     test('a new address joins and an old one keeps its place', () {
       final merged = mergeRemembered(
-        [_peer('tcp://a:1', 100), _peer('tcp://b:2', 200)],
+        [_peer('tcp://b:2', 200), _peer('tcp://a:1', 100)],
         ['tcp://c:3'],
         nowMs: 300,
       );
-      expect(merged.map((p) => p.transport), [
-        'tcp://c:3',
-        'tcp://b:2',
-        'tcp://a:1',
-      ], reason: 'most recently seen first — that is what decides who survives');
+      expect(
+        merged.map((p) => p.transport),
+        ['tcp://c:3', 'tcp://b:2', 'tcp://a:1'],
+        reason: 'most recently seen first — that is what decides who survives',
+      );
     });
 
     test('seeing a known address again moves it to the front', () {
       final merged = mergeRemembered(
-        [_peer('tcp://a:1', 100), _peer('tcp://b:2', 200)],
+        [_peer('tcp://b:2', 200), _peer('tcp://a:1', 100)],
         ['tcp://a:1'],
         nowMs: 300,
       );
@@ -61,12 +61,18 @@ void main() {
     });
 
     test('the list is bounded, and it is the oldest that falls off', () {
-      final held = [for (var i = 0; i < 20; i++) _peer('tcp://h$i:1', i)];
+      final held = [for (var i = 19; i >= 0; i--) _peer('tcp://h$i:1', i)];
       final merged = mergeRemembered(held, const [], nowMs: 999, max: 5);
       expect(merged.length, 5);
       expect(
         merged.map((p) => p.transport),
-        ['tcp://h19:1', 'tcp://h18:1', 'tcp://h17:1', 'tcp://h16:1', 'tcp://h15:1'],
+        [
+          'tcp://h19:1',
+          'tcp://h18:1',
+          'tcp://h17:1',
+          'tcp://h16:1',
+          'tcp://h15:1',
+        ],
         reason:
             'a list that kept the FIRST week it ever saw would describe a '
             'network that no longer exists',
@@ -90,6 +96,54 @@ void main() {
       final back = await readRememberedPeers(storage);
       expect(back.map((p) => p.transport).toSet(), {'tcp://a:1', 'tcp://b:2'});
     });
+
+    for (final interval in [
+      const Duration(minutes: 2),
+      const Duration(hours: 1),
+      const Duration(days: 1),
+      const Duration(days: 365),
+      const Duration(days: 3650),
+    ]) {
+      for (final direction in [-1, 1]) {
+        test('persisted discovery order survives clock correction '
+            '${interval * direction}', () async {
+          final storage = _Mem();
+          final wall = DateTime.utc(2026, 12, 10).millisecondsSinceEpoch;
+          final old = [
+            for (var i = 0; i < kMaxRememberedPeers; i++) 'tcp://h$i:1',
+          ];
+          // An existing on-disk v1 list, in the prior writer's order.
+          storage.settings[kRememberedPeersSetting] = jsonEncode([
+            for (var i = 0; i < old.length; i++)
+              _peer(old[i], wall - i).toJson(),
+          ]);
+          final corrected = wall + direction * interval.inMilliseconds;
+          final fresh = ['tcp://new:1', old.last, 'tcp://new:1'];
+          final result = await rememberPeers(storage, fresh, nowMs: corrected);
+          expect(result.stored, isTrue);
+          // A separate read models the restart before composing node config.
+          final back = await readRememberedPeers(storage);
+          expect(back.map((p) => p.transport), [
+            'tcp://new:1',
+            old.last,
+            ...old.take(kMaxRememberedPeers - 2),
+          ]);
+          expect(back.first.lastSeenMs, corrected);
+          expect(back[1].lastSeenMs, corrected);
+          expect(back[2].lastSeenMs, wall);
+          final next = await rememberPeers(storage, [
+            'tcp://newer:1',
+          ], nowMs: wall);
+          expect(next.stored, isTrue);
+          expect(
+            (await readRememberedPeers(
+              storage,
+            )).map((p) => p.transport).take(3),
+            ['tcp://newer:1', 'tcp://new:1', old.last],
+          );
+        });
+      }
+    }
 
     test('a damaged entry costs the shortcut and nothing else', () async {
       // An app that could not boot because a cache it keeps for speed would

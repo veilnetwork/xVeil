@@ -1953,3 +1953,23 @@ media duration independently of the calendar movement. Failed media
 startup retains zero talk time. All 679 selected direct call FSM,
 journal, storage, sync and screen tests passed; static analysis clean.
 No OS clock, production data or release was changed.
+
+### Durable remembered peer order
+
+The local bootstrap address shortcut now uses the order of successful
+snapshot observations in the existing persisted list, not the calendar
+metadata of those observations. A current observation moves the address
+to the front, with deduplication and the existing twelve-address bound.
+A legacy list is already stored newest-first and is read in that order;
+no format conversion or change in the handshake, discovery network,
+identity checks, or dial budget is required.
+
+Container round-trip tests started from a full pre-existing legacy list
+and applied ordinary live snapshots after ±2 minutes, ±1 hour, ±1 day,
+±365 days and ±3650 days, followed by another write after a clock
+correction. Verified the most recent observations survive in the bounded
+cache, earlier observations retain their calendar metadata, and the
+persistent read keeps the order. All 65 selected remembered-peer,
+embedded-node, bootstrap and stack teardown tests passed. Static
+analysis clean. These are local persistence/configuration tests, not
+live seed discovery against different OS clocks.

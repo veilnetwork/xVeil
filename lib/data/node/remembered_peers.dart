@@ -59,10 +59,12 @@ class RememberedPeer {
 
 /// Fold what was just seen into what was already known.
 ///
-/// Pure, because this is the part worth testing: the ordering decides which
-/// addresses survive, and "most recently seen first" is what makes a list that
-/// has been through a hundred restarts still describe this week's network
-/// rather than the first week's.
+/// The persisted list is already in observation order (newest batch first).
+/// This order, rather than a calendar timestamp, is the recency record:
+/// correcting the clock must not make old addresses outrank a live snapshot.
+/// [RememberedPeer.lastSeenMs] remains calendar metadata. The older writer
+/// also persisted its sorted list in newest-first order, so no schema change
+/// or timestamp reinterpretation is required on upgrade.
 List<RememberedPeer> mergeRemembered(
   Iterable<RememberedPeer> held,
   Iterable<String> seenNow, {
@@ -70,22 +72,19 @@ List<RememberedPeer> mergeRemembered(
   int max = kMaxRememberedPeers,
 }) {
   final byTransport = <String, RememberedPeer>{};
-  for (final peer in held) {
-    if (peer.transport.isEmpty) continue;
-    final existing = byTransport[peer.transport];
-    if (existing == null || existing.lastSeenMs < peer.lastSeenMs) {
-      byTransport[peer.transport] = peer;
-    }
-  }
   for (final transport in seenNow) {
     final clean = transport.trim();
     if (clean.isEmpty) continue;
-    byTransport[clean] = RememberedPeer(transport: clean, lastSeenMs: nowMs);
+    byTransport.putIfAbsent(
+      clean,
+      () => RememberedPeer(transport: clean, lastSeenMs: nowMs),
+    );
   }
-  final all = byTransport.values.toList()
-    ..sort((a, b) => b.lastSeenMs.compareTo(a.lastSeenMs));
-  if (all.length <= max) return all;
-  return all.sublist(0, max);
+  for (final peer in held) {
+    if (peer.transport.isEmpty) continue;
+    byTransport.putIfAbsent(peer.transport, () => peer);
+  }
+  return byTransport.values.take(max).toList();
 }
 
 /// Read the set. Never throws: a container that cannot answer, or an entry
