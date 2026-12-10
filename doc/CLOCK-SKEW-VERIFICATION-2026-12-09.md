@@ -1664,3 +1664,23 @@ passed. This is not active production settings synchronization; compatible
 feature activation, durable checkpoint and incoming bridge gates remain.
 The real Android and Windows stands were not reachable during this pass.
 No live network, system clock, seed or release changed.
+
+### Native LAN UDP link inactivity
+
+Veil's local UDP mesh links no longer measure send inactivity by subtracting
+Unix timestamps. The unchanged 60-second cutoff now uses a local monotonic
+`Instant`; a successful send refreshes the local observation, and explicit
+disconnect still wins. The existing signed beacon timestamp and beacon
+validation are unchanged. This is the local link-liveness proxy, not proof
+that a remote UDP endpoint is reachable or a new discovery/authentication
+rule.
+
+All 82 veil-mesh library tests passed, including the exact idle boundary,
+ordinary successful loopback send refreshing the interval, explicit
+disconnect and existing beacon/realm tests. This crate was compiled from
+the current dependency checkout in a fresh isolated build directory
+outside the checkout on the Mac data filesystem; the mounted external
+build volume had only 2.2 GiB free. No installed native library, production
+seed, OS clock or release changed. The dependency change is committed and
+pinned locally; it must be included in a Veil release before a subsequent
+xVeil release.
