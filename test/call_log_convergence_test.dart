@@ -384,75 +384,104 @@ void main() {
       },
     );
   }
-  for (final succeeds in [false, true]) {
-    test(
-      'the real call FSM records only successful media startup as connected succeeds=$succeeds',
-      () async {
-        final storage = await _open();
-        final wire = _Wire(), media = _StartingMedia();
-        final start = DateTime.utc(2026, 10, 24, 12);
-        var now = start;
-        final service = CallService(wire, media: media, now: () => now)
-          ..start();
-        final container = ProviderContainer(
-          overrides: [
-            storageProvider.overrideWithValue(storage),
-            callServiceProvider.overrideWithValue(service),
-          ],
-        );
-        addTearDown(() async {
-          service.dispose();
-          container.dispose();
-          await storage.close();
-        });
-        container.read(callLogRecorderProvider);
-        final store = container.read(callLogStoreProvider);
-        final recorded = Completer<void>();
-        store.changes.addListener(() {
-          if (!recorded.isCompleted) recorded.complete();
-        });
-        final peer = NodeId.fromHex('a' * 64);
-        wire.onCallSignal!(
-          peer,
-          CallSignal(
-            callId: 'startup-result',
-            type: CallSignalType.offer,
-            media: const CallMedia(audio: true),
-            posture: CallPosture.direct,
-            mediaKey: generateCallMediaKeyContribution(),
-          ),
-        );
-        await pumpEventQueue();
-        await service.accept();
-        await pumpEventQueue();
-        expect(service.current!.status, CallStatus.connecting);
-        expect(service.current!.connectedAt, start);
-        expect(service.current!.mediaStartedAt, isNull);
-        now = start.add(const Duration(seconds: 10));
-        final settled = service.changes.firstWhere(
-          (c) => c?.status == (succeeds ? CallStatus.active : CallStatus.ended),
-        );
-        media.result.complete(succeeds);
-        final terminal = (await settled)!;
-        if (succeeds) {
-          expect(terminal.mediaStartedAt, now);
-          now = start.add(const Duration(seconds: 15));
-          await service.hangup();
-        } else {
-          expect(terminal.mediaStartedAt, isNull);
-        }
-        await recorded.future.timeout(const Duration(seconds: 5));
-        final row = (await store.list()).single;
-        expect(
-          row.outcome,
-          succeeds ? CallLogOutcome.completed : CallLogOutcome.failed,
-        );
-        expect(
-          row.durationSec,
-          succeeds ? 5 : 0,
-          reason: 'waiting for media initialization is not talk time',
-        );
-      },
-    );
+  for (final offset in [
+    Duration.zero,
+    for (final interval in [
+      const Duration(minutes: 2),
+      const Duration(hours: 1),
+      const Duration(days: 1),
+      const Duration(days: 365),
+      const Duration(days: 3650),
+    ])
+      for (final direction in [-1, 1]) interval * direction,
+  ]) {
+    for (final succeeds in [false, true]) {
+      test(
+        'the real call FSM records only successful media startup as connected succeeds=$succeeds offset=$offset',
+        () async {
+          final storage = await _open();
+          final wire = _Wire(), media = _StartingMedia();
+          final start = DateTime.utc(2026, 10, 24, 12);
+          var now = start;
+          var elapsed = start;
+          final service = CallService(
+            wire,
+            media: media,
+            now: () => now,
+            elapsedNow: () => elapsed,
+          )..start();
+          final container = ProviderContainer(
+            overrides: [
+              storageProvider.overrideWithValue(storage),
+              callServiceProvider.overrideWithValue(service),
+            ],
+          );
+          addTearDown(() async {
+            service.dispose();
+            container.dispose();
+            await storage.close();
+          });
+          container.read(callLogRecorderProvider);
+          final store = container.read(callLogStoreProvider);
+          final recorded = Completer<void>();
+          store.changes.addListener(() {
+            if (!recorded.isCompleted) recorded.complete();
+          });
+          final peer = NodeId.fromHex('a' * 64);
+          wire.onCallSignal!(
+            peer,
+            CallSignal(
+              callId: 'startup-result',
+              type: CallSignalType.offer,
+              media: const CallMedia(audio: true),
+              posture: CallPosture.direct,
+              mediaKey: generateCallMediaKeyContribution(),
+            ),
+          );
+          await pumpEventQueue();
+          await service.accept();
+          await pumpEventQueue();
+          expect(service.current!.status, CallStatus.connecting);
+          expect(service.current!.connectedAt, start);
+          expect(service.current!.mediaStartedAt, isNull);
+          elapsed = start.add(const Duration(seconds: 10));
+          now = start.add(const Duration(seconds: 10));
+          if (!succeeds) now = now.add(offset);
+          final settled = service.changes.firstWhere(
+            (c) => c?.status == (succeeds ? CallStatus.active : CallStatus.ended),
+          );
+          media.result.complete(succeeds);
+          final terminal = (await settled)!;
+          if (succeeds) {
+            expect(terminal.mediaStartedAt, now);
+            elapsed = start.add(const Duration(seconds: 15));
+            now = start.add(const Duration(seconds: 15)).add(offset);
+            final ended = service.changes.firstWhere(
+              (c) => c?.status == CallStatus.ended,
+            );
+            await service.hangup();
+            final snapshot = (await ended)!;
+            expect(snapshot.mediaDuration, const Duration(seconds: 5));
+            expect(snapshot.endedAt, now);
+          } else {
+            expect(terminal.mediaStartedAt, isNull);
+            expect(terminal.mediaDuration, Duration.zero);
+            expect(terminal.endedAt, now);
+          }
+          await recorded.future.timeout(const Duration(seconds: 5));
+          final row = (await store.list()).single;
+          expect(
+            row.outcome,
+            succeeds ? CallLogOutcome.completed : CallLogOutcome.failed,
+          );
+          expect(row.atMs, start.millisecondsSinceEpoch);
+          expect(
+            row.durationSec,
+            succeeds ? 5 : 0,
+            reason: 'waiting for media initialization is not talk time',
+          );
+        },
+      );
+    }
   }
 }

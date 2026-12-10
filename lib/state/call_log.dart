@@ -171,10 +171,7 @@ final callLogRecorderProvider = Provider<void>((ref) {
   final sub = svc.changes.listen((c) {
     if (c == null || c.status != CallStatus.ended) return;
     final connected = c.mediaStartedAt != null;
-    final endedAt = c.endedAt ?? DateTime.now();
-    final seconds = connected
-        ? endedAt.difference(c.mediaStartedAt!).inSeconds
-        : 0;
+    final seconds = connected ? (c.mediaDuration?.inSeconds ?? 0) : 0;
     // Fire-and-forget, but never SILENT: a journal row that fails to persist
     // is exactly the bug class that hid the PayloadTooLarge loss for weeks.
     unawaited(

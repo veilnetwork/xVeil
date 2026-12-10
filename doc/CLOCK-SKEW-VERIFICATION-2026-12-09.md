@@ -1933,3 +1933,23 @@ observability tests passed (48 existing skips); static analysis clean.
 Only the injected application clocks were changed, not OS time or
 production data. The tests do not establish independence of signed
 remote request validity from absolute time.
+
+### Direct call journal duration after a calendar correction
+
+The direct call FSM records the first successful local media start in
+its existing elapsed clock as well as preserving the independent calendar
+date. The terminal snapshot carries the elapsed media duration before
+the call slot is cleared; the journal records that duration rather than
+subtracting calendar dates. Setup/ringing time is still excluded, route
+replacement does not reset the first media-start observation, and the
+journal's existing storage and sync schema remains unchanged.
+
+The real call FSM and actual journal recorder/storage fixtures passed 22
+startup/termination cases: successful media and failed startup, without
+a correction and with ±2 minutes, ±1 hour, ±1 day, ±365 days and ±3650
+days. Successful calls retain the original calendar start date, the
+actual calendar end date in the terminal snapshot, and five seconds of
+media duration independently of the calendar movement. Failed media
+startup retains zero talk time. All 679 selected direct call FSM,
+journal, storage, sync and screen tests passed; static analysis clean.
+No OS clock, production data or release was changed.

@@ -63,6 +63,7 @@ class Call {
     this.endReason,
     this.connectedAt,
     this.mediaStartedAt,
+    this.mediaDuration,
     this.endedAt,
     this.micOn = true,
     this.cameraOn = true,
@@ -125,6 +126,10 @@ class Call {
   /// First successful local media-engine start. Accepting an offer only sets
   /// [connectedAt]; it does not establish that media could be opened.
   final DateTime? mediaStartedAt;
+
+  /// Actual elapsed media lifetime, captured by the FSM on termination.
+  /// Never derived by subtracting the display timestamps.
+  final Duration? mediaDuration;
 
   /// When it reached [ended].
   final DateTime? endedAt;
@@ -201,6 +206,7 @@ class Call {
     CallEndReason? endReason,
     DateTime? connectedAt,
     DateTime? mediaStartedAt,
+    Duration? mediaDuration,
     DateTime? endedAt,
     bool? micOn,
     bool? cameraOn,
@@ -226,6 +232,7 @@ class Call {
     endReason: endReason ?? this.endReason,
     connectedAt: connectedAt ?? this.connectedAt,
     mediaStartedAt: mediaStartedAt ?? this.mediaStartedAt,
+    mediaDuration: mediaDuration ?? this.mediaDuration,
     endedAt: endedAt ?? this.endedAt,
     micOn: micOn ?? this.micOn,
     cameraOn: cameraOn ?? this.cameraOn,

@@ -451,10 +451,11 @@ class CallService {
   final MessagingService _messaging;
   final DateTime Function() _now;
   // Shared with the media controller. Used only for process-local
-  // intervals, never for signed wire timestamps or call history.
+  // intervals, never for signed wire timestamps or calendar history dates.
   final DateTime Function() _elapsedNow;
   DateTime? _callStartedElapsed;
   DateTime? _callConnectedElapsed;
+  DateTime? _mediaStartedElapsed;
   int _lastLocalStateOrderMs = 0;
   bool _peerStateOrderSeen = false;
   DateTime get _callReceiveFloor =>
@@ -4963,6 +4964,7 @@ class CallService {
     if (_current?.callId != call.callId) {
       _callStartedElapsed = _elapsedNow();
       _callConnectedElapsed = null;
+      _mediaStartedElapsed = null;
       _lastLocalStateOrderMs = 0;
       _peerStateOrderSeen = false;
     }
@@ -4973,6 +4975,7 @@ class CallService {
       _callConnectedElapsed = _elapsedNow();
     }
     if (call.status == CallStatus.active && call.mediaStartedAt == null) {
+      _mediaStartedElapsed = _elapsedNow();
       call = call.copyWith(mediaStartedAt: _now());
     }
     if (_current?.transport != call.transport) {
@@ -5314,6 +5317,9 @@ class CallService {
         c.copyWith(
           status: CallStatus.ended,
           endReason: reason,
+          mediaDuration: _mediaStartedElapsed == null
+              ? Duration.zero
+              : _elapsedNow().difference(_mediaStartedElapsed!),
           endedAt: _now(),
         ),
       );
@@ -5321,6 +5327,7 @@ class CallService {
     _current = null;
     _callStartedElapsed = null;
     _callConnectedElapsed = null;
+    _mediaStartedElapsed = null;
     // Belt and braces with the media controller's own clear: this path also
     // runs for a call whose media never came up, where there is no controller
     // to do it and a stale prompt would outlive the call that raised it.
