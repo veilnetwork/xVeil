@@ -1684,3 +1684,28 @@ build volume had only 2.2 GiB free. No installed native library, production
 seed, OS clock or release changed. The dependency change is committed and
 pinned locally; it must be included in a Veil release before a subsequent
 xVeil release.
+
+### Native fragment reassembly and mailbox pacing
+
+The native authenticated/anonymous delivery reassembler now takes a typed
+local monotonic instant for its existing partial-buffer timeout, rather
+than the Unix timestamp used separately by the authenticated-message
+validator. The runtime uses the monotonic reader for both fragment paths.
+The signed message freshness, recipient/key/signature checks, replay
+cache, byte/count limits and eviction ordering remain unchanged.
+The same timeout is tested just before and exactly at its boundary.
+
+The mailbox's in-memory per-receiver refill clock now starts with the
+local monotonic process interval. Its configured rate, capacity,
+accounting and quota checks are unchanged. The calendar clock is still
+used for the original durable deposit dates and signed/persisted validity
+rules. The ordinary mailbox fixture separates the two clocks and
+exercises the configured refill interval under forward/backward
+calendar correction.
+
+17 native auth-deliver tests and all 115 mailbox library tests passed;
+the full veil-node-runtime library passed cargo check with the updated
+dependency APIs. Rust formatting check passed. All verification used a
+fresh isolated target outside the checkout, not a previously installed
+library. No production node, OS clock or release changed. The new Veil
+commit is pinned locally and requires a Veil release before xVeil.
