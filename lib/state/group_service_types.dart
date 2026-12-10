@@ -155,14 +155,14 @@ final class _PendingPublicFeedObject {
     required this.holder,
     required this.manifestHash,
     required this.objectHash,
-    required this.createdAtMs,
+    required this.createdAtTickMs,
   });
 
   final NodeId spaceId;
   final NodeId holder;
   final String manifestHash;
   final String objectHash;
-  final int createdAtMs;
+  final int createdAtTickMs;
   final Completer<Uint8List?> completer = Completer<Uint8List?>();
   final Map<int, Uint8List> parts = <int, Uint8List>{};
   int? count;

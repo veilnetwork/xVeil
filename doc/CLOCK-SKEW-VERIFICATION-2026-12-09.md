@@ -2180,3 +2180,24 @@ processes exited. The TCP test runs on macOS, not the actual Windows
 native library; the earlier actual Windows process-liveness probe remains
 separate evidence. No OS clock, installed app or production seed
 changed; dependency and app commits remain local, not released.
+
+### Requester-side public feed object reassembly
+
+The local pending public-feed object table now measures its existing
+two-minute retention interval with a continuous elapsed clock. Chunk
+receipt prunes only this local table, not the holder-side calendar
+quota/replay tables. In particular, merely receiving chunks during a
+temporary correction no longer advances the durable signed-event
+timestamp counter. Request signatures and calendar validity, holder
+authorization, chunk identity/hash checks, and holder quota/replay
+policies remain unchanged.
+
+An ordinary published feed is requested, retrieved and fully verified
+through the actual group-service transport for each ±2-minute, ±1-hour,
+±1-day, ±365-day and ±3650-day calendar correction during chunk receipt.
+The calendar is restored before signed verification, so the test does
+not bypass or qualify signed calendar checks. The exact local elapsed
+retention boundary still works, a later expired object is discarded,
+and an ordinary fresh fetch succeeds. Static analysis clean.
+All 584 selected group-service, public-feed, discovery and observability
+tests passed (48 existing skips). No system clock or release changed.

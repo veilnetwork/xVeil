@@ -58,6 +58,7 @@ import 'package:xveil/domain/space_post.dart';
 import 'package:xveil/domain/space_policy_audit.dart';
 import 'package:xveil/domain/space_public_discussion.dart';
 import 'package:xveil/domain/space_public_feed.dart';
+import 'package:xveil/domain/space_public_feed_transport.dart';
 import 'package:xveil/domain/space_rules.dart';
 import 'package:xveil/domain/space_recommendation.dart';
 import 'package:xveil/domain/space_retention.dart';
@@ -20824,6 +20825,93 @@ void main() {
       );
     },
   );
+
+  test('public feed reassembly uses elapsed age across calendar corrections',
+      () async {
+    final ownerStorage = FakeHvContainer().storage();
+    final readerStorage = FakeHvContainer().storage();
+    await ownerStorage.open(password: 'owner', createIfMissing: true);
+    await readerStorage.open(password: 'reader', createIfMissing: true);
+    final reference = DateTime.now().millisecondsSinceEpoch;
+    var wall = reference;
+    var tickMs = 0;
+    var requestStartedAt = 0;
+    var receiveOffset = Duration.zero;
+    var receiveAgeMs = 0;
+    late final GroupService reader;
+    final holder = GroupService(
+      ownerStorage,
+      _FakeSigner(owner),
+      sendPublicFeedChunk: (requester, chunkJson) async {
+        expect(requester, bob);
+        // Correct the local calendar during ordinary chunk processing, not
+        // during any signed request/descriptor verification.
+        wall = reference + receiveOffset.inMilliseconds;
+        tickMs = requestStartedAt + receiveAgeMs;
+        try {
+          reader.handlePublicFeedObjectChunk(owner, chunkJson);
+        } finally {
+          wall = reference;
+        }
+      },
+    );
+    reader = GroupService(
+      readerStorage,
+      _FakeSigner(bob),
+      sendPublicFeedRequest: (requestedHolder, requestJson) async {
+        expect(requestedHolder, owner);
+        requestStartedAt = tickMs;
+        await holder.handlePublicFeedObjectRequest(bob, requestJson);
+      },
+    );
+    reader.debugWallClockMs = () => wall;
+    reader.debugPublicFeedRequestElapsedMs = () => tickMs;
+    addTearDown(holder.dispose);
+    addTearDown(reader.dispose);
+
+    final spaceId = await holder.createSpace(
+      'Public clock fixture',
+      visibility: SpaceVisibility.public,
+      discoverable: true,
+    );
+    expect(
+      await holder.publishSpacePost(
+        spaceId,
+        body: 'A complete public feed page',
+        broadcast: false,
+      ),
+      isNotNull,
+    );
+    final publication =
+        (await holder.buildSpacePublicDiscoveryPublication(spaceId))!;
+    Future<SpacePublicFeedProjection?> fetch() =>
+        reader.fetchVerifiedPublicSpaceFeed(
+          publication.discovery.descriptor,
+          [publication.discovery.holder],
+          objectTimeout: const Duration(milliseconds: 300),
+        );
+    for (final interval in [
+      const Duration(minutes: 2),
+      const Duration(hours: 1),
+      const Duration(days: 1),
+      const Duration(days: 365),
+      const Duration(days: 3650),
+    ]) {
+      for (final direction in [-1, 1]) {
+        receiveOffset = interval * direction;
+        final feed = await fetch();
+        expect(feed, isNotNull, reason: 'calendar offset $receiveOffset');
+        expect(feed!.posts.single.body, 'A complete public feed page');
+      }
+    }
+    receiveOffset = Duration.zero;
+    receiveAgeMs = kSpacePublicFeedRequestWindow.inMilliseconds;
+    expect(await fetch(), isNotNull);
+    receiveAgeMs++;
+    expect(await fetch(), isNull, reason: 'the elapsed lifetime still expires');
+    receiveAgeMs = 0;
+    expect(await fetch(), isNotNull, reason: 'a later ordinary fetch recovers');
+  });
 
   test(
     'independent holder fetches exact feed objects before signing availability',

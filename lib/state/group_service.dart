@@ -1033,6 +1033,12 @@ class GroupService implements ArchiveGroups {
       <String, _ContentHolderProof>{};
   final Map<String, _PendingPublicFeedObject> _pendingPublicFeedObjects =
       <String, _PendingPublicFeedObject>{};
+  final _publicFeedRequestElapsed = startContinuousElapsedClock();
+  @visibleForTesting
+  int Function()? debugPublicFeedRequestElapsedMs;
+  int _publicFeedRequestElapsedMs() =>
+      debugPublicFeedRequestElapsedMs?.call() ??
+      _publicFeedRequestElapsed().inMilliseconds;
   final Map<String, ({int windowStartedAtMs, int requests})>
   _publicFeedServeQuotas = <String, ({int windowStartedAtMs, int requests})>{};
   final Map<String, ({int windowStartedAtMs, int requests})>

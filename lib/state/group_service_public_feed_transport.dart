@@ -21,11 +21,13 @@ class _PublicFeedTransport {
 
   final GroupService _owner;
 
-  void _purgePublicFeedTransportState() {
-    final cutoff = _owner._now() - kSpacePublicFeedRequestWindow.inMilliseconds;
+  void _purgePendingPublicFeedObjects() {
+    final cutoff =
+        _owner._publicFeedRequestElapsedMs() -
+        kSpacePublicFeedRequestWindow.inMilliseconds;
     final expired = [
       for (final entry in _owner._pendingPublicFeedObjects.entries)
-        if (entry.value.createdAtMs < cutoff) entry.key,
+        if (entry.value.createdAtTickMs < cutoff) entry.key,
     ];
     for (final nonce in expired) {
       final pending = _owner._pendingPublicFeedObjects.remove(nonce);
@@ -33,6 +35,11 @@ class _PublicFeedTransport {
         pending.completer.complete(null);
       }
     }
+  }
+
+  void _purgePublicFeedTransportState() {
+    _purgePendingPublicFeedObjects();
+    final cutoff = _owner._now() - kSpacePublicFeedRequestWindow.inMilliseconds;
     _owner._publicFeedServeQuotas.removeWhere(
       (_, quota) => quota.windowStartedAtMs < cutoff,
     );
@@ -110,7 +117,7 @@ class _PublicFeedTransport {
       holder: holder,
       manifestHash: descriptor.publicFeedManifestHash,
       objectHash: objectHash,
-      createdAtMs: createdAtMs,
+      createdAtTickMs: _owner._publicFeedRequestElapsedMs(),
     );
     _owner._pendingPublicFeedObjects[nonce] = pending;
     try {
@@ -316,7 +323,7 @@ class _PublicFeedTransport {
       return;
     }
     if (chunk == null) return;
-    _purgePublicFeedTransportState();
+    _purgePendingPublicFeedObjects();
     final pending = _owner._pendingPublicFeedObjects[chunk.nonce];
     if (pending == null ||
         pending.holder != peer ||
