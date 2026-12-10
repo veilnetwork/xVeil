@@ -2609,3 +2609,35 @@ and charge accounting, preserve active leases, and request a document
 refresh on the first lookup after long suspend. Static analysis clean.
 These are local clock simulations, not actual OS clock or suspend tests.
 No push, release or seed deployment.
+
+### Native persisted route-cache restore
+
+The optional route-cache snapshot previously judged its configured maximum
+age solely from the file's calendar mtime, deleting the entire snapshot on
+a large clock correction. It now records one local, sleep-inclusive uptime
+observation and a domain-separated hash of the OS boot identifier in the
+first existing route row, as part of the same atomic snapshot write. A
+matching same-boot observation controls the existing age limit; no signed
+timestamp, credential validity, route authentication, TTL, or cap is changed.
+The restored routes remain stale advisory hints. Legacy readers can still
+read the original array of entries and ignore the additional local field.
+Without valid matching boot evidence (including after an actual reboot),
+the original conservative mtime check applies; the Android kernel can
+restrict its boot ID, and unsupported Windows boot queries also fall back.
+There is no new per-route in-memory state or extra sidecar. Streaming read
+avoids keeping a complete input string alongside the decoded route vector
+and skips allocation of the remaining route vector when the first record
+already establishes that the snapshot is stale.
+
+Veil feda44344b580d087e85e6d8278ac5365197f5bd passed all 82 veil-util tests on macOS, including
+an actual native boot-marker/uptime read, and five route-snapshot tests.
+Coverage includes the signed offset magnitudes up to ten years, the exact
+elapsed-age boundary, different/missing/regressed boot evidence, legacy and
+invalid metadata, durable reopen, and the actual native flusher and reader
+with a disposable snapshot's mtime set one year back. The boot helper
+cross-check compiled for x86_64-pc-windows-gnu and aarch64-linux-android.
+These are macOS native and simulated-calendar tests; the Windows and Android
+native boot reader has only been cross-checked in this iteration, and no
+system clock was changed. The previously built CLI/FFI artifact manifest
+still names the earlier Veil pin; rebuild and verify both before the next
+binary-backed stand. No push, release or seed deployment.
