@@ -354,6 +354,77 @@ void main() {
     await hostToClient.close();
   });
 
+  test(
+    'a local member service lease uses continuous age, not calendar time',
+    () async {
+      final f = fixture();
+      final replies = StreamController<Uint8List>.broadcast();
+      addTearDown(replies.close);
+      var wall = DateTime.utc(2030);
+      var elapsed = Duration.zero;
+      const lease = Duration(days: 30);
+      final host = CloudMemberContentHost(
+        documentId: documentId,
+        servicePublicKey: servicePublicKey,
+        appId: appId,
+        endpointId: endpointId,
+        expiresAtMs: wall.add(lease).millisecondsSinceEpoch,
+        localLease: lease,
+        now: () => wall,
+        elapsed: () => elapsed,
+        storage: f.storage,
+        epochKey: epoch1,
+        servable: [f.manifest],
+        send:
+            ({
+              required servicePublicKey,
+              required targetAppId,
+              required targetEndpointId,
+              required data,
+            }) async => replies.add(data),
+      );
+      addTearDown(host.close);
+      expect(
+        await client(
+          epochKey: epoch1,
+          incoming: replies.stream,
+          host: host,
+        ).fetchFile(f.manifest),
+        f.bytes,
+      );
+      wall = wall.add(const Duration(days: 3650));
+      elapsed += const Duration(days: 1);
+      expect(
+        await client(
+          epochKey: epoch1,
+          incoming: replies.stream,
+          host: host,
+        ).fetchFile(f.manifest),
+        f.bytes,
+      );
+      wall = wall.subtract(const Duration(days: 7300));
+      elapsed = lease - const Duration(seconds: 1);
+      expect(
+        await client(
+          epochKey: epoch1,
+          incoming: replies.stream,
+          host: host,
+        ).fetchFile(f.manifest),
+        f.bytes,
+      );
+      elapsed = lease;
+      expect(host.remainingLocalLease, Duration.zero);
+      await expectLater(
+        client(
+          epochKey: epoch1,
+          incoming: replies.stream,
+          host: host,
+        ).fetchFile(f.manifest),
+        throwsA(isA<TimeoutException>()),
+      );
+    },
+  );
+
   test('an expired share never answers', () async {
     final f = fixture();
     final hostToClient = StreamController<Uint8List>.broadcast();

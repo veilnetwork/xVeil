@@ -269,6 +269,7 @@ class CloudDocumentReplicationService {
     Future<int?> Function()? memberProviderSlot,
     int memberHostLimit = 3,
     Duration memberFetchTimeout = const Duration(seconds: 30),
+    Duration memberHostLifetime = const Duration(days: 30),
   }) => CloudDocumentReplicationService._(
     localNodeId: localNodeId,
     ourCertVersion: ourCertVersion,
@@ -295,6 +296,7 @@ class CloudDocumentReplicationService {
     memberProviderSlot: memberProviderSlot,
     memberHostLimit: memberHostLimit,
     memberFetchTimeout: memberFetchTimeout,
+    memberHostLifetime: memberHostLifetime,
   );
 
   CloudDocumentReplicationService._({
@@ -322,6 +324,7 @@ class CloudDocumentReplicationService {
     required Future<int?> Function()? memberProviderSlot,
     required int memberHostLimit,
     required Duration memberFetchTimeout,
+    required this._memberHostLifetime,
   }) : _memberNetwork = memberContentNetwork,
        _memberStorage = memberContentStorage,
        // ignore: prefer_initializing_formals
@@ -330,6 +333,7 @@ class CloudDocumentReplicationService {
        // ignore: prefer_initializing_formals
        _memberFetchTimeout = memberFetchTimeout,
        assert(memberHostLimit >= 0),
+       assert(_memberHostLifetime > Duration.zero),
        assert(_automaticCompactionEntries >= 0),
        assert(!_automaticQuiescenceDelay.isNegative),
        assert(_quiescenceAckMaxAge > Duration.zero),
@@ -401,6 +405,7 @@ class CloudDocumentReplicationService {
   Future<int?> Function()? memberProviderSlot;
   final int _memberHostLimit;
   final Duration _memberFetchTimeout;
+  final Duration _memberHostLifetime;
   final Map<String, _MemberFolderHostState> _memberHosts = {};
   final Map<String, Future<void>> _retiringMemberHosts = {};
   final _memberDownloads = AsyncTasks();
@@ -423,6 +428,7 @@ class CloudDocumentReplicationService {
   /// does not throw away hosting work for another.
   final Map<String, int> _memberHostRevocations = {};
   Timer? _memberHostTimer;
+  Timer? _memberLeaseTimer;
   Future<void> _memberHostTail = Future.value();
   bool _memberHostsClosed = false;
   Future<void>? _closing;
@@ -872,6 +878,7 @@ class CloudDocumentReplicationService {
     _memberReads.close();
     _memberReturnEndpoints.stopReceiving();
     _memberHostTimer?.cancel();
+    _memberLeaseTimer?.cancel();
     _publicationRetryTimer?.cancel();
     _publicationSoonTimer?.cancel();
     for (final id in _memberHosts.keys.toList()) {
@@ -1585,6 +1592,42 @@ class CloudDocumentReplicationService {
     });
   }
 
+  Duration get _memberLeaseLead =>
+      _memberHostLifetime < const Duration(minutes: 5)
+      ? _memberHostLifetime ~/ 5
+      : const Duration(minutes: 1);
+
+  bool _memberLeaseDue(CloudMemberContentHost host) =>
+      (host.remainingLocalLease ?? Duration.zero) <= _memberLeaseLead;
+
+  // A local timer check does no network or storage work while leases have
+  // ample time. Limit the check period so suspend/resume is noticed even on
+  // platforms whose Dart timer pauses with the process.
+  void _armMemberLeaseTimer() {
+    _memberLeaseTimer?.cancel();
+    _memberLeaseTimer = null;
+    if (_memberHostsClosed || _memberHosts.isEmpty) return;
+    var delay = const Duration(minutes: 1);
+    for (final state in _memberHosts.values) {
+      final remaining = state.host.remainingLocalLease;
+      if (remaining == null) continue;
+      final untilRenewal = remaining - _memberLeaseLead;
+      final candidate = untilRenewal > Duration.zero
+          ? untilRenewal
+          : const Duration(seconds: 30);
+      if (candidate < delay) delay = candidate;
+    }
+    _memberLeaseTimer = Timer(delay, () {
+      _memberLeaseTimer = null;
+      if (_memberHostsClosed) return;
+      if (_memberHosts.values.any((state) => _memberLeaseDue(state.host))) {
+        unawaited(reconcileMemberHosting());
+      } else {
+        _armMemberLeaseTimer();
+      }
+    });
+  }
+
   /// Immediate teardown of one document's member host. Called synchronously
   /// on every epoch rotation (local ACL mutation or ingested control) so a
   /// just-revoked member cannot keep pulling bytes under the OLD epoch key
@@ -1655,7 +1698,10 @@ class CloudDocumentReplicationService {
       for (final id in _memberHosts.keys.toList()) {
         _closeMemberHostFor(id);
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      _armMemberLeaseTimer();
+    }
   }
 
   Future<void> _reconcileMemberHostsInner(
@@ -1768,6 +1814,7 @@ class CloudDocumentReplicationService {
         if (existing != null && existing.epoch == plan.epoch) {
           // Same epoch — the key is unchanged; refresh the servable set.
           existing.host.rekey(plan.epochKey, plan.servable);
+          if (_memberLeaseDue(existing.host)) existing.host.renewLocalLease();
           continue;
         }
         await _retireMemberHost(id);
@@ -1827,7 +1874,11 @@ class CloudDocumentReplicationService {
             servicePublicKey: endpoint.servicePublicKey,
             appId: endpoint.appId,
             endpointId: CloudCapabilityCodec.memberHostEndpointId,
-            expiresAtMs: _now().millisecondsSinceEpoch + _memberHostLifetimeMs,
+            expiresAtMs:
+                _now().millisecondsSinceEpoch +
+                _memberHostLifetime.inMilliseconds,
+            localLease: _memberHostLifetime,
+            elapsed: _elapsed,
             storage: storage,
             epochKey: plan.epochKey,
             servable: plan.servable,
@@ -1878,7 +1929,16 @@ class CloudDocumentReplicationService {
 
   /// Documents currently hosting member content, with their served cids —
   /// diagnostics for hooks/tests only.
-  Map<String, ({int epoch, List<String> servable, int seen, int answered})>
+  Map<
+    String,
+    ({
+      int epoch,
+      List<String> servable,
+      int seen,
+      int answered,
+      int? leaseRemainingMs,
+    })
+  >
   memberHostDiagnostics() => {
     for (final entry in _memberHosts.entries)
       entry.key: (
@@ -1889,6 +1949,7 @@ class CloudDocumentReplicationService {
         // never reached. These two separate the cases.
         seen: entry.value.host.requestsSeen,
         answered: entry.value.host.requestsAnswered,
+        leaseRemainingMs: entry.value.host.remainingLocalLease?.inMilliseconds,
       ),
   };
 
@@ -2185,7 +2246,7 @@ class CloudDocumentReplicationService {
           servicePublicKey: hostVk,
           appId: hostAppId,
           endpointId: CloudCapabilityCodec.memberHostEndpointId,
-          expiresAtMs: _now().millisecondsSinceEpoch + _memberHostLifetimeMs,
+          expiresAtMs: _now().millisecondsSinceEpoch + _memberHostLifetime.inMilliseconds,
           returnServicePublicKey: endpoint.servicePublicKey,
           returnAppId: endpoint.appId,
           returnEndpointId: CloudCapabilityCodec.memberReturnEndpointId,
@@ -4811,8 +4872,6 @@ class _MemberFolderHostPlan {
     epochKey.fillRange(0, epochKey.length, 0);
   }
 }
-
-const int _memberHostLifetimeMs = 30 * 24 * 60 * 60 * 1000;
 
 bool _memberBytesEqual(List<int> a, List<int> b) {
   if (a.length != b.length) return false;

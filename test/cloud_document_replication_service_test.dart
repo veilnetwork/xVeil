@@ -4273,6 +4273,9 @@ void main() {
       final editorStore = await _openStore(FakeHvContainer());
       final sent = <({NodeId peer, String documentId, String json})>[];
       final net = _MemberNet();
+      var ownerWall = DateTime.utc(2030);
+      var ownerElapsed = Duration.zero;
+      const fixtureLease = Duration(seconds: 1);
       final ownerFiles = _MemberStorage();
       final editorFiles = _MemberStorage();
       CloudDocumentReplicationService build({
@@ -4299,7 +4302,11 @@ void main() {
         verifyControl: (_) => true,
         verifyOperation: (_) => true,
         verifyQuiescenceAck: (_) => true,
-        now: () => DateTime.fromMillisecondsSinceEpoch(9000),
+        now: self == owner ? () => ownerWall : () => DateTime.utc(2020),
+        elapsed: self == owner ? () => ownerElapsed : null,
+        memberHostLifetime: self == owner
+            ? fixtureLease
+            : const Duration(days: 30),
         // Per-device binding view: a shared fake would let a hosting member
         // derive an appId it cannot actually bind in production.
         memberContentNetwork: netDevice ?? net.device(),
@@ -4418,6 +4425,34 @@ void main() {
       // Re-hosting reads the slot again, so the installed resolver wins over
       // the constructor's default from here on.
       expect(net.hostedSlots, [3]);
+
+      // A local lease expiry is detected even without an edit or another
+      // explicit reconcile. The current signed ACL is re-read and the same
+      // endpoint is retained; unrelated calendar corrections do not decide
+      // whether the service is allowed to keep running.
+      // Let the edit-triggered debounce finish before testing the lease timer.
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      final beforeRenewal = net.hostedSlots.length;
+      ownerWall = ownerWall.add(const Duration(days: 3650));
+      ownerElapsed += fixtureLease;
+      expect(
+        ownerService.memberHostDiagnostics()[documentId]!.leaseRemainingMs,
+        0,
+      );
+      final renewalWait = Stopwatch()..start();
+      while ((ownerService
+                      .memberHostDiagnostics()[documentId]
+                      ?.leaseRemainingMs ??
+                  0) ==
+              0 &&
+          renewalWait.elapsed < const Duration(seconds: 3)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(
+        ownerService.memberHostDiagnostics()[documentId]!.leaseRemainingMs,
+        fixtureLease.inMilliseconds,
+      );
+      expect(net.hostedSlots.length, beforeRenewal);
 
       // Member download over the member content path, verified end-to-end.
       final entered = Completer<void>(), release = Completer<void>();

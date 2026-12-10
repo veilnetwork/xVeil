@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:typed_data';
 import '../core/serve_admission.dart';
+import '../core/continuous_elapsed_clock.dart';
+import '../core/local_expiry_bound.dart';
 
 import '../domain/cloud_capability.dart';
 import '../domain/content_manifest.dart';
@@ -175,7 +177,7 @@ class CloudMemberContentHost {
     required this.servicePublicKey,
     required this.appId,
     required this.endpointId,
-    required this.expiresAtMs,
+    required int expiresAtMs,
     required this.storage,
     required Uint8List epochKey,
     required Iterable<ContentManifest> servable,
@@ -187,10 +189,28 @@ class CloudMemberContentHost {
     })
     send,
     DateTime Function()? now,
+    Duration Function()? elapsed,
+    // A locally created service lease, never a bearer-link expiry. Its
+    // authorization remains the freshly validated current member epoch.
+    Duration? localLease,
     // ignore: prefer_initializing_formals
   }) : _send = send,
        _now = now ?? DateTime.now,
+       _elapsed = elapsed ?? startContinuousElapsedClock(),
+       _localLease = localLease,
+       _expiresAtMs = expiresAtMs,
        _epochKey = Uint8List.fromList(epochKey) {
+    final at = _elapsed();
+    if (localLease != null && localLease <= Duration.zero) {
+      throw ArgumentError('member service lease must be positive');
+    }
+    _deadline = localLease == null
+        ? LocalExpiryBound.projectedDeadline(
+            expiresAtMs,
+            _now().millisecondsSinceEpoch,
+            at,
+          )
+        : at + localLease;
     _setServable(servable);
   }
 
@@ -198,9 +218,34 @@ class CloudMemberContentHost {
   final Uint8List servicePublicKey;
   final Uint8List appId;
   final int endpointId;
-  final int expiresAtMs;
+  int _expiresAtMs;
+  int get expiresAtMs => _expiresAtMs;
   final CloudFolderShareStorage storage;
   final DateTime Function() _now;
+  final Duration Function() _elapsed;
+  final Duration? _localLease;
+  late Duration _deadline;
+
+  bool get _leaseActive =>
+      _elapsed() < _deadline &&
+      (_localLease != null || _now().millisecondsSinceEpoch < expiresAtMs);
+
+  Duration? get remainingLocalLease {
+    if (_localLease == null) return null;
+    final remaining = _deadline - _elapsed();
+    return remaining.isNegative ? Duration.zero : remaining;
+  }
+
+  /// Called only after the owner of this endpoint has revalidated its exact
+  /// document epoch, current membership and served set. Cannot reopen a
+  /// retired host or extend an externally supplied calendar deadline.
+  void renewLocalLease() {
+    final lease = _localLease;
+    if (_admission.isClosed || lease == null) return;
+    _deadline = _elapsed() + lease;
+    _expiresAtMs = _now().millisecondsSinceEpoch + lease.inMilliseconds;
+  }
+
   final Future<void> Function({
     required Uint8List servicePublicKey,
     required Uint8List targetAppId,
@@ -278,7 +323,7 @@ class CloudMemberContentHost {
   Future<void> serve(Uint8List wire) async {
     _requestsSeen++;
     try {
-      if (_admission.isClosed || _now().millisecondsSinceEpoch >= expiresAtMs) {
+      if (_admission.isClosed || !_leaseActive) {
         return;
       }
       final request = _MemberFileRequest.parse(wire);
@@ -308,7 +353,7 @@ class CloudMemberContentHost {
       !_admission.isClosed &&
       identical(_epochKey, epochKey) &&
       _servable.containsKey(contentId) &&
-      _now().millisecondsSinceEpoch < expiresAtMs;
+      _leaseActive;
 
   /// Read the asked-for chunk, seal it and send it back. Split out of [serve]
   /// so the bounded part is exactly the part that costs a circuit.

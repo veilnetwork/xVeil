@@ -4804,6 +4804,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
                   'servable': entry.value.servable,
                   'requestsSeen': entry.value.seen,
                   'requestsAnswered': entry.value.answered,
+                  'leaseRemainingMs': entry.value.leaseRemainingMs,
                 },
             },
           });

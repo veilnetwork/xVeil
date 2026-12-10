@@ -1414,3 +1414,30 @@ restart and the conservative different-boot recovery window, elapsed
 round expiry with a stationary calendar, and existing signed-state
 checks. Static analysis clean. No OS clock, production node or release
 changed.
+
+### Local lifetime and automatic renewal of shared-document hosts
+
+The shared-folder member content host is a local service whose authorization
+comes from the validated current document epoch and served set, not a bearer
+link. Its previous 30-day process-local service lifetime was based on a local
+calendar timestamp and was never renewed for an unchanged epoch. Such a host
+could remain registered yet silently stop serving files.
+
+The document service now owns a 30-day continuous elapsed lease for that
+local host, and renews it only after the regular revalidation of the signed
+document, current membership and servable files. A lightweight local timer
+checks for approaching lease expiry; it does not read storage or send network
+traffic when the lease is healthy. Renewal retains the existing endpoint
+and epoch. An ended or retired lease does not answer while renewal is not
+established. Existing revocation fences and immediate epoch teardown are
+unchanged. Explicit calendar deadlines on non-local host instances still
+require their original calendar admission, with an additional elapsed cap.
+No bearer link, MAC, signed document, or wire field is relaxed.
+
+Tests transfer actual locally routed file chunks across a ten-year forward
+and backward calendar correction, verify exact elapsed expiry, exercise
+automatic same-epoch renewal with a shortened test lease without another
+edit or endpoint registration, and verify download integrity and the existing
+revocation/teardown paths. The two focused tests and the 122-test member,
+folder and document regression passed. Static analysis clean. No host clock,
+production nodes, or release changed.
