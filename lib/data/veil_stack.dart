@@ -3502,8 +3502,11 @@ class RealVeilStack {
     //
     // Places to look, not vouched-for peers: they carry no key and the node
     // dials them exactly as it dials a rendezvous find.
+    final rememberedScope = rememberedPeerScope(rendezvous);
     try {
-      final remembered = await readRememberedPeers(storage);
+      final remembered = rememberedScope == null
+          ? const <RememberedPeer>[]
+          : await readRememberedPeers(storage, scope: rememberedScope);
       if (remembered.isNotEmpty) {
         fullConfig = EmbeddedNode.withRememberedPeers(fullConfig, [
           for (final peer in remembered) peer.transport,
@@ -3815,6 +3818,7 @@ class RealVeilStack {
     try {
       return await _finishDeniableBoot(
         storage: storage,
+        rememberedScope: rememberedScope,
         controller: controller,
         transport: transport,
         runtimeBootstrapPeers: runtimeBootstrapPeers,
@@ -3857,6 +3861,7 @@ class RealVeilStack {
     // Only so the finished stack can start writing down what it is in session
     // with: the container is the one place that survives a restart.
     required Storage storage,
+    required String? rememberedScope,
     required NodeController controller,
     required VeilFlutterTransport transport,
     required List<BootstrapPeerCfg>? runtimeBootstrapPeers,
@@ -4009,7 +4014,9 @@ class RealVeilStack {
     );
     // FROM HERE the node has a session table worth writing down. Started on
     // the deniable path only: it is the one with a container to write into.
-    built.startRememberingPeers(storage);
+    if (rememberedScope != null) {
+      built.startRememberingPeers(storage, scope: rememberedScope);
+    }
     return built;
   }
 
@@ -4146,9 +4153,11 @@ class RealVeilStack {
 
   void startRememberingPeers(
     Storage storage, {
+    required String scope,
     Duration every = const Duration(minutes: 3),
   }) {
     _rememberPeers?.cancel();
+    _lastRemembered = '';
     final generation = ++_rememberGeneration;
     bool current() => !_disposing && generation == _rememberGeneration;
     Future<void> snapshot() async {
@@ -4177,6 +4186,7 @@ class RealVeilStack {
         final outcome = await rememberPeers(
           storage,
           addresses,
+          scope: scope,
           current: current,
           onWrite: (actual) {
             late final Future<void> settled;

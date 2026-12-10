@@ -23,10 +23,38 @@
 
 import 'dart:convert';
 
-import '../storage/storage.dart';
+import 'package:crypto/crypto.dart';
 
-/// Where the set lives inside the container.
-const String kRememberedPeersSetting = 'peers:remembered';
+import '../storage/storage.dart';
+import 'network_flavor.dart';
+import 'rendezvous_settings.dart';
+
+/// The old unscoped list cannot prove which meeting point produced it.
+/// Keep it untouched, but do not use it for a new scoped boot.
+const String kRememberedPeersSetting = 'peers:remembered.v2';
+const int kMaxRememberedPeerScopes = 4;
+
+/// Scope of a local discovery shortcut, not a membership credential.
+/// The name/key combination and build network are snapshotted at boot.
+/// Do not include this value or its inputs in diagnostics.
+String? rememberedPeerScope(RendezvousSettings? settings) {
+  if (settings == null || !settings.isValid) return null;
+  return sha256
+      .convert(
+        utf8.encode(
+          jsonEncode([
+            'xveil.remembered-peers.v2',
+            veilNetwork.assetDir,
+            settings.effectiveName,
+            settings.key,
+            settings.isDefault,
+          ]),
+        ),
+      )
+      .toString();
+}
+
+final _scopePattern = RegExp(r'^[0-9a-f]{64}$');
 
 /// How many to keep.
 ///
@@ -62,9 +90,7 @@ class RememberedPeer {
 /// The persisted list is already in observation order (newest batch first).
 /// This order, rather than a calendar timestamp, is the recency record:
 /// correcting the clock must not make old addresses outrank a live snapshot.
-/// [RememberedPeer.lastSeenMs] remains calendar metadata. The older writer
-/// also persisted its sorted list in newest-first order, so no schema change
-/// or timestamp reinterpretation is required on upgrade.
+/// [RememberedPeer.lastSeenMs] remains calendar metadata.
 List<RememberedPeer> mergeRemembered(
   Iterable<RememberedPeer> held,
   Iterable<String> seenNow, {
@@ -87,17 +113,44 @@ List<RememberedPeer> mergeRemembered(
   return byTransport.values.take(max).toList();
 }
 
-/// Read the set. Never throws: a container that cannot answer, or an entry
-/// written by a newer build, costs this device its shortcut and nothing else.
-Future<List<RememberedPeer>> readRememberedPeers(Storage storage) async {
+/// Read only the cache for the requested boot scope. A corrupt or absent
+/// cache costs a shortcut; it never grants another scope's discovery record.
+Future<List<RememberedPeer>> readRememberedPeers(
+  Storage storage, {
+  required String scope,
+}) async => (await _readRememberedScopes(storage))[scope] ?? const [];
+
+Future<Map<String, List<RememberedPeer>>> _readRememberedScopes(
+  Storage storage,
+) async {
   try {
     final raw = await storage.getSetting(kRememberedPeersSetting);
-    if (raw == null || raw.isEmpty) return const [];
+    if (raw == null || raw.isEmpty) return {};
     final decoded = jsonDecode(raw);
-    if (decoded is! List) return const [];
-    return [for (final entry in decoded) ?RememberedPeer.fromJson(entry)];
+    if (decoded is! List) return {};
+    final scopes = <String, List<RememberedPeer>>{};
+    for (final entry in decoded) {
+      if (entry is! Map) continue;
+      final scope = entry['scope'];
+      final peers = entry['peers'];
+      if (scope is! String ||
+          !_scopePattern.hasMatch(scope) ||
+          peers is! List) {
+        continue;
+      }
+      scopes.putIfAbsent(
+        scope,
+        () => mergeRemembered(
+          [for (final peer in peers) ?RememberedPeer.fromJson(peer)],
+          const [],
+          nowMs: 0,
+        ),
+      );
+      if (scopes.length >= kMaxRememberedPeerScopes) break;
+    }
+    return scopes;
   } catch (_) {
-    return const [];
+    return {};
   }
 }
 
@@ -112,12 +165,17 @@ Future<List<RememberedPeer>> readRememberedPeers(Storage storage) async {
 Future<({List<RememberedPeer> kept, bool stored})> rememberPeers(
   Storage storage,
   Iterable<String> seenNow, {
+  required String scope,
   int? nowMs,
   int max = kMaxRememberedPeers,
   bool Function()? current,
   void Function(Future<void>)? onWrite,
 }) async {
-  final held = await readRememberedPeers(storage);
+  if (!_scopePattern.hasMatch(scope)) {
+    return (kept: const <RememberedPeer>[], stored: false);
+  }
+  final scopes = await _readRememberedScopes(storage);
+  final held = scopes.remove(scope) ?? const <RememberedPeer>[];
   final merged = mergeRemembered(
     held,
     seenNow,
@@ -128,7 +186,17 @@ Future<({List<RememberedPeer> kept, bool stored})> rememberPeers(
   try {
     final write = storage.putSetting(
       kRememberedPeersSetting,
-      jsonEncode([for (final peer in merged) peer.toJson()]),
+      jsonEncode([
+        {
+          'scope': scope,
+          'peers': [for (final peer in merged) peer.toJson()],
+        },
+        for (final entry in scopes.entries.take(kMaxRememberedPeerScopes - 1))
+          {
+            'scope': entry.key,
+            'peers': [for (final peer in entry.value) peer.toJson()],
+          },
+      ]),
     );
     onWrite?.call(write);
     await write;

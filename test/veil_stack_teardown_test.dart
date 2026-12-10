@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/node_controller.dart';
+import 'package:xveil/data/node/remembered_peers.dart';
+import 'package:xveil/data/node/rendezvous_settings.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
@@ -117,6 +119,7 @@ void main() {
       );
       stack.startRememberingPeers(
         storage,
+        scope: rememberedPeerScope(const RendezvousSettings())!,
         every: const Duration(milliseconds: 15),
       );
       try {
@@ -145,6 +148,45 @@ void main() {
       expect(storage.settings, isEmpty);
     },
   );
+
+  test('remembered snapshots stay in the scope this stack booted with',
+      () async {
+    final transport = _HeldPeerTransport();
+    final storage = FakeSettingStorage();
+    final initial = rememberedPeerScope(
+      const RendezvousSettings(name: 'lab-one', key: 'one'),
+    )!;
+    const next = RendezvousSettings(name: 'lab-two', key: 'two');
+    final nextScope = rememberedPeerScope(next)!;
+    final stack = RealVeilStack.overParts(
+      controller: _Controller(),
+      transport: transport,
+      myInvite: _invite(),
+    );
+    stack.startRememberingPeers(storage, scope: initial);
+    try {
+      expect(transport.pending, hasLength(1));
+      // Editing settings while the node is still running does not move the
+      // pending snapshot into the configuration of the *next* boot.
+      storage.settings[kRendezvousSettingKey] = next.encode();
+      transport.pending.single.complete([
+        PeerInfo(
+          nodeId: NodeId(Uint8List(32)),
+          state: PeerState.active,
+          direction: PeerDirection.outbound,
+          transport: 'tcp://example.invalid:1',
+        ),
+      ]);
+      await pumpEventQueue();
+      expect(
+        (await readRememberedPeers(storage, scope: initial)).single.transport,
+        'tcp://example.invalid:1',
+      );
+      expect(await readRememberedPeers(storage, scope: nextScope), isEmpty);
+    } finally {
+      await stack.dispose();
+    }
+  });
 
   late Directory base;
 

@@ -2083,3 +2083,35 @@ owned relay/worker PIDs and test processes exited. This is application
 calendar injection, not native signed-credential verification against
 skewed system clocks. No actual OS calendar, production node or release
 changed.
+
+### Remembered discovery addresses scoped to the boot configuration
+
+The shortcut now reads and writes an encrypted identity-local bounded
+cache for the exact build network, effective rendezvous name, exact key
+and default compatibility mode selected at boot. Different names or
+keys cannot reuse another scope's shortcut. The scope is an opaque
+local digest; neither it nor its key inputs are logged or transferred.
+The running node keeps its original scope even if settings are edited
+before its next restart. An unreadable rendezvous setting does not
+select or write the default shortcut.
+
+This introduces a scoped v2 settings record (four scopes, twelve
+addresses per scope) with observation-order eviction; the earlier
+uncorrelated `peers:remembered` list is left untouched but not attributed
+to any new scope. A one-time rediscovery from the configured methods
+may therefore be needed on upgrade. Explicitly configured addresses,
+native handshake authorization and the user-selected discovery policies
+are unchanged: a rendezvous namespace is not transport membership or
+an authenticated network isolation guarantee.
+
+Tests verify names, exact keys (including a trailing space), returning
+to a prior scope, bounded old-scope eviction with a decreasing wall
+clock, the ten signed clock corrections within a scope, unscoped
+migration and the in-flight snapshot retaining its boot scope.
+All 160 selected cache, stack lifecycle, bootstrap and settings tests
+passed, including Android/Windows/macOS settings widget variants.
+Static analysis clean. With current provenance-checked native libraries
+the named/keyed deferred boot and the 14-offset real local-relay
+message/ringing stand both passed in 69 seconds. The three owned relay
+PIDs and test processes exited. No public lookup/announcement, production
+deployment, new OS-clock modification, or release was performed.
