@@ -322,7 +322,7 @@ class _MessagingFileTransfer {
     await eligibility.prepare();
     if (!eligibility.canSend || !consent._consentCurrent(peer, epoch)) return;
 
-    final now = DateTime.now();
+    final now = _owner._retryNow();
     _lastNackAt.removeWhere((_, at) => now.difference(at) > _nackInterval);
     final key = '${peer.hex}:$transferId';
     final last = _lastNackAt[key];

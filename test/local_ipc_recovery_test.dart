@@ -3,6 +3,19 @@ import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/state/local_ipc_recovery.dart';
 
 void main() {
+  test('replacement cooldown measures the actual elapsed interval', () {
+    var elapsed = Duration.zero;
+    final cooldown = LocalIpcRecoveryCooldown(elapsed: () => elapsed);
+    expect(cooldown.tryBegin(), isTrue);
+    elapsed = const Duration(minutes: 1, seconds: 59);
+    expect(cooldown.tryBegin(), isFalse);
+    elapsed = const Duration(minutes: 2);
+    expect(cooldown.tryBegin(), isTrue);
+    expect(cooldown.tryBegin(), isFalse);
+    elapsed = const Duration(minutes: 4);
+    expect(cooldown.tryBegin(), isTrue);
+  });
+
   test('a terminal essential lane needs recovery', () {
     for (final lane in [
       LocalIpcLane.chat,

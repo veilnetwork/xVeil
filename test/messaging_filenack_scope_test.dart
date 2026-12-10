@@ -73,6 +73,52 @@ Future<void> _settle() async {
 
 void main() {
   test(
+    'ordinary file recovery pacing is independent of calendar correction',
+    () async {
+      final a = _id(1), b = _id(2);
+      final transport = _RecordingTransport(a);
+      final storage = HiddenVolumeStorage(_memOpener());
+      await storage.open(password: 'a', createIfMissing: true);
+      await storage.upsertContact(
+        Contact(nodeId: b, status: ContactStatus.accepted),
+      );
+      final base = DateTime.utc(2026, 12, 9);
+      var wall = base;
+      var retry = base;
+      final service = MessagingService(
+        transport,
+        storage,
+        now: () => wall,
+        retryNow: () => retry,
+      )..start();
+      addTearDown(service.dispose);
+      await service.sendFile(b, Uint8List(7000), 'resume.bin');
+      await _settle();
+      final tid = (await storage.loadMessages(
+        b.hex,
+      )).firstWhere((m) => m.isFile).id;
+      Future<int> request() async {
+        transport.sends.clear();
+        transport.inject(
+          b,
+          fileNackEnvelope(transferId: tid, missing: null).encode(),
+        );
+        await _settle();
+        return transport.chunksTo(b);
+      }
+
+      expect(await request(), greaterThan(0));
+      wall = base.add(const Duration(days: 3650));
+      retry = base.add(const Duration(seconds: 2));
+      expect(await request(), 0);
+      wall = base.subtract(const Duration(days: 3650));
+      retry = base.add(const Duration(seconds: 3));
+      expect(await request(), greaterThan(0));
+      expect(await request(), 0);
+    },
+  );
+
+  test(
     'a fileNack only re-sends a blob within the REQUESTING peer\'s '
     'conversation — a peer cannot pull another conversation\'s file by id',
     () async {

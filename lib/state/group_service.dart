@@ -1047,9 +1047,12 @@ class GroupService implements ArchiveGroups {
   bool _spaceDiscoveryPublishRunning = false;
   bool _spaceDiscoveryPublishWakeRequested = false;
   bool _spaceDiscoveryChangesBound = false;
-  final Map<String, ({String descriptorHash, int publishedAtMs})>
+  final _spaceDiscoveryPublicationElapsed = startContinuousElapsedClock();
+  @visibleForTesting
+  Duration Function()? debugSpaceDiscoveryPublicationElapsed;
+  final Map<String, ({String descriptorHash, Duration publishedAt})>
   _publishedPublicSpaceDescriptors =
-      <String, ({String descriptorHash, int publishedAtMs})>{};
+      <String, ({String descriptorHash, Duration publishedAt})>{};
   final Map<
     String,
     ({
@@ -2837,11 +2840,13 @@ class GroupService implements ArchiveGroups {
       final payload = publication.discovery;
       final lastPublished =
           _publishedPublicSpaceDescriptors[payload.descriptor.spaceId.hex];
-      final publishNow = DateTime.now().millisecondsSinceEpoch;
+      final publishNow =
+          debugSpaceDiscoveryPublicationElapsed?.call() ??
+          _spaceDiscoveryPublicationElapsed();
       if (!forceHolderRefresh &&
           lastPublished?.descriptorHash == payload.descriptor.descriptorHash &&
-          publishNow - lastPublished!.publishedAtMs <
-              const Duration(minutes: 25).inMilliseconds) {
+          publishNow - lastPublished!.publishedAt <
+              const Duration(minutes: 25)) {
         continue;
       }
       final routes = <SpaceDiscoveryCarrierRoute>[
@@ -2899,7 +2904,7 @@ class GroupService implements ArchiveGroups {
       if (publishedForSpace == records.length) {
         _publishedPublicSpaceDescriptors[payload.descriptor.spaceId.hex] = (
           descriptorHash: payload.descriptor.descriptorHash,
-          publishedAtMs: publishNow,
+          publishedAt: publishNow,
         );
         await _cacheVerifiedPublicFeed(payload.descriptor, publication.feed);
       }

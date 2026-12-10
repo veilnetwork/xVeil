@@ -21580,11 +21580,12 @@ void main() {
       await storage.open(password: 'owner', createIfMissing: true);
       final signer = _DiscoveryFakeSigner(17);
       final transport = _FakeSpaceDiscoveryTransport();
+      var elapsed = Duration.zero;
       final service = GroupService(
         storage,
         signer,
         spaceDiscoveryTransport: transport,
-      );
+      )..debugSpaceDiscoveryPublicationElapsed = () => elapsed;
       addTearDown(service.dispose);
 
       final spaceId = await service.createSpace(
@@ -21711,12 +21712,26 @@ void main() {
       expect(suppressed.spacesPublished, 0);
       expect(transport.records, hasLength(beforeSuppressedRefresh));
 
+      elapsed = const Duration(minutes: 24, seconds: 59);
+      expect(
+        (await service.publishPublicSpaceDiscovery(forceHolderRefresh: false))
+            .spacesPublished,
+        0,
+      );
+      elapsed = const Duration(minutes: 25);
+      expect(
+        (await service.publishPublicSpaceDiscovery(forceHolderRefresh: false))
+            .spacesPublished,
+        1,
+      );
+      final beforeRename = transport.records.length;
+
       expect(await service.renameGroup(spaceId, 'Открытый Сад 2'), isTrue);
       final changed = await service.publishPublicSpaceDiscovery(
         forceHolderRefresh: false,
       );
       expect(changed.spacesPublished, 1);
-      expect(transport.records.length, greaterThan(beforeSuppressedRefresh));
+      expect(transport.records.length, greaterThan(beforeRename));
     },
   );
 

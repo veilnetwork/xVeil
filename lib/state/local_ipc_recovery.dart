@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/continuous_elapsed_clock.dart';
 import '../core/log.dart';
 import '../data/transport/veil_transport.dart';
 import 'app_controller.dart';
@@ -22,13 +23,32 @@ bool hasRecoverableLocalIpcFailure(Map<LocalIpcLane, int?> failures) =>
               entry.key == LocalIpcLane.files),
     );
 
+/// Process-local cooldown, shared by successive stack replacements.
+/// Calendar corrections neither extend it nor shorten it.
+final class LocalIpcRecoveryCooldown {
+  LocalIpcRecoveryCooldown({Duration Function()? elapsed})
+    : _elapsed = elapsed ?? startContinuousElapsedClock();
+
+  final Duration Function() _elapsed;
+  Duration? _lastAttempt;
+  static const interval = Duration(minutes: 2);
+
+  bool tryBegin() {
+    final now = _elapsed();
+    final previous = _lastAttempt;
+    if (previous != null && now - previous < interval) return false;
+    _lastAttempt = now;
+    return true;
+  }
+}
+
 /// A terminal local IPC handle cannot be revived by another overlay redial.
 /// Use the same fenced stack replacement as changes to node settings. Never
 /// restart an all-online roster or interrupt a call automatically.
 final localIpcRecoveryProvider = Provider<void>((ref) {
   Timer? pending;
   Object? attemptedStack;
-  DateTime? lastAttempt;
+  final cooldown = LocalIpcRecoveryCooldown();
   ref.onDispose(() => pending?.cancel());
   ref.listen(localIpcFailuresProvider, (_, next) {
     final failures = next.asData?.value;
@@ -51,13 +71,8 @@ final localIpcRecoveryProvider = Provider<void>((ref) {
       }
       // Repeated terminal failures of replacement transports must not cause
       // a reboot loop. The explicit action remains available in settings.
-      final now = DateTime.now();
-      if (lastAttempt != null &&
-          now.difference(lastAttempt!) < const Duration(minutes: 2)) {
-        return;
-      }
+      if (!cooldown.tryBegin()) return;
       attemptedStack = stack;
-      lastAttempt = now;
       try {
         final recovered = await ref
             .read(appControllerProvider.notifier)

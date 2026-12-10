@@ -1503,3 +1503,27 @@ production settings activation was introduced. The 587-test local regression
 passed (48 existing skipped tests, including native-only cases). The final
 21-test pure fold suite and targeted signed-journal fixture test, including
 reopen on a different injected calendar, passed. Static analysis clean.
+
+### Residual local retransmission and maintenance cooldowns
+
+The legacy small-file NACK path now uses the same elapsed retry clock as
+the other content retries. Its three-second per-file interval and existing
+recipient, consent, expiry and stored-file checks are unchanged. A test of
+a normal interrupted transfer verifies that a ten-year forward calendar
+correction does not shorten the interval, and a backward correction does
+not suppress a permitted continuation after three elapsed seconds.
+
+The local IPC automatic replacement cooldown measures two elapsed minutes
+rather than a wall-clock difference. The existing eligible-lane, live-call,
+session, lifecycle, same-stack and once-per-stack predicates are unchanged.
+This fixes the clock dependency of the cooldown, not all possible causes
+of a failed IPC recovery.
+
+An unchanged public Space descriptor's local 25-minute publication
+suppression now also uses elapsed time. Forced refresh, changed descriptor
+publication and signed carrier validity checks remain unchanged. The
+ordinary publication fixture verifies suppression just before the deadline,
+refresh exactly at it, and immediate publication when the descriptor changes.
+
+All seven focused tests and static analysis passed. No wall clock,
+production seed, authentication rule or release was changed.
