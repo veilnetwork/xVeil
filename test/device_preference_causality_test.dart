@@ -176,6 +176,71 @@ void main() {
     expect(propose([]), isNull);
   });
 
+  test('checkpoint receipts use admitted authors and exact logical state', () {
+    final initial = row();
+    final state = fold([initial]);
+    final proof = DevicePreferenceCheckpointProposal.fromState(
+      state,
+      groupId: group,
+      controlContext: 'd' * 64,
+    )!.withSignature(Uint8List.fromList(List.filled(64, 1)));
+    final same = proof.withSignature(Uint8List.fromList(List.filled(64, 2)));
+    expect(same.receiptId, proof.receiptId);
+    final ack = DevicePreferenceCheckpointAck.forProposal(proof);
+    expect(
+      DevicePreferenceCheckpointAck.fromBody(ack.toBody())?.matches(same),
+      isTrue,
+    );
+    expect(DeviceSyncEvent.fromBody(ack.toBody()), isNull);
+    final encoded = jsonDecode(ack.toBody()) as Map;
+    expect(
+      DevicePreferenceCheckpointAck.fromBody(
+        jsonEncode({...encoded, 'author': 'b' * 64}),
+      ),
+      isNull,
+    );
+    final later = row(author: 'b', value: '0', parents: [initial.id]);
+    final different = DevicePreferenceCheckpointProposal.fromState(
+      fold([initial, later]),
+      groupId: group,
+      controlContext: 'd' * 64,
+    )!;
+    expect(ack.matches(different), isFalse);
+
+    GroupMessage receipt(String author, {String? groupId, String? body}) =>
+        GroupMessage(
+          groupId: NodeId.fromHex(groupId ?? group),
+          author: NodeId.fromHex(author * 64),
+          seq: 1,
+          prevHash: '',
+          body: body ?? ack.toBody(),
+          policyVersion: 1,
+          createdAtMs: base,
+          signature: Uint8List(64),
+        );
+    final required = ['a' * 64, 'b' * 64];
+    DevicePreferenceCheckpointReceipts receipts(List<GroupMessage> rows) =>
+        DevicePreferenceCheckpointReceipts.fromAdmittedRows(
+          proposal: proof,
+          requiredMembers: required,
+          admitted: rows,
+        );
+    final one = receipts([
+      receipt('a'),
+      receipt('a'),
+      receipt('c'),
+      receipt('b', groupId: 'ee' * 32),
+      receipt(
+        'b',
+        body: DevicePreferenceCheckpointAck.forProposal(different).toBody(),
+      ),
+    ]);
+    expect(one.acknowledgedMembers, {required.first});
+    expect(one.missingMembers, {required.last});
+    expect(one.isComplete, isFalse);
+    expect(receipts([receipt('a'), receipt('b')]).isComplete, isTrue);
+  });
+
   test('stored checkpoint codec preserves its canonical owner evidence', () {
     final root = row();
     final left = row(author: 'b', value: '0', parents: [root.id]);

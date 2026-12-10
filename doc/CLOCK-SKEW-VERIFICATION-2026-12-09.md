@@ -1845,3 +1845,29 @@ passed; the final 25 focused tests and static analysis also passed.
 These synthetic calendar stamps do **not** change actual OS wall clocks
 or test the complete network protocol at those offsets. No primary xVeil
 app/profile, real certificate time, production seed, or release changed.
+
+### Durable per-device presentation checkpoint receipts
+
+A bounded canonical receipt now identifies the exact current stored owner
+checkpoint. The sender identity comes only from the existing admitted
+journal row. The receipt does not contain a writer-selected version or
+calendar timestamp. The projection requires all current linked devices
+from the validated control log, excluding the sovereign authority itself.
+A member that has not received the full state remains required. Each
+stand-only writer revalidates the full graph and owner proof, appends its
+own receipt under the existing mutation lock, and uses the same
+post-commit readback gates as the checkpoint writer. A repeated receipt
+is idempotent. The old v1 settings fold is unchanged.
+
+Two linked storage fixtures at ±10 years verified failed writes,
+idempotence, one offline member preventing completion, convergence after
+ordinary snapshot delivery, compaction and reopening. A new edit
+invalidates prior receipts; adding and removing a device changes the
+proof context even when the roster returns to its old members. Old
+group-specific evidence is not moved to a recreated registry. All
+617 selected causal fold, group-service and device-sync tests passed
+(48 existing skips); analyzer clean. These receipts are not a generation
+barrier or authority to prune history: later edits remain allowed, and
+a verified switch retaining concurrent writes is still required before
+production activation. No system clock, device profile, seed or release
+was changed.

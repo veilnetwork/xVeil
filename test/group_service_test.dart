@@ -15261,6 +15261,185 @@ void main() {
     },
   );
 
+  test(
+    'checkpoint receipts require each linked device after durable convergence',
+    () async {
+      final firstStore = _ControlledGroupWriteStorage();
+      final secondStore = FakeHvContainer().storage();
+      await firstStore.open(password: 'pw', createIfMissing: true);
+      await secondStore.open(password: 'pw', createIfMissing: true);
+      addTearDown(firstStore.close);
+      addTearDown(secondStore.close);
+      final base = DateTime.utc(2026, 12, 9).millisecondsSinceEpoch;
+      final decade = const Duration(days: 3650).inMilliseconds;
+      var wall = base + decade;
+      final primary = GroupService(firstStore, _FakeSigner(owner))
+        ..debugWallClockMs = () => wall;
+      final secondary = GroupService(secondStore, _FakeSigner(bob))
+        ..debugWallClockMs = () => base - decade;
+      addTearDown(primary.dispose);
+      addTearDown(secondary.dispose);
+      expect(await primary.linkDevice(bob, sovereign: sovereign), isTrue);
+      final gid = NodeId.fromHex((await primary.deviceGroupIdHex())!);
+      Future<void> exchange(GroupService from, GroupService to) async {
+        expect(
+          await to.ingestSnapshot(from.snapshotJson((await from.load(gid))!)),
+          isTrue,
+        );
+      }
+
+      expect(
+        await primary.appendDraftDevicePreferenceRevision('locale', 'ru'),
+        isTrue,
+      );
+      expect(
+        await primary.appendDraftDevicePreferenceCheckpointAck('locale'),
+        isFalse,
+      );
+      final proof = (await primary.appendDraftDevicePreferenceCheckpoint(
+        'locale',
+        sovereign,
+      ))!;
+      final initial = (await primary
+          .readDraftDevicePreferenceCheckpointReceipts('locale'))!;
+      expect(initial.requiredMembers, {owner.hex, bob.hex});
+      expect(initial.missingMembers, initial.requiredMembers);
+      expect(initial.isComplete, isFalse);
+      firstStore.failNextGroupWrite = true;
+      expect(
+        await primary.appendDraftDevicePreferenceCheckpointAck('locale'),
+        isFalse,
+      );
+      expect(
+        (await primary.readDraftDevicePreferenceCheckpointReceipts(
+          'locale',
+        ))!.acknowledgedMembers,
+        isEmpty,
+      );
+      expect(
+        await primary.appendDraftDevicePreferenceCheckpointAck('locale'),
+        isTrue,
+      );
+      final count = (await primary.messagesOf(
+        gid,
+        applyLocalRetention: false,
+      )).length;
+      expect(
+        await primary.appendDraftDevicePreferenceCheckpointAck('locale'),
+        isTrue,
+      );
+      expect(
+        (await primary.messagesOf(gid, applyLocalRetention: false)).length,
+        count,
+      );
+      expect(
+        (await primary.readDraftDevicePreferenceCheckpointReceipts(
+          'locale',
+        ))!.missingMembers,
+        {bob.hex},
+      );
+      await exchange(primary, secondary);
+      expect(await secondary.adoptDeviceGroup(gid), isTrue);
+      expect(
+        (await secondary.readDraftDevicePreferenceCheckpointReceipts(
+          'locale',
+        ))!.missingMembers,
+        {bob.hex},
+      );
+      expect(
+        await secondary.appendDraftDevicePreferenceCheckpointAck('locale'),
+        isTrue,
+      );
+      expect(
+        (await secondary.readDraftDevicePreferenceCheckpointReceipts(
+          'locale',
+        ))!.isComplete,
+        isTrue,
+      );
+      await exchange(secondary, primary);
+      expect(
+        (await primary.readDraftDevicePreferenceCheckpointReceipts(
+          'locale',
+        ))!.isComplete,
+        isTrue,
+      );
+      wall = base - decade;
+      expect(await primary.compactStateLogs(gid), isNotNull);
+      final reopened = GroupService(firstStore, _FakeSigner(owner))
+        ..debugWallClockMs = () => base;
+      addTearDown(reopened.dispose);
+      final restored = (await reopened
+          .readDraftDevicePreferenceCheckpointReceipts('locale'))!;
+      expect(restored.isComplete, isTrue);
+      expect(restored.proposal.receiptId, proof.receiptId);
+      expect(
+        await secondary.appendDraftDevicePreferenceRevision('locale', 'en'),
+        isTrue,
+      );
+      expect(
+        await secondary.readDraftDevicePreferenceCheckpointReceipts('locale'),
+        isNull,
+      );
+      expect(
+        await secondary.appendDraftDevicePreferenceCheckpointAck('locale'),
+        isFalse,
+      );
+      await exchange(secondary, reopened);
+      expect(
+        await reopened.readDraftDevicePreferenceCheckpointReceipts('locale'),
+        isNull,
+      );
+      final next = (await reopened.appendDraftDevicePreferenceCheckpoint(
+        'locale',
+        sovereign,
+      ))!;
+      final nextReceipts = (await reopened
+          .readDraftDevicePreferenceCheckpointReceipts('locale'))!;
+      expect(next.receiptId, isNot(proof.receiptId));
+      expect(nextReceipts.acknowledgedMembers, isEmpty);
+      expect(await reopened.linkDevice(carol, sovereign: sovereign), isTrue);
+      expect(
+        await reopened.readDraftDevicePreferenceCheckpointReceipts('locale'),
+        isNull,
+      );
+      expect(
+        await reopened.appendDraftDevicePreferenceCheckpoint(
+          'locale',
+          sovereign,
+        ),
+        isNotNull,
+      );
+      final changedMembers = (await reopened
+          .readDraftDevicePreferenceCheckpointReceipts('locale'))!;
+      expect(changedMembers.requiredMembers, {owner.hex, bob.hex, carol.hex});
+      expect(changedMembers.missingMembers, changedMembers.requiredMembers);
+      expect(await reopened.revokeDevice(carol, sovereign: sovereign), isTrue);
+      expect(
+        await reopened.readDraftDevicePreferenceCheckpointReceipts('locale'),
+        isNull,
+      );
+      expect(
+        await reopened.appendDraftDevicePreferenceCheckpoint(
+          'locale',
+          sovereign,
+        ),
+        isNotNull,
+      );
+      final removed = (await reopened.readDraftDevicePreferenceCheckpointReceipts(
+        'locale',
+      ))!;
+      expect(removed.requiredMembers, {owner.hex, bob.hex});
+      expect(removed.acknowledgedMembers, isEmpty);
+      // Even returning to the same roster is a different owner-control
+      // history. Old receipts do not certify that new context.
+      expect(removed.proposal.receiptId, isNot(next.receiptId));
+      expect(
+        (await reopened.devicePreferenceCausalState('locale')).admittedCount,
+        2,
+      );
+    },
+  );
+
   test('validated journal reports a deferred ordinary setting after clock correction',
       () async {
     final storage = FakeHvContainer().storage();

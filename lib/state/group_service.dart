@@ -22343,7 +22343,8 @@ class GroupService implements ArchiveGroups {
         if (DevicePreferenceChange.fromBody(old.body) != null) {
           hasCausal = true;
         } else if (DevicePreferenceCheckpointProposal.fromBody(old.body) ==
-            null) {
+                null &&
+            DevicePreferenceCheckpointAck.fromBody(old.body) == null) {
           migratedMessages.add(resign(old, old.body));
         }
         // A checkpoint names its original group, exact control context,
@@ -23798,7 +23799,7 @@ class GroupService implements ArchiveGroups {
     String key,
     SovereignGroupSigner sovereign,
   ) async {
-    return _withDevicePreferenceCheckpoint(key, (bundle, proposal, _, _) {
+    return _withDevicePreferenceCheckpoint(key, (bundle, _, proposal, _, _) {
       return _signDevicePreferenceProposal(
         bundle.manifest,
         proposal,
@@ -23814,6 +23815,7 @@ class GroupService implements ArchiveGroups {
   ) async =>
       await _withDevicePreferenceCheckpoint(proposal.key, (
         bundle,
+        _,
         fresh,
         _,
         _,
@@ -23859,7 +23861,7 @@ class GroupService implements ArchiveGroups {
   readDraftDevicePreferenceCheckpoint(String key) =>
       _withDevicePreferenceCheckpoint(
         key,
-        (bundle, fresh, admitted, _) => _currentStoredPreferenceCheckpoint(
+        (bundle, _, fresh, admitted, _) => _currentStoredPreferenceCheckpoint(
           bundle.manifest,
           fresh,
           admitted,
@@ -23879,6 +23881,7 @@ class GroupService implements ArchiveGroups {
     try {
       return await _withDevicePreferenceCheckpoint(key, (
         bundle,
+        _,
         fresh,
         admitted,
         current,
@@ -23902,48 +23905,153 @@ class GroupService implements ArchiveGroups {
           broadcast: false,
         );
         if (!appended || !current()) return null;
-        final committed = await load(bundle.manifest.groupId);
-        if (committed == null || !current()) return null;
-        final rows = await _messagesOfBundle(
-          committed,
-          applyLocalRetention: false,
+        final observed = await _readDevicePreferenceCheckpointAfterAppend(
+          bundle.manifest.groupId,
+          fresh,
+          current,
         );
-        if (!current() || !_validManifest(committed.manifest)) return null;
-        final folded = foldControlLog(
-          owner: committed.manifest.owner,
-          entries: committed.control,
-          verify: (e) => _validControlFor(committed.manifest, e),
-          initialName: committed.manifest.name,
-        );
-        if (folded.rejected.isNotEmpty ||
-            folded.state.isDeleted ||
-            !folded.state.isMember(_signer.selfId)) {
-          return null;
-        }
-        final observed = _preferenceCheckpointForState(
-          committed.manifest,
-          folded,
-          DevicePreferenceCausalFold.fold(
-            key,
-            rows
-                .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
-                .whereType<AdmittedDevicePreferenceRevision>(),
-            groupId: committed.manifest.groupId.hex,
-          ),
-        );
-        if (observed == null ||
-            !_listEquals(fresh.canonicalBytes(), observed.canonicalBytes())) {
-          return null;
-        }
-        return _currentStoredPreferenceCheckpoint(
-          committed.manifest,
-          observed,
-          rows,
-        );
+        return observed?.proof;
       });
     } catch (_) {
       return null;
     }
+  }
+
+  /// Receipts are tied to the owner-authorized control context. The sovereign
+  /// signing authority is not a linked device and cannot satisfy a device's
+  /// receipt. Require every device in the current validated group membership,
+  /// even if a member is offline. No history is removed by this projection.
+  DevicePreferenceCheckpointReceipts _checkpointReceipts(
+    GroupBundle bundle,
+    GroupFoldResult folded,
+    DevicePreferenceCheckpointProposal proof,
+    Iterable<GroupMessage> admitted,
+  ) => DevicePreferenceCheckpointReceipts.fromAdmittedRows(
+    proposal: proof,
+    requiredMembers: [
+      for (final member in folded.state.members.values)
+        if (member.nodeId != bundle.manifest.owner) member.nodeId.hex,
+    ],
+    admitted: admitted,
+  );
+
+  Future<DevicePreferenceCheckpointReceipts?>
+  readDraftDevicePreferenceCheckpointReceipts(String key) =>
+      _withDevicePreferenceCheckpoint(key, (
+        bundle,
+        folded,
+        fresh,
+        admitted,
+        _,
+      ) {
+        final proof = _currentStoredPreferenceCheckpoint(
+          bundle.manifest,
+          fresh,
+          admitted,
+        );
+        return proof == null
+            ? null
+            : _checkpointReceipts(bundle, folded, proof, admitted);
+      });
+
+  /// Stand-only receipt writer. Each device must have the full current
+  /// admitted graph and a matching stored owner proof before doing an
+  /// idempotent durable acknowledgement under its own signed journal writer.
+  /// A receipt never changes the setting or authorizes compaction.
+  @visibleForTesting
+  Future<bool> appendDraftDevicePreferenceCheckpointAck(String key) async {
+    try {
+      return await _withDevicePreferenceCheckpoint(key, (
+            bundle,
+            folded,
+            fresh,
+            admitted,
+            current,
+          ) async {
+            final proof = _currentStoredPreferenceCheckpoint(
+              bundle.manifest,
+              fresh,
+              admitted,
+            );
+            if (proof == null || !current()) return false;
+            final receipts = _checkpointReceipts(
+              bundle,
+              folded,
+              proof,
+              admitted,
+            );
+            final self = _signer.selfId.hex;
+            if (!receipts.requiredMembers.contains(self)) return false;
+            if (receipts.acknowledgedMembers.contains(self)) return true;
+            final ack = DevicePreferenceCheckpointAck.forProposal(proof);
+            if (!await _postMessage(
+                  bundle.manifest.groupId,
+                  ack.toBody(),
+                  broadcast: false,
+                ) ||
+                !current()) {
+              return false;
+            }
+            final observed = await _readDevicePreferenceCheckpointAfterAppend(
+              bundle.manifest.groupId,
+              fresh,
+              current,
+            );
+            return observed != null &&
+                _checkpointReceipts(
+                  observed.bundle,
+                  observed.folded,
+                  observed.proof,
+                  observed.admitted,
+                ).acknowledgedMembers.contains(self);
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The caller already owns this group's serialized mutation lock.
+  Future<
+    ({
+      GroupBundle bundle,
+      GroupFoldResult folded,
+      DevicePreferenceCheckpointProposal proof,
+      List<GroupMessage> admitted,
+    })?
+  >
+  _readDevicePreferenceCheckpointAfterAppend(
+    NodeId groupId,
+    DevicePreferenceCheckpointProposal expected,
+    bool Function() current,
+  ) async {
+    final view = await _readCurrentDevicePreferenceState(
+      groupId,
+      expected.key,
+      current,
+    );
+    if (view == null) return null;
+    final observed = _preferenceCheckpointForState(
+      view.bundle.manifest,
+      view.folded,
+      view.state,
+    );
+    if (observed == null ||
+        !_listEquals(expected.canonicalBytes(), observed.canonicalBytes())) {
+      return null;
+    }
+    final proof = _currentStoredPreferenceCheckpoint(
+      view.bundle.manifest,
+      observed,
+      view.admitted,
+    );
+    if (proof == null || !current()) return null;
+    return (
+      bundle: view.bundle,
+      folded: view.folded,
+      proof: proof,
+      admitted: view.admitted,
+    );
   }
 
   bool _verifyDevicePreferenceProposal(
@@ -23961,6 +24069,7 @@ class GroupService implements ArchiveGroups {
     String key,
     FutureOr<T?> Function(
       GroupBundle,
+      GroupFoldResult,
       DevicePreferenceCheckpointProposal,
       List<GroupMessage>,
       bool Function(),
@@ -23979,7 +24088,7 @@ class GroupService implements ArchiveGroups {
       state,
     );
     if (proposal == null || !current()) return null;
-    return inspect(bundle, proposal, admitted, current);
+    return inspect(bundle, folded, proposal, admitted, current);
   });
 
   DevicePreferenceCheckpointProposal? _preferenceCheckpointForState(
@@ -24027,42 +24136,73 @@ class GroupService implements ArchiveGroups {
         _devicePublicationEpoch == epoch &&
         _devicePublicationPending == null &&
         _deviceGidCache == hex;
-    return _serialized(NodeId.fromHex(hex), () async {
-      if (!current()) return null;
-      final bundle = await load(NodeId.fromHex(hex));
-      if (bundle == null || !current()) return null;
-      final manifest = bundle.manifest;
-      if (!manifest.isSovereignDevice ||
-          manifest.groupId.hex != hex ||
-          !_validManifest(manifest)) {
-        return null;
-      }
-      final folded = foldControlLog(
-        owner: manifest.owner,
-        entries: bundle.control,
-        verify: (e) => _validControlFor(manifest, e),
-        initialName: manifest.name,
-      );
-      if (folded.rejected.isNotEmpty ||
-          folded.state.isDeleted ||
-          !folded.state.isMember(_signer.selfId)) {
-        return null;
-      }
-      final messages = await _messagesOfBundle(
-        bundle,
-        applyLocalRetention: false,
-        controlState: folded.state,
-      );
-      if (!current()) return null;
-      final state = DevicePreferenceCausalFold.fold(
+    final groupId = NodeId.fromHex(hex);
+    return _serialized(groupId, () async {
+      final view = await _readCurrentDevicePreferenceState(
+        groupId,
         key,
-        messages
-            .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
-            .whereType<AdmittedDevicePreferenceRevision>(),
-        groupId: hex,
+        current,
       );
-      return inspect(bundle, folded, state, messages, current);
+      if (view == null) return null;
+      return inspect(
+        view.bundle,
+        view.folded,
+        view.state,
+        view.admitted,
+        current,
+      );
     });
+  }
+
+  /// Read one validated group view under its existing mutation lock; both
+  /// initial inspection and post-commit readback use the identical gates.
+  Future<
+    ({
+      GroupBundle bundle,
+      GroupFoldResult folded,
+      DevicePreferenceCausalState state,
+      List<GroupMessage> admitted,
+    })?
+  >
+  _readCurrentDevicePreferenceState(
+    NodeId groupId,
+    String key,
+    bool Function() current,
+  ) async {
+    if (!current()) return null;
+    final bundle = await load(groupId);
+    if (bundle == null || !current()) return null;
+    final manifest = bundle.manifest;
+    if (!manifest.isSovereignDevice ||
+        manifest.groupId != groupId ||
+        !_validManifest(manifest)) {
+      return null;
+    }
+    final folded = foldControlLog(
+      owner: manifest.owner,
+      entries: bundle.control,
+      verify: (e) => _validControlFor(manifest, e),
+      initialName: manifest.name,
+    );
+    if (folded.rejected.isNotEmpty ||
+        folded.state.isDeleted ||
+        !folded.state.isMember(_signer.selfId)) {
+      return null;
+    }
+    final messages = await _messagesOfBundle(
+      bundle,
+      applyLocalRetention: false,
+      controlState: folded.state,
+    );
+    if (!current()) return null;
+    final state = DevicePreferenceCausalFold.fold(
+      key,
+      messages
+          .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
+          .whereType<AdmittedDevicePreferenceRevision>(),
+      groupId: groupId.hex,
+    );
+    return (bundle: bundle, folded: folded, state: state, admitted: messages);
   }
 
   /// Every validated device-sync row with its signed message author retained.

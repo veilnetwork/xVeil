@@ -2,6 +2,8 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
+
 import 'group_message.dart';
 
 /// A versioned, calendar-independent payload for presentation preferences.
@@ -246,6 +248,10 @@ final class DevicePreferenceCheckpointProposal {
     ),
   );
 
+  /// Equivalent owner proofs of the same exact state have one receipt ID,
+  /// including when the signature algorithm produces different signatures.
+  String get receiptId => crypto.sha256.convert(canonicalBytes()).toString();
+
   static const int maxSignatureBytes = 16384;
   static const int maxBodyBytes = 32768;
 
@@ -368,6 +374,150 @@ final class DevicePreferenceCheckpointProposal {
         frontier: frontier,
         signature: signature,
       );
+}
+
+/// One device acknowledges that it has independently validated the exact
+/// current owner checkpoint and graph. The enclosing admitted journal row,
+/// NOT a field in this body, identifies the acknowledging device.
+final class DevicePreferenceCheckpointAck {
+  DevicePreferenceCheckpointAck._({
+    required this.groupId,
+    required this.controlContext,
+    required this.key,
+    required this.checkpointId,
+  });
+
+  final String groupId;
+  final String controlContext;
+  final String key;
+  final String checkpointId;
+
+  factory DevicePreferenceCheckpointAck.forProposal(
+    DevicePreferenceCheckpointProposal proposal,
+  ) => DevicePreferenceCheckpointAck._(
+    groupId: proposal.groupId,
+    controlContext: proposal.controlContext,
+    key: proposal.key,
+    checkpointId: proposal.receiptId,
+  );
+
+  bool matches(DevicePreferenceCheckpointProposal proposal) =>
+      groupId == proposal.groupId &&
+      controlContext == proposal.controlContext &&
+      key == proposal.key &&
+      checkpointId == proposal.receiptId;
+
+  String toBody() => jsonEncode({
+    'v': 2,
+    'k': 'preferenceCheckpointAck',
+    'id': key,
+    'p': {
+      'group': groupId,
+      'context': controlContext,
+      'checkpoint': checkpointId,
+    },
+  });
+
+  static DevicePreferenceCheckpointAck? fromBody(String body) {
+    if (body.length > 512 || utf8.encode(body).length > 512) return null;
+    try {
+      final data = jsonDecode(body);
+      if (data is! Map ||
+          data.length != 4 ||
+          data['v'] is! int ||
+          data['v'] != 2 ||
+          data['k'] != 'preferenceCheckpointAck' ||
+          data['id'] is! String ||
+          !DevicePreferenceChange.presentationKeys.contains(data['id']) ||
+          data['p'] is! Map) {
+        return null;
+      }
+      final payload = data['p'] as Map;
+      final group = payload['group'];
+      final context = payload['context'];
+      final checkpoint = payload['checkpoint'];
+      if (payload.length != 3 ||
+          group is! String ||
+          !DevicePreferenceChange._hash.hasMatch(group) ||
+          context is! String ||
+          !DevicePreferenceChange._hash.hasMatch(context) ||
+          checkpoint is! String ||
+          !DevicePreferenceChange._hash.hasMatch(checkpoint)) {
+        return null;
+      }
+      final ack = DevicePreferenceCheckpointAck._(
+        groupId: group,
+        controlContext: context,
+        checkpointId: checkpoint,
+        key: data['id'] as String,
+      );
+      return ack.toBody() == body ? ack : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static DevicePreferenceCheckpointAck? fromAdmittedRow(GroupMessage row) {
+    final ack = fromBody(row.body);
+    if (ack == null ||
+        row.groupId.hex != ack.groupId ||
+        row.seq < 0 ||
+        row.attachment != null ||
+        row.replyTo != null ||
+        row.editOf != null ||
+        row.deleteOf != null ||
+        row.customEmoji.isNotEmpty ||
+        row.channelId != null ||
+        row.spacePostId != null) {
+      return null;
+    }
+    return ack;
+  }
+}
+
+/// Durable receipts are evidence of convergence only, not permission to
+/// discard rows or suppress changes. An offline member remains required.
+final class DevicePreferenceCheckpointReceipts {
+  DevicePreferenceCheckpointReceipts._(
+    this.proposal,
+    Set<String> required,
+    Set<String> acknowledged,
+  ) : requiredMembers = Set.unmodifiable(required),
+      acknowledgedMembers = Set.unmodifiable(acknowledged);
+
+  factory DevicePreferenceCheckpointReceipts.fromAdmittedRows({
+    required DevicePreferenceCheckpointProposal proposal,
+    required Iterable<String> requiredMembers,
+    required Iterable<GroupMessage> admitted,
+  }) {
+    final required = requiredMembers.toSet();
+    final acknowledged = <String>{};
+    final expected = DevicePreferenceCheckpointAck.forProposal(
+      proposal,
+    ).toBody();
+    for (final row in admitted) {
+      final author = row.author.hex;
+      if (required.contains(author) &&
+          !acknowledged.contains(author) &&
+          row.body == expected &&
+          DevicePreferenceCheckpointAck.fromAdmittedRow(row) != null) {
+        acknowledged.add(author);
+      }
+    }
+    return DevicePreferenceCheckpointReceipts._(
+      proposal,
+      required,
+      acknowledged,
+    );
+  }
+
+  final DevicePreferenceCheckpointProposal proposal;
+  final Set<String> requiredMembers;
+  final Set<String> acknowledgedMembers;
+
+  Set<String> get missingMembers =>
+      requiredMembers.difference(acknowledgedMembers);
+  bool get isComplete => requiredMembers.isNotEmpty && missingMembers.isEmpty;
 }
 
 /// Bounded causal graph, evaluated only over validated local journal rows.

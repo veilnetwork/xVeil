@@ -62,8 +62,20 @@ of records is not treated as a usable state by silently truncating history.
    retains the unknown draft checkpoint kind along with its ancestors; old
    group-specific proofs remain in the retired source during registry
    recreation. The production bridge still does not emit or apply checkpoints.
-   Per-member acknowledgement, a safely bounded replacement root, retention
-   and compatibility gating remain necessary before activation.
+   Durable per-device receipts now name the exact canonical proof, including
+   its group and accepted control context. The required roster is the
+   validated linked-device membership (not the sovereign signing authority).
+   Each device independently checks the complete admitted graph and stored
+   owner proof before writing its own receipt through the serialized journal.
+   A missing offline member stays required. Duplicates count once, failed
+   writes do not count, and an ordinary new edit or any membership change
+   invalidates the previous receipt set, even if the roster later returns
+   to the same members. This is evidence of convergence, not a barrier:
+   a device can still write an ordinary edit after acknowledging. Before
+   replacing ancestors, establish a verified generation-transition barrier
+   that cannot lose an edit made between a receipt and the switch, including
+   durable pending local choices. A safely bounded replacement root,
+   retention, and compatibility gating remain necessary before activation.
 2. Establish a compatible version boundary for the device group. Older clients
    do not recognize the draft kind. The forward-compatible compactor keeps
    unknown rows, but an older registry-recreation path can re-sign rows without
