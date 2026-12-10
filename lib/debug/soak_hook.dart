@@ -13,6 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:veil_flutter/veil_flutter.dart' as veil;
 
 import '../core/ids.dart';
+import '../core/continuous_elapsed_clock.dart';
 import '../core/diagnostic_journal.dart';
 import 'build_identity.dart';
 import '../crypto/blake3.dart';
@@ -1498,8 +1499,9 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
     final timeoutMs =
         int.tryParse(req.uri.queryParameters['timeout_ms']?.trim() ?? '') ??
         60000;
-    final deadline = DateTime.now().add(Duration(milliseconds: timeoutMs));
-    while (mounted && DateTime.now().isBefore(deadline)) {
+    final elapsed = startContinuousElapsedClock();
+    final timeout = Duration(milliseconds: timeoutMs);
+    while (mounted && elapsed() < timeout) {
       final state = ref.read(appControllerProvider);
       if (state.phase == AppPhase.ready) {
         return _json(req, {
@@ -6680,8 +6682,9 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
     final timeoutMs =
         int.tryParse(req.uri.queryParameters['timeout_ms']?.trim() ?? '') ??
         120000;
-    final deadline = DateTime.now().add(Duration(milliseconds: timeoutMs));
-    while (mounted && DateTime.now().isBefore(deadline)) {
+    final elapsed = startContinuousElapsedClock();
+    final timeout = Duration(milliseconds: timeoutMs);
+    while (mounted && elapsed() < timeout) {
       state = ref.read(appControllerProvider);
       if (state.phase == AppPhase.ready) {
         return _json(req, {
@@ -6799,10 +6802,10 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
       }
     }
     final timeout = _timeout(req, defaultMs: 120000);
-    final deadline = DateTime.now().add(timeout);
-    var nextReofferAt = DateTime.now().add(const Duration(seconds: 2));
-    var nextStreamProbeAt = DateTime.now().add(const Duration(seconds: 1));
-    while (mounted && DateTime.now().isBefore(deadline)) {
+    final elapsed = startContinuousElapsedClock();
+    var nextReofferAt = const Duration(seconds: 2);
+    var nextStreamProbeAt = const Duration(seconds: 1);
+    while (mounted && elapsed() < timeout) {
       final found = await _findContentOffer(cid, peer: peer);
       if (found != null) {
         return _json(req, {
@@ -6813,8 +6816,8 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
           'downloaded': found.downloaded,
         });
       }
-      final now = DateTime.now();
-      if (peer != null && !now.isBefore(nextStreamProbeAt)) {
+      final now = elapsed();
+      if (peer != null && now >= nextStreamProbeAt) {
         if (await ref
             .read(messagingServiceProvider)
             .resolveContentOfferViaStream(peer, cid)) {
@@ -6830,11 +6833,11 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
             });
           }
         }
-        nextStreamProbeAt = now.add(const Duration(seconds: 10));
+        nextStreamProbeAt = now + const Duration(seconds: 10);
       }
-      if (!now.isBefore(nextReofferAt)) {
+      if (now >= nextReofferAt) {
         await _pokeContentReoffer(cid, peer: peer);
-        nextReofferAt = now.add(const Duration(seconds: 5));
+        nextReofferAt = now + const Duration(seconds: 5);
       }
       await Future<void>.delayed(const Duration(milliseconds: 250));
     }
@@ -7742,8 +7745,8 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
     }
     final r = await ctrl.compactStorage(password);
     // Wait for the app to come back to ready (compaction tears down + reopens).
-    final deadline = DateTime.now().add(const Duration(seconds: 120));
-    while (mounted && DateTime.now().isBefore(deadline)) {
+    final elapsed = startContinuousElapsedClock();
+    while (mounted && elapsed() < const Duration(seconds: 120)) {
       if (ref.read(appControllerProvider).phase == AppPhase.ready) break;
       await Future<void>.delayed(const Duration(milliseconds: 200));
     }

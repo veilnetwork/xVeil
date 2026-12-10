@@ -1994,3 +1994,43 @@ original display timestamp, and verified the legacy and different-boot
 fallback. All 76 selected compaction policy, settings, scope, dialog and
 route tests passed; analyzer clean. No compaction operation, actual OS
 clock, user profile or release was changed.
+
+### Diagnostic stand wait budgets and current combined regression
+
+The debug-only readiness, unlock-completion, content-offer polling,
+post-compaction readiness and UI semantics waiting loops no longer compare
+wall-clock deadlines. Their original budgets and content retry intervals
+are measured with the continuous elapsed clock. Access/feature gates and
+the application protocol are unchanged. This prevents the test driver
+itself from producing an early timeout or postponing its next poll after
+a wall-clock correction. All 56 selected diagnostic hook, UI driver and
+elapsed-clock tests passed; analyzer clean. The clock reader tests
+exercise the elapsed fallback; the adjacent hook tests do not drive
+actual OS-calendar movement in those individual loops.
+
+A combined current-source regression selected clock-related test names
+across 49 unit-test candidate files and passed 347 tests (no skips).
+This is an additional targeted convergence check, not a whole-repository
+test run. The call-journal and receipt/cache changes also have the
+broader individual suites recorded above.
+
+Verified both clean dependency checkouts at Veil
+`fa387ac0e96ac641c83dd3f185c6a07fb1cc849c` and hidden-volume
+`580232baeac6d2c5cf6a7885f1ab8244bae87489`, and all four prior
+native artifact SHA-256 values immediately before re-running the real
+local-relay signaling and file stands from the current Dart source.
+Both tests completed successfully in 122 seconds. The signaling test
+passed all 14 signed offsets with exactly-once acknowledged text in
+both directions and audio/video ringing and cancellation (29 messages
+and 29 signaling exchanges including the reference). The separate
+process file stand passed all 29 transfers of 256 KiB with exact byte
+comparison. All eight owned relay/worker PIDs exited; no matching
+test process remained. These tests inject application calendar values,
+not actual OS calendar values; the preceding native media and physical
+platform clock-reader tests remain separate evidence.
+
+The remaining signed lifetime policies (including group-call freshness
+and native credentials) still need trustworthy absolute-time evidence;
+this combined run does not satisfy independent OS-clock verification
+of those policies. Draft causal presentation settings remain inactive.
+No production deployment or release was performed.

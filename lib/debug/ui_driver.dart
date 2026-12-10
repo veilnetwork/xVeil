@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../core/log.dart';
+import '../core/continuous_elapsed_clock.dart';
 
 /// Maximum raw RGBA surface allocated for one debug screenshot.
 ///
@@ -133,8 +134,8 @@ class UiDriver {
     Duration timeout = const Duration(seconds: 3),
   }) async {
     _semanticsHandle ??= SemanticsBinding.instance.ensureSemantics();
-    final deadline = DateTime.now().add(timeout);
-    while (DateTime.now().isBefore(deadline)) {
+    final elapsed = startContinuousElapsedClock();
+    while (elapsed() < timeout) {
       final owner = _semanticsOwner();
       if (owner?.rootSemanticsNode != null) return owner;
       WidgetsBinding.instance.scheduleFrame();
