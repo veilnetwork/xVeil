@@ -9,6 +9,7 @@ import 'package:xveil/domain/media_playback_queue.dart';
 import 'package:xveil/domain/range_source.dart';
 import 'package:xveil/state/media_library_repository.dart';
 import 'support/music_tag_fixture.dart';
+import 'support/clock_stand_cases.dart';
 
 class _Storage implements Storage {
   @override
@@ -429,6 +430,134 @@ void main() {
     final restored = MediaLibrarySnapshot.fromJson(old);
     expect(restored.queues, isEmpty);
     expect(restored.optionsFor(LibraryMediaKind.audio).shuffle, isFalse);
+  });
+
+  test(
+    'playback order and cap survive clock corrections and reopening',
+    () async {
+      final storage = _Storage();
+      final reference = DateTime.utc(2026, 12, 10);
+      var wall = reference;
+      // A v1 catalogue with 1000 old calendar-only rows.
+      final legacy = MediaLibrarySnapshot(
+        history: {
+          for (var i = 0; i < 1000; i++)
+            'cloud:legacy-$i': LibraryPlaybackMark(
+              contentId: 'a' * 64,
+              positionMs: 1,
+              durationMs: 1000,
+              playedAtMs: reference.millisecondsSinceEpoch + i,
+            ),
+        },
+      );
+      await storage.storeFile(
+        mediaLibraryIndexId,
+        Uint8List.fromList(utf8.encode(jsonEncode(legacy.toJson()))),
+      );
+      LibraryMediaItem item(String key) => LibraryMediaItem(
+        key: 'cloud:$key',
+        kind: LibraryMediaKind.video,
+        source: LibraryMediaSource.cloud,
+        title: '$key.mp4',
+        size: 1000,
+        modifiedAtMs: 1,
+        contentId: 'b' * 64,
+      );
+      var repo = MediaLibraryRepository(storage, wallClock: () => wall);
+      final updates = <LibraryMediaItem>[];
+      final dates = <int>[];
+      for (final offset in clockStandOffsets) {
+        wall = reference.add(Duration(seconds: offset));
+        final row = item('new-${updates.length}');
+        updates.add(row);
+        dates.add(wall.millisecondsSinceEpoch);
+        await repo.recordPlayback(row, 250, 1000);
+      }
+      await repo.close();
+      // Preserve actual calendar presentation, even when it is before 1970.
+      wall = DateTime.utc(1960);
+      repo = MediaLibraryRepository(storage, wallClock: () => wall);
+      final latest = item('legacy-999');
+      await repo.recordPlayback(latest, 500, 1000);
+      final snapshot = await repo.read();
+      expect(snapshot.history, hasLength(1000));
+      expect(
+        snapshot.history[latest.key]?.playedAtMs,
+        wall.millisecondsSinceEpoch,
+      );
+      expect(snapshot.resumePositionMs(latest), 500);
+      for (var i = 0; i < updates.length; i++) {
+        final mark = snapshot.history[updates[i].key]!;
+        expect(mark.sequence, i + 1);
+        expect(mark.playedAtMs, dates[i]);
+        expect(snapshot.resumePositionMs(updates[i]), 250);
+        expect(
+          compareLibraryPlaybackRecency(snapshot.history[latest.key], mark),
+          greaterThan(0),
+        );
+      }
+      expect(snapshot.history['cloud:legacy-0'], isNull);
+      final local = await repo.importLocal(
+        name: 'local.mp4',
+        source: source(100),
+      );
+      expect(local.modifiedAtMs, wall.millisecondsSinceEpoch);
+      await repo.close();
+      repo = MediaLibraryRepository(storage);
+      expect(
+        (await repo.read()).local.single.modifiedAtMs,
+        wall.millisecondsSinceEpoch,
+      );
+      expect((await repo.read()).resumePositionMs(latest), 500);
+      await repo.close();
+    },
+  );
+
+  test('playback sequence compaction preserves the order and dates', () async {
+    final storage = _Storage();
+    final current = MediaLibrarySnapshot(
+      history: {
+        'cloud:a': LibraryPlaybackMark(
+          contentId: 'a' * 64,
+          positionMs: 1,
+          durationMs: 1000,
+          playedAtMs: 999,
+          sequence: 0x1ffffffffffffe,
+        ),
+        'cloud:b': LibraryPlaybackMark(
+          contentId: 'b' * 64,
+          positionMs: 1,
+          durationMs: 1000,
+          playedAtMs: 1,
+          sequence: 0x1fffffffffffff,
+        ),
+      },
+    );
+    await storage.storeFile(
+      mediaLibraryIndexId,
+      Uint8List.fromList(utf8.encode(jsonEncode(current.toJson()))),
+    );
+    final repo = MediaLibraryRepository(storage);
+    await repo.recordPlayback(
+      LibraryMediaItem(
+        key: 'cloud:c',
+        kind: LibraryMediaKind.video,
+        source: LibraryMediaSource.cloud,
+        title: 'c.mp4',
+        size: 1000,
+        modifiedAtMs: 1,
+        contentId: 'c' * 64,
+      ),
+      25,
+      1000,
+    );
+    final rows = (await repo.read()).history;
+    expect(rows['cloud:a']?.sequence, 1);
+    expect(rows['cloud:b']?.sequence, 2);
+    expect(rows['cloud:c']?.sequence, 3);
+    expect(rows['cloud:a']?.playedAtMs, 999);
+    expect(rows['cloud:b']?.playedAtMs, 1);
+    await repo.close();
   });
 
   test('resume mark never applies to replaced cloud content', () async {

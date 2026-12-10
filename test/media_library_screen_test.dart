@@ -178,6 +178,41 @@ class _Picker extends FilePickerPlatform {
 }
 
 void main() {
+  testWidgets('history lists the last played track first after clock rollback', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'test', createIfMissing: true);
+    var wall = DateTime.utc(2036);
+    final repo = MediaLibraryRepository(storage, wallClock: () => wall);
+    final tracks = <LibraryMediaItem>[];
+    for (final name in ['first.mp3', 'second.mp3']) {
+      tracks.add(await repo.importLocal(name: name, source: RangeSource(
+        size: 100,
+        read: (_, length) async => Uint8List(length),
+      )));
+    }
+    await repo.recordPlayback(tracks[0], 10, 1000);
+    wall = DateTime.utc(2016);
+    await repo.recordPlayback(tracks[1], 20, 1000);
+    final container = _providers(repo);
+    addTearDown(container.dispose);
+    await tester.pumpWidget(_host(container, LibraryMediaKind.audio));
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(MediaLibraryScreen)));
+    await tester.tap(find.widgetWithText(ChoiceChip, l.mediaHistory));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text('second.mp3')).dy,
+      lessThan(tester.getTopLeft(find.text('first.mp3')).dy));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await repo.close();
+  });
+
   testWidgets('music categories use tags and index only held remote tracks', (
     tester,
   ) async {

@@ -1,6 +1,7 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../domain/folder_sync.dart';
 import '../../l10n/app_localizations.dart';
@@ -49,7 +50,7 @@ class FolderSyncScreen extends ConsumerWidget {
                     await (pickDirectory ?? FilePicker.getDirectoryPath)();
                 if (path == null || path.isEmpty) return;
                 if (!context.mounted || !ref.holdsIdentity(lease)) return;
-                final id = 'pair-${DateTime.now().microsecondsSinceEpoch}';
+                final id = 'pair-${const Uuid().v4()}';
                 final refusal = await controller.addPair(
                   localPath: path,
                   id: id,

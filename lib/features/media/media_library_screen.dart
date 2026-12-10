@@ -1201,11 +1201,13 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
       switch (sort) {
         case LibrarySort.recent:
           if (_filter == LibraryMediaFilter.history) {
-            items.sort(
-              (a, b) => (snapshot?.history[b.key]?.playedAtMs ?? 0).compareTo(
-                snapshot?.history[a.key]?.playedAtMs ?? 0,
-              ),
-            );
+            items.sort((a, b) {
+              final order = compareLibraryPlaybackRecency(
+                snapshot?.history[b.key],
+                snapshot?.history[a.key],
+              );
+              return order != 0 ? order : a.key.compareTo(b.key);
+            });
           }
         case LibrarySort.title:
           items.sort((a, b) {

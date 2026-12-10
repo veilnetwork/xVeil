@@ -9,6 +9,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 
 import '../common/safe_page_padding.dart';
 import '../../domain/theme_spec.dart';
@@ -423,7 +424,7 @@ class _MakeThemeDialogState extends State<_MakeThemeDialog> {
               ThemeSpec(
                 // Unique per make, so saving a second theme does not silently
                 // replace the first one that happened to share a name.
-                id: 'custom-${DateTime.now().microsecondsSinceEpoch}',
+                id: 'custom-${const Uuid().v4()}',
                 name: name.isEmpty ? l.themeMake : name,
                 seed: _seed,
                 dark: _dark,

@@ -389,5 +389,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
     expect(find.text(nested.path), findsNothing);
+
+    final second = Directory('${tmp.path}/another')..createSync();
+    expect(posixChmod(second.path, 0x1C0), 0);
+    picked = second.path;
+    await tester.tap(find.widgetWithText(FloatingActionButton, l.folderSyncAdd));
+    await tester.pumpAndSettle();
+    final pairs = ProviderScope.containerOf(
+      tester.element(find.byType(FolderSyncScreen)),
+    ).read(folderSyncControllerProvider);
+    expect(pairs.map((view) => view.pair.localPath).toSet(),
+      {root.path, second.path});
+    final ids = pairs.map((view) => view.pair.id).toSet();
+    expect(ids, hasLength(2));
+    for (final id in ids) {
+      expect(id, matches(RegExp(r'^pair-[0-9a-f-]{36}$')));
+    }
   });
 }

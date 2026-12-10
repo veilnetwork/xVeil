@@ -2295,3 +2295,67 @@ skip); static analysis clean. All test processes exited. ADB listed
 no device, so Android GUI boot-marker preloading was not verified on
 physical hardware in this cycle. No host clock, production installation,
 network or release changed.
+
+### Local media playback order and clock-generated identifiers
+
+The identity-local library now stores an additive playback sequence with
+each resume mark. The history filter and the existing 1000-mark size
+cap use this order, including after reopen. Older v1 calendar-only rows
+remain readable and rank before newly observed writes; their original
+relative calendar ordering is retained. A bounded rebase of the local
+sequence preserves order and dates near the exact JSON integer limit.
+Local import and playback display dates remain the actual wall reading,
+including valid pre-epoch dates. No peer protocol or authorization
+change. Newly configured folder pairs and newly made custom themes use
+UUIDs instead of a wall-derived key; existing persisted IDs and the
+existing pair-admission/identity guards remain valid.
+
+The repository fixture fills the legacy history to its existing cap,
+records ordinary playbacks at all 14 signed offsets, reopens, updates
+an existing track, and retains the actual dates and resume positions.
+The separate fixture checks sequence rebase, the history UI checks
+recency after rollback, and folder/theme UI checks distinct durable IDs.
+The complete selected 68-test media-library, folder registry/screen and
+theme suite passed; analyzer clean.
+
+### Release readiness audit at the end of this clock iteration
+
+Read-only GitHub verification on 2026-12-10:
+- xVeil's last stable release is v0.13.131; the newest listed candidate
+  is v0.13.131-rc.48064681934. The remote main was `61c0be2f8`;
+  the current branch and its subsequent clock work are local.
+- Hidden-volume v2.8.0 resolves to the exact currently pinned
+  `580232baeac6d2c5cf6a7885f1ab8244bae87489` and has its release
+  artifact set. No hidden-volume source change in this iteration.
+- Veil's last published release is v0.11.63 at `d50013b6708287f42cc58136458ada604da0e95c`.
+  Remote main was `117554bc3a5c88504cabe220b78fe82f7c90d5a2`.
+  The local app pins `7385fb14bf82a6cbfce0c6ca70cb055459aa5583`,
+  21 commits after the published tag. This exact dependency must be
+  released and pinned to its verified released artifacts before an xVeil
+  candidate or stable release under AGENTS.md. A version increment,
+  candidate build, mixed-generation client/seed qualification on an
+  isolated testnet, and platform release/upgrade checks remain.
+
+The protocol calendar validity of signed credentials, signed freshness
+policies and Nostr/TLS is intentionally still enforced. Permanent named
+and keyed rendezvous has a legacy compatibility option, but a current
+mixed-version deployment/result must be verified rather than assumed.
+Exact expiry across power-off without trustworthy time evidence is not
+established. Shared disappearing-post policy and causal presentation
+preference generation-transition/compatibility gates remain separate
+protocol work. Do not describe this candidate as entirely independent
+of absolute time. The local folder comparison still treats mtime and
+size as version hints; reliable content reconciliation across repeated
+filesystem dates is a remaining non-protocol correctness item.
+No push, release, or production seed update in this iteration.
+
+Final current-source native smoke: before running, both clean submodule
+pins and all four existing local artifact SHA-256 values were rechecked.
+The real local-relay signaling and independent-process file stands
+completed successfully in 117 seconds: 14 signed offsets, 29 acknowledged
+exact-once text exchanges and 29 audio/video ring/cancel signaling
+exchanges including the reference, plus 29 bidirectional 256 KiB
+transfers with exact byte comparison. All eight stand-owned relay and
+worker PIDs and the Flutter test processes exited. These are injected
+application clock offsets over real native transport; native/OS clocks
+were not independently shifted. No production rollout or release.

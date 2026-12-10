@@ -18,6 +18,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/domain/theme_spec.dart';
 import 'package:xveil/features/chat/shared_theme_card.dart';
+import 'package:xveil/features/settings/theme_picker_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/theme_controller.dart';
 import 'package:xveil/theme/app_theme.dart';
@@ -33,6 +34,40 @@ void main() {
   );
 
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('new same-name themes receive independent stable ids', (tester) async {
+    tester.view.physicalSize = const Size(1000, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+        localizationsDelegates: AppL10n.localizationsDelegates,
+        supportedLocales: AppL10n.supportedLocales,
+        home: const ThemePickerScreen(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final context = tester.element(find.byType(ThemePickerScreen));
+    final l = AppL10n.of(context);
+    final container = ProviderScope.containerOf(context);
+    for (var i = 0; i < 2; i++) {
+      final make = find.widgetWithText(OutlinedButton, l.themeMake);
+      await tester.scrollUntilVisible(make, 150);
+      await tester.tap(make);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Same theme');
+      await tester.tap(find.text(l.themeMakeSave));
+      await tester.pumpAndSettle();
+    }
+    final custom = container.read(themeProvider).custom;
+    expect(custom, hasLength(2));
+    expect(custom.map((t) => t.id).toSet(), hasLength(2));
+    for (final theme in custom) {
+      expect(theme.id, matches(RegExp(r'^custom-[0-9a-f-]{36}$')));
+      expect(ThemeSpec.fromJson(theme.toJson())?.id, theme.id);
+    }
+  });
 
   group('a theme inside a message', () {
     test('words in front of it do not hide it', () {

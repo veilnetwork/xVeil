@@ -14,6 +14,11 @@ import '../domain/range_source.dart';
 const mediaLibraryIndexId = 'media-library-state-v1';
 const _maxIndexBytes = 2 * 1024 * 1024;
 const _maxMusicTagEntries = 2000;
+const _maxPlaybackHistory = 1000;
+// Keep the additive JSON integer exact even in readers using JS numbers.
+const _maxPlaybackSequence = 0x1fffffffffffff;
+bool _calendarMsValid(int value) =>
+    value >= -8640000000000000 && value <= 8640000000000000;
 final _sharedBlob = RegExp(r'^[0-9a-f]{64}$');
 final _privateBlob = RegExp(r'^media-local:[a-f0-9]{32}$');
 final _playlistId = RegExp(r'^[a-f0-9]{32}$');
@@ -48,11 +53,45 @@ class LibraryPlaybackMark {
     required this.positionMs,
     required this.durationMs,
     required this.playedAtMs,
+    this.sequence = 0,
   });
   final String contentId;
   final int positionMs;
   final int durationMs;
+
+  /// The displayed calendar date. It does not rank recent playback.
   final int playedAtMs;
+
+  /// Local durable write order; zero means a legacy, calendar-only row.
+  final int sequence;
+
+  LibraryPlaybackMark _withSequence(int next) => LibraryPlaybackMark(
+    contentId: contentId,
+    positionMs: positionMs,
+    durationMs: durationMs,
+    playedAtMs: playedAtMs,
+    sequence: next,
+  );
+}
+
+/// Ascending recency. An observed local playback is newer than any legacy
+/// row, even if the system clock was corrected backwards in the meantime.
+int compareLibraryPlaybackRecency(
+  LibraryPlaybackMark? a,
+  LibraryPlaybackMark? b,
+) {
+  if (a == null) return b == null ? 0 : -1;
+  if (b == null) return 1;
+  final order = a.sequence.compareTo(b.sequence);
+  return order != 0 ? order : a.playedAtMs.compareTo(b.playedAtMs);
+}
+
+int _compareHistoryEntries(
+  MapEntry<String, LibraryPlaybackMark> a,
+  MapEntry<String, LibraryPlaybackMark> b,
+) {
+  final order = compareLibraryPlaybackRecency(a.value, b.value);
+  return order != 0 ? order : a.key.compareTo(b.key);
 }
 
 class LibraryMusicTag {
@@ -151,6 +190,7 @@ class MediaLibrarySnapshot {
           'position': entry.value.positionMs,
           'duration': entry.value.durationMs,
           'at': entry.value.playedAtMs,
+          if (entry.value.sequence > 0) 'seq': entry.value.sequence,
         },
     },
     'playlists': [
@@ -182,7 +222,7 @@ class MediaLibrarySnapshot {
           !isSafeFileLabel(name) ||
           kind == null ||
           size <= 0 ||
-          at < 0) {
+          !_calendarMsValid(at)) {
         throw const FormatException('invalid local media');
       }
       local.add(
@@ -208,14 +248,18 @@ class MediaLibrarySnapshot {
       final position = row['position'] as int;
       final duration = row['duration'] as int;
       final at = row['at'] as int;
-      if (position < 0 || duration < position || at < 0) {
+      if (position < 0 || duration < position || !_calendarMsValid(at)) {
         throw const FormatException('invalid media playback mark');
       }
+      final order = row['seq'];
       history[entry.key] = LibraryPlaybackMark(
         contentId: row['cid'] as String,
         positionMs: position,
         durationMs: duration,
         playedAtMs: at,
+        sequence: order is int && order > 0 && order <= _maxPlaybackSequence
+            ? order
+            : 0,
       );
     }
     final playlists = <LibraryPlaylist>[];
@@ -296,7 +340,10 @@ class MediaLibrarySnapshot {
 /// pieces exist. An interruption can leave retriable cleanup work, not a
 /// playable partial file or an untracked blob.
 class MediaLibraryRepository {
-  MediaLibraryRepository(this.storage);
+  MediaLibraryRepository(this.storage, {DateTime Function()? wallClock})
+    : _wallClock = wallClock ?? DateTime.now;
+
+  final DateTime Function() _wallClock;
 
   final Storage storage;
   Future<void> _tail = Future.value();
@@ -449,7 +496,7 @@ class MediaLibraryRepository {
       source: LibraryMediaSource.device,
       title: label,
       size: size,
-      modifiedAtMs: DateTime.now().millisecondsSinceEpoch,
+      modifiedAtMs: _wallClock().millisecondsSinceEpoch,
       contentId: id,
       mime: mime,
     );
@@ -664,20 +711,31 @@ class MediaLibraryRepository {
   ) => _serialized(() async {
     final state = await _load();
     if (item.contentId == null || durationMs <= 0 || positionMs < 0) return;
-    final history = {
-      ...state.history,
-      item.key: LibraryPlaybackMark(
-        contentId: item.contentId!,
-        positionMs: min(positionMs, durationMs),
-        durationMs: durationMs,
-        playedAtMs: DateTime.now().millisecondsSinceEpoch,
-      ),
-    };
-    // Keep the most recent 1000 entries; preferences don't grow forever.
-    if (history.length > 1000) {
-      final oldest = history.entries.toList()
-        ..sort((a, b) => a.value.playedAtMs.compareTo(b.value.playedAtMs));
-      for (final entry in oldest.take(history.length - 1000)) {
+    final history = {...state.history};
+    var latestSequence = history.values.fold<int>(
+      0,
+      (latest, mark) => max(latest, mark.sequence),
+    );
+    if (latestSequence >= _maxPlaybackSequence) {
+      // A bounded catalogue can rebase safely in its single write lane.
+      // The order, including legacy rows, remains the same.
+      final ordered = history.entries.toList()..sort(_compareHistoryEntries);
+      latestSequence = 0;
+      for (final entry in ordered) {
+        history[entry.key] = entry.value._withSequence(++latestSequence);
+      }
+    }
+    history[item.key] = LibraryPlaybackMark(
+      contentId: item.contentId!,
+      positionMs: min(positionMs, durationMs),
+      durationMs: durationMs,
+      playedAtMs: _wallClock().millisecondsSinceEpoch,
+      sequence: latestSequence + 1,
+    );
+    // Keep the most recently written marks, not the greatest calendar dates.
+    if (history.length > _maxPlaybackHistory) {
+      final oldest = history.entries.toList()..sort(_compareHistoryEntries);
+      for (final entry in oldest.take(history.length - _maxPlaybackHistory)) {
         history.remove(entry.key);
       }
     }
