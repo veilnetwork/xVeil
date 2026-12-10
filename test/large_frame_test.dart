@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/continuous_elapsed_clock.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/transport/large_frame.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
@@ -162,33 +163,40 @@ void main() {
       expect(buffer.heldBytes, kLargeFramePartBytes);
     },
   );
-  test(
-    'incomplete expiry releases bytes while an active durable lease cannot expire',
-    () {
-      var now = DateTime.utc(2026);
-      final buffer = LargeFrameBuffer(
-        now: () => now,
-        ttl: const Duration(seconds: 1),
-      );
-      final frames = splitLargeFrame(payload);
-      buffer.add(incoming(frames.first), wasBlocked: false);
-      now = now.add(const Duration(seconds: 2));
-      buffer.add(incoming(frames.last), wasBlocked: false);
-      expect(buffer.heldBytes, parseLargeFrame(frames.last).data.length);
-      LargeFrameLease? lease;
-      for (final f in frames.take(frames.length - 1)) {
-        lease = buffer.add(incoming(f), wasBlocked: false) ?? lease;
-      }
-      expect(lease, isNotNull);
-      now = now.add(const Duration(hours: 2));
-      buffer.add(incoming(frames.first, source: other), wasBlocked: false);
-      expect(buffer.pendingSets, 2);
-      lease!.release();
-      buffer.clear();
-      lease.release();
-      expect(buffer.heldBytes, 0);
-    },
-  );
+  test('sleep expires incomplete sets but not an active durable lease', () {
+    var uptime = const Duration(hours: 100);
+    final elapsed = startContinuousElapsedClock(
+      native: () => uptime,
+      fallback: () => Duration.zero,
+    );
+    var samples = 0;
+    final buffer = LargeFrameBuffer(
+      now: () {
+        samples++;
+        return DateTime.utc(2026).add(elapsed());
+      },
+      ttl: const Duration(seconds: 1),
+    );
+    final frames = splitLargeFrame(payload);
+    buffer.add(incoming(frames.first), wasBlocked: false);
+    uptime += const Duration(seconds: 2);
+    buffer.add(incoming(frames.last), wasBlocked: false);
+    expect(samples, 2);
+    expect(buffer.heldBytes, parseLargeFrame(frames.last).data.length);
+    LargeFrameLease? lease;
+    for (final f in frames.take(frames.length - 1)) {
+      lease = buffer.add(incoming(f), wasBlocked: false) ?? lease;
+    }
+    expect(lease, isNotNull);
+    uptime += const Duration(hours: 2);
+    buffer.add(incoming(frames.first, source: other), wasBlocked: false);
+    expect(samples, frames.length + 2);
+    expect(buffer.pendingSets, 2);
+    lease!.release();
+    buffer.clear();
+    lease.release();
+    expect(buffer.heldBytes, 0);
+  });
   test(
     'live control and device-history frames cannot be tunneled through content framing',
     () {

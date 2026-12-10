@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/continuous_elapsed_clock.dart';
 import 'package:xveil/state/group_document_refresh_cadence.dart';
 
 void main() {
@@ -14,6 +15,21 @@ void main() {
     expect(cadence.due(unresolved: true), isTrue);
     cadence.readStarted();
     expect(cadence.due(unresolved: true), isFalse);
+  });
+
+  test('first lookup after a long suspend requests a refresh', () {
+    var uptime = const Duration(hours: 100);
+    final elapsed = startContinuousElapsedClock(
+      native: () => uptime,
+      fallback: () => Duration.zero,
+    );
+    final cadence = GroupDocumentRefreshCadence(elapsed: elapsed);
+    cadence.readStarted();
+    expect(cadence.due(unresolved: false), isFalse);
+    uptime += const Duration(hours: 12);
+    expect(cadence.due(unresolved: false), isTrue);
+    cadence.readStarted();
+    expect(cadence.due(unresolved: false), isFalse);
   });
 
   test('held document refreshes on its own sixty-second cadence', () {

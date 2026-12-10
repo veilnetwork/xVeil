@@ -2586,3 +2586,26 @@ All stand processes exited. This is a native transport/application-clock
 test, not a change to the host OS clock or evidence of absolute
 independence for signed certificate dates after a cold boot.
 No push, release or seed deployment.
+
+### Local fragment buffers and group document refresh after suspend
+
+Both fragment accumulators use the existing sleep-inclusive local elapsed
+clock (with monotonic fallback), instead of wall time in the legacy helper
+and a plain Stopwatch in the active large-frame buffer. An incomplete
+payload's inactivity age is evaluated on the next fragment, as before;
+active completed-payload leases still retain their charge until the
+durable handler releases them. The same elapsed sample is reused across
+the whole per-fragment expiry pass and the slot update, avoiding one
+native clock read per pending set. There is no new retained collection,
+larger byte limit, or per-fragment timer. The group document lookup's
+local refresh cadence also accounts for device suspend; the existing
+three-second unresolved and sixty-second held-document intervals and
+all authorization and certificate checks remain unchanged.
+
+Validation: 45 tests passed across the fragment, large-frame, document
+refresh and continuous elapsed clock suites. Deterministic tests advance
+the sleep-inclusive clock without advancing the fallback, verify expiry
+and charge accounting, preserve active leases, and request a document
+refresh on the first lookup after long suspend. Static analysis clean.
+These are local clock simulations, not actual OS clock or suspend tests.
+No push, release or seed deployment.

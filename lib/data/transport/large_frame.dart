@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 
+import '../../core/elapsed_clock.dart';
 import 'veil_transport.dart';
 import 'wire_envelope.dart';
 
@@ -179,7 +180,7 @@ class LargeFrameBuffer {
     this.maxHeldBytes = 4 * 1024 * 1024,
     this.ttl = const Duration(minutes: 2),
     DateTime Function()? now,
-  }) : _now = now ?? _monotonicClock();
+  }) : _now = now ?? startElapsedClock();
   final int maxSets, maxSetsPerPeer, maxHeldBytes, maxPeerBytes;
   final Duration ttl;
   final DateTime Function() _now;
@@ -188,14 +189,6 @@ class LargeFrameBuffer {
   int _heldBytes = 0;
   int get heldBytes => _heldBytes;
   int get pendingSets => _sets.length;
-
-  static DateTime Function() _monotonicClock() {
-    final elapsed = Stopwatch()..start();
-    return () => DateTime.fromMillisecondsSinceEpoch(
-      elapsed.elapsedMilliseconds,
-      isUtc: true,
-    );
-  }
 
   void clear() {
     _sets.clear();
@@ -219,8 +212,10 @@ class LargeFrameBuffer {
   LargeFrameLease? add(InboundMessage message, {required bool wasBlocked}) {
     if (!message.provenance.isAuthenticated) return null;
     final part = parseLargeFrame(message.payload);
+    // One continuous-clock read per fragment, not per pending set.
+    final now = _now();
     for (final e in _sets.entries.toList()) {
-      if (!e.value.processing && _now().difference(e.value.touched) > ttl) {
+      if (!e.value.processing && now.difference(e.value.touched) > ttl) {
         _drop(e.key);
       }
     }
@@ -239,12 +234,7 @@ class LargeFrameBuffer {
               maxSetsPerPeer) {
         return null;
       }
-      slot = _PendingLargeFrame(
-        message.src.hex,
-        part.length,
-        part.kind,
-        _now(),
-      );
+      slot = _PendingLargeFrame(message.src.hex, part.length, part.kind, now);
       _sets[key] = slot;
     }
     slot.wasBlocked |= wasBlocked;
@@ -264,7 +254,7 @@ class LargeFrameBuffer {
     _heldBytes += part.data.length;
     _peerBytes[message.src.hex] =
         (_peerBytes[message.src.hex] ?? 0) + part.data.length;
-    slot.touched = _now();
+    slot.touched = now;
     if (slot.parts.length != part.count) return null;
     final bytes = BytesBuilder(copy: false);
     for (var i = 0; i < part.count; i++) {

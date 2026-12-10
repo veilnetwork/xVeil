@@ -24,6 +24,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import '../../core/elapsed_clock.dart';
 import '../../core/ids.dart';
 import '../../core/log.dart';
 
@@ -214,7 +215,7 @@ class FragmentReassembler {
     this.maxPayloadBytes = kMaxFragmentedPayloadBytes,
     this.maxHeldBytes = kMaxHeldFragmentBytes,
     DateTime Function()? now,
-  }) : _now = now ?? DateTime.now;
+  }) : _now = now ?? startElapsedClock();
 
   final Duration ttl;
   final int maxSets;
@@ -241,7 +242,8 @@ class FragmentReassembler {
   Uint8List? accept(NodeId src, Uint8List frame) {
     final fragment = parseFragment(frame);
     if (fragment == null) return frame;
-    _expire();
+    final now = _now();
+    _expire(now);
     final key = '${src.hex}/${fragment.key}';
 
     // A total this side would never produce. Refused at the FIRST fragment,
@@ -265,7 +267,7 @@ class FragmentReassembler {
       // header. The newer claim wins: an id is derived from content, so the
       // one that keeps arriving is the one worth assembling.
       if (target != null) _forget(key, 'replaced by a set of a different size');
-      target = _PendingSet(fragment.total, _now());
+      target = _PendingSet(fragment.total, now);
       _sets[key] = target;
     }
 
@@ -298,7 +300,7 @@ class FragmentReassembler {
 
     target.put(fragment.index, part);
     _heldBytes += growth;
-    target.touchedAt = _now();
+    target.touchedAt = now;
     devLog(
       () =>
           'xVeil[frag]: fragment ${fragment.index + 1}/${fragment.total} '
@@ -330,8 +332,8 @@ class FragmentReassembler {
     );
   }
 
-  void _expire() {
-    final cutoff = _now().subtract(ttl);
+  void _expire(DateTime now) {
+    final cutoff = now.subtract(ttl);
     for (final key in _sets.entries
         .where((e) => e.value.touchedAt.isBefore(cutoff))
         .map((e) => e.key)

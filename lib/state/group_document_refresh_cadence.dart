@@ -1,13 +1,10 @@
+import '../core/continuous_elapsed_clock.dart';
+
 /// Local refresh pacing for a cached identity document. The read itself and
 /// all certificate/authorization checks are owned by the caller.
 class GroupDocumentRefreshCadence {
   GroupDocumentRefreshCadence({Duration Function()? elapsed})
-    : _elapsed = elapsed ?? _startElapsed();
-
-  static Duration Function() _startElapsed() {
-    final timer = Stopwatch()..start();
-    return () => timer.elapsed;
-  }
+    : _elapsed = elapsed ?? startContinuousElapsedClock();
 
   final Duration Function() _elapsed;
   Duration? _lastRead;
