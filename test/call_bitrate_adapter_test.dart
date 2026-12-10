@@ -801,6 +801,31 @@ void main() {
     );
   }
 
+  test('timing fallback does not join separated audio impairment episodes', () {
+    // This domain deliberately differs from UTC by years; all local policy
+    // timestamps must still refer to one endpoint elapsed clock.
+    var elapsed = DateTime.utc(2016, 10, 19);
+    final a = CallBitrateAdapter(
+      baseBitrateKbps: 900,
+      baseFps: 60,
+      initialLevel: 0,
+      elapsedNow: () => elapsed,
+    );
+    void report(int us, int second) {
+      elapsed = DateTime.utc(2016, 10, 19).add(Duration(seconds: second));
+      a.onNativeStats({
+        ...healthy(),
+        'audio_peer_concealment_report_us': us,
+      });
+    }
+    report(100, 0);
+    report(100, 1);
+    report(101, 7);
+    expect(a.level, 0, reason: 'the first observation has expired');
+    report(102, 8);
+    expect(a.level, 2, reason: 'two fresh observations confirm loss');
+  });
+
   test('expired concealment does not combine with a new episode', () {
     final a = direct();
     final start = DateTime(2026, 10, 19);

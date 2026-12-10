@@ -3032,6 +3032,7 @@ class VeilCallMediaController implements CallMediaController {
           ? 1
           : null,
       supportsLowRateVideo: engine.supportsLowRateVideo,
+      elapsedNow: _statsNow,
     );
   }
 

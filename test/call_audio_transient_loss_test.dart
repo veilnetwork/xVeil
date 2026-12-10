@@ -4,6 +4,20 @@ import 'package:xveil/state/call_audio_transient_loss.dart';
 void main() {
   final start = DateTime(2026, 10, 19);
 
+  test('unspecified samples use the endpoint elapsed clock', () {
+    var elapsed = DateTime.utc(2016, 10, 19);
+    final window = CallAudioTransientLoss(elapsedNow: () => elapsed);
+    expect(window.observe(true), isFalse);
+    expect(window.lastEventAt, elapsed);
+    elapsed = elapsed.add(const Duration(seconds: 3));
+    expect(window.observe(false), isFalse);
+    expect(window.holdingGrowth, isFalse);
+    elapsed = elapsed.add(const Duration(seconds: 4));
+    expect(window.observe(true), isFalse);
+    elapsed = elapsed.add(const Duration(seconds: 1));
+    expect(window.observe(true), isTrue);
+  });
+
   test('one event holds growth for time, never repeated polls', () {
     final window = CallAudioTransientLoss();
     expect(window.observe(true, sampledAt: start), isFalse);

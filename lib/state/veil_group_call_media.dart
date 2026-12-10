@@ -860,6 +860,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
       baseBitrateKbps: 150,
       baseFps: 15,
       supportsLowRateVideo: engine.supportsLowRateVideo,
+      elapsedNow: _elapsedNow,
     );
     if (engine.supportsVideoSendPause) {
       Map<String, dynamic> stats;

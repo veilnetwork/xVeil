@@ -1,6 +1,12 @@
+import '../core/elapsed_clock.dart';
+
 /// Debounces fresh audio impairment witnesses at the endpoint.
 /// Callers consume native report counters before passing an event here.
 class CallAudioTransientLoss {
+  CallAudioTransientLoss({DateTime Function()? elapsedNow})
+    : _elapsedNow = elapsedNow ?? startElapsedClock();
+
+  final DateTime Function() _elapsedNow;
   static const repeatWindow = Duration(seconds: 6);
   static const growthHold = Duration(seconds: 3);
   final List<DateTime> _events = [];
@@ -14,7 +20,7 @@ class CallAudioTransientLoss {
   /// polling neither add events nor extend the hold. Native receipt age
   /// accounts for delay between a report arriving and the observer's poll.
   bool observe(bool event, {DateTime? sampledAt, Duration? eventAge}) {
-    final now = sampledAt ?? DateTime.now();
+    final now = sampledAt ?? _elapsedNow();
     if (_lastAt != null && now.isBefore(_lastAt!)) reset();
     _lastAt = now;
     _events.removeWhere((at) => now.difference(at) > repeatWindow);

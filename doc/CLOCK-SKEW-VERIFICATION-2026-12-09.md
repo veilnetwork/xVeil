@@ -1871,3 +1871,39 @@ barrier or authority to prune history: later edits remain allowed, and
 a verified switch retaining concurrent writes is still required before
 production activation. No system clock, device profile, seed or release
 was changed.
+
+### Residual video adaptation clock boundary and current native media rerun
+
+The sender video adapter and its transient audio-loss windows now use the
+call/media controller's existing elapsed clock even when a measurement
+omits its explicit timestamp or a native target is acknowledged before
+another sample. The fallback no longer consults the mutable calendar.
+Delivery observation and proposal reuse the same recorded decision time.
+The existing sample-count-only test/legacy paths and all loss, buffer,
+rate, growth, drain, and safety thresholds remain unchanged.
+
+A regression drives two separated ordinary impairment observations through
+the default timestamp path in an elapsed coordinate years away from UTC:
+an expired observation no longer combines with a fresh one to lower video.
+A second fresh observation within the existing interval still does. The
+standalone transient window also verifies exact hold and repeat expiry.
+All 392 selected adapter/loss/delivery model tests passed (7 existing
+skips); the corrected integration selection passed all 1,093 direct/group
+call and media controller tests. Static analysis clean.
+
+Rebuilt the actual Veil CLI and embedded FFI from the pinned
+`fa387ac0e96ac641c83dd3f185c6a07fb1cc849c` source using locked/offline
+dependencies, the same isolated checkout build target, and no compiled-in
+seeds. Hidden-volume remained at `580232b`; the previously built synthetic
+media library's source subtree and library/WebRTC hashes were verified
+unchanged. All four candidate artifacts were SHA-256 verified immediately
+before the native test. The real two-process media-clock matrix passed
+again on the latest source in 96 seconds: 14 signed calendar offsets on
+direct P2P and 14 on the relay, retaining the call id, engine epoch,
+new received audio packets, new decoded video frames and fresh native
+playout evidence on both devices. Both calls closed. All five owned
+relay/worker process IDs and the Flutter test processes exited. No OS
+wall clock, real microphone/camera, installed app, production seed or
+release was changed. This is real native media with an injected application
+wall clock, not signed native credential verification against skewed OS
+clocks.

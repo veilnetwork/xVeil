@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import '../core/diagnostic_journal.dart';
+import '../core/elapsed_clock.dart';
 import 'call_audio_playout_reserve.dart';
 import 'call_video_delivery_model.dart';
 import 'call_audio_receive_activity.dart';
@@ -59,7 +60,9 @@ class CallBitrateAdapter {
     int? initialLevel,
     this.videoFpsCeiling,
     this.supportsLowRateVideo = true,
-  }) : assert(
+    DateTime Function()? elapsedNow,
+  }) : _elapsedNow = elapsedNow ?? startElapsedClock(),
+       assert(
          initialLevel == null ||
              (initialLevel >= 0 && initialLevel < ladder.length),
        ),
@@ -70,6 +73,9 @@ class CallBitrateAdapter {
   final int baseBitrateKbps;
   final int baseFps;
   final int? videoFpsCeiling;
+  // All fallback observations and native budget acknowledgements must use
+  // the same local elapsed coordinate as the caller's explicit samples.
+  final DateTime Function() _elapsedNow;
 
   double get _maximumVideoFps =>
       (videoFpsCeiling ?? baseFps).clamp(1, baseFps).toDouble();
@@ -388,9 +394,11 @@ class CallBitrateAdapter {
   final _peerConcealment = CallRtcpLoss();
   final _localConcealment = CallRtcpLoss();
   final _softLoss = CallAudioSoftLoss();
-  final _transientLoss = CallAudioTransientLoss();
-  final _receiveTransientLoss = CallAudioTransientLoss();
-  final _networkAudioLoss = CallAudioTransientLoss();
+  late final _transientLoss = CallAudioTransientLoss(elapsedNow: _elapsedNow);
+  late final _receiveTransientLoss = CallAudioTransientLoss(
+    elapsedNow: _elapsedNow,
+  );
+  late final _networkAudioLoss = CallAudioTransientLoss(elapsedNow: _elapsedNow);
   bool? _lastTransientSendExpected;
   bool? _lastTransientReceiveExpected;
   DateTime? _lastVideoCutAt;
@@ -685,7 +693,7 @@ class CallBitrateAdapter {
       _directVideoStartupWaitingForGrowth = false;
       _directVideoStartupAt = reduced
           ? null
-          : (_growthSampleAt ?? DateTime.now());
+          : (_growthSampleAt ?? _elapsedNow());
     }
     if (atFloor && !_audioReserve && proposed == desired) {
       // A report that preceded this trial cannot prove it failed.
@@ -696,7 +704,7 @@ class CallBitrateAdapter {
     }
     if (_delivery.supported && proposed != previous) {
       _delivery.applied(
-        _growthSampleAt ?? DateTime.now(),
+        _growthSampleAt ?? _elapsedNow(),
         reduced: reduced,
       );
     }
@@ -1380,7 +1388,7 @@ class CallBitrateAdapter {
         (_videoTimingPeerBaseline != null &&
             peerAudioSampleSequence != null &&
             peerAudioSampleSequence > _videoTimingPeerBaseline!);
-    final now = sampledAt ?? DateTime.now();
+    final now = sampledAt ?? _elapsedNow();
     final directHandoverActive =
         _previousHandoverRttEpoch != null &&
         _withinWindow(now, _directVideoStartupAt, const Duration(seconds: 12));
@@ -1449,7 +1457,7 @@ class CallBitrateAdapter {
       final generation = _delivery.generation;
       _delivery.observe(
         stats,
-        sampledAt ?? DateTime.now(),
+        now,
         expectedVideoFeedbackReports ?? 1,
         rttMs: missingAudioTiming ? videoRtt : measuredRttMs,
         sourcePaused:
@@ -1623,7 +1631,7 @@ class CallBitrateAdapter {
           : _delivery.propose(
               previous,
               (maxBitrateKbps: baseBitrateKbps, maxFps: _maximumVideoFps),
-              sampledAt ?? DateTime.now(),
+              now,
               healthy:
                   (_growthSampleHealthy || _deliveryTransportProbeEligible) &&
                   (!directHandoverActive || directHandoverProbe) &&
@@ -1823,6 +1831,7 @@ class CallBitrateAdapter {
     bool videoFloorApplied = true,
   }) {
     final playoutInterrupted = audioInterrupted || peerAudioInterrupted;
+    final lossSampleAt = sampledAt ?? _elapsedNow();
     _growthAllowed = false;
     _growthSampleHealthy = false;
     _startupRampSampleHealthy = false;
@@ -2089,7 +2098,7 @@ class CallBitrateAdapter {
       audioConcealmentObserved ||
           audioRecoveryObserved ||
           audioSendSoftLossSignificant == true,
-      sampledAt: sampledAt,
+      sampledAt: lossSampleAt,
     );
     final receiveExpected =
         receiveAudioExpected ||
@@ -2104,11 +2113,11 @@ class CallBitrateAdapter {
           (audioReceiveConcealmentObserved ||
               audioReceiveRecoveryObserved ||
               audioReceiveSoftLossSignificant == true),
-      sampledAt: sampledAt,
+      sampledAt: lossSampleAt,
     );
     final repeatFromPolls = _networkAudioLoss.observe(
       audioNetworkLossObserved && sendAudioExpected,
-      sampledAt: sampledAt,
+      sampledAt: lossSampleAt,
       eventAge: audioNetworkLossAge,
     );
     final repeatedNetworkLoss = nativeRepeatedAudioLoss ?? repeatFromPolls;
@@ -2173,7 +2182,6 @@ class CallBitrateAdapter {
         videoNetworkLossObserved ||
         videoDeliveryQueuePressure;
     final freshMediaLoss = freshAudioLoss || videoFailure;
-    final lossSampleAt = sampledAt ?? DateTime.now();
     if (_lastVideoCutAt != null && lossSampleAt.isBefore(_lastVideoCutAt!)) {
       _lastVideoCutAt = null;
     }
