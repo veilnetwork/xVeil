@@ -3172,3 +3172,32 @@ updated relays with the legacy calendar field set ahead and behind by
 envelope with a zero budget, then verifies delivery with a positive
 budget and Signed provenance. Separate fixtures verify expiry after
 queueing, legacy field preservation and unchanged realtime datagrams.
+
+### Signed ratchet repair and live authenticated delivery
+
+The relayed ratchet recovery response now uses the same calendar sample
+for its signed timestamp and its compatibility Forward header. The
+live authenticated onion senders use the configured publication-time
+source for signing. The receiver uses its own verified interval to
+resolve the exact sender document, check the signed freshness window
+and signing subkey, and enforce the durable device authorization floor.
+It reads the interval again after resolution, before applying repair
+or delivering to an application. The signed wire fields and the five-minute freshness check
+are unchanged. When a witness quorum is configured, a missing sample
+does not authorize the message using the system clock. With no source
+configured, the existing system-clock policy applies.
+
+The live replay cache now measures its retention monotonically. Its
+record capacity stays bounded and the default retention covers the
+entire accepted window, including nonce entries first seen at the
+future edge. The local expiry of onion reply routes also uses elapsed
+time, including suspend on supported platforms. The application owner
+check and retries within the existing reply lifetime still apply.
+
+The native runtime fixture uses a real signing key and a separate
+sender document. For each of the five clock offsets in both directions,
+two signed TCP witnesses agree and a third reports the host date.
+The receive path applies a current repair response once, rejects a
+correctly signed stale response, and rejects a repeat of the current
+one. This exercises the live verifier on a local runtime. It does not
+change the host calendar or test mobile or desktop application binaries.
