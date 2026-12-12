@@ -66,6 +66,7 @@ Future<String> _servePublicationTime(
   List<Future<void>> responders, {
   required bool agreeing,
   int agreeingOffset = 35,
+  int replies = 3,
 }) async {
   final witnesses = <Map<String, String>>[];
   final scope = Uint8List.fromList(List.filled(32, 83));
@@ -88,6 +89,7 @@ Future<String> _servePublicationTime(
         final request = await socket.expand((chunk) => chunk).take(64).toList();
         expect(request.length, 64);
         expect(request.sublist(0, 32), scope);
+        if (index >= replies) return;
         final unix = DateTime.now().millisecondsSinceEpoch ~/ 1000;
         final fields = ByteData(10)
           ..setUint64(0, unix + reportedOffset)
@@ -378,82 +380,119 @@ void main() {
   }
 
   for (final scenario in ['hybrid', 'certificate', 'classic']) {
-    test('initial $scenario delegation uses publication time', () async {
-      final root = await Directory.systemTemp.createTemp('issue-with-time-');
-      addTearDown(() => root.delete(recursive: true));
-      final servers = <ServerSocket>[];
-      final responders = <Future<void>>[];
-      addTearDown(() => Future.wait(servers.map((server) => server.close())));
-      final storage = FakeHvContainer().storage();
-      expect(
-        await storage.open(password: 'fixture', createIfMissing: true),
-        isTrue,
-      );
-      addTearDown(storage.close);
-      final lib = DynamicLibrary.open(dylib!);
-      final phrase = veil.generateMasterPhrase();
-      final nodeConfig = EmbeddedNode.configFromPhrase(
-        phrase,
-        difficulty: 4,
-        lib: lib,
-      );
-      await storage.saveNodeConfig(nodeConfig);
-
-      var secret = phrase;
-      Uint8List? certificate;
-      if (scenario == 'certificate') {
-        secret = veil.generateSovereignRecoveryCode();
-        certificate = veil.exportSovereignRecoveryCertificate(
-          veil.createHybrid512SovereignBundle(phrase),
-          phrase,
-          secret,
-        );
-        await storage.storeFile(kSovereignBundleSetting, certificate);
-      }
-      final unavailable = await _servePublicationTime(
-        servers,
-        responders,
-        agreeing: false,
-      );
-      Future<Map<String, Uint8List>?> provision(String configuration) =>
-          RealVeilStack.ensureSovereignIdentity(
-            storage,
-            stagingBase: root.path,
-            identityPhrase: secret,
-            restoringIdentity: scenario != 'hybrid',
-            publicationTimeConfig: configuration,
+    for (final replies in [1, 3]) {
+      test(
+        'initial $scenario delegation with $replies signed time replies',
+        () async {
+          final root = await Directory.systemTemp.createTemp(
+            'issue-with-time-',
           );
-      await expectLater(
-        provision(unavailable),
-        throwsA(isA<IdentityMaterialUnavailable>()),
-      );
-      expect(await readSovereignMaterial(storage), isNull);
+          addTearDown(() => root.delete(recursive: true));
+          final servers = <ServerSocket>[];
+          final responders = <Future<void>>[];
+          addTearDown(
+            () => Future.wait(servers.map((server) => server.close())),
+          );
+          final storage = FakeHvContainer().storage();
+          expect(
+            await storage.open(password: 'fixture', createIfMissing: true),
+            isTrue,
+          );
+          addTearDown(storage.close);
+          final lib = DynamicLibrary.open(dylib!);
+          final phrase = veil.generateMasterPhrase();
+          final nodeConfig = EmbeddedNode.configFromPhrase(
+            phrase,
+            difficulty: 4,
+            lib: lib,
+          );
+          await storage.saveNodeConfig(nodeConfig);
 
-      final offset = (scenario == 'certificate' ? -3650 : 3650) * 86400;
-      final wall = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      final available = await _servePublicationTime(
-        servers,
-        responders,
-        agreeing: true,
-        agreeingOffset: offset,
+          var secret = phrase;
+          Uint8List? certificate;
+          if (scenario == 'certificate') {
+            secret = veil.generateSovereignRecoveryCode();
+            certificate = veil.exportSovereignRecoveryCertificate(
+              veil.createHybrid512SovereignBundle(phrase),
+              phrase,
+              secret,
+            );
+            await storage.storeFile(kSovereignBundleSetting, certificate);
+          }
+          final unavailable = await _servePublicationTime(
+            servers,
+            responders,
+            agreeing: false,
+          );
+          Future<Map<String, Uint8List>?> provision(String configuration) =>
+              RealVeilStack.ensureSovereignIdentity(
+                storage,
+                stagingBase: root.path,
+                identityPhrase: secret,
+                restoringIdentity: scenario != 'hybrid',
+                publicationTimeConfig: configuration,
+              );
+          await expectLater(
+            provision(unavailable),
+            throwsA(isA<IdentityMaterialUnavailable>()),
+          );
+          expect(await readSovereignMaterial(storage), isNull);
+
+          final offset = (scenario == 'certificate' ? -3650 : 3650) * 86400;
+          final wall = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+          final available = await _servePublicationTime(
+            servers,
+            responders,
+            agreeing: true,
+            agreeingOffset: offset,
+            replies: replies,
+          );
+          final files = (await provision(available))!;
+          await Future.wait(responders).timeout(const Duration(seconds: 5));
+          final credential = certificate;
+          if (credential != null) {
+            expect(
+              EmbeddedNode.identityDocumentNodeId(
+                files[kIdentityDocumentFile]!,
+              ),
+              credential.sublist(6, 38),
+            );
+          }
+          final material = await Directory('${root.path}/material').create();
+          await materialiseSovereignIdentity(material.path, files);
+          expect(
+            EmbeddedNode.delegationValidUntil(material.path, lib: lib),
+            closeTo(wall + offset + 30 * 86400, 5),
+          );
+          expect(await readSovereignMaterial(storage), isNotNull);
+          if (replies == 1) {
+            // The single reply must not authorize any later device operation.
+            await Future.wait(servers.map((server) => server.close()));
+            servers.clear();
+            final other = EmbeddedNode.configFromPhrase(
+              veil.generateMasterPhrase(),
+              difficulty: 4,
+              lib: lib,
+            );
+            expect(
+              await RealVeilStack.delegateDeviceIntoDocument(
+                storage,
+                stagingBase: root.path,
+                secret: secret,
+                devicePubkey: identityConfigFields(other)!.publicKey,
+                publicationTimeConfig: available,
+              ),
+              DeviceDelegation.failed,
+            );
+            expect(
+              await RealVeilStack.storedSovereignDocument(storage),
+              files[kIdentityDocumentFile],
+            );
+          }
+        },
+        skip: dylib == null,
       );
-      final files = (await provision(available))!;
-      await Future.wait(responders).timeout(const Duration(seconds: 5));
-      final credential = certificate;
-      if (credential != null) {
-        expect(
-          EmbeddedNode.identityDocumentNodeId(files[kIdentityDocumentFile]!),
-          credential.sublist(6, 38),
-        );
-      }
-      final material = await Directory('${root.path}/material').create();
-      await materialiseSovereignIdentity(material.path, files);
-      expect(
-        EmbeddedNode.delegationValidUntil(material.path, lib: lib),
-        closeTo(wall + offset + 30 * 86400, 5),
-      );
-      expect(await readSovereignMaterial(storage), isNotNull);
-    }, skip: dylib == null);
+    }
   }
 
   test(
