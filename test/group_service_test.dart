@@ -16744,12 +16744,41 @@ void main() {
       );
 
       expect(await first.linkDevice(bob, sovereign: sovereign), isTrue);
+      await share(stale, first, next);
+      expect(
+        (await first.load(next))!.messages.map(groupMessageHash),
+        isNot(contains(unapproved)),
+      );
+      await share(first, stale, next);
+      expect(
+        (await stale.causalPresentationSettings())?.values['locale'],
+        'fr',
+      );
+      final staleBundle = (await stale.load(next))!;
+      expect(staleBundle.messages.map(groupMessageHash), contains(unapproved));
+      final outbound = jsonDecode(stale.snapshotJson(staleBundle)) as Map;
+      final sent = (outbound['g'] as List)
+          .map(GroupMessage.fromJson)
+          .whereType<GroupMessage>();
+      expect(sent.map(groupMessageHash), isNot(contains(unapproved)));
+      expect(await stale.compactStateLogs(next), isNotNull);
+      expect(
+        (await stale.load(next))!.messages.map(groupMessageHash),
+        isNot(contains(unapproved)),
+      );
       await share(first, second, next);
       expect(await second.replayDraftDevicePreferenceChoice('locale'), isFalse);
       expect(
         (await second.causalPresentationSettings())?.values['locale'],
         'fr',
       );
+      expect(await second.postPresentationSetting('locale', 'it'), isTrue);
+      await share(second, first, next);
+      final current = (await first.devicePreferenceCausalState('locale'))
+          .winner!;
+      expect(current.change.value, 'it');
+      expect(current.change.membershipGrant, isNotNull);
+      expect(current.change.displayDateMs, base - decade);
 
       await checkpoint(next);
       await share(first, newDevice, next);

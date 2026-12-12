@@ -531,14 +531,26 @@ class _LogCompaction {
       for (final e in b.control)
         if (ownControl(e)) e,
     ];
-    final state = foldControlLog(
+    final folded = foldControlLog(
       owner: b.manifest.owner,
       entries: b.control,
       verify: (e) => _owner._validControlFor(b.manifest, e),
-    ).state;
+    );
+    final state = folded.state;
+    final retired = GroupService._retiredDevicePreferences(
+      b.manifest,
+      folded.accepted,
+    );
+    final grants = b.manifest.version == SpaceManifest.causalDeviceVersion
+        ? GroupService._devicePreferenceGrants(b.manifest, folded.accepted)
+        : null;
     final ownRows = [
       for (final m in b.messages)
-        if (m.groupId == groupId) m,
+        if (m.groupId == groupId &&
+            (grants == null ||
+                GroupService._allowsPreferenceGrant(m, grants) ||
+                GroupService._isRetiredDevicePreference(m, groupId, retired)))
+          m,
     ];
     final List<GroupMessage> messages;
     if (b.manifest.name == GroupService.kDeviceGroupName) {
@@ -549,7 +561,6 @@ class _LogCompaction {
         for (final m in ownRows)
           if (!_owner._validMessageFor(groupId, m)) m,
       ];
-      final retired = _owner._retiredDevicePreferencesOf(b);
       messages = [
         ...compactDeviceMessages(groupId, ownRows, isMember: state.isMember),
         ...unverified,

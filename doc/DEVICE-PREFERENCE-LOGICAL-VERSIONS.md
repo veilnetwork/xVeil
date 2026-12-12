@@ -108,8 +108,12 @@ of records is not treated as a usable state by silently truncating history.
    grants no authority to that writer's queued choices or later rows.
    Compaction and snapshot transfer retain the listed ancestors even when a
    recipient can no longer resolve the old writer's signing delegation.
-   Ordinary edits from a prior membership delivered after re-admission and
-   eventual retention of retired proof journals need separate handling.
+   New v4 revisions and queued choices name the author's signed add-member
+   row. After re-admission, the active grant changes. An ordinary edit under
+   the old grant is filtered before journal admission and fork detection.
+   Untagged draft rows are compatible within an uninterrupted first tenure.
+   The signed removal still preserves the exact historical hashes it lists.
+   Eventual retention of retired proof journals needs separate handling.
 2. The stand uses a separately signed device-manifest version (4) for causal
    preferences. A version 2 device registry can prepare a candidate only after
    every member has signed a seal naming version 4 for each exact current
@@ -212,3 +216,6 @@ late copy cannot overwrite the writer's intervening choice in a newer journal.
 The same stand adds a member while a choice is queued, removes and re-adds
 the other writer, and verifies that a new cut needs the newly linked writer's
 seal even when that writer has no archived source journal.
+After re-admission it retries a delayed ordinary edit from the old tenure,
+filters a local copy out of outgoing snapshots, and accepts a fresh edit by
+the same writer carrying its new signed grant.

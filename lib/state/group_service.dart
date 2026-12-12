@@ -4045,18 +4045,56 @@ class GroupService implements ArchiveGroups {
     return revision != null && hashes.contains(revision.id);
   }
 
-  Map<NodeId, Set<String>> _retiredDevicePreferencesOf(GroupBundle bundle) {
-    if (bundle.manifest.version != SpaceManifest.causalDeviceVersion ||
-        !bundle.control.any((entry) => entry.retiredPreferenceHashes != null)) {
-      return const {};
+  static Map<NodeId, ({String id, bool renewed})> _devicePreferenceGrants(
+    SpaceManifest manifest,
+    Iterable<ControlEntry> accepted,
+  ) {
+    if (manifest.version != SpaceManifest.causalDeviceVersion) return const {};
+    final removed = <NodeId>{};
+    final grants = <NodeId, ControlEntry>{};
+    for (final entry in accepted) {
+      final target = entry.target;
+      if (target == null) continue;
+      if (entry.op == ControlOp.removeMember) {
+        removed.add(target);
+        grants.remove(target);
+      } else if (entry.op == ControlOp.addMember) {
+        grants[target] = entry;
+      }
     }
-    final folded = foldControlLog(
-      owner: bundle.manifest.owner,
-      entries: bundle.control,
-      verify: (entry) => _validControlFor(bundle.manifest, entry),
-      initialName: bundle.manifest.name,
-    );
-    return _retiredDevicePreferences(bundle.manifest, folded.accepted);
+    return {
+      for (final entry in grants.entries)
+        entry.key: (
+          id: controlEntryHash(entry.value),
+          renewed: removed.contains(entry.key),
+        ),
+    };
+  }
+
+  String? _localPreferenceGrant(SpaceManifest manifest, GroupFoldResult folded) {
+    if (manifest.version != SpaceManifest.causalDeviceVersion) return null;
+    for (final entry in folded.accepted.reversed) {
+      if (entry.target != _signer.selfId) continue;
+      if (entry.op == ControlOp.addMember) return controlEntryHash(entry);
+      if (entry.op == ControlOp.removeMember) return null;
+    }
+    return null;
+  }
+
+  static bool _allowsPreferenceGrant(
+    GroupMessage row,
+    Map<NodeId, ({String id, bool renewed})> grants,
+  ) {
+    if (!isPlainDevicePreferenceRow(row) ||
+        (!row.body.contains('preference') && !row.body.contains(r'\'))) {
+      return true;
+    }
+    final change = DevicePreferenceChange.fromBody(row.body);
+    if (change == null) return true;
+    final grant = grants[row.author];
+    if (grant == null) return false;
+    final signed = change.membershipGrant;
+    return signed == null ? !grant.renewed : signed == grant.id;
   }
 
   bool _validSovereignBundle(
@@ -14367,6 +14405,7 @@ class GroupService implements ArchiveGroups {
     SpaceManifest manifest,
     Iterable<GroupMessage> input, {
     Map<NodeId, Set<String>> retiredPreferences = const {},
+    Map<NodeId, ({String id, bool renewed})>? preferenceGrants,
   }) {
     final rows = <GroupMessage>[];
     // The hash commits to the author, sequence and signature as well as the
@@ -14379,12 +14418,17 @@ class GroupService implements ArchiveGroups {
     var dropped = 0;
     GroupMessage? firstDropped;
     for (final message in input) {
-      if (!_validMessageFor(manifest.groupId, message) &&
-          !_isRetiredDevicePreference(
-            message,
-            manifest.groupId,
-            retiredPreferences,
-          )) {
+      final retired = _isRetiredDevicePreference(
+        message,
+        manifest.groupId,
+        retiredPreferences,
+      );
+      if (!retired &&
+          preferenceGrants != null &&
+          !_allowsPreferenceGrant(message, preferenceGrants)) {
+        continue;
+      }
+      if (!retired && !_validMessageFor(manifest.groupId, message)) {
         dropped++;
         firstDropped ??= message;
         continue;
@@ -14760,11 +14804,12 @@ class GroupService implements ArchiveGroups {
 
   List<GroupMessage> _acceptedMessagesWithinLifecycle(
     GroupBundle bundle,
-    GroupState state,
-  ) {
+    GroupState state, {
+    Iterable<GroupMessage>? input,
+  }) {
     final accepted = _acceptedMessageRows(
       bundle.manifest,
-      bundle.messages,
+      input ?? bundle.messages,
       retentionCuts: bundle.retentionCuts,
     );
     final transition = state.lifecycleTransition;
@@ -16081,18 +16126,26 @@ class GroupService implements ArchiveGroups {
 
   Map<String, dynamic> _buildGroupSyncRequest(GroupBundle b) {
     final groupId = b.manifest.groupId;
-    final syncState = foldControlLog(
+    final syncControl = foldControlLog(
       owner: b.manifest.owner,
       entries: b.control,
       verify: (entry) => _validControlFor(b.manifest, entry),
       initialName: b.manifest.name,
       initialDescription: b.manifest.description ?? '',
-    ).state;
+    );
+    final syncState = syncControl.state;
+    final grants = b.manifest.version == SpaceManifest.causalDeviceVersion
+        ? _devicePreferenceGrants(b.manifest, syncControl.accepted)
+        : null;
     final retainedMessages =
         _retainedMessageRows(
               b.manifest,
               b.messages,
-              retiredPreferences: _retiredDevicePreferencesOf(b),
+              retiredPreferences: _retiredDevicePreferences(
+                b.manifest,
+                syncControl.accepted,
+              ),
+              preferenceGrants: grants,
             )
             .where(
               (message) => _messageWithinLifecycleBoundary(
@@ -16102,7 +16155,11 @@ class GroupService implements ArchiveGroups {
               ),
             )
             .toList();
-    final acceptedMessages = _acceptedMessagesWithinLifecycle(b, syncState);
+    final acceptedMessages = _acceptedMessagesWithinLifecycle(
+      b,
+      syncState,
+      input: grants == null ? null : retainedMessages,
+    );
     final acceptedReactions = _acceptedReactionsWithinLifecycle(b, syncState);
     Map<String, int> vector(Iterable<(NodeId, int)> entries) {
       final v = <String, int>{};
@@ -16481,11 +16538,12 @@ class GroupService implements ArchiveGroups {
     final b = await load(gid);
     if (b == null) return false;
     final attempt = Stopwatch()..start();
-    final state = foldControlLog(
+    final syncControl = foldControlLog(
       owner: b.manifest.owner,
       entries: b.control,
       verify: (e) => _validControlFor(b.manifest, e),
-    ).state;
+    );
+    final state = syncControl.state;
     // ADMISSION FIRST (audit report6 XV-09). The fold above is the cheapest
     // thing that can answer "is this peer a member", so it is the last work
     // done before the answer. Everything below — materializing the retention
@@ -16564,12 +16622,19 @@ class GroupService implements ArchiveGroups {
         ? await _materializedRetentionHistory(b, state)
         : null;
     final retireAtMs = _now();
-    final retiredPreferences = _retiredDevicePreferencesOf(b);
+    final retiredPreferences = _retiredDevicePreferences(
+      b.manifest,
+      syncControl.accepted,
+    );
+    final grants = b.manifest.version == SpaceManifest.causalDeviceVersion
+        ? _devicePreferenceGrants(b.manifest, syncControl.accepted)
+        : null;
     final retainedMessages =
         _retainedMessageRows(
               b.manifest,
               b.messages,
               retiredPreferences: retiredPreferences,
+              preferenceGrants: grants,
             )
             .where(
               (message) =>
@@ -17872,13 +17937,15 @@ class GroupService implements ArchiveGroups {
     // same synchronous stack. Reuse only that local observation, never a
     // state retained across reads. Other projections still fold for themselves.
     final groupId = b.manifest.groupId;
-    final state =
-        controlState ??
-        foldControlLog(
-          owner: b.manifest.owner,
-          entries: b.control,
-          verify: (e) => _validControlFor(b.manifest, e),
-        ).state;
+    final causal = b.manifest.version == SpaceManifest.causalDeviceVersion;
+    final folded = controlState == null || causal
+        ? foldControlLog(
+            owner: b.manifest.owner,
+            entries: b.control,
+            verify: (e) => _validControlFor(b.manifest, e),
+          )
+        : null;
+    final state = controlState ?? folded!.state;
     // The wall clock through the service's own seam rather than `DateTime.now`
     // directly. A read-time expiry filter that cannot be driven by the test
     // clock is a filter no test can put a boundary on, and this one now
@@ -17918,14 +17985,25 @@ class GroupService implements ArchiveGroups {
               ))[_shownChannelKey(channelId)] ??
               0
         : 0;
-    final retired = _retiredDevicePreferencesOf(b);
+    final retired = causal
+        ? _retiredDevicePreferences(b.manifest, folded!.accepted)
+        : const <NodeId, Set<String>>{};
+    final grants = causal
+        ? _devicePreferenceGrants(b.manifest, folded!.accepted)
+        : null;
     final out = <GroupMessage>[
       if (retired.isNotEmpty && channelId == null && spacePostId == null)
         for (final row in b.messages)
           if (_isRetiredDevicePreference(row, groupId, retired)) row,
     ];
-    for (final m in _acceptedMessagesWithinLifecycle(b, state)) {
-      if (_isRetiredDevicePreference(m, groupId, retired)) continue;
+    final liveRows = grants == null
+        ? b.messages
+        : b.messages.where(
+            (row) =>
+                !_isRetiredDevicePreference(row, groupId, retired) &&
+                _allowsPreferenceGrant(row, grants),
+          );
+    for (final m in _acceptedMessagesWithinLifecycle(b, state, input: liveRows)) {
       var mediaExpired = false;
       final isComment = m.spacePostId != null;
       if (spacePostId == null
@@ -18038,6 +18116,7 @@ class GroupService implements ArchiveGroups {
       }
       final materialized = await _materializeEncryptedMessage(b, m);
       if (materialized != null &&
+          (grants == null || _allowsPreferenceGrant(materialized, grants)) &&
           _allowsDeviceJournalBody(b.manifest, materialized.body)) {
         out.add(
           mediaExpired && materialized.attachment != null
@@ -19486,6 +19565,9 @@ class GroupService implements ArchiveGroups {
         b.manifest,
         snapshotControl.accepted,
       ),
+      preferenceGrants: b.manifest.version == SpaceManifest.causalDeviceVersion
+          ? _devicePreferenceGrants(b.manifest, snapshotControl.accepted)
+          : null,
     );
     final distributesContent = recipient == null || ownDevice
         ? !lifecycleState.isDeleted
@@ -20121,6 +20203,9 @@ class GroupService implements ArchiveGroups {
       man,
       mergedControl.accepted,
     );
+    final grants = man.version == SpaceManifest.causalDeviceVersion
+        ? _devicePreferenceGrants(man, mergedControl.accepted)
+        : null;
     final hasFeedAccess =
         man.isSpace &&
         SpaceAcl(mergedState).allows(_signer.selfId, SpacePermission.view);
@@ -20212,6 +20297,11 @@ class GroupService implements ArchiveGroups {
         man.groupId,
         retiredPreferences,
       );
+      if (!retainedPreference && grants != null &&
+          !_allowsPreferenceGrant(m, grants)) {
+        _ingestArm('preference-membership');
+        continue;
+      }
       // BELOW A CUT THIS DEVICE HOLDS: the row was deleted here on purpose.
       //
       // The fold already hides it ([_acceptedMessageChain] filters at the
@@ -22922,6 +23012,7 @@ class GroupService implements ArchiveGroups {
     }
 
     final migratedMessages = <GroupMessage>[];
+    final membershipGrant = _localPreferenceGrant(manifest, folded);
     if (migrateFrom != null) {
       final oldState = foldControlLog(
         owner: migrateFrom.manifest.owner,
@@ -23017,6 +23108,7 @@ class GroupService implements ArchiveGroups {
               value: checkpoint.value,
               parents: const [],
               displayDateMs: checkpoint.displayDateMs,
+              membershipGrant: membershipGrant,
             );
             final signedRoot = resign(winner, root.toBody());
             final handoff = DevicePreferenceHandoff(
@@ -23060,6 +23152,7 @@ class GroupService implements ArchiveGroups {
               value: revision.change.value,
               parents: parents,
               displayDateMs: revision.change.displayDateMs,
+              membershipGrant: membershipGrant,
             );
             final signed = resign(byId[revision.id]!, moved.toBody());
             migratedMessages.add(signed);
@@ -24621,6 +24714,7 @@ class GroupService implements ArchiveGroups {
         parents: sealed == null ? parents : const [],
         displayDateMs: _clockNowMs(),
         afterCheckpoint: sealed?.proposal.receiptId,
+        membershipGrant: _localPreferenceGrant(manifest, folded),
       );
     } on FormatException {
       return false;
@@ -24692,6 +24786,7 @@ class GroupService implements ArchiveGroups {
               parents: sealedProof == null ? parents : const [],
               displayDateMs: _clockNowMs(),
               afterCheckpoint: sealedProof?.receiptId,
+              membershipGrant: _localPreferenceGrant(manifest, folded),
             );
             if (!current()) return false;
             final body = change.toBody();
@@ -24867,6 +24962,7 @@ class GroupService implements ArchiveGroups {
   ) async {
     final immediate = bundle.manifest.previousDeviceGroup;
     if (immediate == null) return null;
+    final membershipGrant = _localPreferenceGrant(bundle.manifest, folded);
     final self = _signer.selfId.hex;
     final visited = {bundle.manifest.groupId};
     final carriedThrough = <String, int>{};
@@ -24987,6 +25083,7 @@ class GroupService implements ArchiveGroups {
             displayDateMs: choice.displayDateMs,
             sourceSeq: choice.seq,
             sourceGroup: sourceId == immediate ? null : sourceId.hex,
+            membershipGrant: membershipGrant,
           ),
         );
       }
@@ -25191,6 +25288,7 @@ class GroupService implements ArchiveGroups {
               value: pending.change.value,
               parents: cut.proof.frontier,
               displayDateMs: pending.change.displayDateMs,
+              membershipGrant: _localPreferenceGrant(manifest, folded),
             );
             final body = replay.toBody();
             if (!current() ||
