@@ -542,7 +542,7 @@ class _MessagingContacts {
     // it as a WireKind.message after the peer accepts; without a shared id the
     // recipient (who stored the request body) couldn't dedup it and would show
     // the greeting twice.
-    final id = _uuid.v4();
+    final id = await _owner._newPostId(dst);
     final sentAt = DateTime.now();
     int? seq;
     if (text.isNotEmpty) {

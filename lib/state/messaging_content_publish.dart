@@ -858,7 +858,7 @@ extension _MessagingContentPublish on MessagingService {
     // recipient must get a distinct filePost, while the immutable byte
     // manifest remains identical.
     final base = _baseContentManifest(persisted);
-    final msgId = _uuid.v4();
+    final msgId = await _newPostId(dst);
     final stored = await _store(
       dst,
       MessageDirection.outgoing,
@@ -993,7 +993,7 @@ extension _MessagingContentPublish on MessagingService {
     // Fresh per-send msgId = a NEW event each send (the (author,seq) event is the
     // identity, NOT the byte-hash → re-send surfaces, even after a delete).
     // fileId = contentId binds the message to its hash-keyed blob.
-    final msgId = _uuid.v4();
+    final msgId = await _newPostId(dst);
     final stored = await _store(
       dst,
       MessageDirection.outgoing,
@@ -1162,7 +1162,7 @@ extension _MessagingContentPublish on MessagingService {
     }
     // Fresh per-send msgId = a NEW filePost event (identity is (author,seq), not
     // the byte-hash → a re-send surfaces even after a delete). fileId = contentId.
-    final msgId = _uuid.v4();
+    final msgId = await _newPostId(dst);
     // Keep the source path and its grant when this content is already being
     // streamed. The record must survive even if the device journal or the
     // optional manifest blob cannot be written after the message commits.

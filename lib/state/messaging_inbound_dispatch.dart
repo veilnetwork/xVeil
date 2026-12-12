@@ -1027,6 +1027,18 @@ extension _MessagingInboundDispatch on MessagingService {
             requesterIsAdmin: false,
           );
           if (verdict == ClearRequestVerdict.decline) return;
+          // The durable frame id scopes a clear even after a reinstall
+          // reuses its sequence. Old frames have just three components.
+          String? stream;
+          if (fid != null && fid.startsWith('clear:')) {
+            if (fid.length > 160) return;
+            final parts = fid.split(':');
+            if (parts.length > 4) return;
+            if (parts.length == 4) {
+              if (!validDirectStream(parts.last)) return;
+              stream = parts.last;
+            }
+          }
           final cseq = env.seq;
           if (cseq != null) {
             Map<String, int> wm;
@@ -1063,6 +1075,7 @@ extension _MessagingInboundDispatch on MessagingService {
                   atMs: _now().millisecondsSinceEpoch,
                   seq: cseq,
                   beforeLogId: await _storage.captureClearBoundary(),
+                  peerStream: stream,
                   watermark: wm,
                 ),
               );
@@ -1078,6 +1091,7 @@ extension _MessagingInboundDispatch on MessagingService {
               m.src.hex,
               cseq,
               wm,
+              peerStream: stream,
               selfHex: await _selfHex(),
             );
             _signal();

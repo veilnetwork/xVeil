@@ -3802,3 +3802,37 @@ An incomplete stream still has the legacy timestamp heuristic for unseen
 posts. A reset that reuses a missing slot cannot be distinguished from an
 old delayed post by sequence alone. Earlier persisted clear events retain
 their old interpretation.
+
+### Disambiguate missing sender positions across installations
+
+New direct posts retain a random UUID nonce and add a 96-bit stream tag
+derived from one random seed in the encrypted store, the peer and the
+writing device. Text, greetings, file offers and retries keep the same
+opaque post id. The corresponding durable clear frame id includes the
+stream tag. The clear body still carries only the sequence watermark.
+The tag scopes ordering only. Sender authentication remains mandatory.
+
+Automatic clears use the sender stream and sequence for tagged late
+posts, including prepared batch writes after reopening the store. A
+delayed clear does not scrub posts from another tagged installation.
+The receiver's own tagged posts use exact tombstones. A pending question
+retains the stream alongside the local consent cut. Locally cleared chats
+decline unscoped legacy echoes from the counterpart, without blocking
+the authenticated linked-device journal.
+
+Tests deliver a genuine clear before the first post, with a replacement
+installation already using the same sequence ten years behind, then a
+late original post ten years ahead. Only the replacement survives.
+Another test covers cold batch ingestion and clears using the same
+sequence on two streams. Old untagged messages cannot supply this
+evidence. Restoring a byte-identical backup on the same writer also
+restores its stream seed. The tag is not rollback detection.
+
+### Publication and verification topology
+
+A signed ML-KEM record is keyed by identity and instance in the DHT.
+It can be replicated after signing. The first storage node need not
+be the node serving a later read. Use the same scoped witness protocol
+on both sides with independently refreshed evidence. A Linux seed can
+also run the witness service with a dedicated signing key. DHT placement
+does not by itself authorize a node to decide certificate validity.

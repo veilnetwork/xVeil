@@ -512,6 +512,59 @@ void main() {
       });
     });
 
+    test(
+      'a direct clear distinguishes missing mail from a new installation',
+      () async {
+        await sB.upsertContact(
+          (await sB.getContact(
+            a,
+          ))!.copyWith(clearPolicy: ClearRequestPolicy.anyone),
+        );
+        // Generate a genuine durable clear while the first post is in flight.
+        tA.peer = null;
+        await mA.sendText(b, 'old');
+        final old = (await sA.loadMessages(b.hex)).single;
+        final stream = directPostStream(old.id);
+        expect(stream, isNotNull);
+        expect(await sA.directMessageStream(b, a.hex), stream);
+        expect(await sA.directMessageStream(_id(7), a.hex), isNot(stream));
+        expect(await sA.directMessageStream(b, _id(7).hex), isNot(stream));
+        await mA.clearConversation(b);
+        await _until(() async => tA.clears.isNotEmpty);
+        final clear = tA.clears.first;
+        expect(clear.frameId, endsWith(':$stream'));
+        expect(utf8.decode(clear.encode()), isNot(contains(old.id)));
+
+        final replacement = HiddenVolumeStorage(_mem());
+        await replacement.open(password: 'a', createIfMissing: true);
+        addTearDown(replacement.close);
+        final next = await replacement.directMessageStream(b, a.hex);
+        expect(next, isNot(stream));
+        Message post(String id, int days) => Message(
+          id: id,
+          conversationId: a.hex,
+          direction: MessageDirection.incoming,
+          body: 'post',
+          timestamp: DateTime.now().add(Duration(days: days)),
+          status: MessageStatus.delivered,
+          author: a.hex,
+          seq: old.seq,
+        );
+        final fresh = post('${'1' * 32}-$next', -3650);
+        await sB.appendMessage(fresh);
+        await mB.deliverInbound(
+          InboundMessage(
+            src: a,
+            payload: clear.encode(),
+            provenance: SenderProvenance.signed,
+          ),
+        );
+        await sB.appendMessage(post(old.id, 3650));
+        expect((await sB.loadMessages(a.hex)).map((row) => row.id), [fresh.id]);
+        expect(await sB.isMessageDeleted(a.hex, fresh.id), isFalse);
+      },
+    );
+
     /// THE SAME SCENARIO WHERE THE TWO SIDES DO NOT AGREE ON NAMES.
     ///
     /// The test below passes because both ends of this harness are ordinary
@@ -992,6 +1045,47 @@ void main() {
         reason: 'm3 is past the watermark and still shown',
       );
       expect(await s.getSetting('msg.translation.v1:en:m3'), 'survives');
+    });
+
+    test('stream clears survive reopening and protect batch writes', () async {
+      final tag = await s.directMessageStream(conv, selfHex);
+      await s.applyRemoteClear(
+        conv,
+        conv.hex,
+        4,
+        {conv.hex: 3},
+        selfHex: selfHex,
+        peerStream: tag,
+      );
+      await s.close();
+      expect(await s.open(password: 'p'), isTrue);
+      expect(await s.directMessageStream(conv, selfHex), tag);
+      Message post(String stream, int days) => Message(
+        id: '${'1' * 32}-$stream',
+        conversationId: conv.hex,
+        direction: MessageDirection.incoming,
+        body: 'post',
+        timestamp: DateTime.now().add(Duration(days: days)),
+        status: MessageStatus.delivered,
+        author: conv.hex,
+        seq: 2,
+      );
+      final fresh = post('f' * 24, -3650);
+      final result = await s.appendMissingMessageBatch([
+        post(tag, 3650),
+        fresh,
+      ], beforeCommit: () async {});
+      expect(result?.map((e) => e.name), ['suppressed', 'appended']);
+      expect((await s.loadMessages(conv.hex)).single.id, fresh.id);
+      await s.applyRemoteClear(
+        conv,
+        conv.hex,
+        4,
+        {conv.hex: 3},
+        selfHex: selfHex,
+        peerStream: 'f' * 24,
+      );
+      expect(await s.isMessageDeleted(conv.hex, fresh.id), isTrue);
     });
 
     test('duplicate positions cannot hide a missing sender slot', () async {

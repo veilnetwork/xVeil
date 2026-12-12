@@ -192,6 +192,15 @@ abstract interface class IncomingContentSourceLookup {
   Future<List<NodeId>> incomingContentSourcePeers(String contentId);
 }
 
+/// A durable random stream per conversation and local writer.
+abstract interface class DirectMessageStreams {
+  Future<String> directMessageStream(NodeId peer, String author);
+
+  /// An unverified legacy echo cannot establish which side of a local
+  /// history clear it belongs to. Signed device recovery stays available.
+  Future<bool> hasLocalHistoryCut(String conversationId);
+}
+
 abstract interface class Storage {
   /// Unlock (or create on first run) the user's space with [password].
   /// Returns false if the password does not unlock any space.
@@ -877,6 +886,7 @@ abstract interface class Storage {
     required String selfHex,
     int? ownClearAtMs,
     int? beforeLogId,
+    String? peerStream,
     bool fromOwnDevice = false,
   });
 

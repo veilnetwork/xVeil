@@ -2257,8 +2257,21 @@ class MessagingService {
     }
   }
 
-  /// Persist a message and return its id. [id] lets the receiver reuse the
-  /// SENDER's id (so re-sends dedup) instead of minting a fresh one.
+  Future<String?> _postStream(NodeId peer) async {
+    final storage = _storage;
+    if (storage is! DirectMessageStreams) return null;
+    return (storage as DirectMessageStreams).directMessageStream(
+      peer,
+      await _selfHex(),
+    );
+  }
+
+  Future<String> _newPostId(NodeId peer) async {
+    final stream = await _postStream(peer);
+    final nonce = _uuid.v4();
+    return stream == null ? nonce : "${nonce.replaceAll('-', '')}-$stream";
+  }
+
   /// Our own node-id hex, cached after the first resolve — the event-log author
   /// of every OUTGOING message (R1). The transport exposes it only async, so we
   /// memoise it rather than awaiting a round-trip on every store.
@@ -2429,10 +2442,10 @@ class MessagingService {
     final outgoing = dir == MessageDirection.outgoing;
     final localAt = _now();
     if (outgoing && _disposed) return null;
-    final msgId = id ?? _uuid.v4();
     // Keep an already-installed owner across the async write: its shutdown
     // must refuse required work, rather than a detached null tap implying success.
     final publisher = onMessageStored;
+    final msgId = id ?? (outgoing ? await _newPostId(peer) : _uuid.v4());
     // Resolve the author before admitting the durable write. A pending
     // transport lookup must not keep shutdown waiting or append afterwards.
     final author = selfAuthored || outgoing ? await _selfHex() : peer.hex;

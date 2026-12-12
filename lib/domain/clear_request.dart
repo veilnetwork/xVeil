@@ -14,6 +14,16 @@
 
 import 'dart:convert';
 
+// The suffix scopes sequence numbers to one chat and sender installation.
+// Keep the full random UUID nonce. File manifests, retries, mailbox copies
+// and device mirrors already preserve opaque message ids end to end.
+final _streamTag = RegExp(r'^[0-9a-f]{24}$');
+final _taggedPost = RegExp(r'^[0-9a-f]{32}-([0-9a-f]{24})$');
+bool validDirectStream(String value) =>
+    value.length == 24 && _streamTag.hasMatch(value);
+String? directPostStream(String id) =>
+    id.length == 57 ? _taggedPost.firstMatch(id)?.group(1) : null;
+
 /// One unanswered request to clear a conversation.
 class PendingClearRequest {
   const PendingClearRequest({
@@ -24,6 +34,7 @@ class PendingClearRequest {
     required this.watermark,
     this.groupKind,
     this.beforeLogId,
+    this.peerStream,
   });
 
   /// The conversation this asks to empty — a peer's hex for a 1:1 chat.
@@ -40,6 +51,7 @@ class PendingClearRequest {
   /// Exclusive local storage boundary captured on receipt of a direct
   /// request. It is never supplied by the sender or sent to another device.
   final int? beforeLogId;
+  final String? peerStream;
 
   /// The clear's own sequence in the requester's stream. Carried so applying
   /// later occupies the same slot it would have occupied on arrival — the
@@ -72,6 +84,7 @@ class PendingClearRequest {
     'wm': watermark,
     'gk': ?groupKind,
     'before': ?beforeLogId,
+    'stream': ?peerStream,
   };
 
   /// Null for anything this build cannot act on. A request that cannot be
@@ -91,6 +104,11 @@ class PendingClearRequest {
     if (wm is! Map) return null;
     final kind = raw['gk'];
     final before = raw['before'];
+    final stream = raw['stream'];
+    if (raw.containsKey('stream') &&
+        (stream is! String || !validDirectStream(stream) || kind != null)) {
+      return null;
+    }
     if (raw.containsKey('before') &&
         (before is! int || before < 1 || kind != null)) {
       return null;
@@ -112,6 +130,7 @@ class PendingClearRequest {
       watermark: watermark,
       groupKind: kind as String?,
       beforeLogId: before as int?,
+      peerStream: stream as String?,
     );
   }
 }
@@ -151,6 +170,7 @@ List<PendingClearRequest> foldPendingClearRequest(
     for (final held in existing) {
       if (held.key == arriving.key &&
           held.seq == arriving.seq &&
+          held.peerStream == arriving.peerStream &&
           held.beforeLogId != null &&
           held.watermark.length == arriving.watermark.length &&
           held.watermark.entries.every(

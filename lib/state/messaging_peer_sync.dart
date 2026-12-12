@@ -1115,7 +1115,7 @@ class _MessagingPeerSync {
         // gone (measured: nine messages four days older than the device
         // itself). It cannot bring back what was dropped here: a deletion or
         // a retention cut leaves a tombstone the store refuses, and my own
-        // clear bounds the conversation by time in the fold.
+        // clear refuses unscoped legacy echoes on receipt.
         sinceMs: start == 0 ? 0 : window.first.timestamp.millisecondsSinceEpoch,
         untilMs: end == sent.length
             ? null
@@ -1300,6 +1300,15 @@ class _MessagingPeerSync {
     final editSeq = echo['e'];
     if (editSeq is int) {
       await _applyOwnEchoEdit(peer, id, body, editSeq, echo['ce']);
+      return;
+    }
+    // A contact can supply arbitrary timestamps. Do not let an unscoped
+    // old echo repopulate a locally cleared chat. This gate is specific to
+    // counterpart recovery, never a veto on the signed device journal.
+    final storage = _owner._storage;
+    if (directPostStream(id) == null &&
+        storage is DirectMessageStreams &&
+        await (storage as DirectMessageStreams).hasLocalHistoryCut(peer.hex)) {
       return;
     }
     final cid = echo['cid'], name = echo['fn'], size = echo['fs'];

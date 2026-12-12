@@ -10,7 +10,8 @@ import '../../domain/call_log.dart';
 import '../../domain/chat.dart';
 import '../../domain/contact_preferences.dart';
 import '../../domain/clear_policy.dart';
-import '../../domain/clear_request.dart' show kPendingClearRequestsKey;
+import '../../domain/clear_request.dart'
+    show kPendingClearRequestsKey, directPostStream, validDirectStream;
 import '../../domain/content_manifest.dart';
 import '../../domain/event.dart';
 import '../../domain/identity.dart';
@@ -150,6 +151,7 @@ Future<AsyncKvLogStore?> _noOpener({
 class HiddenVolumeStorage
     implements
         Storage,
+        DirectMessageStreams,
         StorageOpeningOwner,
         StorageRetirementOwner,
         RosterMaintenanceReader,
@@ -4114,15 +4116,18 @@ class HiddenVolumeStorage
             for (var i = 0; i < frozen.length; i++) {
               final row = frozen[i],
                   key = _msgKey(frozen[i].conversationId, frozen[i].id);
-              final clear = _clearedWatermark[row.conversationId]?[row.author];
               final ownAt = _clearedAt[row.conversationId];
               if (_scanDeletedKeys.contains(key) ||
                   _scanDeletedLegacyIds.contains(row.id) ||
                   (ownAt != null &&
                       row.timestamp.millisecondsSinceEpoch <= ownAt) ||
-                  (clear != null &&
-                      row.seq! <= clear.seq &&
-                      row.timestamp.millisecondsSinceEpoch <= clear.at)) {
+                  _coveredByClear(
+                    row.conversationId,
+                    row.id,
+                    row.author,
+                    row.seq,
+                    row.timestamp.millisecondsSinceEpoch,
+                  )) {
                 results.add(PreparedMessageWrite.suppressed);
               } else if (_scanById.containsKey(key)) {
                 results.add(PreparedMessageWrite.existing);
@@ -5412,6 +5417,13 @@ class HiddenVolumeStorage
   });
 
   @override
+  Future<bool> hasLocalHistoryCut(String conversationId) =>
+      _serialized(() async {
+        await _foldCritical();
+        return _localHistoryCuts.contains(conversationId);
+      });
+
+  @override
   Future<bool> isMessageDeleted(String conversationId, String messageId) =>
       _serialized(() async {
         await _foldCritical(); // warm fold — O(1) lookup, not a fresh full scan
@@ -5527,6 +5539,7 @@ class HiddenVolumeStorage
     Map<String, int>? upTo,
     int? upToMs,
     int? beforeLogId,
+    String? peerStream,
     Set<String>? onlyIds,
     bool notifyDevices = false,
     required List<String> blobNamesOut,
@@ -5551,6 +5564,10 @@ class HiddenVolumeStorage
       // receiver has since received. A null upTo clears everything (local clear).
       if (upTo != null) {
         final a = m.author, s = m.seq;
+        if (peerStream != null && a == peer.hex) {
+          final stream = directPostStream(m.id);
+          if (stream != null && stream != peerStream) continue;
+        }
         final bySeq = a != null && s != null && s <= (upTo[a] ?? -1);
         // OUR OWN clear also reaches by TIME. The ceiling cannot carry a
         // clear between a person's own devices: the bounding in
@@ -5957,6 +5974,29 @@ class HiddenVolumeStorage
   );
 
   @override
+  Future<String> directMessageStream(NodeId peer, String author) {
+    // Separate from user preferences and rollback anchors. A new container
+    // starts a new stream even when the same identity is recovered.
+    // One random seed per encrypted space. Derive separate tags without
+    // persisting a contact index or paying a padded commit for every chat.
+    const key = 'direct_stream_seed_v1';
+    return _metadataSerialized(key, (store) async {
+      final bytes = _sk(key);
+      var seed = await store.get(Ns.settings, bytes);
+      if (seed == null) {
+        seed = _sk(_randomHex(32));
+        await store.commit([PutOp(Ns.settings, bytes, seed)]);
+      }
+      if (seed.length != 64) throw const FormatException('Bad stream seed');
+      final scope = _sk('direct-stream-v1:${peer.hex}:$author');
+      return crypto.Hmac(
+        crypto.sha256,
+        seed,
+      ).convert(scope).toString().substring(0, 24);
+    });
+  }
+
+  @override
   Future<int> captureClearBoundary() => _nextLogId();
 
   @override
@@ -5968,6 +6008,7 @@ class HiddenVolumeStorage
     required String selfHex,
     int? ownClearAtMs,
     int? beforeLogId,
+    String? peerStream,
     bool fromOwnDevice = false,
   }) => _withMessageErasure(
     () => _metadataSerialized(_pendingRemoteClearKey, (_) async {
@@ -5980,6 +6021,7 @@ class HiddenVolumeStorage
         selfHex: selfHex,
         ownClearAtMs: ownClearAtMs,
         beforeLogId: beforeLogId,
+        peerStream: peerStream,
         fromOwnDevice: fromOwnDevice,
       );
     }),
@@ -6017,6 +6059,7 @@ class HiddenVolumeStorage
       upTo: observed ? null : Map<String, int>.from(event['wm'] as Map),
       upToMs: observed ? null : event['ownAt'] as int?,
       beforeLogId: before,
+      peerStream: event['stream'] as String?,
       notifyDevices: notifyDevices,
       blobNamesOut: blobNames,
     );
@@ -6060,6 +6103,7 @@ class HiddenVolumeStorage
     required String selfHex,
     int? ownClearAtMs,
     int? beforeLogId,
+    String? peerStream,
     bool fromOwnDevice = false,
   }) async {
     // Apply a clear received from [author]. Record the watermark, scrub +
@@ -6068,6 +6112,13 @@ class HiddenVolumeStorage
     // Idempotent on (author, seq). The caller (messaging) decides WHETHER to apply
     // a peer's clear (policy); this is the apply mechanism.
     final conv = peer.hex;
+    if (peerStream != null &&
+        (!validDirectStream(peerStream) ||
+            fromOwnDevice ||
+            author != conv ||
+            author == selfHex)) {
+      throw ArgumentError('Invalid direct clear stream');
+    }
     // If every sender slot was already accounted for, exact tombstones
     // suffice. A new id reusing an old number after a reset must survive
     // even when the sender's clock is years behind. Never allocate from an
@@ -6094,6 +6145,7 @@ class HiddenVolumeStorage
       // second device was acked and never happened (see [editMessage]).
       if (m['au'] == author &&
           m['sq'] == seq &&
+          m['stream'] == peerStream &&
           m['k'] == EventKind.clear.index) {
         return; // this very clear — already applied
       }
@@ -6193,6 +6245,7 @@ class HiddenVolumeStorage
           'ownAt': ?ownAt,
           'wm': bounded,
           if (beforeLogId != null) 'consentedCut': true,
+          'stream': ?peerStream,
           if (slots != null && accounted == ceiling) 'peerComplete': true,
         },
       }),
@@ -8660,6 +8713,29 @@ class HiddenVolumeStorage
   /// suppressing a message neither of them covers.
   final Map<String, Map<String, ({int seq, int at})>> _clearedWatermark = {};
 
+  // The key includes the authenticated conversation. A reused sequence
+  // from a different installation must never match this sender's clear.
+  final _localHistoryCuts = <String>{};
+  final _streamClears = <(String, String), int>{};
+
+  bool _coveredByClear(
+    String chat,
+    String id,
+    String? author,
+    int? seq,
+    int? ms,
+  ) {
+    if (author == null || seq == null) return false;
+    final tag = directPostStream(id);
+    if (tag != null) {
+      // The receiver's own posts can only be cleared by exact tombstones.
+      final ceiling = author == chat ? _streamClears[(chat, tag)] : null;
+      return ceiling != null && seq <= ceiling;
+    }
+    final legacy = _clearedWatermark[chat]?[author];
+    return legacy != null && seq <= legacy.seq && ms != null && ms <= legacy.at;
+  }
+
   /// Per conversation: WHEN this identity's OWN newest clear of it happened.
   ///
   /// Set only by a clear WE made — locally, or on one of this identity's other
@@ -9416,6 +9492,8 @@ class HiddenVolumeStorage
     _scanSigOps.clear();
     _scanEditWinSeq.clear();
     _clearedWatermark.clear();
+    _localHistoryCuts.clear();
+    _streamClears.clear();
     _clearedAt.clear();
     _scanFoldedUpTo = 0;
     _invalidateMessageReadViews();
@@ -9597,10 +9675,23 @@ class HiddenVolumeStorage
         // Its exact tombstones are the only local suppression evidence.
         // A consented cut also owns only its scrubbed message ids. Replaying
         // its watermark against later rows would widen the user's decision.
-        if (m['observed'] == true || m['consentedCut'] == true) continue;
+        if (m['observed'] == true) {
+          if (m['c'] is String) _localHistoryCuts.add(m['c'] as String);
+          continue;
+        }
+        if (m['consentedCut'] == true) continue;
         final c = m['c'] as String?;
         final wmRaw = m['wm'];
         if (c != null && wmRaw is Map) {
+          final stream = m['stream'];
+          final ceiling = wmRaw[c];
+          if (stream is String &&
+              m['au'] == c &&
+              ceiling is int &&
+              ceiling > 0) {
+            final key = (c, stream);
+            _streamClears[key] = max(_streamClears[key] ?? 0, ceiling);
+          }
           final at = m['t'] is int ? m['t'] as int : 0;
           final wm = _clearedWatermark.putIfAbsent(
             c,
@@ -9634,11 +9725,7 @@ class HiddenVolumeStorage
               _scanLogIds.remove(key);
               continue;
             }
-            final cleared = a == null ? null : wm[a];
-            if (cleared != null &&
-                s != null &&
-                s <= cleared.seq &&
-                tsMs <= cleared.at) {
+            if (_coveredByClear(c, msg.id, a, s, tsMs)) {
               _scanById.remove(key);
               _scanOrder.remove(key);
               _scanLogIds.remove(key);
@@ -9704,12 +9791,7 @@ class HiddenVolumeStorage
       final pAu = m['au'] as String?;
       final pSq = m['sq'] as int?;
       final pTs = m['t'];
-      final pCleared = pAu == null ? null : _clearedWatermark[c]?[pAu];
-      if (pCleared != null &&
-          pSq != null &&
-          pSq <= pCleared.seq &&
-          pTs is int &&
-          pTs <= pCleared.at) {
+      if (_coveredByClear(c, id, pAu, pSq, pTs is int ? pTs : null)) {
         final dk = _msgKey(c, id);
         _scanById.remove(dk);
         _scanOrder.remove(dk);

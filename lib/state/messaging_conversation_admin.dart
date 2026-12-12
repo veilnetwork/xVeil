@@ -582,10 +582,13 @@ class _MessagingConversationAdmin {
   /// the exact ids captured by the local clear.
   Future<void> clearConversation(NodeId peer) async {
     final selfHex = await _owner._selfHex();
+    final stream = await _owner._postStream(peer);
     final ev = await _clearObservedConversation(peer, selfHex);
     await _owner.sendDurable(
       peer,
-      'clear:${peer.hex}:${ev.seq}',
+      stream == null
+          ? 'clear:${peer.hex}:${ev.seq}'
+          : 'clear:${peer.hex}:${ev.seq}:$stream',
       WireEnvelope.clear(jsonEncode(ev.watermark), seq: ev.seq),
     );
     _owner._signal();
@@ -673,6 +676,7 @@ class _MessagingConversationAdmin {
       if (held == null ||
           held.atMs != request.atMs ||
           held.beforeLogId != request.beforeLogId ||
+          held.peerStream != request.peerStream ||
           held.seq != request.seq ||
           held.watermark.length != watermark.length ||
           watermark.entries.any((e) => held.watermark[e.key] != e.value)) {
@@ -689,6 +693,7 @@ class _MessagingConversationAdmin {
           held.seq,
           held.watermark,
           beforeLogId: held.beforeLogId,
+          peerStream: held.peerStream,
           selfHex: await _owner._selfHex(),
         );
       }

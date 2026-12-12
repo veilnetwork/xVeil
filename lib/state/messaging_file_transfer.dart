@@ -55,7 +55,7 @@ class _MessagingFileTransfer {
       return;
     }
 
-    final fileId = _uuid.v4();
+    final fileId = await _owner._newPostId(peer);
     await _owner._storage.storeFile(fileId, bytes, name: name);
     // The transfer and message share an id so completion ACK updates the sender.
     final stored = await _owner._store(

@@ -145,6 +145,7 @@ class _Storage extends HiddenVolumeStorage {
     required String selfHex,
     int? ownClearAtMs,
     int? beforeLogId,
+    String? peerStream,
     bool fromOwnDevice = false,
   }) async {
     await before('clear');
@@ -156,6 +157,7 @@ class _Storage extends HiddenVolumeStorage {
       selfHex: selfHex,
       ownClearAtMs: ownClearAtMs,
       beforeLogId: beforeLogId,
+      peerStream: peerStream,
       fromOwnDevice: fromOwnDevice,
     );
   }
