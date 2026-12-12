@@ -208,6 +208,7 @@ class E2eDevice {
     required this.dylibPath,
     this.anonymous = false,
     this.wallClock,
+    this.causalDeviceGroups = false,
   });
 
   /// 'A', 'B', 'C', 'D'.
@@ -231,6 +232,7 @@ class E2eDevice {
   final String dylibPath;
   final bool anonymous;
   final DateTime Function()? wallClock;
+  final bool causalDeviceGroups;
 
   bool get rebootRequested =>
       (container.read(appControllerProvider.notifier) as _E2eAppController)
@@ -632,6 +634,8 @@ class E2eDevice {
           overrides: [
             if (wallClock != null)
               applicationWallClockProvider.overrideWithValue(wallClock),
+            if (causalDeviceGroups)
+              causalDeviceGroupsStandProvider.overrideWithValue(true),
             singleSpaceStorageProvider.overrideWithValue(storage),
             appControllerProvider.overrideWith(
               () => _E2eAppController(
@@ -1063,6 +1067,7 @@ class E2eFleet {
     List<String> labels = const ['A', 'B', 'C', 'D'],
     bool anonymous = false,
     Map<String, DateTime Function()> wallClocks = const {},
+    bool causalDeviceGroups = false,
   }) async {
     // The app preloads both plugin libraries before opening its first storage
     // space. This fixture bypasses main(), so it must do that bootstrap itself.
@@ -1097,6 +1102,7 @@ class E2eFleet {
           dylibPath: gate.veilDylib!,
           anonymous: anonymous,
           wallClock: wallClocks[label],
+          causalDeviceGroups: causalDeviceGroups,
         );
         await device.dir.create(recursive: true);
         devices[label] = device;

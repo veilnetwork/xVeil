@@ -4037,15 +4037,20 @@ class GroupService implements ArchiveGroups {
     NodeId groupId,
     Map<NodeId, Set<String>> retired,
   ) {
-    final hashes = retired[row.author];
-    if (hashes == null || row.groupId != groupId || row.isEncrypted) {
+    if (retired.isEmpty ||
+        row.groupId != groupId ||
+        row.isEncrypted ||
+        (!row.body.contains('preference') && !row.body.contains(r'\'))) {
       return false;
     }
+    final device = _preferenceDeviceForKey(row.authorPubKey);
+    final hashes = retired[device] ?? retired[row.author];
+    if (hashes == null) return false;
     final revision = AdmittedDevicePreferenceRevision.fromAdmittedRow(row);
     return revision != null && hashes.contains(revision.id);
   }
 
-  static Map<NodeId, ({String id, bool renewed})> _devicePreferenceGrants(
+  static Map<NodeId, ({String? id, bool renewed})> _devicePreferenceGrants(
     SpaceManifest manifest,
     Iterable<ControlEntry> accepted,
   ) {
@@ -4063,6 +4068,8 @@ class GroupService implements ArchiveGroups {
       }
     }
     return {
+      for (final id in removed) id: (id: null, renewed: true),
+      ?manifest.ownerPreferenceDevice: (id: manifest.groupId.hex, renewed: true),
       for (final entry in grants.entries)
         entry.key: (
           id: controlEntryHash(entry.value),
@@ -4073,8 +4080,15 @@ class GroupService implements ArchiveGroups {
 
   String? _localPreferenceGrant(SpaceManifest manifest, GroupFoldResult folded) {
     if (manifest.version != SpaceManifest.causalDeviceVersion) return null;
+    final writer = _localPreferenceWriter(folded);
+    if (writer == manifest.owner &&
+        manifest.ownerPreferenceDevice != null &&
+        _preferenceDeviceForKey(_signer.selfPubKey) ==
+            manifest.ownerPreferenceDevice) {
+      return manifest.groupId.hex;
+    }
     for (final entry in folded.accepted.reversed) {
-      if (entry.target != _signer.selfId) continue;
+      if (entry.target != writer) continue;
       if (entry.op == ControlOp.addMember) return controlEntryHash(entry);
       if (entry.op == ControlOp.removeMember) return null;
     }
@@ -4083,7 +4097,7 @@ class GroupService implements ArchiveGroups {
 
   static bool _allowsPreferenceGrant(
     GroupMessage row,
-    Map<NodeId, ({String id, bool renewed})> grants,
+    Map<NodeId, ({String? id, bool renewed})> grants,
   ) {
     if (!isPlainDevicePreferenceRow(row) ||
         (!row.body.contains('preference') && !row.body.contains(r'\'))) {
@@ -4091,8 +4105,9 @@ class GroupService implements ArchiveGroups {
     }
     final change = DevicePreferenceChange.fromBody(row.body);
     if (change == null) return true;
-    final grant = grants[row.author];
-    if (grant == null) return false;
+    final device = _preferenceDeviceForKey(row.authorPubKey);
+    final grant = grants[device] ?? grants[row.author];
+    if (grant == null || grant.id == null) return false;
     final signed = change.membershipGrant;
     return signed == null ? !grant.renewed : signed == grant.id;
   }
@@ -14405,7 +14420,7 @@ class GroupService implements ArchiveGroups {
     SpaceManifest manifest,
     Iterable<GroupMessage> input, {
     Map<NodeId, Set<String>> retiredPreferences = const {},
-    Map<NodeId, ({String id, bool renewed})>? preferenceGrants,
+    Map<NodeId, ({String? id, bool renewed})>? preferenceGrants,
   }) {
     final rows = <GroupMessage>[];
     // The hash commits to the author, sequence and signature as well as the
@@ -22688,14 +22703,8 @@ class GroupService implements ArchiveGroups {
       for (final key in DevicePreferenceChange.presentationKeys) {
         final state = key == firstKey
             ? first
-            : DevicePreferenceCausalFold.fold(
-                key,
-                admitted
-                    .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
-                    .whereType<AdmittedDevicePreferenceRevision>(),
-                groupId: manifest.groupId.hex,
-              );
-        if (!_legacyBaselineIsCurrent(key, state, admitted)) return null;
+            : _foldCausalPreference(key, manifest.groupId.hex, admitted, folded);
+        if (!_legacyBaselineIsCurrent(key, state, folded, admitted)) return null;
         final fresh = _preferenceCheckpointForState(manifest, folded, state);
         if (fresh == null) return null;
         final proof = _currentStoredPreferenceCheckpoint(
@@ -22718,6 +22727,11 @@ class GroupService implements ArchiveGroups {
         encryptedSovereign: credential,
         migrateFrom: bundle,
         preferenceHandoff: checkpoints,
+        ownerWritesPreferences: _ownerWritesDevicePreferences(
+          manifest,
+          folded,
+          admitted,
+        ),
       );
       return current() ? prepared?.bundle.manifest.groupId : null;
     });
@@ -22752,13 +22766,14 @@ class GroupService implements ArchiveGroups {
                 key,
                 manifest.groupId.hex,
                 admitted,
+                folded,
               );
               final parents = state.nextParents;
               if (parents == null) return false;
               final previous = state.winner?.change;
               final prior = state.legacyBaseline;
               if (previous != null && prior == null) return false;
-              final legacy = _legacyPreferenceHeads(key, admitted);
+              final legacy = _legacyPreferenceHeads(key, folded, admitted);
               final heads = {
                 for (final entry in legacy.entries)
                   entry.key: (
@@ -22866,12 +22881,13 @@ class GroupService implements ArchiveGroups {
 
   Map<String, GroupMessage> _legacyPreferenceHeads(
     String key,
+    GroupFoldResult members,
     Iterable<GroupMessage> admitted,
   ) {
     final heads = <String, GroupMessage>{};
     for (final row in admitted) {
       if (_legacyPresentationChoice(row)?.key != key) continue;
-      final author = row.author.hex;
+      final author = _preferenceWriter(members, row.author, row.authorPubKey).hex;
       final previous = heads[author];
       if (previous == null ||
           row.seq > previous.seq ||
@@ -22903,12 +22919,13 @@ class GroupService implements ArchiveGroups {
   bool _legacyBaselineIsCurrent(
     String key,
     DevicePreferenceCausalState state,
+    GroupFoldResult folded,
     Iterable<GroupMessage> admitted,
   ) {
     if (!state.hasLegacyBaseline) return true;
     final prior = state.legacyBaseline;
     if (prior == null) return false;
-    final heads = _legacyPreferenceHeads(key, admitted);
+    final heads = _legacyPreferenceHeads(key, folded, admitted);
     return prior.length == heads.length &&
         heads.entries.every(
           (entry) =>
@@ -22926,6 +22943,7 @@ class GroupService implements ArchiveGroups {
     required Uint8List? encryptedSovereign,
     GroupBundle? migrateFrom,
     Map<String, DevicePreferenceCheckpointProposal>? preferenceHandoff,
+    bool ownerWritesPreferences = false,
   }) async {
     if (_disposed) throw StateError('device group service disposed');
     if (sovereign.algorithm != 'ed25519' && encryptedSovereign == null) {
@@ -22949,6 +22967,13 @@ class GroupService implements ArchiveGroups {
       kind: SpaceManifest.sovereignDeviceKind,
       signatureAlgorithm: sovereign.algorithm,
       previousDeviceGroup: causal ? migrateFrom?.manifest.groupId : null,
+      ownerPreferenceDevice: !causal
+          ? null
+          : migrateFrom?.manifest.ownerPreferenceDevice ??
+                (sovereign.nodeId == _signer.selfId &&
+                        (ownerWritesPreferences || preferenceHandoff == null)
+                    ? _preferenceDeviceForKey(_signer.selfPubKey)
+                    : null),
       sovereignBundleHash: encryptedSovereign == null
           ? null
           : _sha256(encryptedSovereign),
@@ -23014,12 +23039,13 @@ class GroupService implements ArchiveGroups {
     final migratedMessages = <GroupMessage>[];
     final membershipGrant = _localPreferenceGrant(manifest, folded);
     if (migrateFrom != null) {
-      final oldState = foldControlLog(
+      final oldFold = foldControlLog(
         owner: migrateFrom.manifest.owner,
         entries: migrateFrom.control,
         verify: (e) => _validControlFor(migrateFrom.manifest, e),
         initialName: migrateFrom.manifest.name,
-      ).state;
+      );
+      final oldState = oldFold.state;
       // The membership filter this caller used to do by hand now lives inside
       // the pass, where `compactLocked` gets it too (report9 X-18).
       final compact =
@@ -23078,9 +23104,12 @@ class GroupService implements ArchiveGroups {
         final sealedWinners = preferenceHandoff?.values
             .map((checkpoint) => checkpoint.winnerId)
             .toSet();
+        String writerFor(GroupMessage row) =>
+            _preferenceWriter(oldFold, row.author, row.authorPubKey).hex;
         for (final row in admitted) {
           final revision = AdmittedDevicePreferenceRevision.fromAdmittedRow(
             row,
+            writerFor: writerFor,
           );
           if (revision == null) continue;
           if (sealedWinners == null || sealedWinners.contains(revision.id)) {
@@ -23534,7 +23563,7 @@ class GroupService implements ArchiveGroups {
         );
         final hashes = {
           for (final row in admitted)
-            if (row.author == device)
+            if (_preferenceWriter(before, row.author, row.authorPubKey) == device)
               if (AdmittedDevicePreferenceRevision.fromAdmittedRow(row)
                   case final revision?)
                 if (alreadyRetained?.contains(revision.id) != true) revision.id,
@@ -24612,20 +24641,13 @@ class GroupService implements ArchiveGroups {
   /// version boundary and causal-ancestor retention are established.
   Future<DevicePreferenceCausalState> devicePreferenceCausalState(
     String key,
-  ) async {
-    final groupId = await deviceGroupIdHex();
-    if (groupId == null) {
-      return DevicePreferenceCausalFold.fold(key, const [], groupId: '');
-    }
-    final messages = await messagesOf(
-      NodeId.fromHex(groupId),
-      applyLocalRetention: false,
-    );
-    final revisions = messages
-        .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
-        .whereType<AdmittedDevicePreferenceRevision>();
-    return DevicePreferenceCausalFold.fold(key, revisions, groupId: groupId);
-  }
+  ) async =>
+      await _withCurrentDevicePreferenceState(
+        key,
+        (_, _, state, _, _) => state,
+        allowLegacyRead: true,
+      ) ??
+      DevicePreferenceCausalFold.fold(key, const [], groupId: '');
 
   /// The durable version boundary also holds if the selected journal cannot
   /// currently be read. Avoid falling back to calendar-ranked settings.
@@ -24648,7 +24670,7 @@ class GroupService implements ArchiveGroups {
     const firstKey = 'locale';
     return _withCurrentDevicePreferenceState(firstKey, (
       bundle,
-      _,
+      folded,
       first,
       admitted,
       current,
@@ -24661,7 +24683,7 @@ class GroupService implements ArchiveGroups {
       for (final key in DevicePreferenceChange.presentationKeys) {
         final state = key == firstKey
             ? first
-            : _foldCausalPreference(key, groupId, admitted);
+            : _foldCausalPreference(key, groupId, admitted, folded);
         final winner = state.isComplete ? state.winner : null;
         if (winner != null) values[key] = winner.change.value;
       }
@@ -24697,7 +24719,12 @@ class GroupService implements ArchiveGroups {
       controlState: folded.state,
     );
     final key = item.event.key;
-    final state = _foldCausalPreference(key, manifest.groupId.hex, admitted);
+    final state = _foldCausalPreference(
+      key,
+      manifest.groupId.hex,
+      admitted,
+      folded,
+    );
     final parents = state.nextParents;
     if (parents == null || state.winner == null) return false;
     final sealed = _localPreferenceSeal(bundle, folded, state, admitted);
@@ -24706,6 +24733,8 @@ class GroupService implements ArchiveGroups {
             DevicePreferenceCausalFold.maxRecordsPerSetting) {
       return false;
     }
+    final grant = _localPreferenceGrant(manifest, folded);
+    if (grant == null) return false;
     final DevicePreferenceChange change;
     try {
       change = DevicePreferenceChange(
@@ -24714,7 +24743,7 @@ class GroupService implements ArchiveGroups {
         parents: sealed == null ? parents : const [],
         displayDateMs: _clockNowMs(),
         afterCheckpoint: sealed?.proposal.receiptId,
-        membershipGrant: _localPreferenceGrant(manifest, folded),
+        membershipGrant: grant,
       );
     } on FormatException {
       return false;
@@ -24739,7 +24768,7 @@ class GroupService implements ArchiveGroups {
     final proof = _currentStoredPreferenceCheckpoint(manifest, fresh, admitted);
     if (proof == null) return null;
     final receipts = _checkpointReceipts(bundle, folded, proof, admitted);
-    return receipts.sealedMembers.contains(_signer.selfId.hex)
+    return receipts.sealedMembers.contains(_localPreferenceWriter(folded).hex)
         ? receipts
         : null;
   }
@@ -24764,7 +24793,7 @@ class GroupService implements ArchiveGroups {
             final parents = state.nextParents;
             if (parents == null) return false;
             final manifest = bundle.manifest;
-            final self = _signer.selfId.hex;
+            final self = _localPreferenceWriter(folded).hex;
             final sealed = _localPreferenceSeal(
               bundle,
               folded,
@@ -24819,17 +24848,16 @@ class GroupService implements ArchiveGroups {
               committed,
               applyLocalRetention: false,
             );
-            final observed = DevicePreferenceCausalFold.fold(
+            final observed = _foldCausalPreference(
               key,
-              rows
-                  .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
-                  .whereType<AdmittedDevicePreferenceRevision>(),
-              groupId: bundle.manifest.groupId.hex,
+              bundle.manifest.groupId.hex,
+              rows,
+              folded,
             );
             return current() &&
                 observed.isComplete &&
                 observed.admittedCount == state.admittedCount + 1 &&
-                observed.winner?.author == _signer.selfId.hex &&
+                observed.winner?.author == self &&
                 observed.winner?.change.toBody() == body;
           }) ??
           false;
@@ -24842,15 +24870,19 @@ class GroupService implements ArchiveGroups {
     String key,
     DevicePreferenceCausalState state,
     Iterable<GroupMessage> admitted,
+    NodeId writer,
   ) {
-    final self = _signer.selfId;
+    final self = writer.hex;
+    final publicKey = _signer.selfPubKey;
     var latestSeq = max(
-      state.latestByAuthor(self.hex, includeLegacyBaselines: false)?.seq ?? -1,
-      state.legacyBaseline?[self.hex]?.seq ?? -1,
+      state.latestByAuthor(self, includeLegacyBaselines: false)?.seq ?? -1,
+      state.legacyBaseline?[self]?.seq ?? -1,
     );
     ({int seq, DevicePreferenceChange change})? latest;
     for (final row in admitted) {
-      if (row.author != self || row.seq <= latestSeq) continue;
+      if (row.seq <= latestSeq || !_listEquals(row.authorPubKey, publicKey)) {
+        continue;
+      }
       final change = DevicePreferenceChange.queuedFromAdmittedRow(row);
       if (change == null || change.key != key) continue;
       latestSeq = row.seq;
@@ -24910,7 +24942,7 @@ class GroupService implements ArchiveGroups {
             final activeProof = fresh == null
                 ? null
                 : _currentStoredPreferenceCheckpoint(manifest, fresh, admitted);
-            final self = _signer.selfId.hex;
+            final self = _localPreferenceWriter(folded).hex;
             if (activeProof != null &&
                 _checkpointReceipts(
                   bundle,
@@ -24963,7 +24995,8 @@ class GroupService implements ArchiveGroups {
     final immediate = bundle.manifest.previousDeviceGroup;
     if (immediate == null) return null;
     final membershipGrant = _localPreferenceGrant(bundle.manifest, folded);
-    final self = _signer.selfId.hex;
+    final writer = _localPreferenceWriter(folded);
+    final self = writer.hex;
     final visited = {bundle.manifest.groupId};
     final carriedThrough = <String, int>{};
     List<String>? activeParents;
@@ -24973,7 +25006,11 @@ class GroupService implements ArchiveGroups {
       if (sourceId == null || !state.isComplete || !visited.add(sourceId)) {
         return null;
       }
-      if (_preferenceWriterWasRemoved(folded, afterSeq: -1)) {
+      if (_preferenceWriterWasRemoved(
+        folded,
+        _localPreferenceWriter(folded),
+        afterSeq: -1,
+      )) {
         return (change: null);
       }
       final handoff = _devicePreferenceHandoff(
@@ -24990,7 +25027,7 @@ class GroupService implements ArchiveGroups {
       if (targetHead != null) {
         final initial = _preferenceControlAt(manifest, folded, targetHead);
         if (initial == null) return null;
-        if (!initial.state.isMember(_signer.selfId)) return (change: null);
+        if (!initial.state.isMember(writer)) return (change: null);
       }
       final latest = state.latestByAuthor(self);
       final sourceSeq = latest?.change.sourceSeq;
@@ -25049,6 +25086,7 @@ class GroupService implements ArchiveGroups {
         key,
         source.state,
         source.admitted,
+        writer,
       );
       final legacy = _latestLocalLegacyPreference(
         key,
@@ -25174,37 +25212,44 @@ class GroupService implements ArchiveGroups {
     return _foldAtControlHeads(manifest, folded.accepted, [head]);
   }
 
-  bool _preferenceWriterWasRemoved(
-    GroupFoldResult folded, {
+  static bool _preferenceWriterWasRemoved(
+    GroupFoldResult folded,
+    NodeId writer, {
     required int afterSeq,
   }) => folded.accepted.any(
     (entry) =>
         entry.seq > afterSeq &&
         entry.op == ControlOp.removeMember &&
-        entry.target == _signer.selfId,
+        entry.target == writer,
   );
 
   bool _preferenceWriterRetained(
     ({DevicePreferenceCheckpointProposal proof, GroupFoldResult folded}) cut,
     GroupFoldResult current,
-  ) =>
-      cut.folded.state.isMember(_signer.selfId) &&
-      current.state.isMember(_signer.selfId) &&
-      (cut.proof.controlHead == null ||
-          !_preferenceWriterWasRemoved(
-            current,
-            afterSeq: cut.proof.controlHead!.seq,
-          ));
+  ) {
+    final writer = _localPreferenceWriter(current);
+    return cut.folded.state.isMember(writer) &&
+        current.state.isMember(writer) &&
+        (cut.proof.controlHead == null ||
+            !_preferenceWriterWasRemoved(
+              current,
+              writer,
+              afterSeq: cut.proof.controlHead!.seq,
+            ));
+  }
 
   ({int seq, String value, int displayDateMs})? _latestLocalLegacyPreference(
     String key,
     Iterable<GroupMessage> admitted, {
     required int afterSeq,
   }) {
-    final self = _signer.selfId;
+    final publicKey = _signer.selfPubKey;
     ({int seq, String value, int displayDateMs})? latest;
     for (final row in admitted) {
-      if (row.author != self || row.seq <= (latest?.seq ?? afterSeq)) continue;
+      if (row.seq <= (latest?.seq ?? afterSeq) ||
+          !_listEquals(row.authorPubKey, publicKey)) {
+        continue;
+      }
       final choice = _legacyPresentationChoice(row);
       if (choice == null || choice.key != key) continue;
       latest = (
@@ -25234,7 +25279,7 @@ class GroupService implements ArchiveGroups {
                     DevicePreferenceCausalFold.maxRecordsPerSetting) {
               return false;
             }
-            final pending = _latestLocalQueuedPreference(key, state, admitted);
+            final pending = _latestLocalQueuedPreference(key, state, admitted, _localPreferenceWriter(folded));
             if (pending == null) return false;
             final manifest = bundle.manifest;
             final fresh = _preferenceCheckpointForState(
@@ -25243,12 +25288,12 @@ class GroupService implements ArchiveGroups {
               state,
             );
             final sourceId = pending.change.afterCheckpoint!;
-            final staleLegacy = !_legacyBaselineIsCurrent(key, state, admitted);
+            final staleLegacy = !_legacyBaselineIsCurrent(key, state, folded, admitted);
             if (fresh == null ||
                 (fresh.receiptId == sourceId && !staleLegacy)) {
               return false;
             }
-            final self = _signer.selfId.hex;
+            final self = _localPreferenceWriter(folded).hex;
             final currentProof = _currentStoredPreferenceCheckpoint(
               manifest,
               fresh,
@@ -25443,10 +25488,46 @@ class GroupService implements ArchiveGroups {
     }
   }
 
-  /// Receipts are tied to the owner-authorized control context. The sovereign
-  /// signing authority is not a linked device and cannot satisfy a device's
-  /// receipt. Require every device in the current validated group membership,
-  /// even if a member is offline. No history is removed by this projection.
+  /// Older registries have no writer marker. A validated presentation row
+  /// shows that the main device also writes under the owner's logical ID.
+  bool _ownerWritesDevicePreferences(
+    SpaceManifest manifest,
+    GroupFoldResult members,
+    Iterable<GroupMessage> admitted,
+  ) => manifest.ownerPreferenceDevice != null ||
+      (manifest.version == SpaceManifest.sovereignDeviceVersion &&
+          admitted.any((row) {
+            if (row.author != manifest.owner ||
+                !isPlainDevicePreferenceRow(row)) {
+              return false;
+            }
+            final change = DevicePreferenceChange.fromBody(row.body);
+            return change != null &&
+                change.afterCheckpoint == null &&
+                _preferenceWriter(members, row.author, row.authorPubKey) ==
+                    manifest.owner;
+          }));
+
+  static NodeId? _preferenceDeviceForKey(Uint8List key) =>
+      key.length == 32 ? NodeId(blake3Hash(key)) : null;
+
+  NodeId _preferenceWriter(
+    GroupFoldResult folded,
+    NodeId author,
+    Uint8List publicKey,
+  ) {
+    final device = _preferenceDeviceForKey(publicKey);
+    if (device != null &&
+        (folded.state.isMember(device) ||
+            folded.accepted.any((entry) => entry.target == device))) {
+      return device;
+    }
+    return author;
+  }
+
+  NodeId _localPreferenceWriter(GroupFoldResult folded) =>
+      _preferenceWriter(folded, _signer.selfId, _signer.selfPubKey);
+
   DevicePreferenceCheckpointReceipts _checkpointReceipts(
     GroupBundle bundle,
     GroupFoldResult folded,
@@ -25456,10 +25537,21 @@ class GroupService implements ArchiveGroups {
     proposal: proof,
     requiredMembers: [
       for (final member in folded.state.members.values)
-        if (member.nodeId != bundle.manifest.owner) member.nodeId.hex,
+        if (member.nodeId != bundle.manifest.owner ||
+            _ownerWritesDevicePreferences(bundle.manifest, folded, admitted))
+          member.nodeId.hex,
     ],
     admitted: admitted,
     reconciledPredecessor: bundle.manifest.previousDeviceGroup?.hex,
+    writerFor: (row) {
+      final writer = _preferenceWriter(folded, row.author, row.authorPubKey);
+      final ownerDevice = bundle.manifest.ownerPreferenceDevice;
+      if (writer != bundle.manifest.owner || ownerDevice == null) {
+        return writer.hex;
+      }
+      final device = _preferenceDeviceForKey(row.authorPubKey);
+      return device == ownerDevice ? writer.hex : '';
+    },
   );
 
   Future<DevicePreferenceCheckpointReceipts?>
@@ -25503,7 +25595,7 @@ class GroupService implements ArchiveGroups {
             current,
           ) async {
             if (sealCausalDeviceGroup &&
-                !_legacyBaselineIsCurrent(key, state, admitted)) {
+                !_legacyBaselineIsCurrent(key, state, folded, admitted)) {
               return false;
             }
             final fresh = _preferenceCheckpointForState(
@@ -25524,7 +25616,7 @@ class GroupService implements ArchiveGroups {
               proof,
               admitted,
             );
-            final self = _signer.selfId.hex;
+            final self = _localPreferenceWriter(folded).hex;
             if (!receipts.requiredMembers.contains(self)) return false;
             bool recorded(DevicePreferenceCheckpointReceipts view) =>
                 sealCausalDeviceGroup
@@ -25553,6 +25645,7 @@ class GroupService implements ArchiveGroups {
                 key,
                 state,
                 admitted,
+                _localPreferenceWriter(folded),
               );
               if (pending != null &&
                   pending.change.afterCheckpoint != proof.receiptId) {
@@ -25736,8 +25829,9 @@ class GroupService implements ArchiveGroups {
       List<GroupMessage>,
       bool Function(),
     )
-    inspect,
-  ) async {
+    inspect, {
+    bool allowLegacyRead = false,
+  }) async {
     if (!DevicePreferenceChange.presentationKeys.contains(key)) return null;
     final hex = await deviceGroupIdHex();
     if (hex == null) return null;
@@ -25753,6 +25847,7 @@ class GroupService implements ArchiveGroups {
         groupId,
         key,
         current,
+        allowLegacyRead: allowLegacyRead,
       );
       if (view == null) return null;
       return inspect(
@@ -25780,12 +25875,13 @@ class GroupService implements ArchiveGroups {
     String key,
     bool Function() current, {
     bool requireLocalMember = true,
+    bool allowLegacyRead = false,
   }) async {
     if (!current()) return null;
     final bundle = await load(groupId);
     if (bundle == null || !current()) return null;
     final manifest = bundle.manifest;
-    if (!manifest.isSovereignDevice ||
+    if ((!allowLegacyRead && !manifest.isSovereignDevice) ||
         manifest.groupId != groupId ||
         !_validManifest(manifest)) {
       return null;
@@ -25807,21 +25903,31 @@ class GroupService implements ArchiveGroups {
       controlState: folded.state,
     );
     if (!current()) return null;
-    final state = _foldCausalPreference(key, groupId.hex, messages);
+    final state = _foldCausalPreference(key, groupId.hex, messages, folded);
     return (bundle: bundle, folded: folded, state: state, admitted: messages);
   }
 
-  static DevicePreferenceCausalState _foldCausalPreference(
+  DevicePreferenceCausalState _foldCausalPreference(
     String key,
     String groupId,
     Iterable<GroupMessage> rows,
-  ) => DevicePreferenceCausalFold.fold(
-    key,
-    rows
-        .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
-        .whereType<AdmittedDevicePreferenceRevision>(),
-    groupId: groupId,
-  );
+    GroupFoldResult members,
+  ) {
+    String writerFor(GroupMessage row) =>
+        _preferenceWriter(members, row.author, row.authorPubKey).hex;
+    return DevicePreferenceCausalFold.fold(
+      key,
+      rows
+          .map(
+            (row) => AdmittedDevicePreferenceRevision.fromAdmittedRow(
+              row,
+              writerFor: writerFor,
+            ),
+          )
+          .whereType<AdmittedDevicePreferenceRevision>(),
+      groupId: groupId,
+    );
+  }
 
   /// Every validated device-sync row with its signed message author retained.
   /// Most LWW kinds need only [deviceSyncState]; cloud replica claims must also
@@ -25992,6 +26098,10 @@ class GroupService implements ArchiveGroups {
               recipient: recipient,
               receipt: receipt,
               transferTag: transferTag,
+              // The roster authorizes this device through
+              // addressableOwnDevices. Its transport address can differ
+              // from the identity under which the master holds the journal.
+              ownDevice: b.manifest.isSovereignDevice,
             ),
           );
         } catch (_) {

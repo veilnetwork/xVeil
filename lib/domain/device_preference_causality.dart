@@ -242,7 +242,10 @@ final class AdmittedDevicePreferenceRevision {
   final int seq;
   final DevicePreferenceChange change;
 
-  static AdmittedDevicePreferenceRevision? fromAdmittedRow(GroupMessage row) {
+  static AdmittedDevicePreferenceRevision? fromAdmittedRow(
+    GroupMessage row, {
+    String Function(GroupMessage)? writerFor,
+  }) {
     final change = DevicePreferenceChange.fromBody(row.body);
     if (change == null ||
         change.afterCheckpoint != null ||
@@ -252,7 +255,7 @@ final class AdmittedDevicePreferenceRevision {
     return AdmittedDevicePreferenceRevision._(
       groupMessageHash(row),
       row.groupId.hex,
-      row.author.hex,
+      writerFor?.call(row) ?? row.author.hex,
       row.seq,
       change,
     );
@@ -808,6 +811,7 @@ final class DevicePreferenceCheckpointReceipts {
     required Iterable<String> requiredMembers,
     required Iterable<GroupMessage> admitted,
     String? reconciledPredecessor,
+    String Function(GroupMessage)? writerFor,
   }) {
     final required = requiredMembers.toSet();
     final acknowledged = <String>{};
@@ -838,7 +842,7 @@ final class DevicePreferenceCheckpointReceipts {
           row.body != causalSeal) {
         continue;
       }
-      final author = row.author.hex;
+      final author = writerFor?.call(row) ?? row.author.hex;
       if (required.contains(author) &&
           row.groupId.hex == proposal.groupId &&
           isPlainDevicePreferenceRow(row)) {
@@ -862,7 +866,7 @@ final class DevicePreferenceCheckpointReceipts {
         if (!row.body.startsWith(DevicePreferenceChange._queuedPrefix)) {
           continue;
         }
-        final author = row.author.hex;
+        final author = writerFor?.call(row) ?? row.author.hex;
         final seal = seals[author];
         if (seal == null ||
             row.seq <= seal ||

@@ -330,7 +330,9 @@ class _LogCompaction {
     ];
     // Keep the signed sequence head per writer for preferences with a
     // migration baseline. Without a baseline only post-seal edits need it.
-    final handoffSeals = <(NodeId, String), int>{};
+    (NodeId, String, String) preferenceSlot(GroupMessage row, String key) =>
+        (row.author, GroupService._writerSuffix(row.authorPubKey), key);
+    final handoffSeals = <(NodeId, String, String), int>{};
     final baselineKeys = <String>{};
     for (final row in valid) {
       if (DevicePreferenceChange.isBaselineBody(row.body)) {
@@ -342,11 +344,11 @@ class _LogCompaction {
       }
       final seal = DevicePreferenceCheckpointAck.fromAdmittedRow(row);
       if (seal == null || !seal.sealsCausalDeviceGroup) continue;
-      final slot = (row.author, seal.key);
+      final slot = preferenceSlot(row, seal.key);
       final previous = handoffSeals[slot];
       if (previous == null || row.seq < previous) handoffSeals[slot] = row.seq;
     }
-    final handoffChoices = <(NodeId, String), GroupMessage>{};
+    final handoffChoices = <(NodeId, String, String), GroupMessage>{};
     final entries = [
       for (final m in valid)
         if (DeviceSyncEvent.fromBody(m.body) case final e?)
@@ -396,7 +398,7 @@ class _LogCompaction {
       }
       if ((baselineKeys.isNotEmpty || handoffSeals.isNotEmpty) &&
           GroupService._isLegacyPresentationSetting(event)) {
-        final slot = (m.author, event.key);
+        final slot = preferenceSlot(m, event.key);
         final seal = baselineKeys.contains(event.key) ? -1 : handoffSeals[slot];
         final previous = handoffChoices[slot];
         if (seal != null &&

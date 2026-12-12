@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kDebugMode, visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/ids.dart';
@@ -193,6 +194,9 @@ Future<void> _warnIfDocumentDisownsThisDevice(
 /// How often my own devices are asked what they hold that I do not.
 const kOwnDevicePullInterval = Duration(minutes: 15);
 
+@visibleForTesting
+final causalDeviceGroupsStandProvider = Provider<bool>((ref) => false);
+
 final groupServiceProvider = Provider<GroupService?>((ref) {
   final selfId = ref.watch(sessionWorkIdentityProvider);
   if (selfId == null) return null;
@@ -218,6 +222,8 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
     storage,
     signer,
     now: wallClock,
+    debugCausalDeviceGroups:
+        kDebugMode && ref.watch(causalDeviceGroupsStandProvider),
     notificationBootClock: discoverBootSessionClock,
     delegationCalendarGuard: ref.read(delegationCalendarGuardProvider),
     epochService: GroupEpochService(epochCrypto),

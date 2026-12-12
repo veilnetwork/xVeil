@@ -2746,3 +2746,33 @@ runtime persistence tests. Coverage includes the saved-age fallback,
 same-boot TTL crossing, a real file written and reopened on macOS, wrong
 schema rejection, and reading a v2 file without a clock record. The
 existing native stand binaries still correspond to the earlier pin.
+
+### Native linked-device settings and physical clock verification
+
+On 2026-12-12 the native linked-device stand exposed two gaps. Two
+devices of one identity share a logical author ID and sign with distinct
+keys. Checkpoint receipts and compaction now distinguish the writers.
+The v4 manifest binds the owner's preference grant to the physical
+signing key. Full snapshots to an authorized device include the device
+journal when its transport address differs from its logical identity.
+The existing device roster and revocation checks determine the recipients.
+No cache of per-message writer IDs was added. Compaction tracks one
+latest legacy choice per writer and supported preference during the fold.
+
+The native stand preserved both legacy locale choices through compaction,
+moved the journal to v4, replayed a locale change made with the clock ten
+years behind, and applied signed settings in both directions at all 14
+offsets from ±2 minutes to ±10 years. The text and call-signaling stand
+also passed all 14 offsets. Both used isolated relays built with Veil
+`535f3760f58d8d096d6f43f54d0435e4769c66f6` and Hidden Volume
+`580232baeac6d2c5cf6a7885f1ab8244bae87489`. Clocks were injected at the
+application boundary. The call check covered ringing and cancellation.
+
+Separate clock probes built from the current sources passed the 11-case
+record/restart matrix on BlackView BV6600Pro, Windows 10, Windows 11 and
+macOS.
+The Android probe was removed after both phases. The Windows 11 workspace
+and temporary files were on Y: and both Windows workspaces were removed.
+The physical probes check the elapsed clock across a process restart.
+The end-to-end preference tests ran on the macOS host. The v4 transition
+remains enabled only by a debug test override.
