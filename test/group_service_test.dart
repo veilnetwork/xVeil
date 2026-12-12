@@ -15943,13 +15943,137 @@ void main() {
       expect(restored.allWritersSealed, isTrue);
       expect(
         restored.queuedEdits.map(
-          (author, edit) => MapEntry(author, edit.value),
+          (author, edit) => MapEntry(author, edit.change.value),
         ),
         {owner.hex: 'en', bob.hex: 'fr'},
       );
       final frozen = await reopened.devicePreferenceCausalState('locale');
       expect(frozen.admittedCount, 1);
       expect(frozen.winner?.change.value, 'ru');
+      expect(await reopened.linkDevice(carol, sovereign: sovereign), isTrue);
+      expect(await reopened.replayDraftDevicePreferenceChoice('locale'), isFalse);
+      expect((await reopened.devicePreferenceCausalState('locale')).admittedCount, 1);
+    },
+  );
+
+  test(
+    'a queued draft edit survives supersession without observing a concurrent edit',
+    () async {
+      final firstStore = _ControlledGroupWriteStorage();
+      final secondStore = FakeHvContainer().storage();
+      for (final storage in [firstStore, secondStore]) {
+        await storage.open(password: 'pw', createIfMissing: true);
+        addTearDown(storage.close);
+      }
+      final base = DateTime.utc(2026, 12, 9).millisecondsSinceEpoch;
+      final decade = const Duration(days: 3650).inMilliseconds;
+      var firstClock = base + decade;
+      final first = GroupService(firstStore, _FakeSigner(owner))
+        ..debugWallClockMs = () => firstClock;
+      final second = GroupService(secondStore, _FakeSigner(bob))
+        ..debugWallClockMs = () => base - decade;
+      addTearDown(first.dispose);
+      addTearDown(second.dispose);
+      expect(await first.linkDevice(bob, sovereign: sovereign), isTrue);
+      final gid = NodeId.fromHex((await first.deviceGroupIdHex())!);
+      Future<void> share(GroupService from, GroupService to) async {
+        expect(
+          await to.ingestSnapshot(from.snapshotJson((await from.load(gid))!)),
+          isTrue,
+        );
+      }
+
+      const key = 'locale';
+      expect(
+        await first.appendDraftDevicePreferenceRevision(key, 'ru'),
+        isTrue,
+      );
+      final source = (await first.appendDraftDevicePreferenceCheckpoint(
+        key,
+        sovereign,
+      ))!;
+      expect(
+        await first.appendDraftDevicePreferenceCheckpointAck(
+          key,
+          sealWrites: true,
+        ),
+        isTrue,
+      );
+      expect(
+        await first.appendDraftDevicePreferenceRevision(key, 'en'),
+        isTrue,
+      );
+      expect(await first.replayDraftDevicePreferenceChoice(key), isFalse);
+      await share(first, second);
+      expect(await second.adoptDeviceGroup(gid), isTrue);
+      expect(
+        await second.appendDraftDevicePreferenceRevision(key, 'fr'),
+        isTrue,
+      );
+      await share(second, first);
+      expect(await first.readDraftDevicePreferenceCheckpoint(key), isNull);
+      expect(
+        await first.appendDraftDevicePreferenceCheckpoint(key, sovereign),
+        isNotNull,
+      );
+      expect(
+        await first.appendDraftDevicePreferenceCheckpointAck(
+          key,
+          sealWrites: true,
+        ),
+        isFalse,
+        reason: 'resolve the queued choice before sealing a newer checkpoint',
+      );
+      firstClock = base - decade;
+      firstStore.failNextGroupWrite = true;
+      expect(await first.replayDraftDevicePreferenceChoice(key), isFalse);
+      expect(
+        (await first.devicePreferenceCausalState(key)).winner?.change.value,
+        'fr',
+      );
+      expect(await first.replayDraftDevicePreferenceChoice(key), isTrue);
+      await first.dispose();
+      final reopened = GroupService(firstStore, _FakeSigner(owner))
+        ..debugWallClockMs = () => base;
+      addTearDown(reopened.dispose);
+      expect(await reopened.replayDraftDevicePreferenceChoice(key), isFalse);
+      final current = await reopened.devicePreferenceCausalState(key);
+      final own = current.latestByAuthor(owner.hex)!;
+      expect(own.change.parents, source.frontier);
+      expect(own.change.displayDateMs, base + decade);
+      expect(
+        current.frontier.map((row) => row.change.value),
+        unorderedEquals(['en', 'fr']),
+      );
+
+      expect(
+        await reopened.appendDraftDevicePreferenceCheckpoint(key, sovereign),
+        isNotNull,
+      );
+      expect(
+        await reopened.appendDraftDevicePreferenceCheckpointAck(
+          key,
+          sealWrites: true,
+        ),
+        isTrue,
+      );
+      expect(
+        await reopened.appendDraftDevicePreferenceRevision(key, 'de'),
+        isTrue,
+      );
+      await share(reopened, second);
+      expect(await second.appendDraftDevicePreferenceRevision(key, 'es'), isTrue);
+      await share(second, reopened);
+      expect(await reopened.readDraftDevicePreferenceCheckpoint(key), isNull);
+      expect(
+        await reopened.appendDraftDevicePreferenceRevision(key, 'it'),
+        isTrue,
+      );
+      expect(await reopened.replayDraftDevicePreferenceChoice(key), isFalse);
+      expect(
+        (await reopened.devicePreferenceCausalState(key)).winner?.change.value,
+        'it',
+      );
     },
   );
 

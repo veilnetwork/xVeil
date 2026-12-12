@@ -24048,7 +24048,7 @@ class GroupService implements ArchiveGroups {
                 admitted,
               );
               if (receipts.sealedMembers.contains(self)) {
-                if (receipts.queuedEdits[self]?.value == value) {
+                if (receipts.queuedEdits[self]?.change.value == value) {
                   return current();
                 }
                 sealedProof = proof;
@@ -24089,7 +24089,7 @@ class GroupService implements ArchiveGroups {
                 observed.proof,
                 observed.admitted,
               );
-              return receipts.queuedEdits[self]?.toBody() == body;
+              return receipts.queuedEdits[self]?.change.toBody() == body;
             }
             final committed = await load(bundle.manifest.groupId);
             if (committed == null || !current()) return false;
@@ -24109,6 +24109,122 @@ class GroupService implements ArchiveGroups {
                 observed.admittedCount == state.admittedCount + 1 &&
                 observed.winner?.author == _signer.selfId.hex &&
                 observed.winner?.change.toBody() == body;
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  ({int seq, DevicePreferenceChange change})? _latestLocalQueuedPreference(
+    String key,
+    DevicePreferenceCausalState state,
+    Iterable<GroupMessage> admitted,
+  ) {
+    final self = _signer.selfId;
+    var latestSeq = state.latestByAuthor(self.hex)?.seq ?? -1;
+    ({int seq, DevicePreferenceChange change})? latest;
+    for (final row in admitted) {
+      if (row.author != self || row.seq <= latestSeq) continue;
+      final change = DevicePreferenceChange.queuedFromAdmittedRow(row);
+      if (change == null || change.key != key) continue;
+      latestSeq = row.seq;
+      latest = (seq: row.seq, change: change);
+    }
+    return latest;
+  }
+
+  /// Carry a choice from a superseded checkpoint into the current draft graph
+  /// while the signed membership/control context remains the same. Keep its
+  /// original parents so edits unseen by its author stay concurrent.
+  @visibleForTesting
+  Future<bool> replayDraftDevicePreferenceChoice(String key) async {
+    try {
+      return await _withCurrentDevicePreferenceState(key, (
+            bundle,
+            folded,
+            state,
+            admitted,
+            current,
+          ) async {
+            if (!state.isComplete ||
+                state.admittedCount >=
+                    DevicePreferenceCausalFold.maxRecordsPerSetting) {
+              return false;
+            }
+            final pending = _latestLocalQueuedPreference(key, state, admitted);
+            if (pending == null) return false;
+            final manifest = bundle.manifest;
+            final fresh = _preferenceCheckpointForState(
+              manifest,
+              folded,
+              state,
+            );
+            final sourceId = pending.change.afterCheckpoint!;
+            if (fresh == null || fresh.receiptId == sourceId) return false;
+            final self = _signer.selfId.hex;
+            final currentProof = _currentStoredPreferenceCheckpoint(
+              manifest,
+              fresh,
+              admitted,
+            );
+            if (currentProof != null &&
+                _checkpointReceipts(
+                  bundle,
+                  folded,
+                  currentProof,
+                  admitted,
+                ).sealedMembers.contains(self)) {
+              return false;
+            }
+            DevicePreferenceCheckpointProposal? original;
+            for (final row in admitted) {
+              final proof = DevicePreferenceCheckpointProposal.fromAdmittedRow(
+                row,
+              );
+              if (proof != null &&
+                  proof.groupId == manifest.groupId.hex &&
+                  proof.key == key &&
+                  proof.controlContext == fresh.controlContext &&
+                  proof.receiptId == sourceId &&
+                  _verifyDevicePreferenceProposal(manifest, proof)) {
+                original = proof;
+                break;
+              }
+            }
+            if (original == null ||
+                !state.containsAllRevisions(original.frontier) ||
+                _checkpointReceipts(
+                      bundle,
+                      folded,
+                      original,
+                      admitted,
+                    ).queuedEdits[self]?.seq !=
+                    pending.seq) {
+              return false;
+            }
+            final replay = DevicePreferenceChange(
+              key: key,
+              value: pending.change.value,
+              parents: original.frontier,
+              displayDateMs: pending.change.displayDateMs,
+            );
+            final body = replay.toBody();
+            if (!current() ||
+                !await _postMessage(manifest.groupId, body, broadcast: false)) {
+              return false;
+            }
+            final observed = await _readCurrentDevicePreferenceState(
+              manifest.groupId,
+              key,
+              current,
+            );
+            final last = observed?.state.latestByAuthor(self);
+            return observed != null &&
+                observed.state.isComplete &&
+                last != null &&
+                last.seq > pending.seq &&
+                last.change.toBody() == body;
           }) ??
           false;
     } catch (_) {
@@ -24289,13 +24405,19 @@ class GroupService implements ArchiveGroups {
     bool sealWrites = false,
   }) async {
     try {
-      return await _withDevicePreferenceCheckpoint(key, (
+      return await _withCurrentDevicePreferenceState(key, (
             bundle,
             folded,
-            fresh,
+            state,
             admitted,
             current,
           ) async {
+            final fresh = _preferenceCheckpointForState(
+              bundle.manifest,
+              folded,
+              state,
+            );
+            if (fresh == null) return false;
             final proof = _currentStoredPreferenceCheckpoint(
               bundle.manifest,
               fresh,
@@ -24314,6 +24436,17 @@ class GroupService implements ArchiveGroups {
                 (sealWrites ? view.sealedMembers : view.acknowledgedMembers)
                     .contains(self);
             if (recorded(receipts)) return true;
+            if (sealWrites) {
+              final pending = _latestLocalQueuedPreference(
+                key,
+                state,
+                admitted,
+              );
+              if (pending != null &&
+                  pending.change.afterCheckpoint != proof.receiptId) {
+                return false;
+              }
+            }
             final ack = DevicePreferenceCheckpointAck.forProposal(
               proof,
               sealsWrites: sealWrites,

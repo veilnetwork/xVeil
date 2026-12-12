@@ -274,7 +274,8 @@ void main() {
     expect(prepared.allWritersSealed, isFalse);
     expect(prepared.sealedMembers, {required.first});
     expect(prepared.queuedEdits.keys, [required.first]);
-    expect(prepared.queuedEdits[required.first]?.value, '0');
+    expect(prepared.queuedEdits[required.first]?.change.value, '0');
+    expect(prepared.queuedEdits[required.first]?.seq, 3);
   });
 
   test('stored checkpoint codec preserves its canonical owner evidence', () {

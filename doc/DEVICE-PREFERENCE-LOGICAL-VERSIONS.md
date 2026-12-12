@@ -77,10 +77,16 @@ of records is not treated as a usable state by silently truncating history.
    frontier stays stable. A reader uses the latest queued choice by signed
    author sequence and requires that it follows that author's own seal.
    Transition readiness requires a seal from every linked writer.
-   Activation still needs a rule for carrying queued choices across
-   superseded checkpoints and replaying choices that arrive after the switch.
-   A safely bounded replacement root, retention, and compatibility gating
-   remain necessary before activation.
+   The author's draft writer can replay its latest sealed choice when
+   another edit supersedes the checkpoint under the same signed control
+   context. Replay verifies the original owner proof and the author's seal,
+   uses the original parents and preserves the display date. Edits the author
+   had yet to see stay concurrent. A later choice by the same author
+   supersedes the queued choice by signed sequence. An author must reconcile
+   its pending choice before sealing a newer checkpoint.
+   Activation still needs replay across the generation switch, explicit
+   handling for changes of the roster, and a bounded replacement root and
+   retention policy. The draft replays only within the same registry.
 2. Establish a compatible version boundary for the device group. Older clients
    do not recognize the draft kind. The forward-compatible compactor keeps
    unknown rows, but an older registry-recreation path can re-sign rows without

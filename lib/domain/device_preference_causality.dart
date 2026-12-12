@@ -108,6 +108,11 @@ final class DevicePreferenceChange {
       return null;
     }
   }
+
+  static DevicePreferenceChange? queuedFromAdmittedRow(GroupMessage row) =>
+      row.body.startsWith(_queuedPrefix) && _isPreferenceJournalRow(row)
+      ? fromBody(row.body)
+      : null;
 }
 
 bool _isPreferenceJournalRow(GroupMessage row) =>
@@ -176,6 +181,25 @@ final class DevicePreferenceCausalState {
 
   bool get isComplete => !overLimit && pendingCount == 0;
   int get admittedCount => _admittedOrder.length;
+
+  AdmittedDevicePreferenceRevision? latestByAuthor(String author) {
+    AdmittedDevicePreferenceRevision? latest;
+    for (final row in _admittedOrder) {
+      if (row.author == author && (latest == null || row.seq > latest.seq)) {
+        latest = row;
+      }
+    }
+    return latest;
+  }
+
+  bool containsAllRevisions(Iterable<String> ids) {
+    final missing = ids.toSet();
+    for (final row in _admittedOrder) {
+      missing.remove(row.id);
+      if (missing.isEmpty) return true;
+    }
+    return missing.isEmpty;
+  }
 
   /// A sovereign group recreation re-signs every carried row under its new
   /// group and writer. Migrate ancestors first, then concurrent tips in
@@ -494,7 +518,7 @@ final class DevicePreferenceCheckpointReceipts {
     Set<String> required,
     Set<String> acknowledged,
     Set<String> sealed,
-    Map<String, DevicePreferenceChange> queued,
+    Map<String, ({int seq, DevicePreferenceChange change})> queued,
   ) : requiredMembers = Set.unmodifiable(required),
       acknowledgedMembers = Set.unmodifiable(acknowledged),
       sealedMembers = Set.unmodifiable(sealed),
@@ -541,11 +565,10 @@ final class DevicePreferenceCheckpointReceipts {
         if (seal == null ||
             row.seq <= seal ||
             row.seq <= (queued[author]?.seq ?? -1) ||
-            row.groupId.hex != proposal.groupId ||
-            !_isPreferenceJournalRow(row)) {
+            row.groupId.hex != proposal.groupId) {
           continue;
         }
-        final change = DevicePreferenceChange.fromBody(row.body);
+        final change = DevicePreferenceChange.queuedFromAdmittedRow(row);
         if (change != null &&
             change.key == proposal.key &&
             change.afterCheckpoint == checkpoint) {
@@ -558,7 +581,7 @@ final class DevicePreferenceCheckpointReceipts {
       required,
       acknowledged,
       seals.keys.toSet(),
-      {for (final entry in queued.entries) entry.key: entry.value.change},
+      queued,
     );
   }
 
@@ -566,7 +589,7 @@ final class DevicePreferenceCheckpointReceipts {
   final Set<String> requiredMembers;
   final Set<String> acknowledgedMembers;
   final Set<String> sealedMembers;
-  final Map<String, DevicePreferenceChange> queuedEdits;
+  final Map<String, ({int seq, DevicePreferenceChange change})> queuedEdits;
 
   Set<String> get missingMembers =>
       requiredMembers.difference(acknowledgedMembers);
