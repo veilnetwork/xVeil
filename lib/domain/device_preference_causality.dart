@@ -15,11 +15,14 @@ final class DevicePreferenceChange {
     required this.value,
     required Iterable<String> parents,
     required this.displayDateMs,
+    this.afterCheckpoint,
   }) : parents = List.unmodifiable(
          (parents.take(maxParents + 1).toList()..sort()),
        ) {
     if (!_validKeyValue(key, value) ||
         !_validDate(displayDateMs) ||
+        (afterCheckpoint != null &&
+            (this.parents.isNotEmpty || !_hash.hasMatch(afterCheckpoint!))) ||
         this.parents.length > maxParents ||
         this.parents.toSet().length != this.parents.length ||
         this.parents.any((id) => !_hash.hasMatch(id))) {
@@ -30,6 +33,7 @@ final class DevicePreferenceChange {
   static const presentationKeys = {'show_reactions', 'locale'};
   static const int maxParents = 32;
   static const int maxBodyBytes = 4096;
+  static const _queuedPrefix = '{"v":2,"k":"preferenceQueued",';
   static final _hash = RegExp(r'^[0-9a-f]{64}$');
   static final _locale = RegExp(r'^[a-z]{2,3}$');
 
@@ -48,13 +52,18 @@ final class DevicePreferenceChange {
   final String value;
   final List<String> parents;
   final int displayDateMs;
+  final String? afterCheckpoint;
 
   String toBody() => jsonEncode({
     'v': 2,
-    'k': 'preferenceRevision',
+    'k': afterCheckpoint == null ? 'preferenceRevision' : 'preferenceQueued',
     'id': key,
     'ts': displayDateMs,
-    'p': {'value': value, 'parents': parents},
+    'p': {
+      'value': value,
+      'parents': parents,
+      if (afterCheckpoint != null) 'after': afterCheckpoint,
+    },
   });
 
   static DevicePreferenceChange? fromBody(String body) {
@@ -67,7 +76,8 @@ final class DevicePreferenceChange {
           data.length != 5 ||
           data['v'] is! int ||
           data['v'] != 2 ||
-          data['k'] != 'preferenceRevision' ||
+          (data['k'] != 'preferenceRevision' &&
+              data['k'] != 'preferenceQueued') ||
           data['id'] is! String ||
           data['ts'] is! int ||
           data['p'] is! Map) {
@@ -76,24 +86,39 @@ final class DevicePreferenceChange {
       final payload = data['p'] as Map;
       final parents = payload['parents'];
       final value = payload['value'];
-      if (payload.length != 2 ||
+      final queued = data['k'] == 'preferenceQueued';
+      final checkpoint = payload['after'];
+      if (payload.length != (queued ? 3 : 2) ||
+          (queued && checkpoint is! String) ||
           value is! String ||
           parents is! List ||
           parents.length > maxParents ||
           parents.any((id) => id is! String)) {
         return null;
       }
-      return DevicePreferenceChange(
+      final change = DevicePreferenceChange(
         key: data['id'] as String,
         value: value,
         parents: parents.cast<String>(),
         displayDateMs: data['ts'] as int,
+        afterCheckpoint: queued ? checkpoint as String : null,
       );
+      return !queued || change.toBody() == body ? change : null;
     } catch (_) {
       return null;
     }
   }
 }
+
+bool _isPreferenceJournalRow(GroupMessage row) =>
+    row.seq >= 0 &&
+    row.attachment == null &&
+    row.replyTo == null &&
+    row.editOf == null &&
+    row.deleteOf == null &&
+    row.customEmoji.isEmpty &&
+    row.channelId == null &&
+    row.spacePostId == null;
 
 /// Only construct from a row already admitted by the device group's signed
 /// membership, author-chain and signature validator. The record identifier
@@ -115,14 +140,8 @@ final class AdmittedDevicePreferenceRevision {
   static AdmittedDevicePreferenceRevision? fromAdmittedRow(GroupMessage row) {
     final change = DevicePreferenceChange.fromBody(row.body);
     if (change == null ||
-        row.seq < 0 ||
-        row.attachment != null ||
-        row.replyTo != null ||
-        row.editOf != null ||
-        row.deleteOf != null ||
-        row.customEmoji.isNotEmpty ||
-        row.channelId != null ||
-        row.spacePostId != null) {
+        change.afterCheckpoint != null ||
+        !_isPreferenceJournalRow(row)) {
       return null;
     }
     return AdmittedDevicePreferenceRevision._(
@@ -350,14 +369,7 @@ final class DevicePreferenceCheckpointProposal {
     final proposal = fromBody(row.body);
     if (proposal == null ||
         row.groupId.hex != proposal.groupId ||
-        row.seq < 0 ||
-        row.attachment != null ||
-        row.replyTo != null ||
-        row.editOf != null ||
-        row.deleteOf != null ||
-        row.customEmoji.isNotEmpty ||
-        row.channelId != null ||
-        row.spacePostId != null) {
+        !_isPreferenceJournalRow(row)) {
       return null;
     }
     return proposal;
@@ -385,20 +397,24 @@ final class DevicePreferenceCheckpointAck {
     required this.controlContext,
     required this.key,
     required this.checkpointId,
+    required this.sealsWrites,
   });
 
   final String groupId;
   final String controlContext;
   final String key;
   final String checkpointId;
+  final bool sealsWrites;
 
   factory DevicePreferenceCheckpointAck.forProposal(
-    DevicePreferenceCheckpointProposal proposal,
-  ) => DevicePreferenceCheckpointAck._(
+    DevicePreferenceCheckpointProposal proposal, {
+    bool sealsWrites = false,
+  }) => DevicePreferenceCheckpointAck._(
     groupId: proposal.groupId,
     controlContext: proposal.controlContext,
     key: proposal.key,
     checkpointId: proposal.receiptId,
+    sealsWrites: sealsWrites,
   );
 
   bool matches(DevicePreferenceCheckpointProposal proposal) =>
@@ -409,7 +425,7 @@ final class DevicePreferenceCheckpointAck {
 
   String toBody() => jsonEncode({
     'v': 2,
-    'k': 'preferenceCheckpointAck',
+    'k': sealsWrites ? 'preferenceCheckpointSeal' : 'preferenceCheckpointAck',
     'id': key,
     'p': {
       'group': groupId,
@@ -426,7 +442,8 @@ final class DevicePreferenceCheckpointAck {
           data.length != 4 ||
           data['v'] is! int ||
           data['v'] != 2 ||
-          data['k'] != 'preferenceCheckpointAck' ||
+          (data['k'] != 'preferenceCheckpointAck' &&
+              data['k'] != 'preferenceCheckpointSeal') ||
           data['id'] is! String ||
           !DevicePreferenceChange.presentationKeys.contains(data['id']) ||
           data['p'] is! Map) {
@@ -450,6 +467,7 @@ final class DevicePreferenceCheckpointAck {
         controlContext: context,
         checkpointId: checkpoint,
         key: data['id'] as String,
+        sealsWrites: data['k'] == 'preferenceCheckpointSeal',
       );
       return ack.toBody() == body ? ack : null;
     } catch (_) {
@@ -461,29 +479,26 @@ final class DevicePreferenceCheckpointAck {
     final ack = fromBody(row.body);
     if (ack == null ||
         row.groupId.hex != ack.groupId ||
-        row.seq < 0 ||
-        row.attachment != null ||
-        row.replyTo != null ||
-        row.editOf != null ||
-        row.deleteOf != null ||
-        row.customEmoji.isNotEmpty ||
-        row.channelId != null ||
-        row.spacePostId != null) {
+        !_isPreferenceJournalRow(row)) {
       return null;
     }
     return ack;
   }
 }
 
-/// Durable receipts are evidence of convergence only, not permission to
-/// discard rows or suppress changes. An offline member remains required.
+/// Durable receipt and writer-seal evidence. Sealing queues later edits
+/// outside the frozen frontier. An offline member remains required.
 final class DevicePreferenceCheckpointReceipts {
   DevicePreferenceCheckpointReceipts._(
     this.proposal,
     Set<String> required,
     Set<String> acknowledged,
+    Set<String> sealed,
+    Map<String, DevicePreferenceChange> queued,
   ) : requiredMembers = Set.unmodifiable(required),
-      acknowledgedMembers = Set.unmodifiable(acknowledged);
+      acknowledgedMembers = Set.unmodifiable(acknowledged),
+      sealedMembers = Set.unmodifiable(sealed),
+      queuedEdits = Map.unmodifiable(queued);
 
   factory DevicePreferenceCheckpointReceipts.fromAdmittedRows({
     required DevicePreferenceCheckpointProposal proposal,
@@ -492,32 +507,73 @@ final class DevicePreferenceCheckpointReceipts {
   }) {
     final required = requiredMembers.toSet();
     final acknowledged = <String>{};
+    final seals = <String, int>{};
     final expected = DevicePreferenceCheckpointAck.forProposal(
       proposal,
     ).toBody();
+    final expectedSeal = DevicePreferenceCheckpointAck.forProposal(
+      proposal,
+      sealsWrites: true,
+    ).toBody();
     for (final row in admitted) {
+      if (row.body != expected && row.body != expectedSeal) continue;
       final author = row.author.hex;
       if (required.contains(author) &&
-          !acknowledged.contains(author) &&
-          row.body == expected &&
-          DevicePreferenceCheckpointAck.fromAdmittedRow(row) != null) {
+          row.groupId.hex == proposal.groupId &&
+          _isPreferenceJournalRow(row)) {
         acknowledged.add(author);
+        final firstSeal = seals[author];
+        if (row.body == expectedSeal &&
+            (firstSeal == null || row.seq < firstSeal)) {
+          seals[author] = row.seq;
+        }
+      }
+    }
+    final queued = <String, ({int seq, DevicePreferenceChange change})>{};
+    if (seals.isNotEmpty) {
+      final checkpoint = proposal.receiptId;
+      for (final row in admitted) {
+        if (!row.body.startsWith(DevicePreferenceChange._queuedPrefix)) {
+          continue;
+        }
+        final author = row.author.hex;
+        final seal = seals[author];
+        if (seal == null ||
+            row.seq <= seal ||
+            row.seq <= (queued[author]?.seq ?? -1) ||
+            row.groupId.hex != proposal.groupId ||
+            !_isPreferenceJournalRow(row)) {
+          continue;
+        }
+        final change = DevicePreferenceChange.fromBody(row.body);
+        if (change != null &&
+            change.key == proposal.key &&
+            change.afterCheckpoint == checkpoint) {
+          queued[author] = (seq: row.seq, change: change);
+        }
       }
     }
     return DevicePreferenceCheckpointReceipts._(
       proposal,
       required,
       acknowledged,
+      seals.keys.toSet(),
+      {for (final entry in queued.entries) entry.key: entry.value.change},
     );
   }
 
   final DevicePreferenceCheckpointProposal proposal;
   final Set<String> requiredMembers;
   final Set<String> acknowledgedMembers;
+  final Set<String> sealedMembers;
+  final Map<String, DevicePreferenceChange> queuedEdits;
 
   Set<String> get missingMembers =>
       requiredMembers.difference(acknowledgedMembers);
   bool get isComplete => requiredMembers.isNotEmpty && missingMembers.isEmpty;
+  bool get allWritersSealed =>
+      requiredMembers.isNotEmpty &&
+      sealedMembers.length == requiredMembers.length;
 }
 
 /// Bounded causal graph, evaluated only over validated local journal rows.

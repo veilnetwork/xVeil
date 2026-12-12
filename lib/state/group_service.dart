@@ -22543,8 +22543,11 @@ class GroupService implements ArchiveGroups {
       // would leave every parent hash bound to the retired group/writer.
       var hasCausal = false;
       for (final old in compact) {
-        if (DevicePreferenceChange.fromBody(old.body) != null) {
-          hasCausal = true;
+        final change = DevicePreferenceChange.fromBody(old.body);
+        if (change != null) {
+          // A queued choice is bound to the old checkpoint. Only ordinary
+          // logical revisions can be re-signed into a new registry.
+          if (change.afterCheckpoint == null) hasCausal = true;
         } else if (DevicePreferenceCheckpointProposal.fromBody(old.body) ==
                 null &&
             DevicePreferenceCheckpointAck.fromBody(old.body) == null) {
@@ -24017,50 +24020,96 @@ class GroupService implements ArchiveGroups {
     String value,
   ) async {
     try {
-      return await _withCurrentDevicePreferenceState(
-            key,
-            (bundle, _, state, _, current) async {
-              final parents = state.nextParents;
-              if (parents == null ||
-                  state.admittedCount >=
-                      DevicePreferenceCausalFold.maxRecordsPerSetting) {
-                return false;
+      return await _withCurrentDevicePreferenceState(key, (
+            bundle,
+            folded,
+            state,
+            admitted,
+            current,
+          ) async {
+            final parents = state.nextParents;
+            if (parents == null) return false;
+            final manifest = bundle.manifest;
+            final fresh = _preferenceCheckpointForState(
+              manifest,
+              folded,
+              state,
+            );
+            final proof = fresh == null
+                ? null
+                : _currentStoredPreferenceCheckpoint(manifest, fresh, admitted);
+            final self = _signer.selfId.hex;
+            DevicePreferenceCheckpointProposal? sealedProof;
+            if (proof != null) {
+              final receipts = _checkpointReceipts(
+                bundle,
+                folded,
+                proof,
+                admitted,
+              );
+              if (receipts.sealedMembers.contains(self)) {
+                if (receipts.queuedEdits[self]?.value == value) {
+                  return current();
+                }
+                sealedProof = proof;
               }
-              final change = DevicePreferenceChange(
-                key: key,
-                value: value,
-                parents: parents,
-                displayDateMs: _clockNowMs(),
+            }
+            if (sealedProof == null &&
+                state.admittedCount >=
+                    DevicePreferenceCausalFold.maxRecordsPerSetting) {
+              return false;
+            }
+            final change = DevicePreferenceChange(
+              key: key,
+              value: value,
+              parents: sealedProof == null ? parents : const [],
+              displayDateMs: _clockNowMs(),
+              afterCheckpoint: sealedProof?.receiptId,
+            );
+            if (!current()) return false;
+            final body = change.toBody();
+            final appended = await _postMessage(
+              manifest.groupId,
+              body,
+              broadcast: false,
+            );
+            if (!appended || !current()) return false;
+            // Persistence alone is not admission. Read through the same
+            // validator before claiming that the new logical edit exists.
+            if (sealedProof != null) {
+              final observed = await _readDevicePreferenceCheckpointAfterAppend(
+                manifest.groupId,
+                sealedProof,
+                current,
               );
-              if (!current()) return false;
-              final appended = await _postMessage(
-                bundle.manifest.groupId,
-                change.toBody(),
-                broadcast: false,
+              if (observed == null) return false;
+              final receipts = _checkpointReceipts(
+                observed.bundle,
+                observed.folded,
+                observed.proof,
+                observed.admitted,
               );
-              if (!appended || !current()) return false;
-              // Persistence alone is not admission. Read through the same
-              // validator before claiming that the new logical edit exists.
-              final committed = await load(bundle.manifest.groupId);
-              if (committed == null || !current()) return false;
-              final rows = await _messagesOfBundle(
-                committed,
-                applyLocalRetention: false,
-              );
-              final observed = DevicePreferenceCausalFold.fold(
-                key,
-                rows
-                    .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
-                    .whereType<AdmittedDevicePreferenceRevision>(),
-                groupId: bundle.manifest.groupId.hex,
-              );
-              return current() &&
-                  observed.isComplete &&
-                  observed.admittedCount == state.admittedCount + 1 &&
-                  observed.winner?.author == _signer.selfId.hex &&
-                  observed.winner?.change.toBody() == change.toBody();
-            },
-          ) ??
+              return receipts.queuedEdits[self]?.toBody() == body;
+            }
+            final committed = await load(bundle.manifest.groupId);
+            if (committed == null || !current()) return false;
+            final rows = await _messagesOfBundle(
+              committed,
+              applyLocalRetention: false,
+            );
+            final observed = DevicePreferenceCausalFold.fold(
+              key,
+              rows
+                  .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
+                  .whereType<AdmittedDevicePreferenceRevision>(),
+              groupId: bundle.manifest.groupId.hex,
+            );
+            return current() &&
+                observed.isComplete &&
+                observed.admittedCount == state.admittedCount + 1 &&
+                observed.winner?.author == _signer.selfId.hex &&
+                observed.winner?.change.toBody() == body;
+          }) ??
           false;
     } catch (_) {
       return false;
@@ -24232,9 +24281,13 @@ class GroupService implements ArchiveGroups {
   /// Stand-only receipt writer. Each device must have the full current
   /// admitted graph and a matching stored owner proof before doing an
   /// idempotent durable acknowledgement under its own signed journal writer.
-  /// A receipt never changes the setting or authorizes compaction.
+  /// A plain receipt leaves writes open. A seal queues the local writer's
+  /// later draft changes while this exact checkpoint is current.
   @visibleForTesting
-  Future<bool> appendDraftDevicePreferenceCheckpointAck(String key) async {
+  Future<bool> appendDraftDevicePreferenceCheckpointAck(
+    String key, {
+    bool sealWrites = false,
+  }) async {
     try {
       return await _withDevicePreferenceCheckpoint(key, (
             bundle,
@@ -24257,8 +24310,14 @@ class GroupService implements ArchiveGroups {
             );
             final self = _signer.selfId.hex;
             if (!receipts.requiredMembers.contains(self)) return false;
-            if (receipts.acknowledgedMembers.contains(self)) return true;
-            final ack = DevicePreferenceCheckpointAck.forProposal(proof);
+            bool recorded(DevicePreferenceCheckpointReceipts view) =>
+                (sealWrites ? view.sealedMembers : view.acknowledgedMembers)
+                    .contains(self);
+            if (recorded(receipts)) return true;
+            final ack = DevicePreferenceCheckpointAck.forProposal(
+              proof,
+              sealsWrites: sealWrites,
+            );
             if (!await _postMessage(
                   bundle.manifest.groupId,
                   ack.toBody(),
@@ -24273,12 +24332,14 @@ class GroupService implements ArchiveGroups {
               current,
             );
             return observed != null &&
-                _checkpointReceipts(
-                  observed.bundle,
-                  observed.folded,
-                  observed.proof,
-                  observed.admitted,
-                ).acknowledgedMembers.contains(self);
+                recorded(
+                  _checkpointReceipts(
+                    observed.bundle,
+                    observed.folded,
+                    observed.proof,
+                    observed.admitted,
+                  ),
+                );
           }) ??
           false;
     } catch (_) {

@@ -70,12 +70,17 @@ of records is not treated as a usable state by silently truncating history.
    A missing offline member stays required. Duplicates count once, failed
    writes do not count, and an ordinary new edit or any membership change
    invalidates the previous receipt set, even if the roster later returns
-   to the same members. This is evidence of convergence, not a barrier:
-   a device can still write an ordinary edit after acknowledging. Before
-   replacing ancestors, establish a verified generation-transition barrier
-   that cannot lose an edit made between a receipt and the switch, including
-   durable pending local choices. A safely bounded replacement root,
-   retention, and compatibility gating remain necessary before activation.
+   to the same members.
+   A device can separately sign a seal for that checkpoint under its
+   journal mutation lock. While the checkpoint is current, subsequent draft
+   edits from that local writer go into signed queued rows. The frozen
+   frontier stays stable. A reader uses the latest queued choice by signed
+   author sequence and requires that it follows that author's own seal.
+   Transition readiness requires a seal from every linked writer.
+   Activation still needs a rule for carrying queued choices across
+   superseded checkpoints and replaying choices that arrive after the switch.
+   A safely bounded replacement root, retention, and compatibility gating
+   remain necessary before activation.
 2. Establish a compatible version boundary for the device group. Older clients
    do not recognize the draft kind. The forward-compatible compactor keeps
    unknown rows, but an older registry-recreation path can re-sign rows without
@@ -113,3 +118,10 @@ through the existing sovereign-authorized registry migration, with parent IDs
 remapped and the previous effective value preserved. Actual legacy migration,
 adoption by a second device, retained ancestry and an incomplete draft that
 cannot impede the legacy migration are covered by group-service tests.
+
+The seal and queued-choice tests exchange signed journal snapshots between
+devices with clocks ten years apart from the baseline. They also cover a
+failed durable write, clock rollback, journal compaction and reopen. Ordinary
+receipts stay distinct from seals. Choices from a different group, choices
+for an old checkpoint and choices without a prior seal cannot contribute to
+the current transition.

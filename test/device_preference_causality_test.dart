@@ -207,17 +207,21 @@ void main() {
     )!;
     expect(ack.matches(different), isFalse);
 
-    GroupMessage receipt(String author, {String? groupId, String? body}) =>
-        GroupMessage(
-          groupId: NodeId.fromHex(groupId ?? group),
-          author: NodeId.fromHex(author * 64),
-          seq: 1,
-          prevHash: '',
-          body: body ?? ack.toBody(),
-          policyVersion: 1,
-          createdAtMs: base,
-          signature: Uint8List(64),
-        );
+    GroupMessage receipt(
+      String author, {
+      String? groupId,
+      String? body,
+      int seq = 1,
+    }) => GroupMessage(
+      groupId: NodeId.fromHex(groupId ?? group),
+      author: NodeId.fromHex(author * 64),
+      seq: seq,
+      prevHash: '',
+      body: body ?? ack.toBody(),
+      policyVersion: 1,
+      createdAtMs: base,
+      signature: Uint8List(64),
+    );
     final required = ['a' * 64, 'b' * 64];
     DevicePreferenceCheckpointReceipts receipts(List<GroupMessage> rows) =>
         DevicePreferenceCheckpointReceipts.fromAdmittedRows(
@@ -239,6 +243,38 @@ void main() {
     expect(one.missingMembers, {required.last});
     expect(one.isComplete, isFalse);
     expect(receipts([receipt('a'), receipt('b')]).isComplete, isTrue);
+
+    final seal = DevicePreferenceCheckpointAck.forProposal(
+      proof,
+      sealsWrites: true,
+    );
+    String queued(String value, {String? checkpoint}) => DevicePreferenceChange(
+      key: proof.key,
+      value: value,
+      parents: const [],
+      displayDateMs: base,
+      afterCheckpoint: checkpoint ?? proof.receiptId,
+    ).toBody();
+    expect(
+      DevicePreferenceCheckpointAck.fromBody(seal.toBody())?.sealsWrites,
+      isTrue,
+    );
+    final change = receipt('a', seq: 3, body: queued('0'));
+    expect(AdmittedDevicePreferenceRevision.fromAdmittedRow(change), isNull);
+    final prepared = receipts([
+      receipt('a', seq: 2, body: seal.toBody()),
+      receipt('b'),
+      receipt('b', seq: 4, body: queued('0')),
+      receipt('a', seq: 1, body: queued('1')),
+      receipt('a', seq: 4, body: queued('1', checkpoint: different.receiptId)),
+      receipt('a', seq: 5, body: queued('1'), groupId: 'ee' * 32),
+      change,
+    ]);
+    expect(prepared.isComplete, isTrue);
+    expect(prepared.allWritersSealed, isFalse);
+    expect(prepared.sealedMembers, {required.first});
+    expect(prepared.queuedEdits.keys, [required.first]);
+    expect(prepared.queuedEdits[required.first]?.value, '0');
   });
 
   test('stored checkpoint codec preserves its canonical owner evidence', () {
