@@ -77,20 +77,26 @@ Future<void> _finishWithFrames(
 void main() async {
   final gate = E2eGate.read();
   final lan = gate.enabled ? await localPairingAddresses() : <String>[];
-  for (final input in ['scan', 'paste', 'paste-standalone', 'paste-skew']) {
+  for (final input in [
+    'scan',
+    'paste',
+    'paste-standalone',
+    'paste-skew',
+    'paste-skew-owner-ahead',
+  ]) {
+    final ownerAhead = input == 'paste-skew-owner-ahead';
+    final skewed = input.startsWith('paste-skew');
     testWidgets(
       'one QR links a certificate identity through both UI sheets ($input)',
       (tester) async {
-        DateTime aClock() =>
-            DateTime.now().subtract(const Duration(days: 3650));
-        DateTime bClock() => DateTime.now().add(const Duration(days: 3650));
+        const skew = Duration(days: 3650);
+        DateTime aClock() => DateTime.now().add(ownerAhead ? skew : -skew);
+        DateTime bClock() => DateTime.now().add(ownerAhead ? -skew : skew);
         final fleet = await tester.runAsync(
           () => E2eFleet.start(
             gate: gate,
             labels: const ['A', 'B', 'C'],
-            wallClocks: input == 'paste-skew'
-                ? {'A': aClock, 'B': bClock}
-                : const {},
+            wallClocks: skewed ? {'A': aClock, 'B': bClock} : const {},
           ),
         );
         final f = fleet!;
@@ -306,8 +312,12 @@ void main() async {
           }
         });
         final code = DevicePairingCode.parse(qr!);
-        if (input == 'paste-skew') {
-          expect(code.expiresAt, lessThan(bClock().millisecondsSinceEpoch));
+        if (skewed) {
+          final targetWall = bClock().millisecondsSinceEpoch;
+          expect(
+            code.expiresAt,
+            ownerAhead ? greaterThan(targetWall) : lessThan(targetWall),
+          );
           expect(code.requiresLiveProof, isTrue);
         }
         E2eLog.line('QR_UI_CODE_DECODED');
@@ -420,6 +430,46 @@ void main() async {
           ),
         );
         E2eLog.line('QR_UI_GROUP_ADOPTED');
+        if (ownerAhead) {
+          await _finishWithFrames(tester, () async {
+            final source = a.groups!;
+            final linked = b.groups!;
+            expect(
+              await source.announceCurrentIdentityDocument(
+                a.stack,
+                isCurrent: () => true,
+              ),
+              isTrue,
+            );
+            await waitUntil(
+              () async => await linked.masterDeviceId() == sourceDevice,
+              what:
+                  'the slower linked device resolves the faster owner to its physical key',
+            );
+            expect(await linked.addressableOwnDevices(), [sourceDevice]);
+            expect(await linked.isMyDeviceOrMaster(sourceDevice), isTrue);
+            const routeProbe = DeviceSyncEvent(
+              kind: DeviceSyncKind.settingSet,
+              key: 'stand-owner-route',
+              tsMs: 1,
+              payload: {'v': true},
+            );
+            expect(await linked.postDeviceEvent(routeProbe), isTrue);
+            await waitUntil(
+              () async =>
+                  (await source.deviceSyncState())[(
+                    routeProbe.kind,
+                    routeProbe.key,
+                  )] !=
+                  null,
+              what:
+                  'the physical owner receives a journal update from the slower device',
+            );
+          });
+          E2eLog.line('QR_UI_SKEWED_OWNER_ROUTING_PASS');
+          await closeStand();
+          return;
+        }
         if (input == 'paste-skew') {
           await _finishWithFrames(tester, () async {
             expect(

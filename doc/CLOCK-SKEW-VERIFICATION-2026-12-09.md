@@ -3585,3 +3585,22 @@ marker and manually copied pairing token still have calendar checks.
 The first native run passed the functional assertions and timed out during
 stand teardown. Its remaining relay processes were stopped. A run with
 diagnostic logging then passed all assertions and completed teardown.
+
+### Resolve the owner device from its signed journal announcement
+
+An owner announcement with a verified signing-device position can select the
+physical route even when its timestamp is in the receiving device's future.
+It must be signed under the sovereign owner identity, name the signing key,
+and come from a key that has never been admitted as a linked member of this
+group. The already supported owner device in a signed manifest takes precedence.
+Current tombstones are checked before fan-out commits to the selected address.
+Competing eligible physical keys fall back to the logical identity address.
+Older announcements that lack a verifiable physical association still use
+the compatibility lookup.
+
+On the macOS UI stand the owner's application clock was ten years ahead and
+the new device's clock ten years behind. After QR linking and a restart, the
+linked device selected the physical owner address and delivered a journal
+update back to it. The tests also cover owner impersonation by a linked key,
+the same claim after the key is removed, conflicting potential routes, and
+fallback after a tombstone. System clocks were kept unchanged in that stand.

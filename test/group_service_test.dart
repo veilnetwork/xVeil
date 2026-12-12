@@ -10879,8 +10879,8 @@ void main() {
       );
       expect(
         await target.masterDeviceId(),
-        isNull,
-        reason: 'document order does not grant routing authority',
+        writer,
+        reason: 'the owner route has a bound writer even before its wall time',
       );
       final applied = <String>[];
       bool apply(DeviceSyncEvent event) => gate.offer(
@@ -10922,6 +10922,129 @@ void main() {
       targetWall = DateTime.utc(1996);
       final compacted = (await target.deviceDocumentAnnouncements()).single;
       expect(compacted.payload['d'], replacement.payload['d']);
+      expect(await target.masterDeviceId(), writer);
+    },
+  );
+
+  test(
+    'owner routing rejects linked claims and does not rank competing writers by date',
+    () async {
+      final (masterKey, siblingKey, linkedKey, otherKey) = (
+        _id(81).bytes,
+        _id(82).bytes,
+        _id(83).bytes,
+        _id(84).bytes,
+      );
+      NodeId deviceOf(Uint8List key) => NodeId(blake3Hash(key));
+      final master = deviceOf(masterKey);
+      final sibling = deviceOf(siblingKey);
+      final me = deviceOf(linkedKey);
+      final other = deviceOf(otherKey);
+      final ownerCredential = _FakeSovereign(owner);
+      final sourceStorage = FakeHvContainer().storage();
+      final targetStorage = FakeHvContainer().storage();
+      await sourceStorage.open(password: 'pw', createIfMissing: true);
+      await targetStorage.open(password: 'pw', createIfMissing: true);
+      addTearDown(sourceStorage.close);
+      addTearDown(targetStorage.close);
+      final source = GroupService(
+        sourceStorage,
+        _DeviceKeySigner(owner, masterKey),
+      );
+      final target = GroupService(
+        targetStorage,
+        _DeviceKeySigner(owner, linkedKey),
+        myDevice: me,
+        now: () => DateTime.utc(2016),
+      );
+      addTearDown(source.dispose);
+      addTearDown(target.dispose);
+      expect(
+        await source.linkDevice(
+          me,
+          sovereign: ownerCredential,
+          broadcastSnapshot: false,
+        ),
+        isTrue,
+      );
+      expect(
+        await source.linkDevice(
+          sibling,
+          sovereign: ownerCredential,
+          broadcastSnapshot: false,
+        ),
+        isTrue,
+      );
+      final group = NodeId.fromHex((await source.deviceGroupIdHex())!);
+
+      GroupMessage claim(Uint8List key, int year, int seq) =>
+          _DeviceKeySigner(owner, key).signMessage(
+            GroupMessage(
+              groupId: group,
+              author: owner,
+              seq: seq,
+              prevHash: '',
+              body: DeviceSyncEvent(
+                kind: DeviceSyncKind.identityDoc,
+                key: deviceOf(key).hex,
+                tsMs: DateTime.utc(year).millisecondsSinceEpoch,
+                payload: const {'o': true, 'd': 'ZG9j'},
+              ).toBody(),
+              policyVersion: 0,
+              createdAtMs: DateTime.utc(year).millisecondsSinceEpoch,
+              signature: Uint8List(0),
+            ),
+          );
+      Future<void> deliver(List<GroupMessage> rows) async {
+        final bundle = (await source.load(group))!.copyWith(messages: rows);
+        expect(
+          await target.ingestSnapshot(
+            source.snapshotJson(bundle, recipient: me),
+          ),
+          isTrue,
+        );
+      }
+
+      await deliver([claim(siblingKey, 2046, 1)]);
+      expect(await target.adoptDeviceGroup(group), isTrue);
+      expect(await target.masterDeviceId(), isNull);
+      expect(
+        await target.addressableOwnDevices(),
+        unorderedEquals([owner, sibling]),
+      );
+      await deliver([claim(masterKey, 2036, 1)]);
+      expect(await target.masterDeviceId(), master);
+      expect(
+        await target.addressableOwnDevices(),
+        unorderedEquals([master, sibling]),
+      );
+      expect(
+        await source.revokeDevice(sibling, sovereign: ownerCredential),
+        isTrue,
+      );
+      await deliver([claim(siblingKey, 2056, 2)]);
+      expect(
+        await target.masterDeviceId(),
+        master,
+        reason: 'a removed linked device cannot become the owner',
+      );
+      expect(await target.isMyDeviceOrMaster(sibling), isFalse);
+
+      await deliver([claim(otherKey, 2046, 1)]);
+      expect(await target.masterDeviceId(), isNull);
+      expect(await target.addressableOwnDevices(), [owner]);
+
+      await material.writeSovereignMaterial(
+        targetStorage,
+        material.encodeSovereignIdentity({
+          material.kIdentityDocumentFile: Uint8List.fromList([42]),
+        }),
+      );
+      target.ownDeviceRevocationCheck = (_, identity, device) =>
+          identity == owner && device == other;
+      expect(await target.masterDeviceId(), master);
+      expect(await target.addressableOwnDevices(), [master]);
+
     },
   );
 
@@ -21186,8 +21309,10 @@ void main() {
         material.encodeSovereignIdentity({
           material.kIdentityDocumentFile: Uint8List.fromList([2]),
         }));
-    expect(await service.masterDeviceId(), f.master,
-        reason: 'the historical master announcement is intentionally unchanged');
+    expect(await service.masterDeviceId(), isNull,
+        reason: 'callers must fall back to the logical identity after revocation');
+    expect((await service.deviceSyncState())[(DeviceSyncKind.identityDoc, f.master.hex)],
+        isNotNull, reason: 'the historical announcement remains in the journal');
     expect(await service.isMyDeviceOrMaster(f.master), isFalse);
     expect(await service.isMyDeviceOrMaster(sovereign.nodeId), isTrue,
         reason: 'the identity alias is not a physical device tombstone');

@@ -21278,14 +21278,14 @@ class GroupService implements ArchiveGroups {
         man.name == kDeviceGroupName &&
         await deviceGroupIdHex() == man.groupId.hex;
     if (adoptedDeviceGroup) {
-      final committedState = foldControlLog(
+      final committedFold = foldControlLog(
         owner: committed.manifest.owner,
         entries: committed.control,
         verify: (entry) => _validControlFor(committed.manifest, entry),
         initialName: committed.manifest.name,
-      ).state;
-      _publishDeviceMembersCache(committed.manifest, committedState);
-      await _primeDeviceAdmission(committed, committedState);
+      );
+      _publishDeviceMembersCache(committed.manifest, committedFold.state);
+      await _primeDeviceAdmission(committed, committedFold);
     }
     if (man.name != kDeviceGroupName &&
         _epochService != null &&
@@ -22530,7 +22530,7 @@ class GroupService implements ArchiveGroups {
     final sovereignManifestValid = b.manifest.isSovereignDevice
         ? _validManifest(b.manifest)
         : null;
-    final state = foldControlLog(
+    final folded = foldControlLog(
       owner: b.manifest.owner,
       entries: b.control,
       verify: (e) => _validControlFor(
@@ -22538,7 +22538,11 @@ class GroupService implements ArchiveGroups {
         e,
         sovereignManifestValid: sovereignManifestValid,
       ),
-    ).state;
+    );
+    final state = folded.state;
+    Future<Uint8List?>? revocationDocument;
+    Future<Uint8List?> readRevocations() =>
+        revocationDocument ??= _readOwnRevocationDocument();
     final ids = [
       ...snapshotRecipients(
         isDeviceGroup: true,
@@ -22554,14 +22558,17 @@ class GroupService implements ArchiveGroups {
           (member) => member.nodeId == me && member.role != GroupRole.owner,
         );
     final owner = linked ? b.manifest.owner : null;
+    NodeId? routedMaster;
     if (owner != null) {
       // The sovereign owner key is an authority, not a listening device.
       // Before the master names its device, the shared identity is its only
       // address. Afterwards replace that address with the actual device so a
       // fanout does not send once to each name for the same recipient.
-      final master = _masterAddressInState(
-        await _deviceAnnouncementStateOfBundle(b, controlState: state),
+      final master = await _masterAddressForBundle(
+        b,
         me,
+        folded,
+        readRevocations: readRevocations,
       );
       if (master == null) {
         // Sovereign groups already list the identity as a member. A legacy
@@ -22572,6 +22579,7 @@ class GroupService implements ArchiveGroups {
           ids.add(owner);
         }
       } else {
+        routedMaster = master.device;
         final routed = addressedByDevice(
           recipients: ids,
           owner: master.identity ?? _signer.selfId,
@@ -22606,10 +22614,13 @@ class GroupService implements ArchiveGroups {
     // Missing material preserves legacy group routing; read/verification
     // failures propagate instead of pretending that no tombstone exists.
     if (ids.isNotEmpty && b.manifest.isSovereignDevice) {
-      final document = await _readOwnRevocationDocument();
+      final document = await readRevocations();
       if (document != null) {
-        ids.removeWhere((device) =>
-            _documentRevokesOwnDevice(document, b.manifest.owner, device));
+        ids.removeWhere(
+          (device) =>
+              device != routedMaster &&
+              _documentRevokesOwnDevice(document, b.manifest.owner, device),
+        );
       }
     }
     return ids;
@@ -22684,17 +22695,46 @@ class GroupService implements ArchiveGroups {
     final hex = await deviceGroupIdHex();
     final bundle = hex == null ? null : await load(NodeId.fromHex(hex));
     if (bundle == null) return null;
-    return _masterAddressInState(
-      await _deviceAnnouncementStateOfBundle(bundle),
-      me,
+    final folded = foldControlLog(
+      owner: bundle.manifest.owner,
+      entries: bundle.control,
+      verify: (entry) => _validControlFor(bundle.manifest, entry),
     );
+    final role = me == null ? null : folded.state.roleOf(me);
+    if (role == null || role == GroupRole.owner) return null;
+    return _masterAddressForBundle(bundle, me, folded);
   }
 
-  ({NodeId device, NodeId? identity})? _masterAddressInState(
-    Map<(DeviceSyncKind, String), DeviceSyncEvent> state,
+  Future<({NodeId device, NodeId? identity})?> _masterAddressForBundle(
+    GroupBundle bundle,
     NodeId? me,
-  ) {
-    ({NodeId device, DeviceSyncEvent event})? newest;
+    GroupFoldResult folded, {
+    Future<Uint8List?> Function()? readRevocations,
+  }) async {
+    final manifest = bundle.manifest;
+    final anchored = manifest.ownerPreferenceDevice;
+    final readDocument = readRevocations ?? _readOwnRevocationDocument;
+    if (manifest.isSovereignDevice && anchored != null) {
+      if (anchored == me || !_validManifest(manifest)) return null;
+      final document = await readDocument();
+      if (document != null &&
+          _documentRevokesOwnDevice(document, manifest.owner, anchored)) {
+        return null;
+      }
+      return (device: anchored, identity: manifest.owner);
+    }
+
+    final state = await _deviceAnnouncementStateOfBundle(
+      bundle,
+      controlState: folded.state,
+      forAdoption: true,
+    );
+    final hasMembershipGrant = {
+      for (final entry in folded.accepted)
+        if (entry.op == ControlOp.addMember) entry.target,
+    };
+    final inferred = <NodeId>[];
+    ({NodeId device, DeviceSyncEvent event})? legacy;
     for (final entry in state.entries) {
       if (entry.key.$1 != DeviceSyncKind.identityDoc) continue;
       if (entry.value.payload['o'] != true) continue;
@@ -22705,18 +22745,53 @@ class GroupService implements ArchiveGroups {
       if (hex.length != 64 || (me != null && hex == me.hex)) continue;
       try {
         final device = NodeId.fromHex(hex);
-        final prior = newest;
+        final event = entry.value;
+        if (event.hasAdmittedDocumentPosition) {
+          // A linked signer may also sign under the logical identity. The
+          // authenticated grant history distinguishes it from the owner,
+          // even after its active membership has been removed.
+          if (event.documentSignedAsGroupOwner &&
+              !hasMembershipGrant.contains(device)) {
+            inferred.add(device);
+          }
+          continue;
+        }
+        final prior = legacy;
         if (prior == null ||
-            entry.value.tsMs > prior.event.tsMs ||
-            (entry.value.tsMs == prior.event.tsMs &&
+            event.tsMs > prior.event.tsMs ||
+            (event.tsMs == prior.event.tsMs &&
                 device.hex.compareTo(prior.device.hex) > 0)) {
-          newest = (device: device, event: entry.value);
+          legacy = (device: device, event: event);
         }
       } catch (_) {
         // A malformed key cannot prevent another marked device from winning.
       }
     }
-    final selected = newest;
+    final hasVerifiedCandidate = inferred.isNotEmpty;
+    if (manifest.isSovereignDevice &&
+        (hasVerifiedCandidate || legacy != null)) {
+      final document = await readDocument();
+      if (document != null) {
+        inferred.removeWhere(
+          (device) =>
+              _documentRevokesOwnDevice(document, manifest.owner, device),
+        );
+        if (legacy case final candidate?) {
+          if (_documentRevokesOwnDevice(
+            document,
+            manifest.owner,
+            candidate.device,
+          )) {
+            legacy = null;
+          }
+        }
+      }
+    }
+    if (hasVerifiedCandidate) {
+      if (inferred.length != 1) return null;
+      return (device: inferred.single, identity: manifest.owner);
+    }
+    final selected = legacy;
     if (selected == null) return null;
     return (
       device: selected.device,
@@ -24369,7 +24444,7 @@ class GroupService implements ArchiveGroups {
   /// Local appends keep their existing invalidation/expiry rules.
   Future<void> _primeDeviceAdmission(
     GroupBundle bundle,
-    GroupState state,
+    GroupFoldResult folded,
   ) async {
     final generation = _deviceMembersCacheGeneration;
     try {
@@ -24377,17 +24452,11 @@ class GroupService implements ArchiveGroups {
       // while the device address is still unavailable.
       final me = myDevice;
       if (me == null) return;
-      final linked = state.members.values.any(
+      final linked = folded.state.members.values.any(
         (member) => member.nodeId == me && member.role != GroupRole.owner,
       );
       final master = linked
-          ? _masterAddressInState(
-              await _deviceAnnouncementStateOfBundle(
-                bundle,
-                controlState: state,
-              ),
-              me,
-            )
+          ? await _masterAddressForBundle(bundle, me, folded)
           : null;
       if (_disposed ||
           generation != _deviceMembersCacheGeneration ||
@@ -24913,8 +24982,6 @@ class GroupService implements ArchiveGroups {
     GroupState? controlState,
     bool forAdoption = false,
   }) async {
-    // The logical document position governs adoption. The legacy owner
-    // marker carries no independent proof of who may override routing.
     final state = await _deviceSyncStateOfBundle(
       _deviceAnnouncementCandidateView(b),
       controlState: controlState,

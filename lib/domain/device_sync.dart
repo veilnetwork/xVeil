@@ -258,6 +258,7 @@ class DeviceSyncEvent {
   }
 
   bool get hasAdmittedDocumentPosition => _documentPosition != null;
+  bool get documentSignedAsGroupOwner => _documentPosition?.ownerAuthor == true;
   String? get identityDocumentGroup => _documentPosition?.group;
   String? get identityDocumentRowRef => _documentPosition?.rowRef;
 
