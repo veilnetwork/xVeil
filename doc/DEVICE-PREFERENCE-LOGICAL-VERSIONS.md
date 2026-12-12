@@ -84,15 +84,18 @@ of records is not treated as a usable state by silently truncating history.
    had yet to see stay concurrent. A later choice by the same author
    supersedes the queued choice by signed sequence. An author must reconcile
    its pending choice before sealing a newer checkpoint.
-   Activation still needs replay across the generation switch, explicit
-   handling for changes of the roster, and a bounded replacement root and
-   retention policy. The draft replays only within the same registry.
+   Repeated rotations still need handling for late choices across more than
+   one predecessor, roster changes, and retention of retired proof journals.
 2. The stand uses a separately signed device-manifest version (4) for causal
    preferences. A version 2 device registry can prepare a candidate only after
    every member has signed a seal naming version 4 for each exact current
    preference checkpoint. Earlier seals do not attest support for that manifest.
    The candidate keeps the existing active pointer and uses the ordinary
-   signed registry mint to carry logical revisions. Recipients with support
+   signed registry mint to start with one root per preference. Once every
+   writer seals the same complete frontier, its selected value and display
+   date become that root. The retired source keeps the original evidence.
+   The new registry does not duplicate its ancestor rows or v1 presentation
+   payloads. Recipients with support
    disabled refuse the version 4 manifest. Version 4 blocks calendar-ranked
    presentation writes and filters old presentation payloads from application
    reads and the incoming stream. Other device settings keep their own rules.
@@ -114,9 +117,10 @@ of records is not treated as a usable state by silently truncating history.
    Repeating a refresh with the same heads leaves the journal unchanged.
    Automatically written baselines preserve queued user edits for replay.
    In the stand each writer can carry its sealed pending choices into v4.
-   An owner-signed handoff maps the exact previous checkpoint to its copied
-   frontier in v4. Adoption, startup and old-journal ingest retry that writer's choice
-   against the copied parents, so independent edits remain concurrent.
+   An owner-signed handoff maps the exact previous checkpoint to its new
+   root in v4. Adoption, startup and old-journal ingest retry that writer's
+   choice against the root or its own prior carry, so independent edits
+   remain concurrent.
    The signed source sequence makes replay idempotent and orders late choices
    from the same writer. A newer direct choice in v4 supersedes older pending
    choices. The source must still admit the original writer and match the
@@ -170,6 +174,8 @@ receipts stay distinct from seals. Choices from a different group, choices
 for an old checkpoint and choices without a prior seal cannot contribute to
 the current transition.
 
-The v4 handoff stand covers a choice already queued at preparation time,
-one delivered after switching and reopening the compacted target journal,
-duplicate delivery, and direct edits in the new registry.
+The v4 handoff stand verifies that two concurrent source tips produce one
+target root with the selected value and original display date. It covers a
+choice already queued at preparation time, one delivered after switching and
+reopening the compacted target journal, duplicate delivery, and direct edits
+in the new registry.

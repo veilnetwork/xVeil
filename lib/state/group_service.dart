@@ -22868,6 +22868,7 @@ class GroupService implements ArchiveGroups {
       // would leave every parent hash bound to the retired group/writer.
       var hasCausal = false;
       for (final old in compact) {
+        if (!_allowsDeviceJournalBody(manifest, old.body)) continue;
         final change = DevicePreferenceChange.fromBody(old.body);
         if (change != null) {
           // A queued choice is bound to the old checkpoint. Only ordinary
@@ -22893,13 +22894,18 @@ class GroupService implements ArchiveGroups {
         if (_disposed) return null;
         final byId = <String, GroupMessage>{};
         final revisions = <AdmittedDevicePreferenceRevision>[];
+        final sealedWinners = preferenceHandoff?.values
+            .map((checkpoint) => checkpoint.winnerId)
+            .toSet();
         for (final row in admitted) {
           final revision = AdmittedDevicePreferenceRevision.fromAdmittedRow(
             row,
           );
           if (revision == null) continue;
-          byId[revision.id] = row;
-          revisions.add(revision);
+          if (sealedWinners == null || sealedWinners.contains(revision.id)) {
+            byId[revision.id] = row;
+          }
+          if (sealedWinners == null) revisions.add(revision);
         }
         // This is within the existing sovereign-authorized registry mint.
         // Never re-sign an unadmitted row or flatten a missing predecessor
@@ -22908,17 +22914,48 @@ class GroupService implements ArchiveGroups {
         // its source rows remain in the retired registry and cannot become
         // active state in the new group. Production v2 is not enabled yet.
         for (final key in DevicePreferenceChange.presentationKeys) {
+          if (preferenceHandoff != null) {
+            final checkpoint = preferenceHandoff[key];
+            final winner = checkpoint == null ? null : byId[checkpoint.winnerId];
+            if (checkpoint == null || winner == null) return null;
+
+            // Every writer sealed the same complete frontier. Its selected
+            // value is a new root, and a pending choice observing that exact
+            // cut can carry its semantics by naming this root as its parent.
+            final root = DevicePreferenceChange(
+              key: key,
+              value: checkpoint.value,
+              parents: const [],
+              displayDateMs: checkpoint.displayDateMs,
+            );
+            final signedRoot = resign(winner, root.toBody());
+            final handoff = DevicePreferenceHandoff(
+              sourceGroup: checkpoint.groupId,
+              targetGroup: gid.hex,
+              key: key,
+              checkpoint: checkpoint.receiptId,
+              targetFrontier: [groupMessageHash(signedRoot)],
+            );
+            final signature = sovereign.sign(handoff.canonicalBytes());
+            if (!_verifyDevicePreferenceSignature(
+              manifest,
+              handoff.canonicalBytes(),
+              signature,
+            )) {
+              return null;
+            }
+            migratedMessages
+              ..add(signedRoot)
+              ..add(resign(winner, handoff.withSignature(signature).toBody()));
+            continue;
+          }
           final state = DevicePreferenceCausalFold.fold(
             key,
             revisions,
             groupId: migrateFrom.manifest.groupId.hex,
           );
           final order = state.migrationOrder;
-          final checkpoint = preferenceHandoff?[key];
-          if (order == null) {
-            if (checkpoint != null) return null;
-            continue;
-          }
+          if (order == null) continue;
           final ids = <String, String>{};
           for (final revision in order) {
             final parents = <String>[];
@@ -22936,35 +22973,6 @@ class GroupService implements ArchiveGroups {
             final signed = resign(byId[revision.id]!, moved.toBody());
             migratedMessages.add(signed);
             ids[revision.id] = groupMessageHash(signed);
-          }
-          if (checkpoint != null) {
-            final frontier = <String>[];
-            for (final id in checkpoint.frontier) {
-              final moved = ids[id];
-              if (moved == null) return null;
-              frontier.add(moved);
-            }
-            final handoff = DevicePreferenceHandoff(
-              sourceGroup: checkpoint.groupId,
-              targetGroup: gid.hex,
-              key: key,
-              checkpoint: checkpoint.receiptId,
-              targetFrontier: frontier,
-            );
-            final signature = sovereign.sign(handoff.canonicalBytes());
-            if (!_verifyDevicePreferenceSignature(
-              manifest,
-              handoff.canonicalBytes(),
-              signature,
-            )) {
-              return null;
-            }
-            migratedMessages.add(
-              resign(
-                byId[checkpoint.winnerId]!,
-                handoff.withSignature(signature).toBody(),
-              ),
-            );
           }
         }
       }

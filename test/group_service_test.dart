@@ -16256,6 +16256,9 @@ void main() {
       expect(await delayed.ingestSnapshot(sealedSource), isTrue);
       expect(await delayed.adoptDeviceGroup(source), isTrue);
       expect(await primary.ingestSnapshot(sealedSource), isTrue);
+      final sourceLocale = await primary.devicePreferenceCausalState('locale');
+      expect(sourceLocale.admittedCount, greaterThan(1));
+      expect(sourceLocale.frontier, hasLength(2));
       await primaryStore.storeFile(
         GroupService.kSovereignBundleSetting,
         newCredential,
@@ -16277,6 +16280,40 @@ void main() {
         (await primary.load(candidate))!.manifest.previousDeviceGroup,
         source,
       );
+      final candidateRows = await primary.messagesOf(candidate);
+      final candidateBundle = (await primary.load(candidate))!;
+      expect(
+        candidateBundle.messages
+            .map((row) => DeviceSyncEvent.fromBody(row.body))
+            .whereType<DeviceSyncEvent>()
+            .where(
+              (event) =>
+                  event.kind == DeviceSyncKind.settingSet &&
+                  DevicePreferenceChange.presentationKeys.contains(event.key),
+            ),
+        isEmpty,
+      );
+      for (final key in DevicePreferenceChange.presentationKeys) {
+        final roots = candidateRows
+            .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
+            .whereType<AdmittedDevicePreferenceRevision>()
+            .where((row) => row.change.key == key);
+        final handoffs = candidateRows
+            .map(DevicePreferenceHandoff.fromAdmittedRow)
+            .whereType<DevicePreferenceHandoff>()
+            .where((handoff) => handoff.key == key);
+        expect(roots, hasLength(1));
+        expect(roots.single.change.parents, isEmpty);
+        expect(handoffs, hasLength(1));
+        expect(handoffs.single.targetFrontier, [roots.single.id]);
+        if (key == 'locale') {
+          expect(roots.single.change.value, sourceLocale.winner!.change.value);
+          expect(
+            roots.single.change.displayDateMs,
+            sourceLocale.winner!.change.displayDateMs,
+          );
+        }
+      }
       expect(await legacy.ingestSnapshot(wire), isFalse);
       expect(await legacy.deviceGroupIdHex(), source.hex);
       final withDowngrade = jsonDecode(wire) as Map<String, dynamic>;
