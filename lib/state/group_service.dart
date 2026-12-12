@@ -102,6 +102,7 @@ import '../domain/space_recommendation.dart';
 import '../domain/space_retention.dart';
 import '../domain/space_rules.dart';
 import '../data/transport/bootstrap_invite.dart';
+import '../data/transport/device_pairing_lan.dart';
 import '../data/node/space_discovery_transport.dart';
 import '../data/storage/storage.dart';
 import 'committed_device_events.dart';
@@ -746,6 +747,7 @@ class GroupService implements ArchiveGroups {
     Duration Function()? groupCallElapsed,
     DelegationCalendarGuard? delegationCalendarGuard,
     this._ownDelegationPublicationTime,
+    this._deviceAdoptionVerifiedTime,
   }) : assert(deviceSyncBatchBytes > 0),
        assert(deviceSyncBatchBytes <= chunkedDeviceSyncBatchBytes),
        _wallClock = now ?? DateTime.now,
@@ -762,6 +764,7 @@ class GroupService implements ArchiveGroups {
   final DateTime Function() _wallClock;
   final DelegationCalendarGuard _delegationCalendar;
   final String? Function()? _ownDelegationPublicationTime;
+  final VerifiedDelegationTime? Function()? _deviceAdoptionVerifiedTime;
 
   /// Stand opt-in for the v4 registry and its settings bridge.
   final bool debugCausalDeviceGroups;
@@ -22260,13 +22263,28 @@ class GroupService implements ArchiveGroups {
     final raw = await _readPendingDeviceAdoption();
     if (raw.isEmpty) return null;
     try {
-      final token = DeviceLinkToken.fromJson(jsonDecode(raw));
+      final record = jsonDecode(raw);
+      final token = DeviceLinkToken.fromJson(record);
+      if (token == null) return null;
+      if (record is Map && record.containsKey('acceptedBoot')) {
+        final stamp = BootElapsedStamp.parse(record['acceptedBoot']);
+        final age = stamp?.age(await _notificationBootClock, token.expiresAtMs);
+        if (age != null) {
+          return age < kDeviceAdoptionAdmissionGrace ? token : null;
+        }
+        final verifiedUntil = record['verifiedUntilUnix'];
+        final now = _deviceAdoptionVerifiedTime?.call();
+        return verifiedUntil is int &&
+                now != null &&
+                now.latestUnix < verifiedUntil
+            ? token
+            : null;
+      }
       // [_clockNowMs], not [_now]: this is read per incoming sync chunk and
       // must not advance the monotonic mutation counter.
-      if (token == null ||
-          token.isExpired(
-            _clockNowMs() - kDeviceAdoptionAdmissionGrace.inMilliseconds,
-          )) {
+      if (token.isExpired(
+        _clockNowMs() - kDeviceAdoptionAdmissionGrace.inMilliseconds,
+      )) {
         return null;
       }
       return token;
@@ -22284,6 +22302,7 @@ class GroupService implements ArchiveGroups {
 
     /// This device's own transport node id — see [createDeviceLinkToken].
     NodeId? myDevice,
+    LanDeviceLinkGrant? lanGrant,
   }) async {
     // The same fence the export and the recovery already carry, and this one
     // was missing entirely. What it writes is a SEVEN-DAY admission: until it
@@ -22296,21 +22315,35 @@ class GroupService implements ArchiveGroups {
     // one identity share it, so a token from a sibling read as one this device
     // issued and every genuine adoption was rejected.
     if (isSameDevice(
-          theirDevice: token.sourceDevice,
-          myDevice: myDevice,
-          theirIdentity: token.source,
-          myIdentity: _signer.selfId,
-        ) ||
-        token.isExpired(_now())) {
+      theirDevice: token.sourceDevice,
+      myDevice: myDevice,
+      theirIdentity: token.source,
+      myIdentity: _signer.selfId,
+    )) {
       return false;
     }
-    // Re-checked: `isSameDevice` and the expiry test above are cheap, but
-    // this method is reached from a ceremony that has already awaited, and
-    // the write below is the durable half.
+    final record = token.toJson();
+    if (lanGrant == null) {
+      if (token.isExpired(_clockNowMs())) return false;
+    } else {
+      final boot = await _notificationBootClock;
+      final stamp = BootElapsedStamp.observe(boot, token.expiresAtMs);
+      final now = _deviceAdoptionVerifiedTime?.call();
+      if ((stamp == null && now == null) || !lanGrant.permits(token, myDevice)) {
+        return false;
+      }
+      record['acceptedBoot'] = stamp?.toJson();
+      if (now != null) {
+        // The earliest possible acceptance time gives the shortest valid
+        // upper bound when a later boot has no shared uptime origin.
+        record['verifiedUntilUnix'] =
+            now.earliestUnix + kDeviceAdoptionAdmissionGrace.inSeconds;
+      }
+    }
     if (_disposed) return false;
     await _storage.storeFile(
       kPendingDeviceAdoptionFile,
-      Uint8List.fromList(utf8.encode(jsonEncode(token.toJson()))),
+      Uint8List.fromList(utf8.encode(jsonEncode(record))),
     );
     try {
       await _storage.putSetting(kPendingDeviceAdoptionSetting, '');

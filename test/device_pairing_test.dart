@@ -12,7 +12,87 @@ BootstrapInvite _invite(int seed) => BootstrapInvite(
   nonce: Uint8List.fromList([seed, seed + 1, seed + 2]),
 );
 
+Future<Uint8List> _readFrame(Socket socket) async {
+  final bytes = BytesBuilder();
+  await for (final chunk in socket) {
+    bytes.add(chunk);
+    if (bytes.length < 4) continue;
+    final frame = bytes.toBytes();
+    if (frame.length == ByteData.sublistView(frame).getUint32(0) + 4) {
+      return frame;
+    }
+  }
+  throw StateError('incomplete test frame');
+}
+
 void main() {
+  test('v2 pairing code has an issuer-relative ten-minute lifetime', () {
+    var elapsed = Duration.zero;
+    for (final year in [2016, 2036]) {
+      elapsed = Duration.zero;
+      final code = DevicePairingCode.fresh(
+        _invite(1),
+        _invite(2),
+        hosts: ['192.168.1.5'],
+        port: 1,
+        wallClock: () => DateTime.utc(year),
+        elapsedClock: () => elapsed,
+      ).atEndpoint(hosts: ['192.168.1.5'], port: 12345);
+      final parsed = DevicePairingCode.parse(code.toUri());
+      expect(parsed.requiresLiveProof, isTrue);
+      expect(parsed.expired, isFalse);
+      elapsed = const Duration(minutes: 9, seconds: 59);
+      expect(code.expired, isFalse);
+      elapsed = DevicePairingCode.lifetime;
+      expect(code.expired, isTrue);
+      expect(parsed.expired, isFalse);
+    }
+  });
+
+  test('a v2 response fits only the request that elicited it', () async {
+    final seed = DevicePairingCode.fresh(
+      _invite(1),
+      _invite(2),
+      hosts: ['127.0.0.1'],
+      port: 1,
+    );
+    final server = await DevicePairingLanServer.start(
+      seed.ticket,
+      (_) async => 'paired',
+      bindAddress: InternetAddress.loopbackIPv4,
+    );
+    addTearDown(server.close);
+    final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    Uint8List? previousReply;
+    final subscription = listener.listen((client) async {
+      Socket? backend;
+      try {
+        final request = await _readFrame(client);
+        if (previousReply == null) {
+          backend = await Socket.connect('127.0.0.1', server.port);
+          backend.add(request);
+          await backend.flush();
+          previousReply = await _readFrame(backend);
+        }
+        client.add(previousReply!);
+        await client.flush();
+      } finally {
+        await client.close();
+        backend?.destroy();
+      }
+    });
+    addTearDown(() async {
+      await subscription.cancel();
+      await listener.close();
+    });
+    final code = seed.atEndpoint(hosts: ['127.0.0.1'], port: listener.port);
+    expect(await DevicePairingLanClient.exchange(code, 'request'), 'paired');
+    await expectLater(
+      DevicePairingLanClient.exchange(code, 'request'),
+      throwsStateError,
+    );
+  });
+
   test(
     'a disappearing interface does not close the reachable LAN listener',
     () async {

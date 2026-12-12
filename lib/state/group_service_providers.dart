@@ -246,6 +246,17 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
     delegationCalendarGuard: ref.read(delegationCalendarGuardProvider),
     ownDelegationPublicationTime: () =>
         ref.mounted ? ref.read(delegationPublicationTimeProvider) : null,
+    deviceAdoptionVerifiedTime: () {
+      if (!ref.mounted ||
+          ref.read(sessionWorkIdentityProvider) != selfId ||
+          ref.read(delegationPublicationTimeProvider) == null) {
+        return null;
+      }
+      return ref
+          .read(realStackProvider)
+          ?.embeddedNode
+          ?.publicationVerificationTime;
+    },
     epochService: GroupEpochService(epochCrypto),
     groupCallDeviceProofAllowed: messaging.deviceProofAllowed,
     ourCertVersion: 1,

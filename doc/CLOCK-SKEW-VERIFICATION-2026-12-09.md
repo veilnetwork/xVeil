@@ -3526,3 +3526,39 @@ This verifies the signature path. Full delivery and device-link ceremonies
 with two independently skewed devices still need a stand run. In
 particular, the pairing flow and device-journal projection still have
 checks outside the delegation verifier.
+
+### Measure live QR pairing on the issuing device
+
+An issuing device opens a ten-minute QR using elapsed time, including
+device sleep where the OS provides a continuous counter. A joining
+device scanning a v2 QR asks that live issuer for approval. The
+encrypted response authenticates the nonce from the joining device's
+current request. A reply saved from another connection cannot approve
+a new request. The source checks the same deadline before answering
+each request and the joining device still checks the identity and the
+physical device named in the QR.
+
+After authenticated approval, the target stores the existing group and
+manifest binding with a seven-day admission deadline. A process or node
+restart during the same OS boot uses boot time. Across a reboot, a
+pinned witness interval can establish that the deadline has not passed
+if the accepting device recorded witness time when approving the grant.
+If the receiver cannot establish a remaining interval, it waits for
+usable witness evidence or a new approval. The compatibility timestamp
+is retained for v1 devices and the manually copied legacy token.
+
+The unit stand uses opposing ten-year offsets in both directions. It
+exercises a real encrypted LAN exchange, mismatched recipient and token,
+application restart, OS boot change, the witness deadline, and a QR at
+its expiry boundary. A second socket test returns a previously recorded
+authentic encrypted response and checks that the new request rejects it.
+
+The macOS UI stand uses the actual QR, a native relay island, and real
+Hidden Volume containers. With one application's clock ten years behind
+and the other's ten years ahead, the joining device restarted under the
+source identity, retained its physical key, acquired the device roster
+and existing chat history, mirrored incoming and outgoing messages, and
+recovered a later message after another restart with its external chat
+peer offline. The host clock stayed in place. The reverse offset
+direction was exercised by the LAN and admission tests, and is still
+needed for the full native delivery matrix.

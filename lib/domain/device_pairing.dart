@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 
+import '../core/continuous_elapsed_clock.dart';
 import '../core/ids.dart';
 import '../data/transport/bootstrap_invite.dart';
 
@@ -44,9 +45,22 @@ class DevicePairingCode {
     required this.expiresAt,
     required this.hosts,
     required this.port,
+  }) : requiresLiveProof = false,
+       _elapsed = null;
+
+  DevicePairingCode._(
+    this._elapsed, {
+    required this.device,
+    required this.source,
+    required this.ticket,
+    required this.expiresAt,
+    required this.hosts,
+    required this.port,
+    required this.requiresLiveProof,
   });
 
   static const scheme = 'veil:pair?';
+  static const lifetime = Duration(minutes: 10);
   final BootstrapInvite device;
   final BootstrapInvite source;
   NodeId get identity => source.nodeId;
@@ -54,53 +68,87 @@ class DevicePairingCode {
   final int expiresAt;
   final List<String> hosts;
   final int port;
+  final bool requiresLiveProof;
+  final Duration Function()? _elapsed;
 
   factory DevicePairingCode.fresh(
     BootstrapInvite device,
     BootstrapInvite source, {
     required List<String> hosts,
     required int port,
+    DateTime Function()? wallClock,
+    Duration Function()? elapsedClock,
   }) {
+    final elapsed = elapsedClock ?? startContinuousElapsedClock();
     final random = Random.secure();
     final bytes = Uint8List.fromList(
       List.generate(32, (_) => random.nextInt(256)),
     );
-    return DevicePairingCode(
+    return DevicePairingCode._(
+      elapsed,
       device: device,
       source: source,
       ticket: bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join(),
-      expiresAt: DateTime.now()
-          .add(const Duration(minutes: 10))
+      expiresAt: (wallClock ?? DateTime.now)()
+          .add(lifetime)
           .millisecondsSinceEpoch,
       hosts: List.unmodifiable(hosts),
       port: port,
+      requiresLiveProof: true,
     );
   }
 
-  bool get expired => DateTime.now().millisecondsSinceEpoch >= expiresAt;
+  DevicePairingCode atEndpoint({
+    required List<String> hosts,
+    required int port,
+  }) => DevicePairingCode._(
+    _elapsed,
+    device: device,
+    source: source,
+    ticket: ticket,
+    expiresAt: expiresAt,
+    hosts: List.unmodifiable(hosts),
+    port: port,
+    requiresLiveProof: requiresLiveProof,
+  );
+
+  // Only the issuer can age a v2 QR. A receiver must challenge the issuer.
+  bool get expired => _elapsed != null
+      ? _elapsed() >= lifetime
+      : !requiresLiveProof &&
+            DateTime.now().millisecondsSinceEpoch >= expiresAt;
 
   String toUri() =>
       '$scheme'
       'd=${base64Url.encode(utf8.encode(device.toUri()))}&'
       's=${base64Url.encode(utf8.encode(source.toUri()))}&'
-      't=$ticket&e=$expiresAt&p=$port&h=${hosts.join(',')}';
+      't=$ticket&e=$expiresAt&p=$port&h=${hosts.join(',')}'
+      '${requiresLiveProof ? '&v=2' : ''}';
 
   static DevicePairingCode parse(String text) {
     if (text.length > 2953 || !text.startsWith(scheme)) {
       throw const FormatException('not a device pairing code');
     }
     final params = Uri.parse(text).queryParameters;
+    final version = params['v'];
+    if (version != null && version != '2') {
+      throw const FormatException('invalid pairing version');
+    }
+    final live = version == '2';
     final ticket = params['t'] ?? '';
     if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(ticket)) {
       throw const FormatException('invalid pairing ticket');
     }
     final expiry = int.tryParse(params['e'] ?? '');
     if (expiry == null ||
-        expiry < 0 ||
-        expiry >
-            DateTime.now()
-                .add(const Duration(minutes: 11))
-                .millisecondsSinceEpoch) {
+        expiry < -8640000000000000 ||
+        expiry > 8640000000000000 ||
+        (!live &&
+            (expiry < 0 ||
+                expiry >
+                    DateTime.now()
+                        .add(const Duration(minutes: 11))
+                        .millisecondsSinceEpoch))) {
       throw const FormatException('invalid pairing expiry');
     }
     final port = int.tryParse(params['p'] ?? '');
@@ -119,13 +167,15 @@ class DevicePairingCode {
     final source = BootstrapInvite.parse(
       utf8.decode(base64Url.decode(base64Url.normalize(params['s'] ?? ''))),
     );
-    return DevicePairingCode(
+    return DevicePairingCode._(
+      null,
       device: device,
       source: source,
       ticket: ticket,
       expiresAt: expiry,
       hosts: List.unmodifiable(hosts),
       port: port,
+      requiresLiveProof: live,
     );
   }
 

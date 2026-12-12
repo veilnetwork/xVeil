@@ -26,6 +26,8 @@ import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
+import 'package:xveil/data/transport/device_link_invite.dart';
+import 'package:xveil/data/transport/device_pairing_lan.dart';
 import 'package:xveil/data/transport/loopback_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/data/veil_stack.dart';
@@ -39,6 +41,7 @@ import 'package:xveil/domain/cloud.dart';
 import 'package:xveil/domain/device_sync.dart';
 import 'package:xveil/domain/device_preference_causality.dart';
 import 'package:xveil/domain/device_link.dart';
+import 'package:xveil/domain/device_pairing.dart';
 import 'package:xveil/domain/group.dart';
 import 'package:xveil/domain/group_call.dart';
 import 'package:xveil/domain/group_content.dart';
@@ -17848,6 +17851,155 @@ void main() {
       reason: 'a cancelled admission still admits its source for seven days',
     );
   });
+
+  test(
+    'a fresh LAN grant survives skew and app restart within the same boot',
+    () async {
+      final source = BootstrapInvite(
+        publicKey: _id(31).bytes,
+        nonce: Uint8List(4),
+      );
+      final sourceDevice = BootstrapInvite(
+        publicKey: _id(33).bytes,
+        nonce: Uint8List(4),
+      );
+      final targetDevice = BootstrapInvite(
+        publicKey: _id(35).bytes,
+        nonce: Uint8List(4),
+      );
+      for (final (sourceYear, targetYear) in [(2016, 2036), (2036, 2016)]) {
+        var sourceElapsed = Duration.zero;
+        var targetUptime = const Duration(hours: 8);
+        var targetWall = DateTime.utc(targetYear);
+        var bootMarker = 'a' * 64;
+        const verifiedWhenAccepted = 1797033600;
+        var verifiedNow = (
+          earliestUnix: verifiedWhenAccepted,
+          latestUnix: verifiedWhenAccepted + 1,
+        );
+        var witnessesAvailable = true;
+        final issuer = DevicePairingCode.fresh(
+          sourceDevice,
+          source,
+          hosts: ['192.168.1.5'],
+          port: 1,
+          wallClock: () => DateTime.utc(sourceYear),
+          elapsedClock: () => sourceElapsed,
+        );
+        final token = DeviceLinkToken(
+          groupId: _id(37),
+          source: source.nodeId,
+          sourceDevice: sourceDevice.nodeId,
+          sourceInvite: source,
+          manifestHash: Uint8List(32),
+          expiresAtMs: DateTime.utc(
+            sourceYear,
+          ).add(const Duration(minutes: 30)).millisecondsSinceEpoch,
+        );
+        final server = await DevicePairingLanServer.start(
+          issuer.ticket,
+          (_) async => jsonEncode(
+            issuer.expired
+                ? {'k': 'expired'}
+                : {'k': 'token', 'value': token.toUri()},
+          ),
+          bindAddress: InternetAddress.loopbackIPv4,
+        );
+        addTearDown(server.close);
+        final parsed = DevicePairingCode.parse(
+          issuer.toUri(),
+        ).atEndpoint(hosts: server.boundHosts, port: server.port);
+        final response = await DevicePairingLanClient.requestLink(
+          parsed,
+          identity: _id(36),
+          invite: DeviceLinkInvite(device: targetDevice),
+        );
+        final grant = response.grant!;
+        final storage = FakeHvContainer().storage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        GroupService service() => GroupService(
+          storage,
+          _FakeSigner(_id(36)),
+          now: () => targetWall,
+          notificationBootClock: () async =>
+              BootSessionClock(bootMarker, () => targetUptime),
+          deviceAdoptionVerifiedTime: () => witnessesAvailable ? verifiedNow : null,
+        );
+        final beforeRestart = service();
+        expect(
+          await beforeRestart.prepareDeviceAdoption(
+            grant.token,
+            myDevice: _id(38),
+            lanGrant: grant,
+          ),
+          isFalse,
+        );
+        expect(
+          await beforeRestart.prepareDeviceAdoption(
+            DeviceLinkToken.parse(response.token!),
+            myDevice: targetDevice.nodeId,
+            lanGrant: grant,
+          ),
+          isFalse,
+        );
+        if (targetWall.isAfter(DateTime.utc(sourceYear))) {
+          expect(
+            await beforeRestart.prepareDeviceAdoption(
+              grant.token,
+              myDevice: targetDevice.nodeId,
+            ),
+            isFalse,
+          );
+        }
+        expect(
+          await beforeRestart.prepareDeviceAdoption(
+            grant.token,
+            myDevice: targetDevice.nodeId,
+            lanGrant: grant,
+          ),
+          isTrue,
+        );
+        await beforeRestart.dispose();
+        targetWall = DateTime.utc(2046);
+        targetUptime += const Duration(hours: 1);
+        final afterRestart = service();
+        addTearDown(afterRestart.dispose);
+        expect(
+          (await afterRestart.pendingDeviceAdoption())?.sourceDevice,
+          sourceDevice.nodeId,
+        );
+        expect(
+          await afterRestart.allowStrangerGroupSync(
+            source.nodeId,
+            token.groupId.hex,
+          ),
+          isTrue,
+        );
+        bootMarker = 'b' * 64;
+        final afterReboot = service();
+        addTearDown(afterReboot.dispose);
+        witnessesAvailable = false;
+        expect(await afterReboot.pendingDeviceAdoption(), isNull);
+        witnessesAvailable = true;
+        expect(await afterReboot.pendingDeviceAdoption(), isNotNull);
+        final verifiedEnd =
+            verifiedWhenAccepted + GroupService.kDeviceAdoptionAdmissionGrace.inSeconds;
+        verifiedNow = (earliestUnix: verifiedEnd - 1, latestUnix: verifiedEnd);
+        expect(await afterReboot.pendingDeviceAdoption(), isNull);
+        targetUptime += const Duration(days: 7);
+        targetWall = DateTime.utc(1996);
+        expect(await afterRestart.pendingDeviceAdoption(), isNull);
+        sourceElapsed = DevicePairingCode.lifetime;
+        final expired = await DevicePairingLanClient.requestLink(
+          parsed,
+          identity: _id(36),
+          invite: DeviceLinkInvite(device: targetDevice),
+        );
+        expect(expired.kind, 'expired');
+        expect(expired.grant, isNull);
+      }
+    },
+  );
 
   test('an admission outlives its token until the snapshot arrives', () async {
     // The token's expiry is an ACCEPT-time freshness check; the admission it

@@ -76,12 +76,21 @@ Future<void> _finishWithFrames(
 void main() async {
   final gate = E2eGate.read();
   final lan = gate.enabled ? await localPairingAddresses() : <String>[];
-  for (final input in ['scan', 'paste', 'paste-standalone']) {
+  for (final input in ['scan', 'paste', 'paste-standalone', 'paste-skew']) {
     testWidgets(
       'one QR links a certificate identity through both UI sheets ($input)',
       (tester) async {
+        DateTime aClock() =>
+            DateTime.now().subtract(const Duration(days: 3650));
+        DateTime bClock() => DateTime.now().add(const Duration(days: 3650));
         final fleet = await tester.runAsync(
-          () => E2eFleet.start(gate: gate, labels: const ['A', 'B', 'C']),
+          () => E2eFleet.start(
+            gate: gate,
+            labels: const ['A', 'B', 'C'],
+            wallClocks: input == 'paste-skew'
+                ? {'A': aClock, 'B': bClock}
+                : const {},
+          ),
         );
         final f = fleet!;
         final evidence = Platform.environment['XVEIL_E2E_EVIDENCE_DIR'];
@@ -100,12 +109,17 @@ void main() async {
         final scan = _ScannedQr();
         const sourceKey = ValueKey('source-device-ui');
         const targetKey = ValueKey('target-device-ui');
-        addTearDown(() async {
+        var closed = false;
+        Future<void> closeStand() async {
+          if (closed) return;
+          closed = true;
           if (!restarted.isCompleted) restarted.complete(false);
           await tester.pumpWidget(const SizedBox.shrink());
           await _finishWithFrames(tester, f.dispose);
           await tester.binding.setSurfaceSize(null);
-        });
+        }
+
+        addTearDown(closeStand);
         await tester.binding.setSurfaceSize(const Size(1600, 1100));
         final sourceIdentity = a.identityNodeId;
         final originalTargetIdentity = b.identityNodeId;
@@ -212,6 +226,10 @@ void main() async {
           final finder = within(key, find.text(label));
           expect(finder, findsOneWidget);
           await tester.ensureVisible(finder);
+          await until(
+            () => finder.hitTestable().evaluate().isNotEmpty,
+            'the action finishes entering the viewport: $label',
+          );
           final buttons = find.ancestor(
             of: finder,
             matching: find.byWidgetPredicate(
@@ -287,6 +305,10 @@ void main() async {
           }
         });
         final code = DevicePairingCode.parse(qr!);
+        if (input == 'paste-skew') {
+          expect(code.expiresAt, lessThan(bClock().millisecondsSinceEpoch));
+          expect(code.requiresLiveProof, isTrue);
+        }
         E2eLog.line('QR_UI_CODE_DECODED');
         expect(code.identity, sourceIdentity);
         expect(code.device.nodeId, sourceDevice);
@@ -299,6 +321,14 @@ void main() async {
           'target joining action becomes ready',
         );
         await press(targetKey, l.devicesJoinExisting);
+        await until(
+          () => within(
+            targetKey,
+            find.text(l.devicesPairScan),
+          ).evaluate().isNotEmpty,
+          'target loads its physical device key and opens the pairing sheet',
+        );
+        await tester.pump(const Duration(milliseconds: 400));
         if (input == 'scan') {
           scan.nextResult = qr;
           await press(targetKey, l.devicesPairScan);
@@ -371,7 +401,7 @@ void main() async {
         );
         E2eLog.line('QR_UI_RESTART_REQUESTED');
         await show(target: false);
-        await tester.runAsync(b.restart);
+        await _finishWithFrames(tester, b.restart);
         expect(b.identityNodeId, sourceIdentity);
         expect(b.deviceNodeId, targetDevice);
         E2eLog.line('QR_UI_NODE_RESTARTED');
@@ -521,6 +551,7 @@ void main() async {
         await verifyVisibleRosters();
         E2eLog.line('QR_UI_RECONNECT_PASS');
         E2eLog.line('QR_UI_PAIRING_PASS');
+        await closeStand();
       },
       skip: !gate.enabled || lan.isEmpty || !Platform.isMacOS,
     );

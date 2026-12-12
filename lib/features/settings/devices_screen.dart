@@ -42,6 +42,7 @@ import '../../domain/recovery_certificate_export.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/app_controller.dart';
+import '../../state/application_clock_provider.dart';
 import '../../state/device_silence.dart';
 import '../../state/group_service_providers.dart';
 import '../../state/providers.dart';
@@ -242,6 +243,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   /// rebuild, and against re-opening it after the user closes it.
   bool _autoJoinFired = false;
   bool _autoRecoveryFired = false;
+  bool _openingTarget = false;
 
   /// A re-send is in flight. Separate from `_loading`, which is the initial
   /// member read: a re-send must not blank the list it was started from.
@@ -382,14 +384,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
         ? null
         : decodeSovereignIdentity(storedIdentity)?[kIdentityDocumentFile];
     final toml = await ref.read(storageProvider).loadNodeConfig();
-    final fields = toml == null ? null : identityConfigFields(toml);
-    final myDevice = fields == null
-        ? null
-        : BootstrapInvite(
-            publicKey: fields.publicKey,
-            nonce: fields.nonce,
-            algo: fields.algo,
-          );
+    final myDevice = _deviceInviteFromConfig(toml);
     // The control log can carry the sovereign identity as an address for the
     // master. That address is not another physical device. Use the same
     // deduplicated recipient list as sync, and resolve our own key from the
@@ -425,6 +420,16 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
       _myDocument = myDocument;
       _loading = false;
     });
+  }
+
+  BootstrapInvite? _deviceInviteFromConfig(String? toml) {
+    final fields = toml == null ? null : identityConfigFields(toml);
+    if (fields == null) return null;
+    return BootstrapInvite(
+      publicKey: fields.publicKey,
+      nonce: fields.nonce,
+      algo: fields.algo,
+    );
   }
 
   Future<void> _showSource() async {
@@ -504,21 +509,53 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   }
 
   Future<void> _showTarget() async {
+    if (_openingTarget) return;
     final svc = ref.read(groupServiceProvider);
     final stack = ref.read(realStackProvider);
     if (svc == null || stack == null) return;
-    final changed = await showAppModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      builder: (_) => _TargetLinkSheet(
-        service: svc,
-        stack: stack,
-        myDevice: _myDevice,
-        myDocument: _myDocument,
-        restartNode: ref.read(appControllerProvider.notifier).rebootHostedNodes,
-      ),
-    );
-    if (changed == true) await _reload();
+    _openingTarget = true;
+    try {
+      var device = _myDevice;
+      var document = _myDocument;
+      // The join action can be ready before the roster, and must also work
+      // when a stale document prevents the roster from loading.
+      if (device == null) {
+        final storage = ref.read(storageProvider);
+        device = _deviceInviteFromConfig(await storage.loadNodeConfig());
+        final material = await readSovereignMaterial(storage);
+        document = material == null
+            ? null
+            : decodeSovereignIdentity(material)?[kIdentityDocumentFile];
+      }
+      if (!mounted || svc.isDisposed || ref.read(realStackProvider) != stack) {
+        return;
+      }
+      final changed = await showAppModalBottomSheet<bool>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => _TargetLinkSheet(
+          service: svc,
+          stack: stack,
+          myDevice: device,
+          myDocument: document,
+          restartNode: ref
+              .read(appControllerProvider.notifier)
+              .rebootHostedNodes,
+        ),
+      );
+      if (changed == true && mounted) await _reload();
+    } catch (error) {
+      devLog(
+        () => 'xVeil[devices]: unable to open join sheet: ${error.runtimeType}',
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(AppL10n.of(context).devicesOperationFailed)),
+        );
+      }
+    } finally {
+      _openingTarget = false;
+    }
   }
 
   /// Re-send the device-group snapshot to everyone already in the group.
@@ -1610,6 +1647,7 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
         widget.stack.myInvite,
         hosts: hosts,
         port: 1,
+        wallClock: ref.read(applicationWallClockProvider),
       );
       final server = await DevicePairingLanServer.start(
         provisional.ticket,
@@ -1621,7 +1659,7 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
         return;
       }
       _pairServer = server;
-      _pairExpiry = Timer(const Duration(minutes: 10), () {
+      _pairExpiry = Timer(DevicePairingCode.lifetime, () {
         if (!mounted || _candidateIdentity != null) return;
         unawaited(server.close());
         _pairServer = null;
@@ -1631,11 +1669,7 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
         });
       });
       setState(
-        () => _pairCode = DevicePairingCode(
-          device: device,
-          source: widget.stack.myInvite,
-          ticket: provisional.ticket,
-          expiresAt: provisional.expiresAt,
+        () => _pairCode = provisional.atEndpoint(
           hosts: server.boundHosts,
           port: server.port,
         ),
@@ -1664,6 +1698,7 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
       final request = jsonDecode(raw) as Map<String, dynamic>;
       final kind = request['k'];
       if (kind == 'request') {
+        if (code.expired) return jsonEncode({'k': 'expired'});
         final invite = DeviceLinkInvite.parse(request['invite'] as String);
         final identity = NodeId.fromHex(request['id'] as String);
         if (!invite.namesTheDevice ||
@@ -1674,7 +1709,7 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
           return jsonEncode({'k': 'rejected'});
         }
         if (_candidateIdentity == null) {
-          if (code.expired) return jsonEncode({'k': 'expired'});
+          if (_busy || _token != null) return jsonEncode({'k': 'rejected'});
           setState(() {
             _targetInvite.text = invite.toUri();
             _candidateIdentity = identity;
@@ -1845,6 +1880,10 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
         throw StateError('identity document was not loaded');
       }
       if (!mounted || widget.service.isDisposed) return;
+      if (_candidateIdentity != null && _pairCode?.expired == true) {
+        setState(() => _error = l.devicesExpiredToken);
+        return;
+      }
       final linked = await widget.service.linkDevice(
         target.nodeId,
         sovereign: signer,
@@ -2151,7 +2190,6 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
   DevicePairingCode? _pairCode;
   Timer? _pairRetry;
   Timer? _pairTroubleTimer;
-  String? _pairRequest;
   String? _pairRequesterId;
   bool _requestSending = false;
   String? _pairSafetyCode;
@@ -2211,17 +2249,10 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
       // document which cannot authorise the source and must not be adopted
       // there. The source certifies this physical key after code confirmation;
       // its resulting document comes back in the approved link token.
-      final myInvite = DeviceLinkInvite(device: widget.myDevice!).toUri();
-      final request = jsonEncode({
-        'k': 'request',
-        'id': widget.stack.myInvite.nodeId.hex,
-        'invite': myInvite,
-      });
       if (!mounted) return;
       _pairRetry?.cancel();
       setState(() {
         _pairCode = code;
-        _pairRequest = request;
         _pairRequesterId = widget.stack.myInvite.nodeId.hex;
         _pairSafetyCode = devicePairingSafetyCode(
           code.ticket,
@@ -2254,7 +2285,6 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
     if (!mounted) return;
     setState(() {
       _pairCode = null;
-      _pairRequest = null;
       _pairRequesterId = null;
       _error = message;
     });
@@ -2263,27 +2293,35 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
   Future<void> _pollPairing() async {
     if (_requestSending || _pending != null || _busy) return;
     final code = _pairCode;
-    final request = _pairRequest;
-    if (code == null || request == null) return;
+    final requester = _pairRequesterId;
+    final device = widget.myDevice;
+    if (code == null || requester == null || device == null) return;
     _requestSending = true;
     try {
-      final raw = await DevicePairingLanClient.exchange(code, request);
+      final reply = await DevicePairingLanClient.requestLink(
+        code,
+        identity: NodeId.fromHex(requester),
+        invite: DeviceLinkInvite(device: device),
+      );
       if (!mounted || _pairCode != code) return;
       if (_error != null) setState(() => _error = null);
-      final reply = jsonDecode(raw) as Map<String, dynamic>;
-      if (reply['k'] == 'token' && reply['value'] is String) {
+      final raw = reply.token;
+      if (raw != null) {
         _pairRetry?.cancel();
         _pairTroubleTimer?.cancel();
-        _token.text = reply['value'] as String;
-        unawaited(_prepare());
-      } else if (reply['k'] == 'expired' || reply['k'] == 'rejected') {
+        unawaited(_adopt(raw, code: code, grant: reply.grant));
+      } else if (reply.kind == 'expired' || reply.kind == 'rejected') {
         _endPairingWithError(
-          reply['k'] == 'expired'
+          reply.kind == 'expired'
               ? AppL10n.of(context).devicesExpiredToken
               : AppL10n.of(context).devicesInvalidToken,
         );
-      } else if (reply['k'] == 'pending') {
+      } else if (reply.kind == 'pending') {
         _armPairTrouble(code);
+      }
+    } on FormatException {
+      if (mounted && _pairCode == code) {
+        _endPairingWithError(AppL10n.of(context).devicesInvalidToken);
       }
     } catch (error) {
       if (mounted && _pairCode == code && isPairingLanAccessDenied(error)) {
@@ -2342,20 +2380,32 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
       await _joinByQr(raw);
       return;
     }
+    await _adopt(raw);
+  }
+
+  Future<void> _adopt(
+    String raw, {
+    DevicePairingCode? code,
+    LanDeviceLinkGrant? grant,
+  }) async {
+    if (_busy) return;
     final l = AppL10n.of(context);
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final token = DeviceLinkToken.parse(_token.text);
-      final code = _pairCode;
+      final token = grant?.token ?? DeviceLinkToken.parse(raw);
       if (code != null &&
           (token.source != code.identity ||
               token.sourceDevice != code.device.nodeId)) {
         throw const FormatException('pairing source mismatch');
       }
-      if (token.isExpired(DateTime.now().millisecondsSinceEpoch)) {
+      final myDevice = widget.myDevice?.nodeId;
+      final wallClock = ref.read(applicationWallClockProvider) ?? DateTime.now;
+      if (grant != null
+          ? !grant.permits(token, myDevice)
+          : token.isExpired(wallClock().millisecondsSinceEpoch)) {
         throw const FormatException('expired');
       }
       await widget.stack.addContact(token.sourceInvite);
@@ -2386,7 +2436,8 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
       if (!mounted || widget.service.isDisposed) return;
       if (!await widget.service.prepareDeviceAdoption(
         token,
-        myDevice: widget.myDevice?.nodeId,
+        myDevice: myDevice,
+        lanGrant: grant,
       )) {
         throw StateError('admission rejected');
       }
@@ -2402,7 +2453,6 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
       if (needsRestart) {
         final restart = widget.restartNode;
         final requesterId = _pairRequesterId;
-        final myDevice = widget.myDevice?.nodeId;
         if (mounted) Navigator.of(context).pop(true);
         unawaited(() async {
           // The source must not send the snapshot while this node still runs
@@ -2425,8 +2475,8 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
         }());
         return;
       }
-      if (code != null && _pairRequesterId != null && widget.myDevice != null) {
-        await _signalReady(code, _pairRequesterId!, widget.myDevice!.nodeId);
+      if (code != null && _pairRequesterId != null && myDevice != null) {
+        await _signalReady(code, _pairRequesterId!, myDevice);
       }
       if (!mounted) return;
       setState(() => _pending = token);
@@ -2537,13 +2587,14 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
               Text(l.devicesPairWait(_pairSafetyCode!)),
               const LinearProgressIndicator(),
               TextButton(
-                onPressed: () => setState(() {
-                  _pairRetry?.cancel();
-                  _pairTroubleTimer?.cancel();
-                  _pairCode = null;
-                  _pairRequest = null;
-                  _pairRequesterId = null;
-                }),
+                onPressed: _busy
+                    ? null
+                    : () => setState(() {
+                        _pairRetry?.cancel();
+                        _pairTroubleTimer?.cancel();
+                        _pairCode = null;
+                        _pairRequesterId = null;
+                      }),
                 child: Text(l.devicesCancelPending),
               ),
             ],

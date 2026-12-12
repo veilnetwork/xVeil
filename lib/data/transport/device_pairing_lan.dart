@@ -6,12 +6,21 @@ import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 
+import '../../core/continuous_elapsed_clock.dart';
 import '../../core/ids.dart';
+import '../../domain/device_link.dart';
 import '../../domain/device_pairing.dart';
+import 'device_link_invite.dart';
 
 const _maxPacketBytes = 40 * 1024;
 final _cipher = Chacha20.poly1305Aead();
-final _aad = utf8.encode('xveil.device-pair.lan.v1');
+final _legacyAad = utf8.encode('xveil.device-pair.lan.v1');
+final _requestAad = utf8.encode('xveil.device-pair.lan.v2.request');
+final _responseLabel = utf8.encode('xveil.device-pair.lan.v2.response');
+List<int> _responseAad(Uint8List request) => [
+  ..._responseLabel,
+  ...request.take(12),
+];
 
 Future<List<String>> localPairingAddresses() async {
   final interfaces = await NetworkInterface.list(
@@ -34,19 +43,19 @@ Future<List<String>> localPairingAddresses() async {
   return addresses.take(6).toList();
 }
 
-Future<Uint8List> _seal(String ticket, String plain) async {
+Future<Uint8List> _seal(String ticket, String plain, List<int> aad) async {
   final random = Random.secure();
   final nonce = List<int>.generate(12, (_) => random.nextInt(256));
   final box = await _cipher.encrypt(
     utf8.encode(plain),
     secretKey: SecretKey(NodeId.fromHex(ticket).bytes),
     nonce: nonce,
-    aad: _aad,
+    aad: aad,
   );
   return Uint8List.fromList([...nonce, ...box.mac.bytes, ...box.cipherText]);
 }
 
-Future<String> _open(String ticket, Uint8List packet) async {
+Future<String> _open(String ticket, Uint8List packet, List<int> aad) async {
   if (packet.length < 28 || packet.length > _maxPacketBytes) {
     throw const FormatException('invalid pairing packet');
   }
@@ -58,7 +67,7 @@ Future<String> _open(String ticket, Uint8List packet) async {
         mac: Mac(packet.sublist(12, 28)),
       ),
       secretKey: SecretKey(NodeId.fromHex(ticket).bytes),
-      aad: _aad,
+      aad: aad,
     );
     return utf8.decode(clear);
   } on SecretBoxAuthenticationError {
@@ -204,9 +213,17 @@ class DevicePairingLanServer {
         final packet = await _readPacket(
           socket,
         ).timeout(const Duration(seconds: 10));
-        final request = await _open(_ticket, packet);
+        String request;
+        var aad = _responseAad(packet);
+        try {
+          request = await _open(_ticket, packet, _requestAad);
+        } on FormatException {
+          // A v1 peer can still use the calendar-based ceremony.
+          request = await _open(_ticket, packet, _legacyAad);
+          aad = _legacyAad;
+        }
         final response = await _onRequest(request);
-        await _writePacket(socket, await _seal(_ticket, response));
+        await _writePacket(socket, await _seal(_ticket, response, aad));
       } catch (_) {
         // A wrong key, malformed or stalled connection learns nothing.
       } finally {
@@ -234,14 +251,72 @@ class DevicePairingLanServer {
   }
 }
 
+/// A v2 response authenticated against a fresh request nonce and addressed to
+/// this particular joining device. A pasted token cannot create a grant.
+final class LanDeviceLinkGrant {
+  LanDeviceLinkGrant._(this.token, this._recipient, this._elapsed);
+
+  final DeviceLinkToken token;
+  final NodeId _recipient;
+  final Duration Function() _elapsed;
+
+  bool permits(DeviceLinkToken candidate, NodeId? recipient) =>
+      identical(candidate, token) &&
+      recipient == _recipient &&
+      _elapsed() < const Duration(minutes: 2);
+}
+
 class DevicePairingLanClient {
+  static Future<({String kind, String? token, LanDeviceLinkGrant? grant})>
+  requestLink(
+    DevicePairingCode code, {
+    required NodeId identity,
+    required DeviceLinkInvite invite,
+  }) async {
+    final request = jsonEncode({
+      'k': 'request',
+      'id': identity.hex,
+      'invite': invite.toUri(),
+    });
+    final raw = await exchange(code, request);
+    final reply = jsonDecode(raw) as Map<String, dynamic>;
+    final kind = reply['k'] as String;
+    final value = reply['value'];
+    if (kind != 'token' || value is! String) {
+      return (kind: kind, token: null, grant: null);
+    }
+    if (!code.requiresLiveProof) {
+      return (kind: kind, token: value, grant: null);
+    }
+    final token = DeviceLinkToken.parse(value);
+    if (token.source != code.identity ||
+        token.sourceDevice != code.device.nodeId) {
+      throw const FormatException('pairing source mismatch');
+    }
+    return (
+      kind: kind,
+      token: value,
+      grant: LanDeviceLinkGrant._(
+        token,
+        invite.nodeId,
+        startContinuousElapsedClock(),
+      ),
+    );
+  }
+
   static Future<String> exchange(DevicePairingCode code, String request) async {
+    final elapsed = startContinuousElapsedClock();
     final hosts = code.hosts.toSet();
     if (hosts.isEmpty || hosts.length > 6) {
       throw StateError('invalid pairing endpoint count');
     }
     SocketException? accessDenied;
-    final packet = await _seal(code.ticket, request);
+    final packet = await _seal(
+      code.ticket,
+      request,
+      code.requiresLiveProof ? _requestAad : _legacyAad,
+    );
+    final aad = code.requiresLiveProof ? _responseAad(packet) : _legacyAad;
     final result = Completer<String>();
     final connections = <ConnectionTask<Socket>>{};
     final sockets = <Socket>{};
@@ -278,7 +353,10 @@ class DevicePairingLanClient {
         final response = await _readPacket(
           socket,
         ).timeout(const Duration(seconds: 12));
-        final clear = await _open(code.ticket, response);
+        final clear = await _open(code.ticket, response, aad);
+        if (elapsed() >= const Duration(seconds: 20)) {
+          throw TimeoutException('pairing response no longer fresh');
+        }
         if (!result.isCompleted) result.complete(clear);
       } catch (error) {
         if (error is SocketException && isPairingLanAccessDenied(error)) {

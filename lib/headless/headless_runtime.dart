@@ -324,6 +324,11 @@ class HeadlessRuntime {
       groups = GroupService(
         storage,
         groupSigner,
+        deviceAdoptionVerifiedTime:
+            configuredPublicationTime.isEmpty ||
+                !stack.allowsDirectPublicationTime
+            ? null
+            : () => groupNode?.publicationVerificationTime,
         epochService: GroupEpochService(epochCrypto),
         groupCallDeviceProofAllowed: messaging.deviceProofAllowed,
         ourCertVersion: 1,
