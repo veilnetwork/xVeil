@@ -3286,3 +3286,32 @@ gate, and restores the checkpoint under a new runtime lease. A
 first start with no checkpoint or trusted time still uses the
 existing calendar migration rule, and certificate expiry remains
 an absolute-time check.
+
+### Keep witnessed time through a short outage
+
+The node still attempts to refresh a publication-time quorum on its
+30-second cadence. If the endpoints stop responding, for up to ten
+minutes from the last successful quorum it projects the original
+interval with the OS sleep-inclusive clock. During this window it widens
+both bounds by a whole-second rounding of a 1,000 ppm drift allowance.
+The full interval must fit within the certificate lifetime. An interval
+crossing expiry remains a rejection. A missing quorum cannot create a
+sample or renew its age, and the system date cannot supply a fallback
+for a configured witness source.
+
+A configuration reload preserves the sample only when the configured
+scope, witness addresses and witness keys match. A new process still
+needs its first authenticated quorum. The default configuration without
+explicit witness pins does not gain an authenticated calendar from this
+change.
+
+Six publication-time tests passed on Windows 10 (19045) and Windows 11
+(26300). They include two agreeing loopback signers and one ten-year
+outlier, loss of all three endpoints, projection after 30 seconds, and
+the cold client refusing to establish time without a quorum. The actual
+Windows elapsed clock and TCP stack were used. The system dates were
+left in place. The Windows 11 probe ran on Y:, and both probe processes
+and their scratch directories were checked after cleanup. The macOS
+live-listener test authenticated a peer after reapplying the node
+configuration with the original witnesses offline. The Android arm64
+probe cross-compiled. A handset run remains pending.
