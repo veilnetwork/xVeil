@@ -26,6 +26,11 @@ enum GroupCallSignalType {
   busy,
   unknown,
   repairVideo,
+  freshnessCheck,
+  freshnessConfirmed;
+
+  bool get isFreshnessControl =>
+      this == freshnessCheck || this == freshnessConfirmed;
 }
 
 T _enumFromIndex<T>(List<T> values, Object? raw, T fallback) {
@@ -56,6 +61,9 @@ class GroupCallSignal {
     required this.authorPubKey,
     this.media,
     this.reason,
+    this.freshnessFor,
+    this.freshnessToken,
+    this.freshnessRecipient,
     this.protocolVersion = kGroupCallProtocolVersion,
   });
 
@@ -77,6 +85,11 @@ class GroupCallSignal {
   final int protocolVersion;
   final Uint8List signature;
   final Uint8List authorPubKey;
+  final String? freshnessFor;
+  final String? freshnessToken;
+  final NodeId? freshnessRecipient;
+
+  static final _noncePattern = RegExp(r'^[0-9a-f]{24}$');
 
   bool get isStructurallyValid {
     final callIdLength = utf8.encode(callId).length;
@@ -100,12 +113,24 @@ class GroupCallSignal {
             channelEpoch! <= 0xffffffff,
       _ => false,
     };
+    final controlValid = type.isFreshnessControl
+        ? freshnessFor != null &&
+              _noncePattern.hasMatch(freshnessFor!) &&
+              freshnessToken != null &&
+              _noncePattern.hasMatch(freshnessToken!) &&
+              freshnessRecipient != null &&
+              media == null &&
+              reason == null
+        : freshnessFor == null &&
+              freshnessToken == null &&
+              freshnessRecipient == null;
     return scopeValid &&
+        controlValid &&
         membershipEpoch > 0 &&
         membershipEpoch <= 0xffffffff &&
         callIdLength > 0 &&
         callIdLength <= maxGroupCallIdBytes &&
-        RegExp(r'^[0-9a-f]{24}$').hasMatch(nonce) &&
+        _noncePattern.hasMatch(nonce) &&
         sentAtMs > 0 &&
         type != GroupCallSignalType.unknown &&
         mediaValid &&
@@ -126,6 +151,9 @@ class GroupCallSignal {
     if (reason != null) 'r': reason!.index,
     'ts': sentAtMs,
     'n': nonce,
+    if (freshnessFor != null) 'fn': freshnessFor,
+    if (freshnessToken != null) 'ft': freshnessToken,
+    if (freshnessRecipient != null) 'fr': freshnessRecipient!.hex,
   };
 
   Uint8List canonicalBytes() => Uint8List.fromList([
@@ -154,6 +182,9 @@ class GroupCallSignal {
         reason: reason,
         sentAtMs: sentAtMs,
         nonce: nonce,
+        freshnessFor: freshnessFor,
+        freshnessToken: freshnessToken,
+        freshnessRecipient: freshnessRecipient,
         protocolVersion: protocolVersion,
         signature: Uint8List.fromList(nextSignature),
         authorPubKey: Uint8List.fromList(publicKey),
@@ -191,6 +222,11 @@ class GroupCallSignal {
               ),
         sentAtMs: (json['ts'] as num).toInt(),
         nonce: json['n'] as String,
+        freshnessFor: json['fn'] as String?,
+        freshnessToken: json['ft'] as String?,
+        freshnessRecipient: json['fr'] == null
+            ? null
+            : NodeId.fromHex(json['fr'] as String),
         protocolVersion: (json['v'] as num?)?.toInt() ?? 0,
         signature: Uint8List.fromList(base64Decode(json['sig'] as String)),
         authorPubKey: Uint8List.fromList(base64Decode(json['pk'] as String)),

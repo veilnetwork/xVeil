@@ -786,7 +786,8 @@ class _MessagingRealtimeControl {
     // session does not prove the other endpoint can decrypt its ratchet frame.
     // The signed group event and durable id still deduplicate accepted copies.
     if (signal.type == GroupCallSignalType.heartbeat ||
-        signal.type == GroupCallSignalType.repairVideo) {
+        signal.type == GroupCallSignalType.repairVideo ||
+        signal.type.isFreshnessControl) {
       await _sendCallLive(
         peer,
         envelope.encode(),

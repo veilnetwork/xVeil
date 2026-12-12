@@ -742,6 +742,7 @@ class GroupService implements ArchiveGroups {
     DateTime Function()? now,
     Future<BootSessionClock?> Function()? notificationBootClock,
     Duration Function()? notificationElapsed,
+    Duration Function()? groupCallElapsed,
     DelegationCalendarGuard? delegationCalendarGuard,
   }) : assert(deviceSyncBatchBytes > 0),
        assert(deviceSyncBatchBytes <= chunkedDeviceSyncBatchBytes),
@@ -750,6 +751,7 @@ class GroupService implements ArchiveGroups {
            notificationBootClock ?? discoverNativeBootSessionClock,
        _notificationElapsed =
            notificationElapsed ?? startContinuousElapsedClock(),
+       _groupCallElapsed = groupCallElapsed ?? startContinuousElapsedClock(),
        _delegationCalendar = delegationCalendarGuard ?? DelegationCalendarGuard(),
        _observability = observability ?? SpaceObservability() {
     _delegationCalendar.continuous;
@@ -3870,6 +3872,7 @@ class GroupService implements ArchiveGroups {
   final _groupHeartbeatTails = <String, Future<void>>{};
   final _groupHeartbeatRecipients = <(String, NodeId, GroupCallSignalType)>{};
   final _groupVideoRepairTails = <String, Future<void>>{};
+  final _groupFreshnessSendTails = <String, Future<void>>{};
   static const _groupHeartbeatSendDeadline = Duration(seconds: 5);
 
   // Overlay deltas are flooded transitively across each node's sparse XOR
@@ -3886,8 +3889,13 @@ class GroupService implements ArchiveGroups {
   /// signed-signal set also catches a malicious re-wrapping under a fresh AEAD
   /// nonce/frame id. Signals expire quickly, so restart persistence is neither
   /// useful nor desirable.
-  final Map<String, int> _seenGroupCallSignals = <String, int>{};
-  final _groupCallReplayElapsed = Stopwatch()..start();
+  final _seenGroupCallSignals = <String, ({int at, bool confirmed})>{};
+  final Duration Function() _groupCallElapsed;
+  final _publishedGroupCallSignals =
+      <String, ({GroupCallSignal signal, NodeId? target, int until})>{};
+  final _pendingGroupCallChecks =
+      <String, ({GroupCallSignal signal, String token, int until})>{};
+  static const _groupCallCheckTtlMs = 10000;
 
   /// Serialize every read-modify-write of one group. Wire ingest and local UI
   /// actions share this gate, so a concurrently arriving delta cannot restore
@@ -4261,6 +4269,8 @@ class GroupService implements ArchiveGroups {
       case GroupCallSignalType.end:
       case GroupCallSignalType.busy:
       case GroupCallSignalType.repairVideo:
+      case GroupCallSignalType.freshnessCheck:
+      case GroupCallSignalType.freshnessConfirmed:
       case GroupCallSignalType.unknown:
         if (signal.media != null) return false;
         break;
@@ -4278,11 +4288,151 @@ class GroupService implements ArchiveGroups {
 
   void _pruneSeenGroupCallSignals(int nowMs) {
     _seenGroupCallSignals.removeWhere(
-      (_, seenAt) => nowMs - seenAt > const Duration(minutes: 3).inMilliseconds,
+      (_, entry) => nowMs - entry.at > const Duration(minutes: 3).inMilliseconds,
     );
     while (_seenGroupCallSignals.length > 2048) {
       _seenGroupCallSignals.remove(_seenGroupCallSignals.keys.first);
     }
+  }
+
+  static String _groupCallReplayId(GroupCallSignal signal, String nonce) =>
+      '${signal.groupId.hex}:${signal.channelId?.hex}:${signal.callId}:'
+      '${signal.author.hex}:$nonce';
+
+  static bool _sameGroupCallScope(GroupCallSignal a, GroupCallSignal b) =>
+      a.groupId == b.groupId &&
+      a.channelId == b.channelId &&
+      a.callId == b.callId &&
+      a.membershipEpoch == b.membershipEpoch &&
+      a.channelEpoch == b.channelEpoch;
+
+  void _rememberPublishedGroupCall(GroupCallSignal signal, NodeId? target) {
+    final now = _groupCallElapsed().inMilliseconds;
+    _publishedGroupCallSignals.removeWhere((_, entry) => now >= entry.until);
+    while (_publishedGroupCallSignals.length >= 256) {
+      _publishedGroupCallSignals.remove(_publishedGroupCallSignals.keys.first);
+    }
+    final lifetime = switch (signal.type) {
+      GroupCallSignalType.announce || GroupCallSignalType.join => 45000,
+      GroupCallSignalType.heartbeat || GroupCallSignalType.repairVideo => 10000,
+      _ => 120000,
+    };
+    _publishedGroupCallSignals[signal.nonce] = (
+      signal: signal,
+      target: target,
+      until: now + lifetime,
+    );
+  }
+
+  void retireGroupCallConfirmations(
+    NodeId groupId,
+    NodeId? channelId,
+    String callId,
+  ) {
+    _publishedGroupCallSignals.removeWhere((_, entry) {
+      final signal = entry.signal;
+      return signal.groupId == groupId &&
+          signal.channelId == channelId &&
+          signal.callId == callId &&
+          signal.type != GroupCallSignalType.leave &&
+          signal.type != GroupCallSignalType.end;
+    });
+  }
+
+  void _checkGroupCallFreshness(
+    GroupCallSignal signal,
+    String replayId,
+    int now,
+  ) {
+    _pendingGroupCallChecks.removeWhere((_, entry) => now >= entry.until);
+    if (_pendingGroupCallChecks.containsKey(replayId) ||
+        _pendingGroupCallChecks.length >= 32 ||
+        _pendingGroupCallChecks.values
+                .where((entry) => entry.signal.author == signal.author)
+                .length >= 4) {
+      return;
+    }
+    final token = _freshGroupCallNonce();
+    _pendingGroupCallChecks[replayId] = (
+      signal: signal,
+      token: token,
+      until: now + _groupCallCheckTtlMs,
+    );
+    _backgroundTasks.start(() async {
+      await _broadcastGroupCallSignal(
+        signal.groupId,
+        channelId: signal.channelId,
+        callId: signal.callId,
+        type: GroupCallSignalType.freshnessCheck,
+        target: signal.author,
+        freshnessFor: signal.nonce,
+        freshnessToken: token,
+        canPublish: () {
+          final pending = _pendingGroupCallChecks[replayId];
+          return pending != null &&
+              pending.token == token &&
+              _groupCallElapsed().inMilliseconds < pending.until;
+        },
+      );
+    });
+  }
+
+  bool _handleGroupCallFreshness(
+    GroupCallSignal signal,
+    String replayId,
+    int now,
+  ) {
+    if (signal.freshnessRecipient != _signer.selfId) return false;
+    final originalNonce = signal.freshnessFor!;
+    if (signal.type == GroupCallSignalType.freshnessCheck) {
+      final published = _publishedGroupCallSignals[originalNonce];
+      if (published == null ||
+          now >= published.until ||
+          !_sameGroupCallScope(published.signal, signal) ||
+          (published.target != null && published.target != signal.author)) {
+        return false;
+      }
+      _seenGroupCallSignals[replayId] = (at: now, confirmed: false);
+      _backgroundTasks.start(() async {
+        await _broadcastGroupCallSignal(
+          signal.groupId,
+          channelId: signal.channelId,
+          callId: signal.callId,
+          type: GroupCallSignalType.freshnessConfirmed,
+          target: signal.author,
+          freshnessFor: originalNonce,
+          freshnessToken: signal.freshnessToken,
+          canPublish: () => identical(
+                _publishedGroupCallSignals[originalNonce]?.signal,
+                published.signal,
+              ) &&
+              _groupCallElapsed().inMilliseconds < published.until,
+        );
+      });
+      return true;
+    }
+    final originalId = _groupCallReplayId(signal, originalNonce);
+    final pending = _pendingGroupCallChecks[originalId];
+    if (pending == null ||
+        now >= pending.until ||
+        pending.token != signal.freshnessToken ||
+        !_sameGroupCallScope(pending.signal, signal)) {
+      return false;
+    }
+    _seenGroupCallSignals[replayId] = (at: now, confirmed: false);
+    _admitGroupCallSignal(pending.signal, originalId, now, confirmed: true);
+    return true;
+  }
+
+  void _admitGroupCallSignal(
+    GroupCallSignal signal,
+    String replayId,
+    int now, {
+    bool confirmed = false,
+  }) {
+    _pendingGroupCallChecks.remove(replayId);
+    _seenGroupCallSignals[replayId] = (at: now, confirmed: confirmed);
+    if (!_groupCallIncomingCtl.isClosed) _groupCallIncomingCtl.add(signal);
   }
 
   /// Sign, epoch-encrypt and fan one ephemeral call-control event. Open rooms
@@ -4300,23 +4450,57 @@ class GroupService implements ArchiveGroups {
     CallEndReason? reason,
     bool Function()? canPublish,
     NodeId? target,
+  }) => _broadcastGroupCallSignal(
+    groupId,
+    channelId: channelId,
+    callId: callId,
+    type: type,
+    media: media,
+    reason: reason,
+    canPublish: canPublish,
+    target: target,
+  );
+
+  Future<GroupCallSignal?> _broadcastGroupCallSignal(
+    NodeId groupId, {
+    NodeId? channelId,
+    required String callId,
+    required GroupCallSignalType type,
+    CallMedia? media,
+    CallEndReason? reason,
+    bool Function()? canPublish,
+    NodeId? target,
+    String? freshnessFor,
+    String? freshnessToken,
   }) {
     final sender = sendGroupCallFrame;
     bool publishing() => !_disposed && canPublish?.call() != false;
     if (sender == null || !publishing()) return Future.value(null);
     final repair = type == GroupCallSignalType.repairVideo;
-    if (repair && target == null) return Future.value(null);
+    final freshnessControl = type.isFreshnessControl;
+    if ((repair || freshnessControl) && target == null) {
+      return Future.value(null);
+    }
+    if (type == GroupCallSignalType.leave || type == GroupCallSignalType.end) {
+      retireGroupCallConfirmations(groupId, channelId, callId);
+    }
     final heartbeat = type == GroupCallSignalType.heartbeat;
-    final ephemeral = heartbeat || repair;
-    final tails = repair
+    final ephemeral = heartbeat || repair || freshnessControl;
+    final tails = freshnessControl
+        ? _groupFreshnessSendTails
+        : repair
         ? _groupVideoRepairTails
         : heartbeat
         ? _groupHeartbeatTails
         : _groupCallSendTails;
-    if (ephemeral && tails.containsKey(groupId.hex)) return Future.value(null);
+    if (freshnessControl && tails.length >= 64) return Future.value(null);
+    final lane = freshnessControl
+        ? '${groupId.hex}:${target!.hex}:$type:$freshnessFor'
+        : groupId.hex;
+    if (ephemeral && tails.containsKey(lane)) return Future.value(null);
     // Lifecycle updates remain ordered. Heartbeats have an independent turn
     // and may submit to every participant while one transport is still busy.
-    return _serializedOn(tails, groupId.hex, () async {
+    return _serializedOn(tails, lane, () async {
       if (!publishing()) return null;
       final prepared = await _serialized(
         groupId,
@@ -4327,6 +4511,9 @@ class GroupService implements ArchiveGroups {
           type: type,
           media: media,
           reason: reason,
+          freshnessFor: freshnessFor,
+          freshnessToken: freshnessToken,
+          freshnessRecipient: freshnessControl ? target : null,
         ),
       );
       if (prepared == null ||
@@ -4336,6 +4523,7 @@ class GroupService implements ArchiveGroups {
       }
       try {
         final inFlight = <Future<bool>>[];
+        var recorded = false;
         for (final recipient in prepared.recipients) {
           if (target != null && target != recipient) continue;
           final heartbeatKey = (groupId.hex, recipient, type);
@@ -4354,8 +4542,14 @@ class GroupService implements ArchiveGroups {
             // Start the callback under the authorization turn, but never join
             // its transport future there. Observe failure immediately so an
             // early rejected future cannot become an unhandled async error.
-            if (ephemeral && !_groupHeartbeatRecipients.add(heartbeatKey)) {
+            if (ephemeral &&
+                !freshnessControl &&
+                !_groupHeartbeatRecipients.add(heartbeatKey)) {
               return true; // Other recipients can use this heartbeat.
+            }
+            if (!freshnessControl && !recorded) {
+              _rememberPublishedGroupCall(prepared.signal, target);
+              recorded = true;
             }
             delivery =
                 Future<void>.sync(
@@ -4371,7 +4565,7 @@ class GroupService implements ArchiveGroups {
                       onError: (Object _, StackTrace _) => false,
                     )
                     .whenComplete(() {
-                      if (ephemeral) {
+                      if (ephemeral && !freshnessControl) {
                         _groupHeartbeatRecipients.remove(heartbeatKey);
                       }
                     });
@@ -4516,6 +4710,9 @@ class GroupService implements ArchiveGroups {
     required GroupCallSignalType type,
     CallMedia? media,
     CallEndReason? reason,
+    String? freshnessFor,
+    String? freshnessToken,
+    NodeId? freshnessRecipient,
   }) async {
     final authorization = await _authorizeGroupCall(groupId, channelId);
     if (authorization == null) return null;
@@ -4529,6 +4726,9 @@ class GroupService implements ArchiveGroups {
       type: type,
       media: media,
       reason: reason,
+      freshnessFor: freshnessFor,
+      freshnessToken: freshnessToken,
+      freshnessRecipient: freshnessRecipient,
       sentAtMs: _nextGroupCallStamp(),
       nonce: _freshGroupCallNonce(),
       signature: Uint8List(0),
@@ -4734,6 +4934,16 @@ class GroupService implements ArchiveGroups {
             signal.protocolVersion != kGroupCallProtocolVersion) {
           return false;
         }
+        final seenAt = _groupCallElapsed().inMilliseconds;
+        _pruneSeenGroupCallSignals(seenAt);
+        final replayId = _groupCallReplayId(signal, signal.nonce);
+        final previous = _seenGroupCallSignals[replayId];
+        // A retransmitted outbox frame may finally be acknowledged after its
+        // proof arrived. Its signal has already reached the call service.
+        if (previous != null) return previous.confirmed;
+        if (signal.type.isFreshnessControl) {
+          return _handleGroupCallFreshness(signal, replayId, seenAt);
+        }
         final nowMs = _clockNowMs();
         final ageMs = nowMs - signal.sentAtMs;
         if (ageMs < -const Duration(seconds: 30).inMilliseconds ||
@@ -4744,17 +4954,10 @@ class GroupService implements ArchiveGroups {
             DiagnosticEvent.groupCallCalendarMismatch,
             values: {DiagnosticMetric.code: ageMs < 0 ? 0 : 1},
           );
+          _checkGroupCallFreshness(signal, replayId, seenAt);
           return false;
         }
-        final seenAt = _groupCallReplayElapsed.elapsedMilliseconds;
-        _pruneSeenGroupCallSignals(seenAt);
-        final replayId =
-            '${signal.author.hex}:${signal.callId}:${signal.nonce}';
-        if (_seenGroupCallSignals.containsKey(replayId)) return false;
-        _seenGroupCallSignals[replayId] = seenAt;
-        if (!_groupCallIncomingCtl.isClosed) {
-          _groupCallIncomingCtl.add(signal);
-        }
+        _admitGroupCallSignal(signal, replayId, seenAt);
         return true;
       } catch (_) {
         return false;
@@ -26703,6 +26906,8 @@ class GroupService implements ArchiveGroups {
     _syncBundleReads.close();
     _syncBundleDeferred.clear();
     _notificationDeadlines.clear();
+    _pendingGroupCallChecks.clear();
+    _publishedGroupCallSignals.clear();
     _disposed = true;
     _spaceJoins.stopMaintenance();
     _spaceDeletionMaintenanceTimer?.cancel();
@@ -26762,6 +26967,7 @@ class GroupService implements ArchiveGroups {
         ..._groupCallSendTails.values,
         ..._groupHeartbeatTails.values,
         ..._groupVideoRepairTails.values,
+        ..._groupFreshnessSendTails.values,
         // A sync caller may have timed out, but a durable send already
         // admitted to messaging still owns this identity's storage.
         for (final actual in _groupSyncSends.values)

@@ -335,40 +335,66 @@ void main() {
   final stranger = _id(9);
 
   test(
-    'new group calls recover after calendar correction without restart',
+    'group call signals verify liveness across calendar offsets and corrections',
     () async {
       var wall = DateTime.now();
       var bobOffset = Duration.zero;
-      var announceAccepted = true;
+      var elapsed = Duration.zero;
+      var holdConfirmation = false;
+      var holdAnnounce = false;
+      Completer<String>? confirmation;
+      Completer<bool>? lateChallenge;
+      String? lastAnnounce;
       final ownerStorage = FakeHvContainer().storage();
       final bobStorage = FakeHvContainer().storage();
       await ownerStorage.open(password: 'fixture', createIfMissing: true);
       await bobStorage.open(password: 'fixture', createIfMissing: true);
       late GroupService a, b;
       final received = <GroupCallSignal>[];
+      bool freshAt(GroupCallSignal signal, DateTime receiver) {
+        final age = receiver.millisecondsSinceEpoch - signal.sentAtMs;
+        return age >= -30000 && age <= 120000;
+      }
       a = GroupService(
         ownerStorage,
         _Signer(owner),
         now: () => wall,
+        groupCallElapsed: () => elapsed,
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
         sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
-          expect(
-            await b.ingestGroupCallFrame(owner, json),
-            announceAccepted,
-          );
+          if (signal.type == GroupCallSignalType.announce) {
+            lastAnnounce = json;
+            if (holdAnnounce) return;
+          }
+          if (holdConfirmation &&
+              signal.type == GroupCallSignalType.freshnessConfirmed) {
+            confirmation!.complete(json);
+            return;
+          }
+          final accepted = await b.ingestGroupCallFrame(owner, json);
+          if (signal.type == GroupCallSignalType.announce) {
+            expect(accepted, freshAt(signal, wall.add(bobOffset)));
+          }
         },
       );
       b = GroupService(
         bobStorage,
         _Signer(bob),
         now: () => wall.add(bobOffset),
+        groupCallElapsed: () => elapsed,
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
         sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
-          expect(await a.ingestGroupCallFrame(bob, json), isTrue);
+          final accepted = await a.ingestGroupCallFrame(bob, json);
+          if (signal.type == GroupCallSignalType.freshnessCheck) {
+            lateChallenge?.complete(accepted);
+          }
+          if (signal.type == GroupCallSignalType.join) {
+            expect(accepted, freshAt(signal, wall));
+          }
         },
       );
       final subscriptions = [
@@ -404,6 +430,7 @@ void main() {
       const media = CallMedia(audio: true);
       Future<void> exchange(String callId) async {
         final before = received.length;
+        final atB = b.groupCallIncoming.firstWhere((row) => row.callId == callId);
         final announce = await a.broadcastGroupCallSignal(
           groupId,
           callId: callId,
@@ -415,6 +442,8 @@ void main() {
           announce!.sentAtMs - wall.millisecondsSinceEpoch,
           inInclusiveRange(0, 1000),
         );
+        expect((await atB.timeout(const Duration(seconds: 5))).nonce, announce.nonce);
+        final atA = a.groupCallIncoming.firstWhere((row) => row.callId == callId);
         final join = await b.broadcastGroupCallSignal(
           groupId,
           callId: callId,
@@ -423,9 +452,10 @@ void main() {
         );
         expect(join, isNotNull);
         expect(
-          join!.sentAtMs - wall.millisecondsSinceEpoch,
+          join!.sentAtMs - wall.add(bobOffset).millisecondsSinceEpoch,
           inInclusiveRange(0, 1000),
         );
+        expect((await atA.timeout(const Duration(seconds: 5))).nonce, join.nonce);
         await Future<void>.delayed(Duration.zero);
         expect(received.skip(before).map((signal) => signal.callId), [
           callId,
@@ -445,24 +475,50 @@ void main() {
         await exchange('after-correction-$seconds');
       }
 
-      // The signed validity policy remains unchanged when the devices still
-      // disagree. Correcting the clock permits the next ordinary call.
+      for (final seconds in clockStandOffsets) {
+        bobOffset = Duration(seconds: seconds);
+        await exchange('independent-$seconds');
+        final beforeReplay = received.length;
+        await b.ingestGroupCallFrame(owner, lastAnnounce!);
+        expect(received.length, beforeReplay);
+      }
+
       final before = received.length;
       bobOffset = const Duration(hours: 1);
-      announceAccepted = false;
+      holdConfirmation = true;
+      confirmation = Completer<String>();
       expect(
         await a.broadcastGroupCallSignal(
           groupId,
-          callId: 'clock-mismatch',
+          callId: 'expired-confirmation',
           type: GroupCallSignalType.announce,
           media: media,
         ),
         isNotNull,
       );
-      await Future<void>.delayed(Duration.zero);
+      final held = await confirmation.future.timeout(const Duration(seconds: 5));
+      elapsed += const Duration(seconds: 10);
+      expect(await b.ingestGroupCallFrame(owner, held), isFalse);
       expect(received.length, before);
+      holdConfirmation = false;
+
+      holdAnnounce = true;
+      const ended = 'ended-before-delivery';
+      expect(await a.broadcastGroupCallSignal(
+        groupId,
+        callId: ended,
+        type: GroupCallSignalType.announce,
+        media: media,
+      ), isNotNull);
+      a.retireGroupCallConfirmations(groupId, null, ended);
+      lateChallenge = Completer<bool>();
+      expect(await b.ingestGroupCallFrame(owner, lastAnnounce!), isFalse);
+      expect(await lateChallenge.future.timeout(const Duration(seconds: 5)), isFalse);
+      expect(received.length, before);
+      lateChallenge = null;
+      holdAnnounce = false;
+
       bobOffset = Duration.zero;
-      announceAccepted = true;
       await exchange('after-independent-correction');
     },
   );

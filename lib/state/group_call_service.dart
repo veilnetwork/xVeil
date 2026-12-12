@@ -837,6 +837,8 @@ class GroupCallService {
       case GroupCallSignalType.announce:
       case GroupCallSignalType.end:
       case GroupCallSignalType.leave:
+      case GroupCallSignalType.freshnessCheck:
+      case GroupCallSignalType.freshnessConfirmed:
       case GroupCallSignalType.unknown:
         break;
     }
@@ -1478,6 +1480,11 @@ class GroupCallService {
   void _end(CallEndReason reason, {bool roomOver = false}) {
     final call = _current;
     if (call == null || !call.isLive) return;
+    _groups.retireGroupCallConfirmations(
+      call.groupId,
+      call.channelId,
+      call.callId,
+    );
     ++_callAttemptEpoch;
     _settlePendingSetup();
     _participantSeenElapsed.clear();
@@ -1651,6 +1658,14 @@ class GroupCallService {
 
   Future<void> _dispose() async {
     _disposed = true;
+    final call = _current;
+    if (call != null) {
+      _groups.retireGroupCallConfirmations(
+        call.groupId,
+        call.channelId,
+        call.callId,
+      );
+    }
     _pendingRoomSwitch = null;
     _roomMemberTimes.clear();
     _participantSeenElapsed.clear();

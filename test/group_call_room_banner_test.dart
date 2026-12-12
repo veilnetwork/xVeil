@@ -88,6 +88,13 @@ class _FakeGroups implements GroupService {
   }
 
   @override
+  void retireGroupCallConfirmations(
+    NodeId groupId,
+    NodeId? channelId,
+    String callId,
+  ) {}
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 

@@ -6606,6 +6606,13 @@ class _CameraIntentGroups implements GroupService {
     media: media,
     reason: reason,
   );
+  @override
+  void retireGroupCallConfirmations(
+    NodeId groupId,
+    NodeId? channelId,
+    String callId,
+  ) {}
+
   Future<void> close() async {
     await _incoming.close();
     changes.dispose();

@@ -2776,3 +2776,26 @@ and temporary files were on Y: and both Windows workspaces were removed.
 The physical probes check the elapsed clock across a process restart.
 The end-to-end preference tests ran on the macOS host. The v4 transition
 remains enabled only by a debug test override.
+
+### Group-call signaling with independently skewed application clocks
+
+An authenticated group-call event outside the existing calendar window
+now prompts a live check for that specific signed event. The reply is
+bound to the group, channel, epochs, call, sender, recipient and nonce.
+Only a current authorized peer can answer, and it must still hold the
+published event within its local elapsed lifetime. Leaving or disposing
+retires outstanding presence confirmations. Requests and replies use the
+live transport and do not enter the durable outbox. A confirmed event
+reaches the call service once. A later retransmission can then obtain
+its lost outbox acknowledgement. The original signed calendar path and
+current membership and channel rules still apply. The two new control
+types do not change the encoding of ordinary messages for older clients.
+
+The focused regression covers both directions at all 14 offsets, normal
+delivery after calendar correction, duplicate suppression, an expired
+reply and a late invitation from a room the author already left. The
+native Veil stand verifies ringing, joining and departure both ways at
+all 14 offsets. It uses isolated relays and the exact libraries recorded
+above, with a stub media controller and injected application clocks.
+This verifies signaling and group authorization. Credential validity and
+actual group media under differing OS clocks remain separate checks.
