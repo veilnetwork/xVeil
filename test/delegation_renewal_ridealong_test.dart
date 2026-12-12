@@ -14,40 +14,45 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  final screen = File('lib/features/settings/devices_screen.dart')
-      .readAsStringSync();
+  final screen = File(
+    'lib/features/settings/devices_screen.dart',
+  ).readAsStringSync();
   final service = File('lib/state/group_service.dart').readAsStringSync();
 
   test('every place that opens the credential renews along with it', () {
-    // Counting was the first version of this guard and it proved nothing:
-    // "renewals >= opens" passes while one site has two and another has none.
-    // What has to hold is the PAIRING — each open followed by a renewal.
+    // A link must refresh its source before merging or issuing the target
+    // document. Revocation opens its signer first. Check each ceremony
+    // separately so an unrelated prompt cannot satisfy either requirement.
     final opens = 'openLocalSovereign('.allMatches(screen).toList();
-    expect(
-      opens,
-      isNotEmpty,
-      reason: 'the screen must still be the place a secret is typed',
+    expect(opens, hasLength(2));
+    final linkStart = screen.indexOf(
+      'Future<void> _prepare()',
+      screen.indexOf('class _SourceLinkSheetState'),
     );
-    final unpaired = <String>[];
-    for (final m in opens) {
-      // The renewal rides immediately along; a few lines is generous.
-      final after = screen.substring(
-        m.end,
-        (m.end + 400).clamp(0, screen.length),
-      );
-      if (!after.contains('renewOwnDelegationQuietly(')) {
-        final line = '\n'.allMatches(screen.substring(0, m.start)).length + 1;
-        unpaired.add('line $line');
-      }
-    }
+    expect(linkStart, greaterThan(opens.first.start));
+    expect(linkStart, lessThan(opens.last.start));
+    final link = screen.substring(linkStart, opens.last.end + 'words);'.length);
     expect(
-      unpaired,
-      isEmpty,
-      reason:
-          'a prompt that opens the credential and does not carry the '
-          'delegation forward is a week closer to a device going quiet: '
-          '${unpaired.join(', ')}',
+      link,
+      contains(
+        RegExp(
+          r'await widget\.service\.renewOwnDelegationQuietly\(words\);'
+          r'.*?await adoptCeremonyDocument\('
+          r'.*?await RealVeilStack\.delegateDeviceIntoDocument\('
+          r'.*?await widget\.service\.openLocalSovereign\(words\);',
+          dotAll: true,
+        ),
+      ),
     );
+    final revoke = screen.substring(
+      opens.first.start,
+      screen.indexOf(
+        'await RealVeilStack.revokeDeviceFromDocument(',
+        opens.first.end,
+      ),
+    );
+    expect(revoke, startsWith('openLocalSovereign(words);'));
+    expect(revoke, contains('await svc.renewOwnDelegationQuietly(words);'));
   });
 
   test('the ride-along never fails the operation it rides on', () {
@@ -81,7 +86,8 @@ void main() {
     expect(
       body.contains('rethrow'),
       isFalse,
-      reason: 'rethrowing would fail the operation the person actually asked '
+      reason:
+          'rethrowing would fail the operation the person actually asked '
           'for, over a renewal they did not',
     );
   });
