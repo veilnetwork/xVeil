@@ -670,64 +670,62 @@ void main() {
           ? slot.acquire(CallSlotOwner.direct)
           : null;
       if (scenario == 'releasing') slot.beginRelease(competing);
-      final (storage, service, calls, groupId) = (await tester.runAsync(
-        () async {
-          final storage = FakeHvContainer().storage();
-          await storage.open(password: 'pw', createIfMissing: true);
-          final self = NodeId(Uint8List.fromList(List<int>.filled(32, 9)));
-          final service = GroupService(storage, _Signer(self));
-          final emptyStorage = FakeHvContainer().storage();
-          await emptyStorage.open(password: 'pw', createIfMissing: true);
-          final emptyGroups = GroupService(emptyStorage, _Signer(self));
-          final calls = GroupCallService(
-            scenario == 'signal' ? service : emptyGroups,
-            callSlot: slot,
-          );
-          addTearDown(() async {
-            await calls.dispose();
-            await emptyGroups.dispose();
-            await service.dispose();
-            await emptyStorage.close();
-            await storage.close();
-            slot.release(competing);
-          });
-          final groupId = await service.createGroup('Voice test');
-          return (storage, service, calls, groupId);
-        },
-      ))!;
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            appControllerProvider.overrideWith(_CallTestApp.new),
-            storageProvider.overrideWithValue(storage),
-            groupServiceProvider.overrideWithValue(service),
-            groupCallServiceProvider.overrideWithValue(calls),
-            callSlotProvider.overrideWithValue(slot),
-          ],
-          child: MaterialApp(
-            localizationsDelegates: AppL10n.localizationsDelegates,
-            supportedLocales: AppL10n.supportedLocales,
-            home: GroupChatScreen(groupIdHex: groupId.hex),
-            builder: (_, child) =>
-                Stack(children: [?child, const GroupCallOverlay()]),
+      // Keep the fake store, read-position queue and widget on one clock.
+      // A real-zone future cannot drain via the widget's fake microtasks.
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final self = NodeId(Uint8List.fromList(List<int>.filled(32, 9)));
+      final service = GroupService(storage, _Signer(self));
+      final emptyStorage = FakeHvContainer().storage();
+      await emptyStorage.open(password: 'pw', createIfMissing: true);
+      final emptyGroups = GroupService(emptyStorage, _Signer(self));
+      final calls = GroupCallService(
+        scenario == 'signal' ? service : emptyGroups,
+        callSlot: slot,
+      );
+      try {
+        final groupId = await service.createGroup('Voice test');
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              appControllerProvider.overrideWith(_CallTestApp.new),
+              storageProvider.overrideWithValue(storage),
+              groupServiceProvider.overrideWithValue(service),
+              groupCallServiceProvider.overrideWithValue(calls),
+              callSlotProvider.overrideWithValue(slot),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppL10n.localizationsDelegates,
+              supportedLocales: AppL10n.supportedLocales,
+              home: GroupChatScreen(groupIdHex: groupId.hex),
+              builder: (_, child) =>
+                  Stack(children: [?child, const GroupCallOverlay()]),
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('group-call-start-audio')));
-      await tester.pumpAndSettle();
-      expect(
-        find.textContaining(switch (scenario) {
-          'busy' => 'Another call is already active',
-          'releasing' => 'xVeil is still releasing the microphone and camera',
-          _ => 'Could not connect to the group call.',
-        }),
-        findsOneWidget,
-      );
-      await tester.pump(const Duration(seconds: 5));
-      await tester.pumpAndSettle();
-      expect(find.byType(SnackBar), findsNothing);
-      await tester.pumpWidget(const SizedBox.shrink());
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('group-call-start-audio')));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining(switch (scenario) {
+            'busy' => 'Another call is already active',
+            'releasing' => 'xVeil is still releasing the microphone and camera',
+            _ => 'Could not connect to the group call.',
+          }),
+          findsOneWidget,
+        );
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+        expect(find.byType(SnackBar), findsNothing);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await calls.dispose();
+        await emptyGroups.dispose();
+        await service.dispose();
+        await emptyStorage.close();
+        await storage.close();
+        slot.release(competing);
+      }
     });
   }
 
