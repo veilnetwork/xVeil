@@ -3230,3 +3230,28 @@ the local calendar. While running, the fallback epoch advances from
 that starting date by elapsed time. The restart recovery reconstructs
 one predecessor, so it cannot infer a key chosen by a legacy build
 from an arbitrarily different date.
+
+### Relative lifetime on negotiated realtime Forward traffic
+
+The realtime Forward extension carries a bounded remaining lifetime in
+milliseconds. Only the strict loss-tolerant form can use it. It adds
+no relay priority or source role. Every updated hop subtracts its own
+wait before sending. A locally refused frame that qualifies for one
+alternate ingress retains the earlier of the two deadlines.
+
+The session advertises support for the extension independently of
+the neutral transport hint. Before encryption, a session to a legacy
+peer sends the original frame layout, including the original calendar
+fields. This also covers a fallback to the ordered carrier. An updated
+relay can continue carrying a relative budget once it has accepted a
+legacy frame using the legacy time check. A path through an old peer
+can therefore still depend on that peer's calendar. Like the ordered
+extension, this field measures local work and queue residence, with
+no estimate for time in transit between hops.
+
+The loopback harness forwards through two real QUIC relays, with the
+legacy timestamps offset in both directions by 2 minutes, 1 hour,
+1 day, 1 year and 10 years. It checks the received extension across
+the source and relay links and exercises both ordinary operation and
+rekey. The same test with legacy ordered carriers checks the original
+wire layout and unchanged neutral scheduling.
