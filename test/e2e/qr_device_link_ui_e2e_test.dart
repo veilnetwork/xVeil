@@ -15,6 +15,7 @@ import 'package:veil_flutter/veil_flutter.dart' as veil;
 import 'package:xveil/data/transport/device_pairing_lan.dart';
 import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/domain/device_pairing.dart';
+import 'package:xveil/domain/device_sync.dart';
 import 'package:xveil/features/settings/devices_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/group_service.dart';
@@ -419,6 +420,32 @@ void main() async {
           ),
         );
         E2eLog.line('QR_UI_GROUP_ADOPTED');
+        if (input == 'paste-skew') {
+          await _finishWithFrames(tester, () async {
+            expect(
+              await b.groups!.announceCurrentIdentityDocument(
+                b.stack,
+                isCurrent: () => true,
+              ),
+              isTrue,
+            );
+            await waitUntil(
+              () async {
+                final update = (await a.groups!.deviceDocumentAnnouncements())
+                    .where((event) => event.key == targetDevice.hex)
+                    .firstOrNull;
+                return update != null &&
+                    update.hasAdmittedDocumentPosition &&
+                    update.tsMs >
+                        aClock().millisecondsSinceEpoch +
+                            kDeviceSyncClockSkew.inMilliseconds;
+              },
+              what:
+                  'the slower device admits the linked writer document from twenty years ahead',
+            );
+          });
+          E2eLog.line('QR_UI_SKEWED_DOCUMENT_DELIVERED');
+        }
         await _finishWithFrames(tester, () async {
           expect(
             await a.groups!.deviceGroupIdHex(),

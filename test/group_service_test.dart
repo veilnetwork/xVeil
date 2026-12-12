@@ -10795,6 +10795,136 @@ void main() {
     );
   }
 
+  test(
+    'document adoption orders authenticated writer rows across clock changes',
+    () async {
+      final writerKey = _id(81).bytes;
+      final writer = NodeId(blake3Hash(writerKey));
+      final linkedKey = _id(82).bytes;
+      final linked = NodeId(blake3Hash(linkedKey));
+      var sourceWall = DateTime.utc(2036);
+      var targetWall = DateTime.utc(2016);
+      final sourceStorage = FakeHvContainer().storage();
+      final targetStorage = FakeHvContainer().storage();
+      await sourceStorage.open(password: 'pw', createIfMissing: true);
+      await targetStorage.open(password: 'pw', createIfMissing: true);
+      addTearDown(sourceStorage.close);
+      addTearDown(targetStorage.close);
+      final source = GroupService(
+        sourceStorage,
+        _DeviceKeySigner(owner, writerKey),
+        myDevice: writer,
+        now: () => sourceWall,
+      );
+      final target = GroupService(
+        targetStorage,
+        _DeviceKeySigner(owner, linkedKey),
+        myDevice: linked,
+        now: () => targetWall,
+      );
+      final gate = DeviceSyncApplyGate(
+        nowMs: () => targetWall.millisecondsSinceEpoch,
+      );
+      addTearDown(source.dispose);
+      addTearDown(target.dispose);
+      addTearDown(gate.close);
+      expect(
+        await source.linkDevice(
+          linked,
+          sovereign: _FakeSovereign(owner),
+          broadcastSnapshot: false,
+        ),
+        isTrue,
+      );
+      final group = NodeId.fromHex((await source.deviceGroupIdHex())!);
+      Future<void> deliver() async {
+        final bundle = (await source.load(group))!;
+        expect(
+          await target.ingestSnapshot(
+            source.snapshotJson(bundle, recipient: linked),
+          ),
+          isTrue,
+        );
+      }
+
+      await deliver();
+      expect(await target.adoptDeviceGroup(group), isTrue);
+
+      Future<void> announce(NodeId claimedWriter, String document) async {
+        expect(
+          await source.postDeviceEvent(
+            DeviceSyncEvent(
+              kind: DeviceSyncKind.identityDoc,
+              key: claimedWriter.hex,
+              tsMs: sourceWall.millisecondsSinceEpoch,
+              payload: {'d': base64Encode(utf8.encode(document)), 'o': true},
+            ),
+          ),
+          isTrue,
+        );
+      }
+
+      await announce(writer, 'original');
+      await announce(_id(83), 'wrong writer');
+      await deliver();
+      final original = (await target.deviceDocumentAnnouncements()).single;
+      expect(original.key, writer.hex);
+      expect(original.identityDocumentGroup, group.hex);
+      expect(original.tsMs, DateTime.utc(2036).millisecondsSinceEpoch);
+      expect(
+        DeviceSyncEvent.fromBody(
+          original.toBody(),
+        )!.hasAdmittedDocumentPosition,
+        isFalse,
+      );
+      expect(
+        await target.masterDeviceId(),
+        isNull,
+        reason: 'document order does not grant routing authority',
+      );
+      final applied = <String>[];
+      bool apply(DeviceSyncEvent event) => gate.offer(
+        event,
+        () => () async {
+          applied.add(utf8.decode(base64Decode(event.payload['d'] as String)));
+        },
+      );
+      expect(apply(original), isTrue);
+      await gate.settle();
+
+      sourceWall = DateTime.utc(2006);
+      await announce(writer, 'replacement');
+      expect(
+        await source.postDeviceEvent(
+          const DeviceSyncEvent(
+            kind: DeviceSyncKind.settingSet,
+            key: 'other',
+            tsMs: 1,
+            payload: {'v': true},
+          ),
+        ),
+        isTrue,
+      );
+      await deliver();
+      final state = await target.deviceSyncState();
+      final replacement = state[(DeviceSyncKind.identityDoc, writer.hex)]!;
+      expect(
+        replacement.payload['d'],
+        base64Encode(utf8.encode('replacement')),
+      );
+      expect(apply(replacement), isTrue);
+      expect(apply(original), isFalse);
+      await gate.settle();
+      expect(applied, ['original', 'replacement']);
+
+      targetWall = DateTime.utc(2046);
+      await target.compactStateLogs(group);
+      targetWall = DateTime.utc(1996);
+      final compacted = (await target.deviceDocumentAnnouncements()).single;
+      expect(compacted.payload['d'], replacement.payload['d']);
+    },
+  );
+
   test('gap-fill (brick G1): a member behind by one LOST delta converges from '
       'the sync-vector exchange; the reply carries ONLY the missing entry and '
       'a non-member vector is dropped silently', () async {

@@ -22681,7 +22681,13 @@ class GroupService implements ArchiveGroups {
   Future<({NodeId device, NodeId? identity})?> _masterAddress() async {
     if (await _deviceGroupOwnerIfLinked() == null) return null;
     final me = await resolveMyDevice();
-    return _masterAddressInState(await deviceSyncState(), me);
+    final hex = await deviceGroupIdHex();
+    final bundle = hex == null ? null : await load(NodeId.fromHex(hex));
+    if (bundle == null) return null;
+    return _masterAddressInState(
+      await _deviceAnnouncementStateOfBundle(bundle),
+      me,
+    );
   }
 
   ({NodeId device, NodeId? identity})? _masterAddressInState(
@@ -24375,7 +24381,13 @@ class GroupService implements ArchiveGroups {
         (member) => member.nodeId == me && member.role != GroupRole.owner,
       );
       final master = linked
-          ? _masterAddressInState(await _deviceSyncStateOfBundle(bundle), me)
+          ? _masterAddressInState(
+              await _deviceAnnouncementStateOfBundle(
+                bundle,
+                controlState: state,
+              ),
+              me,
+            )
           : null;
       if (_disposed ||
           generation != _deviceMembersCacheGeneration ||
@@ -24883,11 +24895,38 @@ class GroupService implements ArchiveGroups {
     return _deviceSyncStateOfBundle(b, onDeferred: onDeferred);
   }
 
+  /// Replay document updates from the same authoritative fold as a cold start.
+  /// Live listeners may observe a burst of rows from one snapshot or a fork.
+  Future<Iterable<DeviceSyncEvent>> deviceDocumentAnnouncements() async {
+    final hex = await deviceGroupIdHex();
+    final bundle = hex == null ? null : await load(NodeId.fromHex(hex));
+    if (bundle == null) return const [];
+    return (await _deviceAnnouncementStateOfBundle(
+      bundle,
+      forAdoption: true,
+    )).values;
+  }
+
   Future<Map<(DeviceSyncKind, String), DeviceSyncEvent>>
   _deviceAnnouncementStateOfBundle(
     GroupBundle b, {
     GroupState? controlState,
+    bool forAdoption = false,
   }) async {
+    // The logical document position governs adoption. The legacy owner
+    // marker carries no independent proof of who may override routing.
+    final state = await _deviceSyncStateOfBundle(
+      _deviceAnnouncementCandidateView(b),
+      controlState: controlState,
+      projectDocumentPositions: forAdoption,
+    );
+    return {
+      for (final entry in state.entries)
+        if (entry.key.$1 == DeviceSyncKind.identityDoc) entry.key: entry.value,
+    };
+  }
+
+  GroupBundle _deviceAnnouncementCandidateView(GroupBundle b) {
     var view = b;
     if (b.manifest.isSovereignDevice &&
         b.messages.every(
@@ -24962,15 +25001,7 @@ class GroupService implements ArchiveGroups {
         ],
       );
     }
-    // The projection changes message candidates only, not the control log.
-    final state = await _deviceSyncStateOfBundle(
-      view,
-      controlState: controlState,
-    );
-    return {
-      for (final entry in state.entries)
-        if (entry.key.$1 == DeviceSyncKind.identityDoc) entry.key: entry.value,
-    };
+    return view;
   }
 
   /// Assertion-enabled stand counter; no event bodies or verdicts are retained.
@@ -24982,6 +25013,7 @@ class GroupService implements ArchiveGroups {
     GroupBundle b, {
     GroupState? controlState,
     void Function(DeviceSyncKind kind, int timestamp)? onDeferred,
+    bool projectDocumentPositions = true,
   }) async {
     // Protocol state is not a screen projection: hiding a locally read row
     // must not forget device addresses, settings or pending mirror events.
@@ -24994,8 +25026,11 @@ class GroupService implements ArchiveGroups {
     final nowMs = _clockNowMs();
     final effective = <DeviceSyncEvent>[];
     for (final message in msgs) {
-      final event = DeviceSyncEvent.fromBody(message.body);
-      if (event == null) continue;
+      final parsed = DeviceSyncEvent.fromBody(message.body);
+      if (parsed == null) continue;
+      final event = projectDocumentPositions && b.manifest.isSovereignDevice
+          ? parsed.withAdmittedDocumentPosition(message, b.manifest.owner)
+          : parsed;
       if (deviceSyncEffectiveAt(event, nowMs)) {
         effective.add(event);
       } else {

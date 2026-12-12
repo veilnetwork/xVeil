@@ -7,9 +7,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import '../core/ids.dart';
+import '../crypto/blake3.dart';
 import 'chat.dart' show isAcceptableWireSeq;
-import 'device_preference_causality.dart' show DevicePreferenceChange;
+import 'device_preference_causality.dart'
+    show DevicePreferenceChange, isPlainDevicePreferenceRow;
 import 'disappearing_messages.dart';
+import 'group_message.dart';
 import 'inline_custom_emoji.dart';
 import 'message_edit.dart';
 import 'call_log.dart';
@@ -215,12 +218,48 @@ class DeviceSyncEvent {
     required this.key,
     required this.tsMs,
     required this.payload,
-  });
+  }) : _documentPosition = null;
+
+  DeviceSyncEvent._admittedDocument(
+    DeviceSyncEvent body,
+    this._documentPosition,
+  ) : kind = body.kind,
+      key = body.key,
+      tsMs = body.tsMs,
+      payload = body.payload;
 
   final DeviceSyncKind kind;
   final String key;
   final int tsMs;
   final Map<String, dynamic> payload;
+  final ({String group, String rowRef, bool ownerAuthor, int seq})?
+  _documentPosition;
+
+  /// Project a document from a row already admitted by the sovereign journal.
+  /// The ordering evidence belongs to the signed outer row, never to its JSON
+  /// body. A device can supply that evidence only for its own physical key.
+  DeviceSyncEvent withAdmittedDocumentPosition(GroupMessage row, NodeId owner) {
+    if (kind != DeviceSyncKind.identityDoc ||
+        payload['d'] is! String ||
+        (payload['d'] as String).isEmpty ||
+        !isPlainDevicePreferenceRow(row) ||
+        !isAcceptableWireSeq(row.seq) ||
+        row.authorPubKey.length != 32 ||
+        (row.author != owner && row.author.hex != key) ||
+        NodeId(blake3Hash(row.authorPubKey)).hex != key) {
+      return this;
+    }
+    return DeviceSyncEvent._admittedDocument(this, (
+      group: row.groupId.hex,
+      rowRef: row.ref,
+      ownerAuthor: row.author == owner,
+      seq: row.seq,
+    ));
+  }
+
+  bool get hasAdmittedDocumentPosition => _documentPosition != null;
+  String? get identityDocumentGroup => _documentPosition?.group;
+  String? get identityDocumentRowRef => _documentPosition?.rowRef;
 
   /// The group-message body this event travels as.
   String toBody() =>
@@ -337,6 +376,17 @@ Map<(DeviceSyncKind, String), DeviceSyncEvent> foldDeviceSync(
 }
 
 bool _newer(DeviceSyncEvent a, DeviceSyncEvent b) {
+  if (a.kind == DeviceSyncKind.identityDoc && b.kind == a.kind) {
+    final first = a._documentPosition, second = b._documentPosition;
+    if ((first == null) != (second == null)) return first != null;
+    if (first != null && second != null) {
+      final group = first.group.compareTo(second.group);
+      if (group != 0) return group > 0;
+      if (first.ownerAuthor != second.ownerAuthor) return first.ownerAuthor;
+      if (first.seq != second.seq) return first.seq > second.seq;
+      return jsonEncode(a.payload).compareTo(jsonEncode(b.payload)) > 0;
+    }
+  }
   if (a.kind == DeviceSyncKind.readPosition && b.kind == a.kind) {
     final first = deviceReadPosition(a), second = deviceReadPosition(b);
     if ((first == null) != (second == null)) return first != null;
@@ -494,6 +544,7 @@ const Duration kDeviceSyncClockSkew = Duration(minutes: 5);
 /// clock already (the group service's `_now`, the applier's injected one), and
 /// a shared predicate is what keeps them from drifting into three rules.
 bool deviceSyncEffectiveAt(DeviceSyncEvent event, int nowMs) =>
+    event.hasAdmittedDocumentPosition ||
     event.tsMs <= nowMs + kDeviceSyncClockSkew.inMilliseconds;
 
 /// The rules a LIVE applier needs, which a re-fold of the whole log gets for
@@ -628,7 +679,12 @@ class DeviceSyncApplyGate {
     }
     final slot = slotOf(event);
     final applied = _applied[slot];
-    if (applied != null && !isNewerDeviceSync(event, applied)) {
+    final oldGroup = applied?.identityDocumentGroup;
+    final group = event.identityDocumentGroup;
+    final changedGroup = oldGroup != null && group != null && oldGroup != group;
+    if (applied != null &&
+        !changedGroup &&
+        !isNewerDeviceSync(event, applied)) {
       // A corrected clock can move the previous UI value out of the
       // effective fold. Let the live view follow the journal in that case.
       if (event.kind != DeviceSyncKind.settingSet ||

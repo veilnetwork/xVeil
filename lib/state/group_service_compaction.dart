@@ -304,6 +304,7 @@ class _LogCompaction {
     NodeId groupId,
     List<GroupMessage> input, {
     required bool Function(NodeId author) isMember,
+    Set<String> documentRefs = const {},
   }) {
     final latest =
         <
@@ -465,6 +466,9 @@ class _LogCompaction {
       ...unknown,
       ...branches,
       ...deferred,
+      // Keep the signed writer head alongside the calendar-based routing
+      // winner. The latter is also read by older versions of the app.
+      ...documentRefs,
       for (final m in handoffChoices.values) m.ref,
       for (final v in latest.values)
         if (!expired.contains(v.message.ref)) v.message.ref,
@@ -563,8 +567,42 @@ class _LogCompaction {
         for (final m in ownRows)
           if (!_owner._validMessageFor(groupId, m)) m,
       ];
+      final documentRefs = <String>{};
+      if (b.manifest.isSovereignDevice) {
+        final view = _owner._deviceAnnouncementCandidateView(
+          b.copyWith(messages: ownRows),
+        );
+        final announcements = await _owner._deviceSyncStateOfBundle(
+          view,
+          controlState: state,
+        );
+        for (final event in announcements.values) {
+          final ref = event.identityDocumentRowRef;
+          if (ref != null) documentRefs.add(ref);
+        }
+        if (documentRefs.isNotEmpty) {
+          // A retained document that uses hash chaining needs its predecessors
+          // on the next read. The candidate prefix already includes forks.
+          final chained = {
+            for (final row in view.messages)
+              if (documentRefs.contains(row.ref) && row.prevHash.isNotEmpty)
+                (row.author, _owner._messageChainScope(b.manifest, row)),
+          };
+          for (final row in view.messages) {
+            final scope = _owner._messageChainScope(b.manifest, row);
+            if (chained.contains((row.author, scope))) {
+              documentRefs.add(row.ref);
+            }
+          }
+        }
+      }
       messages = [
-        ...compactDeviceMessages(groupId, ownRows, isMember: state.isMember),
+        ...compactDeviceMessages(
+          groupId,
+          ownRows,
+          isMember: state.isMember,
+          documentRefs: documentRefs,
+        ),
         ...unverified,
         for (final m in ownRows)
           if (!state.isMember(m.author) &&

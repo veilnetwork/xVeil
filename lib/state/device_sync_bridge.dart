@@ -1390,7 +1390,11 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
             // The merge is native and handles both directions: append this
             // device when the incoming document does not name it, adopt when
             // it does. It refuses a document of another identity outright.
-            if (tasks.isClosed ||
+            final group = e.identityDocumentGroup;
+            final currentGroup =
+                group == null || await svc.deviceGroupIdHex() == group;
+            if (!currentGroup ||
+                tasks.isClosed ||
                 !identical(ref.read(groupServiceProvider), svc)) {
               throw const DeviceSyncApplyDeferred();
             }
@@ -1410,7 +1414,7 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
             }
             if (adoption != SovereignDocumentAdoption.adopted &&
                 adoption != SovereignDocumentAdoption.alreadyHeld) {
-              return;
+              throw const DeviceSyncApplyDeferred();
             }
             if (tasks.isClosed ||
                 !identical(ref.read(groupServiceProvider), svc)) {
@@ -1482,9 +1486,42 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
         ),
   );
 
+  var documentReadPending = false;
+  var readingDocuments = false;
+  void handleDocumentArrivals() {
+    documentReadPending = true;
+    if (readingDocuments) return;
+    readingDocuments = true;
+    tasks.start(() async {
+      try {
+        while (documentReadPending && !bridgeGone) {
+          documentReadPending = false;
+          final documents = await svc.deviceDocumentAnnouncements();
+          if (bridgeGone) return;
+          for (final document in documents) {
+            handleEvent(document);
+          }
+        }
+      } catch (error) {
+        if (!bridgeGone) {
+          devLog(
+            () => 'xVeil[devices]: document replay failed (${error.runtimeType})',
+          );
+          deferred.requestReplay();
+        }
+      } finally {
+        readingDocuments = false;
+      }
+    });
+  }
+
   final sub = svc.deviceIncoming.listen((gm) {
     final e = DeviceSyncEvent.fromBody(gm.body);
     if (e == null) return;
+    if (e.kind == DeviceSyncKind.identityDoc) {
+      handleDocumentArrivals();
+      return;
+    }
     handleEvent(e);
   });
   // What this device posts takes its slot too — see

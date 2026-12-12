@@ -3562,3 +3562,26 @@ recovered a later message after another restart with its external chat
 peer offline. The host clock stayed in place. The reverse offset
 direction was exercised by the LAN and admission tests, and is still
 needed for the full native delivery matrix.
+
+### Order device document updates by the signing device's journal position
+
+Live document application and startup replay read the same validated device
+journal. A document update can use its signed row position when the event
+names the physical key that signed that row. The original timestamp and
+wire payload stay available to older clients. JSON fields cannot supply the
+local ordering proof. Compaction keeps the admitted document winner alongside
+the calendar-based routing projection and retains the predecessors needed by
+an older chained writer.
+
+The regression reverses the issuing device's clock between two document
+updates, replays the superseded one, and compacts under a third date. It also
+checks a future row naming a different physical key. On the macOS UI stand,
+the fast linked device sent a signed document update to the slower device
+with the application clocks twenty years apart. The receiving journal exposed
+the verified position immediately. The same run exercised linking, history,
+message delivery and reconnect after a restart. The legacy owner-routing
+marker and manually copied pairing token still have calendar checks.
+
+The first native run passed the functional assertions and timed out during
+stand teardown. Its remaining relay processes were stopped. A run with
+diagnostic logging then passed all assertions and completed teardown.
