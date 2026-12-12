@@ -3201,3 +3201,32 @@ The receive path applies a current repair response once, rejects a
 correctly signed stale response, and rejects a repeat of the current
 one. This exercises the live verifier on a local runtime. It does not
 change the host calendar or test mobile or desktop application binaries.
+
+### ML-KEM key rotation and offline mail across a restart
+
+Startup, identity promotion, and the periodic ML-KEM rotation use
+publication time from the configured witness quorum. When the quorum
+is temporarily unavailable, a node with a previously provisioned
+identity can still start. Its provisional epoch is ineligible for a
+certificate until the rotation task establishes the epoch. Existing
+persisted ML-KEM keys retain their configured behavior. A disabled or
+unsupported short rotation interval uses epoch zero for derived keys.
+
+For derived keys, startup re-derives the immediately preceding epoch
+from the same identity and retains it for the remaining overlap of the
+selected epoch. Retired seeds are aged using elapsed time, including
+suspend on supported platforms. Mailbox decapsulation and ratchet
+first contact read the same seed ring. Each ratchet DH secret is
+derived from the exact decapsulation seed of that candidate, avoiding
+a mixed pair across a concurrent rotation. The cap on retired seeds
+is unchanged.
+
+A local runtime test seals mail just before an epoch boundary, stops
+the node, then starts it with quorum reports from just after the
+boundary and opens the original blob with the restored seed. Both
+directions of a ten-year host-calendar mismatch are exercised.
+Without configured witnesses, cold-start epoch selection still uses
+the local calendar. While running, the fallback epoch advances from
+that starting date by elapsed time. The restart recovery reconstructs
+one predecessor, so it cannot infer a key chosen by a legacy build
+from an arbitrarily different date.
