@@ -3727,3 +3727,19 @@ New calls keep their order and original dates on both devices across all
 opposing offsets, including ten years. Storage tests check that a corrected
 entry cannot move the durable counter backwards across restart. Device-log
 tests cover the separate 250-result compaction limit.
+
+### Replay individual message edits and deletions after a cold start
+
+The device journal applies signed, conversation-scoped deletions and edits
+with an explicit revision independent of the sender's date. Compaction keeps
+admitted edits by local journal append order within the existing per-edit
+count limit. On replay, deletions take effect before any stored message body
+can be restored. Legacy edits without a revision keep the earlier date rule.
+
+The native Veil and Hidden Volume stand imports a sibling snapshot while the
+receiver is offline. The receiver starts ten years behind with both source
+devices offline. It restores edits made with the sender ten years ahead and
+ten years behind, preserves a deletion, and leaves an untouched message in
+place. Clearing a whole conversation still uses a legacy date cutoff in
+addition to sequence watermarks. Replacing that cutoff requires preserving
+messages outside the clearing device's observed history.

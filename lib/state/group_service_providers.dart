@@ -692,13 +692,8 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
   /// A deletion is durable even when its post has never reached this device.
   /// Replaying an already known tombstone changes nothing.
   Future<void> applyGoneEvent(DeviceSyncEvent event) => tasks.run(() async {
-    if (event.kind != DeviceSyncKind.msgGone) return;
-    final peerHex = event.payload['peer'];
-    if (peerHex is! String ||
-        peerHex.isEmpty ||
-        peerHex == service.selfId.hex) {
-      return;
-    }
+    final peerHex = deviceMessageDeletionPeer(event);
+    if (peerHex == null || peerHex == service.selfId.hex) return;
     await messaging.applyMirroredDelete(
       peer: NodeId.fromHex(peerHex),
       msgId: event.key,
@@ -742,22 +737,14 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
 
   /// A sibling replaced this message's text, so replace it here.
   Future<void> applyEditEvent(DeviceSyncEvent event) => tasks.run(() async {
-    if (event.kind != DeviceSyncKind.msgEdit) return;
-    final peerHex = event.payload['peer'];
-    final body = event.payload['body'];
-    if (peerHex is! String ||
-        peerHex.isEmpty ||
-        body is! String ||
-        peerHex == service.selfId.hex) {
-      return;
-    }
-    final seq = event.payload['sq'];
+    final edit = deviceMessageEdit(event);
+    if (edit == null || edit.peer == service.selfId.hex) return;
     await messaging.applyMirroredEdit(
-      peer: NodeId.fromHex(peerHex),
+      peer: NodeId.fromHex(edit.peer),
       msgId: event.key,
-      seq: seq is int && isAcceptableWireSeq(seq) ? seq : null,
-      body: body,
-      customEmoji: parseInlineCustomEmoji(body, event.payload['ce']),
+      seq: edit.revision,
+      body: edit.body,
+      customEmoji: parseInlineCustomEmoji(edit.body, event.payload['ce']),
     );
   });
 
@@ -786,26 +773,40 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
   });
   tasks.start(() async {
     final folded = await service.deviceSyncState();
+    bool erased(DeviceSyncEvent event) {
+      final gone = folded[(DeviceSyncKind.msgGone, event.key)];
+      if (gone == null) return false;
+      final peer = event.payload['peer'];
+      if (peer is! String) return false;
+      final normalized = peer.toLowerCase();
+      return normalized != service.selfId.hex &&
+          normalized == deviceMessageDeletionPeer(gone);
+    }
+
+    // Install durable erasures before replay can write any old message body.
     for (final event in folded.values) {
-      await applyMirrorEvent(event);
+      await applyGoneEvent(event);
+    }
+    for (final event in folded.values) {
+      if (event.kind == DeviceSyncKind.msgMirror && !erased(event)) {
+        await applyMirrorEvent(event);
+      }
     }
     // AFTER the mirrors, not interleaved: a status is written onto a message
     // id, and on a device catching up the message itself arrives in this same
     // replay. Applying statuses first would drop every one whose message had
     // not been stored yet.
     for (final event in folded.values) {
-      await applyStatusEvent(event);
+      if (event.kind == DeviceSyncKind.msgStatus && !erased(event)) {
+        await applyStatusEvent(event);
+      }
     }
-    // A restart can miss the live stream entirely. Replaying only mirrors and
-    // statuses left edits, erases and clear watermarks stranded in the signed
-    // log: a sibling's delete while we were offline never reached this chat.
-    // Apply mutations after the message rows. An erase wins over an edit both
-    // here and on the live path because applyMirroredEdit refuses tombstones.
+    // Apply edits after their message rows exist. Clear watermarks below also
+    // need replay because a cold device can miss the live stream entirely.
     for (final event in folded.values) {
-      await applyEditEvent(event);
-    }
-    for (final event in folded.values) {
-      await applyGoneEvent(event);
+      if (event.kind == DeviceSyncKind.msgEdit && !erased(event)) {
+        await applyEditEvent(event);
+      }
     }
     for (final event in folded.values) {
       await applyClearEvent(event);

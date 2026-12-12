@@ -114,6 +114,37 @@ void main() {
     },
   );
 
+  test('scoped erasures and explicit edit revisions ignore the clock bound', () {
+    final peer = 'ab' * 32;
+    final future = const Duration(days: 3650).inMilliseconds;
+    final edit = ev(DeviceSyncKind.msgEdit, 'post', future, {
+      'peer': peer,
+      'sq': 2,
+      'body': 'revised',
+    });
+    final legacy = ev(DeviceSyncKind.msgEdit, 'post', future, {
+      'peer': peer,
+      'body': 'legacy',
+    });
+    final malformed = ev(DeviceSyncKind.msgEdit, 'post', future, {
+      'peer': peer,
+      'sq': '3',
+      'body': 'invalid revision',
+    });
+    final erased = ev(DeviceSyncKind.msgGone, 'post', future, {'peer': peer});
+    final invalid = ev(DeviceSyncKind.msgGone, 'post', future + 1, {
+      'peer': 'invalid conversation',
+    });
+    expect(deviceSyncEffectiveAt(edit, 0), isTrue);
+    expect(deviceSyncEffectiveAt(erased, 0), isTrue);
+    expect(deviceSyncEffectiveAt(legacy, 0), isFalse);
+    expect(deviceSyncEffectiveAt(malformed, 0), isFalse);
+    expect(deviceSyncEffectiveAt(invalid, 0), isFalse);
+    final state = foldDeviceSync([erased, invalid, edit, legacy, malformed]);
+    expect(state[(edit.kind, edit.key)], same(edit));
+    expect(state[(erased.kind, erased.key)], same(erased));
+  });
+
   test('fold keeps the newest event per (kind, key), order-independent', () {
     final a1 = ev(DeviceSyncKind.readMark, 'peer-a', 10, {'wm': 10});
     final a2 = ev(DeviceSyncKind.readMark, 'peer-a', 20, {'wm': 20});

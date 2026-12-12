@@ -15162,6 +15162,41 @@ void main() {
           reason: 'a setting is state, whatever its age');
     });
 
+    test('the edit cap uses admission order after a clock rollback', () async {
+      DeviceSyncEvent edit(String id, int stamp) => DeviceSyncEvent(
+        kind: DeviceSyncKind.msgEdit,
+        key: id,
+        tsMs: stamp,
+        payload: {'peer': _id(77).hex, 'body': id, 'sq': 1},
+      );
+      for (var i = 0; i < kDeviceLogPerItemRowsKept; i++) {
+        expect(await svc.postDeviceEvent(edit('prev-edit-$i', now)), isTrue);
+      }
+      final newest = edit('after-rollback', old);
+      expect(await svc.postDeviceEvent(newest), isTrue);
+      // Keep another event at the writer head so the retention rule is the
+      // only reason the backdated edit survives.
+      expect(
+        await svc.postDeviceEvent(
+          DeviceSyncEvent(
+            kind: DeviceSyncKind.settingSet,
+            key: 'theme',
+            tsMs: now,
+            payload: const {'v': 'dark'},
+          ),
+        ),
+        isTrue,
+      );
+      expect(await svc.compactStateLogs(deviceGid), isNotNull);
+      final folded = await svc.deviceSyncState();
+      expect(folded[(newest.kind, newest.key)]?.toBody(), newest.toBody());
+      expect(folded.containsKey((newest.kind, 'prev-edit-0')), isFalse);
+      expect(
+        folded.keys.where((key) => key.$1 == newest.kind),
+        hasLength(kDeviceLogPerItemRowsKept),
+      );
+    });
+
     test('at most the newest $kDeviceLogPerItemRowsKept stay', () async {
       const extra = 5;
       for (var i = 0; i < kDeviceLogPerItemRowsKept + extra; i++) {

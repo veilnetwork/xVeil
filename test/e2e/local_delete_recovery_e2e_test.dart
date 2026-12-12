@@ -3,16 +3,137 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/node/embedded_node.dart';
+import 'package:xveil/data/storage/async_kv_log_store.dart';
+import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/device_sync.dart';
+import 'package:xveil/state/group_service.dart';
 
 import 'device_fixture.dart';
 import 'e2e_env.dart';
 
 void main() {
   final gate = E2eGate.read();
+  test(
+    'a cold sibling replays sealed message edits and deletions at a skewed clock',
+    () async {
+      const decade = Duration(days: 3650);
+      var sourceOffset = Duration.zero, siblingOffset = Duration.zero;
+      final fleet = await E2eFleet.start(
+        gate: gate,
+        labels: const ['A', 'B', 'C'],
+        wallClocks: {
+          'A': () => DateTime.now().add(sourceOffset),
+          'B': () => DateTime.now().add(siblingOffset),
+        },
+      );
+      addTearDown(fleet.dispose);
+      final a = fleet.a, b = fleet.b, c = fleet.c;
+      await fleet.linkDevice(master: a, target: b);
+      await fleet.introduce(a, c);
+      final peer = c.identityNodeId;
+      final siblingIdentity = b.identityNodeId;
+      final siblingDevice = b.deviceNodeId;
+      final sourceDevice = a.deviceNodeId;
+
+      Future<String> send(String body) async {
+        expect(await a.messaging.sendText(peer, body), isTrue);
+        final original = (await a.storage.loadMessages(
+          peer.hex,
+        )).singleWhere((message) => message.body == body);
+        await waitUntil(
+          () async =>
+              await b.storage.loadMessageById(peer.hex, original.id) != null,
+          what: 'the sibling has the original $body',
+        );
+        return original.id;
+      }
+
+      final futureEdit = await send('cold-original-future');
+      final pastEdit = await send('cold-original-past');
+      final deleted = await send('cold-original-deleted');
+      final untouched = await send('cold-original-untouched');
+      await b.stop();
+
+      sourceOffset = decade;
+      await a.messaging.editOwnMessage(futureEdit, 'cold-edited-future');
+      await a.messaging.deleteMessageLocally(deleted);
+      sourceOffset = -decade;
+      await a.messaging.editOwnMessage(pastEdit, 'cold-edited-past');
+      sourceOffset = Duration.zero;
+      final sourceGroups = a.groups!;
+      final gid = NodeId.fromHex((await sourceGroups.deviceGroupIdHex())!);
+      expect(await sourceGroups.compactStateLogs(gid), isNotNull);
+      final snapshot = sourceGroups.snapshotJson(
+        (await sourceGroups.load(gid))!,
+        ownDevice: true,
+        recipient: siblingDevice,
+      );
+      final saved = HiddenVolumeStorage.async(
+        workerSpaceOpener('${b.dir.path}/store.hv'),
+      );
+      expect(await saved.open(password: b.password), isTrue);
+      try {
+        final toml = (await saved.loadNodeConfig())!;
+        final identity = EmbeddedNode.signMessage(toml, Uint8List(0));
+        final groups = GroupService(
+          saved,
+          NativeGroupSigner(
+            identityToml: toml,
+            selfId: siblingIdentity,
+            selfPubKey: identity.publicKey,
+          ),
+        )..myDevice = siblingDevice;
+        try {
+          // Persist the authenticated snapshot with no running app bridge.
+          expect(
+            await groups.ingestSnapshot(
+              snapshot,
+              fromOwnDevice: true,
+              sender: sourceDevice,
+            ),
+            isTrue,
+          );
+          expect(
+            (await saved.loadMessageById(peer.hex, futureEdit))?.body,
+            'cold-original-future',
+          );
+          expect(await saved.isMessageDeleted(peer.hex, deleted), isFalse);
+        } finally {
+          await groups.dispose();
+        }
+      } finally {
+        await saved.close();
+      }
+      // Neither producer is available to deliver the events again.
+      await a.stop();
+      await c.stop();
+      siblingOffset = -decade;
+      await b.start();
+      await waitUntil(
+        () async =>
+            (await b.storage.loadMessageById(peer.hex, futureEdit))?.body ==
+                'cold-edited-future' &&
+            (await b.storage.loadMessageById(peer.hex, pastEdit))?.body ==
+                'cold-edited-past' &&
+            await b.storage.isMessageDeleted(peer.hex, deleted),
+        what: 'cold replay restores both edits and the tombstone from disk',
+      );
+      expect(await b.storage.loadMessageById(peer.hex, deleted), isNull);
+      expect(
+        (await b.storage.loadMessageById(peer.hex, untouched))?.body,
+        'cold-original-untouched',
+      );
+      E2eLog.line('COLD_MESSAGE_MUTATIONS_CLOCK_PASS');
+    },
+    skip: gate.skip,
+  );
+
   test('local unsend survives journal refusal and source restart', () async {
     final fleet = await E2eFleet.start(
       gate: gate,

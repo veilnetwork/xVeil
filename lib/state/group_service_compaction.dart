@@ -309,7 +309,7 @@ class _LogCompaction {
     final latest =
         <
           (DeviceSyncKind, String),
-          ({DeviceSyncEvent event, GroupMessage message})
+          ({DeviceSyncEvent event, GroupMessage message, int position})
         >{};
     final heads = <String, GroupMessage>{};
     final unknown = <String>{};
@@ -388,7 +388,8 @@ class _LogCompaction {
     final answerableNow = views.length == 1
         ? answerable
         : answerableCloudContentIds(effective);
-    for (final m in valid) {
+    for (var position = 0; position < valid.length; position++) {
+      final m = valid[position];
       final head = heads[m.author.hex];
       if (head == null || m.seq > head.seq) heads[m.author.hex] = m;
       final event = DeviceSyncEvent.fromBody(m.body);
@@ -441,7 +442,7 @@ class _LogCompaction {
           isNewerDeviceSync(event, current.event) ||
           (!isNewerDeviceSync(current.event, event) &&
               messageIdentityCompare(m, current.message) > 0)) {
-        latest[key] = (event: event, message: m);
+        latest[key] = (event: event, message: m, position: position);
       }
     }
     // Per-item rows past the window go, even as winners of their own key.
@@ -454,6 +455,9 @@ class _LogCompaction {
                 message: v.message,
                 pool: deviceLogPerItemPool(v.event.kind),
                 call: deviceCallLogEntry(v.event),
+                editPosition: deviceMessageEdit(v.event)?.revision != null
+                    ? v.position
+                    : null,
               ),
         ]..sort((a, b) {
           final pool = a.pool.compareTo(b.pool);
@@ -463,19 +467,25 @@ class _LogCompaction {
           }
           if (a.call != null) return -1;
           if (b.call != null) return 1;
+          final aEdit = a.editPosition, bEdit = b.editPosition;
+          if (aEdit != null || bEdit != null) {
+            return (bEdit ?? -1).compareTo(aEdit ?? -1);
+          }
           return b.event.tsMs.compareTo(a.event.tsMs);
         });
     final oldestKept = nowMs - kDeviceLogPerItemMaxAge.inMilliseconds;
     final seenInPool = <String, int>{};
-    // Delivery receipts and call results retain their evidence even when a
-    // device's calendar runs slow. Each pool still has its existing count cap.
+    // Delivery receipts, call results and edits with an explicit revision
+    // retain their evidence at any clock offset. For the edit cap, use the
+    // journal's durable append order. Each pool keeps its existing count cap.
     final expired = <String>{
       for (final v in perItem)
         if ((seenInPool.update(v.pool, (n) => n + 1, ifAbsent: () => 1) >
                 kDeviceLogPerItemRowsKept) ||
             (v.event.tsMs < oldestKept &&
                 !isDeviceDeliveryReceipt(v.event) &&
-                v.call == null))
+                v.call == null &&
+                v.editPosition == null))
           v.message.ref,
     };
     final keep = <String>{

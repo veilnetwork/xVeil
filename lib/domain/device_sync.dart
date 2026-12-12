@@ -358,7 +358,7 @@ bool identityDocumentAnnouncementNeeded(
 /// must be bound to the device that actually signed the group message.
 typedef DeviceSyncRecord = ({DeviceSyncEvent event, NodeId author});
 
-final _deviceStatusPeerPattern = RegExp(
+final _deviceMessagePeerPattern = RegExp(
   r'^[0-9a-f]{64}$',
   caseSensitive: false,
 );
@@ -368,7 +368,7 @@ final _deviceStatusPeerPattern = RegExp(
 ) {
   if (event.kind != DeviceSyncKind.msgStatus || event.key.isEmpty) return null;
   final peer = event.payload['peer'];
-  if (peer is! String || !_deviceStatusPeerPattern.hasMatch(peer)) return null;
+  if (peer is! String || !_deviceMessagePeerPattern.hasMatch(peer)) return null;
   final status = switch (event.payload['st']) {
     'sending' => MessageStatus.sending,
     'sent' => MessageStatus.sent,
@@ -383,6 +383,30 @@ bool isDeviceDeliveryReceipt(DeviceSyncEvent event) =>
     event.kind == DeviceSyncKind.msgStatus &&
     event.payload['st'] == 'delivered' &&
     deviceMessageStatus(event) != null;
+
+String? deviceMessageDeletionPeer(DeviceSyncEvent event) {
+  if (event.kind != DeviceSyncKind.msgGone || event.key.isEmpty) return null;
+  final peer = event.payload['peer'];
+  return peer is String && _deviceMessagePeerPattern.hasMatch(peer)
+      ? peer.toLowerCase()
+      : null;
+}
+
+({String peer, String body, int? revision})? deviceMessageEdit(
+  DeviceSyncEvent event,
+) {
+  if (event.kind != DeviceSyncKind.msgEdit || event.key.isEmpty) return null;
+  final peer = event.payload['peer'];
+  final body = event.payload['body'];
+  final revision = event.payload['sq'];
+  if (peer is! String ||
+      !_deviceMessagePeerPattern.hasMatch(peer) ||
+      body is! String ||
+      (revision != null && (revision is! int || !isAcceptableWireSeq(revision)))) {
+    return null;
+  }
+  return (peer: peer.toLowerCase(), body: body, revision: revision as int?);
+}
 
 CallLogEntry? deviceCallLogEntry(DeviceSyncEvent event) {
   if (event.kind != DeviceSyncKind.callLog) return null;
@@ -452,37 +476,28 @@ bool _newer(DeviceSyncEvent a, DeviceSyncEvent b) {
   }
 
   if (a.kind == DeviceSyncKind.msgEdit && b.kind == a.kind) {
-    ({String peer, int revision, String hash})? version(DeviceSyncEvent e) {
-      final peer = e.payload['peer'],
-          seq = e.payload['sq'],
-          body = e.payload['body'];
-      if (peer is! String ||
-          !RegExp(r'^[0-9a-f]{64}$').hasMatch(peer) ||
-          seq is! int ||
-          !isAcceptableWireSeq(seq) ||
-          body is! String) {
-        return null;
-      }
-      return (
-        peer: peer,
-        revision: seq,
-        hash: messageEditContentHash(
-          body,
-          parseInlineCustomEmoji(body, e.payload['ce']),
-        ),
-      );
-    }
-
-    final first = version(a), second = version(b);
+    final first = deviceMessageEdit(a), second = deviceMessageEdit(b);
     if ((first == null) != (second == null)) return first != null;
     if (first != null && second != null) {
-      final peer = first.peer.compareTo(second.peer);
-      if (peer != 0) return peer > 0;
-      final revision = first.revision.compareTo(second.revision);
-      if (revision != 0) return revision > 0;
-      final content = first.hash.compareTo(second.hash);
-      if (content != 0) return content > 0;
+      final firstSeq = first.revision, secondSeq = second.revision;
+      if ((firstSeq == null) != (secondSeq == null)) return firstSeq != null;
+      if (firstSeq != null && secondSeq != null) {
+        final peer = first.peer.compareTo(second.peer);
+        if (peer != 0) return peer > 0;
+        if (firstSeq != secondSeq) return firstSeq > secondSeq;
+        String hash(DeviceSyncEvent event, String body) => messageEditContentHash(
+          body,
+          parseInlineCustomEmoji(body, event.payload['ce']),
+        );
+        final content = hash(a, first.body).compareTo(hash(b, second.body));
+        if (content != 0) return content > 0;
+      }
     }
+  }
+  if (a.kind == DeviceSyncKind.msgGone && b.kind == a.kind) {
+    final first = deviceMessageDeletionPeer(a);
+    final second = deviceMessageDeletionPeer(b);
+    if ((first == null) != (second == null)) return first != null;
   }
   if (a.kind == DeviceSyncKind.callLog && b.kind == a.kind) {
     final first = deviceCallLogEntry(a), second = deviceCallLogEntry(b);
@@ -583,15 +598,18 @@ const Duration kDeviceSyncClockSkew = Duration(minutes: 5);
 /// [DateTime.now]: every path that turns log rows into effective state has a
 /// clock already (the group service's `_now`, the applier's injected one), and
 /// a shared predicate is what keeps them from drifting into three rules.
-/// A linked device's delivery receipt, call result and signed read position
-/// carry their own evidence. The calendar remains available as metadata.
+/// A linked device's terminal results, logical positions and scoped message
+/// mutations carry their own evidence. The calendar remains available as
+/// metadata.
 bool deviceSyncEffectiveAt(DeviceSyncEvent event, int nowMs) =>
     event.tsMs <= nowMs + kDeviceSyncClockSkew.inMilliseconds ||
     event.hasAdmittedDocumentPosition ||
     isDeviceDeliveryReceipt(event) ||
     deviceCallLogEntry(event) != null ||
     deviceReadPosition(event) != null ||
-    deviceGroupReadPosition(event) != null;
+    deviceGroupReadPosition(event) != null ||
+    deviceMessageDeletionPeer(event) != null ||
+    deviceMessageEdit(event)?.revision != null;
 
 /// The rules a LIVE applier needs, which a re-fold of the whole log gets for
 /// free — held in one place because a streaming applier has to reproduce them
