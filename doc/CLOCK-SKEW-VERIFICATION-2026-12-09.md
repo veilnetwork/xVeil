@@ -3866,3 +3866,20 @@ for each magnitude of 2, 5 and 30 minutes, 1 hour, 1 day, 365 days and
 call signaling and a checksum-verified file. Linked devices synchronized
 prior history and new messages, including a restart while the original
 counterparty was offline. The call checks do not measure media quality.
+
+### One stalled witness
+
+A loopback test left one connection open without answering. Before the
+fix, the two valid replies missed the 1.5 s test deadline while waiting
+for the third connection's 3 s timeout. The client now finishes on the
+first pair that passes the signature, challenge, overlap and interval
+checks. A separate test with incompatible initial readings requires
+another reply. A look-ahead window also rejects elapsed time earlier
+than the evidence observation.
+
+The Veil identity library passed 481 tests. Eight additional tests in
+the dispatcher, session and runtime crates covered incoming ratchet
+refresh, delegation proof, listener admission, renewal, mailbox key
+rotation, signed feedback, deferred promotion and refusal to publish a
+delegated key without a quorum. These local runs followed the 14-case
+process matrix above.
