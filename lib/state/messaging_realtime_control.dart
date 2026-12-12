@@ -65,7 +65,7 @@ enum _RealtimeControlKind {
   final String errorKind;
 }
 
-/// Latency-critical 1:1 call and direct-endpoint control plane.
+/// Latency-critical call and direct-endpoint control plane.
 ///
 /// Owns the dedicated serialized inbound lane, its session-scoped consent
 /// cache, and outbound live-lane selection. Durable persistence and re-drive
@@ -262,6 +262,10 @@ class _MessagingRealtimeControl {
       await _receiveCallReceipt(message, envelope);
       return;
     }
+    if (envelope.kind == WireKind.groupCallSignal) {
+      await _receiveGroupCallSignal(message, envelope);
+      return;
+    }
     if (envelope.kind != WireKind.callSignal &&
         envelope.kind != WireKind.p2pEndpoints) {
       // Fail closed: APP_RT must not become a route around message consent.
@@ -386,6 +390,56 @@ class _MessagingRealtimeControl {
       frameId: envelope.frameId,
       realtime: true,
     );
+  }
+
+  Future<void> _receiveGroupCallSignal(
+    InboundMessage message,
+    WireEnvelope envelope,
+  ) async {
+    final id = envelope.frameId;
+    if (!message.provenance.isAuthenticated ||
+        envelope.seq != null ||
+        envelope.id != null ||
+        (id != null && (!id.startsWith('gcall:') || id.length > 512))) {
+      return;
+    }
+    final consent = await _owner._inboundReads.read(
+      ('contact', message.src.hex, _consentEpoch(message.src), false),
+      () => _readContactConsent(message.src),
+      const Duration(seconds: 2),
+      onClosed: () => null,
+      rejectIfTimedOut: true,
+    );
+    if (consent == null ||
+        !_consentCurrent(message.src, consent.epoch) ||
+        consent.contact?.status == ContactStatus.blocked) {
+      return;
+    }
+    recordInbound(envelope.kind);
+    _owner._noteAuthenticatedDevice(message);
+    // A group member need not be a contact. The same room membership,
+    // epoch and signature verifier decides both transports.
+    final outbox = _owner._outbox;
+    final accepted =
+        (id != null && outbox.hasSeen(message.src.hex, id)) ||
+        (await _owner.onGroupCallSignal?.call(message.src, envelope.body) ??
+            false);
+    if (!accepted || !_consentCurrent(message.src, consent.epoch)) return;
+    _noteInbound(message.src);
+    if (id != null) {
+      // Receipt delivery can wait for a route. Leave the live lane free to
+      // dispatch the next freshness check even if that send stalls.
+      unawaited(
+        _owner._queueStoredPostReceipt(
+          message,
+          null,
+          id,
+          direct: false,
+          contactEpoch: consent.epoch,
+        ),
+      );
+      outbox.remember(message.src.hex, id);
+    }
   }
 
   void recordCallDecision(

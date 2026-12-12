@@ -153,6 +153,7 @@ void main() {
         await checkProgress('media advances at offset $seconds');
         E2eLog.line('GROUP_CALL_MEDIA_OFFSET_PASS seconds=$seconds');
       }
+      final hangup = Stopwatch()..start();
       await a.checked('/group_call_end');
       await waitUntil(
         () async {
@@ -170,7 +171,10 @@ void main() {
           return 'A=${left?["status"]}/${left?["endReason"]}, '
               'C=${right?["status"]}/${right?["endReason"]}';
         },
-        timeout: const Duration(seconds: 45),
+        timeout: const Duration(seconds: 10),
+      );
+      E2eLog.line(
+        'GROUP_CALL_MEDIA_HANGUP_PASS elapsedMs=${hangup.elapsedMilliseconds}',
       );
     },
     skip: gate.mediaSkip == false && synthetic

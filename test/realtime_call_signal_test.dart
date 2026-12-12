@@ -1310,6 +1310,60 @@ void main() {
     transport.realtimeGate.complete();
   });
 
+  test('realtime group calls keep authentication and ACK gating', () async {
+    final guest = _id(3);
+    final blocked = _id(4);
+    await storage.upsertContact(
+      Contact(nodeId: blocked, status: ContactStatus.blocked),
+    );
+    transport.blockAck = true;
+    final messaging = MessagingService(transport, storage)..start();
+    addTearDown(() async {
+      transport.releaseAck.complete();
+      await messaging.dispose();
+    });
+    final verified = <String>[];
+    final receivedConfirmation = Completer<void>();
+    messaging.onGroupCallSignal = (author, body) async {
+      expect(author, guest);
+      verified.add(body);
+      if (body == 'confirmation') receivedConfirmation.complete();
+      return body != 'invalid signature';
+    };
+
+    void deliver(
+      NodeId author,
+      String body, {
+      String? id,
+      SenderProvenance provenance = SenderProvenance.sessionPeer,
+    }) {
+      final envelope = WireEnvelope.groupCallSignal(body);
+      transport.realtimeInbound.add(
+        InboundMessage(
+          src: author,
+          payload: (id == null ? envelope : envelope.withFrameId(id)).encode(),
+          provenance: provenance,
+        ),
+      );
+    }
+
+    deliver(guest, 'claimed source', provenance: SenderProvenance.claimed);
+    deliver(blocked, 'blocked sender');
+    deliver(guest, 'foreign receipt namespace', id: 'call:unrelated');
+    deliver(guest, 'invalid signature', id: 'gcall:invalid');
+    await pumpEventQueue();
+    expect(verified, ['invalid signature']);
+    expect(transport.ackEntered.isCompleted, isFalse);
+
+    deliver(guest, 'signed hangup', id: 'gcall:hangup');
+    await transport.ackEntered.future.timeout(const Duration(seconds: 1));
+    deliver(guest, 'signed hangup', id: 'gcall:hangup');
+    deliver(guest, 'confirmation');
+    await receivedConfirmation.future.timeout(const Duration(seconds: 1));
+    expect(verified, ['invalid signature', 'signed hangup', 'confirmation']);
+    expect(transport.releaseAck.isCompleted, isFalse);
+  });
+
   for (final restart in [false, true]) {
     test('a retired group invitation cannot publish (restart=$restart)', () async {
       final store = _BlockingOutboxStorage();

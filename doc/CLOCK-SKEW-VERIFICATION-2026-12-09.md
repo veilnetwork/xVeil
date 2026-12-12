@@ -2846,3 +2846,22 @@ The signed hangup stopped both receivers, reaching the remote side in about
 26 seconds in the recorded run. An earlier cold-route probe saw no media
 before its deadline. This covers live media through application clock
 corrections, with native OS clocks and credential validity held constant.
+
+### Group hangup over the realtime inbox
+
+The delayed hangup was reproduced with separate endpoint traces. The receiver
+had the signed end, but its first freshness challenge reached the other
+endpoint about 22 seconds later, after the ten-second challenge had expired.
+The sender raced the ordinary and realtime routes, but the realtime inbox
+whitelist dropped the group-control kind. The realtime inbox now admits
+authenticated group controls, checks the local block decision, and uses the
+same group membership, epoch and signature verifier as the ordinary inbox.
+Accepted lifecycle frame receipts use the bounded receipt queue.
+
+The regression rejects an unproven sender, a blocked contact, a frame ID
+from another namespace and a frame refused by the group verifier. An
+authenticated member without a contact row reaches the verifier. A blocked
+receipt send does not stop the next freshness control from being received.
+On the separate-process macOS stand, the final build maintained audio and
+video at all 14 offsets and both engines stopped on the signed hangup in
+2.527 seconds, with the callee's application calendar ten years ahead.
