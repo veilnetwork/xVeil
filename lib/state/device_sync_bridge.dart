@@ -148,10 +148,7 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
           pendingCalls.clear();
           final folded = await svc.deviceSyncState();
           await callLog.reconcileMirrored([
-            for (final event in folded.values)
-              if (event.kind == DeviceSyncKind.callLog)
-                if (CallLogEntry.fromJson(event.payload) case final row?)
-                  if (row.id == event.key) row,
+            for (final event in folded.values) ?deviceCallLogEntry(event),
             // Retain the already-admitted feed when a state read lags it.
             ...batch,
           ]);
@@ -1151,8 +1148,8 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
         });
       case DeviceSyncKind.callLog:
         gate.offer(e, () {
-          final entry = CallLogEntry.fromJson(e.payload);
-          if (entry == null || entry.id != e.key) return null;
+          final entry = deviceCallLogEntry(e);
+          if (entry == null) return null;
           return () => reconcileCallJournal(entry);
         });
       case DeviceSyncKind.readMark:

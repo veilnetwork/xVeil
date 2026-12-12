@@ -5,7 +5,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/ids.dart';
+import 'package:xveil/domain/call_log.dart';
+import 'package:xveil/state/call_log.dart';
 
+import '../support/clock_stand_cases.dart';
+import 'device_fixture.dart';
 import 'device_process_fixture.dart';
 import 'e2e_env.dart';
 import 'multi_device_process_e2e_test.dart'
@@ -13,6 +18,106 @@ import 'multi_device_process_e2e_test.dart'
 
 void main() {
   final gate = E2eGate.read();
+  test(
+    'linked call histories converge with independently skewed clocks',
+    () async {
+      var aOffset = Duration.zero, bOffset = Duration.zero;
+      final fleet = await E2eFleet.start(
+        gate: gate,
+        labels: const ['A', 'B', 'C'],
+        wallClocks: {
+          'A': () => DateTime.now().add(aOffset),
+          'B': () => DateTime.now().add(bOffset),
+        },
+      );
+      addTearDown(fleet.dispose);
+      final a = fleet.a, b = fleet.b;
+      await fleet.linkDevice(master: a, target: b);
+      final peer = fleet.c.identityNodeId.hex;
+
+      Future<void> put(E2eDevice writer, CallLogEntry entry) async {
+        expect(
+          await writer.container.read(callLogStoreProvider).add(entry),
+          isTrue,
+        );
+      }
+
+      Future<bool> has(E2eDevice reader, CallLogEntry entry) async {
+        final rows = await reader.storage.callLogEntries();
+        final visible = rows.where((row) => row.id == entry.id).singleOrNull;
+        return visible != null &&
+            jsonEncode(visible.toJson()) == jsonEncode(entry.toJson());
+      }
+
+      CallLogEntry result(String id, Duration offset) => CallLogEntry(
+        id: id,
+        peerHex: peer,
+        outgoing: true,
+        video: false,
+        outcome: CallLogOutcome.completed,
+        atMs: DateTime.now().add(offset).millisecondsSinceEpoch,
+        durationSec: 75,
+      );
+
+      for (final seconds in clockStandMagnitudes) {
+        aOffset = Duration(seconds: -seconds);
+        bOffset = Duration(seconds: seconds);
+        final left = result('clock-call-a-$seconds', aOffset);
+        final right = result('clock-call-b-$seconds', bOffset);
+        await Future.wait([put(a, left), put(b, right)]);
+        await waitUntil(
+          () async => await has(a, right) && await has(b, left),
+          what: 'the two dated call results arrive at offsets ±${seconds}s',
+        );
+        E2eLog.line('CALL_HISTORY_CLOCK_OFFSET_PASS seconds=$seconds');
+      }
+
+      final provisional = CallLogEntry(
+        id: 'clock-call-provisional',
+        peerHex: peer,
+        outgoing: true,
+        video: false,
+        outcome: CallLogOutcome.completed,
+        atMs: DateTime.now().add(bOffset).millisecondsSinceEpoch,
+        provisional: true,
+      );
+      await put(b, provisional);
+      await waitUntil(
+        () => has(a, provisional),
+        what: 'the fast device publishes its provisional call result',
+      );
+      final confirmed = result(provisional.id, aOffset);
+      await put(a, confirmed);
+      await waitUntil(
+        () => has(b, confirmed),
+        what: 'the slow device replaces the placeholder with the final result',
+      );
+
+      await b.stop();
+      final offline = result('clock-call-offline', aOffset);
+      final later = result('clock-call-offline-next', aOffset);
+      await put(a, offline);
+      await put(a, later);
+      final groups = a.groups!;
+      final gid = NodeId.fromHex((await groups.deviceGroupIdHex())!);
+      await waitUntil(
+        () async => (await groups.committedDeviceCallLog())
+            .map((row) => row.id)
+            .toSet()
+            .containsAll([offline.id, later.id]),
+        what: 'both offline results are committed before compaction',
+      );
+      expect(await groups.compactStateLogs(gid), isNotNull);
+      await b.start();
+      await waitUntil(
+        () async => await has(b, offline) && await has(b, later),
+        what: 'a sibling recovers both compacted call results after restart',
+      );
+      E2eLog.line('CALL_HISTORY_CLOCK_OFFLINE_PASS');
+    },
+    skip: gate.skip,
+  );
+
   test(
     'independent call journals converge after offline writes and restart',
     () async {

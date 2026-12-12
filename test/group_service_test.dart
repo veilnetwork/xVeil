@@ -7794,13 +7794,9 @@ void main() {
         final rows = await read;
         expect(rows.length, rejectWrite ? 0 : 1);
         if (!rejectWrite) expect(rows.single.durationSec, 75);
-        expect(
-          (await service.deviceSyncState()).containsKey(
-            (DeviceSyncKind.callLog, entry.id),
-          ),
-          false,
-          reason: 'dedupe must not remove the effective-state clock fence',
-        );
+        final effective =
+            (await service.deviceSyncState())[(DeviceSyncKind.callLog, entry.id)];
+        expect(effective?.tsMs, rejectWrite ? null : futureTime);
       },
     );
   }

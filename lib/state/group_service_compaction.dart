@@ -451,8 +451,8 @@ class _LogCompaction {
     ]..sort((a, b) => b.event.tsMs.compareTo(a.event.tsMs));
     final oldestKept = nowMs - kDeviceLogPerItemMaxAge.inMilliseconds;
     final seenInPool = <String, int>{};
-    // A terminal receipt signed on a slow clock still stops retries. The
-    // existing shared item cap bounds how many the device log retains.
+    // Delivery receipts and call results retain their evidence even when a
+    // device's calendar runs slow. Each pool still has its existing count cap.
     final expired = <String>{
       for (final v in perItem)
         if ((seenInPool.update(
@@ -461,7 +461,9 @@ class _LogCompaction {
                   ifAbsent: () => 1,
                 ) >
                 kDeviceLogPerItemRowsKept) ||
-            (v.event.tsMs < oldestKept && !isDeviceDeliveryReceipt(v.event)))
+            (v.event.tsMs < oldestKept &&
+                !isDeviceDeliveryReceipt(v.event) &&
+                deviceCallLogEntry(v.event) == null))
           v.message.ref,
     };
     final keep = <String>{

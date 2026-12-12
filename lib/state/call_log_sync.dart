@@ -22,8 +22,8 @@ class CallLogPublisher {
 
   final Storage storage;
   final Future<bool> Function() isLinked;
-  // This must read COMMITTED, verified events, including future-stamped ones.
-  // Effective state alone would re-publish those on every boot until due.
+  // Read committed, verified events. A snapshot of earlier state could
+  // re-publish a result while the journal is still committing it.
   final Future<List<CallLogEntry>> Function() loadPublished;
   final Future<bool> Function(CallLogEntry) post;
   final Future<void> Function(CallLogEntry) reconcile;

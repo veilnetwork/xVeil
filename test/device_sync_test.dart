@@ -76,6 +76,44 @@ void main() {
     expect(deviceGroupReadPosition(folded[(DeviceSyncKind.groupReadPosition, '$group|$right')]!)?.seq, 1);
   });
 
+  test(
+    'signed read positions take effect with a far-future display date',
+    () async {
+      final peer = 'ab' * 32;
+      final scope = 'cd' * 32;
+      final future = const Duration(days: 3650).inMilliseconds;
+      final chat = ev(DeviceSyncKind.readPosition, '$peer|$peer', future, {
+        'sq': 5,
+      });
+      final group = ev(
+        DeviceSyncKind.groupReadPosition,
+        '$peer|$scope',
+        future,
+        {'sq': 7},
+      );
+      final invalid = ev(DeviceSyncKind.readPosition, '$peer|$scope', future, {
+        'sq': 5,
+      });
+      final gate = DeviceSyncApplyGate(nowMs: () => 0);
+      final applied = <DeviceSyncEvent>[];
+      for (final event in [chat, group]) {
+        expect(
+          gate.offer(
+            event,
+            () => () async {
+              applied.add(event);
+            },
+          ),
+          isTrue,
+        );
+      }
+      expect(deviceSyncEffectiveAt(invalid, 0), isFalse);
+      await gate.settle();
+      expect(applied, unorderedEquals([chat, group]));
+      await gate.close();
+    },
+  );
+
   test('fold keeps the newest event per (kind, key), order-independent', () {
     final a1 = ev(DeviceSyncKind.readMark, 'peer-a', 10, {'wm': 10});
     final a2 = ev(DeviceSyncKind.readMark, 'peer-a', 20, {'wm': 20});

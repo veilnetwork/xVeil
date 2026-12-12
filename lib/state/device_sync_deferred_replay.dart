@@ -7,10 +7,7 @@ import '../domain/device_sync.dart';
 bool replaysClockDeferredDeviceState(DeviceSyncKind kind) => switch (kind) {
   DeviceSyncKind.contactUp ||
   DeviceSyncKind.settingSet ||
-  DeviceSyncKind.callLog ||
   DeviceSyncKind.readMark ||
-  DeviceSyncKind.readPosition ||
-  DeviceSyncKind.groupReadPosition ||
   DeviceSyncKind.groupPref ||
   DeviceSyncKind.groupNotify ||
   DeviceSyncKind.msgPin ||

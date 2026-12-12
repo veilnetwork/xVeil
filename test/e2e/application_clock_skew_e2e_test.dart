@@ -18,6 +18,76 @@ void main() {
   final gate = E2eGate.read();
 
   test(
+    'linked read positions clear only the messages observed across clock skew',
+    () async {
+      var aOffset = Duration.zero, bOffset = Duration.zero;
+      final fleet = await E2eFleet.start(
+        gate: gate,
+        labels: const ['A', 'B', 'C'],
+        wallClocks: {
+          'A': () => DateTime.now().add(aOffset),
+          'B': () => DateTime.now().add(bOffset),
+        },
+      );
+      addTearDown(fleet.dispose);
+      final a = fleet.a, b = fleet.b, c = fleet.c;
+      await fleet.introduce(a, c);
+      await fleet.linkDevice(master: a, target: b);
+      final peer = c.identityNodeId.hex;
+      const decade = Duration(days: 3650);
+      aOffset = decade;
+      bOffset = -decade;
+      final author = a.identityNodeId;
+
+      Future<void> deliver(String body) async {
+        expect(await c.messaging.sendText(author, body), isTrue);
+        await waitUntil(
+          () async {
+            for (final device in [a, b]) {
+              if (!(await device.conversationRows(
+                c.identityNodeId,
+              )).any((row) => row.body == body && row.readSequencePortable)) {
+                return false;
+              }
+            }
+            return true;
+          },
+          what: 'both linked devices hold the authenticated sequence for $body',
+        );
+      }
+
+      Future<void> mark(E2eDevice reader, E2eDevice sibling) async {
+        await reader.messaging.markRead(peer);
+        final position = (await reader.storage.readPositions(peer))![peer]!;
+        await waitUntil(
+          () async =>
+              (await sibling.storage.readPositions(peer))?[peer] == position,
+          what: 'the sibling applies the logical read position $position',
+        );
+      }
+
+      await deliver('clock-read-first');
+      await mark(a, b);
+      await deliver('clock-read-second');
+      expect(
+        (await a.storage.loadUnreadMessages(peer)).map((row) => row.body),
+        ['clock-read-second'],
+      );
+      expect(
+        (await b.storage.loadUnreadMessages(peer)).map((row) => row.body),
+        ['clock-read-second'],
+      );
+      aOffset = -decade;
+      bOffset = decade;
+      await mark(b, a);
+      await a.restart();
+      expect(await a.storage.loadUnreadMessages(peer), isEmpty);
+      E2eLog.line('LINKED_READ_CLOCK_OFFSET_PASS');
+    },
+    skip: gate.skip,
+  );
+
+  test(
     'ordinary messages and call ringing across application clock skew',
     () async {
       var cOffset = Duration.zero;

@@ -117,7 +117,10 @@ class CallLogEntry {
     }
     final provisional = j['provisional'];
     final duration = j['dur'];
+    const maxCalendarMs = 8640000000000000;
     if (at is! int ||
+        at < -maxCalendarMs ||
+        at > maxCalendarMs ||
         outcome == null ||
         (provisional != null && provisional is! bool) ||
         (duration != null && (duration is! int || duration < 0))) {

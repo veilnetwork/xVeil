@@ -25337,11 +25337,9 @@ class GroupService implements ArchiveGroups {
     return results;
   }
 
-  /// Committed call results for publication deduplication, including events
-  /// whose timestamps are not effective yet. Join in-flight local posts before
-  /// deciding whether a call needs publication; ordinary reads can still see
-  /// the preceding committed state while a batch is being built.
-  /// Applying remote state must still use [deviceSyncState]'s clock filter.
+  /// Committed call results for publication deduplication. Join in-flight
+  /// local posts before deciding whether a call needs publication; ordinary
+  /// reads can still see the preceding state while a batch is being built.
   Future<List<CallLogEntry>> committedDeviceCallLog() async {
     final hex = await deviceGroupIdHex();
     if (hex == null) return const [];
@@ -25350,9 +25348,9 @@ class GroupService implements ArchiveGroups {
       final best = <String, CallLogEntry>{};
       for (final message in await messagesOf(gid, applyLocalRetention: false)) {
         final event = DeviceSyncEvent.fromBody(message.body);
-        if (event == null || event.kind != DeviceSyncKind.callLog) continue;
-        final row = CallLogEntry.fromJson(event.payload);
-        if (row == null || row.id != event.key) continue;
+        if (event == null) continue;
+        final row = deviceCallLogEntry(event);
+        if (row == null) continue;
         final previous = best[row.id];
         if (previous == null || compareCallLogEntries(row, previous) > 0) {
           best[row.id] = row;

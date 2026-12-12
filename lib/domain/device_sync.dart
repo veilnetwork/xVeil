@@ -384,6 +384,12 @@ bool isDeviceDeliveryReceipt(DeviceSyncEvent event) =>
     event.payload['st'] == 'delivered' &&
     deviceMessageStatus(event) != null;
 
+CallLogEntry? deviceCallLogEntry(DeviceSyncEvent event) {
+  if (event.kind != DeviceSyncKind.callLog) return null;
+  final row = CallLogEntry.fromJson(event.payload);
+  return row?.id == event.key ? row : null;
+}
+
 /// Deterministic fold per (kind, key). For outgoing message positions,
 /// verified > legacy/unknown > explicitly provisional; within one rank, and
 /// call records prefer final evidence; edits use revision then content hash;
@@ -479,12 +485,7 @@ bool _newer(DeviceSyncEvent a, DeviceSyncEvent b) {
     }
   }
   if (a.kind == DeviceSyncKind.callLog && b.kind == a.kind) {
-    CallLogEntry? entry(DeviceSyncEvent e) {
-      final row = CallLogEntry.fromJson(e.payload);
-      return row?.id == e.key ? row : null;
-    }
-
-    final first = entry(a), second = entry(b);
+    final first = deviceCallLogEntry(a), second = deviceCallLogEntry(b);
     // An invalid later event must not compact away a valid call record.
     if ((first == null) != (second == null)) return first != null;
     if (first != null && second != null) {
@@ -582,12 +583,15 @@ const Duration kDeviceSyncClockSkew = Duration(minutes: 5);
 /// [DateTime.now]: every path that turns log rows into effective state has a
 /// clock already (the group service's `_now`, the applier's injected one), and
 /// a shared predicate is what keeps them from drifting into three rules.
-/// A linked device's delivery receipt has terminal meaning independent of
-/// its date, like a document announcement with admitted journal order.
+/// A linked device's delivery receipt, call result and signed read position
+/// carry their own evidence. The calendar remains available as metadata.
 bool deviceSyncEffectiveAt(DeviceSyncEvent event, int nowMs) =>
+    event.tsMs <= nowMs + kDeviceSyncClockSkew.inMilliseconds ||
     event.hasAdmittedDocumentPosition ||
     isDeviceDeliveryReceipt(event) ||
-    event.tsMs <= nowMs + kDeviceSyncClockSkew.inMilliseconds;
+    deviceCallLogEntry(event) != null ||
+    deviceReadPosition(event) != null ||
+    deviceGroupReadPosition(event) != null;
 
 /// The rules a LIVE applier needs, which a re-fold of the whole log gets for
 /// free — held in one place because a streaming applier has to reproduce them

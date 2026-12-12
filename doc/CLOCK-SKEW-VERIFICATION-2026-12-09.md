@@ -3689,3 +3689,27 @@ within the existing shared cap on per-message rows. The outgoing message
 keeps its original displayed date. A regression compacts and reads back
 receipts stamped ten years behind and ten years ahead while the journal also
 holds a retry failure for each message.
+
+### Replicate call history and read positions across clock differences
+
+A verified call result can apply as soon as its device journal commits it.
+The existing outcome and duration comparison still reconciles the results
+for one call, and the original start date remains visible. Device-log
+compaction keeps valid call results within the existing count limit even
+when the sender's date is older than its age window. Selection at the
+displayed history's capacity limit still uses call dates.
+
+The Veil stand publishes call history in both directions with opposite
+application-clock offsets from two minutes to ten years. It checks that
+the other device sees the original date and duration, that the final
+result replaces a later-dated provisional entry, and that two results
+published while the sibling was offline reach it after compaction and
+restart. The committed-batch test checks that a blocked or failed write
+remains invisible.
+
+Signed direct and group read positions now take effect by sequence across
+the same clock boundary. Another stand reads from the device ten years
+ahead, verifies the sibling clears the same message, then sends a new
+message and verifies both devices still show it as unread. The stand
+reverses the clocks, reads from the other device and verifies the state
+after restart. Earlier calendar-only read markers keep their legacy rules.

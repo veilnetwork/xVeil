@@ -190,6 +190,25 @@ void main() {
     },
   );
 
+  test('only an identified call result can apply beyond the clock bound', () {
+    final future = const Duration(days: 3650).inMilliseconds;
+    final row = _entry(time: future);
+    DeviceSyncEvent event(String id) => DeviceSyncEvent(
+      kind: DeviceSyncKind.callLog,
+      key: id,
+      tsMs: row.atMs,
+      payload: row.toJson(),
+    );
+    expect(deviceSyncEffectiveAt(event(row.id), 0), isTrue);
+    expect(deviceSyncEffectiveAt(event('another-call'), 0), isFalse);
+    for (final impossibleDate in [-8640000000000001, 8640000000000001]) {
+      expect(
+        CallLogEntry.fromJson({...row.toJson(), 'at': impossibleDate}),
+        isNull,
+      );
+    }
+  });
+
   test(
     'a final setup failure replaces an answered-elsewhere placeholder',
     () async {
