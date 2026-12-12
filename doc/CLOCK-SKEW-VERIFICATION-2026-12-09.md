@@ -2983,7 +2983,35 @@ disagree. A live TCP listener test applies the source through runtime
 configuration and exercises the resulting admission without changing
 the host's system clock.
 
-This source covers peer delegation checks inside OVL1. The native
-standalone issuer, DHT identity and mailbox resolvers, and private-network
-membership certificates still have separate calendar inputs. The witness
-endpoints and keys used here are local test fixtures.
+At this stage, the source covered peer delegation checks inside OVL1.
+The witness endpoints and keys used here are local test fixtures.
+
+### Witness time in standalone issuance
+
+When witnesses are configured, cold start and deferred promotion use the
+verified lower bound to issue a standalone Ed25519 delegation. The signed
+document must verify across the full interval before publication on disk.
+The promotion checks quorum before persisting the applied configuration or
+stopping the current node. On unchanged configuration the node retains the
+existing signed document.
+
+The standalone maintenance task uses the shared witness source to renew
+the delegation. It schedules refreshes over suspend-inclusive elapsed time
+and rechecks the verified interval before replacing the document. Temporary
+witness outages leave the existing document available. Increasing validity
+still requires the signed issuance order to advance.
+
+Native runtime tests cover first issuance and renewal with the witness
+calendar ten years ahead of and behind the host. A deferred boot test
+preserves the original config, identity and running tasks during a failed
+quorum, then promotes successfully when matching signatures are supplied.
+
+The same stand reproduced a separate ML-KEM publication failure. With
+the host ten years ahead, the newly issued standalone document was valid
+at witness time, and the ML-KEM publisher tried to start its certificate
+at the host's calendar date, past the delegation's expiry.
+
+Hybrid identity creation in xVeil and signed inputs outside standalone
+delegation still require separate calendar handling. Previously signed
+documents dated far into the future need a recovery path that preserves
+rollback protection.
