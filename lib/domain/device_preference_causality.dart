@@ -22,8 +22,8 @@ final class DevicePreferenceChange {
   }) : parents = List.unmodifiable(
          (parents.take(maxParents + 1).toList()..sort()),
        ) {
-    if (!_validKeyValue(key, value) ||
-        !_validDate(displayDateMs) ||
+    if (!isValidValue(key, value) ||
+        !isValidDisplayDate(displayDateMs) ||
         (afterCheckpoint != null &&
             (this.parents.isNotEmpty || !_hash.hasMatch(afterCheckpoint!))) ||
         (sourceSeq != null &&
@@ -47,12 +47,12 @@ final class DevicePreferenceChange {
   // Deliberately not a general settings codec. Identity, authentication,
   // contact decisions, signature policies and permissions use their own
   // admission rules and are not eligible for this presentation register.
-  static bool _validKeyValue(String key, String value) => switch (key) {
+  static bool isValidValue(String key, String value) => switch (key) {
     'show_reactions' => value == '0' || value == '1',
     'locale' => value.isEmpty || _locale.hasMatch(value),
     _ => false,
   };
-  static bool _validDate(int value) =>
+  static bool isValidDisplayDate(int value) =>
       value >= -8640000000000000 && value <= 8640000000000000;
 
   final String key;
@@ -123,12 +123,12 @@ final class DevicePreferenceChange {
   }
 
   static DevicePreferenceChange? queuedFromAdmittedRow(GroupMessage row) =>
-      row.body.startsWith(_queuedPrefix) && _isPreferenceJournalRow(row)
+      row.body.startsWith(_queuedPrefix) && isPlainDevicePreferenceRow(row)
       ? fromBody(row.body)
       : null;
 }
 
-bool _isPreferenceJournalRow(GroupMessage row) =>
+bool isPlainDevicePreferenceRow(GroupMessage row) =>
     row.seq >= 0 &&
     row.attachment == null &&
     row.replyTo == null &&
@@ -159,7 +159,7 @@ final class AdmittedDevicePreferenceRevision {
     final change = DevicePreferenceChange.fromBody(row.body);
     if (change == null ||
         change.afterCheckpoint != null ||
-        !_isPreferenceJournalRow(row)) {
+        !isPlainDevicePreferenceRow(row)) {
       return null;
     }
     return AdmittedDevicePreferenceRevision._(
@@ -379,8 +379,8 @@ final class DevicePreferenceCheckpointProposal {
           winnerId is! String ||
           !DevicePreferenceChange._hash.hasMatch(winnerId) ||
           value is! String ||
-          !DevicePreferenceChange._validKeyValue(key, value) ||
-          !DevicePreferenceChange._validDate(displayDateMs) ||
+          !DevicePreferenceChange.isValidValue(key, value) ||
+          !DevicePreferenceChange.isValidDisplayDate(displayDateMs) ||
           frontier is! List ||
           frontier.isEmpty ||
           frontier.length > DevicePreferenceChange.maxParents ||
@@ -418,7 +418,7 @@ final class DevicePreferenceCheckpointProposal {
     final proposal = fromBody(row.body);
     if (proposal == null ||
         row.groupId.hex != proposal.groupId ||
-        !_isPreferenceJournalRow(row)) {
+        !isPlainDevicePreferenceRow(row)) {
       return null;
     }
     return proposal;
@@ -510,7 +510,7 @@ final class DevicePreferenceHandoff {
     if (!body.startsWith('{"v":2,"k":"preferenceHandoff",') ||
         body.length > max ||
         utf8.encode(body).length > max ||
-        !_isPreferenceJournalRow(row)) {
+        !isPlainDevicePreferenceRow(row)) {
       return null;
     }
     try {
@@ -635,7 +635,7 @@ final class DevicePreferenceCheckpointAck {
     final ack = fromBody(row.body);
     if (ack == null ||
         row.groupId.hex != ack.groupId ||
-        !_isPreferenceJournalRow(row)) {
+        !isPlainDevicePreferenceRow(row)) {
       return null;
     }
     return ack;
@@ -650,12 +650,12 @@ final class DevicePreferenceCheckpointReceipts {
     Set<String> required,
     Set<String> acknowledged,
     Set<String> sealed,
-    Set<String> causal,
+    Map<String, int> causal,
     Map<String, ({int seq, DevicePreferenceChange change})> queued,
   ) : requiredMembers = Set.unmodifiable(required),
       acknowledgedMembers = Set.unmodifiable(acknowledged),
       sealedMembers = Set.unmodifiable(sealed),
-      causalDeviceMembers = Set.unmodifiable(causal),
+      causalSealSequences = Map.unmodifiable(causal),
       queuedEdits = Map.unmodifiable(queued);
 
   factory DevicePreferenceCheckpointReceipts.fromAdmittedRows({
@@ -666,7 +666,7 @@ final class DevicePreferenceCheckpointReceipts {
     final required = requiredMembers.toSet();
     final acknowledged = <String>{};
     final seals = <String, int>{};
-    final causal = <String>{};
+    final causal = <String, int>{};
     final expected = DevicePreferenceCheckpointAck.forProposal(
       proposal,
     ).toBody();
@@ -687,14 +687,18 @@ final class DevicePreferenceCheckpointReceipts {
       final author = row.author.hex;
       if (required.contains(author) &&
           row.groupId.hex == proposal.groupId &&
-          _isPreferenceJournalRow(row)) {
+          isPlainDevicePreferenceRow(row)) {
         acknowledged.add(author);
         final firstSeal = seals[author];
         if (row.body != expected &&
             (firstSeal == null || row.seq < firstSeal)) {
           seals[author] = row.seq;
         }
-        if (row.body == causalSeal) causal.add(author);
+        final compatibleSeal = causal[author];
+        if (row.body == causalSeal &&
+            (compatibleSeal == null || row.seq < compatibleSeal)) {
+          causal[author] = row.seq;
+        }
       }
     }
     final queued = <String, ({int seq, DevicePreferenceChange change})>{};
@@ -734,7 +738,7 @@ final class DevicePreferenceCheckpointReceipts {
   final Set<String> requiredMembers;
   final Set<String> acknowledgedMembers;
   final Set<String> sealedMembers;
-  final Set<String> causalDeviceMembers;
+  final Map<String, int> causalSealSequences;
   final Map<String, ({int seq, DevicePreferenceChange change})> queuedEdits;
 
   Set<String> get missingMembers =>
@@ -745,7 +749,7 @@ final class DevicePreferenceCheckpointReceipts {
       sealedMembers.length == requiredMembers.length;
   bool get allWritersSupportCausalDeviceGroup =>
       requiredMembers.isNotEmpty &&
-      causalDeviceMembers.length == requiredMembers.length;
+      causalSealSequences.length == requiredMembers.length;
 }
 
 /// Bounded causal graph, evaluated only over validated local journal rows.

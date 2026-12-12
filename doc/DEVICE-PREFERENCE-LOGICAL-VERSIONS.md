@@ -103,7 +103,7 @@ of records is not treated as a usable state by silently truncating history.
    invitation to the legacy registry or to a competing successor cannot
    replace the active pointer. Earlier clients that predate this mechanism
    can still write to their local copy of the old registry. Production
-   activation still needs reconciliation of late writes from earlier clients.
+   activation still needs a transition path for existing groups.
    In the stand each writer can carry its sealed pending choices into v4.
    An owner-signed handoff maps the exact previous checkpoint to its copied
    frontier in v4. Adoption, startup and old-journal ingest retry that writer's choice
@@ -111,8 +111,12 @@ of records is not treated as a usable state by silently truncating history.
    The signed source sequence makes replay idempotent and orders late choices
    from the same writer. A newer direct choice in v4 supersedes older pending
    choices. The source must still admit the original writer and match the
-   checkpoint control context. Ordinary v1 writes after the cut and queued
-   choices for another checkpoint need separate reconciliation.
+   checkpoint control context. The same writer can carry its v1 choices
+   signed after its own v4 seal. The newest eligible v1 or queued choice is
+   selected by signed author sequence. Source compaction keeps at most one
+   additional v1 choice per sealed writer and preference alongside the
+   legacy fold. An older client can still compact away an undelivered
+   choice before a client that supports handoff sees it.
 3. Integrate durable publication of a new revision with the signed journal's
    serialized writer. Compute its observed frontier from the current admitted
    state, not cached UI or a process calendar; only report success after the

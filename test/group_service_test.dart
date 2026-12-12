@@ -16152,6 +16152,17 @@ void main() {
       );
       expect(await secondary.ingestSnapshot(sourceSnapshot), isTrue);
       expect(await secondary.adoptDeviceGroup(source), isTrue);
+      expect(
+        await secondary.postDeviceEvent(
+          DeviceSyncEvent(
+            kind: DeviceSyncKind.settingSet,
+            key: 'show_reactions',
+            tsMs: base + decade,
+            payload: const {'v': '1'},
+          ),
+        ),
+        isTrue,
+      );
       for (final key in DevicePreferenceChange.presentationKeys) {
         expect(
           await secondary.appendDraftDevicePreferenceCheckpointAck(
@@ -16341,9 +16352,35 @@ void main() {
         await resumed.replayDraftDevicePreferenceHandoff('locale'),
         isFalse,
       );
+      Future<bool> legacyLocale(String value, int timestamp) =>
+          delayed.postDeviceEvent(
+            DeviceSyncEvent(
+              kind: DeviceSyncKind.settingSet,
+              key: 'locale',
+              tsMs: timestamp,
+              payload: {'v': value},
+            ),
+          );
+      final rolledBack = base - decade;
+      expect(await legacyLocale('pt', base + decade + 1000), isTrue);
+      expect(await legacyLocale('de', rolledBack), isTrue);
       expect(
-        await delayed.appendDraftDevicePreferenceRevision('locale', 'de'),
+        await delayed.postDeviceEvent(
+          DeviceSyncEvent(
+            kind: DeviceSyncKind.settingSet,
+            key: 'signature_policy',
+            tsMs: base,
+            payload: const {'v': 'ignore'},
+          ),
+        ),
         isTrue,
+      );
+      expect(await delayed.compactStateLogs(source), isNotNull);
+      expect(
+        (await delayed.deviceSyncState())[(DeviceSyncKind.settingSet, 'locale')]
+            ?.payload['v'],
+        'pt',
+        reason: 'the old calendar fold still sees its own winner',
       );
       final arrivingLate = await snapshot(delayed, source);
       expect(await resumed.ingestSnapshot(arrivingLate), isTrue);
@@ -16351,6 +16388,7 @@ void main() {
       final late = await resumed.devicePreferenceCausalState('locale');
       expect(late.winner?.change.value, 'de');
       expect(late.winner?.change.parents, [firstCarry.id]);
+      expect(late.winner?.change.displayDateMs, rolledBack);
       expect(await resumed.ingestSnapshot(arrivingLate), isTrue);
       expect(
         (await resumed.devicePreferenceCausalState('locale')).admittedCount,
@@ -16372,10 +16410,7 @@ void main() {
         'locale': 'en',
         'show_reactions': '1',
       });
-      expect(
-        await delayed.appendDraftDevicePreferenceRevision('locale', 'it'),
-        isTrue,
-      );
+      expect(await legacyLocale('it', base + decade), isTrue);
       expect(
         await resumed.ingestSnapshot(await snapshot(delayed, source)),
         isTrue,

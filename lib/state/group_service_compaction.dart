@@ -328,6 +328,20 @@ class _LogCompaction {
       for (final m in input)
         if (_owner._validMessageFor(groupId, m) && isMember(m.author)) m,
     ];
+    // Keep the latest post-seal legacy choice per writer and setting so an
+    // older timestamp cannot erase a later edit before v4 imports it.
+    final handoffSeals = <(NodeId, String), int>{};
+    for (final row in valid) {
+      if (!row.body.startsWith('{"v":2,"k":"preferenceCheckpointSeal",')) {
+        continue;
+      }
+      final seal = DevicePreferenceCheckpointAck.fromAdmittedRow(row);
+      if (seal == null || !seal.sealsCausalDeviceGroup) continue;
+      final slot = (row.author, seal.key);
+      final previous = handoffSeals[slot];
+      if (previous == null || row.seq < previous) handoffSeals[slot] = row.seq;
+    }
+    final handoffChoices = <(NodeId, String), GroupMessage>{};
     final entries = [
       for (final m in valid)
         if (DeviceSyncEvent.fromBody(m.body) case final e?)
@@ -374,6 +388,16 @@ class _LogCompaction {
         // Forward-compatible: an older build must not erase a newer event kind.
         unknown.add(m.ref);
         continue;
+      }
+      if (handoffSeals.isNotEmpty &&
+          GroupService._isLegacyPresentationSetting(event)) {
+        final slot = (m.author, event.key);
+        final seal = handoffSeals[slot];
+        if (seal != null &&
+            m.seq > (handoffChoices[slot]?.seq ?? seal) &&
+            GroupService._legacyPresentationChoice(m) != null) {
+          handoffChoices[slot] = m;
+        }
       }
       if (!deviceSyncEffectiveAt(event, nowMs)) {
         deferred.add(m.ref);
@@ -426,6 +450,7 @@ class _LogCompaction {
       ...unknown,
       ...branches,
       ...deferred,
+      for (final m in handoffChoices.values) m.ref,
       for (final v in latest.values)
         if (!expired.contains(v.message.ref)) v.message.ref,
       // The author's newest row stays whatever it says: seq allocation and

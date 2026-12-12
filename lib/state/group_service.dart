@@ -3997,6 +3997,23 @@ class GroupService implements ArchiveGroups {
       event.kind == DeviceSyncKind.settingSet &&
       DevicePreferenceChange.presentationKeys.contains(event.key);
 
+  static ({String key, String value, int displayDateMs})?
+  _legacyPresentationChoice(GroupMessage row) {
+    if (!isPlainDevicePreferenceRow(row)) return null;
+    final event = DeviceSyncEvent.fromBody(row.body, requireV1: true);
+    if (event == null || !_isLegacyPresentationSetting(event)) return null;
+    final value = event.payload['v'];
+    if (value is! String ||
+        !DevicePreferenceChange.isValidValue(event.key, value)) {
+      return null;
+    }
+    final displayDate = DevicePreferenceChange.isValidDisplayDate(event.tsMs)
+        ? event.tsMs
+        : row.createdAtMs;
+    if (!DevicePreferenceChange.isValidDisplayDate(displayDate)) return null;
+    return (key: event.key, value: value, displayDateMs: displayDate);
+  }
+
   static bool _allowsDeviceJournalBody(SpaceManifest manifest, String body) =>
       manifest.version != SpaceManifest.causalDeviceVersion ||
       !_isLegacyPresentationSetting(DeviceSyncEvent.fromBody(body));
@@ -24517,16 +24534,6 @@ class GroupService implements ArchiveGroups {
                 !_listEquals(old.genesisPubKey, manifest.genesisPubKey)) {
               return false;
             }
-            final pending = _latestLocalQueuedPreference(
-              key,
-              source.state,
-              source.admitted,
-            );
-            if (pending == null ||
-                pending.seq <= (lastSourceSeq ?? -1) ||
-                pending.change.afterCheckpoint != handoff.checkpoint) {
-              return false;
-            }
             final context = _preferenceControlContext(old, source.folded);
             DevicePreferenceCheckpointProposal? checkpoint;
             for (final row in source.admitted) {
@@ -24552,18 +24559,45 @@ class GroupService implements ArchiveGroups {
               checkpoint,
               source.admitted,
             );
-            if (!receipts.causalDeviceMembers.contains(self) ||
-                receipts.queuedEdits[self]?.seq != pending.seq) {
-              return false;
+            final sealSeq = receipts.causalSealSequences[self];
+            if (sealSeq == null) return false;
+            final pending = _latestLocalQueuedPreference(
+              key,
+              source.state,
+              source.admitted,
+            );
+            final legacy = _latestLocalLegacyPreference(
+              key,
+              source.admitted,
+              afterSeq: max(
+                sealSeq,
+                source.state.latestByAuthor(self)?.seq ?? -1,
+              ),
+            );
+            final ({int seq, String value, int displayDateMs}) choice;
+            if (legacy != null && (pending == null || legacy.seq > pending.seq)) {
+              choice = legacy;
+            } else {
+              if (pending == null ||
+                  pending.change.afterCheckpoint != handoff.checkpoint ||
+                  receipts.queuedEdits[self]?.seq != pending.seq) {
+                return false;
+              }
+              choice = (
+                seq: pending.seq,
+                value: pending.change.value,
+                displayDateMs: pending.change.displayDateMs,
+              );
             }
+            if (choice.seq <= (lastSourceSeq ?? -1)) return false;
             final change = DevicePreferenceChange(
               key: key,
-              value: pending.change.value,
+              value: choice.value,
               parents: lastSourceSeq == null
                   ? handoff.targetFrontier
                   : [latest!.id],
-              displayDateMs: pending.change.displayDateMs,
-              sourceSeq: pending.seq,
+              displayDateMs: choice.displayDateMs,
+              sourceSeq: choice.seq,
             );
             final body = change.toBody();
             if (!current() || !await _postMessage(manifest.groupId, body)) {
@@ -24582,6 +24616,26 @@ class GroupService implements ArchiveGroups {
     } catch (_) {
       return false;
     }
+  }
+
+  ({int seq, String value, int displayDateMs})? _latestLocalLegacyPreference(
+    String key,
+    Iterable<GroupMessage> admitted, {
+    required int afterSeq,
+  }) {
+    final self = _signer.selfId;
+    ({int seq, String value, int displayDateMs})? latest;
+    for (final row in admitted) {
+      if (row.author != self || row.seq <= (latest?.seq ?? afterSeq)) continue;
+      final choice = _legacyPresentationChoice(row);
+      if (choice == null || choice.key != key) continue;
+      latest = (
+        seq: row.seq,
+        value: choice.value,
+        displayDateMs: choice.displayDateMs,
+      );
+    }
+    return latest;
   }
 
   /// Carry a choice from a superseded checkpoint into the current draft graph
@@ -24886,12 +24940,10 @@ class GroupService implements ArchiveGroups {
             final self = _signer.selfId.hex;
             if (!receipts.requiredMembers.contains(self)) return false;
             bool recorded(DevicePreferenceCheckpointReceipts view) =>
-                (sealCausalDeviceGroup
-                        ? view.causalDeviceMembers
-                        : seals
-                        ? view.sealedMembers
-                        : view.acknowledgedMembers)
-                    .contains(self);
+                sealCausalDeviceGroup
+                ? view.causalSealSequences.containsKey(self)
+                : (seals ? view.sealedMembers : view.acknowledgedMembers)
+                      .contains(self);
             if (recorded(receipts)) return true;
             if (seals) {
               final pending = _latestLocalQueuedPreference(
