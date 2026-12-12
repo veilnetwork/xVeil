@@ -8,7 +8,7 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
-## [0.14.0] - 2026-12-12
+## [0.14.0] - 2026-12-13
 
 ### Added
 
@@ -17,7 +17,11 @@ bumps may change behaviour a user notices.
   when their calendars disagree.
 - Support issuing, renewing and verifying device certificates using
   signed time from two of three configured witnesses. This requires
-  a build with trusted witness keys and reachable services.
+  a build with trusted witness keys and reachable services. The release
+  includes three public keys. Direct queries reveal the connecting IP
+  address to the witnesses. Anonymous profiles skip these direct queries.
+- Keep the last signed time sample across an app restart on the same
+  system boot for up to ten minutes from the original measurement.
 
 ### Fixed
 
