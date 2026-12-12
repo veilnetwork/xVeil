@@ -72,7 +72,9 @@ Require a verified interval for the full set and each of the three
 pairs. The probe substitutes a local unused port for one address at a
 time. It leaves the services running. Check each failure before setting
 the GitHub Actions variable `XVEIL_PUBLICATION_TIME` to that exact JSON.
-Without this variable ordinary builds omit the pins. Verify a fresh
+Stable tag checks reject missing or malformed pins. Local builds without
+the variable omit the pins. The syntax check cannot establish reachability
+or agreement between witnesses. Verify a fresh
 client can issue a certificate and another can verify it.
 
 ## Maintenance and rollback

@@ -3921,3 +3921,13 @@ variants on macOS and checked that the exact public test configuration
 appeared only in the configured executable. The focused set passed 53
 Flutter tests, four Python checks including live ARM64 witness queries,
 and Flutter analysis.
+
+### Veil CI follow-up
+
+Three failing tests on the 0.12.1 revision passed locally after test-only
+changes in Veil 12f15e6d. The onion scenario first confirms that jumping
+wall time forward by 200 seconds does not refresh the circuit. Aging the
+monotonic build tick then restores a corrupted descriptor. Five repeat
+runs passed. IPC disconnect completed within the deadline in 100 repeat
+runs. The deferred startup check now follows both embedded wrappers.
+Workspace Clippy passed. The published tag and client pin remain unchanged.
