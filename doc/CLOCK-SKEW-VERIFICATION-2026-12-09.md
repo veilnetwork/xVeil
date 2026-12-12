@@ -3946,3 +3946,24 @@ node restored its verified interval. This simulated loss of the flush,
 not an Android process kill. The delayed-write test covered overlapping
 polls and a newer sample at shutdown. All 36 focused tests passed with
 both native libraries loaded. Flutter analysis passed.
+
+### Physical Android force-stop follow-up
+
+A Blackview BV6600Pro running Android 11 passed the abrupt-exit case
+with xVeil 1aa200d92, Veil 0.12.1 and hidden-volume 2.8.0 in an isolated
+debug package. The APK's stripped arm64 SDK matched the locally built
+library byte for byte. The successful run used the test-only 16-bit
+routing proof-of-work threshold. The normal debug proof took over eleven
+minutes and missed the stand deadline during a USB disconnect. A four-bit
+fixture was correctly rejected by the node.
+
+After the encrypted profile contained a live record, ADB force-stopped
+the app without disposal. The process exited. All three USB reverse
+mappings and Linux witness containers were removed before the next
+launch. A new process reopened the same profile in a different runtime
+directory and obtained a verified interval. The app classified its
+certificate as current with Dart calendar inputs 3650 days behind and
+ahead on both launches. The system clock did not change. This covers a
+restart within the holdover interval on the same OS boot. It does not
+test a reboot or production witness independence. The test package was
+uninstalled and its process was absent afterward.
