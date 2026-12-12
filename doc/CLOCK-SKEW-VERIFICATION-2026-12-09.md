@@ -2899,3 +2899,33 @@ Veil revision `535f3760f58d8d096d6f43f54d0435e4769c66f6`.
 With the same rebuilt library and three rebuilt relays, native group
 audio and video advanced at all 14 offsets and both engines stopped
 on the signed hangup in 900 ms. All owned stand processes exited.
+
+### Publication time evidence for delegation
+
+Veil can obtain calendar evidence over a small TCP exchange before
+establishing an OVL1 session. Each request carries the publication
+network scope and a fresh random challenge. It requires two agreeing
+signed replies from three independently operated witnesses whose keys
+are configured in advance. The agreement assumes at most one faulty
+witness. The conservative interval includes the witnesses' declared
+error and bounds the round-trip time with the suspend-inclusive clock.
+The query accepts replies for eight seconds and the verified interval
+expires after thirty seconds.
+
+The verified interval can drive native delegation renewal and
+document verification. The lower bound sets the issuance date and
+caps the renewed lifetime. The upper bound protects expiry. Renewal
+checks the prior signed document and refuses to move its issuance
+backwards. The new signed document must verify over the current
+interval before it reaches disk.
+
+An isolated TCP stand renewed an expired device and verified the new
+document with one witness ten years ahead. It also checked both
+ten-year local calendar offsets, a stale renewal with unchanged
+on-disk material and a verification interval crossing expiry. The
+focused tests cover nonce and network binding, duplicate or
+conflicting replies, missing agreement and elapsed-time expiry.
+Veil `b76d881098a6f37ef908c97ac648a2c88a950554` passed 474 identity tests
+and compiled through the CLI and embedded FFI. The native API requires
+explicit witnesses. The installed xVeil application and seed
+configuration continue to use their existing clock sources.
