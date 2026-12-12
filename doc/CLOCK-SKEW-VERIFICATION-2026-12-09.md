@@ -3015,3 +3015,26 @@ Hybrid identity creation in xVeil and signed inputs outside standalone
 delegation still require separate calendar handling. Previously signed
 documents dated far into the future need a recovery path that preserves
 rollback protection.
+
+### Witness time in delegated key publication
+
+Cold start, identity reload and periodic publication use the same path
+for the ML-KEM certificate and relay X25519 record. A configured witness
+quorum supplies the start date. The signing delegation must cover the
+entire verified interval, and its expiry bounds both records. The
+publisher snapshots the ML-KEM and ratchet public keys from one rotation
+generation. The periodic publisher retries unavailable witness time with
+a bounded backoff. Witnessed standalone renewal requests an immediate
+republish of both records.
+
+The local DHT stand now obtains both records at cold start and after
+automatic renewal with the witness calendar ten years ahead of and
+behind the host. Both signatures verify at witness time using the new
+document and match the runtime's public keys. Three signed, disagreeing
+reports leave the identity document available and produce no delegated
+key records.
+
+The consumer checks of remote records and calendar-based epoch selection
+for derived mailbox keys remain separate from this publication fix. The
+same fixture demonstrates the consumer dependency by passing the wrong
+local wall time to the existing verifiers.
