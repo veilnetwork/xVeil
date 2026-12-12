@@ -79,6 +79,7 @@ class CallLogEntry {
     required this.atMs,
     this.durationSec = 0,
     this.provisional = false,
+    this.retentionOrder,
   });
 
   final String id;
@@ -87,7 +88,7 @@ class CallLogEntry {
   final bool video;
   final CallLogOutcome outcome;
 
-  /// When the call STARTED (ring time), ms since epoch — the journal sort key.
+  /// The original ring time, used to display the call in the timeline.
   final int atMs;
 
   /// Talk time in seconds; 0 unless [outcome] is completed.
@@ -96,6 +97,22 @@ class CallLogEntry {
   /// This endpoint stopped ringing because a sibling answered. Its outcome
   /// and duration are not yet the answering endpoint's final record.
   final bool provisional;
+
+  /// Logical position assigned by a recording device and carried with the
+  /// result. Legacy imports and older clients can omit it.
+  final BigInt? retentionOrder;
+
+  CallLogEntry withRetentionOrder(BigInt order) => CallLogEntry(
+    id: id,
+    peerHex: peerHex,
+    outgoing: outgoing,
+    video: video,
+    outcome: outcome,
+    atMs: atMs,
+    durationSec: durationSec,
+    provisional: provisional,
+    retentionOrder: order,
+  );
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -106,6 +123,7 @@ class CallLogEntry {
     'at': atMs,
     if (durationSec > 0) 'dur': durationSec,
     if (provisional) 'provisional': true,
+    if (retentionOrder != null) 'order': retentionOrder!.toString(),
   };
 
   /// Null for anything malformed or from a newer vocabulary — callers skip.
@@ -135,8 +153,26 @@ class CallLogEntry {
       atMs: at,
       durationSec: j['dur'] is int ? j['dur'] as int : 0,
       provisional: provisional == true,
+      retentionOrder: parseCallRetentionOrder(j['order']),
     );
   }
+}
+
+final _callRetentionOrderPattern = RegExp(r'^[1-9][0-9]{0,63}$');
+
+BigInt? parseCallRetentionOrder(Object? value) =>
+    value is String && _callRetentionOrderPattern.hasMatch(value)
+    ? BigInt.parse(value)
+    : null;
+
+/// Newest durable position first. Legacy history falls back to its saved
+/// display date until it is replaced by a newly recorded result.
+int compareCallLogRetention(CallLogEntry a, CallLogEntry b) {
+  final first = a.retentionOrder, second = b.retentionOrder;
+  final order = first == null && second == null
+      ? b.atMs.compareTo(a.atMs)
+      : (second ?? BigInt.zero).compareTo(first ?? BigInt.zero);
+  return order != 0 ? order : b.id.compareTo(a.id);
 }
 
 /// One ordering for persisted rows, live sync and snapshot compaction. A
@@ -163,6 +199,10 @@ int compareCallLogEntries(CallLogEntry a, CallLogEntry b) {
     final duration = a.durationSec.compareTo(b.durationSec);
     if (duration != 0) return duration;
   }
+  final order = (a.retentionOrder ?? BigInt.zero).compareTo(
+    b.retentionOrder ?? BigInt.zero,
+  );
+  if (order != 0) return order;
   final time = a.atMs.compareTo(b.atMs);
   if (time != 0) return time;
   return jsonEncode(a.toJson()).compareTo(jsonEncode(b.toJson()));

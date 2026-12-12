@@ -465,7 +465,9 @@ void main() {
 
     // Cap: overfill and check the oldest rows fall off.
     for (var i = 0; i < kCallLogCap + 10; i++) {
-      await store.addMirrored(entry('x$i', 10000 + i));
+      await store.addMirrored(
+        entry('x$i', 10000 + i).withRetentionOrder(BigInt.from(i + 2)),
+      );
     }
     final capped = await store.list();
     expect(capped.length, kCallLogCap);

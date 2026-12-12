@@ -20485,6 +20485,63 @@ void main() {
     },
   );
 
+  test(
+    'call journal compaction keeps the highest order after a clock rollback',
+    () async {
+      final wall = DateTime.utc(2026, 12, 12).millisecondsSinceEpoch;
+      final decade = const Duration(days: 3650).inMilliseconds;
+      final store = FakeHvContainer().storage();
+      await store.open(password: 'fixture', createIfMissing: true);
+      final service = GroupService(store, _FakeSigner(owner))
+        ..debugWallClockMs = () => wall;
+      addTearDown(() async {
+        await service.dispose();
+        await store.close();
+      });
+      expect(
+        await service.linkDevice(
+          bob,
+          sovereign: sovereign,
+          broadcastSnapshot: false,
+        ),
+        isTrue,
+      );
+      final gid = NodeId.fromHex((await service.deviceGroupIdHex())!);
+      DeviceSyncEvent call(int order, int at) {
+        final row = CallLogEntry(
+          id: 'call-$order',
+          peerHex: carol.hex,
+          outgoing: true,
+          video: false,
+          atMs: at,
+          outcome: CallLogOutcome.completed,
+          retentionOrder: BigInt.from(order),
+        );
+        return DeviceSyncEvent(
+          kind: DeviceSyncKind.callLog,
+          key: row.id,
+          tsMs: at,
+          payload: row.toJson(),
+        );
+      }
+
+      final recent = call(kDeviceLogPerItemRowsKept + 1, wall - decade);
+      expect(await service.postDeviceEvent(recent), isTrue);
+      // The newest call by logical order arrives before all the older calls.
+      // This also puts the signed writer head on a different row.
+      for (var order = 1; order <= kDeviceLogPerItemRowsKept; order++) {
+        expect(
+          await service.postDeviceEvent(call(order, wall + decade)),
+          isTrue,
+        );
+      }
+      expect(await service.compactStateLogs(gid), isNotNull);
+      final state = await service.deviceSyncState();
+      expect(state[(recent.kind, recent.key)]?.toBody(), recent.toBody());
+      expect(state.containsKey((recent.kind, 'call-1')), isFalse);
+    },
+  );
+
   for (final view in ['state', 'records']) {
     test(
       'device protocol $view reads do not advance the future-event clock',

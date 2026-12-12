@@ -55,9 +55,8 @@ class CallLogStore {
   /// never fires [onAdded], so it cannot echo back into the device group.
   Future<bool> addMirrored(CallLogEntry e) => _insert(e);
 
-  /// Repair the retained window from the effective device journal. A final
-  /// endpoint can supply an earlier ring time than its provisional sibling;
-  /// that can make a previously evicted call belong in the window again.
+  /// Repair the retained window from the effective device journal. Better
+  /// evidence can replace a provisional entry with a different position.
   /// This is a local projection, never an outgoing event or an echo.
   Future<void> reconcileMirrored(Iterable<CallLogEntry> entries) {
     final incoming = entries.toList();
@@ -69,13 +68,16 @@ class CallLogStore {
         final best = {for (final row in current) row.id: row};
         for (final row in incoming) {
           final old = best[row.id];
-          if (old == null || compareCallLogEntries(row, old) > 0) {
-            best[row.id] = row;
+          final knownOrder = old?.retentionOrder;
+          final candidate = row.retentionOrder == null && knownOrder != null
+              ? row.withRetentionOrder(knownOrder)
+              : row;
+          if (old == null || compareCallLogEntries(candidate, old) > 0) {
+            best[row.id] = candidate;
           }
         }
-        // First replace every stored provisional winner, even when the final
-        // row belongs OUTSIDE the retained window. Otherwise its old future
-        // timestamp would continue evicting the missing historical call.
+        // First replace every stored provisional winner, including revisions
+        // whose position changes enough to move them outside the window.
         for (final row in current) {
           final finalRow = best[row.id]!;
           if (compareCallLogEntries(finalRow, row) > 0) {
@@ -85,11 +87,7 @@ class CallLogStore {
                 changed;
           }
         }
-        final target = best.values.toList()
-          ..sort((a, b) {
-            final time = b.atMs.compareTo(a.atMs);
-            return time != 0 ? time : b.id.compareTo(a.id);
-          });
+        final target = best.values.toList()..sort(compareCallLogRetention);
         final present = {
           for (final row in await _storage.callLogEntries()) row.id: row,
         };

@@ -3696,8 +3696,7 @@ A verified call result can apply as soon as its device journal commits it.
 The existing outcome and duration comparison still reconciles the results
 for one call, and the original start date remains visible. Device-log
 compaction keeps valid call results within the existing count limit even
-when the sender's date is older than its age window. Selection at the
-displayed history's capacity limit still uses call dates.
+when the sender's date is older than its age window.
 
 The Veil stand publishes call history in both directions with opposite
 application-clock offsets from two minutes to ten years. It checks that
@@ -3713,3 +3712,18 @@ ahead, verifies the sibling clears the same message, then sends a new
 message and verifies both devices still show it as unread. The stand
 reverses the clocks, reads from the other device and verifies the state
 after restart. Earlier calendar-only read markers keep their legacy rules.
+
+### Retain newly recorded calls when history is full
+
+The storage transaction that records a new local call also allocates its
+logical order and writes the publication obligation. Linked devices keep
+the order in the signed call result. The visible call journal and the
+bounded device journal select calls by this order, with stable call IDs
+breaking ties. The screen still displays the original start date.
+Entries created by older clients use their dates as the legacy fallback.
+
+On the Veil stand both encrypted journals start at the 200-call limit.
+New calls keep their order and original dates on both devices across all
+opposing offsets, including ten years. Storage tests check that a corrected
+entry cannot move the durable counter backwards across restart. Device-log
+tests cover the separate 250-result compaction limit.

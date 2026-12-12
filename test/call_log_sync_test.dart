@@ -68,11 +68,20 @@ void main() {
     () async {
       final kv = FakeKvLogStore();
       final s = await open(kv);
-      await s.appendCallLogEntry(entry('old', time: 1000, duration: 0), cap: 2);
-      await s.appendCallLogEntry(entry('one', time: 2000), cap: 2);
-      await s.appendCallLogEntry(entry('two', time: 3000), cap: 2);
       await s.appendCallLogEntry(
-        entry('old', time: 500),
+        entry('old', time: 1000, duration: 0).withRetentionOrder(BigInt.one),
+        cap: 2,
+      );
+      await s.appendCallLogEntry(
+        entry('one', time: 2000).withRetentionOrder(BigInt.two),
+        cap: 2,
+      );
+      await s.appendCallLogEntry(
+        entry('two', time: 3000).withRetentionOrder(BigInt.from(3)),
+        cap: 2,
+      );
+      await s.appendCallLogEntry(
+        entry('old', time: 500).withRetentionOrder(BigInt.one),
         cap: 2,
         queueForSync: true,
       );
@@ -203,7 +212,7 @@ void main() {
       'a committed group result is not posted again after restart',
       () async {
         await CallLogStore(s).add(entry('already-posted', time: 9999999999999));
-        published = [entry('already-posted', time: 9999999999999)];
+        published = [(await s.pendingCallLogSync()).single.entry];
         final p = publisher();
         expect(await p.flush(), true);
         await p.close();

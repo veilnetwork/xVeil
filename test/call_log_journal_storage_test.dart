@@ -91,6 +91,80 @@ void main() {
     expect((await storage.namespaceCounts())['callLog'], 1);
   });
 
+  test(
+    'a fresh call at capacity survives a clock rollback and restart',
+    () async {
+      final (first, kv) = await _open();
+      const cap = 3;
+      for (var i = 0; i < cap; i++) {
+        await first.appendCallLogEntry(
+          _entry('previous-$i', 2000 + i),
+          cap: cap,
+          queueForSync: true,
+        );
+      }
+      await first.close();
+      final storage = HiddenVolumeStorage(_mem(kv));
+      await storage.open(password: 'p', createIfMissing: true);
+      addTearDown(storage.close);
+      expect(
+        await storage.appendCallLogEntry(
+          _entry('after-rollback', 500),
+          cap: cap,
+          queueForSync: true,
+        ),
+        isTrue,
+      );
+      final rows = await storage.callLogEntries();
+      expect(rows.map((row) => row.id), [
+        'previous-2',
+        'previous-1',
+        'after-rollback',
+      ]);
+      final inserted = rows.last;
+      expect(inserted.atMs, 500);
+      expect(inserted.retentionOrder, BigInt.from(4));
+      final pending = (await storage.pendingCallLogSync()).singleWhere(
+        (row) => row.entry.id == inserted.id,
+      );
+      expect(pending.entry.toJson(), inserted.toJson());
+      expect(kv.count(Ns.callLog), cap);
+    },
+  );
+
+  test(
+    'a final result with an earlier order leaves the observed counter intact',
+    () async {
+      final (first, kv) = await _open();
+      final previous = _entry(
+        'same-call',
+        5000,
+      ).withRetentionOrder(BigInt.from(99));
+      await first.appendCallLogEntry(previous, cap: 1);
+      final finalResult = CallLogEntry.fromJson({
+        ...previous.toJson(),
+        'at': 1000,
+        'dur': 7,
+        'order': '1',
+      })!;
+      await first.appendCallLogEntry(finalResult, cap: 1);
+      expect((await first.callLogEntries()).single.retentionOrder, BigInt.one);
+      await first.close();
+      final storage = HiddenVolumeStorage(_mem(kv));
+      await storage.open(password: 'p', createIfMissing: true);
+      addTearDown(storage.close);
+      await storage.appendCallLogEntry(
+        _entry('next', 500),
+        cap: 1,
+        queueForSync: true,
+      );
+      expect(
+        (await storage.callLogEntries()).single.retentionOrder,
+        BigInt.from(100),
+      );
+    },
+  );
+
   test('cap evicts the oldest rows AND frees their log slots', () async {
     final (storage, _) = await _open();
     for (var i = 0; i < 25; i++) {

@@ -445,25 +445,37 @@ class _LogCompaction {
       }
     }
     // Per-item rows past the window go, even as winners of their own key.
-    final perItem = [
-      for (final v in latest.values)
-        if (kDeviceLogPerItemKinds.contains(v.event.kind)) v,
-    ]..sort((a, b) => b.event.tsMs.compareTo(a.event.tsMs));
+    final perItem =
+        [
+          for (final v in latest.values)
+            if (kDeviceLogPerItemKinds.contains(v.event.kind))
+              (
+                event: v.event,
+                message: v.message,
+                pool: deviceLogPerItemPool(v.event.kind),
+                call: deviceCallLogEntry(v.event),
+              ),
+        ]..sort((a, b) {
+          final pool = a.pool.compareTo(b.pool);
+          if (pool != 0) return pool;
+          if (a.call != null && b.call != null) {
+            return compareCallLogRetention(a.call!, b.call!);
+          }
+          if (a.call != null) return -1;
+          if (b.call != null) return 1;
+          return b.event.tsMs.compareTo(a.event.tsMs);
+        });
     final oldestKept = nowMs - kDeviceLogPerItemMaxAge.inMilliseconds;
     final seenInPool = <String, int>{};
     // Delivery receipts and call results retain their evidence even when a
     // device's calendar runs slow. Each pool still has its existing count cap.
     final expired = <String>{
       for (final v in perItem)
-        if ((seenInPool.update(
-                  deviceLogPerItemPool(v.event.kind),
-                  (n) => n + 1,
-                  ifAbsent: () => 1,
-                ) >
+        if ((seenInPool.update(v.pool, (n) => n + 1, ifAbsent: () => 1) >
                 kDeviceLogPerItemRowsKept) ||
             (v.event.tsMs < oldestKept &&
                 !isDeviceDeliveryReceipt(v.event) &&
-                deviceCallLogEntry(v.event) == null))
+                v.call == null))
           v.message.ref,
     };
     final keep = <String>{

@@ -556,13 +556,13 @@ abstract interface class Storage {
 
   /// Append a call revision when it outranks the current record under
   /// [compareCallLogEntries]. Identical/older observations return false.
-  /// Keep the newest [cap] logical calls by ring time, with call id as the
-  /// deterministic tie break. Appending precedes a separate cleanup commit;
+  /// Keep the newest [cap] calls by logical order, with legacy dates and call
+  /// ids as fallbacks. Appending precedes a separate cleanup commit;
   /// interrupted cleanup must not expose duplicate logical calls.
   /// A previously unknown call older than a full journal returns true but is
   /// immediately aged out, as for ordinary journal retention.
-  /// [queueForSync] records a LOCAL publication obligation atomically with the
-  /// accepted revision, even if retention ages that revision out immediately.
+  /// [queueForSync] allocates an order for new local calls and commits the
+  /// publication obligation atomically with the accepted revision.
   /// Mirrored projections must leave it false to avoid publication echoes.
   Future<bool> appendCallLogEntry(
     CallLogEntry entry, {

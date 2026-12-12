@@ -6986,21 +6986,43 @@ class HiddenVolumeStorage
     final raw = await _readCallLogNamespace();
     final cur = _foldCallLogRecords(raw);
     final previous = cur.where((row) => row.entry.id == entry.id).firstOrNull;
+    var recorded = entry;
+    final previousOrder = previous?.entry.retentionOrder;
+    if (entry.retentionOrder == null && previousOrder != null) {
+      recorded = entry.withRetentionOrder(previousOrder);
+    }
     final changed =
-        previous == null || compareCallLogEntries(entry, previous.entry) > 0;
+        previous == null || compareCallLogEntries(recorded, previous.entry) > 0;
+    const orderKey = 'call.history-order.v1';
+    final orderBytes = await _as.get(Ns.settings, _sk(orderKey));
+    final storedOrder = parseCallRetentionOrder(
+      orderBytes == null ? null : utf8.decode(orderBytes, allowMalformed: true),
+    );
+    var highestOrder = storedOrder ?? BigInt.zero;
+    for (final row in cur) {
+      final order = row.entry.retentionOrder;
+      if (order != null && order > highestOrder) highestOrder = order;
+    }
+    if (changed && queueForSync && recorded.retentionOrder == null) {
+      recorded = recorded.withRetentionOrder(highestOrder + BigInt.one);
+    }
+    final observed = recorded.retentionOrder;
+    if (changed && observed != null && observed > highestOrder) {
+      highestOrder = observed;
+    }
+    final orderUpdate =
+        highestOrder != BigInt.zero && highestOrder != storedOrder
+        ? PutOp(Ns.settings, _sk(orderKey), _sk(highestOrder.toString()))
+        : null;
     // One winner per call. Replacing a provisional/shorter row uses a fresh
     // log id, so corrections never rewrite the hot KV value that used to hit
-    // DataBatch limits. Selection and cap ties are independent of arrival order.
-    final all =
-        <({int? logId, CallLogEntry entry})>[
-          if (changed) (logId: null, entry: entry),
-          for (final row in cur)
-            if (!changed || row.entry.id != entry.id)
-              (logId: row.logId, entry: row.entry),
-        ]..sort((a, b) {
-          final time = b.entry.atMs.compareTo(a.entry.atMs);
-          return time != 0 ? time : b.entry.id.compareTo(a.entry.id);
-        });
+    // DataBatch limits. Revisions recorded locally keep their existing order.
+    final all = <({int? logId, CallLogEntry entry})>[
+      if (changed) (logId: null, entry: recorded),
+      for (final row in cur)
+        if (!changed || row.entry.id != entry.id)
+          (logId: row.logId, entry: row.entry),
+    ]..sort((a, b) => compareCallLogRetention(a.entry, b.entry));
     final kept = all.take(cap).toList(growable: false);
     final keptIds = {
       for (final row in kept)
@@ -7011,7 +7033,9 @@ class HiddenVolumeStorage
         if (!keptIds.contains(row.logId)) DeleteLogOp(Ns.callLog, row.logId),
     ];
     final keepNew = kept.any((row) => row.logId == null);
-    final pending = changed && queueForSync ? await _callSyncPut(entry) : null;
+    final pending = changed && queueForSync
+        ? await _callSyncPut(recorded)
+        : null;
     // TWO commits, appends first. hidden-volume refuses a transaction that both
     // appends to and deletes from ONE Log namespace (`Tx::delete_log` ->
     // WrongNamespaceKind "delete_log cannot be mixed with append_log in one
@@ -7027,14 +7051,15 @@ class HiddenVolumeStorage
     if (keepNew) {
       await _commitAtNextLogId(
         (logId) => [
-          AppendLogOp(Ns.callLog, logId, _sk(jsonEncode(entry.toJson()))),
+          AppendLogOp(Ns.callLog, logId, _sk(jsonEncode(recorded.toJson()))),
           ?pending,
+          ?orderUpdate,
         ],
       );
-    } else if (pending != null) {
-      // A final ring time can put the result outside the visible window. Its
-      // siblings still need the correction; persist it BEFORE any eviction.
-      await _as.commit([pending]);
+    } else if (pending != null || orderUpdate != null) {
+      // Older results can fall outside this device's visible window. Persist
+      // their publication obligation and observed order before eviction.
+      await _as.commit([?pending, ?orderUpdate]);
     }
     if (doomed.isNotEmpty) {
       try {

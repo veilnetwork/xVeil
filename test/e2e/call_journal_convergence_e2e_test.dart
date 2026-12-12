@@ -45,8 +45,9 @@ void main() {
       Future<bool> has(E2eDevice reader, CallLogEntry entry) async {
         final rows = await reader.storage.callLogEntries();
         final visible = rows.where((row) => row.id == entry.id).singleOrNull;
-        return visible != null &&
-            jsonEncode(visible.toJson()) == jsonEncode(entry.toJson());
+        if (visible?.retentionOrder == null) return false;
+        final payload = visible!.toJson()..remove('order');
+        return jsonEncode(payload) == jsonEncode(entry.toJson());
       }
 
       CallLogEntry result(String id, Duration offset) => CallLogEntry(
@@ -59,6 +60,26 @@ void main() {
         durationSec: 75,
       );
 
+      await waitUntil(
+        () async =>
+            await a.storage.getSetting('call.sync.migrated.v1') == '1' &&
+            await b.storage.getSetting('call.sync.migrated.v1') == '1',
+        what: 'both linked journals finish their legacy publication pass',
+      );
+      final futureLegacyDate = Duration(days: 7300);
+      for (final device in [a, b]) {
+        for (var i = 0; i < kCallLogCap; i++) {
+          expect(
+            await device.storage.appendCallLogEntry(
+              result('legacy-${device.label}-$i', futureLegacyDate),
+              cap: kCallLogCap,
+            ),
+            isTrue,
+          );
+        }
+        expect(await device.storage.callLogEntries(), hasLength(kCallLogCap));
+      }
+
       for (final seconds in clockStandMagnitudes) {
         aOffset = Duration(seconds: -seconds);
         bOffset = Duration(seconds: seconds);
@@ -69,6 +90,15 @@ void main() {
           () async => await has(a, right) && await has(b, left),
           what: 'the two dated call results arrive at offsets ±${seconds}s',
         );
+        for (final entry in [left, right]) {
+          final own = (await a.storage.callLogEntries()).singleWhere(
+            (row) => row.id == entry.id,
+          );
+          final sibling = (await b.storage.callLogEntries()).singleWhere(
+            (row) => row.id == entry.id,
+          );
+          expect(own.retentionOrder, sibling.retentionOrder);
+        }
         E2eLog.line('CALL_HISTORY_CLOCK_OFFSET_PASS seconds=$seconds');
       }
 

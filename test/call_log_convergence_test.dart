@@ -145,13 +145,27 @@ void main() {
     final finalRecord = _entry();
     await sa.add(early);
     await sb.add(finalRecord);
-    await sa.addMirrored(finalRecord);
-    await sb.addMirrored(early);
+    await sa.addMirrored((await b.pendingCallLogSync()).single.entry);
+    await sb.addMirrored((await a.pendingCallLogSync()).single.entry);
     expect((await sa.list()).single.durationSec, 75);
     expect(
       (await sa.list()).single.toJson(),
       (await sb.list()).single.toJson(),
     );
+  });
+
+  test('a legacy revision keeps the already known position of the call', () async {
+    final storage = await _open();
+    addTearDown(storage.close);
+    final store = CallLogStore(storage);
+    await store.add(_entry(time: 2000, duration: 0, provisional: true));
+    final order = (await store.list()).single.retentionOrder;
+    expect(order, isNotNull);
+    await store.reconcileMirrored([_entry(time: 1000)]);
+    final result = (await store.list()).single;
+    expect(result.retentionOrder, order);
+    expect(result.atMs, 1000);
+    expect(result.durationSec, 75);
   });
 
   test(
