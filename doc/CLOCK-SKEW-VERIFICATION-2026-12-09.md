@@ -3967,3 +3967,20 @@ ahead on both launches. The system clock did not change. This covers a
 restart within the holdover interval on the same OS boot. It does not
 test a reboot or production witness independence. The test package was
 uninstalled and its process was absent afterward.
+
+### Post-checkpoint regression pass, 2026-12-13
+
+The first full run had one failure in the Windows audio-track channel
+test. Delaying mock registration by 100 ms reproduced a missing clearAll
+handler during singleton initialization. Registering the handler first
+and draining pending messages passed the delayed probe. With that test
+fix, the full macOS Flutter run passed 14,497 tests and skipped 256.
+
+Fourteen of those skipped cases were then run with three isolated
+Veil 0.12.1 Linux witnesses and the pinned macOS client libraries.
+All fourteen passed in 459 seconds. Each process had a native calendar
+offset of opposite sign at 120, 300, 1800, 3600, 86400, 31536000 and
+315360000 seconds. Each magnitude passed bidirectional text and call
+signaling and file checksum verification for distinct identities, plus
+linked-device history and restart. This suite checks call signaling only.
+The witness processes and client fleet exited after the suite.

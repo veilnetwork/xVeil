@@ -12,7 +12,6 @@ void main() {
   test(
     'Windows track capability uses verified native selection, not a fake label',
     () async {
-      final old = VideoPlayerWinPlatform.instance;
       var selected = 1, accept = true;
       messenger.setMockMethodCallHandler(channel, (call) async {
         switch (call.method) {
@@ -34,10 +33,15 @@ void main() {
         }
         throw PlatformException(code: 'unexpected');
       });
-      addTearDown(() {
+      // Reading the singleton for the first time sends clearAll in debug.
+      // Register its handler before that read and drain it within this test.
+      final old = VideoPlayerWinPlatform.instance;
+      addTearDown(() async {
         VideoPlayerWinPlatform.instance = old;
+        await messenger.platformMessagesFinished;
         messenger.setMockMethodCallHandler(channel, null);
       });
+      await messenger.platformMessagesFinished;
       VideoPlayerWinPlatform.instance = MethodChannelVideoPlayerWin();
       final player = WindowsVideoPlayer();
       expect(player.isAudioTrackSupportAvailable(), isTrue);
