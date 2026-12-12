@@ -3147,3 +3147,28 @@ The wire format is unchanged in this iteration. A legacy relay or node
 without configured witnesses still validates absolute timestamps with
 its local clock. A relative lifetime carried across hops, the timestamp
 of signed ratchet feedback, and key-rotation epochs remain separate work.
+
+### Relative lifetime across ordered relay sessions
+
+Ordered Forward records now carry an optional remaining lifetime in
+milliseconds, bounded by the original TTL. Each updated hop converts it
+to a local monotonic deadline. The source and relays deduct elapsed time
+before handing the record to the transport. This includes route discovery
+and waiting in the canonical session or an ordered child stream. A zero
+budget is discarded before creating a deduplication entry. Chunks and
+retries keep their existing local deadline across queue admission.
+
+The original fields stay on the wire for older readers. A legacy relay
+can apply its existing calendar validation and may strip the extension
+when forwarding. QUIC realtime datagrams retain their existing framing
+and calendar validation. The relative value controls local scheduling.
+It supplies no certificate time, identity proof or durable mailbox
+expiry. The receiver cannot measure time spent in transit before ingress
+from this field alone.
+
+The native relay fixture sends a signed application message through two
+updated relays with the legacy calendar field set ahead and behind by
+2 minutes, 1 hour, 1 day, 1 year and 10 years. It first presents the same
+envelope with a zero budget, then verifies delivery with a positive
+budget and Signed provenance. Separate fixtures verify expiry after
+queueing, legacy field preservation and unchanged realtime datagrams.
