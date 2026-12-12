@@ -3038,3 +3038,31 @@ The consumer checks of remote records and calendar-based epoch selection
 for derived mailbox keys remain separate from this publication fix. The
 same fixture demonstrates the consumer dependency by passing the wrong
 local wall time to the existing verifiers.
+
+### Witness time in certificate resolution and mailbox authentication
+
+The IPC, proxy and mailbox resolvers share the node's configured witness
+source. Async lookups can refresh the sample, and synchronous cache reads
+require an existing sample that remains fresh across suspend. The resolver
+checks the complete interval against the signed document, certificate and
+delegation windows. Cache entries retain their effective activation and
+expiry. The shared authorization floor still fences a newer revocation
+before a certificate is returned, and a cold persistent store with no
+witness sample preserves its bounded records for verification on use.
+
+Offline mail uses the verified calendar for the sender document, signed
+envelope date and freshness check. Sealing dates the envelope from the
+same clock used to resolve the recipient's certificate. A missing quorum
+returns a retryable mailbox outcome.
+
+On the local runtime stand, key publication, resolution, a cached
+per-device read and an authenticated mailbox round trip use a calendar
+ten years ahead of and behind the host. A warm-cache test exercises both
+boundaries by extending the witness interval outside the signed window.
+A valid local certificate is refused by both the synchronous and
+asynchronous lookups when the configured witnesses disagree.
+
+The calendar for derived ML-KEM key epochs and retired seed retention
+still needs to be corrected independently. Live frame authentication
+and other callers of the synchronous device proof policy have separate
+clock inputs.
