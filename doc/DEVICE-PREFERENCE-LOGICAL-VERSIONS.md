@@ -90,8 +90,13 @@ of records is not treated as a usable state by silently truncating history.
    An earlier-format receipt can freeze that writer but cannot approve a v4
    rotation. During the cut a writer can still queue new choices in the
    immediate predecessor, and adoption replays the latest signed choice.
-   Choices first discovered more than one generation later, roster changes,
-   and retention of retired proof journals still need explicit handling.
+   Replay also follows the signed predecessor chain when a choice first
+   arrives more than one generation later. It checks each checkpoint and
+   writer receipt. A carried row names its original journal when the source
+   is beyond the immediate predecessor, so sequences from different journals
+   are never directly compared. A newer decision by the same writer stops
+   replay from older journals. Roster changes and eventual retention of the
+   retired proof journals still need explicit handling.
 2. The stand uses a separately signed device-manifest version (4) for causal
    preferences. A version 2 device registry can prepare a candidate only after
    every member has signed a seal naming version 4 for each exact current
@@ -188,3 +193,6 @@ in the new registry.
 The repeat-rotation stand covers a restored device with a missing predecessor,
 earlier-format receipts, and an author returning with a choice made in the
 sealed registry after the next device already adopted its successor.
+It also replays two choices signed in the original registry after two
+successions, keeps their original display dates, and verifies that the
+late copy cannot overwrite the writer's intervening choice in a newer journal.

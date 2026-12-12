@@ -16585,6 +16585,9 @@ void main() {
       await seal(first);
       await seal(second);
       await share(second, first, old);
+      final oldCopy = await device(bob, base - decade);
+      await share(first, oldCopy, old);
+      expect(await oldCopy.adoptDeviceGroup(old), isTrue);
       final causal = (await first.prepareDraftCausalDeviceGroup(sovereign))!;
       await share(first, second, causal);
       expect(await first.adoptDeviceGroup(causal), isTrue);
@@ -16636,6 +16639,57 @@ void main() {
         'show_reactions': '0',
       });
       expect(await second.adoptDeviceGroup(causal), isFalse);
+
+      Future<void> deliverLate(String key, String value, int date) async {
+        expect(
+          await oldCopy.postDeviceEvent(
+            DeviceSyncEvent(
+              kind: DeviceSyncKind.settingSet,
+              key: key,
+              tsMs: date,
+              payload: {'v': value},
+            ),
+          ),
+          isTrue,
+        );
+        await share(oldCopy, second, old);
+      }
+
+      await deliverLate('show_reactions', '1', base - decade);
+      final delayed = await second.devicePreferenceCausalState(
+        'show_reactions',
+      );
+      expect(delayed.admittedCount, 2);
+      expect(delayed.winner?.change.sourceGroup, old.hex);
+      expect(delayed.winner?.change.value, '1');
+      await share(second, first, next);
+      expect(
+        (await first.causalPresentationSettings())?.values['show_reactions'],
+        '1',
+      );
+      await share(oldCopy, second, old);
+      expect(
+        (await second.devicePreferenceCausalState(
+          'show_reactions',
+        )).admittedCount,
+        2,
+      );
+      final earlierDate =
+          base - decade - const Duration(hours: 1).inMilliseconds;
+      await deliverLate('show_reactions', '0', earlierDate);
+      final rollback = await second.devicePreferenceCausalState(
+        'show_reactions',
+      );
+      expect(rollback.admittedCount, 3);
+      expect(rollback.winner?.change.sourceGroup, old.hex);
+      expect(rollback.winner?.change.value, '0');
+      expect(rollback.winner?.change.displayDateMs, earlierDate);
+
+      await deliverLate('locale', 'de', earlierDate);
+      expect(
+        (await second.causalPresentationSettings())?.values['locale'],
+        'pt',
+      );
     },
   );
 

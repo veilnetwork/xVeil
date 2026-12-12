@@ -21,6 +21,7 @@ final class DevicePreferenceChange {
     required this.displayDateMs,
     this.afterCheckpoint,
     this.sourceSeq,
+    this.sourceGroup,
     Map<String, LegacyPreferenceHead>? legacyHeads,
   }) : parents = List.unmodifiable(
          (parents.take(maxParents + 1).toList()..sort()),
@@ -36,6 +37,8 @@ final class DevicePreferenceChange {
             (afterCheckpoint != null ||
                 this.parents.isEmpty ||
                 !isAcceptableWireSeq(sourceSeq!))) ||
+        (sourceGroup != null &&
+            (sourceSeq == null || !_hash.hasMatch(sourceGroup!))) ||
         this.parents.length > maxParents ||
         this.parents.toSet().length != this.parents.length ||
         this.parents.any((id) => !_hash.hasMatch(id))) {
@@ -81,6 +84,8 @@ final class DevicePreferenceChange {
   final int displayDateMs;
   final String? afterCheckpoint;
   final int? sourceSeq;
+  // Absent for the original one-hop format, where the manifest supplies it.
+  final String? sourceGroup;
   final Map<String, LegacyPreferenceHead>? legacyHeads;
 
   String toBody() {
@@ -99,6 +104,7 @@ final class DevicePreferenceChange {
         'parents': parents,
         if (afterCheckpoint != null) 'after': afterCheckpoint,
         if (sourceSeq != null) 'sourceSeq': sourceSeq,
+        if (sourceGroup != null) 'sourceGroup': sourceGroup,
         if (heads != null)
           'legacy': {
             for (final author in heads.keys.toList()..sort())
@@ -135,11 +141,15 @@ final class DevicePreferenceChange {
       final queued = data['k'] == 'preferenceQueued';
       final checkpoint = payload['after'];
       final carried = payload.containsKey('sourceSeq');
+      final hasSourceGroup = payload.containsKey('sourceGroup');
       final baseline = data['k'] == _baselineKind;
       final sourceSeq = payload['sourceSeq'];
-      if (payload.length != (queued || carried || baseline ? 3 : 2) ||
+      final sourceGroup = payload['sourceGroup'];
+      final fields = queued || carried || baseline ? 3 : 2;
+      if (payload.length != fields + (hasSourceGroup ? 1 : 0) ||
           (queued && checkpoint is! String) ||
           (carried && sourceSeq is! int) ||
+          (hasSourceGroup && (!carried || sourceGroup is! String)) ||
           value is! String ||
           parents is! List ||
           parents.length > maxParents ||
@@ -173,6 +183,7 @@ final class DevicePreferenceChange {
         displayDateMs: data['ts'] as int,
         afterCheckpoint: queued ? checkpoint as String : null,
         sourceSeq: carried ? sourceSeq as int : null,
+        sourceGroup: sourceGroup as String?,
         legacyHeads: heads,
       );
       return (!queued && !carried && !baseline) || change.toBody() == body
