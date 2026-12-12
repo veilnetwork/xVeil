@@ -410,6 +410,7 @@ void main() async {
           () => within(sourceKey, find.byType(BottomSheet)).evaluate().isEmpty,
           'source sends its snapshot after the actual target restart',
         );
+        E2eLog.line('QR_UI_SNAPSHOT_SENT');
         await _finishWithFrames(
           tester,
           () => waitUntil(
@@ -417,22 +418,24 @@ void main() async {
             what: 'target adopts the device group after the one-QR ceremony',
           ),
         );
-        expect(
-          await tester.runAsync(a.groups!.deviceGroupIdHex),
-          await tester.runAsync(b.groups!.deviceGroupIdHex),
-        );
-        for (final device in [a, b]) {
-          final roster = await tester.runAsync(
-            () async => {
+        E2eLog.line('QR_UI_GROUP_ADOPTED');
+        await _finishWithFrames(tester, () async {
+          expect(
+            await a.groups!.deviceGroupIdHex(),
+            await b.groups!.deviceGroupIdHex(),
+          );
+          for (final device in [a, b]) {
+            final roster = {
               ...await device.groups!.addressableOwnDevices(),
               await device.groups!.resolveMyDevice(),
-            },
-          );
-          expect(roster, {
-            sourceDevice,
-            targetDevice,
-          }, reason: 'the roster contains exactly the two physical devices');
-        }
+            };
+            expect(
+              roster,
+              {sourceDevice, targetDevice},
+              reason: 'the roster contains exactly the two physical devices',
+            );
+          }
+        });
         await _finishWithFrames(
           tester,
           () => waitUntil(
