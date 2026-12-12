@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 
+import 'chat.dart' show isAcceptableWireSeq;
 import 'group.dart' show SpaceManifest;
 import 'group_message.dart';
 
@@ -17,6 +18,7 @@ final class DevicePreferenceChange {
     required Iterable<String> parents,
     required this.displayDateMs,
     this.afterCheckpoint,
+    this.sourceSeq,
   }) : parents = List.unmodifiable(
          (parents.take(maxParents + 1).toList()..sort()),
        ) {
@@ -24,6 +26,10 @@ final class DevicePreferenceChange {
         !_validDate(displayDateMs) ||
         (afterCheckpoint != null &&
             (this.parents.isNotEmpty || !_hash.hasMatch(afterCheckpoint!))) ||
+        (sourceSeq != null &&
+            (afterCheckpoint != null ||
+                this.parents.isEmpty ||
+                !isAcceptableWireSeq(sourceSeq!))) ||
         this.parents.length > maxParents ||
         this.parents.toSet().length != this.parents.length ||
         this.parents.any((id) => !_hash.hasMatch(id))) {
@@ -54,6 +60,7 @@ final class DevicePreferenceChange {
   final List<String> parents;
   final int displayDateMs;
   final String? afterCheckpoint;
+  final int? sourceSeq;
 
   String toBody() => jsonEncode({
     'v': 2,
@@ -64,6 +71,7 @@ final class DevicePreferenceChange {
       'value': value,
       'parents': parents,
       if (afterCheckpoint != null) 'after': afterCheckpoint,
+      if (sourceSeq != null) 'sourceSeq': sourceSeq,
     },
   });
 
@@ -89,8 +97,11 @@ final class DevicePreferenceChange {
       final value = payload['value'];
       final queued = data['k'] == 'preferenceQueued';
       final checkpoint = payload['after'];
-      if (payload.length != (queued ? 3 : 2) ||
+      final carried = payload.containsKey('sourceSeq');
+      final sourceSeq = payload['sourceSeq'];
+      if (payload.length != (queued || carried ? 3 : 2) ||
           (queued && checkpoint is! String) ||
+          (carried && sourceSeq is! int) ||
           value is! String ||
           parents is! List ||
           parents.length > maxParents ||
@@ -103,8 +114,9 @@ final class DevicePreferenceChange {
         parents: parents.cast<String>(),
         displayDateMs: data['ts'] as int,
         afterCheckpoint: queued ? checkpoint as String : null,
+        sourceSeq: carried ? sourceSeq as int : null,
       );
-      return !queued || change.toBody() == body ? change : null;
+      return (!queued && !carried) || change.toBody() == body ? change : null;
     } catch (_) {
       return null;
     }
@@ -201,6 +213,18 @@ final class DevicePreferenceCausalState {
     }
     return missing.isEmpty;
   }
+
+  /// Registry minting signs every copied revision under one writer. A
+  /// frontier row signed by that writer bounds their copied sequence.
+  bool isCopiedRevision(
+    AdmittedDevicePreferenceRevision revision,
+    List<String> copiedFrontier,
+  ) => _admittedOrder.any(
+    (row) =>
+        row.author == revision.author &&
+        row.seq >= revision.seq &&
+        copiedFrontier.contains(row.id),
+  );
 
   /// A sovereign group recreation re-signs every carried row under its new
   /// group and writer. Migrate ancestors first, then concurrent tips in
@@ -411,6 +435,102 @@ final class DevicePreferenceCheckpointProposal {
         frontier: frontier,
         signature: signature,
       );
+}
+
+/// Owner-signed equivalence between a source checkpoint and the new
+/// registry's copied frontier. It is scoped to one preference and migration.
+final class DevicePreferenceHandoff {
+  DevicePreferenceHandoff({
+    required this.sourceGroup,
+    required this.targetGroup,
+    required this.key,
+    required this.checkpoint,
+    required Iterable<String> targetFrontier,
+    Uint8List? signature,
+  }) : targetFrontier = List.unmodifiable(
+         targetFrontier.take(DevicePreferenceChange.maxParents + 1).toList()
+           ..sort(),
+       ),
+       _signature = Uint8List.fromList(signature ?? const []) {
+    final hash = DevicePreferenceChange._hash;
+    if (!hash.hasMatch(sourceGroup) ||
+        !hash.hasMatch(targetGroup) ||
+        sourceGroup == targetGroup ||
+        !hash.hasMatch(checkpoint) ||
+        !DevicePreferenceChange.presentationKeys.contains(key) ||
+        this.targetFrontier.isEmpty ||
+        this.targetFrontier.length > DevicePreferenceChange.maxParents ||
+        this.targetFrontier.toSet().length != this.targetFrontier.length ||
+        !this.targetFrontier.every(hash.hasMatch) ||
+        _signature.length >
+            DevicePreferenceCheckpointProposal.maxSignatureBytes) {
+      throw const FormatException('invalid device preference handoff');
+    }
+  }
+
+  final String sourceGroup;
+  final String targetGroup;
+  final String key;
+  final String checkpoint;
+  final List<String> targetFrontier;
+  final Uint8List _signature;
+  Uint8List get signature => Uint8List.fromList(_signature);
+
+  List<Object> get _fields => [
+    sourceGroup,
+    targetGroup,
+    key,
+    checkpoint,
+    targetFrontier,
+  ];
+
+  Uint8List canonicalBytes() => Uint8List.fromList(
+    utf8.encode(jsonEncode(['xveil-device-preference-handoff/1', ..._fields])),
+  );
+
+  String toBody() => jsonEncode({
+    'v': 2,
+    'k': 'preferenceHandoff',
+    'p': [..._fields, base64Encode(_signature)],
+  });
+
+  DevicePreferenceHandoff withSignature(Uint8List signature) =>
+      DevicePreferenceHandoff(
+        sourceGroup: sourceGroup,
+        targetGroup: targetGroup,
+        key: key,
+        checkpoint: checkpoint,
+        targetFrontier: targetFrontier,
+        signature: signature,
+      );
+
+  static DevicePreferenceHandoff? fromAdmittedRow(GroupMessage row) {
+    final body = row.body;
+    const max = DevicePreferenceCheckpointProposal.maxBodyBytes;
+    if (!body.startsWith('{"v":2,"k":"preferenceHandoff",') ||
+        body.length > max ||
+        utf8.encode(body).length > max ||
+        !_isPreferenceJournalRow(row)) {
+      return null;
+    }
+    try {
+      final fields = (jsonDecode(body) as Map)['p'] as List;
+      if (fields.length != 6 || fields[1] != row.groupId.hex) return null;
+      final handoff = DevicePreferenceHandoff(
+        sourceGroup: fields[0] as String,
+        targetGroup: fields[1] as String,
+        key: fields[2] as String,
+        checkpoint: fields[3] as String,
+        targetFrontier: (fields[4] as List).cast<String>(),
+        signature: base64Decode(fields[5] as String),
+      );
+      return handoff._signature.isNotEmpty && handoff.toBody() == body
+          ? handoff
+          : null;
+    } catch (_) {
+      return null;
+    }
+  }
 }
 
 /// One device acknowledges that it has independently validated the exact

@@ -19632,14 +19632,23 @@ class GroupService implements ArchiveGroups {
       // that reaches here without [ingestGroupEntry] must not validate rows
       // against a document still sitting unread in the same payload.
       if (value is Map) await learnPeerDocuments(value['docs']);
-      return _serialized(
-        NodeId.fromHex(gid),
+      final groupId = NodeId.fromHex(gid);
+      final merged = _serialized(
+        groupId,
         () => _ingestSnapshot(
           bundleJson,
           fromOwnDevice: fromOwnDevice,
           sender: sender,
         ),
       );
+      if (!debugCausalDeviceGroups ||
+          manifest is! Map ||
+          manifest['name'] != kDeviceGroupName) {
+        return merged;
+      }
+      final accepted = await merged;
+      if (accepted) await _replayDraftPreferenceHandoffs(sourceHint: groupId);
+      return accepted;
     } catch (_) {
       return false;
     }
@@ -22457,9 +22466,8 @@ class GroupService implements ArchiveGroups {
     return gid;
   }
 
-  /// Prepare an inert candidate from one source journal revision. Rebinding
-  /// the active pointer requires a separate handoff for queued choices,
-  /// including choices signed before a peer learns that the source retired.
+  /// Prepare an inert candidate and bind the translated preference
+  /// frontiers so the writers can later replay their own queued choices.
   @visibleForTesting
   Future<NodeId?> prepareDraftCausalDeviceGroup(
     SovereignGroupSigner sovereign,
@@ -22478,6 +22486,7 @@ class GroupService implements ArchiveGroups {
           !_sovereignMatches(manifest, sovereign)) {
         return null;
       }
+      final checkpoints = <String, DevicePreferenceCheckpointProposal>{};
       for (final key in DevicePreferenceChange.presentationKeys) {
         final state = key == firstKey
             ? first
@@ -22497,10 +22506,10 @@ class GroupService implements ArchiveGroups {
         );
         if (proof == null) return null;
         final receipts = _checkpointReceipts(bundle, folded, proof, admitted);
-        if (!receipts.allWritersSupportCausalDeviceGroup ||
-            receipts.queuedEdits.isNotEmpty) {
+        if (!receipts.allWritersSupportCausalDeviceGroup) {
           return null;
         }
+        checkpoints[key] = proof;
       }
       final credential = await localSovereignBundle();
       if (!current()) return null;
@@ -22509,7 +22518,7 @@ class GroupService implements ArchiveGroups {
         folded.state.members.values.map((member) => member.nodeId),
         encryptedSovereign: credential,
         migrateFrom: bundle,
-        causalPresentation: true,
+        preferenceHandoff: checkpoints,
       );
       return current() ? prepared?.bundle.manifest.groupId : null;
     });
@@ -22523,7 +22532,7 @@ class GroupService implements ArchiveGroups {
     Iterable<NodeId> devices, {
     required Uint8List? encryptedSovereign,
     GroupBundle? migrateFrom,
-    bool causalPresentation = false,
+    Map<String, DevicePreferenceCheckpointProposal>? preferenceHandoff,
   }) async {
     if (_disposed) throw StateError('device group service disposed');
     if (sovereign.algorithm != 'ed25519' && encryptedSovereign == null) {
@@ -22532,7 +22541,7 @@ class GroupService implements ArchiveGroups {
     }
     final gid = _randomGroupId();
     final causal =
-        causalPresentation ||
+        preferenceHandoff != null ||
         migrateFrom?.manifest.version == SpaceManifest.causalDeviceVersion;
     if (causal && migrateFrom == null) return null;
     final unsignedManifest = SpaceManifest(
@@ -22654,13 +22663,15 @@ class GroupService implements ArchiveGroups {
           if (change.afterCheckpoint == null) hasCausal = true;
         } else if (DevicePreferenceCheckpointProposal.fromBody(old.body) ==
                 null &&
-            DevicePreferenceCheckpointAck.fromBody(old.body) == null) {
+            DevicePreferenceCheckpointAck.fromBody(old.body) == null &&
+            DevicePreferenceHandoff.fromAdmittedRow(old) == null) {
           migratedMessages.add(resign(old, old.body));
         }
         // A checkpoint names its original group, exact control context,
         // and old frontier IDs. Re-signing the outer row cannot move that
         // proof to a new registry. Keep it only in the retired source.
       }
+      if (!hasCausal && preferenceHandoff != null) return null;
       if (hasCausal) {
         final admitted = await _messagesOfBundle(
           migrateFrom,
@@ -22691,7 +22702,11 @@ class GroupService implements ArchiveGroups {
             groupId: migrateFrom.manifest.groupId.hex,
           );
           final order = state.migrationOrder;
-          if (order == null) continue;
+          final checkpoint = preferenceHandoff?[key];
+          if (order == null) {
+            if (checkpoint != null) return null;
+            continue;
+          }
           final ids = <String, String>{};
           for (final revision in order) {
             final parents = <String>[];
@@ -22709,6 +22724,35 @@ class GroupService implements ArchiveGroups {
             final signed = resign(byId[revision.id]!, moved.toBody());
             migratedMessages.add(signed);
             ids[revision.id] = groupMessageHash(signed);
+          }
+          if (checkpoint != null) {
+            final frontier = <String>[];
+            for (final id in checkpoint.frontier) {
+              final moved = ids[id];
+              if (moved == null) return null;
+              frontier.add(moved);
+            }
+            final handoff = DevicePreferenceHandoff(
+              sourceGroup: checkpoint.groupId,
+              targetGroup: gid.hex,
+              key: key,
+              checkpoint: checkpoint.receiptId,
+              targetFrontier: frontier,
+            );
+            final signature = sovereign.sign(handoff.canonicalBytes());
+            if (!_verifyDevicePreferenceSignature(
+              manifest,
+              handoff.canonicalBytes(),
+              signature,
+            )) {
+              return null;
+            }
+            migratedMessages.add(
+              resign(
+                byId[checkpoint.winnerId]!,
+                handoff.withSignature(signature).toBody(),
+              ),
+            );
           }
         }
       }
@@ -22867,6 +22911,7 @@ class GroupService implements ArchiveGroups {
       () => _adoptDeviceGroupLocked(groupId),
     );
     if (!adopted) return false;
+    if (debugCausalDeviceGroups) await _replayDraftPreferenceHandoffs();
     try {
       await onDeviceGroupAdopted?.call();
     } catch (_) {
@@ -24272,6 +24317,170 @@ class GroupService implements ArchiveGroups {
     return latest;
   }
 
+  Future<void> _replayDraftPreferenceHandoffs({NodeId? sourceHint}) async {
+    for (final key in DevicePreferenceChange.presentationKeys) {
+      await replayDraftDevicePreferenceHandoff(key, sourceHint: sourceHint);
+    }
+  }
+
+  /// Carry this writer's queued edit from the previous registry, including a
+  /// row first seen after adoption. Submitted work is idempotent by the old
+  /// author's signed sequence, and a fresh choice in v4 supersedes it.
+  @visibleForTesting
+  Future<bool> replayDraftDevicePreferenceHandoff(
+    String key, {
+    NodeId? sourceHint,
+  }) async {
+    if (!debugCausalDeviceGroups) return false;
+    try {
+      if (await _storage.getSetting(_causalDevicePointer) == null) return false;
+      return await _withCurrentDevicePreferenceState(key, (
+            bundle,
+            folded,
+            state,
+            admitted,
+            current,
+          ) async {
+            final manifest = bundle.manifest;
+            final sourceId = manifest.previousDeviceGroup;
+            if (sourceId == null ||
+                (sourceHint != null && sourceHint != sourceId) ||
+                !state.isComplete ||
+                state.admittedCount >=
+                    DevicePreferenceCausalFold.maxRecordsPerSetting) {
+              return false;
+            }
+            DevicePreferenceHandoff? handoff;
+            for (final row in admitted) {
+              final candidate = DevicePreferenceHandoff.fromAdmittedRow(row);
+              if (candidate == null ||
+                  candidate.sourceGroup != sourceId.hex ||
+                  candidate.key != key ||
+                  !_verifyDevicePreferenceSignature(
+                    manifest,
+                    candidate.canonicalBytes(),
+                    candidate.signature,
+                  )) {
+                continue;
+              }
+              if (handoff != null &&
+                  !_listEquals(
+                    handoff.canonicalBytes(),
+                    candidate.canonicalBytes(),
+                  )) {
+                return false;
+              }
+              handoff = candidate;
+            }
+            if (handoff == null ||
+                !state.containsAllRevisions(handoff.targetFrontier)) {
+              return false;
+            }
+            final self = _signer.selfId.hex;
+            final latest = state.latestByAuthor(self);
+            final lastSourceSeq = latest?.change.sourceSeq;
+            if (latest != null &&
+                lastSourceSeq == null &&
+                !state.isCopiedRevision(latest, handoff.targetFrontier)) {
+              return false;
+            }
+            final fresh = _preferenceCheckpointForState(
+              manifest,
+              folded,
+              state,
+            );
+            final activeProof = fresh == null
+                ? null
+                : _currentStoredPreferenceCheckpoint(manifest, fresh, admitted);
+            if (activeProof != null &&
+                _checkpointReceipts(
+                  bundle,
+                  folded,
+                  activeProof,
+                  admitted,
+                ).sealedMembers.contains(self)) {
+              return false;
+            }
+
+            final source = await _readCurrentDevicePreferenceState(
+              sourceId,
+              key,
+              current,
+            );
+            if (source == null || !source.state.isComplete) return false;
+            final old = source.bundle.manifest;
+            if (old.owner != manifest.owner ||
+                old.signatureAlgorithm != manifest.signatureAlgorithm ||
+                !_listEquals(old.genesisPubKey, manifest.genesisPubKey)) {
+              return false;
+            }
+            final pending = _latestLocalQueuedPreference(
+              key,
+              source.state,
+              source.admitted,
+            );
+            if (pending == null ||
+                pending.seq <= (lastSourceSeq ?? -1) ||
+                pending.change.afterCheckpoint != handoff.checkpoint) {
+              return false;
+            }
+            final context = _preferenceControlContext(old, source.folded);
+            DevicePreferenceCheckpointProposal? checkpoint;
+            for (final row in source.admitted) {
+              final proof = DevicePreferenceCheckpointProposal.fromAdmittedRow(
+                row,
+              );
+              if (proof != null &&
+                  proof.key == key &&
+                  proof.controlContext == context &&
+                  proof.receiptId == handoff.checkpoint &&
+                  _verifyDevicePreferenceProposal(old, proof)) {
+                checkpoint = proof;
+                break;
+              }
+            }
+            if (checkpoint == null ||
+                !source.state.containsAllRevisions(checkpoint.frontier)) {
+              return false;
+            }
+            final receipts = _checkpointReceipts(
+              source.bundle,
+              source.folded,
+              checkpoint,
+              source.admitted,
+            );
+            if (!receipts.causalDeviceMembers.contains(self) ||
+                receipts.queuedEdits[self]?.seq != pending.seq) {
+              return false;
+            }
+            final change = DevicePreferenceChange(
+              key: key,
+              value: pending.change.value,
+              parents: lastSourceSeq == null
+                  ? handoff.targetFrontier
+                  : [latest!.id],
+              displayDateMs: pending.change.displayDateMs,
+              sourceSeq: pending.seq,
+            );
+            final body = change.toBody();
+            if (!current() || !await _postMessage(manifest.groupId, body)) {
+              return false;
+            }
+            final observed = await _readCurrentDevicePreferenceState(
+              manifest.groupId,
+              key,
+              current,
+            );
+            return observed != null &&
+                observed.state.isComplete &&
+                observed.state.latestByAuthor(self)?.change.toBody() == body;
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Carry a choice from a superseded checkpoint into the current draft graph
   /// while the signed membership/control context remains the same. Keep its
   /// original parents so edits unseen by its author stay concurrent.
@@ -24672,12 +24881,22 @@ class GroupService implements ArchiveGroups {
   bool _verifyDevicePreferenceProposal(
     SpaceManifest manifest,
     DevicePreferenceCheckpointProposal proposal,
+  ) => _verifyDevicePreferenceSignature(
+    manifest,
+    proposal.canonicalBytes(),
+    proposal.signature,
+  );
+
+  bool _verifyDevicePreferenceSignature(
+    SpaceManifest manifest,
+    Uint8List message,
+    Uint8List signature,
   ) => _signer.verifySovereign(
     algorithm: manifest.signatureAlgorithm!,
     nodeId: manifest.owner,
     publicKey: manifest.genesisPubKey,
-    message: proposal.canonicalBytes(),
-    signature: proposal.signature,
+    message: message,
+    signature: signature,
   );
 
   Future<T?> _withDevicePreferenceCheckpoint<T>(
@@ -24706,14 +24925,13 @@ class GroupService implements ArchiveGroups {
     return inspect(bundle, folded, proposal, admitted, current);
   });
 
-  DevicePreferenceCheckpointProposal? _preferenceCheckpointForState(
+  String _preferenceControlContext(
     SpaceManifest manifest,
     GroupFoldResult folded,
-    DevicePreferenceCausalState state,
   ) {
     final controlHashes = folded.accepted.map(controlEntryHash).toList()
       ..sort();
-    final context = crypto.sha256
+    return crypto.sha256
         .convert(
           utf8.encode(
             jsonEncode([
@@ -24724,12 +24942,17 @@ class GroupService implements ArchiveGroups {
           ),
         )
         .toString();
-    return DevicePreferenceCheckpointProposal.fromState(
-      state,
-      groupId: manifest.groupId.hex,
-      controlContext: context,
-    );
   }
+
+  DevicePreferenceCheckpointProposal? _preferenceCheckpointForState(
+    SpaceManifest manifest,
+    GroupFoldResult folded,
+    DevicePreferenceCausalState state,
+  ) => DevicePreferenceCheckpointProposal.fromState(
+    state,
+    groupId: manifest.groupId.hex,
+    controlContext: _preferenceControlContext(manifest, folded),
+  );
 
   Future<T?> _withCurrentDevicePreferenceState<T>(
     String key,

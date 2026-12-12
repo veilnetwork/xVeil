@@ -16173,9 +16173,22 @@ void main() {
         );
       }
       expect(
-        await primary.ingestSnapshot(await snapshot(secondary, source)),
+        await secondary.appendDraftDevicePreferenceRevision('locale', 'es'),
         isTrue,
       );
+      final delayedStore = FakeHvContainer().storage();
+      await delayedStore.open(password: 'pw', createIfMissing: true);
+      addTearDown(delayedStore.close);
+      final delayed = GroupService(
+        delayedStore,
+        _FakeSigner(bob),
+        debugCausalDeviceGroups: true,
+      )..debugWallClockMs = () => base + decade;
+      addTearDown(delayed.dispose);
+      final sealedSource = await snapshot(secondary, source);
+      expect(await delayed.ingestSnapshot(sealedSource), isTrue);
+      expect(await delayed.adoptDeviceGroup(source), isTrue);
+      expect(await primary.ingestSnapshot(sealedSource), isTrue);
       await primaryStore.storeFile(
         GroupService.kSovereignBundleSetting,
         newCredential,
@@ -16272,14 +16285,53 @@ void main() {
         (await secondary.devicePreferenceCausalState(
           'locale',
         )).winner?.change.value,
-        'ru',
+        'es',
+      );
+      final firstCarry = (await secondary.devicePreferenceCausalState(
+        'locale',
+      )).latestByAuthor(bob.hex)!;
+      expect(firstCarry.change.sourceSeq, isNotNull);
+      expect(firstCarry.change.displayDateMs, base - decade);
+      expect(await secondary.compactStateLogs(candidate), isNotNull);
+      await secondary.dispose();
+      final resumed = GroupService(
+        secondaryStore,
+        _FakeSigner(bob),
+        debugCausalDeviceGroups: true,
+      )..debugWallClockMs = () => base;
+      addTearDown(resumed.dispose);
+      expect(
+        await resumed.replayDraftDevicePreferenceHandoff('locale'),
+        isFalse,
       );
       expect(
-        await secondary.appendDraftDevicePreferenceRevision('locale', 'en'),
+        await delayed.appendDraftDevicePreferenceRevision('locale', 'de'),
+        isTrue,
+      );
+      final arrivingLate = await snapshot(delayed, source);
+      expect(await resumed.ingestSnapshot(arrivingLate), isTrue);
+      final late = await resumed.devicePreferenceCausalState('locale');
+      expect(late.winner?.change.value, 'de');
+      expect(late.winner?.change.parents, [firstCarry.id]);
+      expect(await resumed.ingestSnapshot(arrivingLate), isTrue);
+      expect(
+        (await resumed.devicePreferenceCausalState('locale')).admittedCount,
+        late.admittedCount,
+      );
+      expect(
+        await resumed.appendDraftDevicePreferenceRevision('locale', 'en'),
         isTrue,
       );
       expect(
-        (await secondary.devicePreferenceCausalState(
+        await delayed.appendDraftDevicePreferenceRevision('locale', 'it'),
+        isTrue,
+      );
+      expect(
+        await resumed.ingestSnapshot(await snapshot(delayed, source)),
+        isTrue,
+      );
+      expect(
+        (await resumed.devicePreferenceCausalState(
           'locale',
         )).winner?.change.value,
         'en',
@@ -16288,8 +16340,16 @@ void main() {
         await primary.appendDraftDevicePreferenceRevision('locale', 'fr'),
         isTrue,
       );
-      expect(await primary.prepareDraftCausalDeviceGroup(sovereign), isNull);
       expect(await primary.deviceGroupIdHex(), source.hex);
+      expect(await primary.adoptDeviceGroup(candidate), isTrue);
+      expect(
+        (await primary.devicePreferenceCausalState(
+          'locale',
+        )).winner?.change.value,
+        'fr',
+        reason:
+            'the minting writer can carry a choice after its copied baseline',
+      );
     },
   );
 
