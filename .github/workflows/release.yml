@@ -894,7 +894,6 @@ jobs:
             runner: windows-11-arm
             engine_asset: veil_media-win-arm64.dll
             msvc_arch: arm64
-            flutter_from_git: true
             # See scripts/cmake/aarch64-pc-windows-msvc.cmake: BoringSSL has no
             # assembly route on Windows for ARM64, and the crate that knows
             # that cannot reach its own answer on a native build.
@@ -925,28 +924,9 @@ jobs:
         shell: pwsh
         run: python -m unittest discover -s scripts -p test_aot_package_roots.py
 
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
-        if: ${{ !matrix.flutter_from_git }}
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-
-      # The arm64 route, same as the linux arm64 leg: the release ARCHIVES are
-      # x64-only, so the action above has nothing to download, while the SDK
-      # itself is a git repository and `precache` fetches this host's engine.
-      # Same pinned version, by tag, so both routes install the same Flutter.
-      - name: Flutter from git (no arm64 archive exists)
-        if: ${{ matrix.flutter_from_git }}
+      - name: Install pinned Flutter for Windows
         shell: bash
-        run: |
-          set -euo pipefail
-          git clone --depth 1 --branch "$FLUTTER_VERSION" \
-            https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
-          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
-          export PATH="$RUNNER_TEMP/flutter/bin:$PATH"
-          flutter --version
-          flutter precache --windows
-          flutter config --enable-windows-desktop
+        run: bash scripts/prepare-windows-flutter.sh
 
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
 
