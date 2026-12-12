@@ -16078,6 +16078,167 @@ void main() {
   );
 
   test(
+    'causal device manifest requires compatible seals from the whole roster',
+    () async {
+      final primaryStore = FakeHvContainer().storage();
+      final secondaryStore = FakeHvContainer().storage();
+      final legacyStore = FakeHvContainer().storage();
+      for (final storage in [primaryStore, secondaryStore, legacyStore]) {
+        await storage.open(password: 'pw', createIfMissing: true);
+        addTearDown(storage.close);
+      }
+      final base = DateTime.utc(2026, 12, 9).millisecondsSinceEpoch;
+      final decade = const Duration(days: 3650).inMilliseconds;
+      final primary = GroupService(
+        primaryStore,
+        _FakeSigner(owner),
+        debugCausalDeviceGroups: true,
+      )..debugWallClockMs = () => base + decade;
+      final secondary = GroupService(
+        secondaryStore,
+        _FakeSigner(bob),
+        debugCausalDeviceGroups: true,
+      )..debugWallClockMs = () => base - decade;
+      final legacy = GroupService(legacyStore, _FakeSigner(bob));
+      for (final service in [primary, secondary, legacy]) {
+        addTearDown(service.dispose);
+      }
+      expect(await primary.linkDevice(bob, sovereign: sovereign), isTrue);
+      final source = NodeId.fromHex((await primary.deviceGroupIdHex())!);
+      Future<String> snapshot(GroupService service, NodeId gid) async =>
+          service.snapshotJson((await service.load(gid))!);
+      expect(await primary.postPresentationSetting('locale', 'ru'), isTrue);
+      for (final (key, value) in [('locale', 'ru'), ('show_reactions', '0')]) {
+        expect(
+          await primary.appendDraftDevicePreferenceRevision(key, value),
+          isTrue,
+        );
+        expect(
+          await primary.appendDraftDevicePreferenceCheckpoint(key, sovereign),
+          isNotNull,
+        );
+        expect(
+          await primary.appendDraftDevicePreferenceCheckpointAck(
+            key,
+            sealCausalDeviceGroup: true,
+          ),
+          isTrue,
+        );
+      }
+      final sourceSnapshot = await snapshot(primary, source);
+      expect(await legacy.ingestSnapshot(sourceSnapshot), isTrue);
+      expect(await legacy.adoptDeviceGroup(source), isTrue);
+      expect(
+        await legacy.appendDraftDevicePreferenceCheckpointAck(
+          'locale',
+          sealCausalDeviceGroup: true,
+        ),
+        isFalse,
+      );
+      expect(await secondary.ingestSnapshot(sourceSnapshot), isTrue);
+      expect(await secondary.adoptDeviceGroup(source), isTrue);
+      for (final key in DevicePreferenceChange.presentationKeys) {
+        expect(
+          await secondary.appendDraftDevicePreferenceCheckpointAck(
+            key,
+            sealWrites: true,
+          ),
+          isTrue,
+        );
+      }
+      expect(
+        await primary.ingestSnapshot(await snapshot(secondary, source)),
+        isTrue,
+      );
+      final receipts = (await primary
+          .readDraftDevicePreferenceCheckpointReceipts('locale'))!;
+      expect(receipts.allWritersSealed, isTrue);
+      expect(receipts.allWritersSupportCausalDeviceGroup, isFalse);
+      expect(await primary.prepareDraftCausalDeviceGroup(sovereign), isNull);
+      for (final key in DevicePreferenceChange.presentationKeys) {
+        expect(
+          await secondary.appendDraftDevicePreferenceCheckpointAck(
+            key,
+            sealCausalDeviceGroup: true,
+          ),
+          isTrue,
+        );
+      }
+      expect(
+        await primary.ingestSnapshot(await snapshot(secondary, source)),
+        isTrue,
+      );
+      final candidate = (await primary.prepareDraftCausalDeviceGroup(
+        sovereign,
+      ))!;
+      expect(candidate, isNot(source));
+      expect(await primary.deviceGroupIdHex(), source.hex);
+      final wire = await snapshot(primary, candidate);
+      expect(
+        (await primary.load(candidate))!.manifest.version,
+        SpaceManifest.causalDeviceVersion,
+      );
+      expect(await legacy.ingestSnapshot(wire), isFalse);
+      expect(await legacy.deviceGroupIdHex(), source.hex);
+      final withDowngrade = jsonDecode(wire) as Map<String, dynamic>;
+      final manifest = withDowngrade['m'] as Map<String, dynamic>;
+      manifest['v'] = SpaceManifest.sovereignDeviceVersion;
+      expect(
+        await secondary.ingestSnapshot(jsonEncode(withDowngrade)),
+        isFalse,
+      );
+      manifest['v'] = '4';
+      expect(
+        await secondary.ingestSnapshot(jsonEncode(withDowngrade)),
+        isFalse,
+      );
+
+      expect(await secondary.ingestSnapshot(wire), isTrue);
+      expect(await secondary.adoptDeviceGroup(candidate), isTrue);
+      expect(await secondary.postPresentationSetting('locale', 'de'), isFalse);
+      final legacyEdit = DeviceSyncEvent(
+        kind: DeviceSyncKind.settingSet,
+        key: 'locale',
+        tsMs: base - decade,
+        payload: const {'v': 'de'},
+      );
+      expect(
+        await secondary.postMessage(candidate, legacyEdit.toBody()),
+        isFalse,
+      );
+      expect(
+        (await secondary.deviceSyncState()).containsKey((
+          DeviceSyncKind.settingSet,
+          'locale',
+        )),
+        isFalse,
+      );
+      expect(
+        (await secondary.devicePreferenceCausalState(
+          'locale',
+        )).winner?.change.value,
+        'ru',
+      );
+      expect(
+        await secondary.appendDraftDevicePreferenceRevision('locale', 'en'),
+        isTrue,
+      );
+      expect(
+        (await secondary.devicePreferenceCausalState(
+          'locale',
+        )).winner?.change.value,
+        'en',
+      );
+      expect(
+        await primary.appendDraftDevicePreferenceRevision('locale', 'fr'),
+        isTrue,
+      );
+      expect(await primary.prepareDraftCausalDeviceGroup(sovereign), isNull);
+      expect(await primary.deviceGroupIdHex(), source.hex);
+    },
+  );
+
+  test(
     'checkpoint receipts require each linked device after durable convergence',
     () async {
       final firstStore = _ControlledGroupWriteStorage();

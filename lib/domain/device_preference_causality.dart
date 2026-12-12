@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 
+import 'group.dart' show SpaceManifest;
 import 'group_message.dart';
 
 /// A versioned, calendar-independent payload for presentation preferences.
@@ -422,6 +423,7 @@ final class DevicePreferenceCheckpointAck {
     required this.key,
     required this.checkpointId,
     required this.sealsWrites,
+    required this.sealsCausalDeviceGroup,
   });
 
   final String groupId;
@@ -429,16 +431,19 @@ final class DevicePreferenceCheckpointAck {
   final String key;
   final String checkpointId;
   final bool sealsWrites;
+  final bool sealsCausalDeviceGroup;
 
   factory DevicePreferenceCheckpointAck.forProposal(
     DevicePreferenceCheckpointProposal proposal, {
     bool sealsWrites = false,
+    bool sealsCausalDeviceGroup = false,
   }) => DevicePreferenceCheckpointAck._(
     groupId: proposal.groupId,
     controlContext: proposal.controlContext,
     key: proposal.key,
     checkpointId: proposal.receiptId,
-    sealsWrites: sealsWrites,
+    sealsWrites: sealsWrites || sealsCausalDeviceGroup,
+    sealsCausalDeviceGroup: sealsCausalDeviceGroup,
   );
 
   bool matches(DevicePreferenceCheckpointProposal proposal) =>
@@ -455,6 +460,7 @@ final class DevicePreferenceCheckpointAck {
       'group': groupId,
       'context': controlContext,
       'checkpoint': checkpointId,
+      if (sealsCausalDeviceGroup) 'next': SpaceManifest.causalDeviceVersion,
     },
   });
 
@@ -477,7 +483,12 @@ final class DevicePreferenceCheckpointAck {
       final group = payload['group'];
       final context = payload['context'];
       final checkpoint = payload['checkpoint'];
-      if (payload.length != 3 ||
+      final causal = payload.containsKey('next');
+      if (payload.length != (causal ? 4 : 3) ||
+          (causal &&
+              (data['k'] != 'preferenceCheckpointSeal' ||
+                  payload['next'] is! int ||
+                  payload['next'] != SpaceManifest.causalDeviceVersion)) ||
           group is! String ||
           !DevicePreferenceChange._hash.hasMatch(group) ||
           context is! String ||
@@ -492,6 +503,7 @@ final class DevicePreferenceCheckpointAck {
         checkpointId: checkpoint,
         key: data['id'] as String,
         sealsWrites: data['k'] == 'preferenceCheckpointSeal',
+        sealsCausalDeviceGroup: causal,
       );
       return ack.toBody() == body ? ack : null;
     } catch (_) {
@@ -518,10 +530,12 @@ final class DevicePreferenceCheckpointReceipts {
     Set<String> required,
     Set<String> acknowledged,
     Set<String> sealed,
+    Set<String> causal,
     Map<String, ({int seq, DevicePreferenceChange change})> queued,
   ) : requiredMembers = Set.unmodifiable(required),
       acknowledgedMembers = Set.unmodifiable(acknowledged),
       sealedMembers = Set.unmodifiable(sealed),
+      causalDeviceMembers = Set.unmodifiable(causal),
       queuedEdits = Map.unmodifiable(queued);
 
   factory DevicePreferenceCheckpointReceipts.fromAdmittedRows({
@@ -532,6 +546,7 @@ final class DevicePreferenceCheckpointReceipts {
     final required = requiredMembers.toSet();
     final acknowledged = <String>{};
     final seals = <String, int>{};
+    final causal = <String>{};
     final expected = DevicePreferenceCheckpointAck.forProposal(
       proposal,
     ).toBody();
@@ -539,18 +554,27 @@ final class DevicePreferenceCheckpointReceipts {
       proposal,
       sealsWrites: true,
     ).toBody();
+    final causalSeal = DevicePreferenceCheckpointAck.forProposal(
+      proposal,
+      sealsCausalDeviceGroup: true,
+    ).toBody();
     for (final row in admitted) {
-      if (row.body != expected && row.body != expectedSeal) continue;
+      if (row.body != expected &&
+          row.body != expectedSeal &&
+          row.body != causalSeal) {
+        continue;
+      }
       final author = row.author.hex;
       if (required.contains(author) &&
           row.groupId.hex == proposal.groupId &&
           _isPreferenceJournalRow(row)) {
         acknowledged.add(author);
         final firstSeal = seals[author];
-        if (row.body == expectedSeal &&
+        if (row.body != expected &&
             (firstSeal == null || row.seq < firstSeal)) {
           seals[author] = row.seq;
         }
+        if (row.body == causalSeal) causal.add(author);
       }
     }
     final queued = <String, ({int seq, DevicePreferenceChange change})>{};
@@ -581,6 +605,7 @@ final class DevicePreferenceCheckpointReceipts {
       required,
       acknowledged,
       seals.keys.toSet(),
+      causal,
       queued,
     );
   }
@@ -589,6 +614,7 @@ final class DevicePreferenceCheckpointReceipts {
   final Set<String> requiredMembers;
   final Set<String> acknowledgedMembers;
   final Set<String> sealedMembers;
+  final Set<String> causalDeviceMembers;
   final Map<String, ({int seq, DevicePreferenceChange change})> queuedEdits;
 
   Set<String> get missingMembers =>
@@ -597,6 +623,9 @@ final class DevicePreferenceCheckpointReceipts {
   bool get allWritersSealed =>
       requiredMembers.isNotEmpty &&
       sealedMembers.length == requiredMembers.length;
+  bool get allWritersSupportCausalDeviceGroup =>
+      requiredMembers.isNotEmpty &&
+      causalDeviceMembers.length == requiredMembers.length;
 }
 
 /// Bounded causal graph, evaluated only over validated local journal rows.

@@ -139,6 +139,7 @@ class SpaceManifest {
   static const String sovereignDeviceKind = 'xveil.devices';
   static const int spaceVersion = 3;
   static const String spaceKind = 'xveil.space';
+  static const int causalDeviceVersion = 4;
 
   bool get isLegacyGroup => version == 1;
 
@@ -158,7 +159,7 @@ class SpaceManifest {
       signature.isNotEmpty;
 
   bool get isSovereignDevice =>
-      version == sovereignDeviceVersion &&
+      (version == sovereignDeviceVersion || version == causalDeviceVersion) &&
       kind == sovereignDeviceKind &&
       signatureAlgorithm != null &&
       signature.isNotEmpty;
@@ -244,7 +245,8 @@ class SpaceManifest {
     final version = j['v'] is int ? j['v'] as int : 1;
     if (version != 1 &&
         version != sovereignDeviceVersion &&
-        version != spaceVersion) {
+        version != spaceVersion &&
+        version != causalDeviceVersion) {
       return null;
     }
     final gid = j['gid'], owner = j['owner'];
@@ -268,8 +270,12 @@ class SpaceManifest {
         return null;
       }
       if (bundleHash != null && bundleHash.length != 32) return null;
-      if (version == 1 && pk.length != 32) return null;
-      if (version == sovereignDeviceVersion &&
+      if (version == 1 &&
+          (pk.length != 32 || j['kind'] == sovereignDeviceKind)) {
+        return null;
+      }
+      if ((version == sovereignDeviceVersion ||
+              version == causalDeviceVersion) &&
           (j['kind'] != sovereignDeviceKind ||
               j['alg'] is! String ||
               (j['alg'] as String).isEmpty ||

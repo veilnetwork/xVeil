@@ -87,11 +87,17 @@ of records is not treated as a usable state by silently truncating history.
    Activation still needs replay across the generation switch, explicit
    handling for changes of the roster, and a bounded replacement root and
    retention policy. The draft replays only within the same registry.
-2. Establish a compatible version boundary for the device group. Older clients
-   do not recognize the draft kind. The forward-compatible compactor keeps
-   unknown rows, but an older registry-recreation path can re-sign rows without
-   translating causal references. Continue the current v1 path until a verified migration/feature boundary is available;
-   do not silently place v2 above future legacy updates in a mixed group.
+2. The stand uses a separately signed device-manifest version (4) for causal
+   preferences. A version 2 device registry can prepare a candidate only after
+   every member has signed a seal naming version 4 for each exact current
+   preference checkpoint. Earlier seals do not attest support for that manifest.
+   The candidate keeps the existing active pointer and uses the ordinary
+   signed registry mint to carry logical revisions. Recipients with support
+   disabled refuse the version 4 manifest. Version 4 blocks calendar-ranked
+   presentation writes and filters old presentation payloads from application
+   reads and the incoming stream. Other device settings keep their own rules.
+   Production activation still requires an atomic pointer handoff, a rule for
+   late queued edits and protection against reverting to the retired registry.
 3. Integrate durable publication of a new revision with the signed journal's
    serialized writer. Compute its observed frontier from the current admitted
    state, not cached UI or a process calendar; only report success after the

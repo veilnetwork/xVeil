@@ -737,6 +737,7 @@ class GroupService implements ArchiveGroups {
     this.contentGrantDelay = const Duration(seconds: 4),
     this.myDevice,
     this.deviceSyncBatchBytes = 3500,
+    this.debugCausalDeviceGroups = false,
     SpaceObservability? observability,
     DateTime Function()? now,
     Future<BootSessionClock?> Function()? notificationBootClock,
@@ -756,6 +757,9 @@ class GroupService implements ArchiveGroups {
   final Storage _storage;
   final DateTime Function() _wallClock;
   final DelegationCalendarGuard _delegationCalendar;
+
+  @visibleForTesting
+  final bool debugCausalDeviceGroups;
 
   /// Row-byte budget for one device-history merge. The conservative default
   /// supports hosts without snapshot fragmentation. A host that sends through
@@ -3963,6 +3967,10 @@ class GroupService implements ArchiveGroups {
 
   bool _validManifest(SpaceManifest manifest) {
     if (manifest.isLegacyGroup) return manifest.genesisPubKey.length == 32;
+    if (manifest.version == SpaceManifest.causalDeviceVersion &&
+        !debugCausalDeviceGroups) {
+      return false;
+    }
     if (manifest.version == SpaceManifest.spaceVersion) {
       return manifest.isSpace && _signer.verifySpaceManifest(manifest);
     }
@@ -3983,6 +3991,15 @@ class GroupService implements ArchiveGroups {
       signature: manifest.signature,
     );
   }
+
+  static bool _isLegacyPresentationSetting(DeviceSyncEvent? event) =>
+      event != null &&
+      event.kind == DeviceSyncKind.settingSet &&
+      DevicePreferenceChange.presentationKeys.contains(event.key);
+
+  static bool _allowsDeviceJournalBody(SpaceManifest manifest, String body) =>
+      manifest.version != SpaceManifest.causalDeviceVersion ||
+      !_isLegacyPresentationSetting(DeviceSyncEvent.fromBody(body));
 
   bool _validSovereignBundle(
     SpaceManifest manifest,
@@ -12018,7 +12035,7 @@ class GroupService implements ArchiveGroups {
       return false;
     }
     final b = deviceBatch?.bundle ?? await load(groupId);
-    if (b == null) return false;
+    if (b == null || !_allowsDeviceJournalBody(b.manifest, body)) return false;
     final state = foldControlLog(
       owner: b.manifest.owner,
       entries: b.control,
@@ -17920,6 +17937,7 @@ class GroupService implements ArchiveGroups {
         continue;
       }
       if (!m.isEncrypted) {
+        if (!_allowsDeviceJournalBody(b.manifest, m.body)) continue;
         out.add(
           mediaExpired && m.attachment != null
               ? m.withMediaHiddenByRetention()
@@ -17928,7 +17946,8 @@ class GroupService implements ArchiveGroups {
         continue;
       }
       final materialized = await _materializeEncryptedMessage(b, m);
-      if (materialized != null) {
+      if (materialized != null &&
+          _allowsDeviceJournalBody(b.manifest, materialized.body)) {
         out.add(
           mediaExpired && materialized.attachment != null
               ? materialized.withMediaHiddenByRetention()
@@ -20764,7 +20783,8 @@ class GroupService implements ArchiveGroups {
         for (final m in fresh) {
           if (!committedHashes.contains(_messageHash(m))) continue;
           final materialized = await _materializeEncryptedMessage(committed, m);
-          if (materialized != null) {
+          if (materialized != null &&
+              _allowsDeviceJournalBody(man, materialized.body)) {
             _deviceIncomingCtl.add(materialized);
             streamed++;
           }
@@ -22419,6 +22439,64 @@ class GroupService implements ArchiveGroups {
     return gid;
   }
 
+  /// Prepare an inert candidate from one source journal revision. Rebinding
+  /// the active pointer requires a separate handoff for queued choices,
+  /// including choices signed before a peer learns that the source retired.
+  @visibleForTesting
+  Future<NodeId?> prepareDraftCausalDeviceGroup(
+    SovereignGroupSigner sovereign,
+  ) async {
+    if (!debugCausalDeviceGroups) return null;
+    const firstKey = 'locale';
+    return _withCurrentDevicePreferenceState(firstKey, (
+      bundle,
+      folded,
+      first,
+      admitted,
+      current,
+    ) async {
+      final manifest = bundle.manifest;
+      if (manifest.version != SpaceManifest.sovereignDeviceVersion ||
+          !_sovereignMatches(manifest, sovereign)) {
+        return null;
+      }
+      for (final key in DevicePreferenceChange.presentationKeys) {
+        final state = key == firstKey
+            ? first
+            : DevicePreferenceCausalFold.fold(
+                key,
+                admitted
+                    .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
+                    .whereType<AdmittedDevicePreferenceRevision>(),
+                groupId: manifest.groupId.hex,
+              );
+        final fresh = _preferenceCheckpointForState(manifest, folded, state);
+        if (fresh == null) return null;
+        final proof = _currentStoredPreferenceCheckpoint(
+          manifest,
+          fresh,
+          admitted,
+        );
+        if (proof == null) return null;
+        final receipts = _checkpointReceipts(bundle, folded, proof, admitted);
+        if (!receipts.allWritersSupportCausalDeviceGroup ||
+            receipts.queuedEdits.isNotEmpty) {
+          return null;
+        }
+      }
+      final credential = await localSovereignBundle();
+      if (!current()) return null;
+      final prepared = await _prepareSovereignDeviceGroup(
+        sovereign,
+        folded.state.members.values.map((member) => member.nodeId),
+        encryptedSovereign: credential,
+        migrateFrom: bundle,
+        causalPresentation: true,
+      );
+      return current() ? prepared?.bundle.manifest.groupId : null;
+    });
+  }
+
   /// Persist an inert candidate without consulting local owner readers or
   /// activating it. Recovery uses this while holding the publication queue.
   Future<({GroupBundle bundle, GroupState state})?>
@@ -22427,6 +22505,7 @@ class GroupService implements ArchiveGroups {
     Iterable<NodeId> devices, {
     required Uint8List? encryptedSovereign,
     GroupBundle? migrateFrom,
+    bool causalPresentation = false,
   }) async {
     if (_disposed) throw StateError('device group service disposed');
     if (sovereign.algorithm != 'ed25519' && encryptedSovereign == null) {
@@ -22440,7 +22519,11 @@ class GroupService implements ArchiveGroups {
       genesisPubKey: Uint8List.fromList(sovereign.publicKey),
       name: kDeviceGroupName,
       createdAtMs: _now(),
-      version: SpaceManifest.sovereignDeviceVersion,
+      version:
+          causalPresentation ||
+              migrateFrom?.manifest.version == SpaceManifest.causalDeviceVersion
+          ? SpaceManifest.causalDeviceVersion
+          : SpaceManifest.sovereignDeviceVersion,
       kind: SpaceManifest.sovereignDeviceKind,
       signatureAlgorithm: sovereign.algorithm,
       sovereignBundleHash: encryptedSovereign == null
@@ -23537,7 +23620,9 @@ class GroupService implements ArchiveGroups {
     if (_disposed) return [for (final _ in events) Future.value(false)];
     final pending = <Future<bool>>[];
     for (final item in events) {
-      if (presentation == null) _deviceOutgoingCtl.add(item.event);
+      if (presentation == null && !_isLegacyPresentationSetting(item.event)) {
+        _deviceOutgoingCtl.add(item.event);
+      }
       final done = Completer<bool>();
       _devicePostQueue.add((
         event: item.event,
@@ -23640,6 +23725,12 @@ class GroupService implements ArchiveGroups {
     List<DeviceSyncEvent>? presentationEvents;
     for (final item in batch) {
       var event = item.event;
+      final presentationSetting = _isLegacyPresentationSetting(event);
+      if (start.manifest.version == SpaceManifest.causalDeviceVersion &&
+          presentationSetting) {
+        results.add(false);
+        continue;
+      }
       if (item.presentation != null) {
         final rows = await _messagesOfBundle(
           draft.bundle,
@@ -23681,7 +23772,7 @@ class GroupService implements ArchiveGroups {
         deviceBatch: draft,
       );
       results.add(posted);
-      if (posted && item.presentation != null) {
+      if (posted && presentationSetting) {
         (presentationEvents ??= []).add(event);
       }
     }
@@ -24403,7 +24494,10 @@ class GroupService implements ArchiveGroups {
   Future<bool> appendDraftDevicePreferenceCheckpointAck(
     String key, {
     bool sealWrites = false,
+    bool sealCausalDeviceGroup = false,
   }) async {
+    if (sealCausalDeviceGroup && !debugCausalDeviceGroups) return false;
+    final seals = sealWrites || sealCausalDeviceGroup;
     try {
       return await _withCurrentDevicePreferenceState(key, (
             bundle,
@@ -24433,10 +24527,14 @@ class GroupService implements ArchiveGroups {
             final self = _signer.selfId.hex;
             if (!receipts.requiredMembers.contains(self)) return false;
             bool recorded(DevicePreferenceCheckpointReceipts view) =>
-                (sealWrites ? view.sealedMembers : view.acknowledgedMembers)
+                (sealCausalDeviceGroup
+                        ? view.causalDeviceMembers
+                        : seals
+                        ? view.sealedMembers
+                        : view.acknowledgedMembers)
                     .contains(self);
             if (recorded(receipts)) return true;
-            if (sealWrites) {
+            if (seals) {
               final pending = _latestLocalQueuedPreference(
                 key,
                 state,
@@ -24450,6 +24548,7 @@ class GroupService implements ArchiveGroups {
             final ack = DevicePreferenceCheckpointAck.forProposal(
               proof,
               sealsWrites: sealWrites,
+              sealsCausalDeviceGroup: sealCausalDeviceGroup,
             );
             if (!await _postMessage(
                   bundle.manifest.groupId,
