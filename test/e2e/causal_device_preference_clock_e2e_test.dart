@@ -3,6 +3,7 @@ library;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/crypto/blake3.dart';
 import 'package:xveil/domain/device_preference_causality.dart';
 import 'package:xveil/domain/device_sync.dart';
 import 'package:xveil/domain/group_message.dart';
@@ -153,14 +154,62 @@ void main() {
       final queued = (await b.readDraftDevicePreferenceCheckpointReceipts(
         'locale',
       ))!.queuedEdits[fleet.b.deviceNodeId.hex]!.change;
+      expect(await a.adoptDeviceGroup(candidate), isTrue);
+      expect(await b.deviceGroupIdHex(), legacy.hex);
+      final late = DeviceSyncEvent(
+        kind: DeviceSyncKind.msgPin,
+        key: a.selfId.hex,
+        tsMs: DateTime.now().add(offset).millisecondsSinceEpoch,
+        payload: {'v': '1'},
+      );
+      final arrived = a.deviceIncoming.firstWhere(
+        (row) => row.body == late.toBody(),
+      );
+      expect(await b.postDeviceEvent(late), isTrue);
+      final inherited = await arrived.timeout(const Duration(seconds: 20));
+      expect(inherited.groupId, legacy);
+      expect(NodeId(blake3Hash(inherited.authorPubKey)), fleet.b.deviceNodeId);
+      expect(
+        (await a.deviceSyncState())[(late.kind, late.key)]?.toBody(),
+        late.toBody(),
+      );
+      final unsent = DeviceSyncEvent(
+        kind: DeviceSyncKind.msgPin,
+        key: fleet.b.deviceNodeId.hex,
+        tsMs: late.tsMs,
+        payload: {'v': '2'},
+      );
+      expect(
+        await b.postMessage(legacy, unsent.toBody(), broadcast: false),
+        isTrue,
+      );
+      expect((await a.deviceSyncState())[(unsent.kind, unsent.key)], isNull);
       offset = Duration.zero;
 
-      expect(await a.adoptDeviceGroup(candidate), isTrue);
       expect(await a.broadcast(candidate, reseed: true), greaterThan(0));
       await waitUntil(
         () async => await b.deviceGroupIdHex() == candidate.hex,
         what:
             'B adopts the signed successor that matches its own durable seals',
+      );
+      expect(
+        (await b.deviceSyncState())[(late.kind, late.key)]?.toBody(),
+        late.toBody(),
+      );
+      expect(
+        (await a.deviceSyncRecords()).any(
+          (record) =>
+              record.event.toBody() == late.toBody() &&
+              record.author == inherited.author,
+        ),
+        isTrue,
+      );
+      expect(await a.pullFromMyDevices(), greaterThan(0));
+      await waitUntil(
+        () async =>
+            (await a.deviceSyncState())[(unsent.kind, unsent.key)]?.toBody() ==
+            unsent.toBody(),
+        what: 'the new journal pulls an unsent change from its predecessor',
       );
       await waitUntil(() async {
         final winner = (await a.devicePreferenceCausalState('locale')).winner;
@@ -216,6 +265,32 @@ void main() {
         }
         E2eLog.line('CAUSAL_PREFERENCE_OFFSET_PASS seconds=$seconds');
       }
+      await fleet.a.restart();
+      expect(await fleet.a.groups!.deviceGroupIdHex(), candidate.hex);
+      expect(
+        (await fleet.a.groups!.deviceSyncState())[(late.kind, late.key)]
+            ?.toBody(),
+        late.toBody(),
+      );
+      final restarted = fleet.a.groups!;
+      final owner = await restarted.openLocalSovereign(fleet.a.identity.phrase);
+      try {
+        expect(
+          await restarted.revokeDevice(fleet.b.deviceNodeId, sovereign: owner),
+          isTrue,
+        );
+      } finally {
+        owner.close();
+      }
+      expect(
+        await restarted.handleGroupSyncRequest(fleet.b.deviceNodeId, {
+          'sreq': 1,
+          'gid': legacy.hex,
+          'dv': fleet.b.deviceNodeId.hex,
+        }),
+        isFalse,
+      );
+      E2eLog.line('CAUSAL_PREDECESSOR_LATE_ROW_PASS');
     },
     skip: gate.skip,
   );

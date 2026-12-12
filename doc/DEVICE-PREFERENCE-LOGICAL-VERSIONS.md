@@ -240,5 +240,25 @@ snapshot, and succeeds after receiving its original signed receipt.
 
 This receive path is exercised with the existing causal-settings opt-in.
 A production transition still needs to initiate the owner-authorized cut,
-collect receipts, and safely carry other changes made in the predecessor
-while the devices are switching.
+collect receipts, and carry state across successive rotations and to devices
+that did not hold the signed predecessor.
+
+### Changes made while devices switch journals
+
+A device that already adopted the successor still accepts ordinary sync
+events from its immediate signed predecessor. Both journals must have the
+same sovereign key and include the actual signing device. A removal in the
+successor prevents that device from writing through or receiving catch-up
+from the predecessor. Incoming rows keep their original signatures and are
+available to the live bridge and to readers after restart. The ordinary
+device pull also asks eligible siblings for rows missing from that
+predecessor. One-off history requests, identity announcements and the
+legacy presentation values keep their existing separate paths.
+
+The two-device Veil stand verifies a live change on the old journal with
+the writer's app clock ten years behind, recovery of a second change whose
+initial broadcast was suppressed, availability after restart, and refusal
+to serve the predecessor to a removed device. It then verifies logical
+presentation changes in both directions across the configured offsets.
+The ordinary event fold still has its existing calendar rules. This change
+does not make the entire legacy device event vocabulary causal.
