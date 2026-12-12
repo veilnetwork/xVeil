@@ -6068,10 +6068,23 @@ class HiddenVolumeStorage
     // Idempotent on (author, seq). The caller (messaging) decides WHETHER to apply
     // a peer's clear (policy); this is the apply mechanism.
     final conv = peer.hex;
-    // One pass for two things: whether this slot is already taken, and the
-    // highest sequence OUR OWN stream has reached in this conversation.
+    // If every sender slot was already accounted for, exact tombstones
+    // suffice. A new id reusing an old number after a reset must survive
+    // even when the sender's clock is years behind. Never allocate from an
+    // unchecked remote ceiling. One temporary bit per local row at most.
     var ownCeiling = 0;
     final entries = await _messageLogEntries();
+    final ceiling = watermark[author] ?? 0;
+    final slots =
+        beforeLogId == null &&
+            !fromOwnDevice &&
+            author == conv &&
+            author != selfHex &&
+            ceiling > 0 &&
+            ceiling <= entries.length
+        ? Uint8List((ceiling + 7) ~/ 8)
+        : null;
+    var accounted = 0;
     for (final e in entries) {
       final m = jsonDecode(utf8.decode(e.payload)) as Map<String, dynamic>;
       if (m['c'] != conv || m['op'] == 'status' || m['op'] == 'sig') continue;
@@ -6085,6 +6098,20 @@ class HiddenVolumeStorage
         return; // this very clear — already applied
       }
       final sq = m['sq'];
+      if (slots != null &&
+          m['au'] == author &&
+          m['er'] != true &&
+          m['d'] != MessageDirection.outgoing.index &&
+          sq is int &&
+          sq > 0 &&
+          sq <= ceiling) {
+        final index = (sq - 1) >> 3;
+        final mask = 1 << ((sq - 1) & 7);
+        if ((slots[index] & mask) == 0) {
+          slots[index] |= mask;
+          accounted++;
+        }
+      }
       if (m['au'] == selfHex && sq is int && sq > ownCeiling) ownCeiling = sq;
     }
     // Also every slot we have ALLOCATED, whether or not a row survives at it —
@@ -6166,6 +6193,7 @@ class HiddenVolumeStorage
           'ownAt': ?ownAt,
           'wm': bounded,
           if (beforeLogId != null) 'consentedCut': true,
+          if (slots != null && accounted == ceiling) 'peerComplete': true,
         },
       }),
     );
@@ -9579,6 +9607,9 @@ class HiddenVolumeStorage
             () => <String, ({int seq, int at})>{},
           );
           wmRaw.forEach((au, hw) {
+            // The sender's entire prefix was present and scrubbed. Keep
+            // the other author's bounds and any older incomplete clears.
+            if (m['peerComplete'] == true && au == c && au == m['au']) return;
             if (au is String && hw is int && hw > (wm[au]?.seq ?? 0)) {
               wm[au] = (seq: hw, at: at);
             }

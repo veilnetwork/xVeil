@@ -3788,3 +3788,17 @@ A separate regression reproduced the loss of a pre-epoch post in an
 untouched chat. Both prepared batch insertion and log replay now require
 an actual clear before comparing timestamps. An ordinary post and a
 batched post with negative timestamps survive reopening.
+
+### Automatic direct clear with a complete sender stream
+
+A regression reproduced a lost post when the peer reused sequence one
+with a new id and a clock ten years behind. Automatic direct clears now
+record whether every sender slot through the agreed ceiling was accounted
+for. In that case the scrubbed ids suffice for that sender. The completeness
+check uses a temporary bitmap limited by the actual local log size. An
+additional reopen test verifies duplicate slot numbers cannot fill a gap.
+
+An incomplete stream still has the legacy timestamp heuristic for unseen
+posts. A reset that reuses a missing slot cannot be distinguished from an
+old delayed post by sequence alone. Earlier persisted clear events retain
+their old interpretation.

@@ -994,6 +994,58 @@ void main() {
       expect(await s.getSetting('msg.translation.v1:en:m3'), 'survives');
     });
 
+    test('duplicate positions cannot hide a missing sender slot', () async {
+      await incoming(1, 'old');
+      await s.appendMessage(
+        Message(
+          id: 'another-id',
+          conversationId: conv.hex,
+          direction: MessageDirection.incoming,
+          body: 'duplicate slot',
+          timestamp: DateTime.fromMillisecondsSinceEpoch(1000),
+          status: MessageStatus.delivered,
+          author: conv.hex,
+          seq: 1,
+        ),
+      );
+      await s.applyRemoteClear(conv, conv.hex, 3, {
+        conv.hex: 2,
+      }, selfHex: selfHex);
+      await s.close();
+      expect(await s.open(password: 'p'), isTrue);
+      await incoming(2, 'delayed');
+      expect(await s.loadMessages(conv.hex), isEmpty);
+    });
+
+    test(
+      'a fully received stream can restart behind the clearing clock',
+      () async {
+        await incoming(1, 'old');
+        await s.applyRemoteClear(conv, conv.hex, 2, {
+          conv.hex: 1,
+        }, selfHex: selfHex);
+        expect(await s.isMessageDeleted(conv.hex, 'm1'), isTrue);
+        await s.appendMessage(
+          Message(
+            id: 'new-id',
+            conversationId: conv.hex,
+            direction: MessageDirection.incoming,
+            body: 'new',
+            timestamp: DateTime.now().subtract(const Duration(days: 3650)),
+            status: MessageStatus.delivered,
+            author: conv.hex,
+            seq: 1,
+          ),
+        );
+        await s.close();
+        expect(await s.open(password: 'p'), isTrue);
+        expect((await s.loadMessages(conv.hex)).map((row) => row.id), [
+          'new-id',
+        ]);
+        expect(await s.isMessageDeleted(conv.hex, 'm1'), isTrue);
+      },
+    );
+
     test('born-clear: a message that arrives AFTER the clear but <= the '
         'watermark never surfaces (convergence on reordering)', () async {
       // The clear lands first (seq 2 watermark), with no messages present yet.
