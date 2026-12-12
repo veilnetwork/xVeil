@@ -86,6 +86,7 @@ env:
   FLUTTER_VERSION: '3.44.0'
   # Only manual RC builds carry this marker into their diagnostic/about version.
   XVEIL_RC_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_candidate && format('{0}', github.run_id) || '' }}
+  XVEIL_PUBLICATION_TIME: ${{ vars.XVEIL_PUBLICATION_TIME }}
   # Pinned rather than tracking master: this checkout ends up inside a shipped
   # library, and an unpinned dependency is a supply-chain decision made by
   # whoever pushed to it last.

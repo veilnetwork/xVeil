@@ -17,6 +17,8 @@ commands are spelled out here, mirroring BUILDING.md.
 
 from __future__ import annotations
 
+import ipaddress
+import json
 import os
 import platform
 import re
@@ -239,6 +241,46 @@ def _network_define() -> list[str]:
     if network not in ("prod", "testnet"):
         raise SystemExit(f"unknown XVEIL_NETWORK={network} (want prod|testnet)")
     return [f"--dart-define=XVEIL_NETWORK={network}"]
+
+
+def _publication_time_define() -> list[str]:
+    """Pass the deployment's public witness pins to Dart on each platform."""
+    raw = os.environ.get("XVEIL_PUBLICATION_TIME", "").strip()
+    if not raw:
+        return []
+    hex32 = re.compile(r"[0-9a-fA-F]{64}").fullmatch
+    try:
+        config = json.loads(raw)
+        if set(config) != {"scope", "witnesses"} or not hex32(config["scope"]):
+            raise ValueError
+        witnesses = config["witnesses"]
+        if not isinstance(witnesses, list) or len(witnesses) != 3:
+            raise ValueError
+        keys = set()
+        addresses = set()
+        for witness in witnesses:
+            if set(witness) != {"address", "public_key"}:
+                raise ValueError
+            key = witness["public_key"].lower()
+            if not hex32(key) or key == "0" * 64:
+                raise ValueError
+            endpoint = re.fullmatch(r"(\[[^\]]+\]|[^:]+):([0-9]{1,5})", witness["address"])
+            if endpoint is None:
+                raise ValueError
+            host, port = endpoint.groups()
+            address = ipaddress.ip_address(host.strip("[]"))
+            if (address.version == 6) != host.startswith("[") or not 1 <= int(port) <= 65535:
+                raise ValueError
+            keys.add(key)
+            addresses.add((address, int(port)))
+        if len(keys) != 3 or len(addresses) != 3:
+            raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise SystemExit(
+            "XVEIL_PUBLICATION_TIME requires a 32-byte hex scope and three "
+            "distinct public keys and literal IP:port witness endpoints"
+        ) from None
+    return ["--dart-define=XVEIL_PUBLICATION_TIME=" + json.dumps(config, separators=(",", ":"))]
 
 
 def _pubspec_version() -> str:
@@ -857,6 +899,7 @@ def _android(release: bool) -> list[Step]:
                     f"--dart-define=XVEIL_VERSION={_pubspec_version()}",
                     *_native_version_defines(),
                     *_network_define(),
+                    *_publication_time_define(),
                     # Both emit nothing unless the environment asks, and this
                     # was the one release path that could not be asked — Linux,
                     # macOS and iOS pass them on release and debug alike.
@@ -890,6 +933,7 @@ def _android(release: bool) -> list[Step]:
                     f"--dart-define=XVEIL_VERSION={_pubspec_version()}",
                     *_native_version_defines(),
                     *_network_define(),
+                    *_publication_time_define(),
                     # See _debug_hook_define: without this an APK comes up mute
                     # and /health answering nothing looks exactly like a node
                     # that failed to bootstrap, which is where the search goes.
@@ -1012,6 +1056,7 @@ def _linux(release: bool) -> list[Step]:
                 f"--dart-define=XVEIL_VERSION={_pubspec_version()}",
                 *_native_version_defines(),
                 *_network_define(),
+                *_publication_time_define(),
                 # See _debug_hook_define. This was called "the third host and
                 # the last one that was missing it" — it was not: the SIGNED
                 # macOS branch had never had it, and the ad-hoc script that
@@ -1103,6 +1148,7 @@ def _check_macos_bundle(config: str) -> None:
 
 def _macos(release: bool) -> list[Step]:
     _diagnostic_report_define(release)  # Validate the ad-hoc branch too.
+    _publication_time_define()
     config = "release" if release else "debug"
     whisper = _whisper_script("macos")
     steps = [
@@ -1141,6 +1187,7 @@ def _macos(release: bool) -> list[Step]:
                     f"--dart-define=XVEIL_VERSION={_pubspec_version()}",
                     *_native_version_defines(),
                     *_network_define(),
+                    *_publication_time_define(),
                     *_debug_hook_define(),
                     *_diagnostic_log_define(),
                     *_diagnostic_report_define(release),
@@ -1262,6 +1309,7 @@ def _ios(release: bool) -> list[Step]:
                     f"--dart-define=XVEIL_VERSION={_pubspec_version()}",
                     *_native_version_defines(),
                     *_network_define(),
+                    *_publication_time_define(),
                     # BOTH iOS branches, and neither had it. See
                     # _debug_hook_define: the file's own comment says iOS was
                     # a whole platform's worth of stand missing.
@@ -1282,6 +1330,7 @@ def _ios(release: bool) -> list[Step]:
                     f"--dart-define=XVEIL_VERSION={_pubspec_version()}",
                     *_native_version_defines(),
                     *_network_define(),
+                    *_publication_time_define(),
                     *_debug_hook_define(),
                     *_diagnostic_log_define(),
                     *_diagnostic_report_define(release),
@@ -1440,6 +1489,7 @@ def _windows(release: bool) -> list[Step]:
                 f"--dart-define=XVEIL_VERSION={_pubspec_version()}",
                 *_native_version_defines(),
                 *_network_define(),
+                *_publication_time_define(),
                 # The FOURTH platform to be missed by this, after Android,
                 # Linux and macOS — see _debug_hook_define. Without it a
                 # Windows stand has no hook and no way to gain one, and what

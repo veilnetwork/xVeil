@@ -3604,3 +3604,39 @@ linked device selected the physical owner address and delivered a journal
 update back to it. The tests also cover owner impersonation by a linked key,
 the same claim after the key is removed, conflicting potential routes, and
 fallback after a tombstone. System clocks were kept unchanged in that stand.
+
+### Confirm manually copied device codes through Veil
+
+A current joining device advertises support for the v2 offer. The code
+names the issuing and receiving device keys. After pasting or scanning
+it, the receiver sends a fresh challenge over Veil rendezvous and asks
+for a one-time return route. Each endpoint verifies the other device's
+signature. The issuer signs a grant only within its 30-minute elapsed
+window. The grant applies to the exact code, target and current request.
+A recorded response cannot authorize a different request. The source
+keeps the setup sheet open to answer and the receiver saves the usual
+boot-relative admission only after verification. Legacy codes retain
+their compatibility expiry rule.
+
+Two native macOS manual-link runs used opposing ten-year application
+offsets. Both exchanged the proof over relays and reached group adoption
+after restarting the target. The two directions exercised respectively
+history and messaging after reconnect, and journal delivery back to
+the physical owner. A LAN QR run under the same skew passed as well.
+The first ordinary relay send was admitted by the native carrier but
+did not reach the live pairing inbox, so the verified path uses the
+published rendezvous directly. The native test matrix passed all three
+cases and its processes exited. The six-file Flutter regression
+selection passed 660 tests with 48 skips. System clocks were unchanged.
+
+### Carry witness configuration into distribution builds
+
+The builder passes the deployment's public witness configuration to
+Android, Windows, Linux, macOS and iOS via `XVEIL_PUBLICATION_TIME`.
+The GitHub release workflow reads the same repository variable; an
+ad-hoc macOS build also accepts it from the environment. The build plan
+checks the scope and the three distinct addresses and public keys. Tests
+verify the configuration reaches the Flutter compiler as one argument.
+This does not provision witnesses. Real production endpoints and pins,
+and full acceptance across independently skewed device clocks, still
+need verification before release.

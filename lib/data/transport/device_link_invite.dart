@@ -89,6 +89,7 @@ class DeviceLinkInvite {
     required this.device,
     this.document,
     this.namesTheDevice = true,
+    this.supportsOnlineFreshness = false,
   });
 
   /// This device's OWN bootstrap invite — its transport key, nonce and
@@ -99,6 +100,7 @@ class DeviceLinkInvite {
   /// identity rather than a device. Kept because an older build's QR is exactly
   /// that, and the checks then have to fall back (see [isSelf]).
   final bool namesTheDevice;
+  final bool supportsOnlineFreshness;
 
   /// This device's signed identity document.
   ///
@@ -121,7 +123,7 @@ class DeviceLinkInvite {
   /// (enforced on the body alone, below), and the document is allowed the
   /// [kMaxEncodedDocumentChars] the native side would accept.
   static const maxUriChars =
-      BootstrapInvite.maxUriChars + kMaxEncodedDocumentChars;
+      BootstrapInvite.maxUriChars + kMaxEncodedDocumentChars + 5;
 
   /// The device's node id: what the device group holds and what delivery
   /// addresses. Meaningful only when [namesTheDevice].
@@ -133,7 +135,8 @@ class DeviceLinkInvite {
   String toUri() {
     final body = device.toUri().substring(BootstrapInvite.scheme.length);
     final doc = encodedLinkDocument(document);
-    return doc == null ? '$scheme$body' : '$scheme$body&doc=$doc';
+    return '$scheme$body${supportsOnlineFreshness ? '&pf=2' : ''}'
+        '${doc == null ? '' : '&doc=$doc'}';
   }
 
   /// Accepts BOTH spellings. A `veil:device?` URI names a device; a plain
@@ -159,8 +162,13 @@ class DeviceLinkInvite {
     // revocations in it.
     Uint8List? document;
     var seenDoc = false;
+    var supportsFreshness = false;
     final kept = <String>[];
     for (final part in body.split('&')) {
+      if (part == 'pf=2') {
+        supportsFreshness = true;
+        continue;
+      }
       final i = part.indexOf('=');
       if (!seenDoc && i > 0 && part.substring(0, i) == 'doc') {
         seenDoc = true;
@@ -174,6 +182,7 @@ class DeviceLinkInvite {
         '${BootstrapInvite.scheme}${kept.join('&')}',
       ),
       document: document,
+      supportsOnlineFreshness: supportsFreshness,
     );
   }
 
@@ -190,6 +199,7 @@ class DeviceLinkInvite {
   /// where at least one side is on an old build is refused rather than linked
   /// on an identifier that cannot tell them apart.
   bool isSelf({required NodeId myDeviceNodeId, required NodeId myIdentityId}) =>
-      namesTheDevice ? device.nodeId == myDeviceNodeId
+      namesTheDevice
+      ? device.nodeId == myDeviceNodeId
       : device.nodeId == myIdentityId;
 }

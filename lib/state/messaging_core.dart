@@ -34,6 +34,7 @@ import '../data/storage/local_notification_clock.dart';
 import '../data/storage/local_history_media_window.dart';
 import '../data/storage/message_batch_store.dart';
 import '../data/storage/message_rows_reader.dart';
+import '../data/transport/device_pairing_overlay.dart';
 import '../data/transport/veil_mailbox.dart' show MailboxPeerUnresolved;
 import '../data/transport/veil_transport.dart';
 import '../data/transport/stream_write_idle.dart';
@@ -417,6 +418,44 @@ class MessagingService {
   /// negotiator reads it to choose the media path — see [CallSignal] and the
   /// design doc's transport matrix (anon → onion, mixed → relay, direct → P2P).
   bool get isAnonymousIdentity => _anonymous;
+
+  DevicePairingOverlay? _devicePairingOverlay;
+  DevicePairingOverlay get devicePairingOverlay => _devicePairingOverlay ??=
+      DevicePairingOverlay(
+        sign: (bytes) async {
+          final toml = await _storage.loadNodeConfig();
+          if (toml == null || _disposed) {
+            throw StateError('device key unavailable');
+          }
+          return EmbeddedNode.signMessage(toml, bytes);
+        },
+        send: _sendPairingFreshness,
+      );
+
+  Future<void> _sendPairingFreshness(
+    NodeId destination,
+    String body, {
+    required int replyId,
+    required bool wantReply,
+    required bool Function() current,
+  }) async {
+    if (!current() || _disposed) return;
+    final wire = WireEnvelope(WireKind.deviceLinkFreshness, body).encode();
+    await _requireDurableRatchet();
+    await _reserveRatchetSendWindow(destination);
+    if (!current() || _disposed) return;
+    if (replyId != 0) {
+      await _transport.sendReply(replyId, wire);
+    } else if (wantReply) {
+      // The receiver may be behind NAT and has no contact session yet. Use its
+      // published rendezvous instead of probing for a direct alias, and carry
+      // a return route for the temporary identity at the other end.
+      await _transport.sendWithReply(destination, wire);
+    } else {
+      await _transport.send(destination, wire, anonymous: true);
+    }
+    await _persistRatchet('pairing');
+  }
 
   /// Set by the call service to receive inbound [WireKind.callSignal] frames
   /// (offer/answer/reject/cancel/busy/end/renegotiate/transportInfo). Fires only
@@ -5606,6 +5645,7 @@ class MessagingService {
   Future<void> _dispose() async {
     _fileActivity.dispose();
     _disposed = true; // stops transfer retry/serve work
+    _devicePairingOverlay?.close();
     _lastSeen.clear();
     final erasureWritesClosed = _deviceMirror.closeErasureWrites();
     final readStateClosed = _conversationAdmin.closeReadState();

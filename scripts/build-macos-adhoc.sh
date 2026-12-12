@@ -92,6 +92,11 @@ case "${XVEIL_DIAGNOSTICS:-}" in
     ;;
 esac
 
+PUBLICATION_TIME_DEFINE=()
+if [[ -n "${XVEIL_PUBLICATION_TIME:-}" ]]; then
+  PUBLICATION_TIME_DEFINE=(--dart-define=XVEIL_PUBLICATION_TIME="$XVEIL_PUBLICATION_TIME")
+fi
+
 echo "==> flutter config ($CONFIG, version=$VERSION)"
 PUB_ARGS=()
 if [[ "${XVEIL_AOT_PACKAGE_ROOTS_READY:-}" == "1" ]]; then
@@ -100,7 +105,8 @@ fi
 flutter build macos "--$CONFIG" --config-only "${PUB_ARGS[@]}" \
   --dart-define=XVEIL_VERSION="$VERSION" \
   --dart-define=XVEIL_VEIL_VERSION="$VEIL_BUILD_VERSION" \
-  --dart-define=XVEIL_HV_VERSION="$HV_BUILD_VERSION" "${HOOK_DEFINE[@]}" "${REPORT_DEFINE[@]}"
+  --dart-define=XVEIL_HV_VERSION="$HV_BUILD_VERSION" "${HOOK_DEFINE[@]}" \
+  "${REPORT_DEFINE[@]}" "${PUBLICATION_TIME_DEFINE[@]}"
 
 echo "==> xcodebuild (ad-hoc, no VPN entitlement)"
 # -derivedDataPath is NOT optional. Without it xcodebuild writes the app into

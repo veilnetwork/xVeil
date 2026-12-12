@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import '../core/ids.dart';
+import '../crypto/blake3.dart';
 import '../data/transport/bootstrap_invite.dart';
 import '../data/transport/device_link_invite.dart';
 
@@ -33,6 +35,63 @@ bool isSameDevice({
 NodeId? _optionalNodeId(String? hex) =>
     (hex == null || hex.isEmpty) ? null : NodeId.fromHex(hex);
 
+final class OnlineDeviceLinkOffer {
+  OnlineDeviceLinkOffer._(this.sourcePublicKey, this.recipient, this.nonce);
+
+  final Uint8List sourcePublicKey;
+  final NodeId recipient;
+  final String nonce;
+
+  static OnlineDeviceLinkOffer create(
+    Uint8List sourcePublicKey,
+    NodeId recipient,
+  ) {
+    final random = Random.secure();
+    final nonce = hexOfBytes(
+      Uint8List.fromList(List.generate(32, (_) => random.nextInt(256))),
+    );
+    return _validated(sourcePublicKey, recipient, nonce);
+  }
+
+  static OnlineDeviceLinkOffer parse(
+    Object? key,
+    Object? recipient,
+    Object? nonce,
+  ) {
+    if (key is! String ||
+        key.length != 64 ||
+        recipient is! String ||
+        recipient.length != 64 ||
+        nonce is! String) {
+      throw const FormatException('invalid online pairing offer');
+    }
+    return _validated(
+      NodeId.fromHex(key).bytes,
+      NodeId.fromHex(recipient),
+      nonce,
+    );
+  }
+
+  static OnlineDeviceLinkOffer _validated(
+    Uint8List key,
+    NodeId recipient,
+    String nonce,
+  ) {
+    if (key.length != 32 || !RegExp(r'^[0-9a-f]{64}$').hasMatch(nonce)) {
+      throw const FormatException('invalid online pairing offer');
+    }
+    return OnlineDeviceLinkOffer._(Uint8List.fromList(key), recipient, nonce);
+  }
+
+  NodeId get sourceDevice => NodeId(blake3Hash(sourcePublicKey));
+
+  Map<String, String> toParams() => {
+    'pk': hexOfBytes(sourcePublicKey),
+    'to': recipient.hex,
+    'n': nonce,
+  };
+}
+
 /// Short, public QR token that authorizes one explicit device-group adoption.
 /// The encrypted sovereign bundle itself is NOT in the QR: it travels in the
 /// durable group snapshot and is pinned by [manifestHash].
@@ -45,6 +104,7 @@ class DeviceLinkToken {
     required this.expiresAtMs,
     this.sourceDevice,
     this.document,
+    this.onlineOffer,
   });
 
   final NodeId groupId;
@@ -73,6 +133,7 @@ class DeviceLinkToken {
   /// trusted, and it is the only way out of the deadlock where the merge that
   /// would let the two reach each other is itself a message between them.
   final Uint8List? document;
+  final OnlineDeviceLinkOffer? onlineOffer;
 
   static const _scheme = 'veil';
   static const _path = 'xveil-device';
@@ -97,7 +158,7 @@ class DeviceLinkToken {
     scheme: _scheme,
     path: _path,
     queryParameters: {
-      'v': '1',
+      'v': onlineOffer == null ? '1' : '2',
       'gid': groupId.hex,
       'src': source.hex,
       'mh': base64Url.encode(manifestHash).replaceAll('=', ''),
@@ -105,6 +166,7 @@ class DeviceLinkToken {
       'invite': sourceInvite.toUri(),
       'sd': ?sourceDevice?.hex,
       'doc': ?_encodedDocument,
+      ...?onlineOffer?.toParams(),
     },
   ).toString();
 
@@ -115,7 +177,7 @@ class DeviceLinkToken {
   String? get _encodedDocument => encodedLinkDocument(document);
 
   Map<String, dynamic> toJson() => {
-    'v': 1,
+    'v': onlineOffer == null ? 1 : 2,
     'gid': groupId.hex,
     'src': source.hex,
     'mh': base64.encode(manifestHash),
@@ -123,12 +185,15 @@ class DeviceLinkToken {
     'invite': sourceInvite.toUri(),
     'sd': ?sourceDevice?.hex,
     'doc': ?_encodedDocument,
+    ...?onlineOffer?.toParams(),
   };
 
   static DeviceLinkToken? fromJson(Object? value) {
     if (value is! Map) return null;
     try {
-      if (value['v'] != 1 ||
+      final version = value['v'];
+      if ((version != 1 && version != 2) ||
+          (version == 1 && ['pk', 'to', 'n'].any(value.containsKey)) ||
           value['gid'] is! String ||
           value['src'] is! String ||
           value['mh'] is! String ||
@@ -146,6 +211,9 @@ class DeviceLinkToken {
             ? NodeId.fromHex(value['sd'] as String)
             : null,
         document: decodedLinkDocument(value['doc']),
+        onlineOffer: version == 2
+            ? OnlineDeviceLinkOffer.parse(value['pk'], value['to'], value['n'])
+            : null,
       );
     } catch (_) {
       return null;
@@ -158,9 +226,12 @@ class DeviceLinkToken {
       throw const FormatException('device-link token too large');
     }
     final uri = Uri.parse(text);
+    final version = uri.queryParameters['v'];
     if (uri.scheme != _scheme ||
         uri.path != _path ||
-        uri.queryParameters['v'] != '1') {
+        (version != '1' && version != '2') ||
+        (version == '1' &&
+            ['pk', 'to', 'n'].any(uri.queryParameters.containsKey))) {
       throw const FormatException('not an xVeil device-link token');
     }
     try {
@@ -185,6 +256,13 @@ class DeviceLinkToken {
         expiresAtMs: exp,
         sourceDevice: _optionalNodeId(uri.queryParameters['sd']),
         document: decodedLinkDocument(uri.queryParameters['doc']),
+        onlineOffer: version == '2'
+            ? OnlineDeviceLinkOffer.parse(
+                uri.queryParameters['pk'],
+                uri.queryParameters['to'],
+                uri.queryParameters['n'],
+              )
+            : null,
       );
     } catch (e) {
       if (e is FormatException) rethrow;
@@ -200,10 +278,12 @@ class DeviceLinkToken {
     required int expiresAtMs,
     NodeId? sourceDevice,
     Uint8List? document,
+    OnlineDeviceLinkOffer? onlineOffer,
   }) {
     if (manifestHash.length != 32 ||
         sourceInvite.nodeId != source ||
-        expiresAtMs <= 0) {
+        expiresAtMs <= 0 ||
+        (onlineOffer != null && onlineOffer.sourceDevice != sourceDevice)) {
       throw const FormatException('invalid xVeil device-link binding');
     }
     return DeviceLinkToken(
@@ -214,6 +294,7 @@ class DeviceLinkToken {
       expiresAtMs: expiresAtMs,
       sourceDevice: sourceDevice,
       document: document,
+      onlineOffer: onlineOffer,
     );
   }
 }
@@ -232,5 +313,4 @@ class DeviceLinkToken {
 bool adoptionNeedsNodeRestart({
   required NodeId runningIdentity,
   required DeviceLinkToken token,
-}) =>
-    runningIdentity != token.source;
+}) => runningIdentity != token.source;

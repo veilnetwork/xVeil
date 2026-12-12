@@ -6646,7 +6646,7 @@ class AppL10nRu extends AppL10n {
   String get devicesPairCodesMatch => 'Коды на компьютере и телефоне совпадают';
 
   @override
-  String get devicesPairLegacy => 'Связать со старой версией приложения';
+  String get devicesPairLegacy => 'Связать вручную';
 
   @override
   String get devicesPairSending =>
@@ -6708,7 +6708,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get devicesAdoptionQrHint =>
-      'Сначала отсканируйте этот код там. Затем вернитесь сюда и отправьте зашифрованную настройку.';
+      'Оставьте этот экран открытым. На новом устройстве отсканируйте или вставьте этот код. Когда новое устройство будет готово, отправьте зашифрованную настройку отсюда.';
 
   @override
   String get devicesQrTooLarge =>

@@ -6595,7 +6595,7 @@ class AppL10nEn extends AppL10n {
       'The codes on the computer and phone match';
 
   @override
-  String get devicesPairLegacy => 'Link with an older app version';
+  String get devicesPairLegacy => 'Link manually';
 
   @override
   String get devicesPairSending =>
@@ -6657,7 +6657,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get devicesAdoptionQrHint =>
-      'First scan this setup code there. Then return here and send the encrypted setup.';
+      'Keep this screen open. On the new device, scan or paste this code. Once the new device is ready, send the encrypted setup from here.';
 
   @override
   String get devicesQrTooLarge =>

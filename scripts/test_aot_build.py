@@ -248,6 +248,32 @@ class BuilderAotPlanTest(unittest.TestCase):
             self.assertTrue(any(builder._is_aot_flutter_step(step) for step in steps))
             self.assertFalse(any(step.title.startswith("neutral AOT") for step in steps))
 
+    def test_release_builds_include_the_configured_witness_pins(self):
+        config = {
+            "scope": "ab" * 32,
+            "witnesses": [
+                {"address": address, "public_key": f"{number:02x}" * 32}
+                for number, address in enumerate(
+                    ("192.0.2.1:17996", "192.0.2.2:17996", "[2001:db8::1]:17996"),
+                    start=1,
+                )
+            ],
+        }
+        name = "XVEIL_PUBLICATION_TIME"
+        prefix = f"--dart-define={name}="
+        with patch.dict(os.environ, {name: json.dumps(config, indent=2)}):
+            for target in ["android", "windows", "linux", "macos", "ios"]:
+                with self.subTest(target=target):
+                    steps = self.plan(target, True, child=True)
+                    for step in steps:
+                        if step.argv[:2] == ["flutter", "build"]:
+                            encoded, = [arg[len(prefix):] for arg in step.argv if arg.startswith(prefix)]
+                            self.assertEqual(json.loads(encoded), config)
+        config["witnesses"][1] = dict(config["witnesses"][0])
+        with patch.dict(os.environ, {name: json.dumps(config)}):
+            with self.assertRaisesRegex(SystemExit, "three distinct"):
+                self.plan("android", True)
+
     def test_release_preview_shows_child_checks_without_executing_them(self):
         from xveil_build_support import run
         steps = self.plan("android", True)

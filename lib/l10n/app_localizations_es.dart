@@ -6666,7 +6666,7 @@ class AppL10nEs extends AppL10n {
       'Los códigos del ordenador y del teléfono coinciden';
 
   @override
-  String get devicesPairLegacy => 'Vincular con una versión anterior';
+  String get devicesPairLegacy => 'Vincular manualmente';
 
   @override
   String get devicesPairSending =>
@@ -6729,7 +6729,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get devicesAdoptionQrHint =>
-      'Primero escanea allí este código de configuración. Después vuelve aquí y envía la configuración cifrada.';
+      'Mantén esta pantalla abierta. En el dispositivo nuevo, escanea o pega este código. Cuando esté listo, envía la configuración cifrada desde aquí.';
 
   @override
   String get devicesQrTooLarge =>

@@ -371,6 +371,14 @@ extension _MessagingInboundDispatch on MessagingService {
       _realtimeControl._cacheAccepted(m.src, consent.epoch);
     }
 
+    if (env.kind == WireKind.deviceLinkFreshness) {
+      final pairing = _devicePairingOverlay;
+      if (live && env.frameId == null && pairing != null) {
+        unawaited(pairing.receive(env.body, replyId: m.replyId));
+      }
+      return;
+    }
+
     // Hearing from a peer is the mailbox backoff's only recovery signal — see
     // [_MessagingMailboxDelivery.notePeerReachable] for why it had none, and why
     // this one is gated on provenance rather than on `m.src` alone.
@@ -1760,6 +1768,7 @@ extension _MessagingInboundDispatch on MessagingService {
         if (existing?.status != ContactStatus.accepted) return;
         await _ingestCloudDocumentChunk(m, env.body, fid);
         return;
+      case WireKind.deviceLinkFreshness:
       case WireKind.unknown:
         // A structured (v:2) frame from a NEWER build whose kind we don't know —
         // the decoder already mapped it to this drop sentinel (RULE WC). Ignore.

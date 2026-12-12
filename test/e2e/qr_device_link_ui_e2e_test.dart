@@ -8,12 +8,16 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:veil_flutter/veil_flutter.dart' as veil;
+import 'package:xveil/core/clipboard_secret.dart';
+import 'package:xveil/data/transport/device_link_invite.dart';
 import 'package:xveil/data/transport/device_pairing_lan.dart';
 import 'package:xveil/data/veil_stack.dart';
+import 'package:xveil/domain/device_link.dart';
 import 'package:xveil/domain/device_pairing.dart';
 import 'package:xveil/domain/device_sync.dart';
 import 'package:xveil/features/settings/devices_screen.dart';
@@ -83,9 +87,12 @@ void main() async {
     'paste-standalone',
     'paste-skew',
     'paste-skew-owner-ahead',
+    'manual-skew',
+    'manual-skew-owner-ahead',
   ]) {
-    final ownerAhead = input == 'paste-skew-owner-ahead';
-    final skewed = input.startsWith('paste-skew');
+    final ownerAhead = input.endsWith('-owner-ahead');
+    final manual = input.startsWith('manual-skew');
+    final skewed = manual || input.startsWith('paste-skew');
     testWidgets(
       'one QR links a certificate identity through both UI sheets ($input)',
       (tester) async {
@@ -123,6 +130,7 @@ void main() async {
           if (!restarted.isCompleted) restarted.complete(false);
           await tester.pumpWidget(const SizedBox.shrink());
           await _finishWithFrames(tester, f.dispose);
+          if (manual) await tester.pump(kClipboardSecretLifetime);
           await tester.binding.setSurfaceSize(null);
         }
 
@@ -279,50 +287,54 @@ void main() async {
               within(sourceKey, find.byType(QrImageView)).evaluate().isNotEmpty,
           'source displays its one-QR pairing offer',
         );
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 100)),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
-        final qr = await tester.runAsync(() async {
-          final boundary = tester.renderObject<RenderRepaintBoundary>(
-            find.byKey(const ValueKey('capture-A')),
+        String? qr;
+        DevicePairingCode? code;
+        if (!manual) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 100)),
           );
-          final image = await boundary.toImage(pixelRatio: 3);
-          final png = await image.toByteData(format: ui.ImageByteFormat.png);
-          image.dispose();
-          final file = File('${f.root.path}/pairing-qr-private.png');
-          await file.writeAsBytes(png!.buffer.asUint8List());
-          try {
-            final decoded = await Process.run('/usr/bin/swift', [
-              'test/e2e/support/decode_qr.swift',
-              file.path,
-            ]);
-            if (decoded.exitCode != 0) {
-              final evidence = Platform.environment['XVEIL_E2E_EVIDENCE_DIR'];
-              if (evidence != null) {
-                await file.copy('$evidence/qr-failure-private.png');
+          await tester.pump(const Duration(milliseconds: 100));
+          qr = await tester.runAsync(() async {
+            final boundary = tester.renderObject<RenderRepaintBoundary>(
+              find.byKey(const ValueKey('capture-A')),
+            );
+            final image = await boundary.toImage(pixelRatio: 3);
+            final png = await image.toByteData(format: ui.ImageByteFormat.png);
+            image.dispose();
+            final file = File('${f.root.path}/pairing-qr-private.png');
+            await file.writeAsBytes(png!.buffer.asUint8List());
+            try {
+              final decoded = await Process.run('/usr/bin/swift', [
+                'test/e2e/support/decode_qr.swift',
+                file.path,
+              ]);
+              if (decoded.exitCode != 0) {
+                final evidence = Platform.environment['XVEIL_E2E_EVIDENCE_DIR'];
+                if (evidence != null) {
+                  await file.copy('$evidence/qr-failure-private.png');
+                }
+                throw StateError(
+                  'QR pixel decoder failed: ${decoded.exitCode} ${decoded.stderr}',
+                );
               }
-              throw StateError(
-                'QR pixel decoder failed: ${decoded.exitCode} ${decoded.stderr}',
-              );
+              return (decoded.stdout as String).trim();
+            } finally {
+              await file.delete();
             }
-            return (decoded.stdout as String).trim();
-          } finally {
-            await file.delete();
+          });
+          code = DevicePairingCode.parse(qr!);
+          if (skewed) {
+            final targetWall = bClock().millisecondsSinceEpoch;
+            expect(
+              code.expiresAt,
+              ownerAhead ? greaterThan(targetWall) : lessThan(targetWall),
+            );
+            expect(code.requiresLiveProof, isTrue);
           }
-        });
-        final code = DevicePairingCode.parse(qr!);
-        if (skewed) {
-          final targetWall = bClock().millisecondsSinceEpoch;
-          expect(
-            code.expiresAt,
-            ownerAhead ? greaterThan(targetWall) : lessThan(targetWall),
-          );
-          expect(code.requiresLiveProof, isTrue);
+          E2eLog.line('QR_UI_CODE_DECODED');
+          expect(code.identity, sourceIdentity);
+          expect(code.device.nodeId, sourceDevice);
         }
-        E2eLog.line('QR_UI_CODE_DECODED');
-        expect(code.identity, sourceIdentity);
-        expect(code.device.nodeId, sourceDevice);
 
         await until(
           () => within(
@@ -340,52 +352,6 @@ void main() async {
           'target loads its physical device key and opens the pairing sheet',
         );
         await tester.pump(const Duration(milliseconds: 400));
-        if (input == 'scan') {
-          scan.nextResult = qr;
-          await press(targetKey, l.devicesPairScan);
-        } else {
-          final pastedCode = within(
-            targetKey,
-            find.byWidgetPredicate(
-              (widget) =>
-                  widget is TextField &&
-                  widget.decoration?.labelText == l.devicesJoinToken,
-            ),
-          );
-          await tester.enterText(pastedCode, qr);
-          await press(targetKey, l.devicesPrepare);
-          expect(
-            within(targetKey, find.text(l.devicesInvalidToken)),
-            findsNothing,
-            reason: 'a valid one-QR offer must also work when pasted',
-          );
-        }
-        final safety = devicePairingSafetyCode(code.ticket, targetDevice);
-        await until(
-          () => within(
-            sourceKey,
-            find.text(l.devicesPairCodesMatch),
-          ).evaluate().isNotEmpty,
-          'source sees the direct joining request',
-        );
-        expect(
-          within(targetKey, find.text(l.devicesPairWait(safety))),
-          findsOneWidget,
-        );
-        E2eLog.line('QR_UI_REQUEST_VISIBLE');
-        expect(
-          within(
-            sourceKey,
-            find.text(l.devicesPairRequest(targetDevice.short, safety)),
-          ),
-          findsOneWidget,
-        );
-        expect(
-          b.identityNodeId,
-          originalTargetIdentity,
-          reason: 'an unapproved QR request must not adopt the identity',
-        );
-
         final secret = within(
           sourceKey,
           find.byWidgetPredicate(
@@ -394,18 +360,126 @@ void main() async {
                 w.decoration?.labelText == l.devicesRecoveryCode,
           ),
         );
-        await tester.enterText(secret, exported!.code);
-        await tester.tap(within(sourceKey, find.byType(CheckboxListTile)));
-        await tester.pump();
-        expect(
-          tester
-              .widget<CheckboxListTile>(
-                within(sourceKey, find.byType(CheckboxListTile)),
-              )
-              .value,
-          isTrue,
-        );
-        await press(sourceKey, l.devicesPrepare);
+        if (manual) {
+          String? clipboard;
+          final messenger =
+              TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+          messenger.setMockMethodCallHandler(SystemChannels.platform, (
+            call,
+          ) async {
+            if (call.method == 'Clipboard.setData') {
+              clipboard = (call.arguments as Map)['text'] as String?;
+            }
+            if (call.method == 'Clipboard.getData') return {'text': clipboard};
+            return null;
+          });
+          addTearDown(
+            () => messenger.setMockMethodCallHandler(
+              SystemChannels.platform,
+              null,
+            ),
+          );
+          await press(targetKey, l.devicesPairLegacy);
+          await press(targetKey, l.actionCopy);
+          final invite = DeviceLinkInvite.parse(clipboard!);
+          expect(invite.supportsOnlineFreshness, isTrue);
+          expect(invite.device.nodeId, targetDevice);
+          await press(sourceKey, l.devicesPairLegacy);
+          final targetInvite = within(
+            sourceKey,
+            find.byWidgetPredicate(
+              (w) =>
+                  w is TextField &&
+                  w.decoration?.labelText == l.devicesTargetInvite,
+            ),
+          );
+          await tester.enterText(targetInvite, clipboard!);
+          await tester.enterText(secret, exported!.code);
+          await press(sourceKey, l.devicesPrepare);
+          await until(
+            () => within(
+              sourceKey,
+              find.text(l.devicesSendSetup),
+            ).evaluate().isNotEmpty,
+            'the source issues the manually copied setup code',
+          );
+          await press(sourceKey, l.actionCopy);
+          final token = DeviceLinkToken.parse(clipboard!);
+          expect(token.isExpired(bClock().millisecondsSinceEpoch), !ownerAhead);
+          expect(token.onlineOffer?.recipient, targetDevice);
+          await tester.enterText(
+            within(
+              targetKey,
+              find.byWidgetPredicate(
+                (w) =>
+                    w is TextField &&
+                    w.decoration?.labelText == l.devicesJoinToken,
+              ),
+            ),
+            clipboard!,
+          );
+          await press(targetKey, l.devicesPrepare);
+          E2eLog.line('QR_UI_MANUAL_CODE_ENTERED');
+        } else {
+          if (input == 'scan') {
+            scan.nextResult = qr;
+            await press(targetKey, l.devicesPairScan);
+          } else {
+            final pastedCode = within(
+              targetKey,
+              find.byWidgetPredicate(
+                (widget) =>
+                    widget is TextField &&
+                    widget.decoration?.labelText == l.devicesJoinToken,
+              ),
+            );
+            await tester.enterText(pastedCode, qr!);
+            await press(targetKey, l.devicesPrepare);
+            expect(
+              within(targetKey, find.text(l.devicesInvalidToken)),
+              findsNothing,
+              reason: 'a valid one-QR offer must also work when pasted',
+            );
+          }
+          final safety = devicePairingSafetyCode(code!.ticket, targetDevice);
+          await until(
+            () => within(
+              sourceKey,
+              find.text(l.devicesPairCodesMatch),
+            ).evaluate().isNotEmpty,
+            'source sees the direct joining request',
+          );
+          expect(
+            within(targetKey, find.text(l.devicesPairWait(safety))),
+            findsOneWidget,
+          );
+          E2eLog.line('QR_UI_REQUEST_VISIBLE');
+          expect(
+            within(
+              sourceKey,
+              find.text(l.devicesPairRequest(targetDevice.short, safety)),
+            ),
+            findsOneWidget,
+          );
+          expect(
+            b.identityNodeId,
+            originalTargetIdentity,
+            reason: 'an unapproved QR request must not adopt the identity',
+          );
+
+          await tester.enterText(secret, exported!.code);
+          await tester.tap(within(sourceKey, find.byType(CheckboxListTile)));
+          await tester.pump();
+          expect(
+            tester
+                .widget<CheckboxListTile>(
+                  within(sourceKey, find.byType(CheckboxListTile)),
+                )
+                .value,
+            isTrue,
+          );
+          await press(sourceKey, l.devicesPrepare);
+        }
         await until(
           () => restartCalled.isCompleted,
           'approved target persists adoption and requests a native restart',
@@ -417,6 +491,7 @@ void main() async {
         expect(b.deviceNodeId, targetDevice);
         E2eLog.line('QR_UI_NODE_RESTARTED');
         restarted.complete(true);
+        if (manual) await press(sourceKey, l.devicesSendSetup);
         await until(
           () => within(sourceKey, find.byType(BottomSheet)).evaluate().isEmpty,
           'source sends its snapshot after the actual target restart',

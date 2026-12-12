@@ -11573,7 +11573,7 @@ abstract class AppL10n {
   /// No description provided for @devicesPairLegacy.
   ///
   /// In en, this message translates to:
-  /// **'Link with an older app version'**
+  /// **'Link manually'**
   String get devicesPairLegacy;
 
   /// No description provided for @devicesPairSending.
@@ -11675,7 +11675,7 @@ abstract class AppL10n {
   /// No description provided for @devicesAdoptionQrHint.
   ///
   /// In en, this message translates to:
-  /// **'First scan this setup code there. Then return here and send the encrypted setup.'**
+  /// **'Keep this screen open. On the new device, scan or paste this code. Once the new device is ready, send the encrypted setup from here.'**
   String get devicesAdoptionQrHint;
 
   /// No description provided for @devicesQrTooLarge.

@@ -294,6 +294,9 @@ enum WireKind {
   /// of one identity. Inventory first; cursors survive restart. Never mailbox,
   /// durable outbox, chat content or a group-log append.
   deviceHistory,
+
+  /// Live proof that a manually copied device offer is still open.
+  deviceLinkFreshness,
   unknown,
 }
 
@@ -375,6 +378,7 @@ const List<String> kWireKindOrder = [
   'deviceGone',
   'profileAvatar',
   'deviceHistory',
+  'deviceLinkFreshness',
   'unknown',
 ];
 

@@ -20,6 +20,7 @@ import '../../core/ids.dart';
 import '../../core/qr_payload.dart';
 import '../../state/messaging_providers.dart';
 import '../../data/transport/device_pairing_lan.dart';
+import '../../data/transport/device_pairing_overlay.dart';
 import '../../data/storage/local_history_media_window.dart';
 import '../../data/storage/local_history_retention_clock.dart';
 import '../../data/veil_stack.dart';
@@ -1618,6 +1619,7 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
   bool _pairLanDenied = false;
   Timer? _pairExpiry;
   Timer? _readyTimeout;
+  void Function()? _closeOnlineOffer;
   NodeId? _candidateIdentity;
   NodeId? _candidateDevice;
   bool _pairingApproved = false;
@@ -1760,6 +1762,7 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
   void dispose() {
     _pairExpiry?.cancel();
     _readyTimeout?.cancel();
+    _closeOnlineOffer?.call();
     final server = _pairServer;
     if (server != null) unawaited(server.close());
     _phrase.clear();
@@ -1890,13 +1893,29 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
         broadcastSnapshot: false,
       );
       if (!linked) throw StateError('membership rejected');
+      final sourceKey = widget.myDevice?.publicKey;
+      final onlineOffer =
+          link.supportsOnlineFreshness &&
+              sourceKey != null &&
+              sourceKey.length == 32 &&
+              target.publicKey.length == 32
+          ? OnlineDeviceLinkOffer.create(sourceKey, target.nodeId)
+          : null;
       final token = await widget.service.createDeviceLinkToken(
         sourceDevice: widget.myDevice?.nodeId,
         document: document,
+        onlineOffer: onlineOffer,
         widget.stack.myInvite,
       );
       if (token == null) throw StateError('token unavailable');
       if (!mounted) return;
+      if (onlineOffer != null) {
+        _closeOnlineOffer?.call();
+        _closeOnlineOffer = ref
+            .read(messagingServiceProvider)
+            .devicePairingOverlay
+            .offer(token, target.publicKey);
+      }
       if (_candidateIdentity != null) {
         _pairingApproved = true;
         _readyTimeout?.cancel();
@@ -2190,6 +2209,7 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
   DevicePairingCode? _pairCode;
   Timer? _pairRetry;
   Timer? _pairTroubleTimer;
+  void Function()? _cancelOnlineRequest;
   String? _pairRequesterId;
   bool _requestSending = false;
   String? _pairSafetyCode;
@@ -2217,6 +2237,7 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
     _poll?.cancel();
     _pairRetry?.cancel();
     _pairTroubleTimer?.cancel();
+    _cancelOnlineRequest?.call();
     _token.dispose();
     super.dispose();
   }
@@ -2301,7 +2322,7 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
       final reply = await DevicePairingLanClient.requestLink(
         code,
         identity: NodeId.fromHex(requester),
-        invite: DeviceLinkInvite(device: device),
+        invite: DeviceLinkInvite(device: device, supportsOnlineFreshness: true),
       );
       if (!mounted || _pairCode != code) return;
       if (_error != null) setState(() => _error = null);
@@ -2405,10 +2426,31 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
       final wallClock = ref.read(applicationWallClockProvider) ?? DateTime.now;
       if (grant != null
           ? !grant.permits(token, myDevice)
-          : token.isExpired(wallClock().millisecondsSinceEpoch)) {
+          : token.onlineOffer == null &&
+                token.isExpired(wallClock().millisecondsSinceEpoch)) {
         throw const FormatException('expired');
       }
+      if (token.onlineOffer case final offer?) {
+        if (offer.recipient != myDevice) {
+          throw const FormatException('pairing device mismatch');
+        }
+      }
       await widget.stack.addContact(token.sourceInvite);
+      if (!mounted || widget.service.isDisposed) return;
+      OnlineDeviceLinkGrant? onlineGrant;
+      if (grant == null && token.onlineOffer != null && myDevice != null) {
+        final exchange = ref
+            .read(messagingServiceProvider)
+            .devicePairingOverlay;
+        _cancelOnlineRequest = () => exchange.cancel(token);
+        onlineGrant = await exchange.confirm(
+          token,
+          recipient: myDevice,
+          replyTo: widget.stack.myInvite.nodeId,
+        );
+        _cancelOnlineRequest = null;
+        if (!mounted || widget.service.isDisposed) return;
+      }
       final theirDoc = token.document;
       final hasDocument = theirDoc != null && theirDoc.isNotEmpty;
       final needsRestart =
@@ -2438,6 +2480,7 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
         token,
         myDevice: myDevice,
         lanGrant: grant,
+        onlineGrant: onlineGrant,
       )) {
         throw StateError('admission rejected');
       }
@@ -2483,6 +2526,13 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
       _poll?.cancel();
       _poll = Timer.periodic(const Duration(seconds: 1), (_) => _checkDone());
       await _checkDone();
+    } on OnlineDeviceLinkUnavailable catch (e) {
+      if (!mounted) return;
+      setState(
+        () => _error = e.expired
+            ? l.devicesExpiredToken
+            : l.devicesSendUnreachable,
+      );
     } on FormatException catch (e) {
       if (!mounted) return;
       setState(
@@ -2495,6 +2545,7 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
     } catch (_) {
       if (mounted) setState(() => _error = l.devicesOperationFailed);
     } finally {
+      _cancelOnlineRequest = null;
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -2526,6 +2577,7 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
         : DeviceLinkInvite(
             device: widget.myDevice!,
             document: widget.myDocument,
+            supportsOnlineFreshness: true,
           ).toUri();
     return SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(

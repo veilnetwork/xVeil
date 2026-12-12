@@ -103,6 +103,7 @@ import '../domain/space_retention.dart';
 import '../domain/space_rules.dart';
 import '../data/transport/bootstrap_invite.dart';
 import '../data/transport/device_pairing_lan.dart';
+import '../data/transport/device_pairing_overlay.dart';
 import '../data/node/space_discovery_transport.dart';
 import '../data/storage/storage.dart';
 import 'committed_device_events.dart';
@@ -22303,6 +22304,7 @@ class GroupService implements ArchiveGroups {
     /// This device's own transport node id — see [createDeviceLinkToken].
     NodeId? myDevice,
     LanDeviceLinkGrant? lanGrant,
+    OnlineDeviceLinkGrant? onlineGrant,
   }) async {
     // The same fence the export and the recovery already carry, and this one
     // was missing entirely. What it writes is a SEVEN-DAY admission: until it
@@ -22323,13 +22325,19 @@ class GroupService implements ArchiveGroups {
       return false;
     }
     final record = token.toJson();
-    if (lanGrant == null) {
-      if (token.isExpired(_clockNowMs())) return false;
+    if (lanGrant == null && onlineGrant == null) {
+      if (token.onlineOffer != null || token.isExpired(_clockNowMs())) {
+        return false;
+      }
     } else {
       final boot = await _notificationBootClock;
       final stamp = BootElapsedStamp.observe(boot, token.expiresAtMs);
       final now = _deviceAdoptionVerifiedTime?.call();
-      if ((stamp == null && now == null) || !lanGrant.permits(token, myDevice)) {
+      final proved =
+          lanGrant?.permits(token, myDevice) ??
+          onlineGrant?.permits(token, myDevice) ??
+          false;
+      if ((stamp == null && now == null) || !proved) {
         return false;
       }
       record['acceptedBoot'] = stamp?.toJson();
@@ -22379,20 +22387,26 @@ class GroupService implements ArchiveGroups {
     /// still holding a document naming only itself, publishes a registry of
     /// one, and can seal nothing back.
     Uint8List? document,
+    OnlineDeviceLinkOffer? onlineOffer,
   }) async {
-    if (sourceInvite.nodeId != _signer.selfId) return null;
+    if (sourceInvite.nodeId != _signer.selfId ||
+        (onlineOffer != null && onlineOffer.sourceDevice != sourceDevice)) {
+      return null;
+    }
     final gidHex = await deviceGroupIdHex();
     if (gidHex == null) return null;
     final bundle = await load(NodeId.fromHex(gidHex));
     if (bundle == null || !bundle.manifest.isSovereignDevice) return null;
+    final expiry = _now() + const Duration(minutes: 30).inMilliseconds;
     return DeviceLinkToken(
       groupId: bundle.manifest.groupId,
       source: _signer.selfId,
       manifestHash: _manifestHash(bundle.manifest),
       sourceInvite: sourceInvite,
-      expiresAtMs: _now() + const Duration(minutes: 30).inMilliseconds,
+      expiresAtMs: onlineOffer == null ? expiry : max(1, expiry),
       sourceDevice: sourceDevice,
       document: document,
+      onlineOffer: onlineOffer,
     );
   }
 
