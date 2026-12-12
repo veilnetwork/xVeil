@@ -3091,3 +3091,31 @@ receive-side decision still has independent wall-clock inputs for
 certificate revalidation, prologue freshness and capability negotiation.
 Relay transit expiry and local key-rotation epochs also have separate
 calendar dependencies.
+
+### Witness time for inbound application ratchets and device authorization
+
+Direct and relayed ratchet opens, delegated session ingress and the host
+device-proof check use the configured witness interval for authorization.
+The receive cache keeps both effective certificate boundaries, and a
+persisted ratchet deadline cannot authorize a device by itself. Each
+key needs one additional 64-bit date. Eviction at the existing limit
+takes place before inserting, so a full device directory keeps its
+existing allocation. Local
+conversation timestamps and the existing retained-secret lookup retain
+their separate clock input.
+
+When an input requires a fresh sample, the dispatcher starts a shared
+background refresh. Active traffic can refresh the sample before its
+deadline. The dispatcher defers a ratcheted envelope without using its
+content ID or advancing its receive chain when there is no usable sample.
+Tests retry the same ciphertext after the refresh and check Signed
+provenance for both a first frame and a held conversation. They also
+exercise the two certificate boundaries with a held conversation.
+
+The loopback stand uses three TCP witnesses with signed reports and both
+directions of the 2-minute, 1-hour, 1-day, 1-year and 10-year offsets.
+The sender and relay in this fixture still use the host's calendar for
+envelope transit. A direct frame arriving after inactivity may require a
+sender retry while the witnesses are queried. Relay transit expiry,
+ratchet restart ordering and capability stamps, and the calendar for
+mailbox key rotation still need independent handling.
